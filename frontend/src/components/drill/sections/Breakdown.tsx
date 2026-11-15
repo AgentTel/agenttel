@@ -33,26 +33,29 @@ export function tooCostly(error: unknown): boolean {
  * to the chart's as_of, and rows counted a moment apart from it are scaled to it by the same rule, so they add up to
  * the number printed, a row scaled down to 0 not shown: rows from the rollups (`rollups`), which also hold what ended
  * after as_of, or not yet all the figure found, either way; By status's scan, to the same as_of, only when it comes to
- * more, having found spans that landed after the figure's read. By duration's bands (`bands`) are slots, not rows
- * found: every one shows, at 0 too, so the shape stays the same. Otherwise rows that come to more or less were counted
- * apart from the figure: scaling them would make requests up or hide some, so each is rounded as it is. A grey row
- * for what the rows don't reach is only ever the server's, with its reason: the panel never makes one up.
+ * more, having found spans that landed after the figure's read. By status's rows from sampled traces (`sampled`), each
+ * kept trace standing for several requests, are estimates: on a settled bucket or a live one they're scaled the same
+ * way to the figure, less the server's rest row when one shows, which keeps its own count (statusRows passes what's
+ * left), a row scaled down to 0 not shown. By duration's bands (`bands`) are slots, not rows found: every one shows,
+ * at 0 too, so the shape stays the same. Otherwise rows that come to more or less were counted apart from the figure:
+ * scaling them would make requests up or hide some, so each is rounded as it is. A grey row for what the rows don't
+ * reach is only ever the server's, with its reason: the panel never makes one up.
  */
 function counted(
   rows: Omit<BreakdownRow, 'count'>[],
   bad: number,
-  { live = false, rollups = false, bands = false }: { live?: boolean; rollups?: boolean; bands?: boolean } = {},
+  { live = false, rollups = false, bands = false, sampled = false }: { live?: boolean; rollups?: boolean; bands?: boolean; sampled?: boolean } = {},
 ): BreakdownRow[] {
   const sum = rows.reduce((total, r) => total + Math.max(0, r.weight), 0)
   const fits = sameCount(sum, bad)
-  if (fits || (live && (rollups || sum > bad))) {
+  if (fits || sampled || (live && (rollups || sum > bad))) {
     const counts = apportion(
       rows.map(r => r.weight),
       bad,
     )
     return rows.flatMap((r, i) => {
       const n = counts[i] ?? 0
-      return fits || bands || n > 0 ? [{ ...r, count: formatWhole(n) }] : []
+      return (fits && !sampled) || bands || n > 0 ? [{ ...r, count: formatWhole(n) }] : []
     })
   }
   return rows.map(r => ({ ...r, count: formatWhole(Math.max(0, r.weight)) }))
@@ -92,7 +95,14 @@ function statusRows(page: DrillRequestPage, bad: number, live: boolean): Breakdo
   const startsLate = listCut(page.traces).by === 'kept' ? TRACES_EXPIRED_ROW : notListedRow(listStartText(page.traces))
   const label = rest?.reason === 'expired_before' ? startsLate : rest?.reason === 'not_kept' ? NO_TRACE_KEPT_ROW : null
   const restRow = rest && label && rest.weight > 0 ? [{ key: 'rest', label, weight: rest.weight, rest: true }] : []
-  return counted([...rows, ...restRow], bad, { live })
+  if (!page.limited_by.includes('sampled')) return counted([...rows, ...restRow], bad, { live })
+  // Sampled traces, which the list's line says: the rows found are scaled to the figure, so By status still adds up to
+  // "All 402 errors". The server's rest keeps its own count, and only what's left of the figure is shared out
+  const restCount = restRow[0] ? Math.round(restRow[0].weight) : 0
+  return [
+    ...counted(rows, Math.round(bad) - restCount, { sampled: true }),
+    ...restRow.map(r => ({ ...r, count: formatWhole(restCount) })),
+  ]
 }
 
 /**

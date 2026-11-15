@@ -837,7 +837,7 @@ describe('when the stored traces can’t reach every request', () => {
     expect(describedAs('The errors')).toBe('Showing 20 of 402 · newest first · each opens its trace')
   })
 
-  it('G: sampled, with a rest the kept traces don’t weigh: no No trace kept row, since no line says so', async () => {
+  it('G: sampled, rows the kept traces weigh short of the figure: scaled up to it, with no No trace kept row, since no line says so', async () => {
     serveDrill(api, {
       [from]: {
         requests: requestPage({
@@ -846,6 +846,7 @@ describe('when the stored traces can’t reach every request', () => {
           groups: {
             by: 'status',
             rows: [
+              // 399 found where the figure counts 402: 292.18, 88.66 and 21.16
               { scheme: 'http', code: 502, spans: 97, weight: 290 },
               { scheme: 'http', code: 504, spans: 29, weight: 88 },
               { scheme: 'http', code: 500, spans: 7, weight: 21 },
@@ -861,9 +862,117 @@ describe('when the stored traces can’t reach every request', () => {
         'Only some traces are kept here, so the list holds fewer than 402. The counts above are complete.',
       ),
     ).toBeInTheDocument()
-    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 290', '504 Gateway Timeout 88', '500 Internal Server Error 21'])
+    expect(describedAs('By status')).toBe('All 402 errors')
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 292', '504 Gateway Timeout 89', '500 Internal Server Error 21'])
     expect(within(panel()).queryByText('No trace kept')).not.toBeInTheDocument()
     expect(within(panel()).queryByText(/no kept trace/)).not.toBeInTheDocument()
+  })
+
+  it('G: sampled, rows the kept traces weigh past the figure: scaled down to it, largest remainders rounding up', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          stored: { spans: 139, weight: 415.2, capped: false },
+          limited_by: ['sampled'],
+          groups: {
+            by: 'status',
+            rows: [
+              // 415.2 found where the figure counts 402: 290.85, 87.33 and 23.82. Rounded on their own they'd come to 415
+              { scheme: 'http', code: 502, spans: 100, weight: 300.4 },
+              { scheme: 'http', code: 504, spans: 30, weight: 90.2 },
+              { scheme: 'http', code: 500, spans: 9, weight: 24.6 },
+            ],
+            unattributed: null,
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    await within(await findRegion('The errors')).findByText(/^Only some traces are kept here/)
+    expect(describedAs('By status')).toBe('All 402 errors')
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 291', '504 Gateway Timeout 87', '500 Internal Server Error 24'])
+  })
+
+  it('G: sampled, a row scaled down to 0 isn’t shown', async () => {
+    // 15 found where the figure counts 3: 1.8, 0.6 and 0.6, the tie going to the earlier row
+    const three = { total: 1812, errors: 3, bad: 3, sli: 0.998344, burn_rate: 0.33, p99_ms: 900 }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ figures: three }),
+        requests: requestPage({
+          matched: 3,
+          spans: newestErrors(to, 5),
+          stored: { spans: 5, weight: 15, capped: false },
+          limited_by: ['sampled'],
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 3, weight: 9 },
+              { scheme: 'http', code: 504, spans: 1, weight: 3 },
+              { scheme: 'http', code: 500, spans: 1, weight: 3 },
+            ],
+            unattributed: null,
+          },
+        }),
+      },
+    })
+    open({ series: chartSeries({ buckets: [{ start: iso(from), ...three }] }), from, to })
+    await screen.findByText('All 3 errors')
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2', '500 Internal Server Error 1'])
+  })
+
+  describe('G: sampled, with the server’s rest row: it keeps its own count, and only what’s left of the figure is scaled', () => {
+    it('part of the bucket is past the traces kept: Traces expired', async () => {
+      // 240.6 found and 161.4 expired, 402 in all: Traces expired 161, and 241 shared out as 180.6 and 60.4
+      serveDrill(api, {
+        [from]: {
+          requests: requestPage({
+            limited_by: ['expired_before', 'sampled'],
+            traces: heldTraces({ cut_by: 'kept', held_from: iso(at(12, 14, 38)), partly_expired: true }),
+            link: { from: iso(at(12, 14, 38)) },
+            stored: { spans: 81, weight: 240.6, capped: false },
+            groups: {
+              by: 'status',
+              rows: [
+                { scheme: 'http', code: 502, spans: 61, weight: 180.3 },
+                { scheme: 'http', code: 504, spans: 20, weight: 60.3 },
+              ],
+              unattributed: { weight: 161.4, reason: 'expired_before' },
+            },
+          }),
+        },
+      })
+      open({ from, to })
+      await within(await findRegion('The errors')).findByText(/^Only some traces are kept here/)
+      expect(describedAs('By status')).toBe('All 402 errors')
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 181', '504 Gateway Timeout 60', 'Traces expired 161'])
+    })
+
+    it('a few requests have no kept trace: the J row', async () => {
+      // The server gives not_kept only when no other reason holds: this is the panel's rule for whichever rest it words.
+      // 397.4 found and 4.6 with no kept trace, 402 in all: No trace kept 5, and 397 shared out as 289.51, 85.71 and 21.78
+      serveDrill(api, {
+        [from]: {
+          requests: requestPage({
+            limited_by: ['not_kept', 'sampled'],
+            stored: { spans: 133, weight: 397.4, capped: false },
+            groups: {
+              by: 'status',
+              rows: [
+                { scheme: 'http', code: 502, spans: 97, weight: 289.8 },
+                { scheme: 'http', code: 504, spans: 29, weight: 85.8 },
+                { scheme: 'http', code: 500, spans: 7, weight: 21.8 },
+              ],
+              unattributed: { weight: 4.6, reason: 'not_kept' },
+            },
+          }),
+        },
+      })
+      open({ from, to })
+      expect(await screen.findByText("5 of these errors have no kept trace, so they can't be listed.")).toBeInTheDocument()
+      expect(describedAs('By status')).toBe('All 402 errors')
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 289', '504 Gateway Timeout 86', '500 Internal Server Error 22', 'No trace kept 5'])
+    })
   })
 
   it('H: part of the range is past the 7 days traces are kept', async () => {
@@ -1085,6 +1194,34 @@ describe('when the stored traces can’t reach every request', () => {
       expect(await within(await findRegion('The errors')).findByText("4 of these errors have no kept trace, so they can't be listed.")).toBeInTheDocument()
       expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 26', '504 Gateway Timeout 10', 'No trace kept 4'])
       expect(within(region('By status')).getByText('No trace kept')).toHaveClass('text-text-3')
+    })
+
+    it('By status rows from sampled traces the scan found fewer of are scaled up to the figure, as the line says only some are kept', async () => {
+      // 35 found where the figure counts 40: 29.14 and 10.86
+      serveDrill(api, {
+        [last]: {
+          breakdown: filling,
+          requests: requestPage({
+            from: iso(last),
+            to: iso(AS_OF),
+            matched: 40,
+            spans: newestErrors(AS_OF, 4),
+            stored: { spans: 14, weight: 35, capped: false },
+            limited_by: ['sampled'],
+            groups: {
+              by: 'status',
+              rows: [
+                { scheme: 'http', code: 502, spans: 10, weight: 25.5 },
+                { scheme: 'http', code: 504, spans: 4, weight: 9.5 },
+              ],
+              unattributed: { weight: 5, reason: 'sampled' },
+            },
+          }),
+        },
+      })
+      open({ from: last, to: last + Q })
+      expect(await within(await findRegion('The errors')).findByText(/^Only some traces are kept here/)).toBeInTheDocument()
+      await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 29', '504 Gateway Timeout 11']))
     })
 
     it('By status rows the scan found more of are scaled to the figure, largest remainders rounding up; the chart isn’t read again', async () => {
