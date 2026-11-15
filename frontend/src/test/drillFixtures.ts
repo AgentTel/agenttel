@@ -331,6 +331,10 @@ export const auditPages =
     return ok(kept.slice(0, limit), { has_more: more, next_cursor: more ? 'next-page' : null })
   }
 
+/** Rows newest first, as the API lists them with no order: by time, then the highest id first. */
+const newestFirst = (rows: AuditEntryInfo[]) =>
+  [...rows].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+
 /**
  * The drill routes, answering each selection by the start its pin sends (`from`), and an empty answer for a
  * selection with none: a test names what each of its selections returns.
@@ -349,9 +353,13 @@ export function serveDrill(api: ApiStub, bySelection: Record<number, DrillAnswer
     },
     'GET /api/slos/:id/correction-windows': req => answer(findBefore(req.query.get('from')).corrections, [], req),
     'GET /api/deployments': req => answer(findBefore(req.query.get('from')).deploys, [], req),
-    // The activity read answers as the API pages the selection's log; a test's own handler answers as it says
+    // The audit reads answer as the API pages the selection's log, the alert read's newest first as it asks with no
+    // order; a test's own handler answers as it says
     'GET /api/audit': req => {
-      if (req.query.get('action') === 'burn_rate_alert') return answer(find(req.query.get('to')).alerts, [], req)
+      if (req.query.get('action') === 'burn_rate_alert') {
+        const alerts = find(req.query.get('to')).alerts
+        return typeof alerts === 'function' ? alerts(req) : auditPages(newestFirst(alerts ?? []))(req)
+      }
       const activity = find(req.query.get('from')).activity
       return typeof activity === 'function' ? activity(req) : auditPages(activity ?? [])(req)
     },

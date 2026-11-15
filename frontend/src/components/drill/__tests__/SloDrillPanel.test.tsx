@@ -1965,6 +1965,25 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('L: the alert raised before the bucket is this SLO’s, behind 10 newer alerts of another SLO', async () => {
+    const from = at(12, 15)
+    // Newer than this SLO's alert at 14:38: one naming no SLO, which isn't its alert, and 10 of another SLO's
+    const cart = Array.from({ length: 10 }, (_, i) =>
+      auditRow(`alert-cart-${i}`, at(12, 14, 40 + i), { input_data: { slo_id: 'slo-cart', alert_window: { long_window_hours: 6 } } }),
+    )
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        alerts: [auditRow('alert-1438', at(12, 14, 38)), auditRow('alert-none', at(12, 14, 39), { input_data: { alert_window: { long_window_hours: 1 } } }), ...cart],
+      },
+    })
+    open({ from, to: from + Q })
+    expect(await within(await findRegion('What the agents did')).findByText("Raised before this bucket. It isn't raised again within 1 h.")).toBeInTheDocument()
+    expect(timedRows('What the agents did')).toEqual([
+      "14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.Raised before this bucket. It isn't raised again within 1\u00a0h.",
+    ])
+  })
+
   it('L: an alert with a 72-hour window says so in days, as a length does', async () => {
     const from = at(12, 15)
     serveDrill(api, {

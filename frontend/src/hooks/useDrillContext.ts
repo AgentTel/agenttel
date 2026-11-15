@@ -76,7 +76,8 @@ function longWindowHours(entry: AuditEntryInfo, sloId: string): number | null {
  * its end (up to now), oldest first; on an SLO's chart, those that name this SLO or none, as the API keeps them
  * (slo), so each row read is one the list shows. The log's next row past them is read with them, as one row more:
  * it's the first row the list leaves out (`leftOut`). An SLO's burn-rate alert raised before the selection, and
- * still inside its long window, comes with them, since it isn't raised again there.
+ * still inside its long window, comes with them, since it isn't raised again there: of the 10 newest alerts before
+ * it that the API keeps for this SLO (slo), the newest that names it, since one naming no SLO isn't its alert.
  */
 export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const activityTo = to + HOUR
@@ -97,8 +98,9 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
     ...AROUND_READ,
   })
   const alerts = useQuery({
+    // Another SLO's newer alerts can't push this one's out of the 10
     queryKey: ['drill', 'alert', service, sloId, from],
-    queryFn: () => api.listAudit({ service, action: 'burn_rate_alert', to: drillTime(from), limit: 10 }),
+    queryFn: () => api.listAudit({ service, slo: sloId, action: 'burn_rate_alert', to: drillTime(from), limit: 10 }),
     enabled: sloId != null,
     ...AROUND_READ,
   })

@@ -41,10 +41,27 @@ describe('useDrillActivity and useDrillChanges', () => {
     expect(result.current.activity.rows.map(r => r.id)).toEqual(['a-alert', 'a-correction'])
     expect(result.current.activity.to).toBe(from + Q + HOUR)
     expect(result.current.changes.rows.map(r => r.kind)).toEqual(['deploy', 'correction'])
-    expect(api.callsTo('GET /api/audit').filter(c => c.query.get('action') === 'burn_rate_alert')).toHaveLength(1)
+    const alertReads = api.callsTo('GET /api/audit').filter(c => c.query.get('action') === 'burn_rate_alert')
+    expect(alertReads).toHaveLength(1)
     // The API keeps this SLO's rows and those naming none (slo), so another SLO's at 14:40 isn't read
     expect(activityRead(api)?.query.get('slo')).toBe(paymentsSlo.id)
     expect(activityRead(api)?.query.get('limit')).toBe('101')
+    // And the 10 newest alerts before the selection that name this SLO or none, whatever another SLO raised after
+    expect(alertReads[0]?.query.get('slo')).toBe(paymentsSlo.id)
+    expect(alertReads[0]?.query.get('limit')).toBe('10')
+  })
+
+  it('on an SLO’s chart: an alert listing it after another SLO, behind 10 newer of that SLO’s, is its alert, with its own window', async () => {
+    // As the SLO agent writes one: the worst SLO's fields on top, and every SLO it was raised for in slos
+    const cart = { slo_id: 'slo-cart', alert_window: { long_window_hours: 1 } }
+    const listed = auditRow('alert-listed', at(12, 14), {
+      input_data: { ...cart, slos: [cart, { slo_id: paymentsSlo.id, alert_window: { long_window_hours: 6 } }] },
+    })
+    const newer = Array.from({ length: 10 }, (_, i) => auditRow(`alert-cart-${i}`, at(12, 14, 5 + i), { input_data: cart }))
+    serveDrill(api, { [from]: { alerts: [listed, ...newer] } })
+    const { result } = renderHook(() => useDrillActivity({ service: 'checkout', sloId: paymentsSlo.id, from, to: from + Q }), { wrapper })
+    await waitFor(() => expect(result.current.pending).toBe(false))
+    expect(result.current.earlierAlert).toEqual({ entry: listed, hours: 6 })
   })
 
   it('on a service’s chart: every row of the service and its deploys; no SLO’s alert or corrections are read', async () => {
