@@ -395,10 +395,14 @@ describe('the panel’s words', () => {
   })
 
   it('says why a list starts late: the traces kept in the approved line, the list’s reach in its placeholder', () => {
-    expect(NEEDS_UX_LIST_REACH(7, '5 Nov 12:00')).toBe(
-      'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+    expect(NEEDS_UX_LIST_REACH(7, '5 Nov 16:08')).toBe(
+      'A list covers at most the last 7 days of a range, so this one starts at 5 Nov 16:08. The counts above cover the whole range.',
     )
-    expect(NEEDS_UX_NOT_LISTED_ROW).toBe('Not listed')
+    // Its days in keptFor's words: "1 day", never "1 days"
+    expect(NEEDS_UX_LIST_REACH(1, '11 Nov 16:08')).toBe(
+      'A list covers at most the last 1 day of a range, so this one starts at 11 Nov 16:08. The counts above cover the whole range.',
+    )
+    expect(NEEDS_UX_NOT_LISTED_ROW('5 Nov 16:08')).toBe('Before 5 Nov 16:08')
     const traces = { held_from: '2026-11-05T12:00:00Z', expired: false, partly_expired: true, reach_days: 7 }
     // As the server says
     expect(listCut({ ...traces, kept_days: 7, cut_by: 'kept' })).toEqual({ by: 'kept', days: 7 })

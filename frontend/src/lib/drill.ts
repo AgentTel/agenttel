@@ -203,6 +203,14 @@ export function listCut(traces: DrillTraces): { by: DrillListCut; days: number }
 }
 
 /**
+ * Where a list that starts late starts, its first minute with its date: "5 Nov 16:08". The list's line and
+ * By status's row for the requests before it both name it in these words.
+ */
+export function listStartText(traces: DrillTraces): string {
+  return clockText(Date.parse(traces.held_from), { withDate: true })
+}
+
+/**
  * A time in a panel's words: "14:30", with its date when the times around it span days or it is on another
  * day than `day`: "12 Nov 14:30".
  */

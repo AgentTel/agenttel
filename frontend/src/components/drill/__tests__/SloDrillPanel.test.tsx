@@ -911,16 +911,16 @@ describe('when the stored traces can’t reach every request', () => {
       expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(5, 16, 8)), iso(end)])
     })
 
-    it('nothing deleted, the list’s reach cut it: the reach’s line, and By status’s rest is Not listed', async () => {
+    it('nothing deleted, the list’s reach cut it: the reach’s line, and By status’s rest is before the list’s start', async () => {
       serveDrill(api, { [drag]: answers(heldTraces({ kept_days: null, cut_by: 'reach', held_from: iso(at(5, 12)), partly_expired: true })) })
       open({ series, from: drag, to: end })
       expect(
         await within(await findRegion('The errors')).findByText(
-          'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+          'A list covers at most the last 7 days of a range, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
         ),
       ).toBeInTheDocument()
-      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Not listed 1,046'])
-      expect(within(region('By status')).getByText('Not listed')).toHaveClass('text-text-3')
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Before 5 Nov 12:00 1,046'])
+      expect(within(region('By status')).getByText('Before 5 Nov 12:00')).toHaveClass('text-text-3')
       // Open in Traces starts where the list does, as the server gives it
       const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
       expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(5, 12)), iso(end)])
@@ -933,10 +933,10 @@ describe('when the stored traces can’t reach every request', () => {
       open({ series, from: drag, to: end })
       expect(
         await within(await findRegion('The errors')).findByText(
-          'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+          'A list covers at most the last 7 days of a range, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
         ),
       ).toBeInTheDocument()
-      expect(breakdownRows('By status').slice(-1)).toEqual(['Not listed 1,046'])
+      expect(breakdownRows('By status').slice(-1)).toEqual(['Before 5 Nov 12:00 1,046'])
       expect(within(panel()).queryByText(/30 days/)).not.toBeInTheDocument()
     })
   })

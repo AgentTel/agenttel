@@ -227,16 +227,19 @@ export const showMore = (n: number) => `Show ${n} more`
 /** Traces older than the install keeps: the counts above still hold. */
 export const tracesExpired = (kept: string, noun: string) =>
   `Traces are kept for ${kept}, so these ${noun} can't be listed. The counts above still hold.`
-/** How long traces are kept, in its own words rather than a length's ("1 day", never "24 h"): "7 days", "1 day". */
+/**
+ * How long traces are kept, or how far back one list reaches, in its own words rather than a length's ("1 day",
+ * never "24 h"): "7 days", "1 day".
+ */
 export const keptFor = (days: number) => (days === 1 ? '1 day' : `${days} days`)
 /** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
 // NEEDS_UX: part of the selection is further back than one list reaches from its end (cut_by reach), traces kept or not
 export const NEEDS_UX_LIST_REACH = (days: number, from: string) =>
-  `A list reaches back ${days} days, so this one starts at ${from}. The counts above cover the whole range.`
+  `A list covers at most the last ${keptFor(days)} of a range, so this one starts at ${from}. The counts above cover the whole range.`
 // NEEDS_UX: By status's grey row for the requests before where the list starts, when its reach is what cut it
-export const NEEDS_UX_NOT_LISTED_ROW = 'Not listed'
+export const NEEDS_UX_NOT_LISTED_ROW = (from: string) => `Before ${from}`
 /** Sampled traces: each stands for more than one request. */
 export const onlySomeKept = (n: string) => `Only some traces are kept here, so the list holds fewer than ${n}. The counts above are complete.`
 /**

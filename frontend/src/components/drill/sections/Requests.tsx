@@ -12,7 +12,7 @@ import {
 } from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText, listCut } from '@/lib/drill'
+import { clockText, listCut, listStartText } from '@/lib/drill'
 import {
   NEEDS_UX_LIST_REACH,
   badWords,
@@ -40,7 +40,7 @@ import { DrillSection, EmptyLine, FailedLine, LimitLine, PendingLine } from './p
  * ("Traces are kept for 7 days, so this list starts at …"), or how far back one list reaches.
  */
 function startsLate(traces: DrillTraces): string {
-  const from = clockText(Date.parse(traces.held_from), { withDate: true })
+  const from = listStartText(traces)
   const cut = listCut(traces)
   return cut.by === 'kept' ? tracesPartlyExpired(keptFor(cut.days), from) : NEEDS_UX_LIST_REACH(cut.days, from)
 }
