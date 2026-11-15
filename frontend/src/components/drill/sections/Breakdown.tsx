@@ -28,36 +28,40 @@ export function tooCostly(error: unknown): boolean {
 
 /**
  * Rows in whole numbers. When the rows come to the figure they're of (sampled weights are fractional), their
- * counts add up to it, the largest remainders rounding up. On a bucket still filling up (`live`), By status's
- * scan can find spans the figure's read hadn't counted yet: rows that come to more are scaled to the figure by
- * the same rule, so they add up to the number printed, and a row scaled down to 0 isn't shown, since the figure
- * hasn't counted its requests yet. Otherwise rows that come to more or less were counted apart from the figure:
- * scaling them would make requests up or hide some, so each is rounded as it is, and what they don't reach of the
- * figure is a grey row named `rest`, when the breakdown has a name for it.
+ * counts add up to it, the largest remainders rounding up. On a bucket still filling up (`live`) the figure counts
+ * to the chart's as_of, and rows counted a moment apart from it are scaled to it by the same rule, so they add up to
+ * the number printed, a row scaled down to 0 not shown: rows from the rollups (`rollups`), which also hold what ended
+ * after as_of, or not yet all the figure found, either way; By status's scan, to the same as_of, only when it comes to
+ * more, having found spans that landed after the figure's read. By duration's bands (`bands`) are slots, not rows
+ * found: every one shows, at 0 too, so the shape stays the same. Otherwise rows that come to more or less were counted
+ * apart from the figure: scaling them would make requests up or hide some, so each is rounded as it is. A grey row
+ * for what the rows don't reach is only ever the server's, with its reason: the panel never makes one up.
  */
-function counted(rows: Omit<BreakdownRow, 'count'>[], bad: number, { rest, live = false }: { rest?: string; live?: boolean } = {}): BreakdownRow[] {
+function counted(
+  rows: Omit<BreakdownRow, 'count'>[],
+  bad: number,
+  { live = false, rollups = false, bands = false }: { live?: boolean; rollups?: boolean; bands?: boolean } = {},
+): BreakdownRow[] {
   const sum = rows.reduce((total, r) => total + Math.max(0, r.weight), 0)
   const fits = sameCount(sum, bad)
-  if (fits || (live && sum > bad)) {
+  if (fits || (live && (rollups || sum > bad))) {
     const counts = apportion(
       rows.map(r => r.weight),
       bad,
     )
     return rows.flatMap((r, i) => {
       const n = counts[i] ?? 0
-      return fits || n > 0 ? [{ ...r, count: formatWhole(n) }] : []
+      return fits || bands || n > 0 ? [{ ...r, count: formatWhole(n) }] : []
     })
   }
-  const own = rows.map(r => ({ ...r, count: formatWhole(Math.max(0, r.weight)) }))
-  const short = Math.round(bad) - own.reduce((total, r) => total + Math.round(Math.max(0, r.weight)), 0)
-  return rest && short > 0 ? [...own, { key: 'short', label: rest, weight: short, count: formatWhole(short), rest: true }] : own
+  return rows.map(r => ({ ...r, count: formatWhole(Math.max(0, r.weight)) }))
 }
 
 function operationRows(b: SloBreakdown): BreakdownRow[] {
   const ops = b.operations
   const named = (ops?.rows ?? []).filter(r => r.bad > 0).map(r => ({ key: `op:${r.operation}`, label: r.operation, weight: r.bad }))
   const others = ops?.others && ops.others.bad > 0 ? [{ key: 'others', label: otherOperations(ops.others.operations), weight: ops.others.bad, rest: true }] : []
-  return counted([...named, ...others], b.figures.bad)
+  return counted([...named, ...others], b.figures.bad, { live: b.in_progress, rollups: true })
 }
 
 function durationRows(b: SloBreakdown): BreakdownRow[] {
@@ -69,6 +73,7 @@ function durationRows(b: SloBreakdown): BreakdownRow[] {
       weight: d.bad,
     })),
     b.figures.bad,
+    { live: b.in_progress, rollups: true, bands: true },
   )
 }
 
@@ -78,15 +83,13 @@ function statusRows(page: DrillRequestPage, bad: number, live: boolean): Breakdo
     .sort((a, b) => b.weight - a.weight || (a.code ?? Infinity) - (b.code ?? Infinity))
     .map(r => ({ key: `s:${r.scheme}:${r.code}`, label: statusLabel(r.scheme, r.code), weight: r.weight }))
   const rest = page.groups?.unattributed
-  // The requests before where the list starts are named for what cut it there: the traces kept, or the list's
-  // reach, by the list's start as its line has it
+  // What the list can't cover, under the server's reason, worded as the list's own line words it: the requests before
+  // where the list starts, named for what cut it there (the traces kept, or the list's reach), or those with no kept
+  // trace. A rest under another reason has no row: its line says something else
   const startsLate = listCut(page.traces).by === 'kept' ? TRACES_EXPIRED_ROW : NEEDS_UX_NOT_LISTED_ROW(listStartText(page.traces))
-  const restRow =
-    rest && rest.weight > 0
-      ? [{ key: 'rest', label: rest.reason === 'expired_before' ? startsLate : NO_TRACE_KEPT_ROW, weight: rest.weight, rest: true }]
-      : []
-  // Requests the scan didn't find, with no remainder of the server's to say why, have no trace kept (yet)
-  return counted([...rows, ...restRow], bad, { rest: restRow.length ? undefined : NO_TRACE_KEPT_ROW, live })
+  const label = rest?.reason === 'expired_before' ? startsLate : rest?.reason === 'not_kept' ? NO_TRACE_KEPT_ROW : null
+  const restRow = rest && label && rest.weight > 0 ? [{ key: 'rest', label, weight: rest.weight, rest: true }] : []
+  return counted([...rows, ...restRow], bad, { live })
 }
 
 /**

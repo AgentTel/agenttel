@@ -758,7 +758,7 @@ describe('the same panel in other cases', () => {
           from: iso(from),
           to: iso(AS_OF),
           in_progress: true,
-          // More than the frozen bar: spans that came since the chart was read. Never a reason to read it again
+          // More than the frozen bar: spans that ended before as_of, stored since the chart was read. Never a reason to read it again
           figures: { total: 830, errors: 4, bad: 4, sli: 0.995181, burn_rate: 0.9639, p99_ms: 300 },
           by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, [1, 2, 1]) },
         }),
@@ -832,6 +832,35 @@ describe('when the stored traces can’t reach every request', () => {
     ).toBeInTheDocument()
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 291', '504 Gateway Timeout 88', '500 Internal Server Error 23'])
     expect(describedAs('The errors')).toBe('Showing 20 of 402 · newest first · each opens its trace')
+  })
+
+  it('G: sampled, with a rest the kept traces don’t weigh: no No trace kept row, since no line says so', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          stored: { spans: 133, weight: 399, capped: false },
+          limited_by: ['sampled'],
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 97, weight: 290 },
+              { scheme: 'http', code: 504, spans: 29, weight: 88 },
+              { scheme: 'http', code: 500, spans: 7, weight: 21 },
+            ],
+            unattributed: { weight: 3, reason: 'sampled' },
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    expect(
+      await within(await findRegion('The errors')).findByText(
+        'Only some traces are kept here, so the list holds fewer than 402. The counts above are complete.',
+      ),
+    ).toBeInTheDocument()
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 290', '504 Gateway Timeout 88', '500 Internal Server Error 21'])
+    expect(within(panel()).queryByText('No trace kept')).not.toBeInTheDocument()
+    expect(within(panel()).queryByText(/no kept trace/)).not.toBeInTheDocument()
   })
 
   it('H: part of the range is past the 7 days traces are kept', async () => {
@@ -1008,13 +1037,51 @@ describe('when the stored traces can’t reach every request', () => {
         groups: { by: 'status', rows: rows.map(r => ({ scheme: 'http', spans: r.weight, ...r })), unattributed: null },
       })
 
-    it('By status rows the scan found fewer of are shown as found, the rest no trace kept yet', async () => {
+    it('By status rows that come to the figure, both counted to as_of: no No trace kept row, and no line under the errors', async () => {
+      serveDrill(api, { [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 30 }, { code: 504, weight: 10 }]) } })
+      open({ from: last, to: last + Q })
+      await screen.findByText('All 40 errors')
+      await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 30', '504 Gateway Timeout 10']))
+      expect(within(panel()).queryByText('No trace kept')).not.toBeInTheDocument()
+      expect(within(panel()).queryByText(/no kept trace/)).not.toBeInTheDocument()
+    })
+
+    it('By status rows the scan found fewer of, with no reason from the server, are shown as found: the panel makes no row of its own', async () => {
       serveDrill(api, { [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 25 }, { code: 504, weight: 5 }]) } })
       open({ from: last, to: last + Q })
       await screen.findByText('All 40 errors')
-      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 25', '504 Gateway Timeout 5', 'No trace kept 10'])
-      expect(within(region('By status')).getByText('No trace kept')).toHaveClass('text-text-3')
+      await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 25', '504 Gateway Timeout 5']))
+      expect(within(panel()).queryByText('No trace kept')).not.toBeInTheDocument()
+      expect(within(panel()).queryByText(/no kept trace/)).not.toBeInTheDocument()
       expect(refetchChart).not.toHaveBeenCalled()
+    })
+
+    it('the server says some have no kept trace: its row and the line under the errors come together', async () => {
+      serveDrill(api, {
+        [last]: {
+          breakdown: filling,
+          requests: requestPage({
+            from: iso(last),
+            to: iso(AS_OF),
+            matched: 40,
+            spans: newestErrors(AS_OF, 4),
+            stored: { spans: 36, weight: 36, capped: false },
+            limited_by: ['not_kept'],
+            groups: {
+              by: 'status',
+              rows: [
+                { scheme: 'http', code: 502, spans: 26, weight: 26 },
+                { scheme: 'http', code: 504, spans: 10, weight: 10 },
+              ],
+              unattributed: { weight: 4, reason: 'not_kept' },
+            },
+          }),
+        },
+      })
+      open({ from: last, to: last + Q })
+      expect(await within(await findRegion('The errors')).findByText("4 of these errors have no kept trace, so they can't be listed.")).toBeInTheDocument()
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 26', '504 Gateway Timeout 10', 'No trace kept 4'])
+      expect(within(region('By status')).getByText('No trace kept')).toHaveClass('text-text-3')
     })
 
     it('By status rows the scan found more of are scaled to the figure, largest remainders rounding up; the chart isn’t read again', async () => {
@@ -1049,6 +1116,111 @@ describe('when the stored traces can’t reach every request', () => {
       await screen.findByText('All 3 errors')
       await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 3']))
       expect(refetchChart).not.toHaveBeenCalled()
+    })
+
+    describe('the sections read from the rollups, a moment apart from the figure', () => {
+      const wide = (operations: SloBreakdown['operations']) => ({ ...filling, slo_id: checkoutSlo.id, group_by: 'operation' as const, operations })
+      const slow = (durations: SloBreakdown['durations']) => ({
+        ...filling,
+        slo_id: searchSlo.id,
+        figures: { total: 830, errors: 2, bad: 10, sli: 0.987952, burn_rate: 1.2048, p99_ms: 1300 },
+        rule: { slow_over_ms: 304.437, sli_set: 'served' as const, entry_lookback_days: 90 },
+        group_by: 'duration' as const,
+        durations,
+      })
+      const band = (from: number, to: number | null, bad: number) => ({ label_from_ms: from, label_to_ms: to, from_ms: from, to_ms: to, bad })
+      const listed = (matched: number) => requestPage({ from: iso(last), to: iso(AS_OF), matched, spans: newestErrors(AS_OF, 4), groups: null })
+
+      it('By operation counted short of the figure is scaled up to it, largest remainders rounding up', async () => {
+        // 30 where the figure counts 40: 26.67 and 13.33
+        serveDrill(api, {
+          [last]: {
+            breakdown: wide({
+              rows: [
+                { operation: 'POST /payments', total: 400, bad: 20, sli: 0.95 },
+                { operation: 'GET /cart', total: 430, bad: 10, sli: 0.976744 },
+              ],
+              others: null,
+            }),
+            requests: listed(40),
+          },
+        })
+        open({ slo: checkoutSlo, from: last, to: last + Q })
+        await screen.findByText('All 40 errors')
+        expect(breakdownRows('By operation')).toEqual(['POST /payments 27', 'GET /cart 13'])
+      })
+
+      it('By operation counted past the figure is scaled down to it, the others too', async () => {
+        // 60 where the figure counts 40: 26.67, 10 and 3.33
+        serveDrill(api, {
+          [last]: {
+            breakdown: wide({
+              rows: [
+                { operation: 'POST /payments', total: 400, bad: 40, sli: 0.9 },
+                { operation: 'GET /cart', total: 300, bad: 15, sli: 0.95 },
+              ],
+              others: { operations: 3, total: 130, bad: 5 },
+            }),
+            requests: listed(40),
+          },
+        })
+        open({ slo: checkoutSlo, from: last, to: last + Q })
+        await screen.findByText('All 40 errors')
+        expect(breakdownRows('By operation')).toEqual(['POST /payments 27', 'GET /cart 10', '3 other operations 3'])
+      })
+
+      it('By duration counted past the figure is scaled down to it', async () => {
+        // 15 where the figure counts 10: 6, 2.67 and 1.33
+        serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 9), band(1000, 3000, 4), band(3000, null, 2)]), requests: listed(10) } })
+        open({ slo: searchSlo, from: last, to: last + Q })
+        await screen.findByText('All 10 over 300 ms')
+        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 6', '1 s to 3 s 3', 'Over 3 s 1'])
+      })
+
+      it('By duration counted short of the figure is scaled up to it, a band with none still shown at 0', async () => {
+        // 5 where the figure counts 10: 6, 4 and 0
+        serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 3), band(1000, 3000, 2), band(3000, null, 0)]), requests: listed(10) } })
+        open({ slo: searchSlo, from: last, to: last + Q })
+        await screen.findByText('All 10 over 300 ms')
+        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 6', '1 s to 3 s 4', 'Over 3 s 0'])
+      })
+
+      it('a band By duration scales down to 0 still shows, at 0, so the shape stays the same', async () => {
+        // 20 where the figure counts 10: 9, 0.5 and 0.5, the tie going to the earlier band
+        serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 18), band(1000, 3000, 1), band(3000, null, 1)]), requests: listed(10) } })
+        open({ slo: searchSlo, from: last, to: last + Q })
+        await screen.findByText('All 10 over 300 ms')
+        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 9', '1 s to 3 s 1', 'Over 3 s 0'])
+      })
+
+      it('a race leaving every band at 0 under a figure above 0 still shows the bands, each as found', async () => {
+        serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 0), band(1000, 3000, 0), band(3000, null, 0)]), requests: listed(10) } })
+        open({ slo: searchSlo, from: last, to: last + Q })
+        await screen.findByText('All 10 over 300 ms')
+        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 0', '1 s to 3 s 0', 'Over 3 s 0'])
+      })
+
+      it('a settled bucket’s rows aren’t scaled: each is rounded as it is', async () => {
+        serveDrill(api, {
+          [from]: {
+            breakdown: breakdown({
+              slo_id: checkoutSlo.id,
+              group_by: 'operation',
+              operations: {
+                rows: [
+                  { operation: 'POST /payments', total: 1812, bad: 380, sli: 0.790287 },
+                  { operation: 'GET /cart', total: 7410, bad: 41, sli: 0.994467 },
+                ],
+                others: null,
+              },
+            }),
+            requests: requestPage({ groups: null }),
+          },
+        })
+        open({ slo: checkoutSlo, from, to })
+        await screen.findByText('All 402 errors')
+        expect(breakdownRows('By operation')).toEqual(['POST /payments 380', 'GET /cart 41'])
+      })
     })
   })
 

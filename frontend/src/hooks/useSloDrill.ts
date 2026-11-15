@@ -95,7 +95,8 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
     const b = breakdown.data
     if (!b) return
     const edited = !sameTime(b.slo_updated_at, series.slo_updated_at)
-    // A bucket still filling up counts more than its bar as it goes, so only an edit reads the chart again for it
+    // A bucket still filling up counts to the chart's as_of, but can still count more than its bar, from spans that ended
+    // before as_of and were stored after the chart was read: only an edit reads the chart again for it
     const bars = b.in_progress ? null : pickedBars(series.buckets, from, to)
     const moved = bars != null && (!sameCount(b.figures.bad, bars.bad) || !sameCount(b.figures.total, bars.total))
     // The list reads its count of the same requests again on its own (matched, which By status adds up to): a span

@@ -89,13 +89,16 @@ export interface DrillTraces {
   partly_expired: boolean
 }
 
-/** GET /slos/{id}/breakdown: the selection's figures and how they split, from one read of the chart's rollups. */
+/**
+ * GET /slos/{id}/breakdown: the selection's figures and how they split, from one read of the chart's rollups, and on
+ * a bucket still filling up, of the stored traces for its cell holding as_of.
+ */
 export interface SloBreakdown {
   slo_id: string
   from: string
   to: string
   as_of: string
-  /** The last bucket picked was still filling up at as_of. */
+  /** The last bucket picked was still filling up at as_of: its cell holding as_of is counted to as_of, from the stored traces. */
   in_progress: boolean
   /** It closed so lately that late spans can still land in it. */
   settling: boolean
@@ -188,7 +191,7 @@ export interface DrillRequestPage {
   to: string
   as_of: string
   order: 'newest' | 'slowest'
-  /** The rollups' count of the list's population, for the coverage check: never printed. */
+  /** The bars' count of the list's population, as the figures count it, for the coverage check: never printed. */
   matched: number
   spans: DrillSpan[]
   /** The stored spans the list chooses from; null counts when counting them ran out of time. */
