@@ -14,6 +14,7 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { CLOSE, COPY_LINK, EARLIER, LATER, OPEN_IN_TRACES, ZOOM_PAGE, panelTitle } from '@/lib/drillWords'
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
+import { useToastRoom } from '@/ui/Toasts'
 import { IN_PROGRESS } from '@/ui/timeBuckets'
 
 /** The panel's width when it's docked beside the page: the span panel's. */
@@ -77,6 +78,9 @@ function DockedPanel(props: DrillPanelProps) {
   useEffect(() => {
     heading.current?.focus({ preventScroll: true })
   }, [])
+
+  // The toasts ("Link copied") sit in the page's corner beside the panel, not on its footer
+  useToastRoom(DRILL_PANEL_WIDTH, 0)
 
   const dismiss = useCallback(() => {
     back.current()?.focus()
@@ -165,7 +169,7 @@ function SheetPanel(props: DrillPanelProps) {
             <PanelHeader {...props} heading={heading} sheet />
           </div>
           <PanelBody>{props.children}</PanelBody>
-          <PanelFooter {...props} />
+          <SheetFooter {...props} />
         </RadixDialog.Content>
       </RadixDialog.Portal>
     </RadixDialog.Root>
@@ -259,10 +263,42 @@ const TRACES_LINK =
   'text-[13px] font-medium text-accent-text transition-colors hover:bg-surface-2 ' +
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
+/** The sheet's footer, which spans the window: the toasts ("Link copied") sit above it rather than on its buttons. */
+function SheetFooter(props: DrillPanelProps) {
+  const footer = useRef<HTMLDivElement>(null)
+  useToastRoom(0, useHeightToSheetBottom(footer))
+  return <PanelFooter {...props} footer={footer} />
+}
+
+/**
+ * How far the footer's top is above the bottom of the sheet that holds it, the window's: its height and the safe area
+ * under it, measured again as it wraps or the window changes size. 0 until it's laid out.
+ */
+function useHeightToSheetBottom(footer: RefObject<HTMLElement>): number {
+  const [height, setHeight] = useState(0)
+  useLayoutEffect(() => {
+    const el = footer.current
+    if (!el) return
+    const measure = () => {
+      const sheet = el.closest('[role="dialog"]') ?? el
+      setHeight(Math.max(0, Math.round(sheet.getBoundingClientRect().bottom - el.getBoundingClientRect().top)))
+    }
+    measure()
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    watch?.observe(el)
+    window.addEventListener('resize', measure)
+    return () => {
+      watch?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [footer])
+  return height
+}
+
 /** The actions, at the bottom while the sections scroll. */
-function PanelFooter({ tracesHref, onZoom, onCopyLink }: DrillPanelProps) {
+function PanelFooter({ tracesHref, onZoom, onCopyLink, footer }: DrillPanelProps & { footer?: RefObject<HTMLDivElement> }) {
   return (
-    <div className="flex flex-none flex-wrap gap-2 border-t border-line bg-surface px-4 py-2.5">
+    <div ref={footer} className="flex flex-none flex-wrap gap-2 border-t border-line bg-surface px-4 py-2.5">
       {tracesHref && (
         <Link to={tracesHref} className={TRACES_LINK}>
           {OPEN_IN_TRACES}

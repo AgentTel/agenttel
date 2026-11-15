@@ -1,8 +1,11 @@
-import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
+import { toast } from 'sonner'
+import { toastDone } from '@/ui/toast'
+import { Toasts } from '@/ui/Toasts'
 import { DrillPanel, type DrillPanelProps } from '../DrillPanel'
 
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
@@ -231,5 +234,60 @@ describe('DrillPanel, a sheet under 1024 px', () => {
     expect(onClose).not.toHaveBeenCalled()
     swipe(260)
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('DrillPanel and the toasts', () => {
+  // "Link copied" comes up at the window's bottom right, where the panel's footer is: under the pointer that just
+  // clicked Copy link, pausing there while hovered and over the footer's buttons. The panel keeps it clear.
+  const toaster = async () => {
+    act(() => {
+      toastDone('Link copied')
+    })
+    return waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-sonner-toaster]')
+      expect(found).not.toBeNull()
+      return found as HTMLElement
+    })
+  }
+  const offset = (el: HTMLElement, side: string) => el.style.getPropertyValue(`--offset-${side}`)
+  const phoneOffset = (el: HTMLElement, side: string) => el.style.getPropertyValue(`--mobile-offset-${side}`)
+
+  afterEach(() => {
+    act(() => {
+      toast.dismiss()
+    })
+    vi.restoreAllMocks()
+  })
+
+  it('keep their place with no panel open', async () => {
+    render(<Toasts />)
+    const el = await toaster()
+    expect([offset(el, 'right'), offset(el, 'bottom'), phoneOffset(el, 'bottom')]).toEqual(['24px', '24px', '16px'])
+  })
+
+  it('sit beside a docked panel, in the page’s corner, and go back once it closes', async () => {
+    render(<Toasts />)
+    const { close } = setup()
+    const el = await toaster()
+    // 420 px of panel and the toasts' own 24 px
+    expect([offset(el, 'right'), offset(el, 'bottom')]).toEqual(['444px', '24px'])
+    close()
+    expect(offset(el, 'right')).toBe('24px')
+  })
+
+  it('sit above a sheet’s footer, which spans the window, its height and the safe area under it', async () => {
+    // The sheet ends at the window's bottom, 844 px down; its footer starts 57 px above that
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.matches('[role="dialog"]')) return DOMRect.fromRect({ x: 0, y: 84, width: 390, height: 760 })
+      if (this.lastElementChild?.textContent === 'Copy link') return DOMRect.fromRect({ x: 0, y: 787, width: 390, height: 57 })
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
+    })
+    render(<Toasts />)
+    setup({ docked: false })
+    await screen.findByRole('dialog')
+    const el = await toaster()
+    await waitFor(() => expect(offset(el, 'bottom')).toBe('81px'))
+    expect([offset(el, 'right'), phoneOffset(el, 'bottom')]).toEqual(['24px', '73px'])
   })
 })

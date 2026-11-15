@@ -1,6 +1,5 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
-import { Toaster } from 'sonner'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { TooltipProvider } from './components/Tooltip'
 import { CommandPalette } from './components/CommandPalette'
@@ -17,6 +16,7 @@ import { LLMStatusProvider } from './contexts/LLMStatusContext'
 import { FeedProvider } from './contexts/FeedContext'
 import { extensions } from '@extensions'
 import { Banner } from '@/ui/Banner'
+import { Toasts } from '@/ui/Toasts'
 import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
 import { CORE_ROUTES } from './routes'
 
@@ -44,7 +44,7 @@ export function App() {
         <TimeRangeProvider>
           <ChatPanelProvider>
             <TooltipProvider>
-              <Toaster position="bottom-right" richColors closeButton />
+              <Toasts />
               <Routes>
                 {UiGallery && (
                   <Route path="/dev/ui" element={<Suspense fallback={<PageLoader />}><UiGallery /></Suspense>} />
