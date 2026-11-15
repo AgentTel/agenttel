@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { toast } from 'sonner'
 import { toastDone } from '@/ui/toast'
+import { ThemeProvider } from '@/contexts/ThemeContext'
 import { Toasts } from '@/ui/Toasts'
 import { DrillPanel, type DrillPanelProps } from '../DrillPanel'
 
@@ -260,6 +261,13 @@ describe('DrillPanel and the toasts', () => {
       return found as HTMLElement
     })
   }
+  // In the app's light or dark, as App has them
+  const renderToasts = () =>
+    render(
+      <ThemeProvider>
+        <Toasts />
+      </ThemeProvider>,
+    )
   const offset = (el: HTMLElement, side: string) => el.style.getPropertyValue(`--offset-${side}`)
   const phoneOffset = (el: HTMLElement, side: string) => el.style.getPropertyValue(`--mobile-offset-${side}`)
 
@@ -271,13 +279,13 @@ describe('DrillPanel and the toasts', () => {
   })
 
   it('keep their place with no panel open', async () => {
-    render(<Toasts />)
+    renderToasts()
     const el = await toaster()
     expect([offset(el, 'right'), offset(el, 'bottom'), phoneOffset(el, 'bottom')]).toEqual(['24px', '24px', '16px'])
   })
 
   it('sit beside a docked panel, in the page’s corner, and go back once it closes', async () => {
-    render(<Toasts />)
+    renderToasts()
     const { close } = setup()
     const el = await toaster()
     // 420 px of panel and the toasts' own 24 px
@@ -293,7 +301,7 @@ describe('DrillPanel and the toasts', () => {
       if (this.lastElementChild?.textContent === 'Copy link') return DOMRect.fromRect({ x: 0, y: 787, width: 390, height: 57 })
       return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
     })
-    render(<Toasts />)
+    renderToasts()
     setup({ docked: false })
     await screen.findByRole('dialog')
     const el = await toaster()

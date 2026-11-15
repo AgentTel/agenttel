@@ -1,5 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 import { Toaster } from 'sonner'
+import { useTheme } from '@/contexts/ThemeContext'
 
 /** sonner's own margins from the window's edges: 24 px, and 16 px where it lays toasts out for a phone (600 px). */
 const MARGIN = 24
@@ -50,11 +51,14 @@ export function useToastRoom(right: number, bottom: number) {
   useLayoutEffect(() => keep({ right, bottom }), [right, bottom])
 }
 
-/** The app's toasts: bottom right, clear of a panel that keeps room there (useToastRoom). */
+/** The app's toasts: bottom right, clear of a panel that keeps room there (useToastRoom), light or dark as the app is. */
 export function Toasts() {
+  // The app's own light or dark, which can differ from the system's: sonner's own default is light, white on a dark page
+  const { resolvedTheme } = useTheme()
   const clear = useSyncExternalStore(subscribe, () => room, () => null)
   return (
     <Toaster
+      theme={resolvedTheme}
       position="bottom-right"
       richColors
       closeButton
