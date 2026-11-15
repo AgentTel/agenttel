@@ -9,6 +9,7 @@ import { tracePollMs } from '@/hooks/useTraces'
 import { DAY, HOUR, paramsError } from '@/lib/time-range'
 import { tracesHref } from '@/lib/drill'
 import type { DrillTracesLink } from '@/api/drill'
+import tokensCss from '@/styles/tokens.css?raw'
 import { Traces } from '../Traces'
 import { tracesLink } from '../Services'
 
@@ -28,6 +29,26 @@ const span = (traceId: string, service: string) => ({
 })
 
 const SPANS = [span('checkouttrace', 'checkout'), span('accountstrace', 'accounts')]
+
+/** The design tokens' colours as RGB, light and dark, from tokens.css. */
+function themeTokens(selector: string): Record<string, number[]> {
+  const start = tokensCss.indexOf(`${selector} {`)
+  const body = tokensCss.slice(start, tokensCss.indexOf('\n}', start))
+  return Object.fromEntries(
+    [...body.matchAll(/--([\w-]+):\s*#([0-9a-fA-F]{6});/g)].map(m => [m[1], [0, 2, 4].map(i => parseInt(m[2]!.slice(i, i + 2), 16))]),
+  )
+}
+const LIGHT_TOKENS = themeTokens(':root')
+const DARK_TOKENS = { ...LIGHT_TOKENS, ...themeTokens('.dark') }
+const luminance = (rgb: number[]) =>
+  rgb
+    .map(v => v / 255)
+    .map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * ([0.2126, 0.7152, 0.0722][i] as number), 0)
+const contrast = (a: number[], b: number[]) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
+  return (hi + 0.05) / (lo + 0.05)
+}
 
 let requests: URL[]
 let refuse: string | null
@@ -523,6 +544,25 @@ describe('Open in Traces', () => {
     renderAt(tracesHref(ERRORS))
     for (const name of ['Clear the operation filter', 'Clear the served requests filter']) {
       expect(await screen.findByRole('button', { name })).toHaveAttribute('title', name)
+    }
+  })
+
+  it('each filter’s × answers a hover on a fill a step stronger than its chip’s, at full opacity, its focus ring as it was', async () => {
+    renderAt(tracesHref(ERRORS))
+    for (const name of ['Clear the operation filter', 'Clear the served requests filter']) {
+      const x = await screen.findByRole('button', { name })
+      expect(x.parentElement).toHaveClass('bg-accent-soft')
+      expect(x).toHaveClass('opacity-[.85]', 'hover:opacity-100', 'hover:bg-accent-soft-hover')
+      expect(x).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-accent')
+    }
+    // The fill against the chip, and the × on it, as tokens.css gives them in each theme: a visible step, the × clear on it
+    for (const tokens of [LIGHT_TOKENS, DARK_TOKENS]) {
+      const chip = tokens['accent-soft'] as number[]
+      const hover = tokens['accent-soft-hover'] as number[]
+      expect(contrast(hover, chip)).toBeGreaterThan(1.2)
+      // Stronger: further from the surface than the chip's own fill, the way the theme's steps go
+      expect(contrast(hover, tokens.surface as number[])).toBeGreaterThan(contrast(chip, tokens.surface as number[]))
+      expect(contrast(tokens['accent-text'] as number[], hover)).toBeGreaterThanOrEqual(4.5)
     }
   })
 
