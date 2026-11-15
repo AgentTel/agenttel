@@ -455,6 +455,8 @@ describe('the panel’s words', () => {
 
   it('keeps a threshold or a duration from main’s formatters with its unit in the panel’s words, the formatters as they are', () => {
     expect(withUnit(formatMs(1200))).toBe('1.2\u00a0s')
+    // A slow row from 10 s, with its decimal
+    expect(withUnit(formatMs(10_683))).toBe('10.7\u00a0s')
     expect(withUnit(formatMs(806.9))).toBe('807\u00a0ms')
     expect(withUnit(formatMs(0.004))).toBe('<0.01\u00a0ms')
     expect(withUnit(thresholdText({ threshold_ms: 800 }))).toBe('800\u00a0ms')

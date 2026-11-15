@@ -97,10 +97,34 @@ describe('formatMs', () => {
     const { formatMs } = await import('../format')
     expect(formatMs(1700)).toBe('1.7 s')
     expect(formatMs(999.7)).toBe('1 s')
-    expect(formatMs(12_400)).toBe('12 s')
+    expect(formatMs(12_400)).toBe('12.4 s')
     expect(formatMs(null)).toBe('—')
     expect(formatMs(undefined)).toBe('—')
     expect(formatMs(Number.NaN)).toBe('—')
+  })
+
+  it('keeps one decimal from 10 s to a minute, and drops a ".0"', async () => {
+    const { formatMs } = await import('../format')
+    expect(formatMs(10_683)).toBe('10.7 s')
+    expect(formatMs(10_501)).toBe('10.5 s')
+    expect(formatMs(59_949)).toBe('59.9 s')
+    // A whole number of seconds reads whole, so a threshold of 10 s still reads "10 s"
+    expect(formatMs(10_000)).toBe('10 s')
+    expect(formatMs(10_049)).toBe('10 s')
+    expect(formatMs(21_000)).toBe('21 s')
+  })
+
+  it('leaves under 10 s and from a minute as they were, where rounding meets them included', async () => {
+    const { formatMs } = await import('../format')
+    expect(formatMs(9_949)).toBe('9.9 s')
+    expect(formatMs(9_950)).toBe('10 s')
+    expect(formatMs(9_999)).toBe('10 s')
+    // Rounding up to a minute reads as a minute does: never "60.0 s"
+    expect(formatMs(59_950)).toBe('60 s')
+    expect(formatMs(59_960)).toBe('60 s')
+    expect(formatMs(60_000)).toBe('60 s')
+    expect(formatMs(75_400)).toBe('75 s')
+    expect(formatMs(125_600)).toBe('126 s')
   })
 })
 

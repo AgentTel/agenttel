@@ -63,15 +63,21 @@ export function formatSloValue(sloType: string, value: number): string {
 }
 
 /**
- * A latency as people read it: "0.33 ms", "2.4 ms", "633 ms", "1.7 s"; a dash
- * when there's no value. The steps match the SLO agent's targets (whole ms from
- * 10 ms, 0.1 ms from 1 ms, 0.01 ms below), so a target and its baseline agree.
+ * A latency as people read it: "0.33 ms", "2.4 ms", "633 ms", "1.7 s", "10.7 s",
+ * "75 s"; a dash when there's no value. The steps match the SLO agent's targets
+ * (whole ms from 10 ms, 0.1 ms from 1 ms, 0.01 ms below), so a target and its
+ * baseline agree. Seconds take one decimal under a minute and none from there.
  */
 export function formatMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
   if (ms === 0) return '0 ms'
   if (ms < 0.01) return '<0.01 ms'
-  if (ms >= 999.5) return `${Number((ms / 1000).toFixed(ms >= 9_950 ? 0 : 1))} s`
+  if (ms >= 999.5) {
+    // Number drops a ".0": 10,000 reads "10 s", never "10.0 s". What rounds up to a minute reads as a minute
+    // does ("60 s", for 59,960), and 9,950 stays "10 s" (toFixed(1) would read 9.95 as 9.9)
+    const whole = ms >= 59_950 || (ms >= 9_950 && ms < 10_000)
+    return `${Number((ms / 1000).toFixed(whole ? 0 : 1))} s`
+  }
   const digits = ms >= 10 ? 0 : ms >= 1 ? 1 : 2
   return `${Number(ms.toFixed(digits))} ms`
 }
