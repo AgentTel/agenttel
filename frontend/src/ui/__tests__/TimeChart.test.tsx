@@ -571,6 +571,13 @@ const TO = local(16)
 // 15-minute buckets from 14:00: 8 of them, 60 px each on the stand-in's 480 px plot
 const ERRORS = [5, 118, 402, 377, 41, 3, 2, 4]
 const errorPoints = (values: (number | null)[] = ERRORS): ChartPoint[] => values.map((v, i) => [FROM + i * Q, v])
+/** What the page says of a pick, as the SLO page's Errors chart does: the errors in it, "No data" where it has none. */
+const errorsIn =
+  (values: (number | null)[] = ERRORS) =>
+  (from: Date, to: Date): string => {
+    const inside = values.filter((v, i) => v != null && FROM + i * Q >= from.getTime() && FROM + i * Q < to.getTime()) as number[]
+    return inside.length ? `${inside.reduce((n, v) => n + v, 0)} errors` : 'No data'
+  }
 const xAt = (t: number, to = TO) => 40 + ((t - FROM) / (to - FROM)) * 480
 const Y = 80
 const KEYS = 'Arrow keys move between buckets, Shift and an arrow picks a range, Enter shows details'
@@ -614,6 +621,7 @@ describe('picking a bucket or a range', () => {
           now={TO}
           height={190}
           onSelect={onSelect}
+          describeSelection={errorsIn()}
           {...props}
         />
       </ThemeProvider>,
@@ -754,7 +762,7 @@ describe('picking a bucket or a range', () => {
 
     rerender(
       <ThemeProvider>
-        <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={onSelect} selection={null} />
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={onSelect} describeSelection={errorsIn()} selection={null} />
       </ThemeProvider>,
     )
     click(chart, local(15, 15), { shiftKey: true })
@@ -775,19 +783,19 @@ describe('picking a bucket or a range', () => {
     act(() => chart.focus())
     // The newest bucket first, as the status bar does
     expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(15, 45)), y: expect.closeTo(86, 0) })
-    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, Errors 4')
+    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
 
     press(chart, 'ArrowLeft')
-    expect(live()).toHaveTextContent('12 Nov 15:30 – 15:45, Errors 2')
+    expect(live()).toHaveTextContent('12 Nov 15:30 – 15:45, 2 errors')
     expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15, 30)) })
     press(chart, 'Home')
-    expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, Errors 5')
+    expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, 5 errors')
     // At the start already: the same words, cleared and said again so they're read again
     press(chart, 'ArrowLeft')
     expect(live()?.textContent).toBe('')
-    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, Errors 5'))
+    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, 5 errors'))
     press(chart, 'End')
-    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, Errors 4')
+    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
 
     // Leaving the chart puts the tooltip away
     act(() => chart.blur())
@@ -798,7 +806,7 @@ describe('picking a bucket or a range', () => {
     const { chart, live } = renderChart({ selection: { from: local(14, 30), to: local(14, 45) } })
     act(() => chart.focus())
     expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(14, 30)) })
-    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, Errors 402')
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors')
     press(chart, 'ArrowRight', true)
     expect(live()).toHaveTextContent('12 Nov 14:30 – 15:00, 2 buckets')
   })
@@ -806,7 +814,7 @@ describe('picking a bucket or a range', () => {
   it('focus comes back on a pick the page moved, after the page drops it', () => {
     const chartAt = (selection: TimeChartProps['selection']) => (
       <ThemeProvider>
-        <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} selection={selection} />
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} describeSelection={errorsIn()} selection={selection} />
       </ThemeProvider>
     )
     const { chart, live, rerender } = renderChart({ selection: null })
@@ -817,7 +825,7 @@ describe('picking a bucket or a range', () => {
     rerender(chartAt({ from: local(15), to: local(15, 15) }))
     rerender(chartAt(null))
     act(() => chart.focus())
-    expect(live()).toHaveTextContent('12 Nov 15:00 – 15:15, Errors 41')
+    expect(live()).toHaveTextContent('12 Nov 15:00 – 15:15, 41 errors')
     expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15)) })
     press(chart, 'ArrowRight', true)
     expect(live()).toHaveTextContent('12 Nov 15:00 – 15:30, 2 buckets')
@@ -827,7 +835,7 @@ describe('picking a bucket or a range', () => {
     const { chart, live } = renderChart()
     click(chart, local(14, 15))
     press(chart, 'ArrowRight')
-    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, Errors 402')
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors')
   })
 
   it('Enter picks the focused bucket', () => {
@@ -898,9 +906,10 @@ describe('picking a bucket or a range', () => {
 
   it('says a bucket is still filling up, and a gap has no data', () => {
     const to = local(15, 52)
-    const { chart, live } = renderChart({ to, now: to, series: [{ name: 'Errors', points: errorPoints([5, 118, null, 377, 41, 3, 2, 4]) }] })
+    const values = [5, 118, null, 377, 41, 3, 2, 4]
+    const { chart, live } = renderChart({ to, now: to, series: [{ name: 'Errors', points: errorPoints(values) }], describeSelection: errorsIn(values) })
     act(() => chart.focus())
-    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00 · in progress, Errors 4')
+    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00 · in progress, 4 errors')
     press(chart, 'Home')
     press(chart, 'ArrowRight')
     press(chart, 'ArrowRight')
@@ -913,7 +922,7 @@ describe('picking a bucket or a range', () => {
     const { container } = render(
       <ThemeProvider>
         <div onKeyDown={e => onPageKey(e.key)}>
-          <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={onSelect} />
+          <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={onSelect} describeSelection={errorsIn()} />
         </div>
       </ThemeProvider>,
     )
@@ -1009,7 +1018,7 @@ describe('picking a bucket or a range', () => {
   it('measures the plot again with a new option, which can move it', () => {
     const chartWith = (points: ChartPoint[]) => (
       <ThemeProvider>
-        <TimeChart label="Errors" series={[{ name: 'Errors', points }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} selection={{ from: local(14, 15), to: local(14, 30) }} />
+        <TimeChart label="Errors" series={[{ name: 'Errors', points }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} describeSelection={errorsIn()} selection={{ from: local(14, 15), to: local(14, 30) }} />
       </ThemeProvider>
     )
     const { band, rerender } = renderChart({ selection: { from: local(14, 15), to: local(14, 30) } })
@@ -1052,12 +1061,12 @@ describe('picking a bucket or a range', () => {
   it('focus back on the bucket the live region last read reads it again', async () => {
     const { chart, live } = renderChart({ selection: { from: local(14, 30), to: local(14, 45) } })
     act(() => chart.focus())
-    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, Errors 402')
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors')
     // A panel took focus, and gives it back
     act(() => chart.blur())
     act(() => chart.focus())
     expect(live()?.textContent).toBe('')
-    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, Errors 402'))
+    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors'))
   })
 
   it('a reading stands for the step up to it, the last one from the reading before', () => {
@@ -1075,6 +1084,7 @@ describe('picking a bucket or a range', () => {
           bucketMs={H}
           height={190}
           onSelect={onSelect}
+          describeSelection={() => 'No data'}
         />
       </ThemeProvider>,
     )

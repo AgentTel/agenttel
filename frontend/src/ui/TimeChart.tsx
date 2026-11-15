@@ -102,28 +102,36 @@ export interface TimeChartSelection {
   to: TimeInput
 }
 
-export interface TimeChartProps extends TimeChartData {
+interface TimeChartBaseProps extends TimeChartData {
   /** The chart's accessible name: "Checkout availability, last 7 days". */
   label: string
   height?: number
   className?: string
-  /**
-   * Called with a bucket's start and end when it's clicked, or when Enter is pressed on it; and with
-   * the first bucket's start and the last one's end for a range, picked by a drag, a Shift-click on a
-   * second bucket, or Shift and the arrow keys. Buckets start at `from`, one every `bucketMs`, and the
-   * last ends at `to`. A reading stands for the step up to it. On a touch screen a tap shows the
-   * tooltip and a second tap on the same bucket picks it. Without onSelect, the chart only explains.
-   */
-  onSelect?: (from: Date, to: Date) => void
   /**
    * The picked bucket or range, drawn as a band; keyboard focus comes back to it, and a Shift-click
    * grows it from its start. Null when the page shows none, so a Shift-click picks one bucket. Left
    * out, the chart draws no band and a Shift-click grows its last pick.
    */
   selection?: TimeChartSelection | null
-  /** What the live region says of a bucket or a range after its time: "402 errors". By default, a bucket's values as the tooltip gives them. */
-  describeSelection?: (from: Date, to: Date) => string
 }
+
+/** A chart a reader picks on says what a pick holds, in the page's words; one without onSelect only explains. */
+type TimeChartPicking =
+  | {
+      /**
+       * Called with a bucket's start and end when it's clicked, or when Enter is pressed on it; and with
+       * the first bucket's start and the last one's end for a range, picked by a drag, a Shift-click on a
+       * second bucket, or Shift and the arrow keys. Buckets start at `from`, one every `bucketMs`, and the
+       * last ends at `to`. A reading stands for the step up to it. On a touch screen a tap shows the
+       * tooltip and a second tap on the same bucket picks it.
+       */
+      onSelect: (from: Date, to: Date) => void
+      /** What the live region says of a bucket or a range after its time: "402 errors", "No data". */
+      describeSelection: (from: Date, to: Date) => string
+    }
+  | { onSelect?: undefined; describeSelection?: undefined }
+
+export type TimeChartProps = TimeChartBaseProps & TimeChartPicking
 
 export type TimeChartOption = ComposeOption<
   | LineSeriesOption
@@ -701,7 +709,7 @@ interface PickingInput {
   bucketMs: number
   readings?: boolean
   now?: number
-  formatValue: (v: number) => string
+  /** TimeChartProps has both or neither. */
   onSelect?: (from: Date, to: Date) => void
   selection?: TimeChartSelection | null
   describeSelection?: (from: Date, to: Date) => string
@@ -721,7 +729,6 @@ function usePicking({
   bucketMs,
   readings,
   now,
-  formatValue,
   onSelect,
   selection,
   describeSelection,
@@ -880,27 +887,14 @@ function usePicking({
     return a != null && a >= selected[0] && a <= selected[1] ? a : selected[0]
   }
 
-  /** A bucket's values as the tooltip gives them, for a chart that doesn't describe its own. */
-  const valuesAt = (at: number): string => {
-    const rows = series.flatMap(s => {
-      const v = s.points.find(([t]) => toMs(t) === at)?.[1]
-      return v != null && Number.isFinite(v) ? [`${s.name} ${formatValue(v)}`] : []
-    })
-    return rows.length ? rows.join(', ') : NO_DATA
-  }
-
-  /** What the live region says: "12 Nov 14:15 – 15:00, 3 buckets, 897 errors". */
+  /** What the live region says: "12 Nov 14:15 – 15:00, 3 buckets, 897 errors", the figures in the page's words. */
   const describe = (a: number, b: number): string => {
     const first = bucket(Math.min(a, b))
     const last = bucket(Math.max(a, b))
     const n = Math.abs(b - a) + 1
     const unfinished = !readings && last.end > (now ?? Date.now())
     const when = spanText(first, last, bucketMs, readings) + (unfinished ? ` · ${IN_PROGRESS}` : '')
-    const figures = describeSelection
-      ? describeSelection(new Date(first.from), new Date(last.to))
-      : n === 1
-        ? valuesAt(first.at)
-        : ''
+    const figures = describeSelection?.(new Date(first.from), new Date(last.to))
     return [when, n > 1 ? bucketCount(n) : '', figures].filter(Boolean).join(', ')
   }
 
@@ -1154,7 +1148,6 @@ export function TimeChart({
     bucketMs,
     readings,
     now,
-    formatValue: formatValue ?? defaultFormat,
     onSelect,
     selection,
     describeSelection,
