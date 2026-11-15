@@ -152,11 +152,16 @@ vi.mock('@/ui/toast', async importOriginal => ({ ...(await importOriginal<typeof
 vi.mock('@/lib/clipboard', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/clipboard')>()), copyWithToast }))
 
 // The charts draw on a canvas jsdom doesn't have: each gets a stand-in for its ECharts instance whose
-// plot is 40 to 520 px across and 12 to 160 px down, so the bands find their place
+// plot is 40 to 520 px across and 12 to 160 px down, so the bands find their place. It notes every option a chart
+// is handed, which ECharts would draw again, putting its tooltip away
+const { handed } = vi.hoisted(() => ({ handed: [] as unknown[] }))
 vi.mock('echarts-for-react/lib/core', () => {
   function EChartsStandIn({ option, style, onChartReady }: { option: unknown; style: CSSProperties; onChartReady?: (chart: unknown) => void }) {
     const latest = useRef(option)
     latest.current = option
+    useEffect(() => {
+      handed.push(option)
+    }, [option])
     useEffect(() => {
       const axis = () => (latest.current as { xAxis: { min: number; max: number } }).xAxis
       const plot = { left: 40, right: 520, top: 12, bottom: 160 }
@@ -389,6 +394,76 @@ describe('the SLO page’s drill-down', () => {
       expect(bandLeft(figure(name)), String(name)).toBe(xAt(local(15)))
     }
     expect(band(figure(/^Error budget left of /))).toBeNull()
+  })
+
+  it('draws a range being picked with Shift and the arrows on every chart that shares the time axis, its label on the picked one', () => {
+    renderPage()
+    const chart = errorsChart()
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft')
+    press(chart, 'ArrowLeft', true)
+    press(chart, 'ArrowLeft', true)
+    // 15:15 to 16:00, not picked yet: the same band on SLI, Burn rate and Errors, never on Error budget left
+    const bands = [/^SLI of /, /^Burn rate of /, /^Errors of /].map(name => band(figure(name)))
+    for (const b of bands) {
+      expect(b?.style.left).toBe(xAt(local(15, 15)))
+      expect(b?.style.width).toBe(bands[2]?.style.width)
+    }
+    expect(band(figure(/^Error budget left of /))).toBeNull()
+    expect(figure(/^Errors of /).querySelector('[data-band="label"]')).not.toBeNull()
+    expect(figure(/^SLI of /).querySelector('[data-band="label"]')).toBeNull()
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
+    // It grows on every chart as it grows on the picked one
+    press(chart, 'ArrowLeft', true)
+    expect(bandLeft(figure(/^SLI of /))).toBe(xAt(local(15)))
+    // Esc drops it, from every chart
+    press(chart, 'Escape')
+    expect(document.querySelectorAll('[data-band]')).toHaveLength(0)
+    // Picked with Enter, the panel's band takes its place on each
+    press(chart, 'ArrowLeft', true)
+    press(chart, 'Enter')
+    for (const name of [/^SLI of /, /^Burn rate of /, /^Errors of /]) {
+      expect(bandLeft(figure(name)), String(name)).toBe(xAt(local(14, 45)))
+    }
+  })
+
+  it('a range being picked draws only the bands again: no chart is handed a new option, which would put its tooltip away', () => {
+    renderPage()
+    const chart = errorsChart()
+    act(() => chart.focus())
+    handed.length = 0
+    press(chart, 'ArrowLeft', true)
+    press(chart, 'ArrowLeft', true)
+    expect(bandLeft(figure(/^SLI of /))).toBe(xAt(local(15, 30)))
+    expect(bandLeft(figure(/^Burn rate of /))).toBe(xAt(local(15, 30)))
+    press(chart, 'Escape')
+    expect(document.querySelectorAll('[data-band]')).toHaveLength(0)
+    // Not the page drawn again with its charts: the tooltip under the pointer (a press let go with Esc) stays
+    expect(handed).toHaveLength(0)
+  })
+
+  it('a range being picked shows over the open panel’s band on the other charts too, which get the panel’s back when it’s dropped', () => {
+    renderPage()
+    const chart = pickWithKeys(4)
+    const width = (name: RegExp) => parseFloat(band(figure(name))?.style.width ?? '')
+    const one = width(/^SLI of /)
+    expect(bandLeft(figure(/^SLI of /))).toBe(xAt(local(15)))
+    // From the panel's bucket, 15:00, on to 15:45: three buckets on every chart
+    act(() => chart.focus())
+    press(chart, 'ArrowRight', true)
+    press(chart, 'ArrowRight', true)
+    for (const name of [/^SLI of /, /^Burn rate of /]) {
+      expect(bandLeft(figure(name)), String(name)).toBe(xAt(local(15)))
+      expect(width(name), String(name)).toBe(width(/^Errors of /))
+      expect(width(name), String(name)).toBeGreaterThan(2.5 * one)
+    }
+    // Esc drops the range and leaves the panel open: each chart has the panel's bucket again
+    press(chart, 'Escape')
+    expect(screen.getByRole('complementary')).toBeInTheDocument()
+    for (const name of [/^SLI of /, /^Burn rate of /, /^Errors of /]) {
+      expect(bandLeft(figure(name)), String(name)).toBe(xAt(local(15)))
+      expect(width(name), String(name)).toBe(one)
+    }
   })
 
   it('the chart’s live region reads the bucket and its errors, counted as the panel counts them', () => {

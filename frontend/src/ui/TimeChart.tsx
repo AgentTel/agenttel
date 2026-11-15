@@ -134,8 +134,15 @@ type TimeChartPicking =
       onSelect: (from: Date, to: Date) => void
       /** What the live region says of a bucket or a range after its time: "402 errors", "No data". */
       describeSelection: (from: Date, to: Date) => string
+      /**
+       * Called with a range while it's being picked (a drag, or Shift and the arrow keys), its first bucket's start
+       * and its last one's end as onSelect would have them, each time it changes; and with null once it's picked,
+       * dropped or the chart has gone. The page draws it, as `selection`, on the other charts that share the time
+       * axis: this chart draws its own, with its label.
+       */
+      onPending?: (range: TimeChartSelection | null) => void
     }
-  | { onSelect?: undefined; describeSelection?: undefined }
+  | { onSelect?: undefined; describeSelection?: undefined; onPending?: undefined }
 
 export type TimeChartProps = TimeChartBaseProps & TimeChartPicking
 
@@ -754,6 +761,7 @@ interface PickingInput {
   onSelect?: (from: Date, to: Date) => void
   selection?: TimeChartSelection | null
   describeSelection?: (from: Date, to: Date) => string
+  onPending?: (range: TimeChartSelection | null) => void
 }
 
 /**
@@ -773,6 +781,7 @@ function usePicking({
   onSelect,
   selection,
   describeSelection,
+  onPending,
 }: PickingInput) {
   const picking = !!onSelect
   const banded = picking || selection != null
@@ -1117,6 +1126,24 @@ function usePicking({
     if (chart && !chart.isDisposed()) chart.dispatchAction({ type: 'hideTip' })
   }
 
+  // A range being picked, for the page to draw on the other charts that share the axis: from its first bucket's start
+  // to its last one's end, as a pick reports them; null with none, or with no buckets left to hold it (its readings gone)
+  const held = pending && buckets.length > 0 ? pending : null
+  const pendingFrom = held ? bucket(Math.min(index(held.a), index(held.b))).from : null
+  const pendingTo = held ? bucket(Math.max(index(held.a), index(held.b))).to : null
+  const tellPending = useRef(onPending)
+  useEffect(() => {
+    tellPending.current = onPending
+  })
+  useEffect(() => {
+    tellPending.current?.(pendingFrom == null || pendingTo == null ? null : { from: new Date(pendingFrom), to: new Date(pendingTo) })
+  }, [pendingFrom, pendingTo])
+  // A chart that goes with a range being picked leaves none. The callback is read as it goes, not now
+  useEffect(() => {
+    const tell = tellPending
+    return () => tell.current?.(null)
+  }, [])
+
   // The band: what's being picked, or else what's picked
   const range = pending ? ([index(pending.a), index(pending.b)] as const) : selected
   let band: { left: number; width: number; top: number; bottom: number } | null = null
@@ -1282,6 +1309,7 @@ export function TimeChart({
   onSelect,
   selection,
   describeSelection,
+  onPending,
 }: TimeChartProps) {
   const palette = useChartPalette()
   const [figure, setFigure] = useState<HTMLElement | null>(null)
@@ -1322,6 +1350,7 @@ export function TimeChart({
     onSelect,
     selection,
     describeSelection,
+    onPending,
   })
   // echarts-for-react follows the chart's width, but skips the first change it sees and creates the chart
   // at a fixed size: a chart drawn just before its card changes width would keep its old one. 'auto'

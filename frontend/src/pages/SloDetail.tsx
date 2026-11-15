@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
@@ -68,6 +68,8 @@ import {
   type ChartPoint,
   type StatusBarSegment,
   type TimeChartDeploy,
+  type TimeChartProps,
+  type TimeChartSelection,
 } from '@/ui'
 import { NO_DATA, chartBuckets, selectionLength, selectionText, toMs } from '@/ui/timeBuckets'
 
@@ -533,6 +535,46 @@ function stepText(seconds: number): string {
  */
 const PANEL_CHART = { availability: 'errors', latency: 'slow' } as const
 
+/** A range held where the charts that read it subscribe to it, rather than in the page's state. */
+interface RangeStore {
+  get: () => TimeChartSelection | null
+  set: (range: TimeChartSelection | null) => void
+  subscribe: (listener: () => void) => () => void
+}
+
+function useRangeStore(): RangeStore {
+  const [store] = useState<RangeStore>(() => {
+    let range: TimeChartSelection | null = null
+    const listeners = new Set<() => void>()
+    return {
+      get: () => range,
+      set: next => {
+        range = next
+        for (const listener of listeners) listener()
+      },
+      subscribe: listener => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }
+  })
+  return store
+}
+
+/**
+ * A chart on the time axis of the chart that opens the panel: it bands the range being picked there, over `selection`,
+ * the open panel's. As that range changes only this draws again, with the same option, never the page and the other
+ * charts: a chart handed a new option draws it again and puts away its tooltip, the one under the pointer too.
+ */
+function SharedBandChart({
+  picking,
+  selection,
+  ...chart
+}: Omit<TimeChartProps, 'onSelect' | 'describeSelection' | 'onPending'> & { picking: RangeStore }) {
+  const range = useSyncExternalStore(picking.subscribe, picking.get)
+  return <TimeChart {...chart} selection={range ?? selection} />
+}
+
 function ChartsSection({
   slo,
   budget,
@@ -612,6 +654,9 @@ function ChartsSection({
   const dockedWidth = useDockedWidth()
   const touch = useMediaQuery('(pointer: coarse)')
   const band = panel ? { from: panel.from, to: panel.to } : null
+  // A range being picked on the chart that opens the panel (a drag, or Shift and the arrow keys) is banded on the other
+  // charts that share the time axis too, over the picked one's, as on that chart (SharedBandChart)
+  const picking = useRangeStore()
 
   // The cards of the charts that open a panel, by the chart's name in the URL: the open panel's card is
   // outlined and kept in view, and focus goes back to its chart when the panel closes
@@ -704,7 +749,8 @@ function ChartsSection({
         description={`${step} · ${target.toLowerCase()}`}
         {...state}
       >
-        <TimeChart
+        <SharedBandChart
+          picking={picking}
           {...common}
           label={`SLI of ${sloTitle(slo)}, ${range.label}`}
           series={[{ name: 'SLI', points: line(b => b.sli), tone: warm ? 'text-3' : 'accent' }]}
@@ -716,7 +762,8 @@ function ChartsSection({
         />
       </ChartCard>
       <ChartCard title="Burn rate" description={`${step} · ${burnLinesText(burnLines)}`} {...state}>
-        <TimeChart
+        <SharedBandChart
+          picking={picking}
           {...common}
           label={`Burn rate of ${sloTitle(slo)}, ${range.label}`}
           series={[{ name: 'Burn rate', points: line(b => b.burn_rate), tone: warm ? 'text-3' : 'accent' }]}
@@ -749,6 +796,7 @@ function ChartsSection({
           yWhole
           onSelect={pickOn(panelChart)}
           selection={band}
+          onPending={picking.set}
           describeSelection={describeBad}
         />
       </ChartCard>
@@ -758,7 +806,8 @@ function ChartsSection({
         // as the grid's columns: its canvas was drawn across both
         <div className={cn('min-w-0', !docked && 'lg:col-span-2')}>
           <ChartCard title="p99 latency" description={`${step} · to read alongside; the SLO counts slow requests, not this line`} {...state}>
-            <TimeChart
+            <SharedBandChart
+              picking={picking}
               {...common}
               label={`p99 of ${sloTitle(slo)}, ${range.label}`}
               series={[{ name: 'p99', points: line(b => b.p99_ms), tone: warm ? 'text-3' : 'accent' }]}

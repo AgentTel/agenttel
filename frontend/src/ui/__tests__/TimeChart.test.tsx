@@ -1041,6 +1041,66 @@ describe('picking a bucket or a range', () => {
     expect(onSelect).not.toHaveBeenCalled()
   })
 
+  it('says what range is being picked as it changes, for the other charts to band, and then that none is', () => {
+    const onPending = vi.fn()
+    const { chart, onSelect, unmount } = renderChart({ onPending })
+    const told = () => onPending.mock.calls.map(([r]) => (r ? [(r.from as Date).getTime(), (r.to as Date).getTime()] : null))
+    act(() => chart.focus())
+    // Shift and the arrows, from 15:45: as onSelect would have it, each time it changes
+    press(chart, 'ArrowLeft', true)
+    press(chart, 'ArrowLeft', true)
+    expect(told().filter(Boolean)).toEqual([
+      [local(15, 30), TO],
+      [local(15, 15), TO],
+    ])
+    // Dropped with Esc: none
+    press(chart, 'Escape')
+    expect(told().at(-1)).toBeNull()
+    // A drag says so too, and once it's picked there's none
+    onPending.mockClear()
+    fireEvent.pointerDown(chart, mouse(local(14, 17)))
+    fireEvent.pointerMove(window, mouse(local(14, 52)))
+    expect(told().at(-1)).toEqual([local(14, 15), local(15)])
+    fireEvent.pointerUp(window, mouse(local(14, 52)))
+    expect(picked(onSelect).at(-1)).toEqual([local(14, 15), local(15)])
+    expect(told().at(-1)).toBeNull()
+    // A chart that goes while a range is being picked leaves none
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft', true)
+    expect(told().at(-1)).not.toBeNull()
+    unmount()
+    expect(told().at(-1)).toBeNull()
+  })
+
+  it('a range being picked as the buckets holding it go (the readings emptied) leaves none, and the chart stays', () => {
+    const onPending = vi.fn()
+    const now = local(15, 23)
+    const chartOf = (points: [number, number][]) => (
+      <ThemeProvider>
+        <TimeChart
+          readings
+          label="Error budget left"
+          series={[{ name: 'Budget left', points }]}
+          from={local(12, 23)}
+          to={now}
+          bucketMs={60 * MIN}
+          height={190}
+          onSelect={vi.fn()}
+          describeSelection={() => 'No data'}
+          onPending={onPending}
+        />
+      </ThemeProvider>
+    )
+    const { rerender } = render(chartOf([[local(13), 0.9], [local(14), 0.8], [now, 0.65]]))
+    const chart = screen.getByRole('application')
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft', true)
+    expect(onPending.mock.calls.at(-1)?.[0]).not.toBeNull()
+    rerender(chartOf([]))
+    expect(screen.getByRole('img', { name: 'Error budget left: no data in this range' })).toBeInTheDocument()
+    expect(onPending.mock.calls.at(-1)?.[0]).toBeNull()
+  })
+
   it('on a touch screen a tap shows the tooltip, and a second tap on the same bucket picks it', () => {
     const { chart, onSelect, band } = renderChart()
     tap(chart, local(14, 44))
