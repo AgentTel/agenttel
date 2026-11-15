@@ -1123,7 +1123,7 @@ function usePicking({
     const width = Math.min(Math.max(MIN_BAND_PX, x1 - x0), plot.right - plot.left)
     const left = x1 - x0 >= width ? x0 : Math.min(Math.max((x0 + x1 - width) / 2, plot.left), plot.right - width)
     band = { left, width, top: plot.top, bottom: plot.bottom }
-    if (pending && first !== last) labelText = rangeLabel(first, last, bucketMs, readings)
+    if (pending && first !== last) labelText = rangeLabel(first, last, bucketMs, readings, to - from)
   }
 
   // The label is centred on the band and kept inside the plot, so it needs its own width

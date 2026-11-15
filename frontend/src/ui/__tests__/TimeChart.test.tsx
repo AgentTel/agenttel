@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
+import { lengthWords } from '@/lib/drillWords'
 import {
   TimeChart,
   buildTimeChartOption,
@@ -950,6 +951,36 @@ describe('picking a bucket or a range', () => {
     expect(band('label')).toBeNull()
   })
 
+  it('dates the label on a chart longer than a day, for a drag and for Shift and the arrows', () => {
+    const H = 60 * MIN
+    const from = local(0)
+    const to = from + 7 * 24 * H
+    const hours: ChartPoint[] = Array.from({ length: 7 * 24 }, (_, i) => [from + i * H, 1])
+    const { chart, band } = renderChart({ from, to, now: to, bucketMs: H, series: [{ name: 'Errors', points: hours }], describeSelection: () => '4 errors' })
+    const x = (t: number) => 40 + ((t - from) / (to - from)) * 480
+    fireEvent.pointerDown(chart, { clientX: x(local(16, 30)), clientY: Y, button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(window, { clientX: x(local(19, 30)), clientY: Y, button: 0, pointerType: 'mouse' })
+    expect(band('label')).toHaveTextContent('12 Nov 16:00 – 20:00 · 4 h')
+    press(chart, 'Escape')
+    fireEvent.pointerUp(window, { clientX: x(local(19, 30)), clientY: Y, button: 0, pointerType: 'mouse' })
+
+    act(() => chart.focus())
+    press(chart, 'Home')
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toHaveTextContent('12 Nov 00:00 – 02:00 · 2 h')
+  })
+
+  it('keeps the clock times on a Last 24 hours chart, which starts at its first bucket, before the range', () => {
+    // Asked for the day to 14:07, the series starts at the quarter hour before: a day and 7 minutes
+    const to = local(14, 7)
+    const from = local(14) - 24 * 60 * MIN
+    const { chart, band } = renderChart({ from, to, now: to, series: [{ name: 'Errors', points: [[from, 1]] }], describeSelection: () => '1 error' })
+    const x = (t: number) => 40 + ((t - from) / (to - from)) * 480
+    fireEvent.pointerDown(chart, { clientX: x(local(11, 20)), clientY: Y, button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(window, { clientX: x(local(13, 50)), clientY: Y, button: 0, pointerType: 'mouse' })
+    expect(band('label')).toHaveTextContent(/^11:15 – 14:00 · 2 h 45 min$/)
+  })
+
   it('reads the figures the page gives for a bucket or a range', () => {
     const sum = (from: Date, to: Date) =>
       ERRORS.reduce((n, v, i) => (FROM + i * Q >= from.getTime() && FROM + i * Q < to.getTime() ? n + v : n), 0)
@@ -1297,6 +1328,28 @@ describe('bucket and range words', () => {
     expect(rangeLabel(b(1), b(3), Q)).toBe('14:15 – 15:00 · 45\u00a0min')
     expect(rangeLabel(b(0), b(5), Q)).toBe('14:00 – 15:30 · 1\u00a0h\u00a030\u00a0min')
     expect(rangeLabel(b(0), b(7), Q)).toBe('14:00 – 16:00 · 2\u00a0h')
+  })
+
+  it('label a range on a chart longer than a day as the panel’s header gives it, with its date', () => {
+    const H = 60 * MIN
+    const WEEK = 7 * 24 * H
+    const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + WEEK, bucketMs: H })
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a016:00 – 20:00 · 4\u00a0h')
+    // Across midnight, and to it
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 · 4\u00a0h')
+    expect(rangeLabel(hourly[20]!, hourly[23]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a020:00 – 00:00 · 4\u00a0h')
+    // The header's own helpers, so its words and the label's stay one
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe(`${selectionText(local(22), local(26), H)} · ${selectionLength(local(22), local(26), H)}`)
+    // A day's chart, or a shorter one, keeps its clock times
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, 24 * H)).toBe('16:00 – 20:00 · 4\u00a0h')
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, 24 * H)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 · 4\u00a0h')
+    // So does a Last 24 hours chart, whose first bucket starts up to a step before the range: a day and part of a bucket
+    const quarters = chartBuckets({ series: [], from: local(0), to: local(24, 14), bucketMs: Q })
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + 14 * MIN)).toBe(`11:15 – 14:00 · ${lengthWords(165 * MIN)}`)
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + Q)).toBe(`11:15 – 14:00 · ${lengthWords(165 * MIN)}`)
+    // More than a day and its first bucket is a longer chart: a zoom on 25 hours of a week's chart, or a week
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 25 * H)).toBe(`12\u00a0Nov\u00a011:15 – 14:00 · ${lengthWords(165 * MIN)}`)
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK + 37 * MIN)).toBe('12\u00a0Nov\u00a016:00 – 20:00 · 4\u00a0h')
   })
 
   it('give days by their dates, a long range with its length in days', () => {

@@ -166,16 +166,24 @@ export function selectionLength(from: number, to: number, bucketMs: number): str
   return to - from > step ? lengthWords(to - from) : null
 }
 
-/** The label above a range while it's picked, and its length: "14:15 – 15:00 · 45 min", in the drill's words. */
-export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean): string {
+/**
+ * The label above a range while it's picked, and its length, in the drill's words: "14:15 – 15:00 · 45 min".
+ * On a chart longer than a day (`chartMs`), whose clock times alone don't say which day, the range as the
+ * panel's header gives it: "13 Nov 16:00 – 20:00 · 4 h", "13 Nov 22:00 – 14 Nov 02:00 · 4 h" (spanText, which
+ * selectionText is for whole buckets). Longer than a day less its first bucket, which starts up to a step
+ * before the range asked for: a Last 24 hours chart is a day and part of a bucket, and keeps its clock times.
+ */
+export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean, chartMs = 0): string {
   const end = endOf(last, readings)
   const fmt = clock(bucketMs)
   const span =
-    bucketMs >= DAY && !readings
-      ? daySpan(first.from, end)
-      : spansDays(first.from, end)
-        ? `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(datedFormat(fmt))}`
-        : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
+    chartMs - bucketMs > DAY
+      ? spanText(first, last, bucketMs, readings)
+      : bucketMs >= DAY && !readings
+        ? daySpan(first.from, end)
+        : spansDays(first.from, end)
+          ? `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(datedFormat(fmt))}`
+          : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
   const length = lengthWords(end - first.from)
   return length ? `${span} · ${length}` : span
 }
