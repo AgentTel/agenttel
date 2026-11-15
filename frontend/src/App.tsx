@@ -8,6 +8,7 @@ import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
 import { SidebarProvider, Sidebar, TopBar, useSidebar, PageTitleProvider } from './components/layout'
 import { DockProvider, useDockedWidth } from './components/layout/DockContext'
+import { PageScroll } from './components/layout/PageScroll'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
@@ -44,6 +45,7 @@ export function App() {
         <TimeRangeProvider>
           <ChatPanelProvider>
             <TooltipProvider>
+              <PageScroll />
               <Toasts />
               <Routes>
                 {UiGallery && (

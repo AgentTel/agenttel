@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 
 // A signed-in user, with the layout's chrome and the destination pages stubbed: this is
 // only about where an old URL ends up
@@ -78,5 +78,36 @@ describe('old URLs kept for bookmarks', () => {
 
     expect(await screen.findByText('not found page')).toBeInTheDocument()
     expect(screen.getByTestId('url').textContent).toBe('/no-such-place')
+  })
+})
+
+describe('a link to another page', () => {
+  it('opens it at its top, however far down the page before it was', async () => {
+    // jsdom never scrolls: the window's scroll is a number here
+    let scrolled = 0
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrolled })
+    const scrollTo = vi.fn((_x: number, y: number) => { scrolled = y })
+    Object.defineProperty(window, 'scrollTo', { configurable: true, writable: true, value: scrollTo })
+    let navigate: NavigateFunction = () => {}
+    function Navigator() {
+      navigate = useNavigate()
+      return null
+    }
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+        <Navigator />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('home page')).toBeInTheDocument()
+    scrolled = 900
+
+    act(() => {
+      navigate('/services')
+    })
+
+    expect(await screen.findByText('services page')).toBeInTheDocument()
+    expect(scrollTo).toHaveBeenCalledWith(0, 0)
+    expect(window.scrollY).toBe(0)
   })
 })
