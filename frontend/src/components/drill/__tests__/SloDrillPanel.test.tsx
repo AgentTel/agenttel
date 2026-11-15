@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import dayjs from 'dayjs'
-import type { AuditEntryInfo, SloInfo, SloSeries } from '@/api/client'
+import type { SloInfo, SloSeries } from '@/api/client'
 import type { SloBreakdown } from '@/api/drill'
 import { sloTitle } from '@/components/slo/sloText'
 import type { PageDeploys } from '@/hooks/useDrillContext'
@@ -25,6 +25,7 @@ import {
   Q,
   SLO_UPDATED,
   at,
+  auditPages,
   auditRow,
   bars,
   breakdown,
@@ -143,15 +144,6 @@ const tracesParams = () => {
   const href = traces()?.getAttribute('href')
   return href == null ? null : Object.fromEntries(new URL(href, 'http://x').searchParams)
 }
-/** The audit log's rows as GET /api/audit pages them: the first `limit`, and a next cursor when there are more. */
-const auditPages =
-  (rows: AuditEntryInfo[]): StubHandler =>
-  req => {
-    const limit = Number(req.query.get('limit'))
-    const more = rows.length > limit
-    return ok(rows.slice(0, limit), { has_more: more, next_cursor: more ? 'next-page' : null })
-  }
-
 beforeEach(() => {
   api = stubApi()
   refetchChart.mockReset()
@@ -192,10 +184,12 @@ describe('frame 1: one bucket open', () => {
     expect(list?.query.get('group')).toBe('status')
     // The agents: the bucket and the hour after; an alert raised before it; what changed: the hour before
     const audit = api.callsTo('GET /api/audit')
-    // The bucket and the hour after, oldest first from the bucket's start, 100 rows at most and the first one past them
+    // The bucket and the hour after, oldest first from the bucket's start, this SLO's rows and those naming none, 100
+    // at most and the first one past them
     expect(audit.find(c => !c.query.get('action'))?.query.toString()).toBe(
       new URLSearchParams({
         service: 'checkout',
+        slo: paymentsSlo.id,
         from: b?.query.get('from') as string,
         to: iso(to + HOUR).replace('.000Z', 'Z'),
         order: 'oldest',
@@ -2026,6 +2020,9 @@ describe('agents and changes, at their edges', () => {
       Array.from({ length: n }, (_, i) =>
         auditRow(`r-${i}`, start + i * gap, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: sloId } }),
       )
+    /** A row at `when` naming an SLO, as GET /api/audit lists it. */
+    const note = (id: string, when: number, sloId: string) =>
+      auditRow(id, when, { action_type: 'note', action_label: 'Noted', description: id, input_data: { slo_id: sloId } })
     const activityReads = () => api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
 
     it('fewer than 100: every row, oldest first, and no line after them', async () => {
@@ -2035,11 +2032,13 @@ describe('agents and changes, at their edges', () => {
       await within(agents).findByText(/Added a correction window/)
       expect(timedRows('What the agents did').map(r => r.slice(0, 5))).toEqual(['14:38', '14:52'])
       expect(within(agents).queryByText(/The list stops at/)).not.toBeInTheDocument()
-      // One read, from the bucket's start, with no cursor: one row past the 100, the first the list would leave out
+      // One read, from the bucket's start, with no cursor: this SLO's rows and those naming none, as the API keeps them
+      // (another SLO's at 14:40 isn't read), and one row past the 100, the first the list would leave out
       const [read, ...others] = activityReads()
       expect(others).toEqual([])
       expect(Date.parse(read?.query.get('from') as string)).toBe(from)
       expect(read?.query.get('order')).toBe('oldest')
+      expect(read?.query.get('slo')).toBe(paymentsSlo.id)
       expect(read?.query.get('limit')).toBe('101')
       expect(read?.query.get('cursor')).toBeNull()
     })
@@ -2089,54 +2088,78 @@ describe('agents and changes, at their edges', () => {
       expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
     })
 
-    it('more past the 100, the first left out another SLO’s: the line ends after its first sentence', async () => {
-      // This SLO's row at 14:31, another SLO's 149 from 14:46, 2 s apart, and this SLO's next at 14:55. The 101st read
-      // (14:49:18) is the other SLO's, which no list here shows: the next bucket reads that SLO's 100 from 14:46, and this
-      // SLO's next row is past them
-      const note = (id: string, when: number, sloId: string) =>
-        auditRow(id, when, { action_type: 'note', action_label: 'Noted', description: id, input_data: { slo_id: sloId } })
+    it('another SLO’s rows aren’t read: every row this SLO’s list shows, and no line where they number under 100', async () => {
+      // This SLO's row at 14:31, another SLO's 149 from 14:46, 2 s apart, and this SLO's next at 14:55: of the service's
+      // 151, the read has this SLO's 2
       serveDrill(api, {
         [from]: {
-          activity: auditPages([
+          activity: [
             note('this SLO at 14:31', at(12, 14, 31), paymentsSlo.id),
-            ...oldestRows(149, { sloId: 'slo-cart', start: at(12, 14, 46), gap: 2000 }),
+            ...Array.from({ length: 149 }, (_, i) => note(`cart ${i}`, at(12, 14, 46) + i * 2000, 'slo-cart')),
             note('this SLO at 14:55', at(12, 14, 55), paymentsSlo.id),
-          ]),
+          ],
+        },
+      })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      await within(agents).findByText(/this SLO at 14:55/)
+      expect(timedRows('What the agents did')).toEqual(['14:31 | SLO agent · Noted: this SLO at 14:31', '14:55 | SLO agent · Noted: this SLO at 14:55'])
+      expect(within(agents).queryByText(/The list stops at/)).not.toBeInTheDocument()
+    })
+
+    it('101 rows read among another SLO’s: all 100 shown, then the line that the list stops at them', async () => {
+      // This SLO's every 4 s from 14:30:05, another SLO's between them: the read has this SLO's 100 and its 101st, at
+      // 14:36:45, before the next bucket, so the line ends after its first sentence
+      serveDrill(api, {
+        [from]: {
+          activity: Array.from({ length: 120 }, (_, i) => [
+            note(`row ${i}`, from + 5000 + i * 4000, paymentsSlo.id),
+            note(`cart ${i}`, from + 7000 + i * 4000, 'slo-cart'),
+          ]).flat(),
         },
       })
       open({ from, to: from + Q })
       const agents = await findRegion('What the agents did')
       expect(await within(agents).findByText(STOPS_ALONE)).toBeInTheDocument()
-      expect(timedRows('What the agents did')).toEqual(['14:31 | SLO agent · Noted: this SLO at 14:31'])
-      expect(within(agents).queryByText(/what came after/)).not.toBeInTheDocument()
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      expect(timedRows('What the agents did').at(-1)).toBe('14:36 | SLO agent · Noted: row 99')
+      expect(within(agents).queryByText(/cart/)).not.toBeInTheDocument()
     })
 
-    it('more past the 100, the only row before the next bucket another SLO’s: the next bucket reads past it, so the line says so', async () => {
-      // Another SLO's row at 14:31, then this SLO's from 14:46, 10 s apart: 99 of them shown, all after 14:45, and the
-      // first left out at 15:02:30. The next bucket's read from 14:45 has this SLO's 100, that one among them
+    it('the line says the next bucket shows what came after by the 101st row read, whatever another SLO has between', async () => {
+      // This SLO's row at 14:31, then from 14:46 its rows every 10 s and another SLO's 5 s after each: the read has 14:31
+      // and 99 from 14:46, its 101st at 15:02:30. The next bucket's read from 14:45 has it among its first 100
       serveDrill(api, {
         [from]: {
-          activity: auditPages([
-            auditRow('cart', at(12, 14, 31), { action_type: 'note', action_label: 'Noted', description: 'another SLO', input_data: { slo_id: 'slo-cart' } }),
-            ...oldestRows(120, { start: at(12, 14, 46), gap: 10_000 }),
-          ]),
+          activity: [
+            note('this SLO at 14:31', at(12, 14, 31), paymentsSlo.id),
+            ...Array.from({ length: 120 }, (_, i) => [
+              note(`row ${i}`, at(12, 14, 46) + i * 10_000, paymentsSlo.id),
+              note(`cart ${i}`, at(12, 14, 46) + 5000 + i * 10_000, 'slo-cart'),
+            ]).flat(),
+          ],
         },
       })
       open({ from, to: from + Q })
       const agents = await findRegion('What the agents did')
       expect(await within(agents).findByText(STOPS)).toBeInTheDocument()
-      expect(within(agents).getAllByRole('listitem')).toHaveLength(99)
-      expect(within(agents).queryByText(/another SLO/)).not.toBeInTheDocument()
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      expect(within(agents).queryByText(/cart/)).not.toBeInTheDocument()
     })
 
-    it('100 with more, none of them this SLO’s: the line alone, never that nothing was recorded', async () => {
-      // The first left out is the other SLO's too, which no list here shows, so it says nothing of what the next bucket shows
-      serveDrill(api, { [from]: { activity: auditPages(oldestRows(120, { sloId: 'slo-cart', gap: 10_000 })) } })
+    it('another SLO’s row before the next bucket isn’t read: the next bucket would list the same 100, so the line ends after its first sentence', async () => {
+      // Another SLO's row at 14:31, then this SLO's from 14:46, 10 s apart: the read has this SLO's 100, all after 14:45,
+      // and its 101st at 15:02:40. The next bucket's read from 14:45 has the same 100
+      serveDrill(api, {
+        [from]: {
+          activity: [note('another SLO', at(12, 14, 31), 'slo-cart'), ...oldestRows(120, { start: at(12, 14, 46), gap: 10_000 })],
+        },
+      })
       open({ from, to: from + Q })
       const agents = await findRegion('What the agents did')
       expect(await within(agents).findByText(STOPS_ALONE)).toBeInTheDocument()
-      expect(within(agents).queryAllByRole('listitem')).toEqual([])
-      expect(within(agents).queryByText(/Nothing recorded/)).not.toBeInTheDocument()
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      expect(within(agents).queryByText(/another SLO/)).not.toBeInTheDocument()
     })
   })
 

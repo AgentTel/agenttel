@@ -132,14 +132,13 @@ export function Activity({
   // The alert table's long windows (1 h, 6 h, 24 h, 72 h) are whole hours, so each has its length in words
   const alertWindow = alert ? lengthWords(alert.hours * HOUR) : null
   const empty = !alert && activity.rows.length === 0
-  // The log has rows in the span past the 100 read: the list ends saying it stops there
+  // The log has rows in the span past the 100 read, each one listed: the list ends saying it stops there
   const stops = activity.more ? NEEDS_UX_ACTIVITY_STOPS(ACTIVITY_LIMIT, unit, later) : null
-  // Rows past the 100 may name this SLO, so with them there's no saying nothing was recorded
-  const nothing = empty && !notKept && !stops
+  const nothing = empty && !notKept
 
   return (
     <DrillSection title={AGENTS_HEADING} description={description}>
-      {notKept && <EmptyLine className={empty && !stops ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
+      {notKept && <EmptyLine className={empty ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
       {nothing && <EmptyLine>{toNow ? nothingRecordedToNow(service, fromText) : nothingRecorded(service, fromText, toText)}</EmptyLine>}
       {!empty && (
         <ul role="list">
@@ -156,7 +155,7 @@ export function Activity({
           ))}
         </ul>
       )}
-      {stops && <EmptyLine className={empty ? undefined : 'mt-1.5'}>{stops}</EmptyLine>}
+      {stops && <EmptyLine className="mt-1.5">{stops}</EmptyLine>}
     </DrillSection>
   )
 }

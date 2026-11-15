@@ -307,6 +307,31 @@ const answer = <T,>(value: T | StubHandler | undefined, fallback: T, req: StubRe
   typeof value === 'function' ? (value as StubHandler)(req) : ok(value ?? fallback, meta)
 
 /**
+ * Whether GET /api/audit's slo keeps a row, as the API does (repositories/audit.py): its input names that SLO, in
+ * slo_id or an slo_id in slos when each is a string, or names none.
+ */
+function namesSloOrNone(entry: AuditEntryInfo, slo: string): boolean {
+  const input = entry.input_data ?? {}
+  const listed = Array.isArray(input.slos) ? (input.slos as unknown[]).map(s => (s as { slo_id?: unknown } | null)?.slo_id) : []
+  const ids = [input.slo_id, ...listed].filter((id): id is string => typeof id === 'string')
+  return ids.length === 0 || ids.includes(slo)
+}
+
+/**
+ * The audit log's rows as GET /api/audit answers a read of them: with slo, those that name that SLO or none; then
+ * the first `limit`, and a next cursor when there are more.
+ */
+export const auditPages =
+  (rows: AuditEntryInfo[]): StubHandler =>
+  req => {
+    const slo = req.query.get('slo')
+    const kept = slo == null ? rows : rows.filter(e => namesSloOrNone(e, slo))
+    const limit = Number(req.query.get('limit') ?? 50)
+    const more = kept.length > limit
+    return ok(kept.slice(0, limit), { has_more: more, next_cursor: more ? 'next-page' : null })
+  }
+
+/**
  * The drill routes, answering each selection by the start its pin sends (`from`), and an empty answer for a
  * selection with none: a test names what each of its selections returns.
  */
@@ -324,9 +349,11 @@ export function serveDrill(api: ApiStub, bySelection: Record<number, DrillAnswer
     },
     'GET /api/slos/:id/correction-windows': req => answer(findBefore(req.query.get('from')).corrections, [], req),
     'GET /api/deployments': req => answer(findBefore(req.query.get('from')).deploys, [], req),
-    'GET /api/audit': req =>
-      req.query.get('action') === 'burn_rate_alert'
-        ? answer(find(req.query.get('to')).alerts, [], req)
-        : answer(find(req.query.get('from')).activity, [], req),
+    // The activity read answers as the API pages the selection's log; a test's own handler answers as it says
+    'GET /api/audit': req => {
+      if (req.query.get('action') === 'burn_rate_alert') return answer(find(req.query.get('to')).alerts, [], req)
+      const activity = find(req.query.get('from')).activity
+      return typeof activity === 'function' ? activity(req) : auditPages(activity ?? [])(req)
+    },
   })
 }

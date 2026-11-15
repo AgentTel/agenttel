@@ -255,6 +255,7 @@ function auditQuery(params?: AuditListParams): string {
   if (params.action) sp.set('action', params.action)
   if (params.outcome) sp.set('outcome', params.outcome)
   if (params.service) sp.set('service', params.service)
+  if (params.slo) sp.set('slo', params.slo)
   if (params.actor) sp.set('actor', params.actor)
   if (params.include_routine) sp.set('include_routine', 'true')
   if (params.from) sp.set('from', params.from)
@@ -1443,6 +1444,8 @@ export interface AuditListParams {
   action?: string
   outcome?: AuditOutcome
   service?: string
+  /** An SLO id: only the entries that name this SLO (input slo_id, or an slo_id in slos), or name none. */
+  slo?: string
   actor?: AuditActorKind
   /** Include periodic reports and other bookkeeping (hidden by default). */
   include_routine?: boolean

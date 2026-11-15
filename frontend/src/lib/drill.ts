@@ -197,9 +197,10 @@ const apiTime = (iso: string) => Date.parse(iso.replace(/(\.\d{3})\d+/, '$1'))
 
 /**
  * Whether What the agents did, stopped at its 100 rows, has a later start that lists the first row it left out
- * (`leftOut`): its line then says where what came after shows. The list reads the log's oldest rows from the
- * selection's start [from, to), so a selection starting later lists that row when the row is at or after its start
- * and at least one of the 100 read (`read`, shown or not) is before it: with none, it would read the same 100 again.
+ * (`leftOut`, the 101st row read): its line then says where what came after shows. The list reads the log's oldest
+ * rows from the selection's start [from, to), each one it lists, so a selection starting later lists that row when the
+ * row is at or after its start and at least one of the 100 read (`read`) is before it: with none, it would read the
+ * same 100 again.
  * On one bucket that start is the next bucket's, which the chart's last bucket, filling up or not, doesn't have. After
  * a drag it's the latest start of a bucket on `grid` after the drag's start and at or before the row. Each time is
  * compared at the API's own precision (apiTime).
@@ -216,9 +217,9 @@ export function laterStartLists({
   from: number
   to: number
   grid: BucketGrid
-  /** The times of the 100 rows the list read, as the API gives them. */
+  /** The times of the 100 rows the list read and shows, as the API gives them. */
   read: readonly string[]
-  /** The time of the first row the list leaves out, as the API gives it, or null with none or none known. */
+  /** The time of the first row the list leaves out, as the API gives it, or null with none. */
   leftOut: string | null
 }): boolean {
   if (leftOut == null || !(grid.stepMs > 0)) return false
