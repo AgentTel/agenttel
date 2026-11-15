@@ -74,8 +74,11 @@ function budgetHistory(now: number) {
   return { slo_id: SLO_ID, window_days: 7, step_seconds: 21_600, covered_from: null, points }
 }
 
-/** The routes the SLO page reads; any other is a 404, as for a route this install doesn't have. */
-async function answerApi(page: Page, step = HOUR, idle?: (start: number) => boolean) {
+/**
+ * The routes the SLO page reads; any other is a 404, as for a route this install doesn't have. `operation` is the
+ * SLO's, in place of POST /checkout.
+ */
+async function answerApi(page: Page, step = HOUR, idle?: (start: number) => boolean, operation = slo.operation_name) {
   await page.routeWebSocket(url => url.pathname.startsWith('/ws/'), () => {})
   // By the path's start: a glob would take the app's own modules under src/api/ too
   await page.route(url => url.pathname.startsWith('/api/'), async (route: Route) => {
@@ -86,7 +89,7 @@ async function answerApi(page: Page, step = HOUR, idle?: (start: number) => bool
     if (path === `/api/slos/${SLO_ID}/budget`) {
       return json(
         ok({
-          slo,
+          slo: { ...slo, operation_name: operation },
           service_frozen: false,
           budget: { budget_remaining: 0.4, burn_rate: 0.8, status: 'healthy', sli: 0.993, p99_ms: 640, warming_up: false, burn_windows: [] },
         }),
@@ -304,4 +307,53 @@ test.describe('the SLO page with a drill-down panel', () => {
     await expect(heading).toBeFocused()
     await hasRing(heading)
   })
+})
+
+test.describe('the panel heading’s focus ring', () => {
+  // Docked beside the page on the desktop, a sheet on the phone. The eyebrow above the heading names the chart and
+  // the SLO: one line for POST /checkout, two for a gRPC method's long name
+  for (const [lines, operation] of [
+    [1, slo.operation_name],
+    [2, 'checkout.v1.QuoteService/GetQuote'],
+  ] as const) {
+    test(`clears the eyebrow on ${lines === 1 ? 'one line' : 'two lines'}, inside the panel`, async ({ page }) => {
+      await answerApi(page, HOUR, undefined, operation)
+      await page.goto(`/slos/${SLO_ID}`)
+      await chartsSettled(page, 5)
+      const chart = page.getByRole('application', { name: /^Slow requests of / })
+      await chart.focus()
+      await page.keyboard.press('Enter')
+      const heading = page.getByRole('heading', { level: 2, name: /\d\d:\d\d/ })
+      await expect(heading).toBeFocused()
+
+      // The ring's box: the heading's, out by the outline's offset and width
+      const at = await heading.evaluate(h => {
+        const style = getComputedStyle(h)
+        const out = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth)
+        const box = h.getBoundingClientRect()
+        const eyebrow = h.previousElementSibling as HTMLElement
+        const words = document.createRange()
+        words.selectNodeContents(eyebrow)
+        const panel = (h.closest('aside') ?? h.closest('[role="dialog"]')) as HTMLElement
+        const edges = panel.getBoundingClientRect()
+        return {
+          ring: style.outlineStyle === 'solid' && h.matches(':focus-visible'),
+          top: box.top - out,
+          left: box.left - out,
+          right: box.right + out,
+          eyebrowLines: new Set(Array.from(words.getClientRects(), r => r.top)).size,
+          eyebrowBottom: eyebrow.getBoundingClientRect().bottom,
+          panel: { top: edges.top, left: edges.left, right: edges.right },
+        }
+      })
+      expect(at.ring).toBe(true)
+      expect(at.eyebrowLines).toBe(lines)
+      // Its top edge is under the eyebrow's last line, a pixel clear of it, where the old one ran through its words
+      expect(at.top).toBeGreaterThanOrEqual(at.eyebrowBottom + 1)
+      // And all of it is inside the panel, which the sheet clips to its rounded edges
+      expect(at.top).toBeGreaterThan(at.panel.top)
+      expect(at.left).toBeGreaterThan(at.panel.left)
+      expect(at.right).toBeLessThan(at.panel.right)
+    })
+  }
 })

@@ -11,8 +11,12 @@ import { DrillPanel, type DrillPanelProps } from '../DrillPanel'
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
 // put; docked beside the page from 1024 px, a sheet from the bottom under it.
 
-/** The ring the app's controls show with keyboard focus, as the chart's own and the panel's buttons have it. */
-const FOCUS_RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent']
+/**
+ * The heading's ring with keyboard focus: the one the app's controls show, which the chart and most of the panel's
+ * buttons have 2 px out, here with no offset, so it sits in the gap under the eyebrow (a browser checks where, in
+ * e2e/slo-drill.spec.ts).
+ */
+const FOCUS_RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-0', 'focus-visible:outline-accent']
 
 class TestPointerEvent extends MouseEvent {
   readonly pointerId: number

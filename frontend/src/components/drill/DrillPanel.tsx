@@ -203,14 +203,17 @@ function PanelHeader({
   heading,
   sheet = false,
 }: DrillPanelProps & { heading: RefObject<HTMLHeadingElement>; sheet?: boolean }) {
-  // Opening puts focus here: after Enter on the chart, the ring the app gives keyboard focus shows where it is
+  // Opening puts focus here: after Enter on the chart, the ring the app gives keyboard focus shows where it is. It
+  // hugs the heading, 3 px under the eyebrow's last line: its 2 px fall in that gap, never across the eyebrow's
+  // words. 2 px of padding each side, which the margin takes back, keep it as far off the heading's words at the sides
+  // as before; above and below them it's 2 px nearer
   const title = (
     <h2
       ref={heading}
       tabIndex={-1}
       className={cn(
-        'mt-px break-words rounded-token-sm text-base font-semibold text-text outline-none',
-        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+        '-mx-0.5 mt-[3px] break-words rounded-token-sm px-0.5 text-base font-semibold text-text outline-none',
+        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent',
       )}
     >
       {when}
