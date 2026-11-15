@@ -60,7 +60,8 @@ class ServiceBudget:
     # Over the SLOs with requests in the last hour; None when none had any: no rate, not zero.
     max_burn_rate: float | None
     avg_burn_rate: float | None
-    # The SLO with the least budget left: it sets the zone and the forecast.
+    # The SLO with the least budget left: it sets the zone and the forecast, and its burn is what a freeze
+    # quotes. Two with the same least left: the one made first (summarize).
     tightest_slo_id: str
     tightest_burn_rate: float | None
     window_days: int
@@ -85,7 +86,9 @@ class ServiceBudget:
 def summarize(
     slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
 ) -> dict[str, ServiceBudget]:
-    """Per-service budgets from SLO budgets, from those that can drive a zone."""
+    """Per-service budgets from SLO budgets, from those that can drive a zone. When two SLOs of a service
+    tie for the least budget left, the tightest is the first of them in ``slos``: the one made first, as
+    the store lists SLOs oldest first, so the SLO a freeze or warning names doesn't change from run to run."""
     by_service: dict[str, list[tuple[SloDefinition, SloBudget]]] = {}
     for slo in slos:
         budget = budgets.get(slo.id)

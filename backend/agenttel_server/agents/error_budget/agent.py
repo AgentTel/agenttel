@@ -726,8 +726,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "zone": zone,
                 "avg_budget_remaining": avg_remaining,
                 "min_budget_remaining": min_remaining,
-                # The SLO with that least budget left
+                # The SLO with that least budget left, and its own burn
                 "tightest_slo_id": summary.get("tightest_slo_id"),
+                "tightest_burn_rate": burn_or_none(summary.get("tightest_burn_rate")),
                 "avg_burn_rate": burn_or_none(summary.get("avg_burn_rate")),
                 "max_burn_rate": max_burn,
                 "needs_freeze": needs_freeze,
@@ -848,6 +849,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             # freeze named, so it's listed where the freeze is (_lift).
             tightest = assessment.get("tightest_slo_id")
             named: dict[str, object] = {"slo_id": tightest} if isinstance(tightest, str) and tightest else {}
+            # The burn beside that budget is that SLO's too: a freeze quotes it ("burning at 3.1× over the
+            # last hour") and a warning carries it, never another SLO's that burns faster. An assessment that
+            # names no SLO keeps the service's fastest.
+            burn = (
+                burn_or_none(assessment.get("tightest_burn_rate"))
+                if named and "tightest_burn_rate" in assessment else max_burn
+            )
 
             # --- Deployment freeze enforcement (red zone, <10%) ---
             # Only on the budgets' own red, whatever an LLM said. Not while a freeze request is
@@ -874,7 +882,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "service": svc,
                             "zone": zone,
                             "budget_remaining": min_remaining,
-                            "burn_rate": max_burn,
+                            "burn_rate": burn,
                             "sustained_cycles": count,
                             "reasoning": reasoning,
                             "forecast": svc_forecast,
@@ -927,7 +935,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "zone": zone,
                         "severity": severity,
                         "budget_remaining": min_remaining,
-                        "burn_rate": max_burn,
+                        "burn_rate": burn,
                         "recommendation": recommendation,
                         "reasoning": reasoning,
                         "forecast": svc_forecast,

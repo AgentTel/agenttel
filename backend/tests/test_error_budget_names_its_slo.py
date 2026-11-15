@@ -3,6 +3,8 @@
     a service's budget ──▶ its tightest SLO's (summarize) ──▶ a warning and a freeze quote it
         └─▶ their params carry that SLO's slo_id, and so does every row of theirs: an SLO's drill-down
             reads input_data.slo_id and leaves out a row that names another SLO
+        └─▶ the burn a freeze quotes, and a warning carries, is that SLO's, not another's that burns faster;
+            two SLOs with the same least left: the one made first
     a lift by itself ──▶ quotes it too, but names the SLO its freeze named (freeze_slo), whichever has the
                          least left by then: asked, approved, run or only recorded. A freeze that named
                          none: the tightest now
@@ -228,6 +230,86 @@ async def test_a_freeze_asked_of_a_person_names_its_slo_from_the_ask_to_the_run(
     assert sorted((row.status, row.input_data["slo_id"]) for row in rows) == [
         ("approved", tight.id), ("executed", tight.id), ("pending_approval", tight.id),
     ]
+
+
+async def _burning(slo: SloDefinition, remaining: float, burn: float | None) -> None:
+    """``_left``'s budget, burning at ``burn`` over the last hour (None: no requests in it)."""
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=remaining, burn_rate=burn, bad=(1 - remaining) * 100, total=100_000.0,
+        allowed_bad=100.0,
+    ))
+
+
+async def _two_burning(tight_first: bool, tight_burn: float | None) -> tuple[SloDefinition, SloDefinition]:
+    """``_two``'s SLOs at 5% and 90% left, the one with 90% burning faster: 8× over the last hour."""
+    tight, loose = await _two(tight_first, 0.05, 0.9)
+    await _burning(tight, 0.05, tight_burn)
+    await _burning(loose, 0.9, 8.0)
+    return tight, loose
+
+
+@either_order
+@pytest.mark.parametrize(("tight_burn", "words"), [
+    (3.1, "burning at 3.1× over the last hour"),
+    (None, "with no requests in the last hour"),
+], ids=["burning", "no-requests"])
+async def test_a_freeze_quotes_the_burn_of_the_slo_whose_budget_it_quotes(tight_first, tight_burn, words):
+    """Checkout availability has 5% left at 3.1×, checkout latency 90% at 8×: the freeze quotes availability's
+    budget and names it, so the burn beside it is availability's, not latency's faster one."""
+    tight, _ = await _two_burning(tight_first, tight_burn)
+    agent = _agent("auto-approve")
+
+    for _ in range(2):
+        await _cycle(agent)
+
+    [freeze] = await _rows("enforce_deployment_freeze")
+    assert (freeze.input_data["slo_id"], freeze.input_data["burn_rate"]) == (tight.id, tight_burn)
+    assert freeze.description == f"Its budget is down to 5.0% left, {words}. No deploys until it's back above 15%."
+
+
+@either_order
+async def test_a_freeze_asked_of_a_person_quotes_its_slos_burn_on_its_card_and_once_run(tight_first, registered):
+    """The card in Decisions lists the request's burn_rate; approved and run, the freeze's row quotes it."""
+    tight, _ = await _two_burning(tight_first, 3.1)
+
+    for _ in range(2):
+        await _cycle(registered)
+    [request] = await _requests("pending")
+    assert request.params["burn_rate"] == 3.1
+    await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    rows = await _rows("enforce_deployment_freeze")
+    assert {row.input_data["burn_rate"] for row in rows} == {3.1}
+    [run] = [row for row in rows if row.status == "executed"]
+    assert run.description == "Its budget is down to 5.0% left, burning at 3.1× over the last hour. No deploys until it's back above 15%."
+
+
+@either_order
+async def test_a_budget_warning_carries_the_burn_of_the_slo_it_names(tight_first):
+    tight, loose = await _two(tight_first, 0.166, 0.9)
+    await _burning(tight, 0.166, 1.2)
+    await _burning(loose, 0.9, 8.0)
+    agent = _agent("auto-approve")
+
+    for _ in range(2):  # warning_sustained_cycles
+        await _cycle(agent)
+
+    [row] = await _rows("budget_warning")
+    assert (row.input_data["slo_id"], row.input_data["burn_rate"]) == (tight.id, 1.2)
+
+
+async def test_two_slos_with_the_same_least_left_name_the_one_made_first():
+    """A tie keeps one choice from run to run: the SLO the store lists first, the one made first."""
+    first, second = await _slo(), await _slo()
+    await _burning(first, 0.05, 3.1)
+    await _burning(second, 0.05, 8.0)
+    agent = _agent("auto-approve")
+
+    for _ in range(2):
+        await _cycle(agent)
+
+    [freeze] = await _rows("enforce_deployment_freeze")
+    assert (freeze.input_data["slo_id"], freeze.input_data["burn_rate"]) == (first.id, 3.1)
 
 
 @either_order
