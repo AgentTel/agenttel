@@ -1,4 +1,4 @@
-import { isDecision, type AuditEntryInfo } from '@/api/client'
+import { auditLabel, isDecision, type AuditEntryInfo } from '@/api/client'
 import { ACTIVITY_LIMIT, type DrillActivity, type DrillChanges } from '@/hooks/useDrillContext'
 import { clockText, spanEnds } from '@/lib/drill'
 import {
@@ -33,18 +33,23 @@ const HOUR = 60 * MINUTE
 const CORRECTION_ROWS = new Set(['correction_window_created', 'correction_window_removed'])
 
 /**
- * An audit row as the service page has it: who, then what they did. A correction's reads its reason after the
- * label ("Added a correction window: payment-gateway outage"): the panel shows only this SLO's, so naming it
- * again says nothing.
+ * An audit row as the service page has it: who, then what they did ("Raised a burn-rate alert: …"). A row the agent
+ * page has words of its own for (auditLabel) reads those, as that page's row does, since its description only says
+ * them again after the label: a request closed and why ("Closed the freeze request: budget recovered"), and a lift
+ * a person approved, by them. A correction's reads its reason after the label ("Added a correction window:
+ * payment-gateway outage"): the panel shows only this SLO's, so naming it again says nothing.
  */
 function AuditText({ entry }: { entry: AuditEntryInfo }) {
+  const label = auditLabel(entry)
+  // Its own words; for any other row auditLabel gives the API's label, which the row reads before its description
+  const own = label && label !== entry.action_label ? label : null
   const reason = CORRECTION_ROWS.has(entry.action_type) ? entry.input_data?.reason : undefined
   const what = entry.action_label && typeof reason === 'string' && reason ? reason : entry.description
   return (
     <>
       <b className="font-medium text-text">{entry.actor_label ?? entry.agent_id}</b> ·{' '}
       {/* A person's decision says it all in its label; its description only says it again */}
-      {entry.action_label && isDecision(entry) ? entry.action_label : `${entry.action_label ? `${entry.action_label}: ` : ''}${what}`}
+      {own ?? (entry.action_label && isDecision(entry) ? entry.action_label : `${entry.action_label ? `${entry.action_label}: ` : ''}${what}`)}
     </>
   )
 }

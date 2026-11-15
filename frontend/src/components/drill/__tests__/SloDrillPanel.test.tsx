@@ -1560,6 +1560,52 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('a request closed, or a lift a person approved, reads as the agent page’s row does, not its label and then the same again', async () => {
+    const from = at(12, 14, 30)
+    const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        activity: [
+          // As the approval workflow records a close (platform/approval.py), naming its request's SLO
+          auditRow('freeze-closed', at(12, 14, 50), {
+            ...budgetAgent,
+            action_type: 'close_freeze_request',
+            action_label: 'Closed a freeze request',
+            description: 'Closed the freeze request on checkout: budget recovered',
+            input_data: { service: 'checkout', approval_id: 'ap-1', slo_id: paymentsSlo.id },
+            output_data: { approval_id: 'ap-1', closed_reason: 'budget recovered' },
+          }),
+          auditRow('lift-closed', at(12, 15, 5), {
+            ...budgetAgent,
+            action_type: 'close_lift_request',
+            action_label: 'Closed a request to lift a freeze',
+            description: 'Closed the request to lift the freeze on checkout: freeze already ended',
+            input_data: { service: 'checkout', approval_id: 'ap-2' },
+            output_data: { approval_id: 'ap-2', closed_reason: 'freeze already ended' },
+          }),
+          // The run of a lift the agent asked about, once a person approved it
+          auditRow('lifted', at(12, 15, 20), {
+            ...budgetAgent,
+            action_type: 'lift_deploy_freeze',
+            action_label: 'Lifted a freeze',
+            approved_by: 'priya',
+            description: 'Lifted the deployment freeze on checkout: approved by priya.',
+            input_data: { service: 'checkout', freeze_id: 'f1' },
+            output_data: { service: 'checkout', freeze_active: false },
+          }),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/approved by priya/)
+    expect(timedRows('What the agents did')).toEqual([
+      '14:50 | Error Budget agent · Closed the freeze request: budget recovered',
+      '15:05 | Error Budget agent · Closed the request to lift the freeze on checkout: freeze already ended',
+      '15:20 | Error Budget agent · Lifted the deployment freeze on checkout: approved by priya.',
+    ])
+  })
+
   it('L: an alert with a 72-hour window says so in days, as a length does', async () => {
     const from = at(12, 15)
     serveDrill(api, {
