@@ -38,7 +38,8 @@ from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
-# handler(params, context, service) -> {"success": bool, "message": str, "details"?: dict}
+# handler(params, context, service) -> {"success": bool, "message": str, "details"?: dict, "slo_id"?: str},
+# slo_id: the SLO it created (create_slo), which its rows name (_execute_action)
 ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 
 _HANDLERS: dict[str, ActionHandler] = {}
@@ -111,7 +112,8 @@ def _blank(value: object) -> bool:
 
 
 async def run_action(action: AgentAction) -> AgentAction:
-    """Run an approved gate action through its handler, in the current tenant."""
+    """Run an approved gate action through its handler, in the current tenant. One that created an SLO
+    names it in its params from then on, so the person's row of its approval names it too (approval.py)."""
     context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id=action.agent_id)
     result = await _execute_action(
         action.id, action.action_type, action.agent_id, action.params, context,
@@ -120,6 +122,8 @@ async def run_action(action: AgentAction) -> AgentAction:
     action.status = "executed" if result["success"] else "failed"
     action.result = result["message"]
     action.executed_at = datetime.now(timezone.utc)
+    if "slo_id" in result:
+        action.params = {**action.params, "slo_id": result["slo_id"]}
     return action
 
 
@@ -329,10 +333,14 @@ async def _execute_action(
     description: str,
     service: str = "",
 ) -> dict:
-    """Execute an action and log it."""
+    """Execute an action and log it. A handler that created an SLO says which (``slo_id``): the row names
+    it where a row about an SLO does (input_data.slo_id, which an SLO's drill-down reads), so it's listed on
+    that SLO's chart and no other, though the params couldn't name an SLO that wasn't there yet. The result
+    carries it too, for the person's row when a person approved it (``run_action``)."""
     from agenttel_server.platform.audit import audit_logger
 
     result = {"action_id": action_id, "action_type": action_type, "success": True, "message": ""}
+    created: dict[str, object] = {}
 
     try:
         # Execute the actual action based on type
@@ -340,6 +348,9 @@ async def _execute_action(
         result["success"] = exec_result.get("success", True)
         result["message"] = exec_result.get("message", f"Action {action_type} executed successfully")
         result["details"] = exec_result.get("details", {})
+        slo_id = exec_result.get("slo_id")
+        if result["success"] and isinstance(slo_id, str) and slo_id and not params.get("slo_id"):
+            created = {"slo_id": slo_id}
     except Exception as exc:
         result["success"] = False
         result["message"] = ACTION_FAILED_MESSAGE
@@ -351,7 +362,7 @@ async def _execute_action(
             agent_id=agent_id,
             action_type=action_type,
             description=description,
-            input_data=params,
+            input_data={**params, **created},
             output_data=result,
             status="executed" if result["success"] else "failed",
             person=context.person or None,
@@ -359,7 +370,7 @@ async def _execute_action(
     except Exception:
         logger.debug("Audit logging failed", exc_info=True)
 
-    return result
+    return {**result, **created}
 
 
 async def _do_execute(

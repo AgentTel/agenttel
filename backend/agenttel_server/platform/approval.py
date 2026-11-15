@@ -6,7 +6,8 @@
                               the params its type needs; one saved without them, as before requests
                               carried params, fails without running
                               └─► execution_status / execution_result on the request
-                          └─► a decision row, the person's; run_logged says whether the run wrote its own
+                          └─► a decision row, the person's; run_logged says whether the run wrote its own.
+                              It names an SLO the run created, as the run's row does (actions.run_action)
     person rejects  ──► resolve: pending → rejected; nothing runs; a decision row, the person's
 
 Agents register their executor (``register_executor``), with their name and what each of their
@@ -168,20 +169,22 @@ class ApprovalWorkflow:
 
         logger.info("Approval %s %s by %s", request_id, request.status.value, decision.decided_by)
         output: dict[str, object] = {"approval_id": request.id, "comment": decision.comment}
+        named: dict[str, object] = {}
         if decision.approved:
-            request, run_logged, missing = await self._run(request)
+            request, run_logged, missing, named = await self._run(request)
             # False: the run wrote no row of its own, so this row is its only record
             # (the activity counts read it as the run: audit_facts.stands_in_for_run).
             output["run_logged"] = run_logged
             if missing:  # why it didn't run: the params its type needs that the request hasn't got
                 output["missing_params"] = missing
         output.update(execution_status=request.execution_status, execution_result=request.execution_result)
-        # The person's row (they decided), filed under the agent that asked, so its Activity has it
+        # The person's row (they decided), filed under the agent that asked, so its Activity has it. It names
+        # the SLO the run created, as the run's own row does, so the two are listed on that SLO's drill-down.
         await audit_logger.log_action(
             agent_id=request.agent_id,
             action_type=request.action_type,
             description=f"{'Approved' if decision.approved else 'Rejected'} by {decision.decided_by}: {request.description}",
-            input_data=request.params,
+            input_data={**request.params, **named},
             output_data=output,
             status=request.status.value,
             person=decision.decided_by,
@@ -202,19 +205,21 @@ class ApprovalWorkflow:
         )
         return request
 
-    async def _run(self, request: ApprovalRequest) -> tuple[ApprovalRequest, bool, list[str]]:
+    async def _run(self, request: ApprovalRequest) -> tuple[ApprovalRequest, bool, list[str], dict[str, object]]:
         """Run an approved request's action through its agent and record the outcome.
 
         Also returns whether the run wrote an audit row of its own: False when there's no
-        executor, or the executor wrote nothing (it raised, or returned without logging); and the
+        executor, or the executor wrote nothing (it raised, or returned without logging); the
         params its type needs that the request hasn't got: its handler's (actions.missing_params) and
         its agent's. A request without them isn't run, as one saved before requests carried params:
         its freeze would go on a service with no name. It fails as an action that raises does, and
-        nothing asks again because of it: an agent asks anew with a request of its own.
+        nothing asks again because of it: an agent asks anew with a request of its own. And the SLO
+        the run named that the request couldn't, one it created (actions.run_action), as {"slo_id": ...}.
         """
         executor = _EXECUTORS.get(request.agent_id)
         run_logged = False
         missing: list[str] = []
+        named: dict[str, object] = {}
         action = AgentAction(
             id=request.action_id,
             agent_id=request.agent_id,
@@ -241,6 +246,9 @@ class ApprovalWorkflow:
                     done = await executor(action)
                     outcome = "executed" if done.status == "executed" else "failed"
                     result = done.result or ""
+                    created = done.params.get("slo_id")
+                    if outcome == "executed" and isinstance(created, str) and created and not request.params.get("slo_id"):
+                        named = {"slo_id": created}
                 except Exception:
                     logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
                     outcome, result = "failed", ACTION_FAILED_MESSAGE
@@ -250,7 +258,7 @@ class ApprovalWorkflow:
         await storage.record_approval_execution(request.id, outcome, result, executed_at)
         return request.model_copy(update={
             "execution_status": outcome, "execution_result": result, "executed_at": executed_at,
-        }), run_logged, missing
+        }), run_logged, missing, named
 
     async def list_pending(self) -> list[ApprovalRequest]:
         return await storage.list_approvals(status="pending")
