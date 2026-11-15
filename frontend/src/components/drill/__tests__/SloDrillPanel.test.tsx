@@ -1606,6 +1606,66 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('a close only recorded, and the SLO the gate created, read their label alone, as the agent page’s rows do; a proposal keeps its description', async () => {
+    const from = at(12, 14, 30)
+    const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
+    // Under record-only the gate writes the action's own row, outcome skipped, with its params and nothing closed (platform/actions.py)
+    const recorded = { status: 'skipped', outcome: 'skipped' as const, output_data: { action_id: 'act-1', result: "Recorded only: the agent's policy is record-only, so nothing was done" } }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        activity: [
+          auditRow('freeze-close-recorded', at(12, 14, 40), {
+            ...budgetAgent,
+            ...recorded,
+            action_type: 'close_freeze_request',
+            action_label: 'Would have closed a freeze request',
+            description: 'Close the freeze request on checkout: budget recovered',
+            input_data: { service: 'checkout', approval_id: 'ap-1', closed_reason: 'budget recovered', slo_id: paymentsSlo.id },
+          }),
+          auditRow('lift-close-recorded', at(12, 14, 50), {
+            ...budgetAgent,
+            ...recorded,
+            action_type: 'close_lift_request',
+            action_label: 'Would have closed a request to lift a freeze',
+            description: 'Close the request to lift the freeze on checkout: freeze already ended',
+            input_data: { service: 'checkout', approval_id: 'ap-2', closed_reason: 'freeze already ended' },
+          }),
+          // The gate's run names the SLO it created (platform/actions.py), so the row is on this SLO's panel alone
+          auditRow('created', at(12, 15), {
+            action_type: 'create_slo',
+            action_label: 'Created an SLO',
+            description: 'Create SLO: checkout-availability (99.5% availability) on checkout POST /payments',
+            input_data: { slo_name: 'checkout-availability', slo_type: 'availability', target: 0.995, service: 'checkout', slo_id: paymentsSlo.id },
+          }),
+          // Only recorded, it created nothing and names no SLO: what it would have created is in its description
+          auditRow('create-recorded', at(12, 15, 5), {
+            ...recorded,
+            action_type: 'create_slo',
+            action_label: 'Would have created an SLO',
+            description: 'Create SLO: checkout-latency (99% of requests under 800 ms) on checkout POST /payments',
+            input_data: { slo_name: 'checkout-latency', slo_type: 'latency', target: 800, service: 'checkout' },
+          }),
+          auditRow('proposed', at(12, 15, 10), {
+            action_type: 'propose_slo',
+            action_label: 'Proposed an SLO',
+            description: 'POST /refunds availability at 99.9%',
+            input_data: { service: 'checkout', operation: 'POST /refunds' },
+          }),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Proposed an SLO/)
+    expect(timedRows('What the agents did')).toEqual([
+      '14:40 | Error Budget agent · Would have closed a freeze request',
+      '14:50 | Error Budget agent · Would have closed a request to lift a freeze',
+      '15:00 | SLO agent · Created an SLO',
+      '15:05 | SLO agent · Would have created an SLO: Create SLO: checkout-latency (99% of requests under 800 ms) on checkout POST /payments',
+      '15:10 | SLO agent · Proposed an SLO: POST /refunds availability at 99.9%',
+    ])
+  })
+
   it('L: an alert with a 72-hour window says so in days, as a length does', async () => {
     const from = at(12, 15)
     serveDrill(api, {

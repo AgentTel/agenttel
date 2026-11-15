@@ -31,13 +31,27 @@ const HOUR = 60 * MINUTE
 
 /** A correction's rows: their descriptions say the label again and name the SLO ("Correction window for SLO …: {reason}"). */
 const CORRECTION_ROWS = new Set(['correction_window_created', 'correction_window_removed'])
+/** A request's close: a freeze request, or the agent's own request to lift a freeze. */
+const CLOSE_ROWS = new Set(['close_freeze_request', 'close_lift_request'])
+
+/**
+ * A row whose label says all its description does, as the agent page reads it: a close the agent only recorded,
+ * under record-only, which closed nothing ("Would have closed a freeze request"), and the SLO the gate created,
+ * which the row names, so it's on that SLO's panel alone ("Created an SLO"). A create that names no SLO made none
+ * (refused, failed or only recorded), and keeps the description that says which.
+ */
+function saidByLabel(entry: AuditEntryInfo): boolean {
+  if (entry.action_type === 'create_slo') return typeof entry.input_data?.slo_id === 'string'
+  return CLOSE_ROWS.has(entry.action_type) && entry.outcome === 'skipped'
+}
 
 /**
  * An audit row as the service page has it: who, then what they did ("Raised a burn-rate alert: …"). A row the agent
  * page has words of its own for (auditLabel) reads those, as that page's row does, since its description only says
  * them again after the label: a request closed and why ("Closed the freeze request: budget recovered"), and a lift
- * a person approved, by them. A correction's reads its reason after the label ("Added a correction window:
- * payment-gateway outage"): the panel shows only this SLO's, so naming it again says nothing.
+ * a person approved, by them. So does a row the agent page reads by its label alone (saidByLabel), and a person's
+ * decision. A correction's reads its reason after the label ("Added a correction window: payment-gateway outage"):
+ * the panel shows only this SLO's, so naming it again says nothing.
  */
 function AuditText({ entry }: { entry: AuditEntryInfo }) {
   const label = auditLabel(entry)
@@ -49,7 +63,10 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
     <>
       <b className="font-medium text-text">{entry.actor_label ?? entry.agent_id}</b> ·{' '}
       {/* A person's decision says it all in its label; its description only says it again */}
-      {own ?? (entry.action_label && isDecision(entry) ? entry.action_label : `${entry.action_label ? `${entry.action_label}: ` : ''}${what}`)}
+      {own ??
+        (entry.action_label && (isDecision(entry) || saidByLabel(entry))
+          ? entry.action_label
+          : `${entry.action_label ? `${entry.action_label}: ` : ''}${what}`)}
     </>
   )
 }
