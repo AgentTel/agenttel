@@ -30,6 +30,7 @@ import {
   IN_PROGRESS,
   NO_DATA,
   bucketAt,
+  bucketUnder,
   bucketsIn,
   chartBuckets,
   formatBucket,
@@ -122,8 +123,9 @@ type TimeChartPicking =
        * Called with a bucket's start and end when it's clicked, or when Enter is pressed on it; and with
        * the first bucket's start and the last one's end for a range, picked by a drag, a Shift-click on a
        * second bucket, or Shift and the arrow keys. Buckets start at `from`, one every `bucketMs`, and the
-       * last ends at `to`. A reading stands for the step up to it. On a touch screen a tap shows the
-       * tooltip and a second tap on the same bucket picks it.
+       * last ends at `to`. A reading stands for the step up to it. A pointer picks the bucket whose band
+       * holds it, which the tooltip there names. On a touch screen a tap shows the tooltip and a second tap
+       * on the same bucket picks it.
        */
       onSelect: (from: Date, to: Date) => void
       /** What the live region says of a bucket or a range after its time: "402 errors", "No data". */
@@ -367,10 +369,23 @@ export function tickCount(widthPx: number | undefined): number | undefined {
   return Math.max(2, Math.min(8, Math.floor(widthPx / PX_PER_TICK)))
 }
 
+/** How the chart is laid out and driven, beside what it draws. */
+export interface TimeChartLayout {
+  widthPx?: number
+  heightPx?: number
+  /**
+   * The chart puts the tooltip where it goes, not ECharts, which follows the pointer to the nearest point:
+   * a chart a reader picks on shows the bucket under the pointer, the one its band covers there. ECharts
+   * still snaps the tooltip to the nearest point, so each bucket with none, a gap, gets a point with no
+   * value at its own: the tooltip there reads "12 Nov 14:30 · No data", not another bucket's figures.
+   */
+  tipByBucket?: boolean
+}
+
 export function buildTimeChartOption(
   data: TimeChartData,
   palette: ChartPalette,
-  layout: { widthPx?: number; heightPx?: number } = {},
+  layout: TimeChartLayout = {},
 ): TimeChartOption {
   const from = toMs(data.from)
   const to = toMs(data.to)
@@ -517,6 +532,15 @@ export function buildTimeChartOption(
     }
   }
 
+  // The tooltip the chart puts on a bucket snaps to the nearest point any series has, which over a gap is
+  // another bucket's. A point with no value at each bucket that has none, drawn nowhere, keeps it on its own
+  if (layout.tipByBucket) {
+    const buckets = chartBuckets(data)
+    const held = new Set(allTimes.map(t => bucketUnder(buckets, t)))
+    const empty = buckets.filter((_, i) => !held.has(i))
+    if (empty.length) series.push({ id: 'gaps', type: 'line', data: empty.map((b): DataPt => [b.at, null]), showSymbol: false, silent: true })
+  }
+
   const tooltipFormatter = (raw: TooltipComponentFormatterCallbackParams): string => {
     const list = Array.isArray(raw) ? raw : [raw]
     const seen = new Set<string>()
@@ -592,6 +616,9 @@ export function buildTimeChartOption(
     },
     tooltip: {
       trigger: 'axis',
+      // Shown and hidden only by showTip and hideTip, the axis pointer with it. Left out otherwise: ECharts
+      // keeps a key that's there, even undefined, over its default
+      ...(layout.tipByBucket ? { triggerOn: 'none' as const } : {}),
       confine: true,
       backgroundColor: palette.surface,
       borderColor: palette.line,
@@ -703,7 +730,8 @@ interface PickingInput {
   figure: HTMLElement | null
   /** What the chart draws: the plot can move each time it changes. */
   option: TimeChartOption | null
-  series: TimeChartSeries[]
+  /** The buckets a reader picks, and a band covers: none on a chart that has neither. */
+  buckets: readonly ChartBucket[]
   from: number
   to: number
   bucketMs: number
@@ -723,7 +751,7 @@ function usePicking({
   label,
   figure,
   option,
-  series,
+  buckets,
   from,
   to,
   bucketMs,
@@ -752,11 +780,8 @@ function usePicking({
   const measured = useRef<{ plot: PlotBox; size: DrawnSize } | null>(null)
   // The bucket whose tooltip the keys show, by its point: none once the chart loses focus or a pointer takes over
   const tipAt = useRef<number | null>(null)
-
-  const buckets = useMemo(
-    () => (banded ? chartBuckets({ series, from, to, bucketMs, readings }) : []),
-    [banded, series, from, to, bucketMs, readings],
-  )
+  // Whether the pointer showed the tooltip, so leaving the plot puts it away
+  const pointerTip = useRef(false)
   const selFrom = selection ? toMs(selection.from) : null
   const selTo = selection ? toMs(selection.to) : null
   const selected = useMemo(
@@ -898,11 +923,47 @@ function usePicking({
     return [when, n > 1 ? bucketCount(n) : '', figures].filter(Boolean).join(', ')
   }
 
+  /** The tooltip on bucket i, at its point and at height y. */
+  const tipOn = (i: number, box: PlotBox, y: number) => {
+    if (chart && !chart.isDisposed()) chart.dispatchAction({ type: 'showTip', x: xOf(box, bucket(i).at), y })
+  }
+
+  /** The keys' tooltip, halfway up the plot: it goes back on its bucket when the plot moves. */
   const showTip = (i: number) => {
     const box = ensurePlot()
     if (!chart || chart.isDisposed() || !box) return
     tipAt.current = bucket(i).at
-    chart.dispatchAction({ type: 'showTip', x: xOf(box, bucket(i).at), y: (box.top + box.bottom) / 2 })
+    pointerTip.current = false
+    tipOn(i, box, (box.top + box.bottom) / 2)
+  }
+
+  /** The tooltip at the pointer: on the bucket whose band holds it, which a click there picks. */
+  const pointTip = (t: number, box: PlotBox, clientY: number) => {
+    if (!figure) return
+    tipAt.current = null
+    pointerTip.current = true
+    tipOn(bucketUnder(buckets, t), box, clientY - figure.getBoundingClientRect().top)
+  }
+
+  /** Puts away a tooltip the pointer showed. */
+  const dropPointerTip = () => {
+    if (!pointerTip.current) return
+    pointerTip.current = false
+    if (chart && !chart.isDisposed()) chart.dispatchAction({ type: 'hideTip' })
+  }
+
+  // A mouse over the plot has the tooltip, as with ECharts' own, but on the bucket under it rather than the
+  // nearest point; off the plot it has none. A touch has its tooltip from a tap, below.
+  const onPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'touch' || !buckets.length) return
+    const box = ensurePlot()
+    const t = box ? timeUnder(e.clientX, e.clientY, box, true) : null
+    if (box && t != null) pointTip(t, box, e.clientY)
+    else dropPointerTip()
+  }
+
+  const onPointerLeave = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.pointerType !== 'touch') dropPointerTip()
   }
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
@@ -914,7 +975,8 @@ function usePicking({
     if (!box || t0 == null) return
     gesture.current?.cancel()
     const id = e.pointerId
-    const down = bucketAt(buckets, t0)
+    // The bucket whose band holds the pointer, as for the drag's other end
+    const down = bucketUnder(buckets, t0)
 
     if (e.pointerType !== 'mouse') {
       // Tap only: a drag scrolls the page. The first tap on a bucket shows its tooltip; the second picks it.
@@ -930,6 +992,7 @@ function usePicking({
           commit(down, down)
         } else {
           lastTap.current = at
+          pointTip(t0, box, y0)
         }
       }
       const stop = () => {
@@ -946,7 +1009,7 @@ function usePicking({
     // A press shorter than one bucket is a click; a Shift-click grows the range from its start
     const base = e.shiftKey ? shiftBase() : null
     const pick = (t: number): [number, number] =>
-      Math.abs(t - t0) < bucketMs ? [base ?? down, down] : [down, bucketAt(buckets, t)]
+      Math.abs(t - t0) < bucketMs ? [base ?? down, down] : [down, bucketUnder(buckets, t)]
     const show = ([a, b]: [number, number]) => {
       const next = { a: bucket(a).at, b: bucket(b).at }
       setPending(prev => (prev && prev.a === next.a && prev.b === next.b ? prev : next))
@@ -1036,6 +1099,7 @@ function usePicking({
     if (gesture.current) return
     lastTap.current = null
     tipAt.current = null
+    pointerTip.current = false
     setPending(null)
     if (chart && !chart.isDisposed()) chart.dispatchAction({ type: 'hideTip' })
   }
@@ -1067,6 +1131,8 @@ function usePicking({
         'aria-label': `${label}. ${CHART_KEYS}`,
         tabIndex: 0,
         onPointerDown,
+        onPointerMove,
+        onPointerLeave,
         onKeyDown,
         onFocus,
         onBlur,
@@ -1127,6 +1193,16 @@ export function TimeChart({
   const [figure, setFigure] = useState<HTMLElement | null>(null)
   const widthPx = useWidth(figure)
   const empty = useMemo(() => !hasChartData({ series, from, to, bucketMs }), [series, from, to, bucketMs])
+  const start = toMs(from)
+  const end = toMs(to)
+  // The buckets a reader picks, and a band covers
+  const banded = !!onSelect || selection != null
+  const buckets = useMemo(
+    () => (banded ? chartBuckets({ series, from: start, to: end, bucketMs, readings }) : []),
+    [banded, series, start, end, bucketMs, readings],
+  )
+  // A chart a reader picks on has the tooltip on the bucket a click would pick
+  const tipByBucket = !!onSelect && buckets.length > 0
   const option = useMemo(
     () =>
       empty
@@ -1134,17 +1210,17 @@ export function TimeChart({
         : buildTimeChartOption(
             { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
             palette,
-            { widthPx, heightPx: height },
+            { widthPx, heightPx: height, tipByBucket },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height, tipByBucket],
   )
   const pick = usePicking({
     label,
     figure,
     option,
-    series,
-    from: toMs(from),
-    to: toMs(to),
+    buckets,
+    from: start,
+    to: end,
     bucketMs,
     readings,
     now,

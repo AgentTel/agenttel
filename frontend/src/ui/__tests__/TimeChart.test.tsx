@@ -16,7 +16,7 @@ import {
   type TimeChartProps,
   tickCount,
 } from '../TimeChart'
-import { bucketAt, bucketsIn, chartBuckets, formatBucket, rangeLabel, selectionLength, selectionText, spanText } from '../timeBuckets'
+import { bucketAt, bucketUnder, bucketsIn, chartBuckets, formatBucket, rangeLabel, selectionLength, selectionText, spanText } from '../timeBuckets'
 
 // The chart itself draws on a canvas jsdom doesn't have: capture the option instead, and hand the
 // component a stand-in for the ECharts instance whose plot is 40 to 520 px across, 12 to 160 px down
@@ -669,15 +669,73 @@ describe('picking a bucket or a range', () => {
     expect(band('fill')).toBeNull()
   })
 
-  it('a click picks the bucket the tooltip shows there: the one whose point is nearest', () => {
+  it('a click picks the bucket whose band holds the pointer, though the next one’s point is nearer', () => {
     const { chart, onSelect } = renderChart()
     click(chart, local(14, 32))
-    // 14:40 is nearer the 14:45 point
-    click(chart, local(14, 40))
+    // In the right half of 14:30's band, nearer the 14:45 point
+    click(chart, local(14, 44))
+    click(chart, local(14, 45))
+    // The last bucket runs to the plot's right edge
+    click(chart, TO)
     expect(picked(onSelect)).toEqual([
       [local(14, 30), local(14, 45)],
+      [local(14, 30), local(14, 45)],
       [local(14, 45), local(15)],
+      [local(15, 45), TO],
     ])
+  })
+
+  it('the tooltip under a mouse is on the bucket whose band holds it, the one a click there picks', () => {
+    const { chart } = renderChart()
+    // ECharts doesn't move it to the nearest point: the chart does
+    expect(last(charts.options).tooltip.triggerOn).toBe('none')
+    fireEvent.pointerMove(chart, mouse(local(14, 44)))
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(14, 30)), y: Y })
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { clientY: 120 }))
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(14, 45)), y: 120 })
+
+    // Off the plot, and off the chart, it's put away
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { clientY: 180 }))
+    expect(charts.actions.at(-1)).toEqual({ type: 'hideTip' })
+    fireEvent.pointerMove(chart, mouse(local(15, 10)))
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15)) })
+    fireEvent.pointerLeave(chart, mouse(local(15, 10)))
+    expect(charts.actions.at(-1)).toEqual({ type: 'hideTip' })
+
+    // The keys' tooltip stays while a mouse that showed none passes outside the plot; a finger shows none
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft')
+    const keys = charts.actions.length
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { clientY: 180 }))
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { pointerType: 'touch' }))
+    expect(charts.actions.slice(keys)).toEqual([])
+  })
+
+  it('over a bucket with no point, the tooltip stays on that bucket and has no data', () => {
+    // Nothing at 14:30 or 14:45; 15:00's point is a little late, in its own bucket still
+    const values = [5, 118, null, null, 41, 3, 2, 4]
+    const late = errorPoints(values).map(([t, v]): ChartPoint => [t === local(15) ? local(15, 2) : t, v])
+    renderChart({ series: [{ name: 'Errors', points: late }], describeSelection: errorsIn(values) })
+    const option = last(charts.options)
+    // ECharts snaps the tooltip to the nearest point: each gap has its own, with no value, drawn nowhere
+    expect(byId(option, 'gaps')).toMatchObject({ type: 'line', showSymbol: false, silent: true })
+    expect(byId(option, 'gaps').data).toEqual([
+      [local(14, 30), null],
+      [local(14, 45), null],
+    ])
+    expect(option.tooltip.formatter([{ seriesId: 'gaps', value: [local(14, 45), null], axisValue: local(14, 45) }])).toContain('12 Nov 14:45 · No data')
+  })
+
+  it('a chart that only explains keeps ECharts’ own tooltip', () => {
+    const gappy = [{ name: 'Errors', points: errorPoints([5, 118, null, null, 41, 3, 2, 4]) }]
+    renderChart({ onSelect: undefined, describeSelection: undefined, series: gappy })
+    expect(last(charts.options).tooltip).not.toHaveProperty('triggerOn')
+    expect(byId(last(charts.options), 'gaps')).toBeUndefined()
+    cleanup()
+    // A band from another chart's pick, with nothing to pick here
+    renderChart({ onSelect: undefined, describeSelection: undefined, series: gappy, selection: { from: local(14, 15), to: local(14, 30) } })
+    expect(last(charts.options).tooltip).not.toHaveProperty('triggerOn')
+    expect(byId(last(charts.options), 'gaps')).toBeUndefined()
   })
 
   it('the last bucket ends where the chart does, while it is still filling up', () => {
@@ -689,14 +747,15 @@ describe('picking a bucket or a range', () => {
 
   it('a drag picks whole buckets, with a label above the band while the mouse is down', () => {
     const { chart, onSelect, band } = renderChart()
-    fireEvent.pointerDown(chart, mouse(local(14, 17)))
-    fireEvent.pointerMove(window, mouse(local(14, 52)))
+    // Each end in the right half of its bucket's band: the band holds it, not the nearer next point's
+    fireEvent.pointerDown(chart, mouse(local(14, 28)))
+    fireEvent.pointerMove(window, mouse(local(14, 58)))
     expect(band('label')).toHaveTextContent('14:15 – 15:00 · 45 min')
     expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 15))}px`, width: `${xAt(local(15)) - xAt(local(14, 15))}px` })
     expect(band('strip')).toHaveStyle({ left: `${xAt(local(14, 15))}px`, height: '3px' })
     expect(onSelect).not.toHaveBeenCalled()
 
-    fireEvent.pointerUp(window, mouse(local(14, 52)))
+    fireEvent.pointerUp(window, mouse(local(14, 58)))
     expect(picked(onSelect)).toEqual([[local(14, 15), local(15)]])
     // Nothing is picked until the page says so
     expect(band('label')).toBeNull()
@@ -708,9 +767,9 @@ describe('picking a bucket or a range', () => {
     fireEvent.pointerDown(chart, mouse(local(14, 28)))
     fireEvent.pointerMove(window, mouse(local(14, 40)))
     expect(band('label')).toBeNull()
-    expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 30))}px` })
+    expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 15))}px` })
     fireEvent.pointerUp(window, mouse(local(14, 40)))
-    expect(picked(onSelect)).toEqual([[local(14, 30), local(14, 45)]])
+    expect(picked(onSelect)).toEqual([[local(14, 15), local(14, 30)]])
   })
 
   it('a drag goes either way, and past the plot it holds to the end', () => {
@@ -947,7 +1006,8 @@ describe('picking a bucket or a range', () => {
 
   it('on a touch screen a tap shows the tooltip, and a second tap on the same bucket picks it', () => {
     const { chart, onSelect, band } = renderChart()
-    tap(chart, local(14, 32))
+    tap(chart, local(14, 44))
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(14, 30)), y: Y })
     expect(onSelect).not.toHaveBeenCalled()
     tap(chart, local(14, 31))
     expect(picked(onSelect)).toEqual([[local(14, 30), local(14, 45)]])
@@ -1090,14 +1150,22 @@ describe('picking a bucket or a range', () => {
     )
     const chart = screen.getByRole('application')
     const x = (t: number) => 40 + ((t - local(12, 23)) / (now - local(12, 23))) * 480
-    fireEvent.pointerDown(chart, { clientX: x(local(14, 5)), clientY: Y, button: 0, pointerType: 'mouse' })
-    fireEvent.pointerUp(window, { clientX: x(local(14, 5)), clientY: Y, button: 0, pointerType: 'mouse' })
-    fireEvent.pointerDown(chart, { clientX: x(now), clientY: Y, button: 0, pointerType: 'mouse' })
-    fireEvent.pointerUp(window, { clientX: x(now), clientY: Y, button: 0, pointerType: 'mouse' })
+    const clickAt = (t: number) => {
+      fireEvent.pointerDown(chart, { clientX: x(t), clientY: Y, button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(window, { clientX: x(t), clientY: Y, button: 0, pointerType: 'mouse' })
+    }
+    // Its band runs from the reading before it: 13:55 is the 14:00 reading's, 14:05 the 15:00 one's
+    clickAt(local(13, 55))
+    clickAt(local(14, 5))
+    clickAt(now)
     expect(picked(onSelect)).toEqual([
       [local(13), local(14)],
+      [local(14), local(15)],
       [local(15), now],
     ])
+    // And the tooltip there is on that reading, at its point
+    fireEvent.pointerMove(chart, { clientX: x(local(14, 5)), clientY: Y, pointerType: 'mouse' })
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: x(local(15)), y: Y })
   })
 })
 
@@ -1125,6 +1193,21 @@ describe('chart buckets', () => {
     expect(chartBuckets({ ...base, bucketMs: 0 })).toEqual([])
     expect(chartBuckets({ ...base, to: FROM })).toEqual([])
     expect(chartBuckets({ ...base, bucketMs: 1 })).toEqual([])
+  })
+
+  it('finds the bucket whose span holds a time, holding to the ends', () => {
+    const buckets = chartBuckets(base)
+    expect(bucketUnder(buckets, local(14, 22))).toBe(1)
+    expect(bucketUnder(buckets, local(14, 30) - 1)).toBe(1)
+    expect(bucketUnder(buckets, local(14, 30))).toBe(2)
+    expect(bucketUnder(buckets, local(13))).toBe(0)
+    expect(bucketUnder(buckets, TO)).toBe(7)
+    expect(bucketUnder(buckets, local(17))).toBe(7)
+    expect(bucketUnder([], FROM)).toBe(-1)
+    // A reading's span runs from the reading before it
+    const readings = chartBuckets({ ...base, readings: true, from: local(12), to: local(15), bucketMs: 60 * MIN, series: [{ name: 'b', points: [[local(13), 1], [local(14), 1], [local(15), 1]] }] })
+    expect(bucketUnder(readings, local(13, 30))).toBe(1)
+    expect(bucketUnder(readings, local(12, 30))).toBe(0)
   })
 
   it('finds the bucket whose point is nearest, holding to the ends', () => {

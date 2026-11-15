@@ -1,8 +1,9 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
 
-// The SLO page's drill-down in a real browser, which lays the page out as jsdom can't. The API is answered
-// here (page.route), so no backend runs: a 99%-under-800 ms latency SLO on checkout's POST /checkout over
-// the last 7 days, in 1 h buckets. Sign-in is off, as /api/auth/status says.
+// The SLO page's drill-down in a real browser, which lays the page out and draws its charts as jsdom can't.
+// The API is answered here (page.route), so no backend runs: a 99%-under-800 ms latency SLO on checkout's
+// POST /checkout over the last 7 days, in 1 h buckets unless a test asks for wider ones. Sign-in is off,
+// as /api/auth/status says.
 
 const SLO_ID = 'slo-latency'
 const HOUR = 3_600_000
@@ -26,13 +27,20 @@ const slo = {
 
 const ok = (data: unknown) => ({ data, error: null, meta: { timestamp: new Date().toISOString() } })
 
-/** Hourly buckets over the last 7 days, with a slow afternoon three days ago whose p99 reaches 11 s. */
-function series(now: number) {
-  const from = Math.floor((now - 7 * DAY) / HOUR) * HOUR
-  const slow = Math.floor((now - 3 * DAY) / HOUR) * HOUR
+/**
+ * Buckets over the last 7 days, an hour each by default, with a slow afternoon three days ago whose p99 reaches 11 s.
+ * The buckets `idle` gives had no requests.
+ */
+function series(now: number, step = HOUR, idle: (start: number) => boolean = () => false) {
+  const from = Math.floor((now - 7 * DAY) / step) * step
+  const slow = Math.floor((now - 3 * DAY) / step) * step
   const buckets = []
-  for (let t = from; t < now; t += HOUR) {
-    const spike = t >= slow && t < slow + 3 * HOUR
+  for (let t = from; t < now; t += step) {
+    if (idle(t)) {
+      buckets.push({ start: new Date(t).toISOString(), total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null })
+      continue
+    }
+    const spike = t >= slow && t < slow + Math.max(3 * HOUR, step)
     const total = 2900
     const bad = spike ? 1200 : 12
     buckets.push({
@@ -49,7 +57,7 @@ function series(now: number) {
     slo_id: SLO_ID,
     from: new Date(from).toISOString(),
     to: new Date(now).toISOString(),
-    step_seconds: 3600,
+    step_seconds: step / 1000,
     as_of: new Date(now).toISOString(),
     resolution_seconds: 60,
     slo_updated_at: null,
@@ -67,7 +75,7 @@ function budgetHistory(now: number) {
 }
 
 /** The routes the SLO page reads; any other is a 404, as for a route this install doesn't have. */
-async function answerApi(page: Page) {
+async function answerApi(page: Page, step = HOUR, idle?: (start: number) => boolean) {
   await page.routeWebSocket(url => url.pathname.startsWith('/ws/'), () => {})
   // By the path's start: a glob would take the app's own modules under src/api/ too
   await page.route(url => url.pathname.startsWith('/api/'), async (route: Route) => {
@@ -84,7 +92,7 @@ async function answerApi(page: Page) {
         }),
       )
     }
-    if (path === `/api/slos/${SLO_ID}/series`) return json(ok(series(now)))
+    if (path === `/api/slos/${SLO_ID}/series`) return json(ok(series(now, step, idle)))
     if (path === `/api/slos/${SLO_ID}/budget-history`) return json(ok(budgetHistory(now)))
     if (path === `/api/slos/${SLO_ID}/status-history`) {
       const start = new Date(now - 7 * DAY).toISOString()
@@ -161,5 +169,88 @@ test.describe('the SLO page with a drill-down panel', () => {
     // And they stay there once they've been drawn at their new width
     await chartsSettled(page, 5)
     expect(await overflow()).toEqual([])
+  })
+
+  test('a press shades the bucket whose band holds the pointer, and the tooltip there names the bucket it opens', async ({ page }) => {
+    // 6 h buckets, wide enough to press in either half of one
+    await answerApi(page, 6 * HOUR)
+    await page.goto(`/slos/${SLO_ID}`)
+    await chartsSettled(page, 5)
+    const chart = page.getByRole('application', { name: /^Slow requests of / })
+    await chart.scrollIntoViewIfNeeded()
+    const box = await chart.boundingBox()
+    if (!box) throw new Error('the Slow requests chart has no box')
+    const y = box.y + box.height / 2
+    const band = chart.locator('[data-band="fill"]')
+
+    // Where one bucket's band is: a press shades it; Esc lets the press go without picking
+    await page.mouse.move(box.x + box.width / 2, y)
+    await page.mouse.down()
+    const slot = await band.boundingBox()
+    if (!slot) throw new Error('a press drew no band')
+    expect(slot.width).toBeGreaterThan(8)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect(band).toHaveCount(0)
+
+    // In the right half of that band, where the next bucket's point is nearer. \s, as the drill's dates can
+    // have no-break spaces
+    const x = slot.x + slot.width * 0.8
+    await page.mouse.move(x, y)
+    const tip = chart.getByText(/^\d{1,2}\s[A-Z][a-z]{2}\s\d\d:\d\d\s–\s\d\d:\d\d$/)
+    await expect(tip).toBeVisible()
+    const named = await tip.textContent()
+
+    // Off the plot, over the y axis's labels, the tooltip goes, and off the chart; back over the band, it's
+    // back. Before the click, whose panel takes focus from the chart, which puts it away too
+    await page.mouse.move(box.x + 2, y)
+    await expect(tip).toBeHidden()
+    await page.mouse.move(x, y)
+    await expect(tip).toBeVisible()
+    await page.mouse.move(box.x - 40, y)
+    await expect(tip).toBeHidden()
+    await page.mouse.move(x, y)
+    await expect(tip).toBeVisible()
+
+    await page.mouse.down()
+    expect(await band.boundingBox()).toEqual(slot)
+    await page.mouse.up()
+    await expect(page.getByRole('complementary', { name: `Slow requests, ${named}` })).toBeVisible()
+  })
+
+  test('over a bucket with no requests, the tooltip names that bucket, the one a click there opens', async ({ page }) => {
+    // 6 h buckets, three in a row with no requests two days ago
+    const step = 6 * HOUR
+    const idle = Math.floor((Date.now() - 2 * DAY) / step) * step
+    await answerApi(page, step, t => t >= idle && t < idle + 3 * step)
+    // Open on the bucket before them, whose band shows where they are
+    const iso = (t: number) => new Date(t).toISOString()
+    await page.goto(`/slos/${SLO_ID}?from=now-7d&to=now&drill=slow&dfrom=${iso(idle - step)}&dto=${iso(idle)}`)
+    // As long as the charts take: on a dev server that hasn't built the page yet, it's a while
+    await expect(page.getByRole('complementary', { name: /^Slow requests, / })).toBeVisible({ timeout: 15_000 })
+    await chartsSettled(page, 5)
+    const chart = page.getByRole('application', { name: /^Slow requests of / })
+    await chart.scrollIntoViewIfNeeded()
+    const band = chart.locator('[data-band="fill"]')
+    const tip = chart.getByText(/\s·\sNo data$/)
+
+    for (const k of [0, 1, 2]) {
+      // In the right part of the bucket after the band, nearer the next bucket's point than its own, once
+      // the page has done moving after the last click
+      await chartsSettled(page, 5)
+      const slot = await band.boundingBox()
+      if (!slot) throw new Error('no band on the picked bucket')
+      const x = slot.x + slot.width * 1.8
+      const y = slot.y + slot.height / 2
+      await page.mouse.move(x, y)
+      await expect(tip).toBeVisible()
+      const when = ((await tip.textContent()) ?? '').replace(/\s·\sNo data$/, '')
+
+      // A click there opens that bucket, at the time the tooltip gave
+      await page.mouse.click(x, y)
+      await expect.poll(() => Date.parse(new URL(page.url()).searchParams.get('dfrom') ?? '')).toBe(idle + k * step)
+      const name = new RegExp(`^Slow requests, ${when.replace(/\s+/g, '\\s')}\\s–`)
+      await expect(page.getByRole('complementary', { name })).toBeVisible()
+    }
   })
 })

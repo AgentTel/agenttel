@@ -1,6 +1,6 @@
 /**
- * A time chart's buckets, for picking one or a range: where each starts and ends, which one a time
- * on the axis is nearest, and how a bucket or a range reads.
+ * A time chart's buckets, for picking one or a range: where each starts and ends, which one holds a time
+ * on the axis and which one's point is nearest it, and how a bucket or a range reads.
  */
 import dayjs from 'dayjs'
 import { DATE_FORMAT, datedFormat, daySpan, lengthWords } from '@/lib/drillWords'
@@ -78,7 +78,7 @@ export function chartBuckets({
   })
 }
 
-/** The bucket whose point is nearest `t`: the one the tooltip shows there. -1 without buckets. */
+/** The bucket whose point is nearest `t`: how a bucket's point, which the keys and a pick hold on to, finds its bucket. -1 without buckets. */
 export function bucketAt(buckets: readonly ChartBucket[], t: number): number {
   let lo = 0
   let hi = buckets.length - 1
@@ -92,6 +92,28 @@ export function bucketAt(buckets: readonly ChartBucket[], t: number): number {
   const after = buckets[lo] as ChartBucket
   const before = buckets[lo - 1]
   return before && t - before.at <= after.at - t ? lo - 1 : lo
+}
+
+/**
+ * The bucket whose span [from, to) holds `t`: the one its band covers there, so the one a pointer picks and
+ * the tooltip names. A time before the first bucket is the first's, and the last runs to the chart's end.
+ * -1 without buckets.
+ *
+ *     |-------|-------|-------|----|
+ *     x(0)    x(1)  ^ x(2)    x(3) to
+ *                   t is in bucket 1, though x(2) is nearer
+ */
+export function bucketUnder(buckets: readonly ChartBucket[], t: number): number {
+  let lo = 0
+  let hi = buckets.length - 1
+  if (hi < 0) return -1
+  // The last bucket that starts at or before t
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if ((buckets[mid] as ChartBucket).from <= t) lo = mid
+    else hi = mid - 1
+  }
+  return lo
 }
 
 /** The first and last buckets that overlap [from, to), or null when none does. */
