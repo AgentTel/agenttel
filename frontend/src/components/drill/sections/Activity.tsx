@@ -37,14 +37,35 @@ const CLOSE_ROWS = new Set(['close_freeze_request', 'close_lift_request'])
 const CREATE_ROWS = new Set(['create_slo', 'accept_slo_proposal'])
 
 /**
- * A row whose label says all its description does, as the agent page reads it: a close the agent only recorded,
- * under record-only, which closed nothing ("Would have closed a freeze request"), and an SLO created, by the gate or
- * by accepting a proposal, which the row names, so it's on that SLO's panel alone ("Created an SLO", "Accepted an
- * SLO proposal"). A create that names no SLO made none (refused, failed or only recorded), and keeps the description
- * that says which; so does an accept from before accepts named their SLO, which is on each SLO's panel of the service.
+ * Of the rows of a lift, the Error Budget agent's own that read its notice, which quotes the budget it was decided on
+ * (input_data.budget_remaining): done (by itself, or once a person approved it under a policy that asks), the
+ * notice's body; only recorded, refused by its policy, or run once the freeze had ended, so lifting nothing, its first
+ * sentence. That last one fails, as one whose run raised before it lifted does, but only it says the freeze isn't on
+ * (output_data.freeze_active): the other reads the question it's decided with ("Lift the deployment freeze on
+ * checkout?"), as its ask under a policy that asks does. Older rows of the same kinds, from before they read the
+ * notice, have those fields too, and read their label alone as well. A lift by hand, and an override's run, quote no
+ * budget. A person's decision on one reads its label alone anyway.
+ */
+function ownLift(entry: AuditEntryInfo): boolean {
+  if (typeof entry.input_data?.budget_remaining !== 'number') return false
+  if (entry.outcome === 'failed') return entry.output_data?.freeze_active === false
+  return entry.outcome === 'executed' || entry.outcome === 'skipped' || entry.outcome === 'denied'
+}
+
+/**
+ * A row the panel reads by its label alone, as the agent page reads it. Some say all their description does: a close
+ * the agent only recorded, under record-only, which closed nothing ("Would have closed a freeze request"), and an SLO
+ * created, by the gate or by accepting a proposal, which the row names, so it's on that SLO's panel alone ("Created an
+ * SLO", "Accepted an SLO proposal"). A create that names no SLO made none (refused, failed or only recorded), and keeps
+ * the description that says which; so does an accept from before accepts named their SLO, which is on each SLO's
+ * panel of the service. The agent's own lift (ownLift), done, only recorded, refused or lifting nothing, reads "Lifted
+ * a freeze" ("Would have lifted a freeze", "Tried to lift a freeze"): its notice's "Its budget is back to 18.4% left."
+ * follows a title naming the service in the bell, but here reads as this SLO's, though it's the service's least budget
+ * left, and the SLO the row names, its freeze's, can have more.
  */
 function saidByLabel(entry: AuditEntryInfo): boolean {
   if (CREATE_ROWS.has(entry.action_type)) return typeof entry.input_data?.slo_id === 'string'
+  if (entry.action_type === 'lift_deployment_freeze') return ownLift(entry)
   return CLOSE_ROWS.has(entry.action_type) && entry.outcome === 'skipped'
 }
 

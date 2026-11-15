@@ -1865,6 +1865,138 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('the agent’s own lift reads its label alone, done, recorded, refused or lifting nothing; other lifts keep their words', async () => {
+    const from = at(12, 14, 30)
+    const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
+    // The budget the agent's own lift was decided on, naming the SLO its freeze named (error_budget/agent.py, _lift)
+    const decided = { service: 'checkout', zone: 'orange', budget_remaining: 0.184, burn_rate: 0.6, slo_id: paymentsSlo.id }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        activity: [
+          // Only recorded, under record-only (BaseAgent.record_only): its notice's first sentence
+          auditRow('recorded-lift', at(12, 14, 35), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Would have lifted a freeze',
+            status: 'skipped',
+            outcome: 'skipped',
+            description: 'Its budget is back to 18.4% left.',
+            input_data: decided,
+            output_data: { action_id: 'act-1', result: "Recorded only: the agent's policy is record-only, so nothing was done" },
+          }),
+          // Refused by its policy (ErrorBudgetAgent.act, DENY): the notice's first sentence, as only recorded
+          auditRow('refused-lift', at(12, 14, 40), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Tried to lift a freeze',
+            status: 'denied',
+            outcome: 'denied',
+            outcome_detail: 'Denied by policy',
+            description: 'Its budget is back to 18.4% left.',
+            input_data: decided,
+            output_data: {},
+          }),
+          // Its run raised before it lifted (ErrorBudgetAgent.execute): the question it's decided with, and nothing
+          // in its output says the freeze isn't on
+          auditRow('raised-lift', at(12, 14, 45), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Tried to lift a freeze',
+            status: 'failed',
+            outcome: 'failed',
+            outcome_detail: 'The action failed',
+            description: 'Lift the deployment freeze on checkout?',
+            input_data: decided,
+            output_data: { result: 'The action failed' },
+          }),
+          // A person's lift by hand (api/error_budget.py, manual_unfreeze), naming no SLO
+          auditRow('hand-lift', at(12, 14, 50), {
+            agent_id: 'error-budget-agent',
+            actor_kind: 'person',
+            actor: 'sam',
+            actor_label: 'sam',
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by sam',
+            input_data: { note: null },
+          }),
+          // Its ask, under a policy that asks (ErrorBudgetAgent.act, REQUIRE_APPROVAL): the question
+          auditRow('asked-lift', at(12, 14, 55), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Asked to lift a freeze',
+            status: 'pending_approval',
+            outcome: 'pending',
+            outcome_detail: 'Waiting for approval',
+            description: 'Lift the deployment freeze on checkout?',
+            input_data: decided,
+            output_data: {},
+          }),
+          // An override's run, once a person approved it: the agent lifts the freeze, recorded as a lift with the
+          // override's words (error_budget/agent.py, _execute_override_freeze)
+          auditRow('override-lift', at(12, 15, 5), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            approved_by: 'priya',
+            description: 'Override freeze for checkout',
+            input_data: { service: 'checkout' },
+            output_data: { service: 'checkout', freeze_active: false, freeze_duration_started: iso(at(12, 13)) },
+          }),
+          // Its own lift run once a person approved it, under a policy that asks (platform/approval.py, _run): the
+          // same row as done by itself, with who approved it
+          auditRow('approved-own-lift', at(12, 15, 10), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            approved_by: 'priya',
+            description: 'Its budget is back to 18.4% left. Deploys can go ahead.',
+            input_data: decided,
+            output_data: { service: 'checkout', freeze_active: false, freeze_duration_started: iso(at(12, 13)) },
+          }),
+          // Its own lift that lifted nothing, the freeze already gone (handlers.py, execute_lift_freeze): the notice's
+          // first sentence, and its output says the freeze isn't on
+          auditRow('tried-lift', at(12, 15, 20), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Tried to lift a freeze',
+            status: 'failed',
+            outcome: 'failed',
+            outcome_detail: "checkout wasn't frozen",
+            description: 'Its budget is back to 18.4% left.',
+            input_data: decided,
+            output_data: { service: 'checkout', freeze_active: false, result: "checkout wasn't frozen" },
+          }),
+          // Done: as the agent records a lift of its own once it lifts (handlers.py, execute_lift_freeze), its
+          // notice's body
+          auditRow('own-lift', at(12, 15, 25), {
+            ...budgetAgent,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Its budget is back to 18.4% left. Deploys can go ahead.',
+            input_data: decided,
+            output_data: { service: 'checkout', freeze_active: false, freeze_duration_started: iso(at(12, 13)) },
+          }),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Manual unfreeze/)
+    // The notice's "Its budget" would read as this SLO's here, where it's the service's least budget left
+    expect(timedRows('What the agents did')).toEqual([
+      '14:35 | Error Budget agent · Would have lifted a freeze',
+      '14:40 | Error Budget agent · Tried to lift a freeze',
+      '14:45 | Error Budget agent · Tried to lift a freeze: Lift the deployment freeze on checkout?',
+      '14:50 | sam · Lifted a freeze: Manual unfreeze: checkout by sam',
+      '14:55 | Error Budget agent · Asked to lift a freeze: Lift the deployment freeze on checkout?',
+      '15:05 | Error Budget agent · Lifted a freeze: Override freeze for checkout',
+      '15:10 | Error Budget agent · Lifted a freeze',
+      '15:20 | Error Budget agent · Tried to lift a freeze',
+      '15:25 | Error Budget agent · Lifted a freeze',
+    ])
+  })
+
   it('a close only recorded, and the SLO the gate created, read their label alone, as the agent page’s rows do; a proposal keeps its description', async () => {
     const from = at(12, 14, 30)
     const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
