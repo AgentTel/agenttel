@@ -1,5 +1,6 @@
-import { afterEach, describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { toastDone, toastFailed } from '../toast'
@@ -187,5 +188,143 @@ describe('Toasts', () => {
     // Undo, inside the toast: the toast's text colour (the accent is 2.18:1 on the dark theme's light toast)
     const undo = screen.getByRole('button', { name: 'Undo' })
     expect(undo.className.split(' ')).toEqual(expect.arrayContaining([...ring, 'focus-visible:outline-offset-2', 'focus-visible:outline-current']))
+  })
+})
+
+describe('Toasts and the keyboard', () => {
+  // sonner's Alt+T puts focus on the toasts and holds them. Escape with focus in them is theirs: they go when their
+  // time is up, focus goes back where it was, and nothing on the page acts on it (the drill panel stays open)
+
+  /** A page with a button before the toasts in tab order. */
+  const page = () =>
+    render(
+      <ThemeProvider>
+        <button type="button">Copy link</button>
+        <Toasts />
+      </ThemeProvider>,
+    )
+  /** Puts up a toast while the clock is the test's own: sonner adds it on the next tick. */
+  const showNow = async (show: () => void) => {
+    act(() => {
+      show()
+    })
+    await act(() => vi.advanceTimersByTimeAsync(0))
+  }
+  const list = () => document.querySelector<HTMLElement>('[data-sonner-toaster]')
+  // The test's own clock, which runs on by itself too: user-event waits a tick after each key
+  const startClock = () => vi.useFakeTimers({ shouldAdvanceTime: true })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('add sonner’s key listener once, however often they draw, and keep its region’s name', async () => {
+    const add = vi.spyOn(document, 'addEventListener')
+    page()
+    await shown(() => toastDone('Link copied'), 'Link copied')
+    await shown(() => toastFailed("Couldn't copy the link"), "Couldn't copy the link")
+    // sonner made a new hotkey each time it drew, and added its listener again with it: after the page's own
+    expect(add.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(1)
+    expect(screen.getByRole('region', { name: 'Notifications alt+T' })).toBeInTheDocument()
+  })
+
+  it('Escape after Alt+T lets them go when their time is up, and puts focus back where it was', async () => {
+    startClock()
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    page()
+    const before = screen.getByRole('button', { name: 'Copy link' })
+    before.focus()
+    await showNow(() => toastDone('Link copied'))
+    await user.keyboard('{Alt>}t{/Alt}')
+    expect(list()).toHaveFocus()
+    // Held while focus is on them, long past their 4 s
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    expect(screen.getByText('Link copied')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(before).toHaveFocus()
+    await act(() => vi.advanceTimersByTimeAsync(3_500))
+    expect(screen.getByText('Link copied')).toBeInTheDocument()
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    expect(screen.queryByText('Link copied')).toBeNull()
+  })
+
+  it('Escape on a toast’s Undo, reached with Tab, puts focus back where it was and leaves the toast its time', async () => {
+    startClock()
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const undo = vi.fn()
+    page()
+    await showNow(() => toastDone('Accepted 2 SLOs for checkout', { undo }))
+    const before = screen.getByRole('button', { name: 'Copy link' })
+    before.focus()
+    // The toast, then its Undo
+    await user.tab()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Undo' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(before).toHaveFocus()
+    expect(undo).not.toHaveBeenCalled()
+    await act(() => vi.advanceTimersByTimeAsync(8_500))
+    expect(screen.queryByText('Accepted 2 SLOs for checkout')).toBeNull()
+  })
+
+  it('Escape puts focus back where it was this time, after a toast went with focus on it', async () => {
+    startClock()
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(
+      <ThemeProvider>
+        <button type="button">Copy link</button>
+        <Toasts />
+        <button type="button">Earlier</button>
+      </ThemeProvider>,
+    )
+    const earlier = screen.getByRole('button', { name: 'Earlier' })
+    earlier.focus()
+    await showNow(() => toastDone('Link copied'))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    await showNow(() => toastFailed("Couldn't copy the link"))
+    // Back from Earlier onto the older toast, which goes on its 4 s with focus on it: focus drops to the page
+    await user.tab({ shift: true })
+    expect(screen.getByText('Link copied').closest('[data-sonner-toast]')).toHaveFocus()
+    await act(() => vi.advanceTimersByTimeAsync(2_500))
+    expect(screen.queryByText('Link copied')).toBeNull()
+    expect(document.body).toHaveFocus()
+    // Then on from Copy link: Escape puts focus back there, not on Earlier
+    const copy = screen.getByRole('button', { name: 'Copy link' })
+    copy.focus()
+    await user.keyboard('{Alt>}t{/Alt}')
+    expect(list()).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(copy).toHaveFocus()
+  })
+
+  it('Escape in them is taken for the page, whenever its listeners were added; anywhere else it is the page’s', async () => {
+    const seen: string[] = []
+    const stopListening = new AbortController()
+    const listen = (name: string, capture: boolean) => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') seen.push(`${name}: ${e.defaultPrevented ? 'taken' : 'not taken'}`)
+      }
+      document.addEventListener('keydown', onKeyDown, { capture, signal: stopListening.signal })
+    }
+    try {
+      // Before the toasts are drawn, as a page drawn first adds them, and after
+      listen('before, capturing', true)
+      listen('before', false)
+      const user = userEvent.setup()
+      page()
+      listen('after', false)
+      await shown(() => toastDone('Link copied'), 'Link copied')
+      screen.getByRole('button', { name: 'Copy link' }).focus()
+      await user.keyboard('{Escape}')
+      expect(seen).toEqual(['before, capturing: not taken', 'before: not taken', 'after: not taken'])
+      seen.length = 0
+      await user.keyboard('{Alt>}t{/Alt}')
+      expect(list()).toHaveFocus()
+      await user.keyboard('{Escape}')
+      expect(seen).toEqual(['before, capturing: taken', 'before: taken', 'after: taken'])
+    } finally {
+      stopListening.abort()
+    }
   })
 })

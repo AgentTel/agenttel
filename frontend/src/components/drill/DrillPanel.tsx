@@ -88,7 +88,7 @@ function DockedPanel(props: DrillPanelProps) {
   }, [onClose])
 
   // Esc closes it from anywhere on the page, unless something nearer took the key: a menu, a dialog,
-  // or the chart dropping a range being picked
+  // the toasts with focus in them, or the chart dropping a range being picked
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return

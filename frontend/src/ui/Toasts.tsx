@@ -1,4 +1,4 @@
-import { useLayoutEffect, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { Toaster, type ToastClassnames } from 'sonner'
 
 /** sonner's own margins from the window's edges: 24 px, and 16 px where it lays toasts out for a phone (600 px). */
@@ -36,6 +36,60 @@ const TOAST: ToastClassnames = {
 /** No type icons: a toast says what happened in words, whatever its type. */
 const NO_ICONS = { success: null, info: null, warning: null, error: null }
 const OPTIONS = { unstyled: true, classNames: TOAST }
+
+/**
+ * sonner's own hotkey, Alt+T, which puts focus on the toasts and holds them, even once focus has left them, until
+ * Escape with focus in them, a pointer leaving them, or all but one of them going. Kept as one array: given none,
+ * sonner makes a new one each time it draws, and adds its key listener again each time, after the page's own.
+ */
+const HOTKEY = ['altKey', 'KeyT']
+
+/**
+ * Escape with focus in the toasts (after Alt+T, or Tab to a toast or its Undo) is theirs: sonner lets go of them if
+ * Alt+T held them, so each goes when its time is up, and focus goes back where it was before it came to them. Nothing
+ * else acts on it: it's marked taken (defaultPrevented) at the window, before any listener on the page sees it,
+ * whatever order they were added in, and a page's own Escape leaves a key something nearer took (the drill panel
+ * stays open). Focus moves only once the key has passed every listener on the page, as sonner's own lets the toasts
+ * go only while focus is still in them. sonner lets go only for the Escape key itself (its code), so a key remapped
+ * to Escape moves focus back but leaves them held.
+ *
+ * Where focus was is noted here as it comes to them. sonner notes it too, and puts focus back there as focus leaves
+ * them, but its note goes stale once a toast goes with focus on it: focus drops to the page with no blur, sonner never
+ * hears it left, and later puts focus back on what had it before that toast, wherever focus came from since.
+ */
+function takeEscape(region: RefObject<HTMLElement>): () => void {
+  const inToasts = (el: EventTarget | null): el is Element =>
+    el instanceof Element && !!region.current?.contains(el) && el.closest('[data-sonner-toaster]') != null
+  // What had focus just before it came to the toasts
+  let back: HTMLElement | null = null
+  const noteBack = (e: FocusEvent) => {
+    if (!inToasts(e.target) || inToasts(e.relatedTarget)) return
+    back = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
+  }
+  let taken: KeyboardEvent | null = null
+  const take = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || !inToasts(document.activeElement)) return
+    e.preventDefault()
+    taken = e
+  }
+  const giveBack = (e: KeyboardEvent) => {
+    if (e !== taken) return
+    taken = null
+    const focused = document.activeElement
+    if (!(focused instanceof HTMLElement) || !inToasts(focused)) return
+    // sonner puts focus back on what it noted as focus leaves them; where its note is stale, this one wins
+    focused.blur()
+    if (back?.isConnected && document.activeElement !== back) back.focus({ preventScroll: true })
+  }
+  window.addEventListener('focusin', noteBack, true)
+  window.addEventListener('keydown', take, true)
+  window.addEventListener('keydown', giveBack)
+  return () => {
+    window.removeEventListener('focusin', noteBack, true)
+    window.removeEventListener('keydown', take, true)
+    window.removeEventListener('keydown', giveBack)
+  }
+}
 
 /** Room a panel keeps clear of the toasts while it's open, in px past their margins from the window's right and bottom. */
 interface ToastRoom {
@@ -85,11 +139,16 @@ export function useToastRoom(right: number, bottom: number) {
 /** The app's toasts: bottom right, clear of a panel that keeps room there (useToastRoom), in the app's light or dark. */
 export function Toasts() {
   const clear = useSyncExternalStore(subscribe, () => room, () => null)
+  // sonner's region, "Notifications alt+T", around the list of toasts
+  const region = useRef<HTMLElement>(null)
+  useEffect(() => takeEscape(region), [])
   return (
     // No theme: the tokens follow the app's light or dark (.dark on <html>), and sonner's theme only picks its own
     // colours. Its dark one would still paint a toast's detail #e8e8e8 over the tokens, so the detail would vanish
     // on the dark page's light toast
     <Toaster
+      ref={region}
+      hotkey={HOTKEY}
       position="bottom-right"
       expand
       gap={GAP}

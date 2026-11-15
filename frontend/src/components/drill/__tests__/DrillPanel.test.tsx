@@ -299,6 +299,29 @@ describe('DrillPanel and the toasts', () => {
     expect(offset(el, 'right')).toBe('24px')
   })
 
+  // App draws the toasts before any page; a page drawn first adds its Esc listener before sonner's
+  it.each(['the toasts', 'the panel'])(
+    'Esc with focus in the toasts is theirs: the panel stays open, and the next Esc closes it, focus on the chart (%s drawn first)',
+    async first => {
+      const user = userEvent.setup()
+      if (first === 'the toasts') renderToasts()
+      const { onClose, chart } = setup()
+      if (first === 'the panel') renderToasts()
+      const copy = screen.getByRole('button', { name: 'Copy link' })
+      await user.click(copy)
+      const list = await toaster()
+      // sonner's Alt+T puts focus on the toasts
+      await user.keyboard('{Alt>}t{/Alt}')
+      expect(list).toHaveFocus()
+      await user.keyboard('{Escape}')
+      expect(onClose).not.toHaveBeenCalled()
+      expect(copy).toHaveFocus()
+      await user.keyboard('{Escape}')
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(chart).toHaveFocus()
+    },
+  )
+
   it('sit above a sheet’s footer, which spans the window, its height and the safe area under it', async () => {
     // The sheet ends at the window's bottom, 844 px down; its footer starts 57 px above that
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
