@@ -14,9 +14,9 @@ import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
 import { clockText, listCut, listStartText } from '@/lib/drill'
 import {
-  NEEDS_UX_LIST_REACH,
   badWords,
   keptFor,
+  listReach,
   listStops,
   noKeptTrace,
   onlySomeKept,
@@ -42,7 +42,7 @@ import { DrillSection, EmptyLine, FailedLine, LimitLine, PendingLine } from './p
 function startsLate(traces: DrillTraces): string {
   const from = listStartText(traces)
   const cut = listCut(traces)
-  return cut.by === 'kept' ? tracesPartlyExpired(keptFor(cut.days), from) : NEEDS_UX_LIST_REACH(cut.days, from)
+  return cut.by === 'kept' ? tracesPartlyExpired(keptFor(cut.days), from) : listReach(cut.days, from)
 }
 
 /**

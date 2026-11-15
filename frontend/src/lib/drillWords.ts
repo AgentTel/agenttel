@@ -1,9 +1,8 @@
 /**
  * The chart drill-down's words, in one place.
  *
- * The approved designs' words (14 Nov), for the panel and for the limits the API finds, and the answers
- * approved for the words they left open, are used as they are. A word none of them has is a placeholder
- * named NEEDS_UX_…, waiting for approval, so swapping it is one edit.
+ * The approved designs' words (14 and 15 Nov), for the panel, for the limits the API finds and for the Traces
+ * page Open in Traces lands on, and the answers approved for the words they left open, are used as they are.
  */
 import dayjs from 'dayjs'
 import { formatWhole } from './format'
@@ -250,11 +249,11 @@ export const keptFor = (days: number) => (days === 1 ? `1${NBSP}day` : `${days}$
 /** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
-// NEEDS_UX: part of the selection is further back than one list reaches from its end (cut_by reach), traces kept or not
-export const NEEDS_UX_LIST_REACH = (days: number, from: string) =>
+/** Part of the selection is further back than one list reaches from its end (cut_by reach), traces kept or not. */
+export const listReach = (days: number, from: string) =>
   `A list covers at most the last ${keptFor(days)} of a range, so this one starts at ${from}. The counts above cover the whole range.`
-// NEEDS_UX: By status's grey row for the requests before where the list starts, when its reach is what cut it
-export const NEEDS_UX_NOT_LISTED_ROW = (from: string) => `Before ${from}`
+/** By status's grey row for the requests before where the list starts, when its reach is what cut it: "Before 5 Nov 16:08". */
+export const notListedRow = (from: string) => `Before ${from}`
 /** Sampled traces: each stands for more than one request. */
 export const onlySomeKept = (n: string) => `Only some traces are kept here, so the list holds fewer than ${n}. The counts above are complete.`
 /**
@@ -378,14 +377,16 @@ export function rowStatus(scheme: 'http' | 'grpc' | null, code: number | null): 
 
 // --- The Traces page, as Open in Traces lands on it ---
 
-// NEEDS_UX: the label over the operation filter Open in Traces brings
-export const NEEDS_UX_TRACES_OPERATION = 'Operation'
-// NEEDS_UX: the filter Open in Traces brings for an SLO that counts the requests its service served (entry=served)
-export const NEEDS_UX_TRACES_SERVED_ONLY = 'Served requests only'
-// NEEDS_UX: the button that takes the operation filter off, named for screen readers and on hover
-export const NEEDS_UX_TRACES_CLEAR_OPERATION = 'Clear the operation filter'
-// NEEDS_UX: the button that takes the served requests filter off, named for screen readers and on hover
-export const NEEDS_UX_TRACES_CLEAR_SERVED_ONLY = 'Clear the served requests filter'
-// NEEDS_UX: where the empty lines say nothing came from while the operation filter is on, in place of
-// "from checkout": "No error spans from POST /payments on checkout in this range: …", "Nothing over 300 ms from …"
-export const NEEDS_UX_TRACES_FROM_OPERATION = (operation: string, service: string) => `from ${operation} on ${service}`
+/** The label over the operation filter Open in Traces brings. */
+export const TRACES_OPERATION = 'Operation'
+/** The filter Open in Traces brings for an SLO that counts the requests its service served (entry=served). */
+export const TRACES_SERVED_ONLY = 'Served requests only'
+/** The button that takes the operation filter off, named for screen readers and on hover. */
+export const TRACES_CLEAR_OPERATION = 'Clear the operation filter'
+/** The button that takes the served requests filter off, named for screen readers and on hover. */
+export const TRACES_CLEAR_SERVED_ONLY = 'Clear the served requests filter'
+/**
+ * Where the empty lines say nothing came from while the operation filter is on, in place of "from checkout":
+ * "No error spans from POST /payments on checkout in this range: …", "Nothing over 300 ms from …".
+ */
+export const tracesFromOperation = (operation: string, service: string) => `from ${operation} on ${service}`

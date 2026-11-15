@@ -16,11 +16,11 @@ import { formatMs } from '../lib/format'
 import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
 import { filtersSpans, readTracesView, writeTracesView, type TracesEntry, type TracesTab } from '../lib/traces-url'
 import {
-  NEEDS_UX_TRACES_CLEAR_OPERATION,
-  NEEDS_UX_TRACES_CLEAR_SERVED_ONLY,
-  NEEDS_UX_TRACES_FROM_OPERATION,
-  NEEDS_UX_TRACES_OPERATION,
-  NEEDS_UX_TRACES_SERVED_ONLY,
+  TRACES_CLEAR_OPERATION,
+  TRACES_CLEAR_SERVED_ONLY,
+  TRACES_OPERATION,
+  TRACES_SERVED_ONLY,
+  tracesFromOperation,
 } from '../lib/drillWords'
 import { ArrowRight, AlertTriangle, Search, X } from 'lucide-react'
 
@@ -113,7 +113,7 @@ export function Traces() {
 
   // While the operation filter is on, nothing found is the operation's, not the whole service's: the lines name it
   const operationOn = filtersSpans(activeTab) && operation !== ''
-  const scope = serviceName ? (operationOn ? NEEDS_UX_TRACES_FROM_OPERATION(operation, serviceName) : `from ${serviceName}`) : ''
+  const scope = serviceName ? (operationOn ? tracesFromOperation(operation, serviceName) : `from ${serviceName}`) : ''
   const inScope = `${scope ? `${scope} ` : ''}in this range: ${rangeLabel}.`
 
   const tabs: { key: TracesTab; label: string; count?: number }[] = [
@@ -195,14 +195,14 @@ export function Traces() {
         </div>
 
         {operationOn && (
-          <RemovableFilter label={NEEDS_UX_TRACES_OPERATION} removeLabel={NEEDS_UX_TRACES_CLEAR_OPERATION} onRemove={clearOperation}>
+          <RemovableFilter label={TRACES_OPERATION} removeLabel={TRACES_CLEAR_OPERATION} onRemove={clearOperation}>
             {operation}
           </RemovableFilter>
         )}
 
         {filtersSpans(activeTab) && entry && (
-          <RemovableFilter removeLabel={NEEDS_UX_TRACES_CLEAR_SERVED_ONLY} onRemove={clearEntry}>
-            {NEEDS_UX_TRACES_SERVED_ONLY}
+          <RemovableFilter removeLabel={TRACES_CLEAR_SERVED_ONLY} onRemove={clearEntry}>
+            {TRACES_SERVED_ONLY}
           </RemovableFilter>
         )}
 

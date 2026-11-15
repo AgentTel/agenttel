@@ -7,13 +7,13 @@ import {
   BY_DURATION,
   BY_OPERATION,
   BY_STATUS,
-  NEEDS_UX_NOT_LISTED_ROW,
   NO_TRACE_KEPT_ROW,
   TRACES_EXPIRED_ROW,
   allOf,
   badWords,
   bandBetween,
   bandOver,
+  notListedRow,
   otherOperations,
   statusLabel,
   tooManyToSort,
@@ -86,7 +86,7 @@ function statusRows(page: DrillRequestPage, bad: number, live: boolean): Breakdo
   // What the list can't cover, under the server's reason, worded as the list's own line words it: the requests before
   // where the list starts, named for what cut it there (the traces kept, or the list's reach), or those with no kept
   // trace. A rest under another reason has no row: its line says something else
-  const startsLate = listCut(page.traces).by === 'kept' ? TRACES_EXPIRED_ROW : NEEDS_UX_NOT_LISTED_ROW(listStartText(page.traces))
+  const startsLate = listCut(page.traces).by === 'kept' ? TRACES_EXPIRED_ROW : notListedRow(listStartText(page.traces))
   const label = rest?.reason === 'expired_before' ? startsLate : rest?.reason === 'not_kept' ? NO_TRACE_KEPT_ROW : null
   const restRow = rest && label && rest.weight > 0 ? [{ key: 'rest', label, weight: rest.weight, rest: true }] : []
   return counted([...rows, ...restRow], bad, { live })
