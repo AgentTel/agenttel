@@ -4,12 +4,17 @@ Timestamps are stored as ISO 8601 text in UTC, so they sort as text: every
 query orders by (timestamp, id), newest first unless it asks for oldest first,
 and pages continue after the last (timestamp, id) seen in that order (keyset
 pagination, stable when timestamps repeat).
+
+input_data and output_data are stored as JSON text that Postgres reads as jsonb, since the
+filters cast them: what it can't read is replaced on the way in (_stored_json).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -72,6 +77,9 @@ _PAGE_ORDER: dict[AuditOrder, tuple[str, str, str]] = {
     "newest": ("tenant_id", "DESC", "<"),
     "oldest": ("tenant_id DESC", "ASC", ">"),
 }
+# Half a surrogate pair, which Python's json writes as a \u escape and Postgres refuses as jsonb. A whole
+# pair held as two code points is written as the escapes of one character, which it reads.
+_HALF_SURROGATE_PAIR = re.compile("[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]")
 
 
 def _stored_time(value: datetime) -> str:
@@ -79,6 +87,60 @@ def _stored_time(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
+
+
+def _jsonb_text(text: str) -> str:
+    """Text as Postgres reads it in jsonb: a NUL dropped, half a surrogate pair as U+FFFD."""
+    return _HALF_SURROGATE_PAIR.sub("\ufffd", text.replace("\x00", ""))
+
+
+def _jsonb_key(key: object) -> object:
+    """A key as Postgres reads it in jsonb. A float key that isn't finite is the text json wrote for it,
+    which Postgres reads: only a value that isn't finite is null."""
+    if isinstance(key, str):
+        return _jsonb_text(key)
+    if isinstance(key, float) and not math.isfinite(key):
+        return "NaN" if math.isnan(key) else "Infinity" if key > 0 else "-Infinity"
+    return key
+
+
+def _jsonb_safe(value: object) -> object:
+    """``value`` with what Postgres can't read as jsonb replaced: a float value that isn't finite (NaN, an
+    infinity) is None, and a NUL is dropped and half a surrogate pair is U+FFFD, in keys too. All else is as
+    it was, a dict or list held twice or inside itself too, so json.dumps writes it, or refuses it, as before.
+
+    Walks with a stack: nesting json.dumps can write mustn't overflow this.
+    """
+    copies: dict[int, Any] = {}  # each dict's and list's copy, by the id of what it copies: made once
+    unfilled: list[Any] = []  # those whose copy is still empty
+
+    def copied(item: object) -> object:
+        if isinstance(item, str):
+            return _jsonb_text(item)
+        if isinstance(item, float):
+            return item if math.isfinite(item) else None
+        if not isinstance(item, (dict, list, tuple)):
+            return item
+        if id(item) not in copies:
+            copies[id(item)] = {} if isinstance(item, dict) else []
+            unfilled.append(item)
+        return copies[id(item)]
+
+    safe = copied(value)
+    while unfilled:
+        source = unfilled.pop()
+        if isinstance(source, dict):
+            for key, item in source.items():
+                copies[id(source)][_jsonb_key(key)] = copied(item)
+        else:
+            copies[id(source)].extend(copied(item) for item in source)
+    return safe
+
+
+def _stored_json(data: dict[str, object]) -> str:
+    """Data as the audit table stores it: JSON Postgres reads as jsonb, a value JSON has no type for written
+    as its str. A number that isn't finite and got past _jsonb_safe fails the write, not each read after."""
+    return json.dumps(_jsonb_safe(data), default=lambda other: _jsonb_text(str(other)), allow_nan=False)
 
 
 def _json_object(text: Any) -> dict[str, object]:
@@ -109,8 +171,8 @@ class AuditRepository:
                 entry.agent_id,
                 entry.action_type,
                 entry.description,
-                json.dumps(entry.input_data, default=str),
-                json.dumps(entry.output_data, default=str),
+                _stored_json(entry.input_data),
+                _stored_json(entry.output_data),
                 entry.status,
                 entry.duration_ms,
                 _stored_time(entry.timestamp),
