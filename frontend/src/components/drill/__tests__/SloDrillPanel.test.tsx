@@ -1076,6 +1076,29 @@ describe('when the stored traces can’t reach every request', () => {
     expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(12, 14, 38)), iso(to)])
   })
 
+  it('H: traces kept for a day, part of the bucket past them: the line says 1 day, in the approved singular', async () => {
+    const kept = heldTraces({ kept_days: 1, cut_by: 'kept', held_from: iso(at(12, 14, 38)), partly_expired: true })
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          limited_by: ['expired_before'],
+          traces: kept,
+          link: { from: iso(at(12, 14, 38)) },
+          stored: { spans: 240, weight: 240, capped: false },
+          groups: {
+            by: 'status',
+            rows: [{ scheme: 'http', code: 502, spans: 240, weight: 240 }],
+            unattributed: { weight: 162, reason: 'expired_before' },
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    const line = await screen.findByText('Traces are kept for 1 day, so this list starts at 12 Nov 14:38. The counts above cover the whole range.')
+    expect(line.textContent).toBe('Traces are kept for 1\u00a0day, so this list starts at 12\u00a0Nov\u00a014:38. The counts above cover the whole range.')
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 240', 'Traces expired 162'])
+  })
+
   describe('H: a drag past the 7 days one list reaches, by what cut it', () => {
     // 3 Nov 12:00 to 12 Nov 12:00 on the 30-day chart's 6-hour buckets: the list reads its last 7 days
     const drag = at(3, 12)
