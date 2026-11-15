@@ -129,12 +129,13 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
           )}
         </div>
 
-        {/* User footer */}
-        <div className={`border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0 ${collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center justify-between'}`}>
-          {showLogout && username && !collapsed && (
-            <span className="text-xs text-surface-500 truncate px-1">{username}</span>
-          )}
-          {showLogout && (
+        {/* User footer: the user's name, Change password and Sign out, each with sign-in on only. With sign-in off
+            (showLogout false) it would hold nothing, so it isn't drawn: no empty bordered row under Ask Agent. */}
+        {showLogout && (
+          <div className={`border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0 ${collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center justify-between'}`}>
+            {username && !collapsed && (
+              <span className="text-xs text-surface-500 truncate px-1">{username}</span>
+            )}
             <div className={collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center'}>
               <Tooltip content="Change password" side={collapsed ? 'right' : 'top'}>
                 <button
@@ -155,8 +156,8 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
                 </button>
               </Tooltip>
             </div>
-          )}
-        </div>
+          </div>
+        )}
         <ChangePasswordDialog open={changingPassword} onClose={() => setChangingPassword(false)} />
       </aside>
     </>

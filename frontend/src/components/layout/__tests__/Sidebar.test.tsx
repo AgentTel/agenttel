@@ -3,7 +3,7 @@ import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { SidebarProvider, useSidebar } from '../SidebarContext'
-import { Sidebar } from '../Sidebar'
+import { Sidebar, type SidebarProps } from '../Sidebar'
 import { TooltipProvider } from '../../Tooltip'
 
 // The same count as the Decisions page: proposals and agent requests waiting
@@ -16,12 +16,12 @@ vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
 // The core build's places; an installed extension adds its own after SLOs
 vi.mock('@extensions', () => ({ extensions: { navItems: [] } }))
 
-function renderSidebar() {
+function renderSidebar(props: SidebarProps = { showLogout: false }) {
   render(
     <MemoryRouter initialEntries={['/settings/llm']}>
       <SidebarProvider>
         <TooltipProvider>
-          <Sidebar showLogout={false} />
+          <Sidebar {...props} />
         </TooltipProvider>
       </SidebarProvider>
     </MemoryRouter>,
@@ -70,6 +70,28 @@ describe('Sidebar', () => {
     localStorage.setItem('agenttel_sidebar_collapsed', collapsed)
     const nav = renderSidebar()
     expect(registerChatButton).toHaveBeenLastCalledWith(within(nav).getByRole('button', { name: 'Ask Agent' }))
+  })
+
+  // Its rows are its children: the places, Settings, Ask Agent, then the footer when it has something in it
+  const emptyRows = (nav: HTMLElement) => [...nav.children].filter(row => !row.textContent && !row.querySelector('a, button'))
+
+  // With sign-in off (App's showLogout false) the footer would hold nothing: no name, Change password or Sign out
+  it.each([
+    ['expanded', 'false'],
+    ['collapsed', 'true'],
+  ])('draws no footer with sign-in off, so Ask Agent is its last row, %s', (_, collapsed) => {
+    localStorage.setItem('agenttel_sidebar_collapsed', collapsed)
+    const nav = renderSidebar({ showLogout: false })
+    expect(nav.lastElementChild).toContainElement(within(nav).getByRole('button', { name: 'Ask Agent' }))
+    expect(emptyRows(nav)).toEqual([])
+  })
+
+  it('draws the footer with sign-in on: the name, Change password and Sign out', () => {
+    const nav = renderSidebar({ showLogout: true, username: 'admin' })
+    const footer = nav.lastElementChild as HTMLElement
+    expect(footer).toHaveTextContent('admin')
+    expect(within(footer).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Change password', 'Sign out'])
+    expect(emptyRows(nav)).toEqual([])
   })
 })
 
