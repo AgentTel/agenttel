@@ -12,7 +12,7 @@ import {
 } from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText, listCut, listStartText } from '@/lib/drill'
+import { clockText, listCut, listStartText, nothingToList } from '@/lib/drill'
 import {
   NEEDS_UX_LIST_STOPS_BUCKET,
   NEEDS_UX_TOO_MANY_TO_LIST_BUCKET,
@@ -111,9 +111,9 @@ function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: 
 /**
  * The requests behind the bar, each opening its trace: "Showing 20 of 402 · newest first", the slowest
  * first on a latency SLO. "of 402" is always the figures' count; when the stored traces can't reach all of
- * it, a line says why. Show 20 more reads a longer list, up to 100. A list too costly to read, or one that stops
- * at 100, says what shows more: on a range, a shorter one; on one bucket, the page zoomed to it, where that gives
- * shorter buckets.
+ * it, a line says why, and when they reach none of it, that line stands alone under the heading. Show 20 more
+ * reads a longer list, up to 100. A list too costly to read, or one that stops at 100, says what shows more: on
+ * a range, a shorter one; on one bucket, the page zoomed to it, where that gives shorter buckets.
  */
 export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const { breakdown, requests, latency, unit } = drill
@@ -191,8 +191,10 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const dated = spansDays(drill.from, drill.to)
   // A service-wide SLO's requests come from many operations, whatever it counts: each row names its own
   const wide = drill.serviceWide
+  // With nothing to list, the lines below the heading say why, with no "Showing 0 of …" over them
+  const description = nothingToList(page) ? undefined : showing(formatWhole(rows), formatWhole(b.figures.bad), page.order)
   return (
-    <DrillSection title={words.list} description={showing(formatWhole(rows), formatWhole(b.figures.bad), page.order)} busy={loadingMore}>
+    <DrillSection title={words.list} description={description} busy={loadingMore}>
       {limitLines(page, b, words, unit).map(line => (
         <LimitLine key={line}>{line}</LimitLine>
       ))}

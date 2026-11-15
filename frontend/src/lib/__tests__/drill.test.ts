@@ -18,6 +18,7 @@ import {
   listStartText,
   listTracesLink,
   moveSelection,
+  nothingToList,
   pickedBars,
   readDrill,
   sameCount,
@@ -390,6 +391,16 @@ describe('the panel’s times', () => {
     expect(listStartText({ held_from: new Date(local(8, 1, 39)).toISOString(), kept_days: 7, reach_days: 7, cut_by: 'kept', expired: false, partly_expired: true })).toBe(
       '8\u00a0Nov\u00a001:39',
     )
+  })
+
+  it('says a list holds nothing because it has nothing to list: no row and no stored span', () => {
+    const stored = (spans: number | null) => ({ spans, weight: spans, capped: false })
+    expect(nothingToList({ spans: [], stored: stored(0) })).toBe(true)
+    // Rows, or stored spans it hasn't listed, or spans it couldn't count in time: there's a list, or may be
+    const row = { trace_id: 't', span_id: 's' } as unknown as Parameters<typeof nothingToList>[0]['spans'][number]
+    expect(nothingToList({ spans: [row], stored: stored(1) })).toBe(false)
+    expect(nothingToList({ spans: [], stored: stored(3) })).toBe(false)
+    expect(nothingToList({ spans: [], stored: stored(null) })).toBe(false)
   })
 
   it('gives both ends of a span their dates only when it spans days', () => {

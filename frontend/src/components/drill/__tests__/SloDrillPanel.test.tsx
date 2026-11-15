@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import dayjs from 'dayjs'
 import type { SloInfo, SloSeries } from '@/api/client'
-import type { SloBreakdown } from '@/api/drill'
+import type { DrillRequestPage, SloBreakdown } from '@/api/drill'
 import { sloTitle } from '@/components/slo/sloText'
 import type { PageDeploys } from '@/hooks/useDrillContext'
 import { RAW_READ_WAIT_MS } from '@/hooks/useSloDrill'
@@ -1298,6 +1298,85 @@ describe('when the stored traces can’t reach every request', () => {
     open({ from, to })
     expect(await screen.findByText("1 of these errors has no kept trace, so it can't be listed.")).toBeInTheDocument()
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 290', '504 Gateway Timeout 88', '500 Internal Server Error 23', 'No trace kept 1'])
+  })
+
+  describe('nothing kept to list: the line stands alone under the heading, with no "Showing 0 of …"', () => {
+    const one = { total: 4911, errors: 1, bad: 1, sli: 0.999796, burn_rate: 0.04, p99_ms: 66 }
+    const noneKept = (unattributed: { weight: number; reason: 'not_kept' | 'expired_before' }, more: Partial<DrillRequestPage> = {}) =>
+      requestPage({
+        matched: unattributed.weight,
+        spans: [],
+        stored: { spans: 0, weight: 0, capped: false },
+        limited_by: [unattributed.reason],
+        groups: { by: 'status', rows: [], unattributed },
+        ...more,
+      })
+
+    it('the only error has no kept trace', async () => {
+      serveDrill(api, { [from]: { breakdown: breakdown({ figures: one }), requests: noneKept({ weight: 1, reason: 'not_kept' }) } })
+      open({ from, to })
+      const line = await within(await findRegion('The errors')).findByText("1 of these errors has no kept trace, so it can't be listed.")
+      // The heading, then the line: no list, and nothing heading one
+      expect(region('The errors').querySelector('h3 + p')).toBe(line)
+      expect(within(panel()).queryByText(/^Showing/)).not.toBeInTheDocument()
+      expect(requestLinks('The errors')).toEqual([])
+      expect(breakdownRows('By status')).toEqual(['No trace kept 1'])
+    })
+
+    it('none of the slow requests has a kept trace, in their words', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({
+            slo_id: searchSlo.id,
+            figures: { total: 3912, errors: 0, bad: 4, sli: 0.998977, burn_rate: 0.1, p99_ms: 900 },
+            rule: { slow_over_ms: 304.437, sli_set: 'served', entry_lookback_days: 90 },
+            group_by: 'duration',
+            durations: [{ label_from_ms: 300, label_to_ms: null, from_ms: 304.437, to_ms: null, bad: 4 }],
+          }),
+          requests: noneKept({ weight: 4, reason: 'not_kept' }, { order: 'slowest', groups: null }),
+        },
+      })
+      open({ slo: searchSlo, from, to })
+      const line = await within(await findRegion('The slow requests')).findByText("4 of these slow requests have no kept trace, so they can't be listed.")
+      expect(region('The slow requests').querySelector('h3 + p')).toBe(line)
+      expect(within(panel()).queryByText(/^Showing/)).not.toBeInTheDocument()
+    })
+
+    it('every error is before where the list starts, past the traces kept', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({ figures: { ...one, errors: 3, bad: 3 } }),
+          requests: noneKept(
+            { weight: 3, reason: 'expired_before' },
+            { traces: heldTraces({ cut_by: 'kept', held_from: iso(at(12, 14, 38)), partly_expired: true }), link: { from: iso(at(12, 14, 38)) } },
+          ),
+        },
+      })
+      open({ from, to })
+      const line = await within(await findRegion('The errors')).findByText(
+        'Traces are kept for 7 days, so this list starts at 12 Nov 14:38. The counts above cover the whole bucket.',
+      )
+      expect(region('The errors').querySelector('h3 + p')).toBe(line)
+      expect(within(panel()).queryByText(/^Showing/)).not.toBeInTheDocument()
+    })
+
+    it('a list with a row keeps its "Showing" line over the J line', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({ figures: { ...one, errors: 2, bad: 2 } }),
+          requests: requestPage({
+            matched: 2,
+            spans: [span(at(12, 14, 40))],
+            stored: { spans: 1, weight: 1, capped: false },
+            limited_by: ['not_kept'],
+            groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 1, weight: 1 }], unattributed: { weight: 1, reason: 'not_kept' } },
+          }),
+        },
+      })
+      open({ from, to })
+      await within(await findRegion('The errors')).findByText("1 of these errors has no kept trace, so it can't be listed.")
+      expect(describedAs('The errors')).toBe('Showing 1 of 2 · newest first · each opens its trace')
+    })
   })
 
   describe('a bucket still filling up', () => {

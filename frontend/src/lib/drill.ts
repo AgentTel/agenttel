@@ -5,7 +5,7 @@
  */
 import dayjs from 'dayjs'
 import type { SloInfo, SloSeries } from '@/api/client'
-import type { ChartPin, DrillListCut, DrillTraces, DrillTracesLink } from '@/api/drill'
+import type { ChartPin, DrillListCut, DrillRequestPage, DrillTraces, DrillTracesLink } from '@/api/drill'
 import type { ChartBucket } from '@/ui/timeBuckets'
 import { bucketsIn, spansDays } from '@/ui/timeBuckets'
 import { toastDone } from '@/ui/toast'
@@ -269,6 +269,15 @@ export function listCut(traces: DrillTraces): { by: DrillListCut; days: number }
   return traces.cut_by === 'reach' || traces.kept_days == null
     ? { by: 'reach', days: traces.reach_days }
     : { by: 'kept', days: traces.kept_days }
+}
+
+/**
+ * Whether a request list holds nothing because it has nothing to list: no stored span in its population, as when none
+ * of its requests has a kept trace, or every one is before where the list starts (past the traces kept, or past how far
+ * back one list reaches). Its lines say why; there's no list for "Showing 0 of …" to head.
+ */
+export function nothingToList(page: Pick<DrillRequestPage, 'spans' | 'stored'>): boolean {
+  return page.spans.length === 0 && page.stored.spans === 0
 }
 
 /**
