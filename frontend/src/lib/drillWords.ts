@@ -285,10 +285,16 @@ export const tracesExpired = (kept: string, noun: string) =>
  * never "24 h"): "7 days", "1 day".
  */
 export const keptFor = (days: number) => (days === 1 ? `1${NBSP}day` : `${days}${NBSP}days`)
-/** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
-export const tracesPartlyExpired = (kept: string, from: string) =>
-  `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
-/** Part of the selection is further back than one list reaches from its end (cut_by reach), traces kept or not. */
+/**
+ * Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. The counts above cover
+ * the whole bucket.", or "range", the noun swapped for what's picked.
+ */
+export const tracesPartlyExpired = (kept: string, from: string, unit: SelectionUnit) =>
+  `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole ${unit}.`
+/**
+ * Part of the selection is further back than one list reaches from its end (cut_by reach), traces kept or not: only
+ * ever a range, since no bucket is as long as that reach.
+ */
 export const listReach = (days: number, from: string) =>
   `A list covers at most the last ${keptFor(days)} of a range, so this one starts at ${from}. The counts above cover the whole range.`
 /** By status's grey row for the requests before where the list starts, when its reach is what cut it: "Before 5 Nov 16:08". */

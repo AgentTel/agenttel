@@ -563,8 +563,12 @@ describe('the panel’s words', () => {
     // Sampled
     expect(onlySomeKept('402')).toBe('Only some traces are kept here, so the list holds fewer than 402. The counts above are complete.')
     // Part expired, and its By status row
-    expect(tracesPartlyExpired('7 days', '5 Nov 16:08')).toBe(
+    expect(tracesPartlyExpired('7 days', '5 Nov 16:08', 'range')).toBe(
       'Traces are kept for 7 days, so this list starts at 5 Nov 16:08. The counts above cover the whole range.',
+    )
+    // On one bucket, the noun swapped for it
+    expect(tracesPartlyExpired('7 days', '5 Nov 16:08', 'bucket')).toBe(
+      'Traces are kept for 7 days, so this list starts at 5 Nov 16:08. The counts above cover the whole bucket.',
     )
     expect(TRACES_EXPIRED_ROW).toBe('Traces expired')
     // No trace kept, and its By status row; "errors" is "slow requests" on a latency SLO
@@ -627,8 +631,8 @@ describe('the panel’s words', () => {
     expect(ofRequests(1, false)).toBe('of 1 request')
     expect(otherOperations(1)).toBe('1 other operation')
     expect(keptFor(1)).toBe('1\u00a0day')
-    expect(tracesPartlyExpired(keptFor(1), '12\u00a0Nov\u00a014:38')).toBe(
-      'Traces are kept for 1\u00a0day, so this list starts at 12\u00a0Nov\u00a014:38. The counts above cover the whole range.',
+    expect(tracesPartlyExpired(keptFor(1), '12\u00a0Nov\u00a014:38', 'bucket')).toBe(
+      'Traces are kept for 1\u00a0day, so this list starts at 12\u00a0Nov\u00a014:38. The counts above cover the whole bucket.',
     )
     expect(tracesExpired(keptFor(1), 'errors')).toBe("Traces are kept for 1\u00a0day, so these errors can't be listed. The counts above still hold.")
     expect(keptFor(7)).toBe('7\u00a0days')

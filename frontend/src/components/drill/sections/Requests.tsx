@@ -31,6 +31,7 @@ import {
   tracesPartlyExpired,
   withUnit,
   type BadWords,
+  type SelectionUnit,
 } from '@/lib/drillWords'
 import { formatMs, formatWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -41,24 +42,25 @@ import { DrillSection, EmptyLine, FailedLine, LimitLine, PendingLine } from './p
 
 /**
  * Why the list starts after the selection's start, at the first minute it reads: the traces the install keeps
- * ("Traces are kept for 7 days, so this list starts at …"), or how far back one list reaches.
+ * ("Traces are kept for 7 days, so this list starts at …", the counts covering the whole bucket or range), or how far
+ * back one list reaches.
  */
-function startsLate(traces: DrillTraces): string {
+function startsLate(traces: DrillTraces, unit: SelectionUnit): string {
   const from = listStartText(traces)
   const cut = listCut(traces)
-  return cut.by === 'kept' ? tracesPartlyExpired(keptFor(cut.days), from) : listReach(cut.days, from)
+  return cut.by === 'kept' ? tracesPartlyExpired(keptFor(cut.days), from, unit) : listReach(cut.days, from)
 }
 
 /**
  * What the list can't reach, in its own place under the heading: the first reason, and a line for
  * sampled traces besides. Exhausted or capped counts change nothing here: the list shows what it found.
  */
-function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords): string[] {
+function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords, unit: SelectionUnit): string[] {
   const n = formatWhole(b.figures.bad)
   const line = (reason: DrillLimit | undefined): string | null => {
     switch (reason) {
       case 'expired_before':
-        return startsLate(page.traces)
+        return startsLate(page.traces, unit)
       case 'sampled':
         return onlySomeKept(n)
       case 'not_kept': {
@@ -191,7 +193,7 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const wide = drill.serviceWide
   return (
     <DrillSection title={words.list} description={showing(formatWhole(rows), formatWhole(b.figures.bad), page.order)} busy={loadingMore}>
-      {limitLines(page, b, words).map(line => (
+      {limitLines(page, b, words, unit).map(line => (
         <LimitLine key={line}>{line}</LimitLine>
       ))}
       {rows > 0 && (

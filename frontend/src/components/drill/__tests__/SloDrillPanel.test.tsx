@@ -1122,7 +1122,7 @@ describe('when the stored traces can’t reach every request', () => {
     })
   })
 
-  it('H: part of the range is past the 7 days traces are kept', async () => {
+  it('H: part of the bucket is past the 7 days traces are kept', async () => {
     serveDrill(api, {
       [from]: {
         requests: requestPage({
@@ -1143,7 +1143,7 @@ describe('when the stored traces can’t reach every request', () => {
     })
     open({ from, to })
     expect(
-      await screen.findByText('Traces are kept for 7 days, so this list starts at 12 Nov 14:38. The counts above cover the whole range.'),
+      await screen.findByText('Traces are kept for 7 days, so this list starts at 12 Nov 14:38. The counts above cover the whole bucket.'),
     ).toBeInTheDocument()
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 180', '504 Gateway Timeout 60', 'Traces expired 162'])
     expect(within(region('By status')).getByText('Traces expired')).toHaveClass('text-text-3')
@@ -1170,8 +1170,8 @@ describe('when the stored traces can’t reach every request', () => {
       },
     })
     open({ from, to })
-    const line = await screen.findByText('Traces are kept for 1 day, so this list starts at 12 Nov 14:38. The counts above cover the whole range.')
-    expect(line.textContent).toBe('Traces are kept for 1\u00a0day, so this list starts at 12\u00a0Nov\u00a014:38. The counts above cover the whole range.')
+    const line = await screen.findByText('Traces are kept for 1 day, so this list starts at 12 Nov 14:38. The counts above cover the whole bucket.')
+    expect(line.textContent).toBe('Traces are kept for 1\u00a0day, so this list starts at 12\u00a0Nov\u00a014:38. The counts above cover the whole bucket.')
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 240', 'Traces expired 162'])
   })
 
