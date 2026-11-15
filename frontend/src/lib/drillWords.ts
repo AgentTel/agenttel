@@ -201,9 +201,19 @@ export const AGENTS_HEADING = 'What the agents did'
 export const agentsSpan = (from: string, to: string, unit: SelectionUnit) => `${from} to ${to} · this ${unit} and the hour after`
 /** The same while the hour after hasn't ended: "15:45 to now · this bucket and after". */
 export const agentsSpanToNow = (from: string, unit: SelectionUnit) => `${from} to now · this ${unit} and after`
-export const nothingRecorded = (service: string, from: string, to: string) => `Nothing recorded for ${service} from ${from} to ${to}.`
-/** The same while the hour after hasn't ended, its end "now" as the span line has it. */
-export const nothingRecordedToNow = (service: string, from: string) => `Nothing recorded for ${service} from ${from} to now.`
+/**
+ * Whose rows the list holds, as its empty line names them. On an SLO's chart the list holds the rows that name this
+ * SLO or none, leaving out those about the service's other SLOs, so the line names the SLO: "this SLO". On a
+ * service's chart it holds every row of the service, and the line names the service ("checkout").
+ */
+export const THIS_SLO = 'this SLO'
+/** "Nothing recorded for this SLO from 09:00 to 11:00.", or for the service on its chart: "… for checkout from …". */
+export const nothingRecorded = (of: string, from: string, to: string) => `Nothing recorded for ${of} from ${from} to ${to}.`
+/**
+ * The same while the hour after hasn't ended, its end "now" as the span line has it: "Nothing recorded for this SLO
+ * from 15:45 to now.", or for the service on its chart: "… for checkout from 15:45 to now."
+ */
+export const nothingRecordedToNow = (of: string, from: string) => `Nothing recorded for ${of} from ${from} to now.`
 /**
  * Under the burn-rate alert raised before the selection, still in its long window, that window's length
  * (lengthWords): "… within 1 h.", "… within 24 h.", "… within 3 days."

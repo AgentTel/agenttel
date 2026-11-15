@@ -35,6 +35,7 @@ import {
   NEEDS_UX_TOO_MANY_TO_SORT_BUCKET,
   NO_STATUS_CODE,
   NO_TRACE_KEPT_ROW,
+  THIS_SLO,
   TRACES_EXPIRED_ROW,
   bandBetween,
   bandOver,
@@ -52,6 +53,8 @@ import {
   noDeploysToNow,
   noKeptTrace,
   notListedRow,
+  nothingRecorded,
+  nothingRecordedToNow,
   ofRequests,
   olderActivityFrom,
   olderActivityNone,
@@ -577,6 +580,12 @@ describe('the panel’s words', () => {
     // Old activity
     expect(olderActivityFrom('2 Jul 09:00')).toBe("Older activity isn't kept, so this starts at 2 Jul 09:00.")
     expect(olderActivityNone('range')).toBe("Older activity isn't kept, so there's none for this range.")
+    // Nothing recorded: on an SLO's chart for this SLO, whose rows the list holds; on a service's, for the service,
+    // either ending at a time or "now"
+    expect(nothingRecorded(THIS_SLO, '09:00', '11:00')).toBe('Nothing recorded for this SLO from 09:00 to 11:00.')
+    expect(nothingRecorded('checkout', '09:00', '11:00')).toBe('Nothing recorded for checkout from 09:00 to 11:00.')
+    expect(nothingRecordedToNow(THIS_SLO, '16:28')).toBe('Nothing recorded for this SLO from 16:28 to now.')
+    expect(nothingRecordedToNow('checkout', '16:28')).toBe('Nothing recorded for checkout from 16:28 to now.')
     // By time: the busiest bar of a day or more by its date, a shorter one by its time, dated over days
     expect(mostOn('2 Nov', '1,146 errors')).toBe('most on 2 Nov: 1,146 errors')
     expect(mostAt('12 Nov 14:30', '214 errors')).toBe('most at 12 Nov 14:30: 214 errors')

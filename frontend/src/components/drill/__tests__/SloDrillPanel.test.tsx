@@ -398,7 +398,7 @@ describe('the same panel in other cases', () => {
     await screen.findByText('No errors in this bucket.')
     expect(cells()).toEqual(['Errors · 0 · of 1,790 requests', 'SLI · 100.00% · vs 99.50%', 'Burn · 0× · in this bucket'])
     expect(panel().querySelectorAll('[data-bar]')).toHaveLength(0)
-    expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 10:00 to 11:15.')).toBeInTheDocument()
+    expect(await within(region('What the agents did')).findByText('Nothing recorded for this SLO from 10:00 to 11:15.')).toBeInTheDocument()
     expect(await within(region('What changed')).findByText('No deploys from 09:00 to 10:15.')).toBeInTheDocument()
     expect(headings()).toEqual(['What the agents did', 'What changed', 'The errors'])
     expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
@@ -465,7 +465,7 @@ describe('the same panel in other cases', () => {
     expect(panel().querySelector('dl')).toBeNull()
     expect(await within(region('What changed')).findByText(/Deployed v2.3.0/)).toBeInTheDocument()
     expect(timedRows('What changed')).toEqual(['03:09 | Deployed v2.3.0 to checkout · 6\u00a0min before this bucket'])
-    expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 03:15 to 04:30.')).toBeInTheDocument()
+    expect(await within(region('What the agents did')).findByText('Nothing recorded for this SLO from 03:15 to 04:30.')).toBeInTheDocument()
     expect(headings()).toEqual(['What the agents did', 'What changed'])
     expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
   })
@@ -1526,7 +1526,7 @@ describe('busy or down: each section that can’t read says so in its own place'
     expect(within(region('By status')).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     expect(within(region('The errors')).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     // The sections that read elsewhere still show
-    expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 14:30 to 15:45.')).toBeInTheDocument()
+    expect(await within(region('What the agents did')).findByText('Nothing recorded for this SLO from 14:30 to 15:45.')).toBeInTheDocument()
     down = false
     await user.click(within(region('The errors')).getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
@@ -2148,7 +2148,7 @@ describe('agents and changes, at their edges', () => {
       },
     })
     open({ from, to: from + Q })
-    expect(await screen.findByText('Nothing recorded for checkout from 15:00 to 16:15.')).toBeInTheDocument()
+    expect(await screen.findByText('Nothing recorded for this SLO from 15:00 to 16:15.')).toBeInTheDocument()
   })
 
   it('L: older activity isn’t kept: the line says where it starts, or that there is none', async () => {
@@ -2156,6 +2156,8 @@ describe('agents and changes, at their edges', () => {
     serveDrill(api, { [from]: { breakdown: breakdown({ activity_from: iso(at(12, 15)) }) } })
     const { move } = open({ from, to: from + Q })
     expect(await screen.findByText("Older activity isn't kept, so this starts at 12 Nov 15:00.")).toBeInTheDocument()
+    // Nothing in the part it keeps: a line says so, from where the log starts, its times as the span line's
+    expect(within(region('What the agents did')).getByText('Nothing recorded for this SLO from 15:00 to 15:45.')).toBeInTheDocument()
     serveDrill(api, {
       [from - Q]: {
         breakdown: breakdown({

@@ -6,6 +6,7 @@ import {
   CHANGES_HEADING,
   CORRECTION,
   NEEDS_UX_ACTIVITY_STOPS,
+  THIS_SLO,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
@@ -100,7 +101,10 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
  * over): the audit log's rows for the chart's service (on an SLO's chart, those that name this SLO or none),
  * oldest first. A burn-rate alert raised before the selection and still in its long window comes first, with
  * a line saying so, since it isn't raised again inside that window. `keptFrom` is where the audit log starts,
- * when it doesn't reach back to the selection. With more rows in the span than the 100 read, the list ends
+ * when it doesn't reach back to the selection. With no rows, a line says nothing was recorded for this SLO (on a
+ * service's chart, for the service, as the list then holds its every row), over the span, or under the line saying
+ * older activity isn't kept, from where the log starts: to its end, or to now while the hour after hasn't ended, as
+ * the span line reads. With more rows in the span than the 100 read, the list ends
  * saying it stops there, and that only a later start shows what came after where one lists the first row left out
  * (`later`): the 100 are the oldest from the span's start, so a shorter span with the same start shows the same rows.
  */
@@ -141,26 +145,28 @@ export function Activity({
     )
   }
 
-  // The audit log may not reach back to the selection's start
+  // The audit log may not reach back to the selection's start: where it starts, when that's later
   const keptAt = keptFrom ? Date.parse(keptFrom) : null
-  const notKept =
-    keptAt == null || !(keptAt > activity.from)
-      ? null
-      : keptAt >= end
-        ? olderActivityNone(unit)
-        : olderActivityFrom(clockText(keptAt, { withDate: true }))
+  const late = keptAt != null && keptAt > activity.from ? keptAt : null
+  const notKept = late == null ? null : late >= end ? olderActivityNone(unit) : olderActivityFrom(clockText(late, { withDate: true }))
   const alert = activity.earlierAlert
   // The alert table's long windows (1 h, 6 h, 24 h, 72 h) are whole hours, so each has its length in words
   const alertWindow = alert ? lengthWords(alert.hours * HOUR) : null
   const empty = !alert && activity.rows.length === 0
   // The log has rows in the span past the 100 read, each one listed: the list ends saying it stops there
   const stops = activity.more ? NEEDS_UX_ACTIVITY_STOPS(ACTIVITY_LIMIT, unit, later) : null
-  const nothing = empty && !notKept
+  // With no rows, a line says so: over the span, or over the part of it the log keeps, when it keeps any. On an SLO's
+  // chart it names this SLO, on a service's the service
+  const nothingFrom = !empty ? null : late == null ? activity.from : late < end ? late : null
+  const [nothingFromText, nothingToText] = spanEnds(nothingFrom ?? activity.from, end)
+  const of = activity.forSlo ? THIS_SLO : service
 
   return (
     <DrillSection title={AGENTS_HEADING} description={description}>
-      {notKept && <EmptyLine className={empty ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
-      {nothing && <EmptyLine>{toNow ? nothingRecordedToNow(service, fromText) : nothingRecorded(service, fromText, toText)}</EmptyLine>}
+      {notKept && <EmptyLine className={empty && nothingFrom == null ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
+      {nothingFrom != null && (
+        <EmptyLine>{toNow ? nothingRecordedToNow(of, nothingFromText) : nothingRecorded(of, nothingFromText, nothingToText)}</EmptyLine>
+      )}
       {!empty && (
         <ul role="list">
           {alert && (

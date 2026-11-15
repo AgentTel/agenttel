@@ -128,6 +128,8 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
     /** When the 100 rows read are, as the API gives them: all of them listed, and a later start reads past them. */
     readTimes: read.map(e => e.timestamp),
     earlierAlert,
+    /** The chart is an SLO's: the rows read name this SLO or none (slo), so the list is the SLO's, not the service's. */
+    forSlo: sloId != null,
     pending: asked.some(q => q.isPending),
     failed: asked.some(q => q.isError),
     retry: () => {

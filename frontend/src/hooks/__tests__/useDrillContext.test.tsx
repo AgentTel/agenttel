@@ -39,6 +39,8 @@ describe('useDrillActivity and useDrillChanges', () => {
     const { result } = both({ service: 'checkout', sloId: paymentsSlo.id, from, to: from + Q })
     await waitFor(() => expect(result.current.activity.pending || result.current.changes.pending).toBe(false))
     expect(result.current.activity.rows.map(r => r.id)).toEqual(['a-alert', 'a-correction'])
+    // The list is this SLO's, as its empty line says
+    expect(result.current.activity.forSlo).toBe(true)
     expect(result.current.activity.to).toBe(from + Q + HOUR)
     expect(result.current.changes.rows.map(r => r.kind)).toEqual(['deploy', 'correction'])
     const alertReads = api.callsTo('GET /api/audit').filter(c => c.query.get('action') === 'burn_rate_alert')
@@ -68,6 +70,7 @@ describe('useDrillActivity and useDrillChanges', () => {
     const { result } = both({ service: 'checkout', from, to: from + Q })
     await waitFor(() => expect(result.current.activity.pending || result.current.changes.pending).toBe(false))
     expect(result.current.activity.rows.map(r => r.id)).toEqual(['a-alert', 'a-other', 'a-correction'])
+    expect(result.current.activity.forSlo).toBe(false)
     expect(activityRead(api)?.query.has('slo')).toBe(false)
     expect(activityRead(api)?.query.get('limit')).toBe('101')
     expect(result.current.activity.earlierAlert).toBeNull()
