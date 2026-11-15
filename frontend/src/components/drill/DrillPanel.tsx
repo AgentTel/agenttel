@@ -203,8 +203,16 @@ function PanelHeader({
   heading,
   sheet = false,
 }: DrillPanelProps & { heading: RefObject<HTMLHeadingElement>; sheet?: boolean }) {
+  // Opening puts focus here: after Enter on the chart, the ring the app gives keyboard focus shows where it is
   const title = (
-    <h2 ref={heading} tabIndex={-1} className="mt-px break-words text-base font-semibold text-text outline-none">
+    <h2
+      ref={heading}
+      tabIndex={-1}
+      className={cn(
+        'mt-px break-words rounded-token-sm text-base font-semibold text-text outline-none',
+        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+      )}
+    >
       {when}
       {length && <span className={AFTER_WHEN}> · {length}</span>}
       {inProgress && <span className={AFTER_WHEN}> · {IN_PROGRESS}</span>}

@@ -11,6 +11,9 @@ import { DrillPanel, type DrillPanelProps } from '../DrillPanel'
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
 // put; docked beside the page from 1024 px, a sheet from the bottom under it.
 
+/** The ring the app's controls show with keyboard focus, as the chart's own and the panel's buttons have it. */
+const FOCUS_RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent']
+
 class TestPointerEvent extends MouseEvent {
   readonly pointerId: number
   readonly pointerType: string
@@ -80,9 +83,11 @@ describe('DrillPanel, docked', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('opens with focus on its heading', () => {
+  it('opens with focus on its heading, which has the ring the app gives keyboard focus', () => {
     setup()
-    expect(screen.getByRole('heading', { level: 2 })).toHaveFocus()
+    const heading = screen.getByRole('heading', { level: 2 })
+    expect(heading).toHaveFocus()
+    expect(heading).toHaveClass(...FOCUS_RING)
   })
 
   it('a range reads with its length, and the last bucket says it is in progress', () => {
@@ -200,6 +205,7 @@ describe('DrillPanel, a sheet under 1024 px', () => {
     const sheet = await screen.findByRole('dialog', { name: 'Errors, 12 Nov 14:30 – 14:45' })
     expect(within(sheet).getByText('Errors · POST /payments availability')).toBeInTheDocument()
     expect(within(sheet).getByRole('heading', { level: 2, name: '12 Nov 14:30 – 14:45' })).toHaveFocus()
+    expect(within(sheet).getByRole('heading', { level: 2 })).toHaveClass(...FOCUS_RING)
     for (const name of ['Earlier', 'Later', 'Close', 'Zoom page to this', 'Copy link']) {
       expect(within(sheet).getByRole('button', { name })).toBeInTheDocument()
     }

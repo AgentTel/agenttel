@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
 // The SLO page's drill-down in a real browser, which lays the page out and draws its charts as jsdom can't.
 // The API is answered here (page.route), so no backend runs: a 99%-under-800 ms latency SLO on checkout's
@@ -252,5 +252,35 @@ test.describe('the SLO page with a drill-down panel', () => {
       const name = new RegExp(`^Slow requests, ${when.replace(/\s+/g, '\\s')}\\s–`)
       await expect(page.getByRole('complementary', { name })).toBeVisible()
     }
+  })
+
+  test('Enter on the chart opens the panel with focus on its heading, in the ring the chart had', async ({ page }) => {
+    await answerApi(page)
+    await page.goto(`/slos/${SLO_ID}`)
+    await chartsSettled(page, 5)
+    // The app's focus ring: 2 px of the accent token, as the chart and the panel's buttons have it
+    const accent = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('span'))
+      probe.style.color = 'var(--accent)'
+      const color = getComputedStyle(probe).color
+      probe.remove()
+      return color
+    })
+    const hasRing = async (el: Locator) => {
+      await expect(el).toHaveCSS('outline-style', 'solid')
+      await expect(el).toHaveCSS('outline-width', '2px')
+      await expect(el).toHaveCSS('outline-color', accent)
+    }
+
+    // Focus from the keyboard's side, with no pointer: the chart shows the ring
+    const chart = page.getByRole('application', { name: /^Slow requests of / })
+    await chart.focus()
+    expect(await chart.evaluate(e => e.matches(':focus-visible'))).toBe(true)
+    await hasRing(chart)
+    await page.keyboard.press('Enter')
+
+    const heading = page.getByRole('complementary', { name: /^Slow requests, / }).getByRole('heading', { level: 2 })
+    await expect(heading).toBeFocused()
+    await hasRing(heading)
   })
 })
