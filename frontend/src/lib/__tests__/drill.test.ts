@@ -1,0 +1,520 @@
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { chartBuckets } from '@/ui/timeBuckets'
+
+const { toastDone, toastFailed } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn() }))
+vi.mock('@/ui/toast', () => ({ toastDone, toastFailed }))
+
+import {
+  apportion,
+  chartPin,
+  clockText,
+  copyDrillLink,
+  drillLink,
+  drillTime,
+  listCut,
+  moveSelection,
+  pickedBars,
+  readDrill,
+  sameCount,
+  selectionUnit,
+  snapSelection,
+  spanEnds,
+  tracesHref,
+  writeDrill,
+} from '../drill'
+import {
+  NEEDS_UX_LIST_REACH,
+  NEEDS_UX_NOT_LISTED_ROW,
+  NO_STATUS_CODE,
+  NO_TRACE_KEPT_ROW,
+  TRACES_EXPIRED_ROW,
+  bandBetween,
+  bandOver,
+  badWords,
+  byTimeHeading,
+  daySpan,
+  grpcRow,
+  keptFor,
+  lengthWords,
+  listStops,
+  mostAt,
+  mostOn,
+  noDeploys,
+  noDeploysToNow,
+  noKeptTrace,
+  ofRequests,
+  olderActivityFrom,
+  olderActivityNone,
+  onlySomeKept,
+  otherOperations,
+  raisedBefore,
+  statusLabel,
+  tooManyToList,
+  tooManyToSort,
+  tracesExpired,
+  tracesPartlyExpired,
+} from '../drillWords'
+import { formatMs } from '../format'
+
+const Q = 15 * 60_000
+const T = Date.UTC(2026, 10, 12, 14, 15)
+// 14:15 to 16:02:13: eight quarter hours, the last one (16:00) still filling up
+const AS_OF = Date.UTC(2026, 10, 12, 16, 2, 13, 418)
+const buckets = chartBuckets({ series: [], from: T, to: AS_OF, bucketMs: Q })
+const at = (quarters: number) => T + quarters * Q
+
+describe('the drill in the URL', () => {
+  it('reads the chart and both ends', () => {
+    const params = new URLSearchParams('from=now-24h&drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z')
+    expect(readDrill(params)).toEqual({ chart: 'errors', from: at(0), to: at(3) })
+  })
+
+  it('reads an end with an offset or milliseconds as the same instant', () => {
+    const params = new URLSearchParams({ drill: 'errors', dfrom: '2026-11-12T15:15:00+01:00', dto: '2026-11-12T14:30:00.000Z' })
+    expect(readDrill(params)).toEqual({ chart: 'errors', from: at(0), to: at(1) })
+  })
+
+  it('names nothing when a part is missing, unreadable, relative or backwards', () => {
+    for (const search of [
+      '',
+      'drill=errors',
+      'drill=errors&dfrom=2026-11-12T14:15:00Z',
+      'drill=&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z',
+      'drill=errors&dfrom=yesterday&dto=2026-11-12T15:00:00Z',
+      'drill=errors&dfrom=now-1h&dto=now',
+      'drill=errors&dfrom=2026-11-12T14:15:00&dto=2026-11-12T15:00:00Z',
+      'drill=errors&dfrom=2026-11-12T15:00:00Z&dto=2026-11-12T14:15:00Z',
+      'drill=errors&dfrom=2026-11-12T15:00:00Z&dto=2026-11-12T15:00:00Z',
+    ]) {
+      expect(readDrill(new URLSearchParams(search)), search).toBeNull()
+    }
+  })
+
+  it('writes UTC times, to the millisecond only when there is one, beside the page params', () => {
+    const params = writeDrill(new URLSearchParams('from=now-24h&to=now'), { chart: 'errors', from: at(0), to: AS_OF })
+    expect(params.toString()).toBe('from=now-24h&to=now&drill=errors&dfrom=2026-11-12T14%3A15%3A00Z&dto=2026-11-12T16%3A02%3A13.418Z')
+    expect(readDrill(params)).toEqual({ chart: 'errors', from: at(0), to: AS_OF })
+    expect(drillTime(at(3))).toBe('2026-11-12T15:00:00Z')
+  })
+
+  it('takes the drill out and leaves the rest', () => {
+    const params = writeDrill(new URLSearchParams('from=now-24h&drill=errors&dfrom=x&dto=y&tab=1'), null)
+    expect(params.toString()).toBe('from=now-24h&tab=1')
+  })
+})
+
+describe('picking whole buckets', () => {
+  it('ends at the last bucket’s own end, even while it fills up', () => {
+    expect(snapSelection(buckets, at(7), AS_OF)).toEqual({ from: at(7), to: at(8) })
+    expect(snapSelection(buckets, at(1), at(4))).toEqual({ from: at(1), to: at(4) })
+    expect(snapSelection(buckets, at(9), at(10))).toBeNull()
+  })
+
+  it('Earlier and Later move a bucket by one bucket', () => {
+    expect(moveSelection(buckets, at(2), at(3), -1)).toEqual({ from: at(1), to: at(2) })
+    expect(moveSelection(buckets, at(2), at(3), 1)).toEqual({ from: at(3), to: at(4) })
+  })
+
+  it('and a range by its own length', () => {
+    expect(moveSelection(buckets, at(3), at(6), -1)).toEqual({ from: at(0), to: at(3) })
+    expect(moveSelection(buckets, at(0), at(3), 1)).toEqual({ from: at(3), to: at(6) })
+  })
+
+  it('stop at the chart’s ends: no Earlier on the first bucket, no Later on the last', () => {
+    expect(moveSelection(buckets, at(0), at(1), -1)).toBeNull()
+    expect(moveSelection(buckets, at(7), at(8), 1)).toBeNull()
+    // Short of a whole length from the end, a range goes as far as the chart does
+    expect(moveSelection(buckets, at(3), at(6), 1)).toEqual({ from: at(5), to: at(8) })
+    expect(moveSelection(buckets, at(9), at(10), -1)).toBeNull()
+  })
+})
+
+describe('the link', () => {
+  it('pins a range that ends now at the chart’s own now, and keeps the drill', () => {
+    const params = writeDrill(new URLSearchParams('from=now-24h'), { chart: 'errors', from: at(0), to: at(3) })
+    const link = new URL(drillLink('https://agenttel.example', '/slos/slo-1', params, { from: 'now-24h', to: 'now' }, new Date(AS_OF)))
+    expect(link.origin + link.pathname).toBe('https://agenttel.example/slos/slo-1')
+    expect(Date.parse(link.searchParams.get('from') as string)).toBe(Math.floor(AS_OF / 1000) * 1000 - 24 * 3_600_000)
+    expect(Date.parse(link.searchParams.get('to') as string)).toBe(Math.floor(AS_OF / 1000) * 1000)
+    expect(readDrill(link.searchParams)).toEqual({ chart: 'errors', from: at(0), to: at(3) })
+  })
+
+  it('leaves a fixed range as it is', () => {
+    const link = new URL(
+      drillLink('https://agenttel.example', '/slos/slo-1', new URLSearchParams(), { from: '2026-11-11T16:00:00Z', to: '2026-11-12T16:00:00Z' }, new Date(AS_OF)),
+    )
+    expect(link.searchParams.get('from')).toBe('2026-11-11T16:00:00Z')
+    expect(link.searchParams.get('to')).toBe('2026-11-12T16:00:00Z')
+  })
+
+  describe('Copy link', () => {
+    /** A page on plain http, where clipboard.ts copies by execCommand: it copies or it doesn't, and what it had selected. */
+    function copies(result: boolean) {
+      const copied: string[] = []
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false })
+      const execCommand = vi.fn(() => {
+        copied.push((document.activeElement as HTMLTextAreaElement).value)
+        return result
+      })
+      Object.defineProperty(document, 'execCommand', { configurable: true, writable: true, value: execCommand })
+      return copied
+    }
+
+    beforeEach(() => {
+      toastDone.mockClear()
+      toastFailed.mockClear()
+    })
+    afterEach(() => {
+      delete (window as { isSecureContext?: boolean }).isSecureContext
+      delete (document as { execCommand?: unknown }).execCommand
+    })
+
+    it('says "Link copied", once', async () => {
+      const copied = copies(true)
+      await expect(copyDrillLink('https://agenttel.example/slos/slo-1?drill=errors')).resolves.toBe(true)
+      expect(copied).toEqual(['https://agenttel.example/slos/slo-1?drill=errors'])
+      expect(toastDone).toHaveBeenCalledTimes(1)
+      expect(toastDone).toHaveBeenCalledWith('Link copied')
+      expect(toastFailed).not.toHaveBeenCalled()
+    })
+
+    it('says so when it could not copy, through the app’s own copy toast', async () => {
+      copies(false)
+      await expect(copyDrillLink('https://agenttel.example/')).resolves.toBe(false)
+      expect(toastDone).not.toHaveBeenCalled()
+      // clipboard.ts's words for a link, with no hint to select it: the pinned link isn't on screen
+      expect(toastFailed).toHaveBeenCalledTimes(1)
+      expect(toastFailed).toHaveBeenCalledWith("Couldn't copy the link", undefined)
+    })
+  })
+})
+
+describe('sameCount', () => {
+  it('is less than half a request apart, or a billionth of the larger', () => {
+    expect(sameCount(402, 402)).toBe(true)
+    expect(sameCount(402, 402.4999)).toBe(true)
+    expect(sameCount(402, 402.5)).toBe(true)
+    expect(sameCount(402, 402.51)).toBe(false)
+    expect(sameCount(0, 0.6)).toBe(false)
+    expect(sameCount(4e12, 4e12 + 3000)).toBe(true)
+    expect(sameCount(4e12, 4e12 + 5000)).toBe(false)
+  })
+})
+
+describe('the pin a drill sends', () => {
+  const chart = { to: '2026-11-12T16:02:13.418Z', step_seconds: 900, resolution_seconds: 60, as_of: '2026-11-12T16:02:13.418Z' }
+
+  it('is the buckets with the chart’s own plan', () => {
+    expect(chartPin(chart, at(1), at(4))).toEqual({
+      from: '2026-11-12T14:30:00Z',
+      to: '2026-11-12T15:15:00Z',
+      step: 900,
+      resolution: 60,
+      as_of: '2026-11-12T16:02:13.418Z',
+    })
+  })
+
+  it('ends at the chart’s own end while the last bucket fills up, as the chart gave it', () => {
+    expect(chartPin(chart, at(7), at(8)).to).toBe('2026-11-12T16:02:13.418Z')
+  })
+
+  it('adds up the picked bars, as the frozen chart drew them', () => {
+    const series = [0, 1, 2, 3].map(i => ({ start: new Date(at(i)).toISOString(), total: 100 + i, errors: i, bad: i, sli: null, burn_rate: null, p99_ms: null }))
+    expect(pickedBars(series, at(1), at(3))).toEqual({ total: 203, bad: 3 })
+  })
+
+  it('names one bucket a bucket, and more a range', () => {
+    expect(selectionUnit(at(1), at(2), Q)).toBe('bucket')
+    expect(selectionUnit(at(1), at(4), Q)).toBe('range')
+  })
+})
+
+describe('apportion', () => {
+  it('gives whole numbers that add up to the total, the largest remainders rounding up', () => {
+    expect(apportion([133.4, 133.3, 133.3], 400)).toEqual([134, 133, 133])
+    // Rounded on their own, 290.5 and 88.5 would make 403
+    expect(apportion([290.5, 88.5, 23], 402)).toEqual([291, 88, 23])
+    expect(apportion([289, 86, 23, 4], 402)).toEqual([289, 86, 23, 4])
+  })
+
+  it('rounds a fractional total, and scales rows that come to a little more or less', () => {
+    expect(apportion([200.2, 201.7], 401.9)).toEqual([200, 202])
+    expect(apportion([100, 100], 199)).toEqual([100, 99])
+  })
+
+  it('gives zeros without anything to share, and never a negative', () => {
+    expect(apportion([0, 0], 5)).toEqual([0, 0])
+    expect(apportion([], 5)).toEqual([])
+    expect(apportion([-3, 6], 6)).toEqual([0, 6])
+  })
+})
+
+describe('the panel’s times', () => {
+  const local = (d: number, h: number, m = 0, s = 0) => new Date(2026, 10, d, h, m, s).getTime()
+
+  it('reads a clock, with the date only when asked or on another day', () => {
+    expect(clockText(local(12, 14, 38))).toBe('14:38')
+    expect(clockText(local(12, 14, 44, 58), { seconds: true })).toBe('14:44:58')
+    expect(clockText(local(12, 14, 38), { withDate: true })).toBe('12 Nov 14:38')
+    expect(clockText(local(11, 23, 50), { day: local(12, 0, 15) })).toBe('11 Nov 23:50')
+    expect(clockText(local(12, 0, 5), { day: local(12, 0, 15) })).toBe('00:05')
+  })
+
+  it('gives both ends of a span their dates only when it spans days', () => {
+    expect(spanEnds(local(12, 14, 30), local(12, 15, 45))).toEqual(['14:30', '15:45'])
+    expect(spanEnds(local(12, 23, 30), local(13, 0))).toEqual(['23:30', '00:00'])
+    expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12 Nov 23:30', '13 Nov 00:45'])
+  })
+})
+
+describe('Open in Traces', () => {
+  const errors = {
+    service: 'checkout',
+    operation: 'POST /payments',
+    entry: 'served',
+    tab: 'errors',
+    min_duration: null,
+    from: '2026-11-12T14:30:00Z',
+    to: '2026-11-12T14:45:00Z',
+  } as const
+
+  it('lands on the errors tab for the list’s operation and range, in the order the Traces page writes its URL', () => {
+    expect(tracesHref(errors)).toBe(
+      '/traces?from=2026-11-12T14%3A30%3A00Z&to=2026-11-12T14%3A45%3A00Z&tab=errors&service=checkout&operation=POST+%2Fpayments&entry=served',
+    )
+  })
+
+  it('and on the slow tab at the histogram’s edge, at full precision', () => {
+    const href = new URL(
+      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 304.4370214406966, from: 'a', to: 'b' }),
+      'http://x',
+    )
+    expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'search', tab: 'slow', min_duration: '304.4370214406966', from: 'a', to: 'b' })
+  })
+
+  it('and on the all tab for a list of every request, which names no operation', () => {
+    const href = new URL(tracesHref({ ...errors, operation: null, entry: null, tab: 'all' }), 'http://x')
+    expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'checkout', from: errors.from, to: errors.to })
+  })
+
+  it('takes the range where the list reads as the server gives it, never rebuilt', () => {
+    const at = (link: { from: string; to: string }) => {
+      const href = new URL(tracesHref({ ...errors, ...link }), 'http://x')
+      return [href.searchParams.get('from'), href.searchParams.get('to')]
+    }
+    // A bucket still filling up: the list stops at the chart's as_of, to the millisecond
+    expect(at({ from: '2026-11-12T16:00:00Z', to: '2026-11-12T16:02:13.418Z' })).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:02:13.418Z'])
+    // A 9-day drag: the list starts at the traces still held, 7 days before its end at most
+    expect(at({ from: '2026-11-05T16:08:00Z', to: '2026-11-12T12:00:00Z' })).toEqual(['2026-11-05T16:08:00Z', '2026-11-12T12:00:00Z'])
+  })
+
+  it('keeps a link that ends after the browser’s clock: the server’s as_of can be ahead of it', () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-12T16:01:40Z'), toFake: ['Date'] })
+    try {
+      const href = new URL(tracesHref({ ...errors, from: '2026-11-12T16:00:00Z', to: '2026-11-12T16:02:13.418Z' }), 'http://x')
+      expect([href.searchParams.get('from'), href.searchParams.get('to')]).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:02:13.418Z'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('the panel’s words', () => {
+  it('heads By time by its bar, for exactly the widths the API gives', () => {
+    expect([60, 300, 900, 3600, 21_600, 86_400, 172_800, 432_000, 7_776_000].map(byTimeHeading)).toEqual([
+      'By minute',
+      'By 5 minutes',
+      'By 15 minutes',
+      'By hour',
+      'By 6 hours',
+      'By day',
+      'By 2 days',
+      'By 5 days',
+      'By 90 days',
+    ])
+  })
+
+  it('has no heading for any other width, rather than words nobody approved', () => {
+    // 172,801 and 216,000 are 2 days or more, but not whole days
+    for (const s of [120, 1800, 7200, 43_200, 90_000, 129_600, 172_801, 216_000, 0, -60, 30, 86_400.5, Number.NaN]) {
+      expect(byTimeHeading(s), String(s)).toBeNull()
+    }
+  })
+
+  it('gives the limits the API finds in the approved words, character for character', () => {
+    const errors = badWords(false, '300 ms').noun
+    const slow = badWords(true, '300 ms').noun
+    // Sampled
+    expect(onlySomeKept('402')).toBe('Only some traces are kept here, so the list holds fewer than 402. The counts above are complete.')
+    // Part expired, and its By status row
+    expect(tracesPartlyExpired('7 days', '5 Nov 16:08')).toBe(
+      'Traces are kept for 7 days, so this list starts at 5 Nov 16:08. The counts above cover the whole range.',
+    )
+    expect(TRACES_EXPIRED_ROW).toBe('Traces expired')
+    // No trace kept, and its By status row; "errors" is "slow requests" on a latency SLO
+    expect(noKeptTrace(4, '4', errors)).toBe("4 of these errors have no kept trace, so they can't be listed.")
+    expect(noKeptTrace(12, '12', slow)).toBe("12 of these slow requests have no kept trace, so they can't be listed.")
+    expect(NO_TRACE_KEPT_ROW).toBe('No trace kept')
+    // Too many
+    expect(tooManyToSort(errors)).toBe('Too many errors to sort by status for this range. Pick a shorter one.')
+    expect(tooManyToList(errors)).toBe('Too many errors to list for this range. Pick a shorter one.')
+    expect(tooManyToList(slow)).toBe('Too many slow requests to list for this range. Pick a shorter one.')
+    // At 100
+    expect(listStops(100)).toBe('The list stops at 100. A shorter range shows others.')
+    // Earlier alert, its long window as a length
+    expect(raisedBefore('bucket', lengthWords(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1 h.")
+    // Old activity
+    expect(olderActivityFrom('2 Jul 09:00')).toBe("Older activity isn't kept, so this starts at 2 Jul 09:00.")
+    expect(olderActivityNone('range')).toBe("Older activity isn't kept, so there's none for this range.")
+    // By time: the busiest bar of a day or more by its date, a shorter one by its time, dated over days
+    expect(mostOn('2 Nov', '1,146 errors')).toBe('most on 2 Nov: 1,146 errors')
+    expect(mostAt('12 Nov 14:30', '214 errors')).toBe('most at 12 Nov 14:30: 214 errors')
+    // Labels
+    expect(otherOperations(12)).toBe('12 other operations')
+    expect(statusLabel('grpc', 14)).toBe('gRPC 14 Unavailable')
+    expect(NO_STATUS_CODE).toBe('No status code')
+    // A long range by its dates, and its length in days
+    const aug14 = new Date(2026, 7, 14).getTime()
+    expect(`${daySpan(aug14, new Date(2026, 10, 12).getTime())} · ${lengthWords(90 * 86_400_000)}`).toBe('14 Aug – 12 Nov · 90 days')
+    expect(lengthWords(9 * 86_400_000)).toBe('9 days')
+  })
+
+  it('gives one of each in the approved singular', () => {
+    expect(badWords(false, '300 ms').count(1)).toBe('1 error')
+    expect(ofRequests(1, false)).toBe('of 1 request')
+    expect(otherOperations(1)).toBe('1 other operation')
+    expect(keptFor(1)).toBe('1 day')
+    expect(tracesPartlyExpired(keptFor(1), '12 Nov 14:38')).toBe(
+      'Traces are kept for 1 day, so this list starts at 12 Nov 14:38. The counts above cover the whole range.',
+    )
+    expect(tracesExpired(keptFor(1), 'errors')).toBe("Traces are kept for 1 day, so these errors can't be listed. The counts above still hold.")
+    expect(keptFor(7)).toBe('7 days')
+    // One request with no kept trace, on an availability SLO and on a latency one
+    expect(noKeptTrace(1, '1', badWords(false, '300 ms').noun)).toBe("1 of these errors has no kept trace, so it can't be listed.")
+    expect(noKeptTrace(1, '1', badWords(true, '300 ms').noun)).toBe("1 of these slow requests has no kept trace, so it can't be listed.")
+  })
+
+  it('says why a list starts late: the traces kept in the approved line, the list’s reach in its placeholder', () => {
+    expect(NEEDS_UX_LIST_REACH(7, '5 Nov 12:00')).toBe(
+      'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+    )
+    expect(NEEDS_UX_NOT_LISTED_ROW).toBe('Not listed')
+    const traces = { held_from: '2026-11-05T12:00:00Z', expired: false, partly_expired: true, reach_days: 7 }
+    // As the server says
+    expect(listCut({ ...traces, kept_days: 7, cut_by: 'kept' })).toEqual({ by: 'kept', days: 7 })
+    expect(listCut({ ...traces, kept_days: 30, cut_by: 'reach' })).toEqual({ by: 'reach', days: 7 })
+    expect(listCut({ ...traces, kept_days: null, cut_by: 'reach' })).toEqual({ by: 'reach', days: 7 })
+    // Nothing deleted: only the reach can cut a list, whatever else is said
+    expect(listCut({ ...traces, kept_days: null, cut_by: 'kept' })).toEqual({ by: 'reach', days: 7 })
+    expect(listCut({ ...traces, kept_days: null, cut_by: null })).toEqual({ by: 'reach', days: 7 })
+    // A list nothing cut short still says its kept days, for an expired selection's line
+    expect(listCut({ ...traces, kept_days: 3, cut_by: null })).toEqual({ by: 'kept', days: 3 })
+  })
+
+  it('says how long traces are kept in its own words, never as a length', () => {
+    const D = 86_400_000
+    expect(keptFor(1)).toBe('1 day')
+    expect(lengthWords(D)).toBe('24 h')
+    expect(keptFor(2)).toBe('2 days')
+    expect(keptFor(7)).toBe('7 days')
+    expect(keptFor(30)).toBe('30 days')
+  })
+
+  it('ends What changed’s empty line at now while the last bucket is still filling up', () => {
+    expect(noDeploysToNow('15:00')).toBe('No deploys from 15:00 to now.')
+    expect(noDeploys('13:30', '14:45')).toBe('No deploys from 13:30 to 14:45.')
+  })
+
+  it('measures a length in one set of words, nothing rounded, at each edge of its rules', () => {
+    const MIN = 60_000
+    const H = 60 * MIN
+    const D = 24 * H
+    // Minutes under an hour
+    expect(lengthWords(MIN)).toBe('1 min')
+    expect(lengthWords(45 * MIN)).toBe('45 min')
+    expect(lengthWords(59 * MIN)).toBe('59 min')
+    // Whole hours, at any length that isn't whole days from 2 days
+    expect(lengthWords(60 * MIN)).toBe('1 h')
+    expect(lengthWords(2 * H)).toBe('2 h')
+    expect(lengthWords(24 * H)).toBe('24 h')
+    expect(lengthWords(47 * H)).toBe('47 h')
+    expect(lengthWords(49 * H)).toBe('49 h')
+    expect(lengthWords(73 * H)).toBe('73 h')
+    // Hours and minutes otherwise
+    expect(lengthWords(61 * MIN)).toBe('1 h 1 min')
+    expect(lengthWords(90 * MIN)).toBe('1 h 30 min')
+    expect(lengthWords(23 * H + 59 * MIN)).toBe('23 h 59 min')
+    expect(lengthWords(30 * H + 15 * MIN)).toBe('30 h 15 min')
+    expect(lengthWords(47 * H + 45 * MIN)).toBe('47 h 45 min')
+    expect(lengthWords(48 * H + 15 * MIN)).toBe('48 h 15 min')
+    // Whole days from 2 days
+    expect(lengthWords(48 * H)).toBe('2 days')
+    expect(lengthWords(72 * H)).toBe('3 days')
+    expect(lengthWords(90 * D)).toBe('90 days')
+    // Nothing under a minute, or off a whole minute
+    expect(lengthWords(0)).toBeNull()
+    expect(lengthWords(30_000)).toBeNull()
+    expect(lengthWords(MIN - 1)).toBeNull()
+    expect(lengthWords(90_000)).toBeNull()
+    expect(lengthWords(Number.NaN)).toBeNull()
+    expect(lengthWords(Number.POSITIVE_INFINITY)).toBeNull()
+  })
+
+  it('words an earlier alert’s window by each long window the alert table has', () => {
+    // BURN_RATE_ALERT_WINDOWS' long windows: 1 h, 6 h, 24 h and 72 h
+    expect([1, 6, 24, 72].map(h => raisedBefore('range', lengthWords(h * 3_600_000) as string))).toEqual([
+      "Raised before this range. It isn't raised again within 1 h.",
+      "Raised before this range. It isn't raised again within 6 h.",
+      "Raised before this range. It isn't raised again within 24 h.",
+      "Raised before this range. It isn't raised again within 3 days.",
+    ])
+  })
+
+  it('bands a latency SLO’s slow requests by the round edges the API gives, 1-3-10', () => {
+    const band = (from: number, to: number | null) => (to == null ? bandOver(formatMs(from)) : bandBetween(formatMs(from), formatMs(to)))
+    expect([band(300, 1000), band(1000, 3000), band(3000, null)]).toEqual(['300 ms to 1 s', '1 s to 3 s', 'Over 3 s'])
+    expect([band(250, 1000), band(1000, 3000), band(3000, null)]).toEqual(['250 ms to 1 s', '1 s to 3 s', 'Over 3 s'])
+    expect([band(1000, 3000), band(3000, 10_000), band(10_000, null)]).toEqual(['1 s to 3 s', '3 s to 10 s', 'Over 10 s'])
+  })
+
+  it('labels a status by its reason phrase, gRPC by its name, and none as none', () => {
+    expect(statusLabel('http', 502)).toBe('502 Bad Gateway')
+    expect(statusLabel('http', 504)).toBe('504 Gateway Timeout')
+    expect(statusLabel('http', 500)).toBe('500 Internal Server Error')
+    expect(statusLabel('grpc', 14)).toBe('gRPC 14 Unavailable')
+    expect(statusLabel('grpc', 4)).toBe('gRPC 4 Deadline exceeded')
+    expect(statusLabel(null, null)).toBe('No status code')
+  })
+
+  it('gives a code with no name its number alone, and a request row’s gRPC status by its code', () => {
+    expect(statusLabel('http', 418)).toBe('418')
+    expect(statusLabel('http', 599)).toBe('599')
+    expect(statusLabel('grpc', 17)).toBe('gRPC 17')
+    expect(grpcRow(14)).toBe('gRPC 14')
+  })
+
+  it('counts requests in full, one as one', () => {
+    expect(ofRequests(1812, false)).toBe('of 1,812 requests')
+    expect(ofRequests(806, true)).toBe('of 806 requests so far')
+    expect(ofRequests(1, false)).toBe('of 1 request')
+  })
+
+  it('names what an SLO counts in the chart’s words', () => {
+    const errors = badWords(false, '300 ms')
+    expect([errors.cell, errors.count(30), errors.count(1), errors.count(1812.4), errors.list, errors.none('range')]).toEqual([
+      'Errors',
+      '30 errors',
+      '1 error',
+      '1,812 errors',
+      'The errors',
+      'No errors in this range.',
+    ])
+    const slow = badWords(true, '300 ms')
+    expect([slow.cell, slow.count(12), slow.list, slow.none('bucket')]).toEqual([
+      'Over 300 ms',
+      '12 over 300 ms',
+      'The slow requests',
+      'No requests over 300 ms in this bucket.',
+    ])
+  })
+})

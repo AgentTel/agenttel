@@ -8,6 +8,10 @@ import { formatBurn, formatCountOf, formatHours, formatObjective, formatPercent,
 
 export type SloKind = 'availability' | 'latency'
 
+/** Why a latency SLO's slow count isn't exact: it reads beside "Under 300 ms" and "Over 300 ms". */
+export const LATENCY_PRECISION =
+  'Requests within about 2% of the threshold can count as under it, because latency is stored in histogram buckets, so the slow count can run a little low.'
+
 export function sloKind(slo: Pick<SloInfo, 'slo_type'>): SloKind {
   return slo.slo_type === 'latency' ? 'latency' : 'availability'
 }

@@ -15,6 +15,13 @@ describe('a page of the audit log', () => {
     expect(page.meta.next_cursor).toBe('c2')
   })
 
+  it('asks for the log oldest first when told to (the pages above leave the order out)', async () => {
+    const fetch = respond({ total: 120, limit: 100, offset: 0, has_more: true, next_cursor: 'c2' })
+    const page = await api.listAuditPage({ service: 'checkout', from: '2026-11-12T14:30:00Z', to: '2026-11-12T15:45:00Z', order: 'oldest', limit: 100 })
+    expect(fetch.mock.calls[0]![0]).toBe('/api/audit?service=checkout&from=2026-11-12T14%3A30%3A00Z&to=2026-11-12T15%3A45%3A00Z&order=oldest&limit=100')
+    expect(page.meta.next_cursor).toBe('c2')
+  })
+
   it('asks for the first page without a cursor, and reads no next cursor as the last page', async () => {
     const fetch = respond({ total: 2, limit: 10, offset: 0, has_more: false })
     const page = await api.listAuditPage({ service: 'checkout', from: 'now-6h', to: 'now', limit: 10, cursor: undefined })

@@ -1,0 +1,113 @@
+import type { ReactNode } from 'react'
+import { NOT_LOADED, TRY_AGAIN } from '@/lib/drillWords'
+import { cn } from '@/lib/utils'
+
+/**
+ * The pieces every section of a drill-down panel is built from. A section keeps its heading whatever it
+ * has to show, so the panel's shape never changes: rows, one line when it has none, or the line that
+ * says it failed, with Try again, in its own place.
+ */
+
+/**
+ * A section: its heading, the span it covers, then what it found. Unnamed, so it isn't a landmark of its own
+ * inside the panel's: its heading gives the panel its shape.
+ */
+export function DrillSection({
+  title,
+  description,
+  busy,
+  children,
+}: {
+  title: string
+  description?: ReactNode
+  busy?: boolean
+  children: ReactNode
+}) {
+  return (
+    <section aria-busy={busy || undefined} className="border-b border-line px-4 py-3 last:border-b-0">
+      <h3 className="text-[13px] font-semibold text-text">{title}</h3>
+      {description && <p className="mb-1.5 text-xs text-text-3">{description}</p>}
+      {children}
+    </section>
+  )
+}
+
+/** A section that has nothing to show: one line. */
+export function EmptyLine({ children, className }: { children: ReactNode; className?: string }) {
+  return <p className={cn('text-[12.5px] text-text-3', className)}>{children}</p>
+}
+
+/** A note in a section's own place: what a list can't reach, and why. */
+export function LimitLine({ children }: { children: ReactNode }) {
+  return <p className="mb-2 mt-0.5 rounded-[7px] bg-surface-2 px-[9px] py-[7px] text-[12.5px] text-text-2">{children}</p>
+}
+
+/** A section that failed: "Couldn't load this. Try again", the others still showing. */
+export function FailedLine({ onRetry }: { onRetry: () => void }) {
+  return (
+    <p className="text-[12.5px] text-text-2">
+      {NOT_LOADED}{' '}
+      <button
+        type="button"
+        onClick={onRetry}
+        className="font-medium text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        {TRY_AGAIN}
+      </button>
+    </p>
+  )
+}
+
+/** A line's place while it loads. */
+export function PendingLine({ className }: { className?: string }) {
+  return <div aria-hidden="true" className={cn('h-4 w-2/3 animate-pulse rounded-token-sm bg-surface-2', className)} />
+}
+
+/** One row of a timed list: its time, then what happened. */
+export function TimedRow({ time, dateTime, children }: { time: string; dateTime: string; children: ReactNode }) {
+  return (
+    <li className="flex gap-2.5 border-t border-line py-1.5 text-[12.5px] first:border-t-0">
+      <time dateTime={dateTime} className="min-w-[44px] flex-none tabular-nums text-text-3">
+        {time}
+      </time>{' '}
+      {/* The space keeps the time apart from what follows when read out; in a flex row it takes no room */}
+      <span className="min-w-0 break-words text-text-2">{children}</span>
+    </li>
+  )
+}
+
+export interface BreakdownRow {
+  key: string
+  label: string
+  /** What its bar is drawn from: its share of the whole. */
+  weight: number
+  /** The whole number shown: the rows add up to the figure they're of. */
+  count: string
+  /** A remainder the stored traces can't attribute: grey, and last. */
+  rest?: boolean
+}
+
+/** A breakdown: each row's label, a bar for its share, and its count, the counts adding up to the figure. */
+export function BreakdownRows({ rows, label }: { rows: BreakdownRow[]; label: string }) {
+  const total = rows.reduce((sum, r) => sum + Math.max(0, r.weight), 0)
+  return (
+    // role="list": Safari drops a list's semantics once its bullets are styled away
+    <ul role="list" aria-label={label} className="grid grid-cols-[minmax(0,1fr)_80px_44px] gap-x-2.5 gap-y-1.5 text-[12.5px]">
+      {rows.map(r => {
+        const share = total > 0 ? Math.max(0, r.weight) / total : 0
+        return (
+          <li key={r.key} className="col-span-3 grid grid-cols-subgrid items-center">
+            <span className={cn('truncate', r.rest ? 'text-text-3' : 'text-text')} title={r.label}>
+              {r.label}
+            </span>
+            <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-[3px] bg-surface-2">
+              <i className={cn('block h-full bg-text-3', r.rest ? 'opacity-30' : 'opacity-60')} style={{ width: `${share * 100}%` }} />
+            </span>
+            {/* The space keeps the label apart from the count when the row is read out: "502 Bad Gateway 291". In a grid it takes no room */}{' '}
+            <span className={cn('text-right tabular-nums', r.rest ? 'text-text-3' : 'text-text')}>{r.count}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}

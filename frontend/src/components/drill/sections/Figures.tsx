@@ -1,0 +1,137 @@
+import type { ReactNode } from 'react'
+import dayjs from 'dayjs'
+import type { SloInfo } from '@/api/client'
+import { LATENCY_PRECISION, thresholdText } from '@/components/slo/sloText'
+import type { SloDrill } from '@/hooks/useSloDrill'
+import { clockText, spanEnds } from '@/lib/drill'
+import {
+  BURN_CELL,
+  SLI_CELL,
+  SO_FAR,
+  badWords,
+  byTimeHeading,
+  inThis,
+  mostAt,
+  mostOn,
+  noRequestsIn,
+  ofRequests,
+  underCell,
+  versus,
+} from '@/lib/drillWords'
+import { formatBurn, formatObjective, formatPercent, formatSloTarget, formatWhole } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import { Coverage } from '@/ui'
+import { spansDays } from '@/ui/timeBuckets'
+import { FailedLine, PendingLine } from './parts'
+
+const DAY = 86_400_000
+
+function Cell({ label, value, detail }: { label: ReactNode; value: string; detail: string }) {
+  return (
+    <div className="min-w-0 border-l border-line px-3 py-[9px] first:border-l-0 first:pl-4">
+      <dt className="text-[11.5px] text-text-3">{label}</dt>
+      <dd className="mt-px whitespace-nowrap text-base font-semibold tabular-nums text-text">{value}</dd>
+      <dd className="whitespace-nowrap text-[11px] text-text-3">{detail}</dd>
+    </div>
+  )
+}
+
+/**
+ * The selection's own figures, so the list's total can be checked against the bar: "Errors 402 of 1,812
+ * requests · SLI 77.81% vs 99.50% · Burn 44× in this bucket". A latency SLO's cells are the chart's words,
+ * "Over 300 ms" and "Under 300 ms". With no requests, one line says so in their place.
+ */
+export function Figures({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
+  const { breakdown, unit, latency } = drill
+  if (breakdown.isError) {
+    return (
+      <div className="border-b border-line px-4 py-3">
+        <FailedLine onRetry={() => void breakdown.refetch()} />
+      </div>
+    )
+  }
+  const b = breakdown.data
+  if (!b) {
+    return (
+      <div aria-busy="true" className="grid grid-cols-3 border-b border-line">
+        {[0, 1, 2].map(i => (
+          <div key={i} className="border-l border-line px-3 py-[9px] first:border-l-0 first:pl-4">
+            <PendingLine className="h-3 w-12" />
+            <PendingLine className="mt-1.5 h-5 w-16" />
+          </div>
+        ))}
+      </div>
+    )
+  }
+  if (!(b.figures.total > 0)) {
+    return (
+      <div className="border-b border-line bg-surface-2 px-4 py-3">
+        <p className="text-[12.5px] text-text-2">{noRequestsIn(unit)}</p>
+      </div>
+    )
+  }
+  const threshold = thresholdText(slo)
+  const words = badWords(latency, threshold)
+  const target = latency ? formatObjective(slo.objective) : formatSloTarget('availability', slo.target)
+  return (
+    <dl className="grid grid-cols-3 border-b border-line">
+      <Cell
+        label={latency ? <Coverage explanation={LATENCY_PRECISION}>{words.cell}</Coverage> : words.cell}
+        value={formatWhole(b.figures.bad)}
+        detail={ofRequests(b.figures.total, b.in_progress)}
+      />
+      <Cell label={latency ? underCell(threshold) : SLI_CELL} value={formatPercent(b.figures.sli)} detail={versus(target)} />
+      <Cell label={BURN_CELL} value={formatBurn(b.figures.burn_rate)} detail={b.in_progress ? SO_FAR : inThis(unit)} />
+    </dl>
+  )
+}
+
+/**
+ * The selection a step finer, as grey bars like the chart's line: "By minute · most at 14:37: 30 errors".
+ * Hidden with nothing bad in it, or when the selection is already the smallest step. Bars regrouped from a
+ * long drag's start end with a shorter one, drawn narrower.
+ */
+export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
+  const b = drill.breakdown.data
+  const bars = b?.by_time.bars ?? []
+  if (!b || !(b.figures.total > 0) || !(b.figures.bad > 0) || bars.length < 2) return null
+  const words = badWords(drill.latency, thresholdText(slo))
+  const barMs = b.by_time.bar_seconds * 1000
+  const first = Date.parse((bars[0] as (typeof bars)[number]).start)
+  const last = Date.parse((bars[bars.length - 1] as (typeof bars)[number]).end)
+  const max = Math.max(...bars.map(bar => bar.bad))
+  const top = bars.find(bar => bar.bad === max) ?? bars[0]
+  const topAt = Date.parse((top as (typeof bars)[number]).start)
+  const count = words.count(max)
+  const days = barMs >= DAY
+  const most = days ? mostOn(dayjs(topAt).format('D MMM'), count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
+  const [startText, endText] = days ? [dayjs(first).format('D MMM'), dayjs(last).format('D MMM')] : spanEnds(first, last)
+  // A bar width with no approved words leaves its place empty, the busiest bar still on the right
+  const heading = byTimeHeading(b.by_time.bar_seconds)
+
+  return (
+    <div className="border-b border-line px-4 pb-3 pt-2.5">
+      <p className="flex justify-between gap-3 text-[11.5px] text-text-3">
+        <span>{heading}</span>{' '}
+        <span className="text-right tabular-nums">{most}</span>
+      </p>
+      <div aria-hidden="true" className="mb-0.5 mt-1 flex h-[34px] items-end gap-0.5">
+        {bars.map(bar => {
+          const width = (Date.parse(bar.end) - Date.parse(bar.start)) / barMs
+          return (
+            <i
+              key={bar.start}
+              data-bar=""
+              className={cn('min-h-px rounded-[1px]', bar.bad > 0 ? 'bg-text-3 opacity-[.55]' : 'bg-nodata')}
+              style={{ flexGrow: width > 0 ? width : 1, flexShrink: 1, flexBasis: '0%', height: `${Math.max(4, (bar.bad / max) * 100)}%` }}
+            />
+          )
+        })}
+      </div>
+      <p className="flex justify-between text-[11.5px] tabular-nums text-text-3">
+        <span>{startText}</span>{' '}
+        <span>{endText}</span>
+      </p>
+    </div>
+  )
+}

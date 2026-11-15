@@ -31,6 +31,7 @@ import {
   BudgetCell,
   Button,
   Card,
+  ChartCard,
   DataTable,
   EmptyState,
   Metric,
@@ -459,13 +460,15 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
   // A bucket with no requests is a gap, not a zero
   const perMinute = useMemo(() => points(rpm.data).filter(([, v]) => v > 0), [rpm.data])
   const common = { from: range.start, to: range.end, bucketMs, deploys, height: 170 }
+  // h3 titles, and a placeholder as tall as these charts while they load
+  const card = { as: 'h3', height: common.height } as const
 
   return (
     <div className="grid gap-3.5 lg:grid-cols-3">
-      <ChartCard title="Requests" description="per minute" loading={rpm.isLoading}>
+      <ChartCard {...card} title="Requests" description="per minute" loading={rpm.isLoading}>
         <TimeChart {...common} label={`${name} requests per minute, ${range.label}`} series={[{ name: 'Requests/min', points: perMinute }]} formatValue={formatCount} yMin={0} />
       </ChartCard>
-      <ChartCard title="Errors" description="share of requests" loading={errors.isLoading}>
+      <ChartCard {...card} title="Errors" description="share of requests" loading={errors.isLoading}>
         <TimeChart
           {...common}
           label={`${name} error rate, ${range.label}`}
@@ -474,7 +477,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
           yMin={0}
         />
       </ChartCard>
-      <ChartCard title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading}>
+      <ChartCard {...card} title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading}>
         <TimeChart
           {...common}
           label={`${name} latency P99 and P50, ${range.label}`}
@@ -487,15 +490,6 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
         />
       </ChartCard>
     </div>
-  )
-}
-
-function ChartCard({ title, description, loading, children }: { title: string; description: string; loading: boolean; children: ReactNode }) {
-  return (
-    <Card className="min-w-0">
-      <SectionHeader as="h3" title={title} description={description} />
-      {loading ? <div aria-busy="true" className="h-[170px] animate-pulse rounded-token-sm bg-surface-2" /> : children}
-    </Card>
   )
 }
 

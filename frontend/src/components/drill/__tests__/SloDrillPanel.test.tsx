@@ -1,0 +1,1701 @@
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+import type { ReactNode } from 'react'
+import dayjs from 'dayjs'
+import type { SloInfo, SloSeries } from '@/api/client'
+import type { SloBreakdown } from '@/api/drill'
+import { sloTitle } from '@/components/slo/sloText'
+import type { PageDeploys } from '@/hooks/useDrillContext'
+import { selectionLength, selectionText } from '@/ui/timeBuckets'
+import { failed, ok, refused, stubApi, type ApiStub } from '@/test/apiStub'
+import {
+  AS_OF,
+  DAY,
+  HOUR,
+  MIN,
+  OUTAGE_ACTIVITY,
+  OUTAGE_CORRECTION,
+  OUTAGE_DEPLOY,
+  OUTAGE_MINUTES,
+  Q,
+  SLO_UPDATED,
+  at,
+  auditRow,
+  bars,
+  breakdown,
+  chartSeries,
+  checkoutSlo,
+  heldTraces,
+  iso,
+  newestErrors,
+  paymentsSlo,
+  requestPage,
+  searchSlo,
+  serveDrill,
+  span,
+} from '@/test/drillFixtures'
+import { SloDrillPanel } from '../SloDrillPanel'
+
+// The SLO page's Errors and Slow requests panel, against the drill API answered here: the approved design's
+// frame 1 (one bucket) and 1b (a range), its states A to F, and the limits the API can meet (coverage, the
+// list's length, labels). Every count the panel prints is the breakdown's, and the sections add up to it.
+
+const NO_PAGE_DEPLOYS: PageDeploys = { data: undefined, pending: false, from: 0, to: 0, readAt: 0 }
+
+interface Opened {
+  slo?: SloInfo
+  series?: SloSeries
+  from: number
+  to: number
+  pageDeploys?: PageDeploys
+  docked?: boolean
+}
+
+let api: ApiStub
+const refetchChart = vi.fn()
+
+function panelFor({ slo = paymentsSlo, series = chartSeries(), from, to, pageDeploys = NO_PAGE_DEPLOYS, docked = true }: Opened) {
+  const latency = slo.slo_type === 'latency'
+  return (
+    <SloDrillPanel
+      slo={slo}
+      series={series}
+      from={from}
+      to={to}
+      pageDeploys={pageDeploys}
+      refetchChart={refetchChart}
+      panel={{
+        chart: latency ? 'Slow requests' : 'Errors',
+        subject: sloTitle(slo),
+        when: selectionText(from, to, series.step_seconds * 1000),
+        length: selectionLength(from, to, series.step_seconds * 1000),
+        inProgress: to > Date.parse(series.as_of),
+        docked,
+        onClose: vi.fn(),
+        onZoom: vi.fn(),
+        onCopyLink: vi.fn(),
+        returnFocus: () => null,
+      }}
+    />
+  )
+}
+
+function open(opened: Opened) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>{panelFor(opened)}</MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const show = (panel: ReactNode) =>
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{panel}</MemoryRouter>
+      </QueryClientProvider>,
+    )
+  return {
+    /** Moves the panel, or hands it the chart read again, as the page does. */
+    move: (next: Opened) => show(panelFor(next)),
+    /** Closes the panel and opens it again, with what the page has read still held. */
+    reopen: (next: Opened) => {
+      show(null)
+      show(panelFor(next))
+    },
+  }
+}
+
+const panel = () => screen.getByRole('complementary')
+/** A section by its heading: the sections aren't landmarks, so their headings find them. */
+const sectionOf = (heading: HTMLElement | null) => heading?.closest('section') ?? null
+const region = (name: string | RegExp, inside: HTMLElement = panel()) =>
+  sectionOf(within(inside).getByRole('heading', { level: 3, name })) as HTMLElement
+const queryRegion = (name: string | RegExp) => sectionOf(within(panel()).queryByRole('heading', { level: 3, name }))
+const findRegion = async (name: string | RegExp) => sectionOf(await screen.findByRole('heading', { level: 3, name })) as HTMLElement
+/** An element's first words: its own first text, or its first child's. */
+const firstText = (el: ChildNode | null): string =>
+  el == null ? '' : el.nodeType === Node.TEXT_NODE ? (el.textContent ?? '') : firstText(el.firstChild)
+/** The figures' three cells, each as label · value · detail. */
+const cells = () => Array.from(panel().querySelectorAll('dl > div')).map(div => Array.from(div.children).map(firstText).join(' · '))
+/** A section's description line. */
+const describedAs = (name: string | RegExp) => region(name).querySelector('h3 + p')?.textContent
+/** A timed section's rows as "time | what". */
+const timedRows = (name: string | RegExp) =>
+  within(region(name))
+    .queryAllByRole('listitem')
+    .map(li => `${li.querySelector('time')?.textContent} | ${li.querySelector(':scope > span')?.textContent}`)
+/** A breakdown's rows as "label count". */
+const breakdownRows = (name: string | RegExp) =>
+  within(region(name))
+    .getAllByRole('listitem')
+    .map(li => `${li.children[0]?.textContent} ${li.children[2]?.textContent}`)
+const requestLinks = (name: string | RegExp) => within(region(name)).queryAllByRole('link')
+const headings = () => within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)
+
+beforeEach(() => {
+  api = stubApi()
+  refetchChart.mockReset()
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('frame 1: one bucket open', () => {
+  const from = at(12, 14, 30)
+  const to = at(12, 14, 45)
+
+  beforeEach(() => {
+    serveDrill(api, {
+      [from]: { breakdown: breakdown(), requests: requestPage(), hasMore: true, activity: OUTAGE_ACTIVITY, deploys: [OUTAGE_DEPLOY], corrections: [OUTAGE_CORRECTION] },
+    })
+  })
+
+  it('reads the bucket with the chart’s own pin', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    const [b] = api.callsTo('GET /api/slos/:id/breakdown')
+    expect(b?.params.id).toBe(paymentsSlo.id)
+    expect(Object.fromEntries(b?.query ?? [])).toEqual({
+      from: iso(from).replace('.000Z', 'Z'),
+      to: iso(to).replace('.000Z', 'Z'),
+      step: '900',
+      resolution: '60',
+      as_of: iso(AS_OF),
+    })
+    const [list] = api.callsTo('GET /api/slos/:id/bad-requests')
+    expect(list?.query.get('from')).toBe(b?.query.get('from'))
+    expect(list?.query.get('as_of')).toBe(iso(AS_OF))
+    expect(list?.query.get('limit')).toBe('20')
+    // An operation's availability SLO: By status comes from the same scan as the list
+    expect(list?.query.get('group')).toBe('status')
+    // The agents: the bucket and the hour after; an alert raised before it; what changed: the hour before
+    const audit = api.callsTo('GET /api/audit')
+    // The bucket and the hour after, oldest first from the bucket's start, 100 rows at most
+    expect(audit.find(c => !c.query.get('action'))?.query.toString()).toBe(
+      new URLSearchParams({
+        service: 'checkout',
+        from: b?.query.get('from') as string,
+        to: iso(to + HOUR).replace('.000Z', 'Z'),
+        order: 'oldest',
+        limit: '100',
+      }).toString(),
+    )
+    expect(audit.find(c => c.query.get('action'))?.query.get('to')).toBe(b?.query.get('from'))
+    expect(api.callsTo('GET /api/deployments')[0]?.query.get('from')).toBe(iso(from - HOUR).replace('.000Z', 'Z'))
+    expect(api.callsTo('GET /api/slos/:id/correction-windows')[0]?.query.get('to')).toBe(iso(to).replace('.000Z', 'Z'))
+    expect(api.unhandled).toEqual([])
+  })
+
+  it('shows the sections in the approved order: figures, By minute, agents, changes, By status, the errors', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(cells()).toEqual(['Errors · 402 · of 1,812 requests', 'SLI · 77.81% · vs 99.50%', 'Burn · 44× · in this bucket'])
+    expect(headings()).toEqual(['What the agents did', 'What changed', 'By status', 'The errors'])
+    const order = Array.from(panel().querySelectorAll('dl, [data-bar], section h3')).map(el => el.tagName)
+    expect(order.indexOf('DL')).toBeLessThan(order.indexOf('I'))
+    expect(order.indexOf('I')).toBeLessThan(order.indexOf('H3'))
+  })
+
+  it('By minute: the bucket a minute at a time, the busiest named', async () => {
+    open({ from, to })
+    const most = await screen.findByText('most at 14:37: 30 errors')
+    expect(most.previousSibling?.previousSibling?.textContent).toBe('By minute')
+    expect(panel().querySelectorAll('[data-bar]')).toHaveLength(15)
+    expect(screen.getByText('14:30', { selector: 'p > span' })).toBeInTheDocument()
+    expect(screen.getByText('14:45', { selector: 'p > span' })).toBeInTheDocument()
+  })
+
+  it('What the agents did: this SLO’s rows and those naming none, oldest first', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(describedAs('What the agents did')).toBe('14:30 to 15:45 · this bucket and the hour after')
+    expect(timedRows('What the agents did')).toEqual([
+      '14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.',
+      '14:52 | sam · Added a correction window: payment-gateway outage',
+    ])
+  })
+
+  it('What changed: the deploy and the correction, in time order', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(describedAs('What changed')).toBe('13:30 to 14:45 · the hour before and this bucket')
+    expect(timedRows('What changed')).toEqual([
+      '14:12 | Deployed v2.3.1 to checkout · 18 min before this bucket',
+      '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
+    ])
+  })
+
+  it('By status: reason phrases, largest first, adding up to the errors', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(describedAs('By status')).toBe('All 402 errors')
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 291', '504 Gateway Timeout 88', '500 Internal Server Error 23'])
+    // Read out, each row keeps its label apart from its count; the bar isn't read
+    expect(within(region('By status')).getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      '502 Bad Gateway 291',
+      '504 Gateway Timeout 88',
+      '500 Internal Server Error 23',
+    ])
+  })
+
+  it('adds no landmarks of its own: the sections are found by their headings', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(within(panel()).queryAllByRole('region')).toEqual([])
+    expect(headings()).toEqual(['What the agents did', 'What changed', 'By status', 'The errors'])
+  })
+
+  it('the errors: newest first, each opening its trace, and Open in Traces on the same population', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    const links = requestLinks('The errors')
+    expect(links).toHaveLength(20)
+    const first = links[0] as HTMLElement
+    expect(first).toHaveAttribute('href', `/traces/trace-${at(12, 14, 44, 58)}`)
+    expect(first).toHaveTextContent('14:44:58 502 1.2 s payment-gateway: upstream timed out')
+    expect(within(first).getByText('502')).toHaveClass('text-bad-text')
+    expect(links[2]).toHaveTextContent('14:44:51 504 3 s Gateway Timeout')
+    expect(within(region('The errors')).getByRole('button', { name: 'Show 20 more' })).toBeInTheDocument()
+    const traces = within(panel()).getByRole('link', { name: 'Open in Traces' })
+    const href = new URL(traces.getAttribute('href') as string, 'http://x')
+    expect(href.pathname).toBe('/traces')
+    expect(Object.fromEntries(href.searchParams)).toEqual({
+      service: 'checkout',
+      operation: 'POST /payments',
+      entry: 'served',
+      tab: 'errors',
+      from: iso(from),
+      to: iso(to),
+    })
+  })
+
+  it('holds still: nothing refreshes, and a bucket that matches its bar reads the chart no more', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    const before = api.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+    expect(api.calls.length).toBe(before)
+    expect(refetchChart).not.toHaveBeenCalled()
+  })
+})
+
+describe('frame 1b: a range', () => {
+  const from = at(12, 14, 15)
+  const to = at(12, 15)
+  const minutes = [0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 29, 30, 28, 28, ...OUTAGE_MINUTES, 27, 26, 28, 25, 27, 26, 27, 25, 26, 24, 25, 26, 24, 25, 16]
+
+  beforeEach(() => {
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(to),
+          figures: { total: 5407, errors: 897, bad: 897, sli: 0.834104, burn_rate: 33.1792, p99_ms: 3010 },
+          by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, minutes) },
+        }),
+        requests: requestPage({
+          matched: 897,
+          spans: newestErrors(to, 20),
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 649, weight: 649 },
+              { scheme: 'http', code: 504, spans: 196, weight: 196 },
+              { scheme: 'http', code: 500, spans: 52, weight: 52 },
+            ],
+            unattributed: null,
+          },
+        }),
+        hasMore: true,
+        activity: OUTAGE_ACTIVITY,
+        deploys: [OUTAGE_DEPLOY],
+        corrections: [OUTAGE_CORRECTION],
+      },
+    })
+  })
+
+  it('adds up the picked bars and words every section for the range', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 897 · newest first · each opens its trace')
+    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00' })).toBeInTheDocument()
+    expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 14:15 – 15:00 · 45 min')
+    expect(cells()).toEqual(['Errors · 897 · of 5,407 requests', 'SLI · 83.41% · vs 99.50%', 'Burn · 33× · in this range'])
+    expect(screen.getByText('most at 14:27: 30 errors')).toBeInTheDocument()
+    expect(panel().querySelectorAll('[data-bar]')).toHaveLength(45)
+    expect(describedAs('What the agents did')).toBe('14:15 to 16:00 · this range and the hour after')
+    expect(describedAs('What changed')).toBe('13:15 to 15:00 · the hour before and this range')
+    expect(timedRows('What changed')[0]).toBe('14:12 | Deployed v2.3.1 to checkout · 3 min before this range')
+    expect(describedAs('By status')).toBe('All 897 errors')
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 649', '504 Gateway Timeout 196', '500 Internal Server Error 52'])
+    expect(requestLinks('The errors')[0]).toHaveTextContent(/^14:59:58 502/)
+    const [b] = api.callsTo('GET /api/slos/:id/breakdown')
+    expect(Date.parse(b?.query.get('from') as string)).toBe(from)
+    expect(Date.parse(b?.query.get('to') as string)).toBe(to)
+  })
+})
+
+describe('the same panel in other cases', () => {
+  it('A: no errors in the bucket', async () => {
+    const from = at(12, 10)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(from + Q),
+          figures: { total: 1790, errors: 0, bad: 0, sli: 1, burn_rate: 0, p99_ms: 210 },
+          by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, Array(15).fill(0)) },
+        }),
+        requests: requestPage({ spans: [], matched: 0, stored: { spans: 0, weight: 0, capped: false }, groups: { by: 'status', rows: [], unattributed: null } }),
+      },
+    })
+    open({ from, to: from + Q })
+    await screen.findByText('No errors in this bucket.')
+    expect(cells()).toEqual(['Errors · 0 · of 1,790 requests', 'SLI · 100.00% · vs 99.50%', 'Burn · 0× · in this bucket'])
+    expect(panel().querySelectorAll('[data-bar]')).toHaveLength(0)
+    expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 10:00 to 11:15.')).toBeInTheDocument()
+    expect(await within(region('What changed')).findByText('No deploys from 09:00 to 10:15.')).toBeInTheDocument()
+    expect(headings()).toEqual(['What the agents did', 'What changed', 'The errors'])
+    expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
+  })
+
+  it('B: older than 7 days, the traces have expired', async () => {
+    const from = at(3, 12)
+    const series = chartSeries({
+      from: iso(at(13, 0) - 30 * DAY),
+      step_seconds: 21_600,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(from), total: 41_880, errors: 1146, bad: 1146, sli: 0.97264, burn_rate: 5.4728, p99_ms: 900 }],
+    })
+    const quarters = [22, 31, 40, 38, 52, 61, 74, 88, 110, 150, 214, 150, 24, 12, 22, 16, 12, 9, 6, 5, 4, 3, 2, 1]
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(from + 6 * HOUR),
+          figures: { total: 41_880, errors: 1146, bad: 1146, sli: 0.97264, burn_rate: 5.4728, p99_ms: 900 },
+          by_time: { bar_seconds: 900, anchored: 'epoch', bars: bars(from, 900, quarters) },
+          traces: heldTraces({ cut_by: 'kept', expired: true }),
+        }),
+        requests: requestPage({
+          matched: 1146,
+          spans: [],
+          stored: { spans: 0, weight: 0, capped: false },
+          groups: null,
+          limited_by: ['expired'],
+          traces: heldTraces({ cut_by: 'kept', expired: true }),
+        }),
+      },
+    })
+    open({ series, from, to: from + 6 * HOUR })
+    await screen.findByText("Traces are kept for 7 days, so these errors can't be listed. The counts above still hold.")
+    expect(screen.getByRole('complementary', { name: 'Errors, 3 Nov 12:00 – 18:00' })).toBeInTheDocument()
+    expect(cells()).toEqual(['Errors · 1,146 · of 41,880 requests', 'SLI · 97.26% · vs 99.50%', 'Burn · 5.5× · in this bucket'])
+    expect(screen.getByText('By 15 minutes')).toBeInTheDocument()
+    expect(screen.getByText('most at 14:30: 214 errors')).toBeInTheDocument()
+    expect(describedAs('What the agents did')).toBe('12:00 to 19:00 · this bucket and the hour after')
+    // Status codes come only from traces: no By status, and nothing to open
+    expect(queryRegion('By status')).not.toBeInTheDocument()
+    expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
+    expect(refetchChart).not.toHaveBeenCalled()
+  })
+
+  it('C: a gap, no requests in the bucket', async () => {
+    const from = at(12, 3, 15)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(from + Q),
+          figures: { total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null },
+          by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, Array(15).fill(0), 0) },
+          group_by: 'status',
+        }),
+        requests: requestPage({ spans: [], matched: 0, stored: { spans: 0, weight: 0, capped: false }, groups: null }),
+        deploys: [{ ...OUTAGE_DEPLOY, id: 'dep-230', version: 'v2.3.0', deployed_at: iso(at(12, 3, 9)) }],
+      },
+    })
+    open({ from, to: from + Q })
+    await screen.findByText('No requests in this bucket.')
+    expect(panel().querySelector('dl')).toBeNull()
+    expect(await within(region('What changed')).findByText(/Deployed v2.3.0/)).toBeInTheDocument()
+    expect(timedRows('What changed')).toEqual(['03:09 | Deployed v2.3.0 to checkout · 6 min before this bucket'])
+    expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 03:15 to 04:30.')).toBeInTheDocument()
+    expect(headings()).toEqual(['What the agents did', 'What changed'])
+    expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
+  })
+
+  describe('D: a latency SLO, Slow requests', () => {
+    const from = at(12, 14, 30)
+    const latencySeries = () =>
+      chartSeries({
+        slo_id: searchSlo.id,
+        buckets: [{ start: iso(from), total: 3912, errors: 7, bad: 61, sli: 0.984407, burn_rate: 1.5593, p99_ms: 1489.36 }],
+      })
+    const latencyBreakdown = (overrides: Partial<SloBreakdown> = {}) =>
+      breakdown({
+        slo_id: searchSlo.id,
+        figures: { total: 3912, errors: 7, bad: 61, sli: 0.984407, burn_rate: 1.5593, p99_ms: 1489.36 },
+        rule: { slow_over_ms: 304.437, sli_set: 'served', entry_lookback_days: 90 },
+        by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, [2, 3, 4, 3, 5, 4, 6, 12, 5, 4, 3, 4, 2, 2, 2]) },
+        group_by: 'duration',
+        durations: [
+          { label_from_ms: 300, label_to_ms: 1000, from_ms: 304.437, to_ms: 1002.058, bad: 42 },
+          { label_from_ms: 1000, label_to_ms: 3000, from_ms: 1002.058, to_ms: 3024.54, bad: 15 },
+          { label_from_ms: 3000, label_to_ms: null, from_ms: 3024.54, to_ms: null, bad: 4 },
+        ],
+        ...overrides,
+      })
+
+    it('words its cells as the chart does and lists the slowest first', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown(),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            spans: [
+              span(at(12, 14, 41, 12), { operation: 'GET /search', http_status: 200, status: 'ok', error: null, duration_ms: 4810 }),
+              span(at(12, 14, 33, 40), { operation: 'GET /search', http_status: 200, status: 'ok', error: null, duration_ms: 3590 }),
+              span(at(12, 14, 39, 5), { operation: 'GET /search', http_status: 503, error: 'search-index: shard 4 unavailable', duration_ms: 2910 }),
+            ],
+            stored: { spans: 61, weight: 61, capped: false },
+            groups: null,
+            traces_link: {
+              service: 'checkout',
+              operation: 'GET /search',
+              entry: 'served',
+              tab: 'slow',
+              min_duration: 304.4370214406966,
+              from: iso(from),
+              to: iso(from + Q),
+            },
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      await screen.findByText('Showing 3 of 61 · slowest first · each opens its trace')
+      expect(screen.getByText('Slow requests · GET /search latency')).toBeInTheDocument()
+      expect(cells()).toEqual(['Over 300 ms · 61 · of 3,912 requests', 'Under 300 ms · 98.44% · vs 99%', 'Burn · 1.56× · in this bucket'])
+      // The cell counts the histogram's edge, and says so as the SLO page does
+      expect(screen.getByText('Over 300 ms')).toHaveAttribute('title', expect.stringMatching(/^Requests within about 2% of the threshold/))
+      expect(screen.getByText('most at 14:37: 12 over 300 ms')).toBeInTheDocument()
+      expect(headings()).toEqual(['What the agents did', 'What changed', 'By duration', 'The slow requests'])
+      expect(describedAs('By duration')).toBe('All 61 over 300 ms')
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+      const rows = requestLinks('The slow requests')
+      expect(rows[0]).toHaveTextContent(/^14:41:12 200 4.8 s$/)
+      // A slow request that didn't fail: its status is grey, and it has no second line
+      expect(within(rows[0] as HTMLElement).getByText('200')).toHaveClass('text-text-2')
+      expect(within(rows[0] as HTMLElement).getByText('4.8 s')).toHaveClass('font-semibold')
+      expect(rows[2]).toHaveTextContent('14:39:05 503 2.9 s search-index: shard 4 unavailable')
+      expect(within(rows[2] as HTMLElement).getByText('503')).toHaveClass('text-bad-text')
+      // No By status for latency
+      expect(api.callsTo('GET /api/slos/:id/bad-requests')[0]?.query.get('group')).toBeNull()
+      const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+      expect(traces.searchParams.get('tab')).toBe('slow')
+      expect(traces.searchParams.get('min_duration')).toBe('304.4370214406966')
+    })
+
+    it('shows an empty band at 0, keeping its shape', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({
+            durations: [
+              { label_from_ms: 300, label_to_ms: 1000, from_ms: 304.437, to_ms: 1002.058, bad: 57 },
+              { label_from_ms: 1000, label_to_ms: 3000, from_ms: 1002.058, to_ms: 3024.54, bad: 4 },
+              { label_from_ms: 3000, label_to_ms: null, from_ms: 3024.54, to_ms: null, bad: 0 },
+            ],
+          }),
+          requests: requestPage({ order: 'slowest', matched: 61, groups: null }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      await screen.findByText('All 61 over 300 ms')
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 57', '1 s to 3 s 4', 'Over 3 s 0'])
+    })
+
+    it('on a service-wide SLO each row names its operation first, then any error', async () => {
+      const wideSlo: SloInfo = { ...searchSlo, id: 'slo-checkout-latency', operation_name: null }
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({ slo_id: wideSlo.id }),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            spans: [
+              span(at(12, 14, 41, 12), { operation: 'GET /search', http_status: 200, status: 'ok', error: null, duration_ms: 4810 }),
+              span(at(12, 14, 39, 5), { operation: 'GET /cart', http_status: 503, error: 'CartStore: read timed out', duration_ms: 2910 }),
+            ],
+            stored: { spans: 61, weight: 61, capped: false },
+            groups: null,
+          }),
+        },
+      })
+      open({ slo: wideSlo, series: latencySeries(), from, to: from + Q })
+      await screen.findByText('Showing 2 of 61 · slowest first · each opens its trace')
+      // Still By duration, as any latency SLO
+      expect(headings()).toEqual(['What the agents did', 'What changed', 'By duration', 'The slow requests'])
+      const rows = requestLinks('The slow requests')
+      expect(rows[0]).toHaveTextContent(/^14:41:12 200 4.8 s GET \/search$/)
+      expect(within(rows[0] as HTMLElement).getByText('200')).toHaveClass('text-text-2')
+      expect(rows[1]).toHaveTextContent(/^14:39:05 503 2.9 s GET \/cart · CartStore: read timed out$/)
+    })
+
+    it('says so when a latency bucket has none slow', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({ figures: { total: 3912, errors: 0, bad: 0, sli: 1, burn_rate: 0, p99_ms: 210 }, durations: [] }),
+          requests: requestPage({ spans: [], matched: 0, groups: null, stored: { spans: 0, weight: 0, capped: false } }),
+        },
+      })
+      open({
+        slo: searchSlo,
+        series: chartSeries({ buckets: [{ start: iso(from), total: 3912, errors: 0, bad: 0, sli: 1, burn_rate: 0, p99_ms: 210 }] }),
+        from,
+        to: from + Q,
+      })
+      expect(await screen.findByText('No requests over 300 ms in this bucket.')).toBeInTheDocument()
+      expect(queryRegion('By duration')).not.toBeInTheDocument()
+    })
+
+    // The list's limits name what a latency SLO counts, as its heading does; By duration counts from the rollups
+    it('a few slow requests have no kept trace: the list says so in its words', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown(),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            limited_by: ['not_kept'],
+            stored: { spans: 57, weight: 57, capped: false },
+            groups: null,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText("4 of these slow requests have no kept trace, so they can't be listed."),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+    })
+
+    it('one slow request has no kept trace: the list says so in the singular', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown(),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            limited_by: ['not_kept'],
+            stored: { spans: 60, weight: 60, capped: false },
+            groups: null,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText("1 of these slow requests has no kept trace, so it can't be listed."),
+      ).toBeInTheDocument()
+    })
+
+    it('the traces have expired: the list says so in its words', async () => {
+      const traces = heldTraces({ cut_by: 'kept', held_from: iso(from + Q), expired: true })
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({ traces }),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            spans: [],
+            limited_by: ['expired'],
+            stored: { spans: 0, weight: 0, capped: false },
+            groups: null,
+            traces,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText(
+          "Traces are kept for 7 days, so these slow requests can't be listed. The counts above still hold.",
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+    })
+
+    it('traces kept for a day: the list says 1 day, never as a length', async () => {
+      const traces = heldTraces({ kept_days: 1, cut_by: 'kept', held_from: iso(from + Q), expired: true })
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({ traces }),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            spans: [],
+            limited_by: ['expired'],
+            stored: { spans: 0, weight: 0, capped: false },
+            groups: null,
+            traces,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText(
+          "Traces are kept for 1 day, so these slow requests can't be listed. The counts above still hold.",
+        ),
+      ).toBeInTheDocument()
+      expect(within(panel()).queryByText(/24 h/)).not.toBeInTheDocument()
+    })
+
+    it('a list refused as too costly says so in its words', async () => {
+      serveDrill(api, { [from]: { breakdown: latencyBreakdown(), requests: () => failed(422, 'The read is too costly: narrow it') } })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText('Too many slow requests to list for this range. Pick a shorter one.'),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+    })
+  })
+
+  it('E: a service-wide SLO, By operation, each request naming its operation', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          slo_id: checkoutSlo.id,
+          figures: { total: 11_426, errors: 455, bad: 455, sli: 0.96018, burn_rate: 7.96, p99_ms: 1300 },
+          group_by: 'operation',
+          operations: {
+            rows: [
+              { operation: 'POST /payments', total: 1812, bad: 402, sli: 0.778146 },
+              { operation: 'GET /cart', total: 7410, bad: 41, sli: 0.994467 },
+              { operation: 'POST /orders', total: 2204, bad: 12, sli: 0.994555 },
+              { operation: 'reserve-stock', total: 0, bad: 0, sli: null },
+            ],
+            others: null,
+          },
+        }),
+        requests: requestPage({
+          matched: 455,
+          spans: [span(at(12, 14, 44, 58)), span(at(12, 14, 44, 51), { operation: 'GET /cart', http_status: 500, error: 'CartStore: read timed out' })],
+          groups: null,
+        }),
+      },
+    })
+    open({
+      slo: checkoutSlo,
+      series: chartSeries({ buckets: [{ start: iso(from), total: 11_426, errors: 455, bad: 455, sli: 0.96018, burn_rate: 7.96, p99_ms: 1300 }] }),
+      from,
+      to: from + Q,
+    })
+    await screen.findByText('Showing 2 of 455 · newest first · each opens its trace')
+    expect(screen.getByText('Errors · checkout availability')).toBeInTheDocument()
+    expect(describedAs('By operation')).toBe('All 455 errors')
+    expect(breakdownRows('By operation')).toEqual(['POST /payments 402', 'GET /cart 41', 'POST /orders 12'])
+    // The rows don't open their requests in v1
+    expect(within(region('By operation')).queryAllByRole('link')).toEqual([])
+    const rows = requestLinks('The errors')
+    expect(rows[0]).toHaveTextContent('14:44:58 502 1.2 s POST /payments · payment-gateway: upstream timed out')
+    expect(rows[1]).toHaveTextContent('14:44:51 500 1.2 s GET /cart · CartStore: read timed out')
+    expect(api.callsTo('GET /api/slos/:id/bad-requests')[0]?.query.get('group')).toBeNull()
+  })
+
+  it('an operation named as its service is one operation’s SLO: By status, read once, rows without the operation', async () => {
+    const from = at(12, 14, 30)
+    const sameName: SloInfo = { ...paymentsSlo, id: 'slo-same', operation_name: 'checkout' }
+    serveDrill(api, { [from]: {} })
+    open({ slo: sameName, from, to: from + Q })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('group'))).toEqual(['status'])
+    expect(requestLinks('The errors')[0]).toHaveTextContent('14:44:58 502 1.2 s payment-gateway: upstream timed out')
+  })
+
+  it('E: the operations past the named ones are one grey row', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          slo_id: checkoutSlo.id,
+          figures: { total: 20_000, errors: 478, bad: 478, sli: 0.9761, burn_rate: 4.78, p99_ms: 1300 },
+          group_by: 'operation',
+          operations: {
+            rows: [
+              { operation: 'POST /payments', total: 1812, bad: 402, sli: 0.778146 },
+              { operation: 'GET /cart', total: 7410, bad: 41, sli: 0.994467 },
+            ],
+            others: { operations: 12, total: 10_778, bad: 35 },
+          },
+        }),
+        requests: requestPage({ matched: 478, groups: null }),
+      },
+    })
+    open({
+      slo: checkoutSlo,
+      series: chartSeries({ buckets: [{ start: iso(from), total: 20_000, errors: 478, bad: 478, sli: 0.9761, burn_rate: 4.78, p99_ms: 1300 }] }),
+      from,
+      to: from + Q,
+    })
+    await screen.findByText('All 478 errors')
+    expect(breakdownRows('By operation')).toEqual(['POST /payments 402', 'GET /cart 41', '12 other operations 35'])
+    expect(within(region('By operation')).getByText('12 other operations')).toHaveClass('text-text-3')
+  })
+
+  it('F: the last bucket, still in progress, with one section that failed', async () => {
+    vi.useFakeTimers({ now: AS_OF + 40_000, toFake: ['Date'] })
+    const from = at(12, 16)
+    let activityFails = true
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(AS_OF),
+          in_progress: true,
+          // More than the frozen bar: spans that came since the chart was read. Never a reason to read it again
+          figures: { total: 830, errors: 4, bad: 4, sli: 0.995181, burn_rate: 0.9639, p99_ms: 300 },
+          by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, [1, 2, 1]) },
+        }),
+        requests: requestPage({
+          from: iso(from),
+          to: iso(AS_OF),
+          matched: 4,
+          spans: newestErrors(AS_OF, 4),
+          groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 4, weight: 4 }], unattributed: null },
+        }),
+        activity: () => (activityFails ? refused(400, 'Bad range') : ok([auditRow('late', at(12, 16, 1))])),
+      },
+    })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    await screen.findByText('Showing 4 of 4 · newest first · each opens its trace')
+    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 16:00 – 16:15 · in progress' })).toBeInTheDocument()
+    expect(cells()).toEqual(['Errors · 4 · of 830 requests so far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so far'])
+    // The pin ends where the chart does
+    expect(api.callsTo('GET /api/slos/:id/breakdown')[0]?.query.get('to')).toBe(iso(AS_OF))
+    // The list stops at the chart's as_of too, and Open in Traces where the list does
+    const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+    expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(from), iso(AS_OF)])
+    expect(describedAs('What the agents did')).toBe('16:00 to now · this bucket and after')
+    // What changed ends at now too, its line with it
+    expect(describedAs('What changed')).toBe('15:00 to now · the hour before and this bucket')
+    expect(await within(region('What changed')).findByText('No deploys from 15:00 to now.')).toBeInTheDocument()
+    const agents = region('What the agents did')
+    await within(agents).findByText("Couldn't load this.")
+    // The others still show
+    expect(describedAs('By status')).toBe('All 4 errors')
+    expect(refetchChart).not.toHaveBeenCalled()
+    activityFails = false
+    await user.click(within(agents).getByRole('button', { name: 'Try again' }))
+    expect(await within(agents).findByText(/Raised a burn-rate alert/)).toBeInTheDocument()
+    expect(timedRows('What the agents did')[0]).toMatch(/^16:01 \| SLO agent/)
+    // Clamped to now, which the API asks of its end
+    const asked = api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
+    expect(Date.parse(asked[0]?.query.get('to') as string)).toBe(AS_OF + 40_000)
+  })
+})
+
+describe('when the stored traces can’t reach every request', () => {
+  const from = at(12, 14, 30)
+  const to = from + Q
+
+  it('G: sampled: whole numbers that still add up, and one line', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          stored: { spans: 134, weight: 402, capped: false },
+          limited_by: ['sampled'],
+          groups: {
+            by: 'status',
+            rows: [
+              // Rounded on their own these would come to 403
+              { scheme: 'http', code: 502, spans: 97, weight: 290.5 },
+              { scheme: 'http', code: 504, spans: 29, weight: 88.5 },
+              { scheme: 'http', code: 500, spans: 8, weight: 23 },
+            ],
+            unattributed: null,
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    expect(
+      await within(await findRegion('The errors')).findByText(
+        'Only some traces are kept here, so the list holds fewer than 402. The counts above are complete.',
+      ),
+    ).toBeInTheDocument()
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 291', '504 Gateway Timeout 88', '500 Internal Server Error 23'])
+    expect(describedAs('The errors')).toBe('Showing 20 of 402 · newest first · each opens its trace')
+  })
+
+  it('H: part of the range is past the 7 days traces are kept', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          limited_by: ['expired_before'],
+          traces: heldTraces({ cut_by: 'kept', held_from: iso(at(12, 14, 38)), partly_expired: true }),
+          link: { from: iso(at(12, 14, 38)) },
+          stored: { spans: 240, weight: 240, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 180, weight: 180 },
+              { scheme: 'http', code: 504, spans: 60, weight: 60 },
+            ],
+            unattributed: { weight: 162, reason: 'expired_before' },
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    expect(
+      await screen.findByText('Traces are kept for 7 days, so this list starts at 12 Nov 14:38. The counts above cover the whole range.'),
+    ).toBeInTheDocument()
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 180', '504 Gateway Timeout 60', 'Traces expired 162'])
+    expect(within(region('By status')).getByText('Traces expired')).toHaveClass('text-text-3')
+    // Open in Traces starts where the list does, at the traces still held, not at the bucket's start
+    const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+    expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(12, 14, 38)), iso(to)])
+  })
+
+  describe('H: a drag past the 7 days one list reaches, by what cut it', () => {
+    // 3 Nov 12:00 to 12 Nov 12:00 on the 30-day chart's 6-hour buckets: the list reads its last 7 days
+    const drag = at(3, 12)
+    const end = at(12, 12)
+    const figures = { total: 2_000_000, errors: 4906, bad: 4906, sli: 0.997547, burn_rate: 0.49, p99_ms: 900 }
+    const series = chartSeries({
+      from: iso(at(13, 0) - 30 * DAY),
+      step_seconds: 21_600,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(drag), ...figures }],
+    })
+    const answers = (traces: ReturnType<typeof heldTraces>) => ({
+      breakdown: breakdown({ from: iso(drag), to: iso(end), figures, by_time: { bar_seconds: 21_600, anchored: 'epoch', bars: [] }, traces }),
+      // The page's ends are the selection's; where the list reads, the traces still held on, is its link's
+      requests: requestPage({
+        from: iso(drag),
+        to: iso(end),
+        link: { from: traces.held_from },
+        matched: 4906,
+        spans: newestErrors(end, 20),
+        stored: { spans: 3860, weight: 3860, capped: false },
+        limited_by: ['expired_before'],
+        groups: {
+          by: 'status',
+          rows: [
+            { scheme: 'http', code: 502, spans: 2861, weight: 2861 },
+            { scheme: 'http', code: 504, spans: 902, weight: 902 },
+            { scheme: 'http', code: 500, spans: 97, weight: 97 },
+          ],
+          unattributed: { weight: 1046, reason: 'expired_before' },
+        },
+        traces,
+      }),
+    })
+
+    it('traces kept 7 days: the approved line, and By status’s rest is Traces expired', async () => {
+      serveDrill(api, { [drag]: answers(heldTraces({ kept_days: 7, cut_by: 'kept', held_from: iso(at(5, 16, 8)), partly_expired: true })) })
+      open({ series, from: drag, to: end })
+      expect(
+        await within(await findRegion('The errors')).findByText(
+          'Traces are kept for 7 days, so this list starts at 5 Nov 16:08. The counts above cover the whole range.',
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Traces expired 1,046'])
+      // Open in Traces starts where the list does, the link's start, not the drag's
+      const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+      expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(5, 16, 8)), iso(end)])
+    })
+
+    it('nothing deleted, the list’s reach cut it: the reach’s line, and By status’s rest is Not listed', async () => {
+      serveDrill(api, { [drag]: answers(heldTraces({ kept_days: null, cut_by: 'reach', held_from: iso(at(5, 12)), partly_expired: true })) })
+      open({ series, from: drag, to: end })
+      expect(
+        await within(await findRegion('The errors')).findByText(
+          'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Not listed 1,046'])
+      expect(within(region('By status')).getByText('Not listed')).toHaveClass('text-text-3')
+      // Open in Traces starts where the list does, as the server gives it
+      const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+      expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(5, 12)), iso(end)])
+      // Neither says the traces were kept for some time: nothing is deleted
+      expect(within(panel()).queryByText(/Traces are kept|Traces expired/)).not.toBeInTheDocument()
+    })
+
+    it('traces kept 30 days, the reach cut it: the reach’s words, not the 30 days', async () => {
+      serveDrill(api, { [drag]: answers(heldTraces({ kept_days: 30, cut_by: 'reach', held_from: iso(at(5, 12)), partly_expired: true })) })
+      open({ series, from: drag, to: end })
+      expect(
+        await within(await findRegion('The errors')).findByText(
+          'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By status').slice(-1)).toEqual(['Not listed 1,046'])
+      expect(within(panel()).queryByText(/30 days/)).not.toBeInTheDocument()
+    })
+  })
+
+  it('J: a few requests have no kept trace', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          limited_by: ['not_kept'],
+          stored: { spans: 398, weight: 398, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 289, weight: 289 },
+              { scheme: 'http', code: 504, spans: 86, weight: 86 },
+              { scheme: 'http', code: 500, spans: 23, weight: 23 },
+            ],
+            unattributed: { weight: 4, reason: 'not_kept' },
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    expect(await screen.findByText("4 of these errors have no kept trace, so they can't be listed.")).toBeInTheDocument()
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 289', '504 Gateway Timeout 86', '500 Internal Server Error 23', 'No trace kept 4'])
+  })
+
+  it('J: one request has no kept trace, in the singular', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          limited_by: ['not_kept'],
+          stored: { spans: 401, weight: 401, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 290, weight: 290 },
+              { scheme: 'http', code: 504, spans: 88, weight: 88 },
+              { scheme: 'http', code: 500, spans: 23, weight: 23 },
+            ],
+            unattributed: { weight: 1, reason: 'not_kept' },
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    expect(await screen.findByText("1 of these errors has no kept trace, so it can't be listed.")).toBeInTheDocument()
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 290', '504 Gateway Timeout 88', '500 Internal Server Error 23', 'No trace kept 1'])
+  })
+
+  describe('a bucket still filling up', () => {
+    const last = at(12, 16)
+    const filling = breakdown({
+      from: iso(last),
+      to: iso(AS_OF),
+      in_progress: true,
+      figures: { total: 830, errors: 40, bad: 40, sli: 0.9518, burn_rate: 9.6, p99_ms: 300 },
+      by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(last, 60, [12, 14, 14]) },
+    })
+    /** The list's scan, to the chart's as_of: its rows add up to its own count, `matched`. */
+    const scan = (rows: { code: number; weight: number }[]) =>
+      requestPage({
+        from: iso(last),
+        to: iso(AS_OF),
+        matched: rows.reduce((total, r) => total + r.weight, 0),
+        spans: newestErrors(AS_OF, 4),
+        groups: { by: 'status', rows: rows.map(r => ({ scheme: 'http', spans: r.weight, ...r })), unattributed: null },
+      })
+
+    it('By status rows the scan found fewer of are shown as found, the rest no trace kept yet', async () => {
+      serveDrill(api, { [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 25 }, { code: 504, weight: 5 }]) } })
+      open({ from: last, to: last + Q })
+      await screen.findByText('All 40 errors')
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 25', '504 Gateway Timeout 5', 'No trace kept 10'])
+      expect(within(region('By status')).getByText('No trace kept')).toHaveClass('text-text-3')
+      expect(refetchChart).not.toHaveBeenCalled()
+    })
+
+    it('By status rows the scan found more of are scaled to the figure, largest remainders rounding up; the chart isn’t read again', async () => {
+      // 51 found where the figure counts 40: 23.53, 11.76 and 4.71. Rounded on their own they'd come to 41
+      serveDrill(api, {
+        [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 30 }, { code: 504, weight: 15 }, { code: 500, weight: 6 }]) },
+      })
+      open({ from: last, to: last + Q })
+      await screen.findByText('All 40 errors')
+      await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 23', '504 Gateway Timeout 12', '500 Internal Server Error 5']))
+      // The list still names what it read; its count differing from the figure on a live bucket reads nothing again
+      expect(describedAs('The errors')).toBe('Showing 4 of 40 · newest first · each opens its trace')
+      expect(refetchChart).not.toHaveBeenCalled()
+    })
+
+    it('a By status row scaled down to 0 isn’t shown: the figure hasn’t counted its requests yet', async () => {
+      // 50 found where the figure counts 3: 2.4, 0.3, 0.18, 0.06 and 0.06. Only 502 reaches a whole request
+      const three = { ...filling, figures: { ...filling.figures, errors: 3, bad: 3 }, by_time: { ...filling.by_time, bars: bars(last, 60, [1, 1, 1]) } }
+      serveDrill(api, {
+        [last]: {
+          breakdown: three,
+          requests: scan([
+            { code: 502, weight: 40 },
+            { code: 504, weight: 5 },
+            { code: 500, weight: 3 },
+            { code: 503, weight: 1 },
+            { code: 404, weight: 1 },
+          ]),
+        },
+      })
+      open({ from: last, to: last + Q })
+      await screen.findByText('All 3 errors')
+      await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 3']))
+      expect(refetchChart).not.toHaveBeenCalled()
+    })
+  })
+
+  it('I: too many to count in time: By status says so, the list shows what it found', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({ limited_by: ['uncounted'], stored: { spans: null, weight: null, capped: false }, groups: null }),
+      },
+    })
+    open({ from, to })
+    expect(await screen.findByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(within(region('By status')).queryAllByRole('listitem')).toEqual([])
+    expect(describedAs('The errors')).toBe('Showing 20 of 402 · newest first · each opens its trace')
+    expect(requestLinks('The errors')).toHaveLength(20)
+  })
+
+  it('I: a capped count hides By status the same way', async () => {
+    serveDrill(api, { [from]: { requests: requestPage({ limited_by: ['capped'], stored: { spans: 10_000, weight: 10_000, capped: true } }) } })
+    open({ from, to })
+    expect(await screen.findByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+  })
+
+  it('I: a list refused as too costly says so in both places; the counts above stay', async () => {
+    serveDrill(api, { [from]: { requests: () => failed(422, 'The read is too costly: narrow it') } })
+    open({ from, to })
+    expect(await screen.findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(within(region('By status')).getByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
+    expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
+  })
+
+  it('a list that fails otherwise says so in its own place, and Try again reads it again', async () => {
+    let fails = true
+    serveDrill(api, { [from]: { requests: () => (fails ? refused(404, 'Not found') : ok(requestPage())) } })
+    const user = userEvent.setup()
+    open({ from, to })
+    const list = await findRegion('The errors')
+    await within(list).findByRole('button', { name: 'Try again' })
+    expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
+    fails = false
+    await user.click(within(list).getByRole('button', { name: 'Try again' }))
+    expect(await within(list).findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+  })
+})
+
+describe('busy or down: each section that can’t read says so in its own place', () => {
+  const from = at(12, 14, 30)
+  const NOT_LOADED = "Couldn't load this."
+
+  it('a store that can’t answer (503): the figures, By status and the list say so, and Try again reads them again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let down = true
+    serveDrill(api, { [from]: { breakdown: () => (down ? failed(503, 'The telemetry store is not answering') : ok(breakdown())) } })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    open({ from, to: from + Q })
+    // A read is tried twice more, a second and then two apart, before it gives up
+    await act(() => vi.advanceTimersByTimeAsync(3_000))
+    await waitFor(() => expect(within(panel()).getAllByText(NOT_LOADED)).toHaveLength(3))
+    expect(panel().querySelector('dl')).toBeNull()
+    expect(within(region('By status')).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(within(region('The errors')).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    // The sections that read elsewhere still show
+    expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 14:30 to 15:45.')).toBeInTheDocument()
+    down = false
+    await user.click(within(region('The errors')).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
+    expect(within(panel()).queryByText(NOT_LOADED)).not.toBeInTheDocument()
+  })
+
+  it('a server turned away as busy (429): asked once more after 2 s, then the list and By status say so', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let busy = true
+    serveDrill(api, { [from]: { requests: () => (busy ? failed(429, 'Too many drill reads at once') : ok(requestPage())) } })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    open({ from, to: from + Q })
+    await waitFor(() => expect(api.callsTo('GET /api/slos/:id/bad-requests')).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    await waitFor(() => expect(within(region('The errors')).getByText(NOT_LOADED)).toBeInTheDocument())
+    expect(api.callsTo('GET /api/slos/:id/bad-requests')).toHaveLength(2)
+    expect(within(region('By status')).getByText(NOT_LOADED)).toBeInTheDocument()
+    // The figures, from the rollups, still hold
+    expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
+    busy = false
+    await user.click(within(region('The errors')).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+  })
+})
+
+describe('the list’s length', () => {
+  const from = at(12, 14, 30)
+
+  it('K: Show 20 more reads a longer list, up to 100, moving focus to the first row it added', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: req => ok(requestPage({ spans: newestErrors(at(12, 14, 45), Number(req.query.get('limit'))) }), { has_more: true }),
+      },
+    })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const list = await findRegion('The errors')
+    await within(list).findByText('Showing 20 of 402 · newest first · each opens its trace')
+    await user.click(within(list).getByRole('button', { name: 'Show 20 more' }))
+    await within(list).findByText('Showing 40 of 402 · newest first · each opens its trace')
+    await waitFor(() => expect(requestLinks('The errors')[20]).toHaveFocus())
+    for (const shown of [60, 80, 100]) {
+      await user.click(within(list).getByRole('button', { name: 'Show 20 more' }))
+      await within(list).findByText(`Showing ${shown} of 402 · newest first · each opens its trace`)
+    }
+    expect(within(list).queryByRole('button', { name: 'Show 20 more' })).not.toBeInTheDocument()
+    expect(within(list).getByText('The list stops at 100. A shorter range shows others.')).toBeInTheDocument()
+    expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('limit'))).toEqual(['20', '40', '60', '80', '100'])
+  })
+
+  it('has no Show 20 more when the list has all there is', async () => {
+    serveDrill(api, { [from]: { requests: requestPage({ spans: newestErrors(at(12, 14, 45), 12) }), hasMore: false } })
+    open({ from, to: from + Q })
+    await screen.findByText('Showing 12 of 402 · newest first · each opens its trace')
+    expect(screen.queryByRole('button', { name: 'Show 20 more' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/The list stops at/)).not.toBeInTheDocument()
+  })
+})
+
+describe('agents and changes, at their edges', () => {
+  it('L: an alert raised before the bucket and still in its window comes first, with a line', async () => {
+    const from = at(12, 15)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        alerts: [auditRow('alert-1438', at(12, 14, 38)), auditRow('alert-older', at(12, 9), { input_data: { slo_id: paymentsSlo.id, alert_window: { long_window_hours: 1 } } })],
+        activity: [
+          auditRow('freeze', at(12, 15, 21), {
+            agent_id: 'error-budget-agent',
+            action_type: 'deployment_freeze',
+            actor_label: 'Error Budget agent',
+            action_label: 'Recorded a freeze',
+            description: 'checkout is frozen while its budget recovers',
+            input_data: { service: 'checkout' },
+          }),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await screen.findByText(/Recorded a freeze/)
+    expect(timedRows('What the agents did')).toEqual([
+      "14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.Raised before this bucket. It isn't raised again within 1 h.",
+      '15:21 | Error Budget agent · Recorded a freeze: checkout is frozen while its budget recovers',
+    ])
+  })
+
+  it('What changed with a correction and no deploys says so above the correction', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { breakdown: breakdown(), corrections: [OUTAGE_CORRECTION] } })
+    open({ from, to: from + Q })
+    const changes = await findRegion('What changed')
+    const line = await within(changes).findByText('No deploys from 13:30 to 14:45.')
+    const list = within(changes).getByRole('list')
+    expect(line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(timedRows('What changed')).toEqual([
+      '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
+    ])
+  })
+
+  it('L: an alert with a 72-hour window says so in days, as a length does', async () => {
+    const from = at(12, 15)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        alerts: [auditRow('alert-slow', at(10, 16), { input_data: { slo_id: paymentsSlo.id, alert_window: { long_window_hours: 72, short_window_minutes: 360 } } })],
+      },
+    })
+    open({ from, to: from + Q })
+    expect(await within(await findRegion('What the agents did')).findByText("Raised before this bucket. It isn't raised again within 3 days.")).toBeInTheDocument()
+    expect(timedRows('What the agents did')[0]).toMatch(/^10 Nov 16:00 \| SLO agent/)
+  })
+
+  it('L: an alert whose window had closed before the bucket isn’t shown', async () => {
+    const from = at(12, 15)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        alerts: [auditRow('alert-1350', at(12, 13, 50))],
+      },
+    })
+    open({ from, to: from + Q })
+    expect(await screen.findByText('Nothing recorded for checkout from 15:00 to 16:15.')).toBeInTheDocument()
+  })
+
+  it('L: older activity isn’t kept: the line says where it starts, or that there is none', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { breakdown: breakdown({ activity_from: iso(at(12, 15)) }) } })
+    const { move } = open({ from, to: from + Q })
+    expect(await screen.findByText("Older activity isn't kept, so this starts at 12 Nov 15:00.")).toBeInTheDocument()
+    serveDrill(api, {
+      [from - Q]: {
+        breakdown: breakdown({
+          from: iso(from - Q),
+          figures: { total: 1790, errors: 118, bad: 118, sli: 0.934078, burn_rate: 13.18, p99_ms: 900 },
+          activity_from: iso(at(12, 18)),
+        }),
+      },
+    })
+    move({ from: from - Q, to: from })
+    expect(await screen.findByText("Older activity isn't kept, so there's none for this bucket.")).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing recorded/)).not.toBeInTheDocument()
+  })
+
+  describe('What the agents did reads the log oldest first, 100 rows at most', () => {
+    const from = at(12, 14, 30)
+    const STOPS = 'The list stops at 100. A shorter range shows others.'
+    /** `n` rows from the bucket's start on, a few seconds apart, oldest first as order=oldest lists them. */
+    const oldestRows = (n: number, sloId = paymentsSlo.id) =>
+      Array.from({ length: n }, (_, i) =>
+        auditRow(`r-${i}`, from + 5000 + i * 3000, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: sloId } }),
+      )
+    const activityReads = () => api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
+
+    it('fewer than 100: every row, oldest first, and no line after them', async () => {
+      serveDrill(api, { [from]: { activity: OUTAGE_ACTIVITY } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      await within(agents).findByText(/Added a correction window/)
+      expect(timedRows('What the agents did').map(r => r.slice(0, 5))).toEqual(['14:38', '14:52'])
+      expect(within(agents).queryByText(STOPS)).not.toBeInTheDocument()
+      // One read, from the bucket's start, with no cursor
+      const [read, ...others] = activityReads()
+      expect(others).toEqual([])
+      expect(Date.parse(read?.query.get('from') as string)).toBe(from)
+      expect(read?.query.get('order')).toBe('oldest')
+      expect(read?.query.get('limit')).toBe('100')
+      expect(read?.query.get('cursor')).toBeNull()
+    })
+
+    it('exactly 100 and no more: all 100, and no line after them', async () => {
+      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100), { has_more: false, next_cursor: null }) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      await within(agents).findByText(/row 99$/)
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      expect(timedRows('What the agents did')[0]).toMatch(/^14:30 \| SLO agent · Noted: row 0$/)
+      expect(within(agents).queryByText(STOPS)).not.toBeInTheDocument()
+      expect(activityReads()).toHaveLength(1)
+    })
+
+    it('100 with more past them: the 100, then the line saying the list stops there', async () => {
+      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100), { has_more: true, next_cursor: 'next-page' }) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      const line = await within(agents).findByText(STOPS)
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      // The list's last word, after its rows
+      expect(within(agents).getByRole('list').compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // The panel reads no further page
+      expect(activityReads()).toHaveLength(1)
+    })
+
+    it('100 with more, none of them this SLO’s: the line alone, never that nothing was recorded', async () => {
+      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100, 'slo-cart'), { has_more: true, next_cursor: 'next-page' }) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      expect(await within(agents).findByText(STOPS)).toBeInTheDocument()
+      expect(within(agents).queryAllByRole('listitem')).toEqual([])
+      expect(within(agents).queryByText(/Nothing recorded/)).not.toBeInTheDocument()
+    })
+  })
+
+  it('a panel opened again reads what happened around the bucket again; moving back to a bucket doesn’t', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { activity: OUTAGE_ACTIVITY }, [from - Q]: {} })
+    const { move, reopen } = open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)
+    const around = () =>
+      ['GET /api/audit', 'GET /api/deployments', 'GET /api/slos/:id/correction-windows'].map(r => api.callsTo(r).length).join(' ')
+    expect(around()).toBe('2 1 1')
+    move({ from: from - Q, to: from })
+    await waitFor(() => expect(around()).toBe('4 2 2'))
+    move({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)
+    expect(around()).toBe('4 2 2')
+    reopen({ from, to: from + Q })
+    await waitFor(() => expect(around()).toBe('6 3 3'))
+  })
+
+  it('waits for the page’s own deploys while they load, rather than read them again', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: {} })
+    const loading: PageDeploys = { data: undefined, pending: true, from: at(11, 16), to: AS_OF, readAt: 0 }
+    const { move } = open({ from, to: from + Q, pageDeploys: loading })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(sectionOf(within(panel()).getByRole('heading', { level: 3, name: 'What changed' }))).toHaveAttribute('aria-busy', 'true')
+    move({ from, to: from + Q, pageDeploys: { ...loading, data: [OUTAGE_DEPLOY], pending: false, readAt: AS_OF } })
+    expect(await within(region('What changed')).findByText(/Deployed v2.3.1/)).toBeInTheDocument()
+    expect(api.callsTo('GET /api/deployments')).toEqual([])
+  })
+
+  it('uses the page’s own deploys when the window is inside what it read', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: {} })
+    open({
+      from,
+      to: from + Q,
+      pageDeploys: {
+        data: [OUTAGE_DEPLOY, { ...OUTAGE_DEPLOY, id: 'at-end', version: 'v2.3.2', deployed_at: iso(from + Q) }],
+        pending: false,
+        from: at(11, 16),
+        to: AS_OF,
+        readAt: AS_OF,
+      },
+    })
+    expect(await within(await findRegion('What changed')).findByText(/Deployed v2.3.1/)).toBeInTheDocument()
+    // A deploy at the selection's end is the next bucket's
+    expect(screen.queryByText(/v2.3.2/)).not.toBeInTheDocument()
+    expect(api.callsTo('GET /api/deployments')).toEqual([])
+  })
+})
+
+describe('M: a long drag, in wider bars from its start', () => {
+  it('names the bars by days and the busiest by its date; the last, shorter bar is narrower', async () => {
+    // 89 daily buckets: 45 bars of 2 days from the drag's start, the last one a day
+    const from = new Date(2026, 7, 14).getTime()
+    const to = from + 89 * DAY
+    const daily = chartSeries({
+      from: iso(from),
+      step_seconds: 86_400,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(from), total: 2_000_000, errors: 4906, bad: 4906, sli: 0.997547, burn_rate: 0.49, p99_ms: 900 }],
+    })
+    const counts = Array<number>(45).fill(80)
+    counts[40] = 1146
+    counts[0] = 4906 - 80 * 43 - 1146
+    const wide = bars(from, 2 * 86_400, counts).map((bar, i, all) => (i === all.length - 1 ? { ...bar, end: iso(to) } : bar))
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(to),
+          figures: { total: 2_000_000, errors: 4906, bad: 4906, sli: 0.997547, burn_rate: 0.49, p99_ms: 900 },
+          by_time: { bar_seconds: 172_800, anchored: 'from', bars: wide },
+        }),
+      },
+    })
+    open({ series: daily, from, to })
+    expect(await screen.findByText('By 2 days')).toBeInTheDocument()
+    expect(screen.getByText(`most on ${dayjs(from + 80 * DAY).format('D MMM')}: 1,146 errors`)).toBeInTheDocument()
+    const drawn = panel().querySelectorAll<HTMLElement>('[data-bar]')
+    expect(drawn).toHaveLength(45)
+    expect(drawn[0]?.style.flexGrow).toBe('1')
+    expect(drawn[44]?.style.flexGrow).toBe('0.5')
+    expect(screen.getByText(dayjs(from).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
+    expect(screen.getByText(dayjs(to).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
+  })
+
+  it('a bar width the approved words don’t name has no heading; the busiest bar is still named', async () => {
+    // Half-hour bars: never one of the API's widths, so no words are made up for it
+    const from = at(12, 14)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(from + 2 * HOUR),
+          by_time: { bar_seconds: 1800, anchored: 'from', bars: bars(from, 1800, [120, 200, 50, 32]) },
+        }),
+      },
+    })
+    open({ from, to: from + 2 * HOUR })
+    const most = await screen.findByText('most at 14:30: 200 errors')
+    expect(most.previousSibling?.previousSibling?.textContent).toBe('')
+    expect(within(panel()).queryByText(/^By (\d|minute|hour|day)/)).not.toBeInTheDocument()
+    expect(panel().querySelectorAll('[data-bar]')).toHaveLength(4)
+  })
+})
+
+describe('O: status labels', () => {
+  it('names gRPC codes and requests with no status code', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ figures: { ...breakdown().figures, total: 1812, errors: 100, bad: 100 } }),
+        requests: requestPage({
+          matched: 100,
+          spans: [span(at(12, 14, 44), { http_status: null, grpc_status: 14, error: 'connection refused' })],
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'grpc', code: 4, spans: 15, weight: 15 },
+              { scheme: null, code: null, spans: 5, weight: 5 },
+              { scheme: 'grpc', code: 14, spans: 80, weight: 80 },
+            ],
+            unattributed: null,
+          },
+        }),
+      },
+    })
+    open({ series: chartSeries({ buckets: [{ start: iso(from), total: 1812, errors: 100, bad: 100, sli: 0.9448, burn_rate: 11, p99_ms: 900 }] }), from, to: from + Q })
+    await screen.findByText('All 100 errors')
+    expect(breakdownRows('By status')).toEqual(['gRPC 14 Unavailable 80', 'gRPC 4 Deadline exceeded 15', 'No status code 5'])
+    expect(requestLinks('The errors')[0]).toHaveTextContent('14:44:00 gRPC 14 1.2 s connection refused')
+  })
+})
+
+describe('the one reading of the chart again', () => {
+  const from = at(12, 14, 30)
+  const to = from + Q
+
+  it('reads the chart once when a closed bucket’s figures differ from its bar, then drills the new read', async () => {
+    serveDrill(api, {
+      [from]: {
+        breakdown: req =>
+          ok(
+            breakdown({
+              as_of: req.query.get('as_of') as string,
+              // Late spans: two more errors than the bar the chart drew
+              figures: { total: 1814, errors: 404, bad: 404, sli: 0.777288, burn_rate: 44.53, p99_ms: 3020 },
+            }),
+          ),
+      },
+    })
+    const { move } = open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    // The page hands the panel the chart read again: a new as_of, and the bar with the late spans
+    const later = chartSeries({ as_of: iso(AS_OF + 30_000), to: iso(AS_OF + 30_000) })
+    const bucket = later.buckets.find(b => Date.parse(b.start) === from)
+    Object.assign(bucket ?? {}, { total: 1813, bad: 403 })
+    move({ series: later, from, to })
+    await waitFor(() => expect(api.callsTo('GET /api/slos/:id/breakdown').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(AS_OF + 30_000)]))
+    await screen.findByText('Showing 20 of 404 · newest first · each opens its trace')
+    // Still a span off: the panel shows its own figures, which every section adds up to, and reads no more
+    expect(refetchChart).toHaveBeenCalledTimes(1)
+    expect(cells()[0]).toBe('Errors · 404 · of 1,814 requests')
+    // What happened around the bucket doesn't count from the chart: it isn't read again with it
+    expect(api.callsTo('GET /api/audit')).toHaveLength(2)
+    expect(api.callsTo('GET /api/deployments')).toHaveLength(1)
+    expect(api.callsTo('GET /api/slos/:id/correction-windows')).toHaveLength(1)
+  })
+
+  it('reads the chart once when the list counts a closed bucket apart from its figures, then drills the new read', async () => {
+    // A span landed between the figures' read and the list's: the list's own count, which By status adds up to, is one more
+    serveDrill(api, {
+      [from]: {
+        breakdown: req => ok(breakdown({ as_of: req.query.get('as_of') as string })),
+        requests: req =>
+          ok(
+            requestPage({
+              as_of: req.query.get('as_of') as string,
+              matched: 403,
+              stored: { spans: 403, weight: 403, capped: false },
+              groups: {
+                by: 'status',
+                rows: [
+                  { scheme: 'http', code: 502, spans: 292, weight: 292 },
+                  { scheme: 'http', code: 504, spans: 88, weight: 88 },
+                  { scheme: 'http', code: 500, spans: 23, weight: 23 },
+                ],
+                unattributed: null,
+              },
+            }),
+          ),
+      },
+    })
+    const { move } = open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    // The page hands the panel the chart read again, and the panel drills it
+    const later = chartSeries({ as_of: iso(AS_OF + 30_000), to: iso(AS_OF + 30_000) })
+    move({ series: later, from, to })
+    await waitFor(() =>
+      expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(AS_OF + 30_000)]),
+    )
+    expect(api.callsTo('GET /api/slos/:id/breakdown').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(AS_OF + 30_000)])
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    // Still apart: once a panel. A closed bucket's rows are never scaled, so they show as the scan found them
+    expect(refetchChart).toHaveBeenCalledTimes(1)
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 292', '504 Gateway Timeout 88', '500 Internal Server Error 23'])
+  })
+
+  it('a list that counts as the figures do reads the chart no more', async () => {
+    serveDrill(api, { [from]: { requests: requestPage({ matched: 402.0000001 }) } })
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    await act(async () => {})
+    expect(refetchChart).not.toHaveBeenCalled()
+  })
+
+  it('reads the chart once when the SLO was edited after the chart loaded', async () => {
+    serveDrill(api, { [from]: { breakdown: breakdown({ slo_updated_at: '2026-11-12T15:30:00Z' }) } })
+    open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    expect(SLO_UPDATED).not.toBe('2026-11-12T15:30:00Z')
+  })
+
+  it('reads the chart once when the SLO was edited after the chart loaded, on the bucket still filling up too', async () => {
+    vi.useFakeTimers({ now: AS_OF + 40_000, toFake: ['Date'] })
+    const live = at(12, 16)
+    const later = AS_OF + 30_000
+    serveDrill(api, {
+      [live]: {
+        // Each read counts more of the bucket than its bar, as a bucket filling up does
+        breakdown: req => {
+          const total = req.query.get('as_of') === iso(later) ? 845 : 830
+          return ok(
+            breakdown({
+              from: iso(live),
+              to: req.query.get('as_of') as string,
+              as_of: req.query.get('as_of') as string,
+              in_progress: true,
+              slo_updated_at: '2026-11-12T15:30:00Z',
+              figures: { total, errors: 4, bad: 4, sli: 1 - 4 / total, burn_rate: 4 / total / 0.005, p99_ms: 300 },
+              by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(live, 60, [1, 2, 1]) },
+            }),
+          )
+        },
+      },
+    })
+    const { move } = open({ from: live, to: live + Q })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    // The page hands the panel the chart read again. Were it still to predate the edit, and with the bucket past
+    // its bar, nothing reads the chart a second time
+    move({ series: chartSeries({ as_of: iso(later), to: iso(later) }), from: live, to: live + Q })
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 845 requests so far'))
+    expect(api.callsTo('GET /api/slos/:id/breakdown').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(later)])
+    await act(async () => {})
+    expect(refetchChart).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the chart once for a bucket closed so lately that late spans still land in it', async () => {
+    // Closed at 16:00, two minutes before the chart was read: late spans moving its figures are what this read is for
+    const closed = at(12, 15, 45)
+    const bar = chartSeries().buckets.find(b => Date.parse(b.start) === closed) as SloSeries['buckets'][number]
+    serveDrill(api, {
+      [closed]: {
+        breakdown: breakdown({
+          from: iso(closed),
+          to: iso(closed + Q),
+          settling: true,
+          figures: { total: bar.total + 2, errors: bar.bad + 2, bad: bar.bad + 2, sli: 0.998, burn_rate: 0.4, p99_ms: 250 },
+          by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(closed, 60, [bar.bad + 2, ...Array(14).fill(0)]) },
+        }),
+      },
+    })
+    open({ from: closed, to: closed + Q })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+  })
+
+  it('reads the chart again when the server says its pin is out of date', async () => {
+    serveDrill(api, { [from]: { breakdown: () => refused(422, 'the chart is out of date: load it again and drill from it') } })
+    open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+  })
+
+  it('an out-of-date pin reads the chart again even after late spans did, once for each chart read', async () => {
+    const stale = () => refused(422, 'the chart is out of date: load it again and drill from it')
+    serveDrill(api, {
+      // Late spans: the bar the chart drew is two errors short
+      [from]: { breakdown: req => ok(breakdown({ as_of: req.query.get('as_of') as string, figures: { ...breakdown().figures, errors: 404, bad: 404 } })) },
+      [from - Q]: { breakdown: stale },
+    })
+    const { move } = open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    // The page hands over the chart read again; the panel is left open past the hour and moved
+    const later = chartSeries({ as_of: iso(AS_OF + 30_000), to: iso(AS_OF + 30_000) })
+    move({ series: later, from, to })
+    move({ series: later, from: from - Q, to: from })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(2))
+    // Try again on the same pin before the chart is in doesn't ask for it twice
+    const failedLines = await within(panel()).findAllByRole('button', { name: 'Try again' })
+    await userEvent.setup().click(failedLines[0] as HTMLElement)
+    await waitFor(() => expect(api.callsTo('GET /api/slos/:id/breakdown').filter(c => c.query.get('as_of') === later.as_of)).toHaveLength(3))
+    expect(refetchChart).toHaveBeenCalledTimes(2)
+    // The chart read again: a pin that's fresh, read at once
+    const fresh = chartSeries({ as_of: iso(AS_OF + 60_000), to: iso(AS_OF + 60_000) })
+    serveDrill(api, { [from - Q]: { breakdown: breakdown({ from: iso(from - Q), figures: { total: 1790, errors: 118, bad: 118, sli: 0.934, burn_rate: 13.2, p99_ms: 900 } }) } })
+    move({ series: fresh, from: from - Q, to: from })
+    expect(await screen.findByText('All 118 errors')).toBeInTheDocument()
+    expect(refetchChart).toHaveBeenCalledTimes(2)
+  })
+
+  it('an out-of-date pin on the request list reads the chart again too; one too costly doesn’t', async () => {
+    serveDrill(api, { [from]: { requests: () => refused(422, 'the chart is out of date: load it again and drill from it') } })
+    const { move } = open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    refetchChart.mockReset()
+    serveDrill(api, {
+      [from - Q]: {
+        // As the bar has it, so only the list's refusal could read the chart again
+        breakdown: breakdown({ from: iso(from - Q), figures: { total: 1790, errors: 118, bad: 118, sli: 0.934, burn_rate: 13.2, p99_ms: 900 } }),
+        requests: () => failed(422, 'The read is too costly: narrow it'),
+      },
+    })
+    move({ from: from - Q, to: from })
+    expect(await screen.findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(refetchChart).not.toHaveBeenCalled()
+  })
+})
+
+describe('moving the panel', () => {
+  it('reads the rollups at once, and the stored traces only once the selection holds still', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {},
+      [from - Q]: { breakdown: breakdown({ from: iso(from - Q), figures: { total: 1790, errors: 118, bad: 118, sli: 0.934, burn_rate: 13.2, p99_ms: 900 } }) },
+      [from - 2 * Q]: {
+        breakdown: breakdown({ from: iso(from - 2 * Q), figures: { total: 1800, errors: 2, bad: 2, sli: 0.9989, burn_rate: 0.22, p99_ms: 300 } }),
+        requests: requestPage({ matched: 2, spans: newestErrors(from - Q, 2) }),
+      },
+    })
+    const { move } = open({ from, to: from + Q })
+    // The first open reads everything at once
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    const lists = () => api.callsTo('GET /api/slos/:id/bad-requests').map(c => Date.parse(c.query.get('from') as string))
+    expect(lists()).toEqual([from])
+
+    // Earlier, Earlier, quickly: each bucket's figures go out at once, its list only after the last move
+    move({ from: from - Q, to: from })
+    move({ from: from - 2 * Q, to: from - Q })
+    await waitFor(() =>
+      expect(api.callsTo('GET /api/slos/:id/breakdown').map(c => Date.parse(c.query.get('from') as string))).toEqual([from, from - Q, from - 2 * Q]),
+    )
+    expect(lists()).toEqual([from])
+    // Meanwhile the list waits in its place, never showing another bucket's rows
+    expect(within(region('The errors')).queryAllByRole('link')).toEqual([])
+    await waitFor(() => expect(lists()).toEqual([from, from - 2 * Q]))
+    await screen.findByText('Showing 2 of 2 · newest first · each opens its trace')
+  })
+})
+
+describe('the phone: a sheet from the bottom', () => {
+  it('holds the same sections, scrolling, with the footer below them', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { activity: OUTAGE_ACTIVITY, deploys: [OUTAGE_DEPLOY], hasMore: true } })
+    open({ from, to: from + Q, docked: false })
+    const sheet = await screen.findByRole('dialog', { name: 'Errors, 12 Nov 14:30 – 14:45' })
+    await within(sheet).findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(within(sheet).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['What the agents did', 'What changed', 'By status', 'The errors'])
+    const traces = within(sheet).getByRole('link', { name: 'Open in Traces' })
+    const zoom = within(sheet).getByRole('button', { name: 'Zoom page to this' })
+    const list = region('The errors', sheet)
+    // The sections scroll; the footer comes after them, outside the scrolling part
+    const body = list.closest('.overflow-y-auto') as HTMLElement
+    expect(body).not.toBeNull()
+    expect(body.contains(traces)).toBe(false)
+    expect(body.compareDocumentPosition(zoom) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
+// Kept beside the cases above so a change to the shapes shows here first
+describe('the fixtures', () => {
+  it('add up as the API promises', () => {
+    expect(OUTAGE_MINUTES.reduce((a, b) => a + b, 0)).toBe(402)
+    const rows = requestPage().groups?.rows ?? []
+    expect(rows.reduce((a, r) => a + r.weight, 0)).toBe(402)
+    expect(MIN * 15).toBe(Q)
+  })
+})

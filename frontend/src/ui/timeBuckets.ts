@@ -1,0 +1,155 @@
+/**
+ * A time chart's buckets, for picking one or a range: where each starts and ends, which one a time
+ * on the axis is nearest, and how a bucket or a range reads.
+ */
+import dayjs from 'dayjs'
+import { daySpan, lengthWords } from '@/lib/drillWords'
+import type { TimeChartData, TimeInput } from './TimeChart'
+
+const MINUTE = 60_000
+const DAY = 86_400_000
+
+/** The chart's words for a bucket with nothing in it, and for one that hasn't finished. */
+export const NO_DATA = 'No data'
+export const IN_PROGRESS = 'in progress'
+
+export function toMs(t: TimeInput): number {
+  return t instanceof Date ? t.getTime() : typeof t === 'number' ? t : Date.parse(t)
+}
+
+const clock = (bucketMs: number) => (bucketMs < MINUTE ? 'HH:mm:ss' : 'HH:mm')
+
+/** A bucket as the tooltip gives it: "12 Nov 14:30 – 14:45", or a day's: "12 Nov". */
+export function formatBucket(t: number, bucketMs: number): string {
+  if (bucketMs >= DAY) return dayjs(t).format('D MMM')
+  const fmt = clock(bucketMs)
+  return `${dayjs(t).format(`D MMM ${fmt}`)} – ${dayjs(t + bucketMs).format(fmt)}`
+}
+
+/** One bucket a reader can pick. */
+export interface ChartBucket {
+  /** What a pick reports, [from, to): the last bucket's end is cut at the chart's end. */
+  from: number
+  to: number
+  /** Where its point is on the line, and so where the tooltip finds it: the bucket's start, or a reading's time. */
+  at: number
+  /** Its own end, which its words give: "15:45 – 16:00 · in progress" while `to` is now. */
+  end: number
+}
+
+/** More buckets than this is a step too small for the range: nothing to pick. */
+const MAX_BUCKETS = 20_000
+
+/**
+ * The chart's buckets, oldest first. Bucket i starts at `from` plus i steps, as the series' points
+ * do, and the last one is cut at `to`. A reading stands for what moved the line since the reading
+ * before it, [that one, at): one step, but for the last reading, which is as of now. The first
+ * reaches back one step.
+ */
+export function chartBuckets({
+  series,
+  from,
+  to,
+  bucketMs,
+  readings,
+}: Pick<TimeChartData, 'series' | 'from' | 'to' | 'bucketMs' | 'readings'>): ChartBucket[] {
+  const start = toMs(from)
+  const end = toMs(to)
+  if (!(bucketMs > 0) || !(end > start)) return []
+  if (readings) {
+    const times = new Set<number>()
+    for (const s of series) {
+      for (const [t] of s.points) {
+        const ms = toMs(t)
+        if (ms >= start && ms <= end) times.add(ms)
+      }
+    }
+    const sorted = [...times].sort((a, b) => a - b).slice(-MAX_BUCKETS)
+    return sorted.map((at, i) => ({ from: sorted[i - 1] ?? at - bucketMs, to: at, at, end: at }))
+  }
+  const n = Math.ceil((end - start) / bucketMs)
+  if (n > MAX_BUCKETS) return []
+  return Array.from({ length: n }, (_, i) => {
+    const at = start + i * bucketMs
+    return { from: at, to: Math.min(at + bucketMs, end), at, end: at + bucketMs }
+  })
+}
+
+/** The bucket whose point is nearest `t`: the one the tooltip shows there. -1 without buckets. */
+export function bucketAt(buckets: readonly ChartBucket[], t: number): number {
+  let lo = 0
+  let hi = buckets.length - 1
+  if (hi < 0) return -1
+  // The first bucket whose point is at or after t
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if ((buckets[mid] as ChartBucket).at < t) lo = mid + 1
+    else hi = mid
+  }
+  const after = buckets[lo] as ChartBucket
+  const before = buckets[lo - 1]
+  return before && t - before.at <= after.at - t ? lo - 1 : lo
+}
+
+/** The first and last buckets that overlap [from, to), or null when none does. */
+export function bucketsIn(buckets: readonly ChartBucket[], from: number, to: number): [number, number] | null {
+  const first = buckets.findIndex(b => b.to > from && b.from < to)
+  if (first < 0) return null
+  let last = first
+  while (last + 1 < buckets.length && (buckets[last + 1] as ChartBucket).from < to) last++
+  return [first, last]
+}
+
+/** Whether one end of a range is on another day than the other: midnight closing the first day isn't. */
+export function spansDays(from: number, to: number): boolean {
+  const start = dayjs(from)
+  return !dayjs(to).isSame(start, 'day') && !dayjs(to).isSame(start.add(1, 'day').startOf('day'))
+}
+
+/** Where a range of buckets ends in its words: a bucket's own end, or a reading's time. */
+const endOf = (last: ChartBucket, readings?: boolean) => (readings ? last.to : last.end)
+
+/**
+ * A bucket as the tooltip gives it, or a range of them: "12 Nov 14:15 – 15:00", with the end's
+ * date only when it's on another day; days by their dates.
+ */
+export function spanText(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean): string {
+  if (first === last) return readings ? dayjs(first.at).format('D MMM HH:mm') : formatBucket(first.at, bucketMs)
+  const end = endOf(last, readings)
+  if (bucketMs >= DAY && !readings) return daySpan(first.from, end)
+  const fmt = clock(bucketMs)
+  return `${dayjs(first.from).format(`D MMM ${fmt}`)} – ${dayjs(end).format(spansDays(first.from, end) ? `D MMM ${fmt}` : fmt)}`
+}
+
+/**
+ * Whole buckets [from, to), to the last one's own end, as a panel's header gives them: one bucket as the
+ * tooltip does ("12 Nov 14:30 – 14:45"), and a range by its ends ("12 Nov 14:15 – 15:00"), its length
+ * beside it (selectionLength).
+ */
+export function selectionText(from: number, to: number, bucketMs: number): string {
+  const step = bucketMs > 0 ? bucketMs : to - from
+  const first: ChartBucket = { from, to: from + step, at: from, end: from + step }
+  if (to - from <= step) return spanText(first, first, step)
+  const last: ChartBucket = { from: to - step, to, at: to - step, end: to }
+  return spanText(first, last, step)
+}
+
+/** A range of whole buckets' length, which a panel's header gives after its ends: "45 min". Null for one bucket. */
+export function selectionLength(from: number, to: number, bucketMs: number): string | null {
+  const step = bucketMs > 0 ? bucketMs : to - from
+  return to - from > step ? lengthWords(to - from) : null
+}
+
+/** The label above a range while it's picked, and its length: "14:15 – 15:00 · 45 min". */
+export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean): string {
+  const end = endOf(last, readings)
+  const fmt = clock(bucketMs)
+  const span =
+    bucketMs >= DAY && !readings
+      ? daySpan(first.from, end)
+      : spansDays(first.from, end)
+        ? `${dayjs(first.from).format(`D MMM ${fmt}`)} – ${dayjs(end).format(`D MMM ${fmt}`)}`
+        : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
+  const length = lengthWords(end - first.from)
+  return length ? `${span} · ${length}` : span
+}

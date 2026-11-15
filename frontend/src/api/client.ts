@@ -161,6 +161,14 @@ function sentenceFrom(body: { detail?: unknown; error?: string | { message?: unk
 }
 
 export async function request<T>(path: string, options?: LongRequest): Promise<T> {
+  return (await requestEnvelope<T, unknown>(path, options)).data
+}
+
+/**
+ * `request<T>` with the envelope's `meta` beside the data, for a route whose meta says more about it: whether
+ * a list has more than it returned. Failures are thrown as `request` throws them.
+ */
+export async function requestEnvelope<T, M>(path: string, options?: LongRequest): Promise<{ data: T; meta: M | undefined }> {
   const response = await fetchWithRetry(`${BASE_URL}${path}`, {
     headers: getAuthHeaders(),
     ...options,
@@ -177,7 +185,7 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
   if (envelope.error) {
     throw new Error(envelope.error)
   }
-  return envelope.data
+  return { data: envelope.data, meta: envelope.meta as M | undefined }
 }
 
 /** For the few routes that answer with the object itself, not in the envelope. */
@@ -232,23 +240,11 @@ async function requestPaginated<T>(
 
 /**
  * Like `request<T>` but also returns the envelope's `meta` block, typed: for endpoints whose
- * meta carries more than pagination (GET /api/audit/summary).
+ * meta carries more than pagination (GET /api/audit/summary). Failures are `requestEnvelope`'s.
  */
-async function requestWithMeta<T, M>(path: string, options?: RequestInit): Promise<{ data: T; meta: M }> {
-  const response = await fetchWithRetry(`${BASE_URL}${path}`, {
-    headers: getAuthHeaders(),
-    ...options,
-  })
-  if (!response.ok) {
-    if (response.status === 401) {
-      sendToSignIn()
-    }
-    const errorBody = await response.json().catch(() => ({}))
-    throw new Error(errorBody.detail || `API error: ${response.status}`)
-  }
-  const envelope = (await response.json()) as ApiResponse<T> & { meta: M }
-  if (envelope.error) throw new Error(envelope.error)
-  return { data: envelope.data, meta: envelope.meta }
+async function requestWithMeta<T, M>(path: string, options?: LongRequest): Promise<{ data: T; meta: M }> {
+  const { data, meta } = await requestEnvelope<T, M>(path, options)
+  return { data, meta: meta as M }
 }
 
 /** The query string for GET /api/audit. */
@@ -263,6 +259,7 @@ function auditQuery(params?: AuditListParams): string {
   if (params.include_routine) sp.set('include_routine', 'true')
   if (params.from) sp.set('from', params.from)
   if (params.to) sp.set('to', params.to)
+  if (params.order) sp.set('order', params.order)
   if (params.limit !== undefined) sp.set('limit', String(params.limit))
   if (params.cursor) sp.set('cursor', params.cursor)
   const qs = sp.toString()
@@ -447,7 +444,7 @@ export const api = {
     }),
 
   // Audit
-  /** The audit log, newest first. A bare agent id is the older call (`/audit?agent=…`). */
+  /** The audit log, newest first unless `order` says oldest. A bare agent id is the older call (`/audit?agent=…`). */
   listAudit: (params?: string | AuditListParams) =>
     request<AuditEntryInfo[]>(`/audit${auditQuery(typeof params === 'string' ? { agent: params } : params)}`),
   /** One page of the audit log; pass `meta.next_cursor` back as `cursor` (null on the last page). */
@@ -557,19 +554,24 @@ export const api = {
   },
   getTrace: (traceId: string) => request<TraceDetail>(`/traces/${encodeURIComponent(traceId)}`),
   /** Root and child spans at or over the threshold, slowest first, from recent traces. */
-  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
+  listSlowTraces: (minDurationMs?: number, params?: SpanListParams) => {
     const sp = new URLSearchParams()
     if (minDurationMs !== undefined) sp.set('min_duration_ms', String(minDurationMs))
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.operation) sp.set('operation', params.operation)
+    if (params?.entry) sp.set('entry', params.entry)
     if (params?.from) sp.set('from', params.from)
     if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/slow${qs ? `?${qs}` : ''}`)
   },
-  listErrorTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
+  /** Error spans, newest first. */
+  listErrorTraces: (params?: SpanListParams) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.operation) sp.set('operation', params.operation)
+    if (params?.entry) sp.set('entry', params.entry)
     if (params?.from) sp.set('from', params.from)
     if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
@@ -1208,6 +1210,12 @@ export interface SloSeries {
   to: string
   /** The step used: a range starting over 7 days ago has whole hours. */
   step_seconds: number
+  /** The now the read planned against: a drill-down sends it back, so it reads what these buckets counted. */
+  as_of: string
+  /** The store's resolution the buckets were read at, in seconds: 60, or 3600 for a range starting over 7 days ago. */
+  resolution_seconds: number
+  /** When the SLO was last changed, as the read saw it: a drill-down that sees a later one reads again. */
+  slo_updated_at: string | null
   /** Set when retention starts inside the range: buckets before it are deleted history, not hours without requests. */
   covered_from: string | null
   buckets: SloSeriesBucket[]
@@ -1413,6 +1421,9 @@ export function auditLabel(entry: AuditEntryInfo): string | undefined {
   return entry.action_label
 }
 
+/** The audit log's order: newest first (the API's default), or oldest first, so a range reads from its start. */
+export type AuditOrder = 'newest' | 'oldest'
+
 /** GET /api/audit filters; all optional. */
 export interface AuditListParams {
   agent?: string
@@ -1425,6 +1436,8 @@ export interface AuditListParams {
   /** ISO 8601, or now / now-<n><m|h|d>; a range covers at most 90 days. */
   from?: string
   to?: string
+  /** Newest first when left out. A cursor works only in the order it came from. */
+  order?: AuditOrder
   /** 1 to 200, default 50. */
   limit?: number
   cursor?: string
@@ -2001,6 +2014,18 @@ export interface TraceSummary {
   has_error: number
   call_chain?: string[]
   root_cause_service?: string | null
+}
+
+/** GET /traces/slow and /traces/errors: what they filter by, beside the threshold. */
+export interface SpanListParams {
+  service_name?: string
+  /** One operation's spans: the drill's traces_link names it. */
+  operation?: string
+  /** Entry spans only, the requests a service served, as an SLO counts them. */
+  entry?: 'served'
+  from?: string
+  to?: string
+  limit?: number
 }
 
 export interface SpanInfo {

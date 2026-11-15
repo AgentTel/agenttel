@@ -1,8 +1,11 @@
-import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
+import { DRILL_PANEL_WIDTH } from '@/components/drill/DrillPanel'
+import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
+import { useDock, useDockedWidth } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { BurnTable } from '@/components/slo/BurnTable'
 import { AddCorrectionDialog, RemoveCorrectionDialog } from '@/components/slo/CorrectionDialogs'
@@ -11,6 +14,7 @@ import { ModifyTargetDialog } from '@/components/slo/ModifyTargetDialog'
 import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
 import { SuggestionNote } from '@/components/slo/SuggestionNote'
 import {
+  LATENCY_PRECISION,
   budgetHistoryNote,
   burnLinesText,
   runsOutText,
@@ -28,9 +32,13 @@ import {
 } from '@/components/slo/sloText'
 import { useTimeRangeDefault, type TimeRangeValue } from '@/contexts/TimeRangeContext'
 import { useDeployments } from '@/hooks/useDeployments'
+import { useDrillState } from '@/hooks/useDrillState'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
 import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
+import { copyDrillLink, moveSelection, snapSelection } from '@/lib/drill'
+import { CLICK_FOR_DETAILS, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
 import {
   formatAt,
   formatBudgetLeft,
@@ -47,6 +55,7 @@ import { cn } from '@/lib/utils'
 import {
   Button,
   Card,
+  ChartCard,
   Coverage,
   EmptyState,
   Metric,
@@ -59,12 +68,10 @@ import {
   type StatusBarSegment,
   type TimeChartDeploy,
 } from '@/ui'
+import { NO_DATA, chartBuckets, selectionLength, selectionText, toMs } from '@/ui/timeBuckets'
 
 /** The levels drawn on the burn chart: the sustainable rate and the two fastest alerts. */
 const BURN_LINES = [1, 6, 14.4]
-
-/** Why "Under 300 ms" isn't exact. */
-const PRECISION = 'Requests within about 2% of the threshold can count as under it, because latency is stored in histogram buckets, so the slow count can run a little low.'
 
 const DOT: Record<SloStatusCode, string> = {
   healthy: 'bg-ok',
@@ -387,7 +394,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
   )
 
   const window = `${slo.window_days}-day window`
-  const sliLabel = latency ? <Coverage explanation={PRECISION}>Under {thresholdText(slo)}, {window}</Coverage> : `SLI, ${window}`
+  const sliLabel = latency ? <Coverage explanation={LATENCY_PRECISION}>Under {thresholdText(slo)}, {window}</Coverage> : `SLI, ${window}`
 
   let cells
   if (status === 'no_data' || !budget) {
@@ -516,6 +523,12 @@ function stepText(seconds: number): string {
   return seconds >= 3600 ? `${seconds / 3600} h` : `${seconds / 60} min`
 }
 
+/**
+ * The chart on this page that opens a drill-down panel, by its name in the URL (?drill=). The other
+ * charts' panels wait for their design; they share the band.
+ */
+const PANEL_CHART = { availability: 'errors', latency: 'slow' } as const
+
 function ChartsSection({
   slo,
   budget,
@@ -526,7 +539,10 @@ function ChartsSection({
   range: TimeRangeValue
 }) {
   const latency = sloKind(slo) === 'latency'
-  const query = useSloSeries(slo.id, { from: range.from, to: range.to })
+  const panelChart = latency ? PANEL_CHART.latency : PANEL_CHART.availability
+  const drillState = useDrillState([panelChart])
+  const { drill } = drillState
+  const query = useSloSeries(slo.id, { from: range.from, to: range.to }, { frozen: drill != null })
   const deploysQuery = useDeployments(slo.service_name, range.from, range.to)
   const deploys: TimeChartDeploy[] = useMemo(
     () => (deploysQuery.data ?? []).map(d => ({ at: d.deployed_at, label: d.version })),
@@ -562,8 +578,79 @@ function ChartsSection({
   const burnMax = Math.max(1.5, ...measured.flatMap(b => (b.burn_rate == null ? [] : [b.burn_rate * 1.15])))
   const burnLines = BURN_LINES.filter(l => l <= burnMax)
 
+  // The drill-down: the buckets a reader can pick, the panel on the picked ones, and their band on every
+  // chart that shares the time axis (the budget burn-down has its own)
+  const badTitle = latency ? 'Slow requests' : 'Errors'
+  // The description counts in short ("1.1k errors"); the live region in full, as the panel does ("1,146 errors", "1 error")
+  const badShort = (n: number) => `${formatCount(n)} ${latency ? `over ${thresholdText(slo)}` : 'errors'}`
+  const badInFull = badWords(latency, thresholdText(slo)).count
+  const chartFrom = toMs(common.from)
+  const chartTo = toMs(common.to)
+  const pickable = useMemo(
+    () => chartBuckets({ series: [], from: chartFrom, to: chartTo, bucketMs: common.bucketMs }),
+    [chartFrom, chartTo, common.bucketMs],
+  )
+  // The panel is on whole buckets of the chart as it is now. A link from a chart read at another step, or a
+  // range the top bar has moved, snaps to the buckets it falls in, and the URL follows; with none of them in
+  // the chart, the panel stays closed and the drill leaves the URL. Its reads would be refused otherwise
+  const snapped = drill && series ? snapSelection(pickable, drill.from, drill.to) : null
+  const panel = drill && snapped ? { chart: drill.chart, from: snapped.from, to: snapped.to } : null
+  const { show, drop } = drillState
+  const loaded = series != null
+  const snappedFrom = snapped?.from
+  const snappedTo = snapped?.to
+  useEffect(() => {
+    if (!drill || !loaded) return
+    if (snappedFrom == null || snappedTo == null) drop()
+    else if (snappedFrom !== drill.from || snappedTo !== drill.to) show(drill.chart, snappedFrom, snappedTo)
+  }, [drill, loaded, snappedFrom, snappedTo, show, drop])
+  const docked = useDock(panel != null, DRILL_PANEL_WIDTH)
+  const dockedWidth = useDockedWidth()
+  const touch = useMediaQuery('(pointer: coarse)')
+  const band = panel ? { from: panel.from, to: panel.to } : null
+
+  // The cards of the charts that open a panel, by the chart's name in the URL: the open panel's card is
+  // outlined and kept in view, and focus goes back to its chart when the panel closes
+  const panelCards = useRef(new Map<string, HTMLDivElement>())
+  const cardRef = useCallback(
+    (chart: string) => (el: HTMLDivElement | null) => {
+      if (el) panelCards.current.set(chart, el)
+      else panelCards.current.delete(chart)
+    },
+    [],
+  )
+  const panelCardRef = useMemo(() => cardRef(panelChart), [cardRef, panelChart])
+  const openChart = panel?.chart
+
+  // The page narrows beside the docked panel and its charts go to one column: keep the picked chart's card in
+  // view, its time axis too. In the frame after the page has made room, since that moves the card again
+  useEffect(() => {
+    if (!docked || openChart == null || typeof window.requestAnimationFrame !== 'function') return
+    const frame = window.requestAnimationFrame(() => panelCards.current.get(openChart)?.scrollIntoView?.({ block: 'nearest' }))
+    return () => window.cancelAnimationFrame(frame)
+  }, [docked, dockedWidth, openChart])
+
+  /** A pick on a chart opens that chart's panel on its whole buckets, or moves the open one there. */
+  const pickOn = (chart: string) => (from: Date, to: Date) => {
+    const picked = snapSelection(pickable, from.getTime(), to.getTime())
+    if (picked) drillState.show(chart, picked.from, picked.to)
+  }
+  // What the chart's live region reads after the time: "897 errors", "1 error"
+  const describeBad = (from: Date, to: Date) => {
+    const inside = measured.filter(b => {
+      const at = Date.parse(b.start)
+      return at >= from.getTime() && at < to.getTime()
+    })
+    return inside.length ? badInFull(inside.reduce((sum, b) => sum + b.bad, 0)) : NO_DATA
+  }
+  // The panel reads the chart again once, when a closed bucket's figures moved or the SLO was edited
+  const { refetch: refetchQuery } = query
+  const refetchSeries = useCallback(() => void refetchQuery(), [refetchQuery])
+  const earlier = panel && moveSelection(pickable, panel.from, panel.to, -1)
+  const later = panel && moveSelection(pickable, panel.from, panel.to, 1)
+
   return (
-    <div className="grid gap-3.5 lg:grid-cols-2">
+    <div className={cn('grid gap-3.5', !docked && 'lg:grid-cols-2')}>
       <BurnDownCard slo={slo} budget={budget} warm={warm} />
       <ChartCard
         title={latency ? `Requests under ${thresholdText(slo)}` : 'Availability (SLI)'}
@@ -578,6 +665,7 @@ function ChartsSection({
           formatValue={v => formatPercent(v)}
           yMin={yMin}
           yMax={1}
+          selection={band}
         />
       </ChartCard>
       <ChartCard title="Burn rate" description={`${step} · ${burnLinesText(burnLines)}`} {...state}>
@@ -589,29 +677,38 @@ function ChartsSection({
           formatValue={formatBurn}
           yMin={0}
           yMax={burnMax}
+          selection={band}
         />
       </ChartCard>
       <ChartCard
-        title={latency ? 'Slow requests' : 'Errors'}
+        ref={panelCardRef}
+        title={badTitle}
         description={
           measured.length
-            ? `${step} · ${formatCount(badTotal)} ${latency ? `over ${thresholdText(slo)}` : 'errors'} in ${formatCount(requestTotal)} requests`
+            ? `${step} · ${badShort(badTotal)} in ${formatCount(requestTotal)} requests · ${touch ? TAP_FOR_DETAILS : CLICK_FOR_DETAILS}`
             : step
         }
+        selected={openChart === panelChart}
+        // Scrolled in under the top bar, and with room below for its outline
+        className="scroll-mb-2 scroll-mt-14"
         {...state}
       >
         <TimeChart
           {...common}
-          label={`${latency ? 'Slow requests' : 'Errors'} of ${sloTitle(slo)}, ${range.label}`}
-          series={[{ name: latency ? 'Slow requests' : 'Errors', points: line(b => b.bad), tone: 'text-3' }]}
+          label={`${badTitle} of ${sloTitle(slo)}, ${range.label}`}
+          series={[{ name: badTitle, points: line(b => b.bad), tone: 'text-3' }]}
           formatValue={formatCount}
           yMin={0}
           yWhole
+          onSelect={pickOn(panelChart)}
+          selection={band}
+          describeSelection={describeBad}
         />
       </ChartCard>
       {latency && (
-        // To read alongside: no target line, because it decides nothing
-        <div className="lg:col-span-2">
+        // To read alongside: no target line, because it decides nothing. Beside the docked panel the grid has
+        // one column, and a span of two would add a second
+        <div className={cn(!docked && 'lg:col-span-2')}>
           <ChartCard title="p99 latency" description={`${step} · to read alongside; the SLO counts slow requests, not this line`} {...state}>
             <TimeChart
               {...common}
@@ -619,9 +716,41 @@ function ChartsSection({
               series={[{ name: 'p99', points: line(b => b.p99_ms), tone: warm ? 'text-3' : 'accent' }]}
               formatValue={formatMs}
               yMin={0}
+              selection={band}
             />
           </ChartCard>
         </div>
+      )}
+      {panel && series && (
+        <SloDrillPanel
+          slo={slo}
+          series={series}
+          from={panel.from}
+          to={panel.to}
+          pageDeploys={{
+            data: deploysQuery.data,
+            pending: deploysQuery.isPending,
+            from: range.start.getTime(),
+            to: range.end.getTime(),
+            readAt: deploysQuery.dataUpdatedAt,
+          }}
+          refetchChart={refetchSeries}
+          panel={{
+            chart: badTitle,
+            subject: sloTitle(slo),
+            when: selectionText(panel.from, panel.to, common.bucketMs),
+            length: selectionLength(panel.from, panel.to, common.bucketMs),
+            // Against the frozen chart's own now: its last bucket was filling up then
+            inProgress: panel.to > Date.parse(series.as_of),
+            docked,
+            onEarlier: earlier ? () => drillState.show(panel.chart, earlier.from, earlier.to) : undefined,
+            onLater: later ? () => drillState.show(panel.chart, later.from, later.to) : undefined,
+            onClose: drillState.close,
+            onZoom: () => drillState.zoom(panel.from, panel.to),
+            onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
+            returnFocus: () => panelCards.current.get(panel.chart)?.querySelector<HTMLElement>('[role="application"]') ?? null,
+          }}
+        />
       )}
     </div>
   )
@@ -667,42 +796,6 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
         yInterval={0.25}
       />
     </ChartCard>
-  )
-}
-
-function ChartCard({
-  title,
-  description,
-  loading,
-  error,
-  onRetry,
-  children,
-}: {
-  title: string
-  description: string
-  loading: boolean
-  error?: Error | null
-  onRetry?: () => void
-  children: ReactNode
-}) {
-  return (
-    <Card className="min-w-0">
-      <SectionHeader as="h2" title={title} description={description} />
-      {error ? (
-        <p className="flex h-[190px] items-center justify-center text-center text-[13px] text-text-2">
-          <span>
-            Couldn&apos;t load this chart. {error.message}{' '}
-            <button type="button" onClick={onRetry} className="font-medium text-accent-text hover:underline">
-              Try again
-            </button>
-          </span>
-        </p>
-      ) : loading ? (
-        <div aria-busy="true" className="h-[190px] animate-pulse rounded-token-sm bg-surface-2" />
-      ) : (
-        children
-      )}
-    </Card>
   )
 }
 
