@@ -665,13 +665,14 @@ class AuditEntryResponse(BaseModel):
 
 
 class AuditPaginationMeta(PaginationMeta):
-    """Paging for the audit log: pass ``next_cursor`` back as ``cursor`` for the next page."""
+    """Paging for the audit log: pass ``next_cursor`` back as ``cursor`` for the next page,
+    with the same ``order``."""
 
     next_cursor: str | None = Field(None, description="Cursor for the next page; null on the last page")
 
 
 class AuditListResponse(BaseModel):
-    """One page of the audit log, newest first."""
+    """One page of the audit log, newest first, or oldest first with order=oldest."""
 
     data: list[AuditEntryResponse]
     meta: AuditPaginationMeta

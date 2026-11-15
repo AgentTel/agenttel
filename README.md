@@ -1,0 +1,190 @@
+# AgentTel
+
+An open-source agent that watches your OpenTelemetry data and proposes SLOs, with the math shown.
+
+AgentTel runs on your own machine with Docker Compose. Point any OpenTelemetry SDK or Collector at
+it, and two agents read what arrives: the SLO agent proposes and tracks SLOs, and the Error Budget
+agent watches each service's budget. They need no SDK and no LLM key. A proposal does nothing until
+you accept it, and a deploy freeze asks you first.
+
+AgentTel is pre-1.0. Read the [known limits](#known-limits) before you rely on it.
+
+## Quickstart
+
+You need Docker with Compose v2.20 or newer. Give Docker at least 4 GB of memory to run it. We
+haven't measured a first build, which may need more.
+
+**1. Start it, with demo traffic.**
+
+```bash
+git clone https://github.com/AgentTel/agenttel.git
+cd agenttel
+docker compose --profile demo up -d --build
+```
+
+`--build` builds the images on your machine from the clone, so the first run takes longer than later
+ones. Keep it after a `git pull`, so the images match the code. This starts PostgreSQL, ClickHouse,
+Redis, a backup service, the backend, the ingest service and the web app. `--profile demo` adds a
+[traffic generator](examples/traffic-generator/README.md) that sends plain OpenTelemetry spans from
+three demo services. The store passwords are generated on the first start: see
+[SECURITY.md](SECURITY.md#store-passwords).
+
+It publishes five ports, all on `127.0.0.1`: 3000 (web app), 4318 (ingest), 8000 (backend API), 5433
+(PostgreSQL) and 6380 (Redis). If another program holds one of them, `up` fails.
+
+The backup service writes a `pg_dump` of the database to `./backups` in your clone when it starts, if
+one is due, and about once a day after that. It deletes dumps older than 7 days, and keeps the newest
+whatever its age.
+
+**2. Sign in.** The first start creates an `admin` account and prints its generated password once:
+
+```bash
+docker compose logs backend | grep -A3 "created the admin account"
+```
+
+Open http://localhost:3000 and sign in as `admin`. Lost the password?
+`docker compose exec backend agenttel reset-password admin` prints a new one. To choose it yourself,
+set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to `docker-compose.yml` before the first start.
+Sign-up is off: add teammates under **Settings → Team**.
+
+**3. Review the proposals.** Within a few minutes the SLO agent proposes availability SLOs for the
+demo operations where the data supports them, and latency SLOs once an operation has 5 hours with
+requests, about 5 hours in. They wait for you under **Decisions**.
+Accept a few, then open **SLOs** to see their budgets and burn rates. Starting 15 minutes in, and every
+20 minutes after that, `POST /payments` fails a quarter of its requests for 3 minutes, so an SLO you
+accepted on it burns budget. The Error Budget agent stays quiet at first: budget zones, warnings and
+freeze requests start after 24 hours of history.
+
+To stop the demo traffic and keep everything else running:
+
+```bash
+docker compose --profile demo stop traffic-generator
+```
+
+The demo services stay listed, because there is no way to delete a service yet. To start over,
+`docker compose --profile demo down -v` removes the containers and the volumes that hold AgentTel's
+data. **It leaves the database dumps in `./backups`.** A dump holds the JWT secret and the ClickHouse
+ingest and reader passwords ([SECURITY.md](SECURITY.md#store-passwords)), so delete them by hand:
+
+```bash
+rm backups/agenttel-*.sql.gz
+```
+
+On Linux, Docker may create `./backups` as root, and then the `rm` needs `sudo`.
+
+Without `--profile demo`, `docker compose up -d --build` starts AgentTel with no demo traffic.
+
+## What you see
+
+| Screen | What's on it |
+|--------|--------------|
+| **Home** | The agents and what they're doing, beside a setup checklist that stays until data, services and SLOs exist and a budget has 24 hours of history. Then Decide, Observe and Action tabs take its place |
+| **Decisions** | What the agents need from you. A proposal shows its targets and, one click away, the evidence: hours of traffic, the baseline, the budget left at that target and the agent's reasoning. You can accept it, change the target, or say not now |
+| **SLOs** | Each SLO's budget, burn rate and status |
+| **Services** | Your services as a list, or as a map built from your traces |
+| **Traces** | All, slow and error traces |
+| **Report** | A reliability report over a time span |
+| **Agents** | A page for each built-in agent, listed in the sidebar: an overview, its decisions, its activity and its settings |
+| **Settings** | General, Team, Connect your app (ingest keys), Agent policies, LLM, LLM usage, Notifications (Slack, webhook and email channels) and Audit log |
+| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it answers from built-in rules |
+
+The **SLO agent** proposes availability and latency SLOs where the data supports them, then tracks
+budgets and burn rates and alerts when a budget burns too fast.
+
+The **Error Budget agent** puts each service in a budget zone, warns as a budget runs down, and asks
+you before recording a deploy freeze on a service that stays in the red zone. It lifts a freeze it
+recorded once the budget is out of the red zone and back above 15%, and asks you instead if what the
+service's SLOs count has changed since the freeze.
+
+## Plain OpenTelemetry works, no SDK
+
+Create an ingest key under **Settings → Connect your app**, then set the variables every
+OpenTelemetry SDK reads:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+export OTEL_EXPORTER_OTLP_HEADERS=X-AgentTel-API-Key=<your-ingest-key>
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_SERVICE_NAME=checkout-api
+```
+
+From the spans alone, AgentTel works out services and operations, error rates (span status `ERROR`,
+or an HTTP 5xx on a server span), latency percentiles and, once 24 hours of data exist, baselines.
+
+It accepts OTLP over HTTP, as protobuf or JSON. For gRPC, put an OpenTelemetry Collector in front of
+it. The ports are bound to `127.0.0.1`, so an app on another machine can't reach it until you change
+the port mappings in `docker-compose.yml`.
+
+## What the SDK adds
+
+The [AgentTel SDK](https://github.com/AgentTel/agenttel-sdk) is optional. It sends the same spans
+plus `agenttel.*` attributes, and the agents use them for:
+
+- **Service tier.** With no LLM key, it sets the ceiling on a proposed availability target: 99.99%
+  for critical, 99.9% for standard, 99% for background. With an LLM, an operation's first proposals
+  come from the model, which is given the tier as guidance, and their only ceiling is 99.99%.
+  Without the SDK a service is standard.
+- **Baselines** (`agenttel.baseline.*`). An operation with one doesn't wait for 50 spans, and its
+  proposals aren't marked provisional.
+- **Declared dependencies** of a service.
+- **Deploys.** The SDK's startup log is recorded as a deploy when it names a new version.
+
+When a value can come from both, AgentTel uses the one it computed from your spans first.
+
+## An LLM is optional
+
+With no key, the agents run on their built-in rules. To add one, go to **Settings → LLM** and choose
+Anthropic, OpenAI, Google Gemini, or a local or other OpenAI-compatible server. You can also set
+`LLM_PROVIDER` (`anthropic`, `openai` or `gemini`) and `LLM_API_KEY` in `.env` before you start the
+stack; a key saved in Settings takes their place.
+
+The agents then send the service and operation names and numbers they're analysing to the provider
+you chose. **Ask Agent** sends your question and context from your install to that provider too:
+service and operation names and numbers, SLO names, statements and budgets, proposals, pending
+approvals and agent status.
+
+## Your data
+
+AgentTel sends no usage data. While it runs, its backend connects out only where you tell it to: your
+LLM provider, your notification channels, MCP servers if you turn those on, and AWS Secrets Manager
+if you give a setting as a secret's ARN ([SECURITY.md](SECURITY.md#secrets)). Your data stays in
+the stack you run: spans, logs and metrics in ClickHouse, the default telemetry store, and SLOs,
+decisions, settings and the audit log in PostgreSQL, for as long as your retention settings say:
+[what retention does](ROADMAP.md#retention-on-your-own-install).
+
+On a fresh install with no backup service, the stack used about 0.5 GB of memory 10 minutes after the
+demo traffic stopped, measured on a laptop with Docker Desktop.
+
+## Known limits
+
+- **OTLP over HTTP only.** gRPC needs a Collector in front.
+- **Baselines need 24 hours,** unless the SDK sends them. Until an operation has a baseline or 24
+  hours of data, its proposals are marked provisional. With under 50 spans in 5 minutes and no
+  baseline, it gets no proposal.
+- **A latency SLO isn't always offered.** If even the highest threshold the agent would propose,
+  twice the normal p99, leaves no budget, it offers none for that operation and records why. If
+  history can't be read, latency proposals wait for the next hourly look.
+- **No burn alerts for the first hour** of a new install or operation, and the slowest alert waits 3
+  days. A real outage can fire sooner.
+- **Budget zones, warnings and freeze requests start after 24 hours of history.** Until then an SLO
+  reads as warming up, unless a burn alert fires.
+- **Freezes are advisory.** A freeze is a recorded decision. It doesn't stop a deploy, because
+  AgentTel has no CI/CD integration.
+- **A service can't be deleted yet.**
+- **Logs are stored but can't be searched.** There are no host or container metrics.
+- **Images are built on your machine,** from your clone, and we haven't timed a first build.
+
+[ROADMAP.md](ROADMAP.md#known-limits) lists more.
+
+## More
+
+- [ROADMAP.md](ROADMAP.md): what's included, what's next and what AgentTel can't do yet.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to run the tests and send a change.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability, and how secrets and accounts work.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+
+## License
+
+Apache-2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright AgentTel Ltd.
+
+Created by [Rohit Kumar](https://github.com/rrohitramsen).

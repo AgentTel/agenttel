@@ -15,6 +15,9 @@ AuditOutcome = Literal["executed", "denied", "pending", "failed", "skipped"]
 # The outcome of an action only recorded: nothing happened, so readers that count what
 # agents did leave it out (AuditLogger.list_actions).
 RECORDED_ONLY_OUTCOME: AuditOutcome = "skipped"
+# Which end a read starts from, by (timestamp, id): the newest entries (the default), or the
+# oldest, so a range reads from its start.
+AuditOrder = Literal["newest", "oldest"]
 
 
 class AuditEntry(BaseModel):
@@ -53,13 +56,15 @@ class AuditQuery(BaseModel):
     exclude_outcomes: tuple[AuditOutcome, ...] = ()  # e.g. the actions only recorded
     start: datetime | None = None  # inclusive
     end: datetime | None = None  # exclusive
+    order: AuditOrder = "newest"  # how a page reads them; counting ignores it
 
 
 class AuditPage(BaseModel):
-    """One page of audit entries, newest first."""
+    """One page of audit entries, in the query's order."""
 
     entries: list[AuditEntry]
-    # (timestamp as stored, id) of the last entry when more follow; the next page starts after it.
+    # (timestamp as stored, id) of the last entry when more follow; the next page starts after it,
+    # in the same order.
     next_key: tuple[str, str] | None = None
 
 
