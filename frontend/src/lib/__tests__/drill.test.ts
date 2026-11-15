@@ -12,6 +12,7 @@ import {
   dateText,
   drillLink,
   drillTime,
+  laterStartLists,
   listCut,
   listStartText,
   listTracesLink,
@@ -143,6 +144,74 @@ describe('Zoom page to this, on one bucket', () => {
   it('reads minutes from exactly 7 days back, and hours before that', () => {
     expect(zoomGivesShorter(asOf - 7 * D, H, asOf)).toBe(true)
     expect(zoomGivesShorter(asOf - 7 * D - 1, H, asOf)).toBe(false)
+  })
+})
+
+describe('What the agents did at 100 rows: a later start lists the first row left out', () => {
+  // The chart's 15 min buckets from 14:15, the last one (16:00) still filling up at its now
+  const grid = { from: T, to: AS_OF, stepMs: Q }
+  const S = 1000
+  /** A time as the API gives it, to the microsecond: "2026-11-12T14:31:25.798000Z". */
+  const apiTime = (ms: number, micro = 0) => new Date(ms).toISOString().replace('Z', `${String(micro).padStart(3, '0')}Z`)
+  /** The 100 rows read, `gap` ms apart from `start`, and the first one left out after them, as the API gives them. */
+  const hundred = (start: number, gap: number) => ({
+    read: Array.from({ length: 100 }, (_, i) => apiTime(start + i * gap)),
+    leftOut: apiTime(start + 100 * gap),
+  })
+  const click = (quarter: number, rows: { read: string[]; leftOut: string | null }, chart = grid) =>
+    laterStartLists({ unit: 'bucket', from: at(quarter), to: at(quarter + 1), grid: chart, ...rows })
+  const drag = (from: number, to: number, rows: { read: string[]; leftOut: string | null }, chart = grid) =>
+    laterStartLists({ unit: 'range', from, to, grid: chart, ...rows })
+
+  it('on a clicked bucket: the first row left out is in the next bucket or after, and a row read is before it', () => {
+    // 14:30 to 14:45, 10 s apart from 14:30:05: the 100th at 14:46:35, the first left out at 14:46:45
+    expect(click(1, hundred(at(1) + 5 * S, 10 * S))).toBe(true)
+    // At the next bucket's start exactly, the row is in it
+    expect(click(1, { read: [apiTime(at(1) + 5 * S)], leftOut: apiTime(at(2)) })).toBe(true)
+  })
+
+  it('never on the chart’s last bucket, filling up or not: there is no next bucket', () => {
+    // The bucket filling up, its list read again later than the chart: the first row left out after the bucket's end
+    expect(click(7, { read: [apiTime(at(7) + 5 * S)], leftOut: apiTime(at(8) + 5 * 60 * S) })).toBe(false)
+    // As read with the chart, before its now
+    expect(click(7, hundred(at(7) + 5 * S, 0.5 * S))).toBe(false)
+    // A chart that ended at 15:15: its last bucket, 15:00, closed, and the first row left out in the hour after it
+    expect(click(3, { read: [apiTime(at(3) + 5 * S)], leftOut: apiTime(at(4) + 5 * 60 * S) }, { ...grid, to: at(4) })).toBe(false)
+  })
+
+  it('not when the first row left out is in the same second as the 100th, before the next bucket starts', () => {
+    // As catalog's 124 rows in one second, here 14:31:25: the 100th at .799, the first left out at .800, before 14:45
+    const second = at(1) + 85 * S
+    const read = Array.from({ length: 100 }, (_, i) => apiTime(second + 700 + i))
+    expect(click(1, { read, leftOut: apiTime(second + 800) })).toBe(false)
+  })
+
+  it('not when every row read is at the next bucket’s start or after: it would read the same 100 again', () => {
+    // A quiet bucket, the 100 rows and more in the hour after it
+    expect(click(1, hundred(at(2) + 5 * 60 * S, S))).toBe(false)
+    // One at the next start exactly isn't before it; one a microsecond before it is, cut to the millisecond, not rounded
+    expect(click(1, { read: [apiTime(at(2))], leftOut: apiTime(at(2) + S) })).toBe(false)
+    expect(click(1, { read: [apiTime(at(2) - 1, 999)], leftOut: apiTime(at(2) + S) })).toBe(true)
+    expect(click(1, { read: [], leftOut: apiTime(at(2) + S) })).toBe(false)
+  })
+
+  it('not when nothing was left out', () => {
+    expect(click(1, { read: [apiTime(at(1) + 5 * S)], leftOut: null })).toBe(false)
+  })
+
+  it('after a drag: from the latest bucket on the chart after the drag’s start, at or before the first row left out', () => {
+    // 14:15 to 15:00, 10 s apart from 14:15:05: the first left out at 14:31:45, so a range from 14:30 lists it,
+    // though the drag itself ends later
+    expect(drag(at(0), at(3), hundred(at(0) + 5 * S, 10 * S))).toBe(true)
+    // 6 s apart, the first left out is at 14:25:05: no bucket after 14:15 starts by then
+    expect(drag(at(0), at(3), hundred(at(0) + 5 * S, 6 * S))).toBe(false)
+    // The drag starts at 14:30 itself: the latest start by 14:31:45 is the drag's own
+    expect(drag(at(1), at(3), hundred(at(1) + 5 * S, S))).toBe(false)
+    // Every row read from 14:30 on, the first left out at 14:31:45: a range from 14:30 reads the same 100 again
+    expect(drag(at(0), at(3), hundred(at(1) + 5 * S, S))).toBe(false)
+    // Into the bucket filling up, read again later: the first left out at 16:20, and the chart's last bucket starts at 16:00
+    expect(drag(at(5), at(8), { read: [apiTime(at(5) + 5 * S)], leftOut: apiTime(at(8) + 5 * 60 * S) })).toBe(true)
+    expect(drag(at(5), at(8), { read: [apiTime(at(7) + 5 * S)], leftOut: apiTime(at(8) + 5 * 60 * S) })).toBe(false)
   })
 })
 
@@ -494,9 +563,11 @@ describe('the panel’s words', () => {
     expect(NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(errors, false)).toBe('Too many errors to list for this bucket.')
     expect(NEEDS_UX_LIST_STOPS_BUCKET(100, true)).toBe('The list stops at 100. Zoom the page to this bucket for shorter ones.')
     expect(NEEDS_UX_LIST_STOPS_BUCKET(100, false)).toBe('The list stops at 100.')
-    // The agents' list, oldest first from its span's start: only a later start shows what came after
-    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'bucket')).toBe('The list stops at 100. The next bucket shows what came after.')
-    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'range')).toBe('The list stops at 100. A range that starts later shows what came after.')
+    // The agents' list, oldest first from its span's start: only a later start shows what came after, where one lists it
+    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'bucket', true)).toBe('The list stops at 100. The next bucket shows what came after.')
+    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'range', true)).toBe('The list stops at 100. A range that starts later shows what came after.')
+    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'bucket', false)).toBe('The list stops at 100.')
+    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'range', false)).toBe('The list stops at 100.')
     // Earlier alert, its long window as a length
     expect(raisedBefore('bucket', lengthWords(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1\u00a0h.")
     // Old activity

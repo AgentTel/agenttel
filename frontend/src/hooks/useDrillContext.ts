@@ -73,9 +73,10 @@ function longWindowHours(entry: AuditEntryInfo, sloId: string): number | null {
 
 /**
  * What the agents did: the audit log's first 100 rows for the service from the selection's start to an hour after
- * its end (up to now), oldest first; on an SLO's chart, those that name this SLO or none. `more` is the log having
- * rows past them (its next cursor). An SLO's burn-rate alert raised before the selection, and still inside its long
- * window, comes with them, since it isn't raised again there.
+ * its end (up to now), oldest first; on an SLO's chart, those that name this SLO or none. The log's next row past
+ * them is read with them, as one row more: where the list would show it, it's the first row the list leaves out
+ * (`leftOut`), and one naming another SLO leaves that row unknown, further on. An SLO's burn-rate alert raised before
+ * the selection, and still inside its long window, comes with them, since it isn't raised again there.
  */
 export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const activityTo = to + HOUR
@@ -87,9 +88,9 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
         from: drillTime(from),
         to: drillTime(Math.min(activityTo, Date.now())),
         order: 'oldest',
-        limit: ACTIVITY_LIMIT,
+        limit: ACTIVITY_LIMIT + 1,
       })
-      return { rows: read.data, more: read.meta.next_cursor != null }
+      return { rows: read.data.slice(0, ACTIVITY_LIMIT), next: read.data[ACTIVITY_LIMIT] ?? null }
     },
     ...AROUND_READ,
   })
@@ -100,11 +101,13 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
     ...AROUND_READ,
   })
   const read = activity.data?.rows ?? []
-  const named = read.filter(e => {
+  const next = activity.data?.next ?? null
+  const listed = (e: AuditEntryInfo) => {
     if (sloId == null) return true
     const ids = sloIdsOf(e)
     return ids.length === 0 || ids.includes(sloId)
-  })
+  }
+  const named = read.filter(listed)
   const shown = new Set(named.map(e => e.id))
   // An alert isn't raised again inside its own long window, so a bucket in the middle of a burn has none of its own
   const earlier =
@@ -121,7 +124,11 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
     // As the log lists them, oldest first; rows of the same time keep its order
     rows: [...named].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)),
     /** The log has more rows in the span than the 100 read: the list stops at them. */
-    more: activity.data?.more === true,
+    more: next != null,
+    /** When the first row the list leaves out is, as the API gives it: null with none, or none known (see above). */
+    leftOut: next != null && listed(next) ? next.timestamp : null,
+    /** When the 100 rows read are, as the API gives them, of any SLO, shown or not: a later start reads past them too. */
+    readTimes: read.map(e => e.timestamp),
     earlierAlert,
     pending: asked.some(q => q.isPending),
     failed: asked.some(q => q.isError),

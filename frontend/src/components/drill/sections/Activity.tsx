@@ -77,19 +77,22 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
  * oldest first. A burn-rate alert raised before the selection and still in its long window comes first, with
  * a line saying so, since it isn't raised again inside that window. `keptFrom` is where the audit log starts,
  * when it doesn't reach back to the selection. With more rows in the span than the 100 read, the list ends
- * saying it stops there, and that only a later start shows what came after: the 100 are the oldest from the span's
- * start, so a shorter span with the same start shows the same rows.
+ * saying it stops there, and that only a later start shows what came after where one lists the first row left out
+ * (`later`): the 100 are the oldest from the span's start, so a shorter span with the same start shows the same rows.
  */
 export function Activity({
   activity,
   unit,
   service,
   keptFrom,
+  later,
 }: {
   activity: DrillActivity
   unit: SelectionUnit
   service: string
   keptFrom: string | null | undefined
+  /** A later start on the chart lists the first row the list leaves out (laterStartLists). */
+  later: boolean
 }) {
   const now = Date.now()
   const toNow = activity.to > now
@@ -127,7 +130,7 @@ export function Activity({
   const alertWindow = alert ? lengthWords(alert.hours * HOUR) : null
   const empty = !alert && activity.rows.length === 0
   // The log has rows in the span past the 100 read: the list ends saying it stops there
-  const stops = activity.more ? NEEDS_UX_ACTIVITY_STOPS(ACTIVITY_LIMIT, unit) : null
+  const stops = activity.more ? NEEDS_UX_ACTIVITY_STOPS(ACTIVITY_LIMIT, unit, later) : null
   // Rows past the 100 may name this SLO, so with them there's no saying nothing was recorded
   const nothing = empty && !notKept && !stops
 

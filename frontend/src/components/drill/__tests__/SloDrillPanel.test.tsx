@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import dayjs from 'dayjs'
-import type { SloInfo, SloSeries } from '@/api/client'
+import type { AuditEntryInfo, SloInfo, SloSeries } from '@/api/client'
 import type { SloBreakdown } from '@/api/drill'
 import { sloTitle } from '@/components/slo/sloText'
 import type { PageDeploys } from '@/hooks/useDrillContext'
@@ -143,6 +143,14 @@ const tracesParams = () => {
   const href = traces()?.getAttribute('href')
   return href == null ? null : Object.fromEntries(new URL(href, 'http://x').searchParams)
 }
+/** The audit log's rows as GET /api/audit pages them: the first `limit`, and a next cursor when there are more. */
+const auditPages =
+  (rows: AuditEntryInfo[]): StubHandler =>
+  req => {
+    const limit = Number(req.query.get('limit'))
+    const more = rows.length > limit
+    return ok(rows.slice(0, limit), { has_more: more, next_cursor: more ? 'next-page' : null })
+  }
 
 beforeEach(() => {
   api = stubApi()
@@ -184,14 +192,14 @@ describe('frame 1: one bucket open', () => {
     expect(list?.query.get('group')).toBe('status')
     // The agents: the bucket and the hour after; an alert raised before it; what changed: the hour before
     const audit = api.callsTo('GET /api/audit')
-    // The bucket and the hour after, oldest first from the bucket's start, 100 rows at most
+    // The bucket and the hour after, oldest first from the bucket's start, 100 rows at most and the first one past them
     expect(audit.find(c => !c.query.get('action'))?.query.toString()).toBe(
       new URLSearchParams({
         service: 'checkout',
         from: b?.query.get('from') as string,
         to: iso(to + HOUR).replace('.000Z', 'Z'),
         order: 'oldest',
-        limit: '100',
+        limit: '101',
       }).toString(),
     )
     expect(audit.find(c => c.query.get('action'))?.query.get('to')).toBe(b?.query.get('from'))
@@ -1969,12 +1977,14 @@ describe('agents and changes, at their edges', () => {
 
   describe('What the agents did reads the log oldest first, 100 rows at most', () => {
     const from = at(12, 14, 30)
-    // Oldest first from the bucket's start: the next bucket starts later, and shows what came after
+    // Oldest first from the bucket's start: the next bucket starts later, and shows what came after where it lists the
+    // first row left out
     const STOPS = 'The list stops at 100. The next bucket shows what came after.'
-    /** `n` rows from the bucket's start on, a few seconds apart, oldest first as order=oldest lists them. */
-    const oldestRows = (n: number, sloId = paymentsSlo.id) =>
+    const STOPS_ALONE = 'The list stops at 100.'
+    /** `n` rows from `start` on, `gap` ms apart, oldest first as order=oldest lists them. */
+    const oldestRows = (n: number, { sloId = paymentsSlo.id, start = from + 5000, gap = 3000 } = {}) =>
       Array.from({ length: n }, (_, i) =>
-        auditRow(`r-${i}`, from + 5000 + i * 3000, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: sloId } }),
+        auditRow(`r-${i}`, start + i * gap, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: sloId } }),
       )
     const activityReads = () => api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
 
@@ -1984,44 +1994,107 @@ describe('agents and changes, at their edges', () => {
       const agents = await findRegion('What the agents did')
       await within(agents).findByText(/Added a correction window/)
       expect(timedRows('What the agents did').map(r => r.slice(0, 5))).toEqual(['14:38', '14:52'])
-      expect(within(agents).queryByText(STOPS)).not.toBeInTheDocument()
-      // One read, from the bucket's start, with no cursor
+      expect(within(agents).queryByText(/The list stops at/)).not.toBeInTheDocument()
+      // One read, from the bucket's start, with no cursor: one row past the 100, the first the list would leave out
       const [read, ...others] = activityReads()
       expect(others).toEqual([])
       expect(Date.parse(read?.query.get('from') as string)).toBe(from)
       expect(read?.query.get('order')).toBe('oldest')
-      expect(read?.query.get('limit')).toBe('100')
+      expect(read?.query.get('limit')).toBe('101')
       expect(read?.query.get('cursor')).toBeNull()
     })
 
     it('exactly 100 and no more: all 100, and no line after them', async () => {
-      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100), { has_more: false, next_cursor: null }) } })
+      serveDrill(api, { [from]: { activity: auditPages(oldestRows(100)) } })
       open({ from, to: from + Q })
       const agents = await findRegion('What the agents did')
       await within(agents).findByText(/row 99$/)
       expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
       expect(timedRows('What the agents did')[0]).toMatch(/^14:30 \| SLO agent · Noted: row 0$/)
-      expect(within(agents).queryByText(STOPS)).not.toBeInTheDocument()
+      expect(within(agents).queryByText(/The list stops at/)).not.toBeInTheDocument()
       expect(activityReads()).toHaveLength(1)
     })
 
-    it('100 with more past them: the 100, then the line saying the list stops there', async () => {
-      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100), { has_more: true, next_cursor: 'next-page' }) } })
+    it('more past the 100, the first left out in the next bucket: the 100, then the line saying where the rest shows', async () => {
+      // 10 s apart from 14:30:05: the 100th at 14:46:35, the first left out at 14:46:45, after the next bucket's 14:45
+      serveDrill(api, { [from]: { activity: auditPages(oldestRows(120, { gap: 10_000 })) } })
       open({ from, to: from + Q })
       const agents = await findRegion('What the agents did')
       const line = await within(agents).findByText(STOPS)
       expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      expect(within(agents).queryByText(/row 100$/)).not.toBeInTheDocument()
       // The list's last word, after its rows
       expect(within(agents).getByRole('list').compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       // The panel reads no further page
       expect(activityReads()).toHaveLength(1)
     })
 
-    it('100 with more, none of them this SLO’s: the line alone, never that nothing was recorded', async () => {
-      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100, 'slo-cart'), { has_more: true, next_cursor: 'next-page' }) } })
+    it('more past the 100, all in one second before the next bucket: the line ends after its first sentence', async () => {
+      // As catalog's 124 rows at 08:01:25, here at 14:31:25, a millisecond apart: the next bucket starts after them all
+      serveDrill(api, { [from]: { activity: auditPages(oldestRows(124, { start: from + 85_700, gap: 1 })) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      expect(await within(agents).findByText(STOPS_ALONE)).toBeInTheDocument()
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      expect(within(agents).queryByText(/what came after/)).not.toBeInTheDocument()
+    })
+
+    it('more past the 100 on the bucket filling up: no next bucket, so the line ends after its first sentence', async () => {
+      // Read after the chart was, so the first row left out (16:16:45) is past the bucket's end
+      const live = at(12, 16)
+      serveDrill(api, { [live]: { activity: auditPages(oldestRows(120, { start: live + 5000, gap: 10_000 })) } })
+      open({ from: live, to: live + Q })
+      const agents = await findRegion('What the agents did')
+      expect(await within(agents).findByText(STOPS_ALONE)).toBeInTheDocument()
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+    })
+
+    it('more past the 100, the first left out another SLO’s: the line ends after its first sentence', async () => {
+      // This SLO's row at 14:31, another SLO's 149 from 14:46, 2 s apart, and this SLO's next at 14:55. The 101st read
+      // (14:49:18) is the other SLO's, which no list here shows: the next bucket reads that SLO's 100 from 14:46, and this
+      // SLO's next row is past them
+      const note = (id: string, when: number, sloId: string) =>
+        auditRow(id, when, { action_type: 'note', action_label: 'Noted', description: id, input_data: { slo_id: sloId } })
+      serveDrill(api, {
+        [from]: {
+          activity: auditPages([
+            note('this SLO at 14:31', at(12, 14, 31), paymentsSlo.id),
+            ...oldestRows(149, { sloId: 'slo-cart', start: at(12, 14, 46), gap: 2000 }),
+            note('this SLO at 14:55', at(12, 14, 55), paymentsSlo.id),
+          ]),
+        },
+      })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      expect(await within(agents).findByText(STOPS_ALONE)).toBeInTheDocument()
+      expect(timedRows('What the agents did')).toEqual(['14:31 | SLO agent · Noted: this SLO at 14:31'])
+      expect(within(agents).queryByText(/what came after/)).not.toBeInTheDocument()
+    })
+
+    it('more past the 100, the only row before the next bucket another SLO’s: the next bucket reads past it, so the line says so', async () => {
+      // Another SLO's row at 14:31, then this SLO's from 14:46, 10 s apart: 99 of them shown, all after 14:45, and the
+      // first left out at 15:02:30. The next bucket's read from 14:45 has this SLO's 100, that one among them
+      serveDrill(api, {
+        [from]: {
+          activity: auditPages([
+            auditRow('cart', at(12, 14, 31), { action_type: 'note', action_label: 'Noted', description: 'another SLO', input_data: { slo_id: 'slo-cart' } }),
+            ...oldestRows(120, { start: at(12, 14, 46), gap: 10_000 }),
+          ]),
+        },
+      })
       open({ from, to: from + Q })
       const agents = await findRegion('What the agents did')
       expect(await within(agents).findByText(STOPS)).toBeInTheDocument()
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(99)
+      expect(within(agents).queryByText(/another SLO/)).not.toBeInTheDocument()
+    })
+
+    it('100 with more, none of them this SLO’s: the line alone, never that nothing was recorded', async () => {
+      // The first left out is the other SLO's too, which no list here shows, so it says nothing of what the next bucket shows
+      serveDrill(api, { [from]: { activity: auditPages(oldestRows(120, { sloId: 'slo-cart', gap: 10_000 })) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      expect(await within(agents).findByText(STOPS_ALONE)).toBeInTheDocument()
       expect(within(agents).queryAllByRole('listitem')).toEqual([])
       expect(within(agents).queryByText(/Nothing recorded/)).not.toBeInTheDocument()
     })
@@ -2419,10 +2492,10 @@ describe('the one reading of the chart again', () => {
 })
 
 describe('what shows more: a shorter range after a drag, the page zoomed to one bucket', () => {
-  /** `n` audit rows from `start` on, a few seconds apart, oldest first, with more past them. */
-  const rowsFrom = (start: number, n = 100) =>
-    Array.from({ length: n }, (_, i) =>
-      auditRow(`r-${i}`, start + 5000 + i * 3000, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: paymentsSlo.id } }),
+  /** 120 audit rows from `start` on, `gap` ms apart (a few seconds), oldest first: more than the list's 100. */
+  const rowsFrom = (start: number, gap = 3000) =>
+    Array.from({ length: 120 }, (_, i) =>
+      auditRow(`r-${i}`, start + 5000 + i * gap, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: paymentsSlo.id } }),
     )
   /** Shows more until the list stops at 100. */
   const showAll = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -2448,7 +2521,8 @@ describe('what shows more: a shorter range after a drag, the page zoomed to one 
             requestPage({ from: iso(from), to: iso(to), matched: 897, limited_by: ['uncounted'], stored: { spans: null, weight: null, capped: false }, groups: null, spans: newestErrors(to, Number(req.query.get('limit'))) }),
             { has_more: true },
           ),
-        activity: () => ok(rowsFrom(from), { has_more: true, next_cursor: 'next-page' }),
+        // 10 s apart from 14:15:05: the first left out at 14:31:45, so a range from 14:30 lists it
+        activity: auditPages(rowsFrom(from, 10_000)),
       },
     })
     const user = userEvent.setup()
@@ -2459,6 +2533,15 @@ describe('what shows more: a shorter range after a drag, the page zoomed to one 
     ).toBeInTheDocument()
     const list = await showAll(user)
     expect(within(list).getByText('The list stops at 100. A shorter range shows others.')).toBeInTheDocument()
+  })
+
+  it('after a drag, the agents’ list ends after its first sentence where no bucket of the chart starts later by the first row left out', async () => {
+    // 3 s apart from 14:15:05: the first left out at 14:20:05, before the next bucket on the chart starts at 14:30
+    serveDrill(api, { [dragFrom]: { breakdown: breakdown({ from: iso(dragFrom), to: iso(dragTo), figures: dragFigures }), activity: auditPages(rowsFrom(dragFrom)) } })
+    open({ from: dragFrom, to: dragTo })
+    const agents = await findRegion('What the agents did')
+    expect(await within(agents).findByText('The list stops at 100.')).toBeInTheDocument()
+    expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
   })
 
   it('after a drag, a list too costly says so in the approved line', async () => {
@@ -2483,13 +2566,14 @@ describe('what shows more: a shorter range after a drag, the page zoomed to one 
             requestPage({ to: iso(to), limited_by: ['uncounted'], stored: { spans: null, weight: null, capped: false }, groups: null, spans: newestErrors(to, Number(req.query.get('limit'))) }),
             { has_more: true },
           ),
-        activity: () => ok(rowsFrom(from), { has_more: true, next_cursor: 'next-page' }),
+        activity: auditPages(rowsFrom(from)),
       },
     })
     const user = userEvent.setup()
     open({ series, from, to })
     expect(await within(await findRegion('By status')).findByText('Too many errors to sort by status for this bucket.')).toBeInTheDocument()
-    // Not about the bucket's length: the next bucket starts later, whatever its length
+    // Not about the bucket's length: the next bucket starts later, whatever its length (at 14:31, before the first row
+    // left out at 14:35:05)
     expect(await within(await findRegion('What the agents did')).findByText('The list stops at 100. The next bucket shows what came after.')).toBeInTheDocument()
     const list = await showAll(user)
     expect(within(list).getByText('The list stops at 100.')).toBeInTheDocument()

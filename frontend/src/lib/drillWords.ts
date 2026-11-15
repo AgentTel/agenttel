@@ -302,11 +302,13 @@ export const listStops = (n: number) => `The list stops at ${n}. A shorter range
 export const NEEDS_UX_LIST_STOPS_BUCKET = (n: number, zoom: boolean) =>
   `The list stops at ${n}.${zoom ? ' Zoom the page to this bucket for shorter ones.' : ''}`
 // NEEDS_UX: What the agents did has more rows in its span than the 100 it reads, oldest first from its start, so a
-// shorter span with the same start shows the same rows: only a later start shows what came after
-export const NEEDS_UX_ACTIVITY_STOPS = (n: number, unit: SelectionUnit) =>
-  unit === 'bucket'
-    ? `The list stops at ${n}. The next bucket shows what came after.`
-    : `The list stops at ${n}. A range that starts later shows what came after.`
+// shorter span with the same start shows the same rows: only a later start shows what came after. Where one lists the
+// first row left out (`later`, laterStartLists), the line says so, and otherwise it ends after its first sentence.
+// Under the fallback to first sentences only, the line is `The list stops at ${n}.` whatever `later` says
+export const NEEDS_UX_ACTIVITY_STOPS = (n: number, unit: SelectionUnit, later: boolean) =>
+  `The list stops at ${n}.${
+    later ? (unit === 'bucket' ? ' The next bucket shows what came after.' : ' A range that starts later shows what came after.') : ''
+  }`
 
 /** A section that failed, in its own place: "Couldn't load this." and a Try again button. */
 export const NOT_LOADED = "Couldn't load this."

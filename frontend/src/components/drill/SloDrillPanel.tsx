@@ -33,7 +33,13 @@ export function SloDrillPanel({ panel, ...input }: SloDrillPanelProps) {
     <DrillPanel {...panel} tracesHref={href}>
       <Figures drill={drill} slo={slo} />
       <ByTime drill={drill} slo={slo} />
-      <Activity activity={drill.activity} unit={drill.unit} service={slo.service_name} keptFrom={drill.breakdown.data?.activity_from} />
+      <Activity
+        activity={drill.activity}
+        unit={drill.unit}
+        service={slo.service_name}
+        keptFrom={drill.breakdown.data?.activity_from}
+        later={drill.laterLists}
+      />
       <Changes changes={drill.changes} unit={drill.unit} />
       <Breakdown drill={drill} slo={slo} />
       <Requests drill={drill} slo={slo} />

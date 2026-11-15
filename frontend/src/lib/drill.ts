@@ -182,6 +182,54 @@ export function zoomGivesShorter(from: number, stepMs: number, asOf: number): bo
   return stepMs > (from >= asOf - MINUTE_HORIZON_MS ? MINUTE_MS : HOUR_MS)
 }
 
+/** A chart's buckets, as a pick snaps to them: one every `stepMs` from `from`, the last one starting before `to`. */
+export interface BucketGrid {
+  from: number
+  to: number
+  stepMs: number
+}
+
+/**
+ * A time as the API gives it, to the millisecond: its microseconds cut, never rounded, so it's on the same side of a
+ * bucket's start as the API's own time.
+ */
+const apiTime = (iso: string) => Date.parse(iso.replace(/(\.\d{3})\d+/, '$1'))
+
+/**
+ * Whether What the agents did, stopped at its 100 rows, has a later start that lists the first row it left out
+ * (`leftOut`): its line then says where what came after shows. The list reads the log's oldest rows from the
+ * selection's start [from, to), so a selection starting later lists that row when the row is at or after its start
+ * and at least one of the 100 read (`read`, shown or not) is before it: with none, it would read the same 100 again.
+ * On one bucket that start is the next bucket's, which the chart's last bucket, filling up or not, doesn't have. After
+ * a drag it's the latest start of a bucket on `grid` after the drag's start and at or before the row. Each time is
+ * compared at the API's own precision (apiTime).
+ */
+export function laterStartLists({
+  unit,
+  from,
+  to,
+  grid,
+  read,
+  leftOut,
+}: {
+  unit: SelectionUnit
+  from: number
+  to: number
+  grid: BucketGrid
+  /** The times of the 100 rows the list read, as the API gives them. */
+  read: readonly string[]
+  /** The time of the first row the list leaves out, as the API gives it, or null with none or none known. */
+  leftOut: string | null
+}): boolean {
+  if (leftOut == null || !(grid.stepMs > 0)) return false
+  const row = apiTime(leftOut)
+  // The chart's last bucket starts here: none starts at the chart's end
+  const last = grid.from + (Math.ceil((grid.to - grid.from) / grid.stepMs) - 1) * grid.stepMs
+  const start = unit === 'bucket' ? to : Math.min(grid.from + Math.floor((row - grid.from) / grid.stepMs) * grid.stepMs, last)
+  if (start > last || start > row || start <= from) return false
+  return read.some(t => apiTime(t) < start)
+}
+
 /**
  * Whole numbers for `values` that add up to `total` exactly, each as near its share as it can be: the
  * largest remainders round up. Sampled weights are fractional, and a breakdown's rows still add up to the
