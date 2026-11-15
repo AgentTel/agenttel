@@ -3,6 +3,7 @@
  * The page reads and writes its URL here, and Open in Traces builds its link here, so the link lands on the
  * URL the page would write itself: /traces?from=…&to=…&tab=errors&service=checkout&operation=POST+%2Fpayments&entry=served
  */
+import { CLOCK_SKEW_MS, parseTimeParam } from './time-range'
 
 export type TracesTab = 'all' | 'slow' | 'errors'
 
@@ -71,12 +72,26 @@ export function writeTracesView(params: URLSearchParams, view: TracesView): URLS
   return params
 }
 
-/** A link to the Traces page on this view and range: what isn't given is the page's default. */
-export function tracesPath(view: Partial<TracesView>, range?: { from: string; to: string }): string {
+/**
+ * A range's end as a link can give it to the page: as it is, unless it's further past this browser's clock than
+ * the page takes (CLOCK_SKEW_MS), when the page would say the range ends in the future, as it does on a browser
+ * behind the server by more than that. Then it ends at the browser's now, to the second.
+ */
+function endFor(to: string, now: number): string {
+  const end = parseTimeParam(to, new Date(now))
+  if (!end || end.getTime() <= now + CLOCK_SKEW_MS) return to
+  return new Date(Math.floor(now / 1000) * 1000).toISOString().replace('.000Z', 'Z')
+}
+
+/**
+ * A link to the Traces page on this view and range: what isn't given is the page's default. The range is kept as
+ * it's given, its end too unless the page wouldn't take it on this browser's clock (endFor).
+ */
+export function tracesPath(view: Partial<TracesView>, range?: { from: string; to: string }, now: number = Date.now()): string {
   const params = new URLSearchParams()
   if (range) {
     params.set('from', range.from)
-    params.set('to', range.to)
+    params.set('to', endFor(range.to, now))
   }
   const qs = writeTracesView(params, { ...readTracesView(new URLSearchParams()), ...view }).toString()
   return qs ? `/traces?${qs}` : '/traces'

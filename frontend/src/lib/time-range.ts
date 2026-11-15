@@ -16,7 +16,8 @@ export const DAY = 24 * HOUR
 export const MAX_RANGE_MS = 90 * DAY
 /** Traces and spans are looked up over at most this: raw spans aren't kept longer. */
 export const MAX_TRACE_RANGE_MS = 7 * DAY
-const CLOCK_SKEW_MS = MINUTE
+/** How far past this browser's clock a range may end: the server's clock can be a little ahead of it. */
+export const CLOCK_SKEW_MS = MINUTE
 
 export const NOW = 'now'
 /** A page with no default of its own shows the last hour, as the API does. */

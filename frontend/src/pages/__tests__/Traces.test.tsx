@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { TimeRangeProvider } from '@/contexts/TimeRangeContext'
 import { TimeControl } from '@/ui/TimeControl'
 import { tracePollMs } from '@/hooks/useTraces'
-import { DAY, HOUR } from '@/lib/time-range'
+import { DAY, HOUR, paramsError } from '@/lib/time-range'
 import { tracesHref } from '@/lib/drill'
 import type { DrillTracesLink } from '@/api/drill'
 import { Traces } from '../Traces'
@@ -467,14 +467,39 @@ describe('Open in Traces', () => {
     expect(trigger()).toHaveAccessibleName(/, paused$/)
   })
 
-  it('takes a link that ends after this browser’s clock, inside the minute the page allows, as the link gives it', async () => {
-    const now = Date.now()
-    // The chart's as_of half a minute ahead of this clock, as when the browser runs a little behind the server
-    const link = { ...ERRORS, from: new Date(now - 90_000).toISOString(), to: new Date(now + 30_000).toISOString() }
-    const href = tracesHref(link)
-    expect(new URL(href, 'http://x').searchParams.get('to')).toBe(link.to)
-    renderAt(href)
-    await asked('/api/traces/errors', { from: link.from, to: link.to, operation: 'POST /payments' })
+  describe('a link that ends after this browser’s clock', () => {
+    // A live bucket's list: its end is the chart's as_of, by the server's clock, here ahead of this browser's
+    const NOW = Date.parse('2026-11-12T16:01:40Z')
+    const from = '2026-11-12T16:00:00Z'
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('inside the minute the page allows, is taken as the link gives it', async () => {
+      // The as_of half a minute ahead of this clock, as when the browser runs a little behind the server
+      const link = { ...ERRORS, from, to: '2026-11-12T16:02:10.418Z' }
+      const href = tracesHref(link)
+      expect(new URL(href, 'http://x').searchParams.get('to')).toBe(link.to)
+      renderAt(href)
+      await asked('/api/traces/errors', { from, to: link.to, operation: 'POST /payments' })
+      expect(trigger()).toHaveAccessibleName(/, paused$/)
+    })
+
+    it('past that minute, ends at this browser’s now, so the page takes it rather than saying it ends in the future', async () => {
+      // The as_of 33 s past the minute: a browser behind the server by more than the page allows
+      const link = { ...ERRORS, from, to: '2026-11-12T16:03:13.418Z' }
+      expect(paramsError(from, link.to, new Date(NOW))).toBe('That range ends in the future.')
+      const href = tracesHref(link)
+      expect(new URL(href, 'http://x').searchParams.get('to')).toBe('2026-11-12T16:01:40Z')
+      renderAt(href)
+      await asked('/api/traces/errors', { from, to: '2026-11-12T16:01:40Z', operation: 'POST /payments' })
+      expect(trigger()).toHaveAccessibleName(/, paused$/)
+    })
   })
 
   it('shows the filters only on the tabs they narrow, and the URL keeps them for those tabs', async () => {

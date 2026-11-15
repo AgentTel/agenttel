@@ -56,4 +56,16 @@ describe('the Traces page’s URL', () => {
     expect(url.searchParams.get('to')).toBe('2026-11-12T14:45:00Z')
     expect(readTracesView(url.searchParams)).toEqual(view)
   })
+
+  it('reads a range’s end as the page does before cutting it at the browser’s now', () => {
+    const now = Date.parse('2026-11-12T16:01:40Z')
+    const to = (end: string) => new URL(tracesPath({}, { from: 'now-1h', to: end }, now), 'http://x').searchParams.get('to')
+    // Relative ends are never after now
+    expect(to('now')).toBe('now')
+    // Naive means UTC, as on the server: 80 s ahead is past the page's minute, 60 s isn't
+    expect(to('2026-11-12T16:03:00')).toBe('2026-11-12T16:01:40Z')
+    expect(to('2026-11-12T16:02:40')).toBe('2026-11-12T16:02:40')
+    // What the page can't read is left for the page to refuse
+    expect(to('soon')).toBe('soon')
+  })
 })

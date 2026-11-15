@@ -308,11 +308,19 @@ describe('Open in Traces', () => {
     expect(at({ from: '2026-11-05T16:08:00Z', to: '2026-11-12T12:00:00Z' })).toEqual(['2026-11-05T16:08:00Z', '2026-11-12T12:00:00Z'])
   })
 
-  it('keeps a link that ends after the browser’s clock: the server’s as_of can be ahead of it', () => {
-    vi.useFakeTimers({ now: Date.parse('2026-11-12T16:01:40Z'), toFake: ['Date'] })
+  it('keeps a link that ends after the browser’s clock inside the minute the Traces page allows, and cuts one past it', () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-12T16:01:40.250Z'), toFake: ['Date'] })
     try {
-      const href = new URL(tracesHref({ ...errors, from: '2026-11-12T16:00:00Z', to: '2026-11-12T16:02:13.418Z' }), 'http://x')
-      expect([href.searchParams.get('from'), href.searchParams.get('to')]).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:02:13.418Z'])
+      const at = (to: string) => {
+        const href = new URL(tracesHref({ ...errors, from: '2026-11-12T16:00:00Z', to }), 'http://x')
+        return [href.searchParams.get('from'), href.searchParams.get('to')]
+      }
+      // The server's as_of a little ahead of this clock: kept to the millisecond, up to the page's minute exactly
+      expect(at('2026-11-12T16:02:13.418Z')).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:02:13.418Z'])
+      expect(at('2026-11-12T16:02:40.250Z')).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:02:40.250Z'])
+      // A browser behind the server by more: the page would say the range ends in the future, so it ends at now, to the second
+      expect(at('2026-11-12T16:02:40.251Z')).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:01:40Z'])
+      expect(at('2026-11-12T16:05:00Z')).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:01:40Z'])
     } finally {
       vi.useRealTimers()
     }
