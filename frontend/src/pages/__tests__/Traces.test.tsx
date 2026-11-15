@@ -519,6 +519,13 @@ describe('Open in Traces', () => {
     await waitFor(() => expect(where()).toBe(tracesHref(ERRORS)))
   })
 
+  it('names each filter’s × button on hover as screen readers name it', async () => {
+    renderAt(tracesHref(ERRORS))
+    for (const name of ['Clear the operation filter', 'Clear the served requests filter']) {
+      expect(await screen.findByRole('button', { name })).toHaveAttribute('title', name)
+    }
+  })
+
   it('takes each filter off with its own button, leaving focus on the service', async () => {
     renderAt(tracesHref(ERRORS))
     await asked('/api/traces/errors', { operation: 'POST /payments' })

@@ -304,9 +304,9 @@ export function Traces() {
 }
 
 /**
- * A filter the page was opened with and has no control for, as it applies, with a button that takes it off:
- * Open in Traces brings an SLO's operation, and its served requests. A chip in the accent's soft fill, as
- * tall as the controls beside it.
+ * A filter the page was opened with and has no control for, as it applies, with a button that takes it off,
+ * named for screen readers and on hover by the same words: Open in Traces brings an SLO's operation, and its
+ * served requests. A chip in the accent's soft fill, as tall as the controls beside it.
  */
 function RemovableFilter({ label, removeLabel, onRemove, children }: {
   label?: string; removeLabel: string; onRemove: () => void; children: string
@@ -321,6 +321,7 @@ function RemovableFilter({ label, removeLabel, onRemove, children }: {
           type="button"
           onClick={onRemove}
           aria-label={removeLabel}
+          title={removeLabel}
           className="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-[.85] hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
         >
           <X className="w-3.5 h-3.5" aria-hidden="true" />

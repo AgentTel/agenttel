@@ -382,9 +382,9 @@ export function rowStatus(scheme: 'http' | 'grpc' | null, code: number | null): 
 export const NEEDS_UX_TRACES_OPERATION = 'Operation'
 // NEEDS_UX: the filter Open in Traces brings for an SLO that counts the requests its service served (entry=served)
 export const NEEDS_UX_TRACES_SERVED_ONLY = 'Served requests only'
-// NEEDS_UX: the button that takes the operation filter off, named for screen readers
+// NEEDS_UX: the button that takes the operation filter off, named for screen readers and on hover
 export const NEEDS_UX_TRACES_CLEAR_OPERATION = 'Clear the operation filter'
-// NEEDS_UX: the button that takes the served requests filter off, named for screen readers
+// NEEDS_UX: the button that takes the served requests filter off, named for screen readers and on hover
 export const NEEDS_UX_TRACES_CLEAR_SERVED_ONLY = 'Clear the served requests filter'
 // NEEDS_UX: where the empty lines say nothing came from while the operation filter is on, in place of
 // "from checkout": "No error spans from POST /payments on checkout in this range: …", "Nothing over 300 ms from …"
