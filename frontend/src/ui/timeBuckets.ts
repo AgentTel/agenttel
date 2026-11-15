@@ -3,7 +3,7 @@
  * on the axis and which one's point is nearest it, and how a bucket or a range reads.
  */
 import dayjs from 'dayjs'
-import { DATE_FORMAT, datedFormat, daySpan, lengthWords } from '@/lib/drillWords'
+import { DATE_FORMAT, afterEnds, datedFormat, daySpan, lengthWords } from '@/lib/drillWords'
 import type { TimeChartData, TimeInput } from './TimeChart'
 
 const MINUTE = 60_000
@@ -185,5 +185,5 @@ export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: numb
           ? `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(datedFormat(fmt))}`
           : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
   const length = lengthWords(end - first.from)
-  return length ? `${span} · ${length}` : span
+  return length ? `${span} ${afterEnds(length)}` : span
 }

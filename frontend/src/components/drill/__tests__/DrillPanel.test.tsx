@@ -99,8 +99,10 @@ describe('DrillPanel, docked', () => {
     setup({ when: '12 Nov 15:15 – 16:00', length: '45 min', inProgress: true, onLater: undefined })
     // The length reads after the time, as "in progress" does, and isn't part of the panel's name
     const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:15 – 16:00 · in progress' })
-    const heading = within(panel).getByRole('heading', { name: '12 Nov 15:15 – 16:00 · 45 min · in progress' })
+    const heading = within(panel).getByRole('heading', { name: '12 Nov 15:15 – 16:00 ·\u00a045 min · in progress' })
     expect(within(heading).getByText('· 45 min')).toHaveClass('text-[13px]', 'font-normal', 'text-text-3')
+    // The dot is kept with the length, as its number is with its unit; the space before the dot breaks
+    expect(within(heading).getByText('· 45 min').textContent).toBe(' ·\u00a045 min')
     expect(within(heading).getByText('· in progress')).toHaveClass('text-[13px]', 'font-normal', 'text-text-3')
     // Later is off on the last bucket
     expect(within(panel).getByRole('button', { name: 'Later' })).toHaveAttribute('aria-disabled', 'true')
@@ -126,6 +128,9 @@ describe('DrillPanel, docked', () => {
     expect(live).toHaveTextContent('12 Nov 14:30 – 14:45')
     rerender(<Page when="12 Nov 15:45 – 16:00" inProgress />)
     expect(live).toHaveTextContent('12 Nov 15:45 – 16:00 · in progress')
+    // A range's length as its heading gives it, the dot kept with it
+    rerender(<Page when="12 Nov 15:15 – 16:00" length={'45\u00a0min'} inProgress />)
+    expect(live?.textContent).toBe('12 Nov 15:15 – 16:00 ·\u00a045\u00a0min · in progress')
   })
 
   it('Later on to the last bucket keeps focus on Later, which is then off', async () => {

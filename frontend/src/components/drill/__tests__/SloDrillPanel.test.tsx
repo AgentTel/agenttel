@@ -205,7 +205,7 @@ describe('frame 1: one bucket open', () => {
   it('By minute: the bucket a minute at a time, the busiest named', async () => {
     open({ from, to })
     const most = await screen.findByText('most at 14:37: 30 errors')
-    expect(most.previousSibling?.previousSibling?.textContent).toBe('By minute')
+    expect(most.previousSibling?.previousSibling?.textContent).toBe('By\u00a0minute')
     expect(panel().querySelectorAll('[data-bar]')).toHaveLength(15)
     expect(screen.getByText('14:30', { selector: 'p > span' })).toBeInTheDocument()
     expect(screen.getByText('14:45', { selector: 'p > span' })).toBeInTheDocument()
@@ -326,6 +326,7 @@ describe('frame 1b: a range', () => {
     await screen.findByText('Showing 20 of 897 · newest first · each opens its trace')
     expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a014:15 – 15:00' })).toBeInTheDocument()
     expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 14:15 – 15:00 · 45 min')
+    expect(within(panel()).getByRole('heading', { level: 2 }).textContent).toBe('12\u00a0Nov\u00a014:15 – 15:00 ·\u00a045\u00a0min')
     expect(cells()).toEqual(['Errors · 897 · of 5,407 requests', 'SLI · 83.41% · vs 99.50%', 'Burn · 33× · in this range'])
     expect(screen.getByText('most at 14:27: 30 errors')).toBeInTheDocument()
     expect(panel().querySelectorAll('[data-bar]')).toHaveLength(45)
@@ -397,7 +398,7 @@ describe('the same panel in other cases', () => {
     await screen.findByText("Traces are kept for 7 days, so these errors can't be listed. The counts above still hold.")
     expect(screen.getByRole('complementary', { name: 'Errors, 3\u00a0Nov\u00a012:00 – 18:00' })).toBeInTheDocument()
     expect(cells()).toEqual(['Errors · 1,146 · of 41,880 requests', 'SLI · 97.26% · vs 99.50%', 'Burn · 5.5× · in this bucket'])
-    expect(screen.getByText('By 15 minutes').textContent).toBe('By 15\u00a0minutes')
+    expect(screen.getByText('By 15 minutes').textContent).toBe('By\u00a015\u00a0minutes')
     expect(screen.getByText('most at 14:30: 214 errors')).toBeInTheDocument()
     expect(describedAs('What the agents did')).toBe('12:00 to 19:00 · this bucket and the hour after')
     // Status codes come only from traces: no By status, and nothing to open
@@ -1875,7 +1876,7 @@ describe('M: a long drag, in wider bars from its start', () => {
       },
     })
     open({ series: daily, from, to })
-    expect(await screen.findByText('By 2 days')).toBeInTheDocument()
+    expect((await screen.findByText('By 2 days')).textContent).toBe('By\u00a02\u00a0days')
     expect(screen.getByText(`most on ${dayjs(from + 80 * DAY).format('D MMM')}: 1,146 errors`)).toBeInTheDocument()
     const drawn = panel().querySelectorAll<HTMLElement>('[data-bar]')
     expect(drawn).toHaveLength(45)

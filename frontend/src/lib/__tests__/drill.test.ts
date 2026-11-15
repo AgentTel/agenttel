@@ -346,17 +346,17 @@ describe('Open in Traces', () => {
 })
 
 describe('the panel’s words', () => {
-  it('heads By time by its bar, for exactly the widths the API gives, each number kept with its unit', () => {
+  it('heads By time by its bar, for exactly the widths the API gives, each kept whole: By with what follows, a number with its unit', () => {
     expect([60, 300, 900, 3600, 21_600, 86_400, 172_800, 432_000, 7_776_000].map(byTimeHeading)).toEqual([
-      'By minute',
-      'By 5\u00a0minutes',
-      'By 15\u00a0minutes',
-      'By hour',
-      'By 6\u00a0hours',
-      'By day',
-      'By 2\u00a0days',
-      'By 5\u00a0days',
-      'By 90\u00a0days',
+      'By\u00a0minute',
+      'By\u00a05\u00a0minutes',
+      'By\u00a015\u00a0minutes',
+      'By\u00a0hour',
+      'By\u00a06\u00a0hours',
+      'By\u00a0day',
+      'By\u00a02\u00a0days',
+      'By\u00a05\u00a0days',
+      'By\u00a090\u00a0days',
     ])
   })
 

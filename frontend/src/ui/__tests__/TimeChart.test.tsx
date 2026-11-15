@@ -1327,35 +1327,35 @@ describe('bucket and range words', () => {
     const late = chartBuckets({ series: [], from: local(22), to: local(26), bucketMs: 60 * MIN })
     expect(spanText(late[0]!, late[1]!, 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 00:00')
     expect(spanText(late[0]!, late[3]!, 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00')
-    expect(rangeLabel(late[0]!, late[3]!, 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 · 4\u00a0h')
+    expect(rangeLabel(late[0]!, late[3]!, 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 ·\u00a04\u00a0h')
   })
 
   it('label a range being picked with its clock times and its length', () => {
-    expect(rangeLabel(b(1), b(3), Q)).toBe('14:15 – 15:00 · 45\u00a0min')
-    expect(rangeLabel(b(0), b(5), Q)).toBe('14:00 – 15:30 · 1\u00a0h\u00a030\u00a0min')
-    expect(rangeLabel(b(0), b(7), Q)).toBe('14:00 – 16:00 · 2\u00a0h')
+    expect(rangeLabel(b(1), b(3), Q)).toBe('14:15 – 15:00 ·\u00a045\u00a0min')
+    expect(rangeLabel(b(0), b(5), Q)).toBe('14:00 – 15:30 ·\u00a01\u00a0h\u00a030\u00a0min')
+    expect(rangeLabel(b(0), b(7), Q)).toBe('14:00 – 16:00 ·\u00a02\u00a0h')
   })
 
   it('label a range on a chart longer than a day as the panel’s header gives it, with its date', () => {
     const H = 60 * MIN
     const WEEK = 7 * 24 * H
     const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + WEEK, bucketMs: H })
-    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a016:00 – 20:00 · 4\u00a0h')
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a016:00 – 20:00 ·\u00a04\u00a0h')
     // Across midnight, and to it
-    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 · 4\u00a0h')
-    expect(rangeLabel(hourly[20]!, hourly[23]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a020:00 – 00:00 · 4\u00a0h')
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 ·\u00a04\u00a0h')
+    expect(rangeLabel(hourly[20]!, hourly[23]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a020:00 – 00:00 ·\u00a04\u00a0h')
     // The header's own helpers, so its words and the label's stay one
-    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe(`${selectionText(local(22), local(26), H)} · ${selectionLength(local(22), local(26), H)}`)
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe(`${selectionText(local(22), local(26), H)} ·\u00a0${selectionLength(local(22), local(26), H)}`)
     // A day's chart, or a shorter one, keeps its clock times
-    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, 24 * H)).toBe('16:00 – 20:00 · 4\u00a0h')
-    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, 24 * H)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 · 4\u00a0h')
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, 24 * H)).toBe('16:00 – 20:00 ·\u00a04\u00a0h')
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, 24 * H)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 ·\u00a04\u00a0h')
     // So does a Last 24 hours chart, whose first bucket starts up to a step before the range: a day and part of a bucket
     const quarters = chartBuckets({ series: [], from: local(0), to: local(24, 14), bucketMs: Q })
-    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + 14 * MIN)).toBe(`11:15 – 14:00 · ${lengthWords(165 * MIN)}`)
-    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + Q)).toBe(`11:15 – 14:00 · ${lengthWords(165 * MIN)}`)
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + 14 * MIN)).toBe(`11:15 – 14:00 ·\u00a0${lengthWords(165 * MIN)}`)
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + Q)).toBe(`11:15 – 14:00 ·\u00a0${lengthWords(165 * MIN)}`)
     // More than a day and its first bucket is a longer chart: a zoom on 25 hours of a week's chart, or a week
-    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 25 * H)).toBe(`12\u00a0Nov\u00a011:15 – 14:00 · ${lengthWords(165 * MIN)}`)
-    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK + 37 * MIN)).toBe('12\u00a0Nov\u00a016:00 – 20:00 · 4\u00a0h')
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 25 * H)).toBe(`12\u00a0Nov\u00a011:15 – 14:00 ·\u00a0${lengthWords(165 * MIN)}`)
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK + 37 * MIN)).toBe('12\u00a0Nov\u00a016:00 – 20:00 ·\u00a04\u00a0h')
   })
 
   it('give days by their dates, a long range with its length in days', () => {
@@ -1363,7 +1363,7 @@ describe('bucket and range words', () => {
     const days = chartBuckets({ series: [], from: local(0), to: local(0) + 3 * DAY, bucketMs: DAY })
     expect(spanText(days[0]!, days[0]!, DAY)).toBe('12\u00a0Nov')
     expect(spanText(days[0]!, days[2]!, DAY)).toBe('12\u00a0Nov – 15\u00a0Nov')
-    expect(rangeLabel(days[0]!, days[2]!, DAY)).toBe('12\u00a0Nov – 15\u00a0Nov · 3\u00a0days')
+    expect(rangeLabel(days[0]!, days[2]!, DAY)).toBe('12\u00a0Nov – 15\u00a0Nov ·\u00a03\u00a0days')
   })
 
   it('give a panel’s selection as the tooltip gives a bucket, and a range by its ends with its length beside', () => {
@@ -1385,11 +1385,11 @@ describe('bucket and range words', () => {
     const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + 7 * 24 * HOUR, bucketMs: HOUR })
     const ends = (n: number) => [hourly[0]!, hourly[n - 1]!] as const
     // The 7-day page's hour buckets: 36 of them, 48, and 49
-    expect(rangeLabel(...ends(36), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 13\u00a0Nov\u00a012:00 · 36\u00a0h')
+    expect(rangeLabel(...ends(36), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 13\u00a0Nov\u00a012:00 ·\u00a036\u00a0h')
     expect(selectionLength(local(0), local(0) + 36 * HOUR, HOUR)).toBe('36\u00a0h')
-    expect(rangeLabel(...ends(48), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 14\u00a0Nov\u00a000:00 · 2\u00a0days')
+    expect(rangeLabel(...ends(48), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 14\u00a0Nov\u00a000:00 ·\u00a02\u00a0days')
     expect(selectionLength(local(0), local(0) + 48 * HOUR, HOUR)).toBe('2\u00a0days')
-    expect(rangeLabel(...ends(49), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 14\u00a0Nov\u00a001:00 · 49\u00a0h')
+    expect(rangeLabel(...ends(49), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 14\u00a0Nov\u00a001:00 ·\u00a049\u00a0h')
     expect(selectionLength(local(0), local(0) + 49 * HOUR, HOUR)).toBe('49\u00a0h')
     // Six quarter hours are 1 h 30 min, never rounded to hours
     expect(selectionLength(local(14), local(15, 30), Q)).toBe('1\u00a0h\u00a030\u00a0min')

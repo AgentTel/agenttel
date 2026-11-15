@@ -90,6 +90,13 @@ export function lengthWords(ms: number): string | null {
   return m ? hoursAndMinutes(h, m) : hours(h)
 }
 
+/**
+ * A range's length after its ends, as the panel's header, its live region and the band's label give it: "· 45 min",
+ * the dot kept with the length (NBSP), so they move to a new line together. The space before the dot stays a plain
+ * one, as do the spaces around the en dash.
+ */
+export const afterEnds = (length: string) => `·${NBSP}${length}`
+
 /** A range of day buckets by its dates: "14 Aug – 12 Nov". */
 export function daySpan(from: number, to: number): string {
   return `${dayjs(from).format(DATE_FORMAT)} – ${dayjs(to).format(DATE_FORMAT)}`
@@ -152,29 +159,32 @@ export const inThis = (unit: SelectionUnit) => `in this ${unit}`
 /** A bucket or range with no requests: the figures' place says so. */
 export const noRequestsIn = (unit: SelectionUnit) => `No requests in this ${unit}.`
 
+/** "By" kept with what follows it, so By time's heading never breaks: "By 15 minutes", "By minute". */
+const BY = `By${NBSP}`
+
 /**
- * By time's heading for each bar width the API gives: 1, 5 and 15 minutes, an hour, 6 hours and a day. Each number
- * is kept with its unit (NBSP), as a length is.
+ * By time's heading for each bar width the API gives: 1, 5 and 15 minutes, an hour, 6 hours and a day. "By" is kept
+ * with what follows (BY) and each number with its unit (NBSP), as a length is, so each heading stays whole.
  */
 const BY_TIME: Readonly<Record<number, string>> = {
-  60: 'By minute',
-  300: `By 5${NBSP}minutes`,
-  900: `By 15${NBSP}minutes`,
-  3600: 'By hour',
-  21_600: `By 6${NBSP}hours`,
-  86_400: 'By day',
+  60: `${BY}minute`,
+  300: `${BY}5${NBSP}minutes`,
+  900: `${BY}15${NBSP}minutes`,
+  3600: `${BY}hour`,
+  21_600: `${BY}6${NBSP}hours`,
+  86_400: `${BY}day`,
 }
 
 /**
  * The selection a step finer: "By minute · most at 14:37: 30 errors". The API's bars are only ever those
- * widths or a whole number of days ("By 2 days", "By {n} days"). Null for any other width: the heading then
- * shows no "By …" words rather than words nobody approved.
+ * widths or a whole number of days ("By 2 days", "By {n} days"), kept whole the same way. Null for any other
+ * width: the heading then shows no "By …" words rather than words nobody approved.
  */
 export function byTimeHeading(barSeconds: number): string | null {
   const s = barSeconds
   const named = BY_TIME[s]
   if (named) return named
-  if (Number.isInteger(s) && s >= 2 * 86_400 && s % 86_400 === 0) return `By ${s / 86_400}${NBSP}days`
+  if (Number.isInteger(s) && s >= 2 * 86_400 && s % 86_400 === 0) return `${BY}${s / 86_400}${NBSP}days`
   return null
 }
 /**

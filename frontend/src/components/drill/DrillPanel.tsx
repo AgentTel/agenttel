@@ -11,7 +11,7 @@ import {
 import { Link } from 'react-router-dom'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
-import { CLOSE, COPY_LINK, EARLIER, LATER, OPEN_IN_TRACES, ZOOM_PAGE, panelTitle } from '@/lib/drillWords'
+import { CLOSE, COPY_LINK, EARLIER, LATER, OPEN_IN_TRACES, ZOOM_PAGE, afterEnds, panelTitle } from '@/lib/drillWords'
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
 import { useToastRoom } from '@/ui/Toasts'
@@ -217,11 +217,11 @@ function PanelHeader({
       )}
     >
       {when}
-      {length && <span className={AFTER_WHEN}> · {length}</span>}
+      {length && <span className={AFTER_WHEN}> {afterEnds(length)}</span>}
       {inProgress && <span className={AFTER_WHEN}> · {IN_PROGRESS}</span>}
     </h2>
   )
-  const moved = useMoveAnnouncement([when, length, inProgress ? IN_PROGRESS : null].filter(Boolean).join(' · '))
+  const moved = useMoveAnnouncement([when, length && afterEnds(length), inProgress ? `· ${IN_PROGRESS}` : null].filter(Boolean).join(' '))
   return (
     <div className={cn('flex items-start gap-2 border-b border-line px-4 pb-2.5', sheet ? 'pt-2' : 'pt-3')}>
       <div className="min-w-0 flex-1">
