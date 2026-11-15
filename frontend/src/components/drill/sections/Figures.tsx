@@ -89,8 +89,10 @@ export function Figures({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
 /**
  * The selection a step finer, as grey bars like the chart's line: "By minute · most at 14:37: 30 errors".
  * Hidden with nothing bad in it, or when the selection is already the smallest step. Bars regrouped from a
- * long drag's start end with a shorter one, drawn narrower. With another bar as busy as the busiest, by the
- * whole count the line would print, there's no one bar to name, and no "most at" line.
+ * long drag's start end with a shorter one, drawn narrower. A bar with no requests is a gap, as the chart's
+ * line has one: nothing drawn in its place. The bars are for the eye only: what reads out is the heading,
+ * the busiest bar and the ends. With another bar as busy as the busiest, by the whole count the line would
+ * print, there's no one bar to name, and no "most at" line.
  */
 export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const b = drill.breakdown.data
@@ -122,12 +124,16 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
       <div aria-hidden="true" className="mb-0.5 mt-1 flex h-[34px] items-end gap-0.5">
         {bars.map(bar => {
           const width = (Date.parse(bar.end) - Date.parse(bar.start)) / barMs
+          // A bar with no requests is a gap, drawn as one: its place kept, with nothing in it
+          const gap = !(bar.total > 0)
           return (
             <i
               key={bar.start}
               data-bar=""
-              // At least 3:1 against the panel in both themes, as a bar must be; a bar with nothing bad is a no-data mark
-              className={cn('min-h-px rounded-[1px]', bar.bad > 0 ? 'bg-text-3 opacity-80' : 'bg-nodata')}
+              data-gap={gap ? '' : undefined}
+              // At least 3:1 against the panel in both themes, as a bar must be; one with requests and nothing bad is a
+              // zero dash in the no-data grey
+              className={cn('min-h-px rounded-[1px]', gap ? null : bar.bad > 0 ? 'bg-text-3 opacity-80' : 'bg-nodata')}
               style={{ flexGrow: width > 0 ? width : 1, flexShrink: 1, flexBasis: '0%', height: `${Math.max(4, (bar.bad / max) * 100)}%` }}
             />
           )

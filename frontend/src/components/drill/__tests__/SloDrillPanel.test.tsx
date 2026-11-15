@@ -3323,6 +3323,30 @@ describe('the bars, against what they sit on', () => {
     }
     expect(barContrast(rest as HTMLElement, tokens)).toBeLessThan(barContrast(found502 as HTMLElement, tokens))
   })
+
+  it('draws nothing for a minute with no requests, a gap in its place; one with requests and no errors keeps its zero dash', async () => {
+    // 14:32 and 14:33 had no requests; 14:40 had requests and no errors
+    const gaps = [2, 3]
+    const counts = OUTAGE_MINUTES.map((n, i) => (gaps.includes(i) || i === 10 ? 0 : n))
+    const minutes = bars(from, 60, counts).map((bar, i) => (gaps.includes(i) ? { ...bar, total: 0, sli: null, burn_rate: null, p99_ms: null } : bar))
+    serveDrill(api, { [from]: { breakdown: breakdown({ by_time: { bar_seconds: 60, anchored: 'epoch', bars: minutes } }) } })
+    open({ from, to: from + Q })
+    await screen.findByText('most at 14:37: 30 errors')
+    const drawn = Array.from(panel().querySelectorAll<HTMLElement>('[data-bar]'))
+    // Every minute keeps its place; the two gaps are drawn in no colour at all
+    expect(drawn).toHaveLength(15)
+    expect(drawn.map(bar => bar.hasAttribute('data-gap'))).toEqual(counts.map((_, i) => gaps.includes(i)))
+    for (const i of gaps) {
+      expect(Array.from(drawn[i]!.classList).filter(c => c.startsWith('bg-') || c.startsWith('opacity-'))).toEqual([])
+      expect(drawn[i]!.style.flexGrow).toBe('1')
+    }
+    // 14:40 is the zero dash, the others bars
+    expect(drawn[10]).toHaveClass('bg-nodata')
+    expect(drawn[0]).toHaveClass('bg-text-3')
+    // The strip is for the eye: what reads out is By minute, the busiest minute and the ends, true with or without gaps
+    expect(drawn[0]!.parentElement).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByText('By minute')).toBeInTheDocument()
+  })
 })
 
 describe('the phone: a sheet from the bottom', () => {
