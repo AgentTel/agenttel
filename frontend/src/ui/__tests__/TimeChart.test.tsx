@@ -4,6 +4,7 @@ import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
 import { lengthWords } from '@/lib/drillWords'
 import {
+  AlignedTimeCharts,
   TimeChart,
   buildTimeChartOption,
   clearLineLabels,
@@ -30,12 +31,14 @@ const charts = vi.hoisted(() => {
     // What the chart was drawn with, beside its option
     props: {} as Record<string, unknown>,
     plot: { left: 40, right: 520, top: 12, bottom: 160 },
+    /** Where a chart's plot is from its own option, for charts that differ; state.plot without it. */
+    plotOf: null as null | ((option: any) => { left: number; right: number; top: number; bottom: number }),
     width: 560,
     // How often the plot was looked for
     contains: 0,
-    fake(height: number) {
-      const axis = () => (state.options[state.options.length - 1] as { xAxis: { min: number; max: number } }).xAxis
-      const plot = () => state.plot
+    fake(height: number, own: () => unknown = () => state.options[state.options.length - 1]) {
+      const axis = () => (own() as { xAxis: { min: number; max: number } }).xAxis
+      const plot = () => (state.plotOf ? state.plotOf(own()) : state.plot)
       return {
         isDisposed: () => false,
         getWidth: () => state.width,
@@ -55,12 +58,15 @@ const charts = vi.hoisted(() => {
   return state
 })
 vi.mock('echarts-for-react/lib/core', async () => {
-  const { useEffect } = await import('react')
+  const { useEffect, useRef } = await import('react')
   function EChartsStandIn(props: { option: unknown; style: CSSProperties; onChartReady?: (chart: unknown) => void }) {
     const { option, style, onChartReady } = props
     charts.options.push(option)
     charts.props = props
-    useEffect(() => onChartReady?.(charts.fake(Number(style.height))), [onChartReady, style.height])
+    // Each stand-in answers from the option it was last handed
+    const latest = useRef(option)
+    latest.current = option
+    useEffect(() => onChartReady?.(charts.fake(Number(style.height), () => latest.current)), [onChartReady, style.height])
     return <div data-testid="echarts" style={style} />
   }
   return { default: EChartsStandIn }
@@ -1410,5 +1416,59 @@ describe('measurePlot', () => {
   it('is null before the chart is laid out', () => {
     expect(measurePlot(fake({ left: 44, right: 524, top: 0, bottom: 0 }) as any, 0, 100)).toBeNull()
     expect(measurePlot({ ...fake({ left: 44, right: 524, top: 12, bottom: 164 }), convertToPixel: () => { throw new Error('no grid') } } as any, 0, 100)).toBeNull()
+  })
+})
+
+describe('AlignedTimeCharts', () => {
+  afterEach(() => {
+    cleanup()
+    charts.options = []
+    charts.plotOf = null
+  })
+
+  // A plot starts after its y axis's labels: 50 px of them for a percentage axis, 20 px for a count's
+  const LABELS: Record<number, number> = { 1: 50, 500: 20 }
+  const plotOf = (option: any) => ({ left: option.grid.left + (LABELS[option.yAxis.max] ?? 0), right: 520, top: 12, bottom: 160 })
+  const selection = { from: local(14, 15), to: local(14, 30) }
+  const chart = (name: string, yMax: number) => (
+    <TimeChart key={name} label={name} series={[{ name, points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} yMax={yMax} selection={selection} />
+  )
+  const lastOf = (yMax: number): any => [...charts.options].reverse().find((o: any) => o.yAxis.max === yMax)
+
+  it('give each chart the room the widest y axis takes, so their plots and bands start at one x', () => {
+    charts.plotOf = plotOf
+    const { container, rerender } = render(
+      <ThemeProvider>
+        <AlignedTimeCharts>
+          {chart('SLI', 1)}
+          {chart('Errors', 500)}
+        </AlignedTimeCharts>
+      </ThemeProvider>,
+    )
+    // The count's labels are 30 px narrower: its plot starts 30 px further in, where the percentage's does
+    expect(lastOf(1).grid.left).toBe(4)
+    expect(lastOf(500).grid.left).toBe(4 + 30)
+    const bands = [...container.querySelectorAll<HTMLElement>('[data-band="fill"]')].map(b => b.style.left)
+    expect(bands).toEqual([`${54 + (15 / 120) * 466}px`, `${54 + (15 / 120) * 466}px`])
+
+    // Without the widest, the others draw on their own again
+    rerender(
+      <ThemeProvider>
+        <AlignedTimeCharts>{chart('Errors', 500)}</AlignedTimeCharts>
+      </ThemeProvider>,
+    )
+    expect(lastOf(500).grid.left).toBe(4)
+  })
+
+  it('leave a chart outside one with its own y axis', () => {
+    charts.plotOf = plotOf
+    render(
+      <ThemeProvider>
+        {chart('SLI', 1)}
+        {chart('Errors', 500)}
+      </ThemeProvider>,
+    )
+    expect(lastOf(1).grid.left).toBe(4)
+    expect(lastOf(500).grid.left).toBe(4)
   })
 })

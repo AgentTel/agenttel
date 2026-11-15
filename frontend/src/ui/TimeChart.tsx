@@ -1,6 +1,9 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,6 +12,7 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react'
 import ReactEChartsCore from 'echarts-for-react/lib/core'
 import dayjs from 'dayjs'
@@ -354,6 +358,8 @@ type SeriesOption = LineSeriesOption | ScatterSeriesOption
 /** About one date label per this many pixels of chart. */
 const PX_PER_TICK = 100
 const GRID_BOTTOM = 4
+/** Left of the y axis's labels. */
+const GRID_LEFT = 4
 /** The x axis's labels, under the plot. */
 const X_AXIS_PX = 22
 /** A line's label sits on it: another line nearer than this would draw over it. */
@@ -380,6 +386,8 @@ export interface TimeChartLayout {
    * value at its own: the tooltip there reads "12 Nov 14:30 · No data", not another bucket's figures.
    */
   tipByBucket?: boolean
+  /** Room left of the y axis's labels, so the plot starts where another chart's does (AlignedTimeCharts). */
+  padLeftPx?: number
 }
 
 export function buildTimeChartOption(
@@ -587,7 +595,7 @@ export function buildTimeChartOption(
       top: deploys.length ? 22 : 12,
       right: 16,
       bottom: GRID_BOTTOM,
-      left: 4,
+      left: GRID_LEFT + (layout.padLeftPx ?? 0),
       outerBoundsMode: 'same',
       outerBoundsContain: 'axisLabel',
     },
@@ -1161,6 +1169,84 @@ function usePicking({
 }
 
 // ---------------------------------------------------------------------------
+// Charts one above another, their plots lined up
+// ---------------------------------------------------------------------------
+
+interface AxisGroup {
+  /** Where the plots start, in px from each chart's left: the furthest right any chart's own labels put one. */
+  plotLeft: number
+  /** A chart says where its plot starts with nothing added before its labels; null once it draws none. */
+  report: (id: string, plotLeft: number | null) => void
+}
+
+const AxisGroupContext = createContext<AxisGroup | null>(null)
+/** Plots this close start at the same x. */
+const SAME_PX = 0.01
+
+/**
+ * Time charts stacked on a page, so a band on each lines up: every chart inside gives its y axis the room
+ * the widest labels take, so its plot starts at the same x as the others'.
+ *
+ *     each on its own            in AlignedTimeCharts
+ *     100.00% |~~~~~~~~          100.00% |~~~~~~~~
+ *     12x |~~~~~~~~~~~~              12x |~~~~~~~~
+ *     600 |~~~~~~~~~~~~              600 |~~~~~~~~
+ */
+export function AlignedTimeCharts({ children }: { children: ReactNode }) {
+  const [lefts, setLefts] = useState<Record<string, number>>({})
+  const report = useCallback((id: string, plotLeft: number | null) => {
+    setLefts(prev => {
+      if (plotLeft == null) {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      }
+      return prev[id] === plotLeft ? prev : { ...prev, [id]: plotLeft }
+    })
+  }, [])
+  const plotLeft = Math.max(0, ...Object.values(lefts))
+  const value = useMemo(() => ({ plotLeft, report }), [plotLeft, report])
+  return <AxisGroupContext.Provider value={value}>{children}</AxisGroupContext.Provider>
+}
+
+/**
+ * The room a chart in AlignedTimeCharts adds left of its y axis's labels, so its plot starts where the
+ * others' do; 0 outside one. `drawn` takes where the plot starts after each draw (null for a chart that
+ * draws none): less the room added, that's where its own labels put it, which the group compares.
+ */
+function useAlignedPlot(): { padLeftPx: number; drawn: (plotLeft: number | null) => void } {
+  const group = useContext(AxisGroupContext)
+  const id = useId()
+  const [own, setOwn] = useState<number | null>(null)
+  const padLeftPx = group && own != null ? Math.max(0, group.plotLeft - own) : 0
+  const report = group?.report
+  const drawn = useCallback(
+    (plotLeft: number | null) => {
+      if (!report) return
+      const next = plotLeft == null ? null : plotLeft - padLeftPx
+      // Where it was, give or take a redraw's rounding: nothing moves
+      if (next != null && own != null && Math.abs(next - own) < SAME_PX) return
+      setOwn(next)
+      report(id, next)
+    },
+    [report, id, padLeftPx, own],
+  )
+  useEffect(() => () => report?.(id, null), [report, id])
+  return { padLeftPx, drawn }
+}
+
+/** Where the plot starts, from the left of the chart: where the x axis's start is. Null until it's laid out. */
+function plotLeftOf(chart: Pick<EChartsType, 'convertToPixel'>, from: number): number | null {
+  try {
+    const left = chart.convertToPixel({ xAxisIndex: 0 }, from)
+    return Number.isFinite(left) ? left : null
+  } catch {
+    return null
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -1211,6 +1297,7 @@ export function TimeChart({
   )
   // A chart a reader picks on has the tooltip on the bucket a click would pick
   const tipByBucket = !!onSelect && buckets.length > 0
+  const { padLeftPx, drawn } = useAlignedPlot()
   const option = useMemo(
     () =>
       empty
@@ -1218,9 +1305,9 @@ export function TimeChart({
         : buildTimeChartOption(
             { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
             palette,
-            { widthPx, heightPx: height, tipByBucket },
+            { widthPx, heightPx: height, tipByBucket, padLeftPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height, tipByBucket],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height, tipByBucket, padLeftPx],
   )
   const pick = usePicking({
     label,
@@ -1243,6 +1330,16 @@ export function TimeChart({
   useEffect(() => {
     if (chart && !chart.isDisposed()) chart.resize({ width: 'auto', height: 'auto' })
   }, [chart, widthPx])
+
+  // Where its plot starts, for charts lined up with others: after echarts-for-react has drawn the option,
+  // which it does as it's handed over
+  useLayoutEffect(() => {
+    if (!option) drawn(null)
+    else if (chart && !chart.isDisposed()) {
+      const left = plotLeftOf(chart, start)
+      if (left != null) drawn(left)
+    }
+  }, [drawn, chart, option, start])
 
   if (!option) {
     return (

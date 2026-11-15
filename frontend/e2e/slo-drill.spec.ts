@@ -171,6 +171,27 @@ test.describe('the SLO page with a drill-down panel', () => {
     expect(await overflow()).toEqual([])
   })
 
+  test('the charts that share the time axis start their plots at one x, so the band lines up on them', async ({ page }) => {
+    await answerApi(page)
+    // A link to the slow afternoon's first hour
+    const at = Math.floor((Date.now() - 3 * DAY) / HOUR) * HOUR
+    const iso = (t: number) => new Date(t).toISOString()
+    await page.goto(`/slos/${SLO_ID}?from=now-7d&to=now&drill=slow&dfrom=${iso(at)}&dto=${iso(at + HOUR)}`)
+    // As long as the charts take: on a dev server that hasn't built the page yet, it's a while
+    await expect(page.getByRole('complementary', { name: /^Slow requests, / })).toBeVisible({ timeout: 15_000 })
+    await chartsSettled(page, 5)
+
+    // Requests under 800 ms, Burn rate, Slow requests and p99, whose y-axis labels are percentages, burns,
+    // counts and durations, each as wide as its own. Within a pixel: ECharts lays a plot out to a fraction of one
+    const lefts = () => page.locator('main figure [data-band="fill"]').evaluateAll(bands => bands.map(b => b.getBoundingClientRect().left))
+    await expect
+      .poll(async () => {
+        const at = await lefts()
+        return at.length === 4 && Math.max(...at) - Math.min(...at) < 1 ? 'one x' : at.map(x => x.toFixed(1)).join(', ')
+      }, { message: 'where each chart draws the band', intervals: [250], timeout: 10_000 })
+      .toBe('one x')
+  })
+
   test('a press shades the bucket whose band holds the pointer, and the tooltip there names the bucket it opens', async ({ page }) => {
     // 6 h buckets, wide enough to press in either half of one
     await answerApi(page, 6 * HOUR)

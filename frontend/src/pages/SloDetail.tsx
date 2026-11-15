@@ -53,6 +53,7 @@ import {
 } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import {
+  AlignedTimeCharts,
   Button,
   Card,
   ChartCard,
@@ -308,7 +309,10 @@ function SloPage({
           <CorrectionsNote slo={slo} range={range} fallbackFocus={menuButton} />
 
           <StatusSection slo={slo} warm={!!budget?.warming_up} range={range} />
-          <ChartsSection slo={slo} budget={budget} range={range} />
+          {/* One y-axis width for all its charts, so their plots, and the band on them, line up one above another */}
+          <AlignedTimeCharts>
+            <ChartsSection slo={slo} budget={budget} range={range} />
+          </AlignedTimeCharts>
           <BurnSection slo={slo} budget={budget} now={new Date()} />
         </>
       )}
