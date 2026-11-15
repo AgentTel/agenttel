@@ -973,6 +973,36 @@ describe('when the stored traces can’t reach every request', () => {
       expect(describedAs('By status')).toBe('All 402 errors')
       expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 289', '504 Gateway Timeout 86', '500 Internal Server Error 22', 'No trace kept 5'])
     })
+
+    it.each([
+      ['Traces expired', 'expired_before', heldTraces({ cut_by: 'kept', held_from: iso(at(12, 14, 38)), partly_expired: true })],
+      ['Before 12 Nov 14:38', 'expired_before', heldTraces({ kept_days: null, cut_by: 'reach', held_from: iso(at(12, 14, 38)), partly_expired: true })],
+      ['No trace kept', 'not_kept', heldTraces()],
+    ] as const)('a rest that rounds to 0 isn’t shown, as a row scaled down to 0 isn’t: %s', async (_label, reason, traces) => {
+      // 401.6 found and 0.4 the server can't attribute, 402 in all: no rest row, and all 402 shared out as 301.2 and 100.8
+      serveDrill(api, {
+        [from]: {
+          requests: requestPage({
+            limited_by: [reason, 'sampled'],
+            traces,
+            link: { from: traces.cut_by ? traces.held_from : iso(from) },
+            stored: { spans: 134, weight: 401.6, capped: false },
+            groups: {
+              by: 'status',
+              rows: [
+                { scheme: 'http', code: 502, spans: 100, weight: 300.9 },
+                { scheme: 'http', code: 504, spans: 34, weight: 100.7 },
+              ],
+              unattributed: { weight: 0.4, reason },
+            },
+          }),
+        },
+      })
+      open({ from, to })
+      await within(await findRegion('The errors')).findByText(/^Only some traces are kept here/)
+      expect(describedAs('By status')).toBe('All 402 errors')
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 301', '504 Gateway Timeout 101'])
+    })
   })
 
   it('H: part of the range is past the 7 days traces are kept', async () => {

@@ -36,10 +36,11 @@ export function tooCostly(error: unknown): boolean {
  * more, having found spans that landed after the figure's read. By status's rows from sampled traces (`sampled`), each
  * kept trace standing for several requests, are estimates: on a settled bucket or a live one they're scaled the same
  * way to the figure, less the server's rest row when one shows, which keeps its own count (statusRows passes what's
- * left), a row scaled down to 0 not shown. By duration's bands (`bands`) are slots, not rows found: every one shows,
- * at 0 too, so the shape stays the same. Otherwise rows that come to more or less were counted apart from the figure:
- * scaling them would make requests up or hide some, so each is rounded as it is. A grey row for what the rows don't
- * reach is only ever the server's, with its reason: the panel never makes one up.
+ * left), a row scaled down to 0 not shown, nor the rest row when its count rounds to 0. By duration's bands (`bands`)
+ * are slots, not rows found: every one shows, at 0 too, so the shape stays the same. Otherwise rows that come to more
+ * or less were counted apart from the figure: scaling them would make requests up or hide some, so each is rounded as
+ * it is. A grey row for what the rows don't reach is only ever the server's, with its reason: the panel never makes
+ * one up.
  */
 function counted(
   rows: Omit<BreakdownRow, 'count'>[],
@@ -97,11 +98,12 @@ function statusRows(page: DrillRequestPage, bad: number, live: boolean): Breakdo
   const restRow = rest && label && rest.weight > 0 ? [{ key: 'rest', label, weight: rest.weight, rest: true }] : []
   if (!page.limited_by.includes('sampled')) return counted([...rows, ...restRow], bad, { live })
   // Sampled traces, which the list's line says: the rows found are scaled to the figure, so By status still adds up to
-  // "All 402 errors". The server's rest keeps its own count, and only what's left of the figure is shared out
+  // "All 402 errors". The server's rest keeps its own count, and only what's left of the figure is shared out. A rest
+  // that rounds to 0 isn't shown, as a row found scaled down to 0 isn't
   const restCount = restRow[0] ? Math.round(restRow[0].weight) : 0
   return [
     ...counted(rows, Math.round(bad) - restCount, { sampled: true }),
-    ...restRow.map(r => ({ ...r, count: formatWhole(restCount) })),
+    ...(restCount > 0 ? restRow.map(r => ({ ...r, count: formatWhole(restCount) })) : []),
   ]
 }
 
