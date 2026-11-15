@@ -9,6 +9,7 @@ import type { SloInfo, SloSeries } from '@/api/client'
 import type { SloBreakdown } from '@/api/drill'
 import { sloTitle } from '@/components/slo/sloText'
 import type { PageDeploys } from '@/hooks/useDrillContext'
+import { RAW_READ_WAIT_MS } from '@/hooks/useSloDrill'
 import { selectionLength, selectionText } from '@/ui/timeBuckets'
 import { failed, ok, refused, stubApi, type ApiStub } from '@/test/apiStub'
 import {
@@ -1917,6 +1918,39 @@ describe('moving the panel', () => {
     expect(within(region('The errors')).queryAllByRole('link')).toEqual([])
     await waitFor(() => expect(lists()).toEqual([from, from - 2 * Q]))
     await screen.findByText('Showing 2 of 2 · newest first · each opens its trace')
+  })
+
+  it('a bucket still filling up counts its figures from the stored traces too: they wait as the list does', async () => {
+    const closed = at(12, 15, 45)
+    const live = at(12, 16)
+    serveDrill(api, {
+      [closed]: { breakdown: breakdown({ from: iso(closed), to: iso(live), figures: { total: 1800, errors: 3, bad: 3, sli: 0.998333, burn_rate: 0.3333, p99_ms: 250 } }) },
+      [live]: {
+        breakdown: breakdown({
+          from: iso(live),
+          to: iso(AS_OF),
+          in_progress: true,
+          figures: { total: 830, errors: 4, bad: 4, sli: 0.995181, burn_rate: 0.9639, p99_ms: 300 },
+          by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(live, 60, [1, 2, 1]) },
+        }),
+        requests: requestPage({ from: iso(live), to: iso(AS_OF), matched: 4, spans: newestErrors(AS_OF, 4) }),
+      },
+    })
+    const { move } = open({ from: closed, to: live })
+    await screen.findByText('All 3 errors')
+    const figures = () => api.callsTo('GET /api/slos/:id/breakdown').map(c => Date.parse(c.query.get('from') as string))
+    expect(figures()).toEqual([closed])
+
+    // Later, then back, quickly: the bucket still filling up never reads its figures
+    move({ from: live, to: live + Q })
+    move({ from: closed, to: live })
+    await act(() => new Promise(resolve => setTimeout(resolve, 2 * RAW_READ_WAIT_MS)))
+    expect(figures()).toEqual([closed])
+
+    // Held still on it, they go out with its list
+    move({ from: live, to: live + Q })
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 830 requests so far'))
+    expect(figures()).toEqual([closed, live])
   })
 })
 

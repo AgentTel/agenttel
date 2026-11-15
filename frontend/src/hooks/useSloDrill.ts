@@ -37,30 +37,35 @@ export interface SloDrillInput {
 
 /**
  * The reads behind an SLO chart's drill-down panel on whole buckets [from, to): the figures and their
- * breakdown from the chart's rollups, the stored requests behind the bar, what the agents did and what
- * changed. Every read sends the chart's pin, so the panel counts what the picked bars counted.
+ * breakdown from the chart's rollups (on a bucket still filling up, its cell holding the chart's as_of from the
+ * stored traces), the stored requests behind the bar, what the agents did and what changed. Every read sends the
+ * chart's pin, so the panel counts what the picked bars counted.
  *
  * The chart is frozen while the panel is open. A closed bucket whose figures differ from its bar (spans
  * that came late) or from the request list's own count of them (`matched`), or an SLO edited after the chart
  * was read (on any bucket, the one still filling up included), reads the chart again once, and the panel
- * follows it. The reads of stored traces wait a moment after the selection moves.
+ * follows it. The reads of stored traces wait a moment after the selection moves, a bucket still filling up's
+ * figures with them.
  */
 export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }: SloDrillInput) {
   const latency = sloKind(slo) === 'latency'
   const pin = chartPin(series, from, to)
   const key = pinKey(pin)
   const unit = selectionUnit(from, to, series.step_seconds * 1000)
+  const settled = useSettled(key, RAW_READ_WAIT_MS)
 
-  // ── The figures, By time, By operation and By duration: one read of the chart's rollups
+  // ── The figures, By time, By operation and By duration: one read of the chart's rollups, and on a bucket still
+  // filling up, of the stored traces for its cell holding as_of too, so that one waits as the list does
+  const live = to > Date.parse(series.as_of)
   const breakdown = useQuery({
     queryKey: ['slo-drill', 'breakdown', slo.id, key],
     queryFn: () => drillApi.getSloBreakdown(slo.id, pin),
+    enabled: settled || !live,
     ...DRILL_READ,
   })
   const groupBy = breakdown.data?.group_by ?? expectedGroup(slo)
 
   // ── The stored requests and By status, a moment after the selection last moved
-  const settled = useSettled(key, RAW_READ_WAIT_MS)
   const [more, setMore] = useState({ key, limit: REQUEST_PAGE })
   const limit = more.key === key ? more.limit : REQUEST_PAGE
   const group = groupBy === 'status' ? ('status' as const) : undefined
