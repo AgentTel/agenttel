@@ -252,8 +252,8 @@ export const noDeploysToNow = (from: string) => `No deploys from ${from} to now.
 export const BY_STATUS = 'By status'
 export const BY_OPERATION = 'By operation'
 export const BY_DURATION = 'By duration'
-/** Under the heading: "All 402 errors", "All 61 over 300 ms". */
-export const allOf = (count: string) => `All ${count}`
+/** Under the heading: "All 402 errors", "All 61 over 300 ms"; `n` of 1 is that one alone, "1 error", "1 over 300 ms". */
+export const allOf = (n: number, count: string) => (one(n) ? count : `All ${count}`)
 /** The operations past the named ones, folded into one row: "12 other operations", "1 other operation". */
 export const otherOperations = (n: number) => (n === 1 ? '1 other operation' : `${n} other operations`)
 /** The rest of By status, when part of the selection's traces have expired (cut_by kept). */

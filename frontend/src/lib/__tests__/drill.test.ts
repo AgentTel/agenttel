@@ -38,6 +38,7 @@ import {
   NO_TRACE_KEPT_ROW,
   THIS_SLO,
   TRACES_EXPIRED_ROW,
+  allOf,
   bandBetween,
   bandOver,
   badWords,
@@ -616,6 +617,13 @@ describe('the panel’s words', () => {
 
   it('gives one of each in the approved singular', () => {
     expect(badWords(false, '300 ms').count(1)).toBe('1 error')
+    // A breakdown of one: that one alone, never "All 1 error"
+    expect(allOf(1, badWords(false, '300 ms').count(1))).toBe('1 error')
+    expect(allOf(1, badWords(true, '300\u00a0ms').count(1))).toBe('1 over 300\u00a0ms')
+    // Sampled weights round as the count prints them
+    expect(allOf(0.6, badWords(false, '300 ms').count(0.6))).toBe('1 error')
+    expect(allOf(402, badWords(false, '300 ms').count(402))).toBe('All 402 errors')
+    expect(allOf(2, badWords(true, '300\u00a0ms').count(2))).toBe('All 2 over 300\u00a0ms')
     expect(ofRequests(1, false)).toBe('of 1 request')
     expect(otherOperations(1)).toBe('1 other operation')
     expect(keptFor(1)).toBe('1\u00a0day')

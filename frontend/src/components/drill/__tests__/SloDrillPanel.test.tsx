@@ -757,6 +757,74 @@ describe('the same panel in other cases', () => {
     expect(api.callsTo('GET /api/slos/:id/bad-requests')[0]?.query.get('group')).toBeNull()
   })
 
+  describe('one bad request: the breakdown says "1 error", not "All 1 error"', () => {
+    const from = at(12, 14, 30)
+    const one = (bad: Partial<SloBreakdown['figures']> = {}) => ({ total: 798, errors: 1, bad: 1, sli: 0.998747, burn_rate: 0.25, p99_ms: 250, ...bad })
+    const oneSeries = (slo: SloInfo) => chartSeries({ slo_id: slo.id, buckets: [{ start: iso(from), ...one() }] })
+
+    it('By status', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({ figures: one(), by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, [0, 1, ...Array<number>(13).fill(0)]) } }),
+          requests: requestPage({
+            matched: 1,
+            spans: [span(at(12, 14, 31, 32))],
+            stored: { spans: 1, weight: 1, capped: false },
+            groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 1, weight: 1 }], unattributed: null },
+          }),
+        },
+      })
+      open({ series: oneSeries(paymentsSlo), from, to: from + Q })
+      await screen.findByText('Showing 1 of 1 · newest first · each opens its trace')
+      expect(describedAs('By status')).toBe('1 error')
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 1'])
+    })
+
+    it('By operation', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({
+            slo_id: checkoutSlo.id,
+            figures: one(),
+            group_by: 'operation',
+            operations: { rows: [{ operation: 'POST /payments', total: 798, bad: 1, sli: 0.998747 }], others: null },
+          }),
+          requests: requestPage({ matched: 1, spans: [span(at(12, 14, 31, 32))], stored: { spans: 1, weight: 1, capped: false }, groups: null }),
+        },
+      })
+      open({ slo: checkoutSlo, series: oneSeries(checkoutSlo), from, to: from + Q })
+      await screen.findByText('Showing 1 of 1 · newest first · each opens its trace')
+      expect(describedAs('By operation')).toBe('1 error')
+    })
+
+    it('By duration, in the slow requests’ words', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({
+            slo_id: searchSlo.id,
+            figures: one({ errors: 0 }),
+            rule: { slow_over_ms: 304.437, sli_set: 'served', entry_lookback_days: 90 },
+            group_by: 'duration',
+            durations: [
+              { label_from_ms: 300, label_to_ms: 1000, from_ms: 304.437, to_ms: 1002.058, bad: 1 },
+              { label_from_ms: 1000, label_to_ms: null, from_ms: 1002.058, to_ms: null, bad: 0 },
+            ],
+          }),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 1,
+            spans: [span(at(12, 14, 31, 32), { operation: 'GET /search', code: 200, status: 'ok', error: null, duration_ms: 480 })],
+            stored: { spans: 1, weight: 1, capped: false },
+            groups: null,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: oneSeries(searchSlo), from, to: from + Q })
+      await screen.findByText('Showing 1 of 1 · slowest first · each opens its trace')
+      expect(describedAs('By duration')).toBe('1 over 300\u00a0ms')
+    })
+  })
+
   it('an operation named as its service is one operation’s SLO: By status, read once, rows without the operation', async () => {
     const from = at(12, 14, 30)
     const sameName: SloInfo = { ...paymentsSlo, id: 'slo-same', operation_name: 'checkout' }

@@ -138,7 +138,7 @@ export function Breakdown({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   }
   // Nothing to break down: no requests, or none bad
   if (!(b.figures.total > 0) || !(b.figures.bad > 0)) return null
-  const description = allOf(words.count(b.figures.bad))
+  const description = allOf(b.figures.bad, words.count(b.figures.bad))
 
   if (b.group_by === 'operation') {
     return (
