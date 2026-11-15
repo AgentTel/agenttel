@@ -63,14 +63,28 @@ export function PendingLine({ className }: { className?: string }) {
   return <div aria-hidden="true" className={cn('h-4 w-2/3 animate-pulse rounded-token-sm bg-surface-2', className)} />
 }
 
-/** One row of a timed list: its time, then what happened. */
+/**
+ * A timed list: its rows' times in one column, as wide as the widest time in it, so every row's words start at one x.
+ * That's 44 px for times of day ("14:30"), and wider when the rows carry their dates ("10 Nov 22:04" beside
+ * "8 Nov 14:34"): each row's own time would start its words at its own x.
+ */
+export function TimedList({ children }: { children: ReactNode }) {
+  return (
+    // role="list": Safari drops a list's semantics once its bullets are styled away
+    <ul role="list" className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2.5">
+      {children}
+    </ul>
+  )
+}
+
+/** One row of a timed list (TimedList): its time, then what happened, in the list's two columns. */
 export function TimedRow({ time, dateTime, children }: { time: string; dateTime: string; children: ReactNode }) {
   return (
-    <li className="flex gap-2.5 border-t border-line py-1.5 text-[12.5px] first:border-t-0">
-      <time dateTime={dateTime} className="min-w-[44px] flex-none tabular-nums text-text-3">
+    <li className="col-span-2 grid grid-cols-subgrid border-t border-line py-1.5 text-[12.5px] first:border-t-0">
+      <time dateTime={dateTime} className="min-w-[44px] tabular-nums text-text-3">
         {time}
       </time>{' '}
-      {/* The space keeps the time apart from what follows when read out; in a flex row it takes no room */}
+      {/* The space keeps the time apart from what follows when read out; in a grid it takes no room */}
       <span className="min-w-0 break-words text-text-2">{children}</span>
     </li>
   )

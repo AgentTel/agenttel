@@ -25,7 +25,7 @@ import {
   type SelectionUnit,
 } from '@/lib/drillWords'
 import { spansDays } from '@/ui/timeBuckets'
-import { DrillSection, EmptyLine, FailedLine, PendingLine, TimedRow } from './parts'
+import { DrillSection, EmptyLine, FailedLine, PendingLine, TimedList, TimedRow } from './parts'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -180,7 +180,7 @@ export function Activity({
         <EmptyLine>{toNow ? nothingRecordedToNow(of, nothingFromText) : nothingRecorded(of, nothingFromText, nothingToText)}</EmptyLine>
       )}
       {!empty && (
-        <ul role="list">
+        <TimedList>
           {alert && (
             <TimedRow time={time(alert.entry.timestamp)} dateTime={alert.entry.timestamp}>
               <AuditText entry={alert.entry} />
@@ -192,7 +192,7 @@ export function Activity({
               <AuditText entry={entry} />
             </TimedRow>
           ))}
-        </ul>
+        </TimedList>
       )}
       {stops && <EmptyLine className="mt-1.5">{stops}</EmptyLine>}
     </DrillSection>
@@ -234,7 +234,7 @@ export function Changes({ changes, unit }: { changes: DrillChanges; unit: Select
         <EmptyLine className={changes.rows.length ? 'mb-1' : undefined}>{toNow ? noDeploysToNow(fromText) : noDeploys(fromText, toText)}</EmptyLine>
       )}
       {changes.rows.length > 0 && (
-        <ul role="list">
+        <TimedList>
           {changes.rows.map(row =>
             row.kind === 'deploy' ? (
               <TimedRow key={`d-${row.id}`} time={time(row.at)} dateTime={new Date(row.at).toISOString()}>
@@ -250,7 +250,7 @@ export function Changes({ changes, unit }: { changes: DrillChanges; unit: Select
               </TimedRow>
             ),
           )}
-        </ul>
+        </TimedList>
       )}
     </DrillSection>
   )

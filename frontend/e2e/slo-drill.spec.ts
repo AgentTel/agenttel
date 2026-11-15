@@ -76,14 +76,14 @@ function budgetHistory(now: number) {
 
 /**
  * The routes the SLO page reads; any other is a 404, as for a route this install doesn't have. `operation` is the
- * SLO's, in place of POST /checkout.
+ * SLO's, in place of POST /checkout. `clock` is when the answers are read, the page's own clock where a test fixes it.
  */
-async function answerApi(page: Page, step = HOUR, idle?: (start: number) => boolean, operation = slo.operation_name) {
+async function answerApi(page: Page, step = HOUR, idle?: (start: number) => boolean, operation = slo.operation_name, clock = Date.now) {
   await page.routeWebSocket(url => url.pathname.startsWith('/ws/'), () => {})
   // By the path's start: a glob would take the app's own modules under src/api/ too
   await page.route(url => url.pathname.startsWith('/api/'), async (route: Route) => {
     const path = new URL(route.request().url()).pathname
-    const now = Date.now()
+    const now = clock()
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (path === '/api/auth/status') return json(ok({ auth_enabled: false, signup_enabled: false, read_only_demo: false, first_run: false }))
     if (path === `/api/slos/${SLO_ID}/budget`) {
@@ -356,4 +356,111 @@ test.describe('the panel heading’s focus ring', () => {
       expect(at.right).toBeLessThan(at.panel.right)
     })
   }
+})
+
+test.describe('the panel’s timed lists', () => {
+  // Docked beside the page on the desktop, a sheet on the phone. The page's clock is fixed at 11 Nov 12:00 UTC, so
+  // three days back reach 8 Nov, whose date is a digit shorter than 10 Nov's
+  const NOW = Date.UTC(2026, 10, 11, 12)
+  const at = (day: number, h: number, m = 0) => Date.UTC(2026, 10, day, h, m)
+  const iso = (t: number) => new Date(t).toISOString()
+  const row = (id: string, when: number, actor: string, label: string, description: string) => ({
+    id,
+    agent_id: actor === 'SLO agent' ? 'slo-agent' : 'error-budget-agent',
+    action_type: actor === 'SLO agent' ? 'burn_rate_alert' : 'enforce_deployment_freeze',
+    description,
+    status: 'executed',
+    timestamp: iso(when),
+    actor_kind: 'agent',
+    actor_label: actor,
+    action_label: label,
+    outcome: 'executed',
+    service: 'checkout',
+    input_data: { slo_id: SLO_ID },
+  })
+  const ROWS = [
+    row('a1', at(8, 14, 34), 'SLO agent', 'Raised a burn-rate alert', 'POST /checkout latency is burning at 14× over the last hour.'),
+    row('a2', at(10, 22, 4), 'Error Budget agent', 'Asked to record a freeze', 'Record a deployment freeze on checkout?'),
+    row('a3', at(10, 22, 10), 'Error Budget agent', 'Recorded a freeze', "Its budget is down to 1.3% left. No deploys until it's back above 15%."),
+  ]
+  const DEPLOYS = [
+    { id: 'd1', service: 'checkout', version: '0.9.3', previous_version: '0.9.2', deployed_at: iso(at(7, 23, 30)), source: 'api' },
+    { id: 'd2', service: 'checkout', version: '0.10.0', previous_version: '0.9.3', deployed_at: iso(at(10, 9, 52)), source: 'api' },
+  ]
+
+  async function answer(page: Page) {
+    await page.clock.setFixedTime(NOW)
+    await answerApi(page, HOUR, undefined, slo.operation_name, () => NOW)
+    // After answerApi's, so these answer first. The agents' rows, oldest first, with no earlier alert before them
+    await page.route(
+      url => url.pathname === '/api/audit',
+      route => {
+        const alerts = new URL(route.request().url()).searchParams.get('action') === 'burn_rate_alert'
+        const from = Date.parse(new URL(route.request().url()).searchParams.get('from') ?? '')
+        const rows = alerts ? [] : ROWS.filter(r => Date.parse(r.timestamp) >= from)
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(ok(rows)) })
+      },
+    )
+    await page.route(
+      url => url.pathname === '/api/deployments',
+      route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(ok(DEPLOYS)) }),
+    )
+  }
+
+  /** Each row of a section's list: its time's words' width and right edge, its time column's left, and where its words start. */
+  const rows = (page: Page, section: string) =>
+    page
+      .getByRole('heading', { level: 3, name: section })
+      .locator('xpath=..')
+      .locator('li')
+      .evaluateAll(items =>
+        items.map(li => {
+          const time = li.querySelector('time') as HTMLElement
+          const words = document.createRange()
+          words.selectNodeContents(time)
+          const text = words.getBoundingClientRect()
+          return {
+            time: time.textContent,
+            width: text.width,
+            timeLeft: time.getBoundingClientRect().left,
+            timeRight: text.right,
+            wordsLeft: (li.querySelector(':scope > span') as HTMLElement).getBoundingClientRect().left,
+          }
+        }),
+      )
+
+  test('start every row’s words at one x, past the widest time, when its rows carry their dates', async ({ page }) => {
+    await answer(page)
+    await page.goto(`/slos/${SLO_ID}?from=now-7d&to=now&drill=slow&dfrom=${iso(at(8, 0))}&dto=${iso(at(11, 0))}`)
+    const agents = page.getByRole('heading', { level: 3, name: 'What the agents did' }).locator('xpath=..')
+    await expect(agents.locator('li')).toHaveCount(3, { timeout: 15_000 })
+    const changes = page.getByRole('heading', { level: 3, name: 'What changed' }).locator('xpath=..')
+    await expect(changes.locator('li')).toHaveCount(2)
+
+    for (const [section, times] of [
+      ['What the agents did', ['8\u00a0Nov\u00a014:34', '10\u00a0Nov\u00a022:04', '10\u00a0Nov\u00a022:10']],
+      ['What changed', ['7\u00a0Nov\u00a023:30', '10\u00a0Nov\u00a009:52']],
+    ] as const) {
+      const measured = await rows(page, section)
+      expect(measured.map(r => r.time)).toEqual(times)
+      // Each row's own time would start its words a digit's width apart: "8 Nov" is narrower than "10 Nov"
+      const widths = measured.map(r => r.width)
+      expect(Math.max(...widths) - Math.min(...widths)).toBeGreaterThan(4)
+      // One x for every row's words, 10 px past the widest time's
+      const lefts = measured.map(r => r.wordsLeft)
+      expect(Math.max(...lefts) - Math.min(...lefts), `${section}: words start at ${lefts.join(', ')}`).toBeLessThan(0.5)
+      expect(Math.min(...lefts) - Math.max(...measured.map(r => r.timeRight))).toBeGreaterThanOrEqual(9.5)
+    }
+  })
+
+  test('keep a 44 px time column for times of day', async ({ page }) => {
+    await answer(page)
+    await page.goto(`/slos/${SLO_ID}?from=now-7d&to=now&drill=slow&dfrom=${iso(at(10, 22))}&dto=${iso(at(10, 23))}`)
+    const agents = page.getByRole('heading', { level: 3, name: 'What the agents did' }).locator('xpath=..')
+    await expect(agents.locator('li')).toHaveCount(2, { timeout: 15_000 })
+    const measured = await rows(page, 'What the agents did')
+    expect(measured.map(r => r.time)).toEqual(['22:04', '22:10'])
+    // 44 px for the time and the 10 px gap: the approved design's column
+    for (const r of measured) expect(Math.abs(r.wordsLeft - r.timeLeft - 54)).toBeLessThan(0.5)
+  })
 })
