@@ -3,11 +3,14 @@ import { render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { SidebarProvider } from '../SidebarContext'
 import { Sidebar } from '../Sidebar'
+import { TooltipProvider } from '../../Tooltip'
 
 // The same count as the Decisions page: proposals and agent requests waiting
 vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => 3 }))
 vi.mock('../../../auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
-vi.mock('../../../contexts/ChatPanelContext', () => ({ useChatPanel: () => ({ open: vi.fn() }) }))
+// The chat panel's context, with the ref its chat button registers through
+const registerChatButton = vi.hoisted(() => vi.fn())
+vi.mock('../../../contexts/ChatPanelContext', () => ({ useChatPanel: () => ({ open: vi.fn(), registerChatButton }) }))
 vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
 // The core build's places; an installed extension adds its own after SLOs
 vi.mock('@extensions', () => ({ extensions: { navItems: [] } }))
@@ -16,7 +19,9 @@ function renderSidebar() {
   render(
     <MemoryRouter initialEntries={['/settings/llm']}>
       <SidebarProvider>
-        <Sidebar showLogout={false} />
+        <TooltipProvider>
+          <Sidebar showLogout={false} />
+        </TooltipProvider>
       </SidebarProvider>
     </MemoryRouter>,
   )
@@ -48,5 +53,15 @@ describe('Sidebar', () => {
     const nav = renderSidebar()
     expect(within(nav).queryByRole('link', { name: /Topology|Approvals|Data Sources|LLM Usage/ })).not.toBeInTheDocument()
     expect(within(nav).getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  // Focus goes to it when the chat panel closes and its opener isn't known or can't take focus
+  it.each([
+    ['expanded', 'false', 'Ask Agent'],
+    ['collapsed', 'true', 'Open chat'],
+  ])('registers its chat button with the chat panel, %s', (_, collapsed, name) => {
+    localStorage.setItem('agenttel_sidebar_collapsed', collapsed)
+    const nav = renderSidebar()
+    expect(registerChatButton).toHaveBeenLastCalledWith(within(nav).getByRole('button', { name }))
   })
 })

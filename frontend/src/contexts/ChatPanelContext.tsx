@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode, type RefCallback, type RefObject } from 'react'
 
 export interface ChatPanelPageContext {
   page: string
@@ -15,6 +15,14 @@ export interface ChatPanelContextValue {
   open: (ctx?: ChatPanelPageContext) => void
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
+  /**
+   * The ref for the app's own chat button, the sidebar's (Ask Agent, or Open chat when it's collapsed). When the
+   * panel closes with focus in it and what opened it isn't known or can't take focus, focus goes there, when it
+   * can take it.
+   */
+  registerChatButton: RefCallback<HTMLButtonElement>
+  /** The chat button registered last; it can have left the page since. */
+  chatButtonRef: RefObject<HTMLButtonElement>
 }
 
 const ChatPanelContext = createContext<ChatPanelContextValue | null>(null)
@@ -24,6 +32,7 @@ const STORAGE_KEY = 'agenttel_chat_open'
 export function ChatPanelProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(() => localStorage.getItem(STORAGE_KEY) === 'true')
   const [context, setContextRaw] = useState<ChatPanelPageContext | null>(null)
+  const chatButtonRef = useRef<HTMLButtonElement | null>(null)
 
   const open = useCallback((ctx?: ChatPanelPageContext) => {
     setIsOpen(true)
@@ -40,9 +49,16 @@ export function ChatPanelProvider({ children }: { children: ReactNode }) {
     setContextRaw(ctx)
   }, [])
 
+  // Keeps the last button given, never null. The collapsed button is a Radix tooltip's trigger, which hands React
+  // a new ref each render: in the render that closes the panel, React passes null before the panel moves focus
+  // and the button again after. A button that has left the page since is skipped there as gone.
+  const registerChatButton = useCallback((el: HTMLButtonElement | null) => {
+    if (el) chatButtonRef.current = el
+  }, [])
+
   const value = useMemo<ChatPanelContextValue>(
-    () => ({ isOpen, context, open, close, setContext }),
-    [isOpen, context, open, close, setContext],
+    () => ({ isOpen, context, open, close, setContext, registerChatButton, chatButtonRef }),
+    [isOpen, context, open, close, setContext, registerChatButton],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>

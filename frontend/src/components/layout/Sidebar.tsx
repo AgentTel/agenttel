@@ -24,7 +24,7 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
   const { collapsed, mobileOpen, setMobileOpen } = useSidebar()
   const auth = useAuth()
   const [changingPassword, setChangingPassword] = useState(false)
-  const { open: openChat } = useChatPanel()
+  const { open: openChat, registerChatButton } = useChatPanel()
 
   // The same list as the Decisions page and Home's Decide tab: proposals count one each
   const pendingCount = useDecisionCount()
@@ -68,11 +68,12 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
           <SidebarItem to="/settings" icon={<Settings className="w-4 h-4" />} label="Settings" />
         </div>
 
-        {/* Chat button */}
+        {/* Chat button: the app's own, registered with the chat panel for focus to go to when it closes */}
         <div className={`border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0`}>
           {collapsed ? (
             <Tooltip content="Ask Agent" side="right">
               <button
+                ref={registerChatButton}
                 onClick={() => openChat()}
                 className="w-full p-2 rounded-lg text-surface-500 hover:text-primary-600 hover:bg-primary-50 transition-colors flex items-center justify-center"
                 aria-label="Open chat"
@@ -82,6 +83,7 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
             </Tooltip>
           ) : (
             <button
+              ref={registerChatButton}
               onClick={() => openChat()}
               className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-surface-600 hover:text-primary-700 hover:bg-primary-50 transition-colors"
             >
