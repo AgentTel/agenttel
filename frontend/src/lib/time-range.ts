@@ -178,12 +178,15 @@ export function effectiveRange(
   return { from: fallback, to: NOW, fromUrl: false }
 }
 
-/** An instant as a param: ISO 8601 in local time, to the second. */
+/**
+ * An instant as a param: ISO 8601 in UTC, to the second ("2026-11-15T09:00:00Z"), whatever this browser's time zone,
+ * so every range a link carries reads the same. Params with an offset ("+05:30") still read (parseTimeParam).
+ */
 export function toParam(d: Date): string {
-  return dayjs(d).format()
+  return d.toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
-/** For an endpoint that reads only ISO times: relative params resolved against now. */
+/** A range with its relative ends resolved against `now`, for a link that opens the same range later (Copy link). */
 export function absoluteParams(from: string, to: string, now: Date): { from: string; to: string } {
   const abs = (v: string) => {
     const offset = relativeOffset(v)

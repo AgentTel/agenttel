@@ -101,11 +101,12 @@ describe('useTimeRange', () => {
     expect(text('label')).toBe('Last 1 hour')
   })
 
-  it('zooms to a fixed, paused range, never past now', async () => {
+  it('zooms to a fixed, paused range, in UTC, never past now', async () => {
     renderAt('/?tab=slos')
     await userEvent.click(screen.getByRole('button', { name: 'zoom' }))
-    expect(text('from')).toBe(toParam(PAST_START))
-    expect(text('to')).toBe(toParam(PAST_END))
+    // The URL's form, whatever this browser's time zone: "2026-10-20T14:00:00Z" in UTC
+    expect(text('from')).toBe(PAST_START.toISOString().replace('.000Z', 'Z'))
+    expect(text('to')).toBe(PAST_END.toISOString().replace('.000Z', 'Z'))
     expect(text('live')).toBe('false')
     expect(text('search')).toContain('tab=slos')
 

@@ -248,6 +248,9 @@ describe('the link', () => {
     expect(link.origin + link.pathname).toBe('https://agenttel.example/slos/slo-1')
     expect(Date.parse(link.searchParams.get('from') as string)).toBe(Math.floor(AS_OF / 1000) * 1000 - 24 * 3_600_000)
     expect(Date.parse(link.searchParams.get('to') as string)).toBe(Math.floor(AS_OF / 1000) * 1000)
+    // In UTC with Z, to the second, as every range in a link is written
+    expect(link.searchParams.get('from')).toBe('2026-11-11T16:02:13Z')
+    expect(link.searchParams.get('to')).toBe('2026-11-12T16:02:13Z')
     expect(readDrill(link.searchParams)).toEqual({ chart: 'errors', from: at(0), to: at(3) })
   })
 

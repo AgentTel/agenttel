@@ -27,7 +27,12 @@ export const DRILL_PARAMS = { chart: 'drill', from: 'dfrom', to: 'dto' } as cons
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/
 
-/** A drill end as the URL holds it: UTC, to the millisecond only when it has one ("2026-11-12T14:15:00Z"). */
+/**
+ * A drill end as the URL holds it, and a time a panel's read sends: in UTC, as toParam writes a range
+ * ("2026-11-12T14:15:00Z"), but to the millisecond when it has one ("2026-11-12T16:02:13.418Z"). A read cut at now
+ * has one, and so do the buckets of a chart whose series came back from the time it asked for, not from a bucket's
+ * start (one with no buckets yet): cut to the second, the time would no longer be the read's or the chart's.
+ */
 export function drillTime(ms: number): string {
   return new Date(ms).toISOString().replace('.000Z', 'Z')
 }
