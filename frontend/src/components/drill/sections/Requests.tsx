@@ -26,6 +26,7 @@ import {
   tooManyToList,
   tracesExpired,
   tracesPartlyExpired,
+  withUnit,
   type BadWords,
 } from '@/lib/drillWords'
 import { formatMs, formatWhole } from '@/lib/format'
@@ -93,7 +94,7 @@ function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: 
               <span className={cn('tabular-nums', failed ? 'font-semibold text-bad-text' : 'font-medium text-text-2')}>{status}</span>{' '}
             </>
           )}
-          <span className={cn('ml-auto tabular-nums text-text', latency && 'font-semibold')}>{formatMs(span.duration_ms)}</span>
+          <span className={cn('ml-auto tabular-nums text-text', latency && 'font-semibold')}>{withUnit(formatMs(span.duration_ms))}</span>
         </span>{' '}
         {detail && <span className="mt-px block truncate text-text-2">{detail}</span>}
       </Link>
@@ -108,7 +109,7 @@ function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: 
  */
 export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const { breakdown, requests, latency, unit } = drill
-  const words = badWords(latency, thresholdText(slo))
+  const words = badWords(latency, withUnit(thresholdText(slo)))
   const list = useRef<HTMLUListElement>(null)
   const grow = useRef<number | null>(null)
   const page = requests.query.data?.page

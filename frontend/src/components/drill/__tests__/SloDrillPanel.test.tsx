@@ -482,18 +482,20 @@ describe('the same panel in other cases', () => {
       open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
       await screen.findByText('Showing 3 of 61 · slowest first · each opens its trace')
       expect(screen.getByText('Slow requests · GET /search latency')).toBeInTheDocument()
-      expect(cells()).toEqual(['Over 300 ms · 61 · of 3,912 requests', 'Under 300 ms · 98.44% · vs 99%', 'Burn · 1.56× · in this bucket'])
+      // The threshold and each duration keep their number with its unit, as the panel's own words do
+      expect(cells()).toEqual(['Over 300\u00a0ms · 61 · of 3,912 requests', 'Under 300\u00a0ms · 98.44% · vs 99%', 'Burn · 1.56× · in this bucket'])
       // The cell counts the histogram's edge, and says so as the SLO page does
       expect(screen.getByText('Over 300 ms')).toHaveAttribute('title', expect.stringMatching(/^Requests within about 2% of the threshold/))
-      expect(screen.getByText('most at 14:37: 12 over 300 ms')).toBeInTheDocument()
+      expect(screen.getByText('most at 14:37: 12 over 300 ms').textContent).toBe('most at 14:37: 12 over 300\u00a0ms')
       expect(headings()).toEqual(['What the agents did', 'What changed', 'By duration', 'The slow requests'])
-      expect(describedAs('By duration')).toBe('All 61 over 300 ms')
-      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+      expect(describedAs('By duration')).toBe('All 61 over 300\u00a0ms')
+      expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 42', '1\u00a0s to 3\u00a0s 15', 'Over 3\u00a0s 4'])
       const rows = requestLinks('The slow requests')
       expect(rows[0]).toHaveTextContent(/^14:41:12 200 4.8 s$/)
       // A slow request that didn't fail: its status is grey, and it has no second line
       expect(within(rows[0] as HTMLElement).getByText('200')).toHaveClass('text-text-2')
       expect(within(rows[0] as HTMLElement).getByText('4.8 s')).toHaveClass('font-semibold')
+      expect(within(rows[0] as HTMLElement).getByText('4.8 s').textContent).toBe('4.8\u00a0s')
       expect(rows[2]).toHaveTextContent('14:39:05 503 2.9 s search-index: shard 4 unavailable')
       expect(within(rows[2] as HTMLElement).getByText('503')).toHaveClass('text-bad-text')
       // No By status for latency
@@ -519,7 +521,7 @@ describe('the same panel in other cases', () => {
       })
       open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
       await screen.findByText('All 61 over 300 ms')
-      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 57', '1 s to 3 s 4', 'Over 3 s 0'])
+      expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 57', '1\u00a0s to 3\u00a0s 4', 'Over 3\u00a0s 0'])
     })
 
     it('on a service-wide SLO each row names its operation first, then any error', async () => {
@@ -562,7 +564,7 @@ describe('the same panel in other cases', () => {
         from,
         to: from + Q,
       })
-      expect(await screen.findByText('No requests over 300 ms in this bucket.')).toBeInTheDocument()
+      expect((await screen.findByText('No requests over 300 ms in this bucket.')).textContent).toBe('No requests over 300\u00a0ms in this bucket.')
       expect(queryRegion('By duration')).not.toBeInTheDocument()
     })
 
@@ -584,7 +586,7 @@ describe('the same panel in other cases', () => {
       expect(
         await within(await findRegion('The slow requests')).findByText("4 of these slow requests have no kept trace, so they can't be listed."),
       ).toBeInTheDocument()
-      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+      expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 42', '1\u00a0s to 3\u00a0s 15', 'Over 3\u00a0s 4'])
     })
 
     it('one slow request has no kept trace: the list says so in the singular', async () => {
@@ -628,7 +630,7 @@ describe('the same panel in other cases', () => {
           "Traces are kept for 7 days, so these slow requests can't be listed. The counts above still hold.",
         ),
       ).toBeInTheDocument()
-      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+      expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 42', '1\u00a0s to 3\u00a0s 15', 'Over 3\u00a0s 4'])
     })
 
     it('traces kept for a day: the list says 1 day, never as a length', async () => {
@@ -662,7 +664,7 @@ describe('the same panel in other cases', () => {
       expect(
         await within(await findRegion('The slow requests')).findByText('Too many slow requests to list for this range. Pick a shorter one.'),
       ).toBeInTheDocument()
-      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+      expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 42', '1\u00a0s to 3\u00a0s 15', 'Over 3\u00a0s 4'])
     })
   })
 
@@ -1175,7 +1177,7 @@ describe('when the stored traces can’t reach every request', () => {
         serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 9), band(1000, 3000, 4), band(3000, null, 2)]), requests: listed(10) } })
         open({ slo: searchSlo, from: last, to: last + Q })
         await screen.findByText('All 10 over 300 ms')
-        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 6', '1 s to 3 s 3', 'Over 3 s 1'])
+        expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 6', '1\u00a0s to 3\u00a0s 3', 'Over 3\u00a0s 1'])
       })
 
       it('By duration counted short of the figure is scaled up to it, a band with none still shown at 0', async () => {
@@ -1183,7 +1185,7 @@ describe('when the stored traces can’t reach every request', () => {
         serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 3), band(1000, 3000, 2), band(3000, null, 0)]), requests: listed(10) } })
         open({ slo: searchSlo, from: last, to: last + Q })
         await screen.findByText('All 10 over 300 ms')
-        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 6', '1 s to 3 s 4', 'Over 3 s 0'])
+        expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 6', '1\u00a0s to 3\u00a0s 4', 'Over 3\u00a0s 0'])
       })
 
       it('a band By duration scales down to 0 still shows, at 0, so the shape stays the same', async () => {
@@ -1191,14 +1193,14 @@ describe('when the stored traces can’t reach every request', () => {
         serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 18), band(1000, 3000, 1), band(3000, null, 1)]), requests: listed(10) } })
         open({ slo: searchSlo, from: last, to: last + Q })
         await screen.findByText('All 10 over 300 ms')
-        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 9', '1 s to 3 s 1', 'Over 3 s 0'])
+        expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 9', '1\u00a0s to 3\u00a0s 1', 'Over 3\u00a0s 0'])
       })
 
       it('a race leaving every band at 0 under a figure above 0 still shows the bands, each as found', async () => {
         serveDrill(api, { [last]: { breakdown: slow([band(300, 1000, 0), band(1000, 3000, 0), band(3000, null, 0)]), requests: listed(10) } })
         open({ slo: searchSlo, from: last, to: last + Q })
         await screen.findByText('All 10 over 300 ms')
-        expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 0', '1 s to 3 s 0', 'Over 3 s 0'])
+        expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 0', '1\u00a0s to 3\u00a0s 0', 'Over 3\u00a0s 0'])
       })
 
       it('a settled bucket’s rows aren’t scaled: each is rounded as it is', async () => {
@@ -1689,10 +1691,10 @@ describe('O: status labels', () => {
     await screen.findByText('All 4 errors')
     expect(breakdownRows('By status')).toEqual(['gRPC 14 Unavailable 2', '503 Service Unavailable 1', 'No status code 1'])
     expect(requestLinks('The errors').map(row => row.textContent)).toEqual([
-      '14:44:00 gRPC 14 1.2 s quote backend unavailable',
-      '14:43:00 gRPC 14 1.2 s quote backend unavailable',
-      '14:42:00 503 1.2 s Service Unavailable',
-      '14:41:00 1.2 s timed out',
+      '14:44:00 gRPC 14 1.2\u00a0s quote backend unavailable',
+      '14:43:00 gRPC 14 1.2\u00a0s quote backend unavailable',
+      '14:42:00 503 1.2\u00a0s Service Unavailable',
+      '14:41:00 1.2\u00a0s timed out',
     ])
   })
 })

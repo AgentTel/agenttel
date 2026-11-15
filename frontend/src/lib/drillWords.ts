@@ -16,6 +16,12 @@ const DAY = 24 * HOUR
  * unit, so "12 Nov 20:00" and "4 h" never split at the end of a line. The spaces around an en dash stay breakable.
  */
 export const NBSP = '\u00a0'
+/**
+ * A number and its unit as main's formatters write them, kept together where the panel puts them in its words:
+ * formatMs's "1.2 s" and "<0.01 ms", thresholdText's "800 ms". Words without a number ("the threshold") stay as
+ * they are, and main's formatters and pages are unchanged.
+ */
+export const withUnit = (text: string) => text.replace(/(\d) (?=[^\d\s])/g, `$1${NBSP}`)
 /** A date in the drill's words, as dayjs formats it: "12 Nov", kept together. */
 export const DATE_FORMAT = `D${NBSP}MMM`
 /** A date and time in the drill's words, `clock` dayjs's format for the time: "12 Nov 14:30", kept together. */
@@ -96,7 +102,8 @@ export type SelectionUnit = 'bucket' | 'range'
 
 /**
  * How the panel names what the SLO counts against it: the chart's words, never the SLO's own noun. An
- * availability SLO's are errors; a latency SLO's are requests over its threshold ("Over 300 ms").
+ * availability SLO's are errors; a latency SLO's are requests over its threshold ("Over 300 ms"), which the
+ * panel gives kept with its unit (withUnit).
  */
 export interface BadWords {
   /** The figures' first cell: "Errors", "Over 300 ms". */
@@ -230,7 +237,7 @@ export const NO_STATUS_CODE = 'No status code'
 /** By status can't be counted in time. */
 export const tooManyToSort = (noun: string) => `Too many ${noun} to sort by status for this range. Pick a shorter one.`
 
-/** A latency SLO's bands, by their round edges: "300 ms to 1 s", "Over 3 s". */
+/** A latency SLO's bands, by their round edges, each kept with its unit (withUnit): "300 ms to 1 s", "Over 3 s". */
 export const bandBetween = (from: string, to: string) => `${from} to ${to}`
 export const bandOver = (from: string) => `Over ${from}`
 

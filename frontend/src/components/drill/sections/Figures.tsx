@@ -16,6 +16,7 @@ import {
   ofRequests,
   underCell,
   versus,
+  withUnit,
 } from '@/lib/drillWords'
 import { formatBurn, formatObjective, formatPercent, formatSloTarget, formatWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -69,7 +70,7 @@ export function Figures({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
       </div>
     )
   }
-  const threshold = thresholdText(slo)
+  const threshold = withUnit(thresholdText(slo))
   const words = badWords(latency, threshold)
   const target = latency ? formatObjective(slo.objective) : formatSloTarget('availability', slo.target)
   return (
@@ -94,7 +95,7 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const b = drill.breakdown.data
   const bars = b?.by_time.bars ?? []
   if (!b || !(b.figures.total > 0) || !(b.figures.bad > 0) || bars.length < 2) return null
-  const words = badWords(drill.latency, thresholdText(slo))
+  const words = badWords(drill.latency, withUnit(thresholdText(slo)))
   const barMs = b.by_time.bar_seconds * 1000
   const first = Date.parse((bars[0] as (typeof bars)[number]).start)
   const last = Date.parse((bars[bars.length - 1] as (typeof bars)[number]).end)

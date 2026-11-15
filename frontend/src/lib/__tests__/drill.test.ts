@@ -57,8 +57,11 @@ import {
   tooManyToSort,
   tracesExpired,
   tracesPartlyExpired,
+  underCell,
+  withUnit,
 } from '../drillWords'
 import { formatMs } from '../format'
+import { thresholdText } from '@/components/slo/sloText'
 
 const Q = 15 * 60_000
 const T = Date.UTC(2026, 10, 12, 14, 15)
@@ -448,6 +451,24 @@ describe('the panel’s words', () => {
     expect(deployedWhere('checkout', null, 'range')).toBe(' to checkout · in this range')
     // The spaces around the en dash are plain ones
     expect(daySpan(new Date(2026, 7, 14).getTime(), new Date(2026, 10, 12).getTime())).toBe('14\u00a0Aug – 12\u00a0Nov')
+  })
+
+  it('keeps a threshold or a duration from main’s formatters with its unit in the panel’s words, the formatters as they are', () => {
+    expect(withUnit(formatMs(1200))).toBe('1.2\u00a0s')
+    expect(withUnit(formatMs(806.9))).toBe('807\u00a0ms')
+    expect(withUnit(formatMs(0.004))).toBe('<0.01\u00a0ms')
+    expect(withUnit(thresholdText({ threshold_ms: 800 }))).toBe('800\u00a0ms')
+    expect(withUnit(thresholdText({ threshold_ms: 1.27 }))).toBe('1.27\u00a0ms')
+    // Words with no number, and the dash for no value, are left as they are
+    expect(withUnit(thresholdText({ threshold_ms: null }))).toBe('the threshold')
+    expect(withUnit(formatMs(null))).toBe('—')
+    // Main's own formatters, for its other pages, are unchanged
+    expect([formatMs(1200), thresholdText({ threshold_ms: 800 })]).toEqual(['1.2 s', '800 ms'])
+    // As the panel's sentences, cells and bands put them: only a number and its unit are held together
+    const slow = badWords(true, withUnit(thresholdText({ threshold_ms: 800 })))
+    expect([slow.cell, slow.count(12), slow.none('bucket')]).toEqual(['Over 800\u00a0ms', '12 over 800\u00a0ms', 'No requests over 800\u00a0ms in this bucket.'])
+    expect(underCell(withUnit(thresholdText({ threshold_ms: 800 })))).toBe('Under 800\u00a0ms')
+    expect(bandBetween(withUnit(formatMs(300)), withUnit(formatMs(1000)))).toBe('300\u00a0ms to 1\u00a0s')
   })
 
   it('says how long traces are kept in its own words, never as a length', () => {

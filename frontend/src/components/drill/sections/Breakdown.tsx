@@ -17,6 +17,7 @@ import {
   otherOperations,
   statusLabel,
   tooManyToSort,
+  withUnit,
 } from '@/lib/drillWords'
 import { formatMs, formatWhole } from '@/lib/format'
 import { BreakdownRows, DrillSection, EmptyLine, FailedLine, PendingLine, type BreakdownRow } from './parts'
@@ -65,11 +66,13 @@ function operationRows(b: SloBreakdown): BreakdownRow[] {
 }
 
 function durationRows(b: SloBreakdown): BreakdownRow[] {
+  // Each edge kept with its unit: "300 ms to 1 s"
+  const ms = (n: number) => withUnit(formatMs(n))
   // Every band shows, at 0 too, so the shape stays the same
   return counted(
     (b.durations ?? []).map(d => ({
       key: `d:${d.label_from_ms}`,
-      label: d.label_to_ms == null ? bandOver(formatMs(d.label_from_ms)) : bandBetween(formatMs(d.label_from_ms), formatMs(d.label_to_ms)),
+      label: d.label_to_ms == null ? bandOver(ms(d.label_from_ms)) : bandBetween(ms(d.label_from_ms), ms(d.label_to_ms)),
       weight: d.bad,
     })),
     b.figures.bad,
@@ -100,7 +103,7 @@ function statusRows(page: DrillRequestPage, bad: number, live: boolean): Breakdo
  */
 export function Breakdown({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const { breakdown, groupBy, requests } = drill
-  const words = badWords(drill.latency, thresholdText(slo))
+  const words = badWords(drill.latency, withUnit(thresholdText(slo)))
   const title = groupBy === 'status' ? BY_STATUS : groupBy === 'operation' ? BY_OPERATION : BY_DURATION
 
   if (breakdown.isError) {
