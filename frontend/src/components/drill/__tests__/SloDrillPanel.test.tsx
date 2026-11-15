@@ -39,6 +39,7 @@ import {
   serveDrill,
   span,
 } from '@/test/drillFixtures'
+import tokensCss from '@/styles/tokens.css?raw'
 import { SloDrillPanel } from '../SloDrillPanel'
 
 // The SLO page's Errors and Slow requests panel, against the drill API answered here: the approved design's
@@ -2278,6 +2279,91 @@ describe('moving the panel', () => {
     move({ from: live, to: live + Q })
     await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 830 requests so far'))
     expect(figures()).toEqual([closed, live])
+  })
+})
+
+/** The design tokens' colours, light and dark, as tokens.css gives them. */
+function themeTokens(selector: string): Record<string, string> {
+  const start = tokensCss.indexOf(`${selector} {`)
+  const body = tokensCss.slice(start, tokensCss.indexOf('\n}', start))
+  return Object.fromEntries([...body.matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6});/g)].map(m => [m[1] as string, m[2] as string]))
+}
+const LIGHT = themeTokens(':root')
+const DARK = { ...LIGHT, ...themeTokens('.dark') }
+const channels = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+const luminance = (rgb: number[]) =>
+  rgb
+    .map(v => v / 255)
+    .map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * ([0.2126, 0.7152, 0.0722][i] as number), 0)
+const contrast = (a: number[], b: number[]) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
+  return (hi + 0.05) / (lo + 0.05)
+}
+/** A class's opacity: Tailwind's step ("opacity-80") or an arbitrary one ("opacity-[.55]"); 1 without. */
+function opacityOf(el: Element): number {
+  const cls = Array.from(el.classList).find(c => c.startsWith('opacity-'))
+  if (!cls) return 1
+  const arbitrary = /^opacity-\[(.+)\]$/.exec(cls)
+  return arbitrary ? Number(arbitrary[1]) : Number(cls.slice('opacity-'.length)) / 100
+}
+/** The token an element's background takes ("bg-surface-2" is surface-2), from itself or the nearest element that sets one. */
+function backgroundOf(el: Element | null): string {
+  for (let at = el; at; at = at.parentElement) {
+    const cls = Array.from(at.classList).find(c => /^bg-(surface(-2)?|text-3)$/.test(c))
+    if (cls) return cls.slice('bg-'.length)
+  }
+  throw new Error('no background')
+}
+/** A bar as it's drawn in a theme: its colour at its opacity over what it sits on, and its contrast against that. */
+function barContrast(bar: Element, tokens: Record<string, string>): number {
+  const under = channels(tokens[backgroundOf(bar.parentElement)] as string)
+  const fill = channels(tokens[backgroundOf(bar)] as string)
+  const a = opacityOf(bar)
+  return contrast(
+    fill.map((f, i) => Math.round(a * f + (1 - a) * (under[i] as number))),
+    under,
+  )
+}
+
+describe('the bars, against what they sit on', () => {
+  const from = at(12, 14, 30)
+
+  it.each([['light', LIGHT], ['dark', DARK]] as const)('By time’s bars and a breakdown’s found rows reach 3:1 in %s; a rest row’s stay lighter', async (_theme, tokens) => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          limited_by: ['not_kept'],
+          stored: { spans: 397, weight: 397, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 290, weight: 290 },
+              { scheme: 'http', code: 504, spans: 107, weight: 107 },
+            ],
+            unattributed: { weight: 5, reason: 'not_kept' },
+          },
+        }),
+      },
+    })
+    open({ from, to: from + Q })
+    await screen.findByText('No trace kept')
+    // By time's bars sit on the panel itself
+    const minutes = Array.from(panel().querySelectorAll('[data-bar]'))
+    expect(minutes).toHaveLength(15)
+    for (const bar of minutes) {
+      expect(backgroundOf(bar.parentElement)).toBe('surface')
+      expect(barContrast(bar, tokens)).toBeGreaterThanOrEqual(3)
+    }
+    // By status's bars sit on their track; the rest row's is lighter than the rows found
+    const [found502, found504, rest] = within(region('By status'))
+      .getAllByRole('listitem')
+      .map(li => li.querySelector('i') as HTMLElement)
+    for (const bar of [found502, found504]) {
+      expect(backgroundOf(bar?.parentElement ?? null)).toBe('surface-2')
+      expect(barContrast(bar as HTMLElement, tokens)).toBeGreaterThanOrEqual(3)
+    }
+    expect(barContrast(rest as HTMLElement, tokens)).toBeLessThan(barContrast(found502 as HTMLElement, tokens))
   })
 })
 

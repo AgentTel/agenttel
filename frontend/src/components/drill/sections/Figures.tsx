@@ -124,7 +124,8 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
             <i
               key={bar.start}
               data-bar=""
-              className={cn('min-h-px rounded-[1px]', bar.bad > 0 ? 'bg-text-3 opacity-[.55]' : 'bg-nodata')}
+              // At least 3:1 against the panel in both themes, as a bar must be; a bar with nothing bad is a no-data mark
+              className={cn('min-h-px rounded-[1px]', bar.bad > 0 ? 'bg-text-3 opacity-80' : 'bg-nodata')}
               style={{ flexGrow: width > 0 ? width : 1, flexShrink: 1, flexBasis: '0%', height: `${Math.max(4, (bar.bad / max) * 100)}%` }}
             />
           )
