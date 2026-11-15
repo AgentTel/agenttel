@@ -164,8 +164,8 @@ export function span(end: number, overrides: Partial<DrillSpan> = {}): DrillSpan
     end_time: iso(end),
     duration_ms: duration,
     status: 'error',
-    http_status: 502,
-    grpc_status: null,
+    scheme: 'http',
+    code: 502,
     error: 'payment-gateway: upstream timed out',
     version: '2.3.1',
     weight: 1,
@@ -177,7 +177,7 @@ export function span(end: number, overrides: Partial<DrillSpan> = {}): DrillSpan
 export function newestErrors(end: number, n: number): DrillSpan[] {
   return Array.from({ length: n }, (_, i) => {
     const [code, message] = MESSAGES[i % MESSAGES.length] as [number, string]
-    return span(end - 2000 - i * 3500, { http_status: code, error: message, duration_ms: code === 504 ? 3008 : code === 500 ? 86 : 1211.4 })
+    return span(end - 2000 - i * 3500, { code, error: message, duration_ms: code === 504 ? 3008 : code === 500 ? 86 : 1211.4 })
   })
 }
 

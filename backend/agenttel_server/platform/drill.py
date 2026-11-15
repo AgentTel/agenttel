@@ -73,7 +73,7 @@ from agenttel_server.platform.telemetry_store.series import (
     floor_to,
     to_utc,
 )
-from agenttel_server.platform.telemetry_store.traces import status_codes
+from agenttel_server.platform.telemetry_store.traces import status_key
 from agenttel_server.platform.time_range import CLOCK_SKEW, MAX_RANGE
 
 MAX_STEP = timedelta(days=7)
@@ -549,9 +549,10 @@ def _error_text(span: SpanRecord) -> str | None:
 
 
 def request_row(span: SpanRecord) -> DrillSpan:
-    """A stored span as a request list's row: its status codes read as By status reads them
-    (``traces.status_codes``), and no attribute maps."""
-    http, grpc = status_codes(span.attributes)
+    """A stored span as a request list's row: the status By status counts it under (``traces.status_key``:
+    its gRPC code over an HTTP code it also has), so a row and its By status row name the same code, and no
+    attribute maps."""
+    scheme, code = status_key(span.attributes)
     return DrillSpan(
         trace_id=span.trace_id,
         span_id=span.span_id,
@@ -561,8 +562,8 @@ def request_row(span: SpanRecord) -> DrillSpan:
         end_time=span.end_time,
         duration_ms=span.duration_ms,
         status="error" if span.is_error else "ok" if span.status_code == 1 else "unset",
-        http_status=http,
-        grpc_status=grpc,
+        scheme=scheme,
+        code=code,
         error=_error_text(span),
         version=span.resource_attributes.get("service.version") or None,
         weight=span.sample_weight,

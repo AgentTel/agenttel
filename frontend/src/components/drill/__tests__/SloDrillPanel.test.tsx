@@ -460,9 +460,9 @@ describe('the same panel in other cases', () => {
             order: 'slowest',
             matched: 61,
             spans: [
-              span(at(12, 14, 41, 12), { operation: 'GET /search', http_status: 200, status: 'ok', error: null, duration_ms: 4810 }),
-              span(at(12, 14, 33, 40), { operation: 'GET /search', http_status: 200, status: 'ok', error: null, duration_ms: 3590 }),
-              span(at(12, 14, 39, 5), { operation: 'GET /search', http_status: 503, error: 'search-index: shard 4 unavailable', duration_ms: 2910 }),
+              span(at(12, 14, 41, 12), { operation: 'GET /search', code: 200, status: 'ok', error: null, duration_ms: 4810 }),
+              span(at(12, 14, 33, 40), { operation: 'GET /search', code: 200, status: 'ok', error: null, duration_ms: 3590 }),
+              span(at(12, 14, 39, 5), { operation: 'GET /search', code: 503, error: 'search-index: shard 4 unavailable', duration_ms: 2910 }),
             ],
             stored: { spans: 61, weight: 61, capped: false },
             groups: null,
@@ -529,8 +529,8 @@ describe('the same panel in other cases', () => {
             order: 'slowest',
             matched: 61,
             spans: [
-              span(at(12, 14, 41, 12), { operation: 'GET /search', http_status: 200, status: 'ok', error: null, duration_ms: 4810 }),
-              span(at(12, 14, 39, 5), { operation: 'GET /cart', http_status: 503, error: 'CartStore: read timed out', duration_ms: 2910 }),
+              span(at(12, 14, 41, 12), { operation: 'GET /search', code: 200, status: 'ok', error: null, duration_ms: 4810 }),
+              span(at(12, 14, 39, 5), { operation: 'GET /cart', code: 503, error: 'CartStore: read timed out', duration_ms: 2910 }),
             ],
             stored: { spans: 61, weight: 61, capped: false },
             groups: null,
@@ -684,7 +684,7 @@ describe('the same panel in other cases', () => {
         }),
         requests: requestPage({
           matched: 455,
-          spans: [span(at(12, 14, 44, 58)), span(at(12, 14, 44, 51), { operation: 'GET /cart', http_status: 500, error: 'CartStore: read timed out' })],
+          spans: [span(at(12, 14, 44, 58)), span(at(12, 14, 44, 51), { operation: 'GET /cart', code: 500, error: 'CartStore: read timed out' })],
           groups: null,
         }),
       },
@@ -1464,7 +1464,7 @@ describe('O: status labels', () => {
         breakdown: breakdown({ figures: { ...breakdown().figures, total: 1812, errors: 100, bad: 100 } }),
         requests: requestPage({
           matched: 100,
-          spans: [span(at(12, 14, 44), { http_status: null, grpc_status: 14, error: 'connection refused' })],
+          spans: [span(at(12, 14, 44), { scheme: 'grpc', code: 14, error: 'connection refused' })],
           groups: {
             by: 'status',
             rows: [
@@ -1481,6 +1481,45 @@ describe('O: status labels', () => {
     await screen.findByText('All 100 errors')
     expect(breakdownRows('By status')).toEqual(['gRPC 14 Unavailable 80', 'gRPC 4 Deadline exceeded 15', 'No status code 5'])
     expect(requestLinks('The errors')[0]).toHaveTextContent('14:44:00 gRPC 14 1.2 s connection refused')
+  })
+
+  it('reads each row’s code as By status counts it, so a request By status puts under gRPC 14 is gRPC 14 in its row', async () => {
+    // 13 Nov 16:00: POST /payments answered 503 to requests whose gRPC backend said 14. By status counts those under
+    // gRPC 14, and the API gives each row the code it counts it under, so no row reads 503 for them
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ figures: { ...breakdown().figures, total: 1812, errors: 4, bad: 4 } }),
+        requests: requestPage({
+          matched: 4,
+          spans: [
+            span(at(12, 14, 44), { scheme: 'grpc', code: 14, error: 'quote backend unavailable' }),
+            span(at(12, 14, 43), { scheme: 'grpc', code: 14, error: 'quote backend unavailable' }),
+            span(at(12, 14, 42), { scheme: 'http', code: 503, error: 'Service Unavailable' }),
+            span(at(12, 14, 41), { scheme: null, code: null, error: 'timed out' }),
+          ],
+          stored: { spans: 4, weight: 4, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'grpc', code: 14, spans: 2, weight: 2 },
+              { scheme: 'http', code: 503, spans: 1, weight: 1 },
+              { scheme: null, code: null, spans: 1, weight: 1 },
+            ],
+            unattributed: null,
+          },
+        }),
+      },
+    })
+    open({ series: chartSeries({ buckets: [{ start: iso(from), total: 1812, errors: 4, bad: 4, sli: 0.9978, burn_rate: 0.4, p99_ms: 900 }] }), from, to: from + Q })
+    await screen.findByText('All 4 errors')
+    expect(breakdownRows('By status')).toEqual(['gRPC 14 Unavailable 2', '503 Service Unavailable 1', 'No status code 1'])
+    expect(requestLinks('The errors').map(row => row.textContent)).toEqual([
+      '14:44:00 gRPC 14 1.2 s quote backend unavailable',
+      '14:43:00 gRPC 14 1.2 s quote backend unavailable',
+      '14:42:00 503 1.2 s Service Unavailable',
+      '14:41:00 1.2 s timed out',
+    ])
   })
 })
 

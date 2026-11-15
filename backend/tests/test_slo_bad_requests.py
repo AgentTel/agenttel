@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from weakref import WeakKeyDictionary
 
@@ -202,13 +203,13 @@ async def test_every_request_the_bar_counts_is_listed_newest_first_and_by_status
     row = data["spans"][0]
     assert {k: v for k, v in row.items() if not k.endswith("_time")} == {
         "trace_id": newest.trace_id, "span_id": newest.span_id, "operation": OPERATION, "span_kind": "SERVER",
-        "duration_ms": 1211.4, "status": "error", "http_status": 504, "grpc_status": None,
+        "duration_ms": 1211.4, "status": "error", "scheme": "http", "code": 504,
         "error": "payment-gateway: upstream timed out", "version": VERSION, "weight": 1.0,
     }
     assert (_time(row["start_time"]), _time(row["end_time"])) == (newest.start_time, newest.end_time)
     by_id = {r["span_id"]: r for r in data["spans"]}
     grpc, long, reset = (by_id[span.span_id] for span in errors[-3:])
-    assert (grpc["grpc_status"], grpc["http_status"], grpc["error"]) == (14, None, "unavailable")
+    assert (grpc["scheme"], grpc["code"], grpc["error"]) == ("grpc", 14, "unavailable")
     assert long["error"] == "x" * 138 + "…" and len(long["error"]) < 140
     assert reset["error"] == "ConnectionResetError"
     assert by_id[errors[0].span_id]["error"] is None
@@ -222,6 +223,36 @@ async def test_every_request_the_bar_counts_is_listed_newest_first_and_by_status
         "from": pin["from"], "to": data["traces_link"]["to"],
     }
     assert _time(data["traces_link"]["to"]) == _time(pin["to"])
+
+
+async def test_a_row_names_the_status_by_status_counts_it_under(client, memory_telemetry_store, clock):
+    """A request that answered HTTP 503 and carries gRPC 14 (a gateway in front of a gRPC backend) is counted
+    under gRPC 14 in By status, and its row says gRPC 14 too, not 503: each row's scheme and code are a By status
+    row's, and the rows add up to By status's counts. HTTP alone, gRPC alone and no code at all are as they are."""
+    slo = await _slo()
+    start = _quarter(clock)
+    both = [_request(start + m * MINUTE + 20 * SECOND, error=True, http=503, grpc=14) for m in range(6)]
+    others = [
+        _request(start + 7 * MINUTE + 20 * SECOND, error=True, http=503),
+        _request(start + 8 * MINUTE + 20 * SECOND, error=True, grpc=4),
+        _request(start + 9 * MINUTE + 20 * SECOND, error=True),
+    ]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*both, *others, _request(start + 10 * MINUTE)])
+    pin = await _pinned(client, slo, start)
+
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    assert data["groups"]["rows"] == [
+        {"scheme": "grpc", "code": 14, "spans": 6, "weight": 6.0},
+        {"scheme": "http", "code": 503, "spans": 1, "weight": 1.0},
+        {"scheme": "grpc", "code": 4, "spans": 1, "weight": 1.0},
+        {"scheme": None, "code": None, "spans": 1, "weight": 1.0},
+    ]
+    by_id = {row["span_id"]: (row["scheme"], row["code"]) for row in data["spans"]}
+    assert {by_id[span.span_id] for span in both} == {("grpc", 14)}
+    assert [by_id[span.span_id] for span in others] == [("http", 503), ("grpc", 4), (None, None)]
+    rows = Counter(by_id.values())
+    assert {(g["scheme"], g["code"]): g["spans"] for g in data["groups"]["rows"]} == rows
 
 
 async def test_without_group_there_is_no_by_status(client, memory_telemetry_store, clock):
@@ -1035,7 +1066,7 @@ async def test_the_answer_is_in_the_envelope(client, memory_telemetry_store, clo
     assert set(body["data"]["traces_link"]) == {"service", "operation", "entry", "tab", "min_duration", "from", "to"}
     assert set(body["data"]["spans"][0]) == {
         "trace_id", "span_id", "operation", "span_kind", "start_time", "end_time", "duration_ms", "status",
-        "http_status", "grpc_status", "error", "version", "weight",
+        "scheme", "code", "error", "version", "weight",
     }
 
 

@@ -351,8 +351,15 @@ export function statusLabel(scheme: 'http' | 'grpc' | null, code: number | null)
 export const httpUnnamed = (code: number) => String(code)
 export const grpcUnnamed = (code: number) => `gRPC ${code}`
 
-/** A request row's status when it's gRPC's, in the row's narrow place: "gRPC 14" ("502" for HTTP). */
-export const grpcRow = (code: number) => `gRPC ${code}`
+/**
+ * A request row's status, in the row's narrow place: the code By status counts it under, as the API gives it, by
+ * its number alone as By status gives a code with no name, "502" for HTTP and "gRPC 14" for gRPC. Null with no
+ * status code.
+ */
+export function rowStatus(scheme: 'http' | 'grpc' | null, code: number | null): string | null {
+  if (scheme == null || code == null) return null
+  return scheme === 'grpc' ? grpcUnnamed(code) : httpUnnamed(code)
+}
 
 // --- The Traces page, as Open in Traces lands on it ---
 

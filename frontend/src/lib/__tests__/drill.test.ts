@@ -33,7 +33,6 @@ import {
   badWords,
   byTimeHeading,
   daySpan,
-  grpcRow,
   keptFor,
   lengthWords,
   listStops,
@@ -48,6 +47,7 @@ import {
   onlySomeKept,
   otherOperations,
   raisedBefore,
+  rowStatus,
   statusLabel,
   tooManyToList,
   tooManyToSort,
@@ -498,11 +498,16 @@ describe('the panel’s words', () => {
     expect(statusLabel(null, null)).toBe('No status code')
   })
 
-  it('gives a code with no name its number alone, and a request row’s gRPC status by its code', () => {
+  it('gives a code with no name its number alone', () => {
     expect(statusLabel('http', 418)).toBe('418')
     expect(statusLabel('http', 599)).toBe('599')
     expect(statusLabel('grpc', 17)).toBe('gRPC 17')
-    expect(grpcRow(14)).toBe('gRPC 14')
+  })
+
+  it('gives a request row the code By status counts it under, by its number alone: gRPC with its scheme', () => {
+    expect(rowStatus('http', 502)).toBe('502')
+    expect(rowStatus('grpc', 14)).toBe('gRPC 14')
+    expect(rowStatus(null, null)).toBeNull()
   })
 
   it('counts requests in full, one as one', () => {

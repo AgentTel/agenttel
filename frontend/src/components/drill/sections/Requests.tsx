@@ -16,11 +16,11 @@ import { clockText, listCut, listStartText } from '@/lib/drill'
 import {
   NEEDS_UX_LIST_REACH,
   badWords,
-  grpcRow,
   keptFor,
   listStops,
   noKeptTrace,
   onlySomeKept,
+  rowStatus,
   showMore,
   showing,
   tooManyToList,
@@ -73,7 +73,8 @@ function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords): s
 
 function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: boolean; wide: boolean; dated: boolean }) {
   const failed = span.status === 'error'
-  const status = span.http_status != null ? String(span.http_status) : span.grpc_status != null ? grpcRow(span.grpc_status) : null
+  // The code By status counts it under, as the server read it: a gRPC code over an HTTP one, so the two agree
+  const status = rowStatus(span.scheme, span.code)
   // On a service-wide SLO the second line starts with the operation; otherwise it's there only for an error
   const detail = [wide ? span.operation : null, span.error].filter(Boolean).join(' · ')
   return (

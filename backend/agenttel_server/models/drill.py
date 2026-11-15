@@ -100,8 +100,10 @@ class DrillSpan(BaseModel):
     end_time: datetime  # the time the bars count it at
     duration_ms: float
     status: Literal["ok", "error", "unset"]  # error: the SLI counted it as failed
-    http_status: int | None  # http.response.status_code, else http.status_code
-    grpc_status: int | None
+    # The status code By status counts it under, as its rows name one: rpc.grpc.status_code over an HTTP code
+    # the span also has, else http.response.status_code or http.status_code; both None: no status code
+    scheme: Literal["http", "grpc"] | None
+    code: int | None
     error: str | None  # under 140 characters: the status message, else the first exception's message or type
     version: str | None  # the resource's service.version
     weight: float  # the requests it stands for

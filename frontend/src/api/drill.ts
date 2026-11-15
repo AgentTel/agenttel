@@ -130,8 +130,12 @@ export interface DrillSpan {
   duration_ms: number
   /** error: the SLI counted it as failed. */
   status: 'ok' | 'error' | 'unset'
-  http_status: number | null
-  grpc_status: number | null
+  /**
+   * The status code By status counts it under, as its rows name one: its gRPC code over an HTTP code it also has,
+   * else its HTTP code. Both null: no status code.
+   */
+  scheme: DrillStatusGroup['scheme']
+  code: DrillStatusGroup['code']
   /** Under 140 characters: the status message, else the first exception's message or type. */
   error: string | null
   version: string | null
