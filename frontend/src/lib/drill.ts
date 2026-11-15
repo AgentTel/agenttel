@@ -10,7 +10,7 @@ import type { ChartBucket } from '@/ui/timeBuckets'
 import { bucketsIn, spansDays } from '@/ui/timeBuckets'
 import { toastDone } from '@/ui/toast'
 import { copyWithToast } from './clipboard'
-import { LINK_COPIED, LINK_WHAT, type SelectionUnit } from './drillWords'
+import { DATE_FORMAT, LINK_COPIED, LINK_WHAT, datedFormat, type SelectionUnit } from './drillWords'
 import { absoluteParams, relativeOffset } from './time-range'
 import { tracesPath, type TracesView } from './traces-url'
 
@@ -212,12 +212,17 @@ export function listStartText(traces: DrillTraces): string {
 
 /**
  * A time in a panel's words: "14:30", with its date when the times around it span days or it is on another
- * day than `day`: "12 Nov 14:30".
+ * day than `day`: "12 Nov 14:30", kept together on one line (datedFormat).
  */
 export function clockText(t: number, { withDate = false, day, seconds = false }: { withDate?: boolean; day?: number; seconds?: boolean } = {}): string {
   const clock = seconds ? 'HH:mm:ss' : 'HH:mm'
   const dated = withDate || (day != null && !dayjs(t).isSame(dayjs(day), 'day'))
-  return dayjs(t).format(dated ? `D MMM ${clock}` : clock)
+  return dayjs(t).format(dated ? datedFormat(clock) : clock)
+}
+
+/** A day in a panel's words: "12 Nov", kept together on one line. */
+export function dateText(t: number): string {
+  return dayjs(t).format(DATE_FORMAT)
 }
 
 /** Both ends of a span in a section's words: "14:30" and "15:45", or each with its date when they span days. */

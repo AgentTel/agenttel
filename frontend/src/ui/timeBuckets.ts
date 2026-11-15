@@ -3,7 +3,7 @@
  * on the axis is nearest, and how a bucket or a range reads.
  */
 import dayjs from 'dayjs'
-import { daySpan, lengthWords } from '@/lib/drillWords'
+import { DATE_FORMAT, datedFormat, daySpan, lengthWords } from '@/lib/drillWords'
 import type { TimeChartData, TimeInput } from './TimeChart'
 
 const MINUTE = 60_000
@@ -19,11 +19,14 @@ export function toMs(t: TimeInput): number {
 
 const clock = (bucketMs: number) => (bucketMs < MINUTE ? 'HH:mm:ss' : 'HH:mm')
 
-/** A bucket as the tooltip gives it: "12 Nov 14:30 – 14:45", or a day's: "12 Nov". */
-export function formatBucket(t: number, bucketMs: number): string {
-  if (bucketMs >= DAY) return dayjs(t).format('D MMM')
+/**
+ * A bucket as the tooltip gives it: "12 Nov 14:30 – 14:45", or a day's: "12 Nov". `together` keeps day, month and
+ * time on one line, as the drill's words do (datedFormat); the tooltip's are spaced as they always were.
+ */
+export function formatBucket(t: number, bucketMs: number, { together = false }: { together?: boolean } = {}): string {
+  if (bucketMs >= DAY) return dayjs(t).format(together ? DATE_FORMAT : 'D MMM')
   const fmt = clock(bucketMs)
-  return `${dayjs(t).format(`D MMM ${fmt}`)} – ${dayjs(t + bucketMs).format(fmt)}`
+  return `${dayjs(t).format(together ? datedFormat(fmt) : `D MMM ${fmt}`)} – ${dayjs(t + bucketMs).format(fmt)}`
 }
 
 /** One bucket a reader can pick. */
@@ -111,14 +114,15 @@ const endOf = (last: ChartBucket, readings?: boolean) => (readings ? last.to : l
 
 /**
  * A bucket as the tooltip gives it, or a range of them: "12 Nov 14:15 – 15:00", with the end's
- * date only when it's on another day; days by their dates.
+ * date only when it's on another day; days by their dates. In the drill's words: each date and time
+ * kept on one line, the en dash's spaces left to break.
  */
 export function spanText(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean): string {
-  if (first === last) return readings ? dayjs(first.at).format('D MMM HH:mm') : formatBucket(first.at, bucketMs)
+  if (first === last) return readings ? dayjs(first.at).format(datedFormat('HH:mm')) : formatBucket(first.at, bucketMs, { together: true })
   const end = endOf(last, readings)
   if (bucketMs >= DAY && !readings) return daySpan(first.from, end)
   const fmt = clock(bucketMs)
-  return `${dayjs(first.from).format(`D MMM ${fmt}`)} – ${dayjs(end).format(spansDays(first.from, end) ? `D MMM ${fmt}` : fmt)}`
+  return `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(spansDays(first.from, end) ? datedFormat(fmt) : fmt)}`
 }
 
 /**
@@ -140,7 +144,7 @@ export function selectionLength(from: number, to: number, bucketMs: number): str
   return to - from > step ? lengthWords(to - from) : null
 }
 
-/** The label above a range while it's picked, and its length: "14:15 – 15:00 · 45 min". */
+/** The label above a range while it's picked, and its length: "14:15 – 15:00 · 45 min", in the drill's words. */
 export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean): string {
   const end = endOf(last, readings)
   const fmt = clock(bucketMs)
@@ -148,7 +152,7 @@ export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: numb
     bucketMs >= DAY && !readings
       ? daySpan(first.from, end)
       : spansDays(first.from, end)
-        ? `${dayjs(first.from).format(`D MMM ${fmt}`)} – ${dayjs(end).format(`D MMM ${fmt}`)}`
+        ? `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(datedFormat(fmt))}`
         : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
   const length = lengthWords(end - first.from)
   return length ? `${span} · ${length}` : span

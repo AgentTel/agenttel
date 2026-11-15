@@ -1,9 +1,8 @@
 import type { ReactNode } from 'react'
-import dayjs from 'dayjs'
 import type { SloInfo } from '@/api/client'
 import { LATENCY_PRECISION, thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText, spanEnds } from '@/lib/drill'
+import { clockText, dateText, spanEnds } from '@/lib/drill'
 import {
   BURN_CELL,
   SLI_CELL,
@@ -104,8 +103,8 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const topAt = Date.parse((top as (typeof bars)[number]).start)
   const count = words.count(max)
   const days = barMs >= DAY
-  const most = days ? mostOn(dayjs(topAt).format('D MMM'), count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
-  const [startText, endText] = days ? [dayjs(first).format('D MMM'), dayjs(last).format('D MMM')] : spanEnds(first, last)
+  const most = days ? mostOn(dateText(topAt), count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
+  const [startText, endText] = days ? [dateText(first), dateText(last)] : spanEnds(first, last)
   // A bar width with no approved words leaves its place empty, the busiest bar still on the right
   const heading = byTimeHeading(b.by_time.bar_seconds)
 

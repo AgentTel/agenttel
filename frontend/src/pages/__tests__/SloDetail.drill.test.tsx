@@ -279,9 +279,9 @@ describe('the SLO page’s drill-down', () => {
   it('Enter on a bucket opens the panel beside the page, in the URL, with focus on its heading', () => {
     const { container } = renderPage()
     pickWithKeys(4)
-    const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:00 – 15:15' })
+    const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a015:00 – 15:15' })
     expect(within(panel).getByText('Errors · POST /checkout availability')).toBeInTheDocument()
-    expect(within(panel).getByRole('heading', { level: 2, name: '12 Nov 15:00 – 15:15' })).toHaveFocus()
+    expect(within(panel).getByRole('heading', { level: 2, name: '12\u00a0Nov\u00a015:00 – 15:15' })).toHaveFocus()
     expect(search().get('drill')).toBe('errors')
     expect(Date.parse(search().get('dfrom') as string)).toBe(local(15))
     expect(Date.parse(search().get('dto') as string)).toBe(local(15, 15))
@@ -354,7 +354,7 @@ describe('the SLO page’s drill-down', () => {
   it('the last bucket reads in progress, and Later is off on it', () => {
     renderPage()
     pickWithKeys(0)
-    const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 16:00 – 16:15 · in progress' })
+    const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 · in progress' })
     expect(within(panel).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 16:00 – 16:15 · in progress')
     expect(within(panel).getByRole('button', { name: 'Later' })).toHaveAttribute('aria-disabled', 'true')
     expect(Date.parse(search().get('dto') as string)).toBe(local(16, 15))
@@ -408,7 +408,7 @@ describe('the SLO page’s drill-down', () => {
     viewport = 900
     const { container } = renderPage()
     pickWithKeys(4)
-    const sheet = await screen.findByRole('dialog', { name: 'Errors, 12 Nov 15:00 – 15:15' })
+    const sheet = await screen.findByRole('dialog', { name: 'Errors, 12\u00a0Nov\u00a015:00 – 15:15' })
     expect(within(sheet).getByRole('heading', { level: 2 })).toHaveFocus()
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
     expect(container.querySelector('.grid.lg\\:grid-cols-2')).not.toBeNull()
@@ -418,7 +418,7 @@ describe('the SLO page’s drill-down', () => {
   it('a link to times off the chart’s buckets opens on the buckets they fall in, and the URL follows', async () => {
     // Read at a 5-minute step, opened on this chart's 15
     renderPage(drillUrl(local(14, 20), local(14, 40)))
-    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 14:45' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a014:15 – 14:45' })).toBeInTheDocument()
     await waitFor(() => expect(Date.parse(search().get('dfrom') as string)).toBe(local(14, 15)))
     expect(Date.parse(search().get('dto') as string)).toBe(local(14, 45))
     expect(bandLeft(figure(/^SLI of /))).toBe(xAt(local(14, 15)))
@@ -438,8 +438,8 @@ describe('the SLO page’s drill-down', () => {
 
   it('a link opens the panel once the chart is in', () => {
     renderPage(drillUrl(local(14, 15), local(15)))
-    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { level: 2, name: '12 Nov 14:15 – 15:00 · 45 min' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a014:15 – 15:00' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: '12\u00a0Nov\u00a014:15 – 15:00 · 45\u00a0min' })).toBeInTheDocument()
     expect(bandLeft(figure(/^Burn rate of /))).toBe(xAt(local(14, 15)))
   })
 
@@ -447,7 +447,7 @@ describe('the SLO page’s drill-down', () => {
     it('reads the picked bucket with the chart’s plan and shows what happened in it, in order', async () => {
       renderPage()
       pickWithKeys(4)
-      const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:00 – 15:15' })
+      const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a015:00 – 15:15' })
       await within(panel).findByText('Showing 20 of 41 · newest first · each opens its trace')
       expect(within(panel).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
         'What the agents did',
@@ -493,7 +493,7 @@ describe('the SLO page’s drill-down', () => {
       viewport = 375
       coarse = true
       renderPage(drillUrl(local(15), local(15, 15)))
-      const sheet = await screen.findByRole('dialog', { name: 'Errors, 12 Nov 15:00 – 15:15' })
+      const sheet = await screen.findByRole('dialog', { name: 'Errors, 12\u00a0Nov\u00a015:00 – 15:15' })
       await within(sheet).findByText('Showing 20 of 41 · newest first · each opens its trace')
       expect(within(sheet).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
         'What the agents did',
@@ -526,7 +526,7 @@ describe('the SLO page’s drill-down', () => {
 
     it('opens its Slow requests panel, with the band on p99 too', () => {
       renderPage(drillUrl(local(15), local(15, 15), 'slow'))
-      expect(screen.getByRole('complementary', { name: 'Slow requests, 12 Nov 15:00 – 15:15' })).toBeInTheDocument()
+      expect(screen.getByRole('complementary', { name: 'Slow requests, 12\u00a0Nov\u00a015:00 – 15:15' })).toBeInTheDocument()
       expect(screen.getByText('Slow requests · POST /checkout latency')).toBeInTheDocument()
       for (const name of [/^SLI of /, /^Burn rate of /, /^Slow requests of /, /^p99 of /]) {
         expect(bandLeft(figure(name)), String(name)).toBe(xAt(local(15)))

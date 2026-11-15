@@ -225,7 +225,7 @@ describe('frame 1: one bucket open', () => {
     await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
     expect(describedAs('What changed')).toBe('13:30 to 14:45 · the hour before and this bucket')
     expect(timedRows('What changed')).toEqual([
-      '14:12 | Deployed v2.3.1 to checkout · 18 min before this bucket',
+      '14:12 | Deployed v2.3.1 to checkout · 18\u00a0min before this bucket',
       '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
     ])
   })
@@ -323,14 +323,14 @@ describe('frame 1b: a range', () => {
   it('adds up the picked bars and words every section for the range', async () => {
     open({ from, to })
     await screen.findByText('Showing 20 of 897 · newest first · each opens its trace')
-    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a014:15 – 15:00' })).toBeInTheDocument()
     expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 14:15 – 15:00 · 45 min')
     expect(cells()).toEqual(['Errors · 897 · of 5,407 requests', 'SLI · 83.41% · vs 99.50%', 'Burn · 33× · in this range'])
     expect(screen.getByText('most at 14:27: 30 errors')).toBeInTheDocument()
     expect(panel().querySelectorAll('[data-bar]')).toHaveLength(45)
     expect(describedAs('What the agents did')).toBe('14:15 to 16:00 · this range and the hour after')
     expect(describedAs('What changed')).toBe('13:15 to 15:00 · the hour before and this range')
-    expect(timedRows('What changed')[0]).toBe('14:12 | Deployed v2.3.1 to checkout · 3 min before this range')
+    expect(timedRows('What changed')[0]).toBe('14:12 | Deployed v2.3.1 to checkout · 3\u00a0min before this range')
     expect(describedAs('By status')).toBe('All 897 errors')
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 649', '504 Gateway Timeout 196', '500 Internal Server Error 52'])
     expect(requestLinks('The errors')[0]).toHaveTextContent(/^14:59:58 502/)
@@ -394,9 +394,9 @@ describe('the same panel in other cases', () => {
     })
     open({ series, from, to: from + 6 * HOUR })
     await screen.findByText("Traces are kept for 7 days, so these errors can't be listed. The counts above still hold.")
-    expect(screen.getByRole('complementary', { name: 'Errors, 3 Nov 12:00 – 18:00' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 3\u00a0Nov\u00a012:00 – 18:00' })).toBeInTheDocument()
     expect(cells()).toEqual(['Errors · 1,146 · of 41,880 requests', 'SLI · 97.26% · vs 99.50%', 'Burn · 5.5× · in this bucket'])
-    expect(screen.getByText('By 15 minutes')).toBeInTheDocument()
+    expect(screen.getByText('By 15 minutes').textContent).toBe('By 15\u00a0minutes')
     expect(screen.getByText('most at 14:30: 214 errors')).toBeInTheDocument()
     expect(describedAs('What the agents did')).toBe('12:00 to 19:00 · this bucket and the hour after')
     // Status codes come only from traces: no By status, and nothing to open
@@ -424,7 +424,7 @@ describe('the same panel in other cases', () => {
     await screen.findByText('No requests in this bucket.')
     expect(panel().querySelector('dl')).toBeNull()
     expect(await within(region('What changed')).findByText(/Deployed v2.3.0/)).toBeInTheDocument()
-    expect(timedRows('What changed')).toEqual(['03:09 | Deployed v2.3.0 to checkout · 6 min before this bucket'])
+    expect(timedRows('What changed')).toEqual(['03:09 | Deployed v2.3.0 to checkout · 6\u00a0min before this bucket'])
     expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 03:15 to 04:30.')).toBeInTheDocument()
     expect(headings()).toEqual(['What the agents did', 'What changed'])
     expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
@@ -775,7 +775,7 @@ describe('the same panel in other cases', () => {
     const user = userEvent.setup()
     open({ from, to: from + Q })
     await screen.findByText('Showing 4 of 4 · newest first · each opens its trace')
-    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 16:00 – 16:15 · in progress' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 · in progress' })).toBeInTheDocument()
     expect(cells()).toEqual(['Errors · 4 · of 830 requests so far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so far'])
     // The pin ends where the chart does
     expect(api.callsTo('GET /api/slos/:id/breakdown')[0]?.query.get('to')).toBe(iso(AS_OF))
@@ -921,7 +921,7 @@ describe('when the stored traces can’t reach every request', () => {
           'A list covers at most the last 7 days of a range, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
         ),
       ).toBeInTheDocument()
-      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Before 5 Nov 12:00 1,046'])
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Before 5\u00a0Nov\u00a012:00 1,046'])
       expect(within(region('By status')).getByText('Before 5 Nov 12:00')).toHaveClass('text-text-3')
       // Open in Traces starts where the list does, as the server gives it
       const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
@@ -938,7 +938,7 @@ describe('when the stored traces can’t reach every request', () => {
           'A list covers at most the last 7 days of a range, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
         ),
       ).toBeInTheDocument()
-      expect(breakdownRows('By status').slice(-1)).toEqual(['Before 5 Nov 12:00 1,046'])
+      expect(breakdownRows('By status').slice(-1)).toEqual(['Before 5\u00a0Nov\u00a012:00 1,046'])
       expect(within(panel()).queryByText(/30 days/)).not.toBeInTheDocument()
     })
   })
@@ -1194,7 +1194,7 @@ describe('agents and changes, at their edges', () => {
     open({ from, to: from + Q })
     await screen.findByText(/Recorded a freeze/)
     expect(timedRows('What the agents did')).toEqual([
-      "14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.Raised before this bucket. It isn't raised again within 1 h.",
+      "14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.Raised before this bucket. It isn't raised again within 1\u00a0h.",
       '15:21 | Error Budget agent · Recorded a freeze: checkout is frozen while its budget recovers',
     ])
   })
@@ -1258,7 +1258,7 @@ describe('agents and changes, at their edges', () => {
     })
     open({ from, to: from + Q })
     expect(await within(await findRegion('What the agents did')).findByText("Raised before this bucket. It isn't raised again within 3 days.")).toBeInTheDocument()
-    expect(timedRows('What the agents did')[0]).toMatch(/^10 Nov 16:00 \| SLO agent/)
+    expect(timedRows('What the agents did')[0]).toMatch(/^10\u00a0Nov\u00a016:00 \| SLO agent/)
   })
 
   it('L: an alert whose window had closed before the bucket isn’t shown', async () => {
@@ -1753,7 +1753,7 @@ describe('the phone: a sheet from the bottom', () => {
     const from = at(12, 14, 30)
     serveDrill(api, { [from]: { activity: OUTAGE_ACTIVITY, deploys: [OUTAGE_DEPLOY], hasMore: true } })
     open({ from, to: from + Q, docked: false })
-    const sheet = await screen.findByRole('dialog', { name: 'Errors, 12 Nov 14:30 – 14:45' })
+    const sheet = await screen.findByRole('dialog', { name: 'Errors, 12\u00a0Nov\u00a014:30 – 14:45' })
     await within(sheet).findByText('Showing 20 of 402 · newest first · each opens its trace')
     expect(within(sheet).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['What the agents did', 'What changed', 'By status', 'The errors'])
     const traces = within(sheet).getByRole('link', { name: 'Open in Traces' })

@@ -9,9 +9,11 @@ import {
   chartPin,
   clockText,
   copyDrillLink,
+  dateText,
   drillLink,
   drillTime,
   listCut,
+  listStartText,
   moveSelection,
   pickedBars,
   readDrill,
@@ -23,6 +25,7 @@ import {
   writeDrill,
 } from '../drill'
 import {
+  NBSP,
   NEEDS_UX_LIST_REACH,
   NEEDS_UX_NOT_LISTED_ROW,
   NO_STATUS_CODE,
@@ -33,6 +36,7 @@ import {
   badWords,
   byTimeHeading,
   daySpan,
+  deployedWhere,
   keptFor,
   lengthWords,
   listStops,
@@ -255,15 +259,26 @@ describe('the panel’s times', () => {
   it('reads a clock, with the date only when asked or on another day', () => {
     expect(clockText(local(12, 14, 38))).toBe('14:38')
     expect(clockText(local(12, 14, 44, 58), { seconds: true })).toBe('14:44:58')
-    expect(clockText(local(12, 14, 38), { withDate: true })).toBe('12 Nov 14:38')
-    expect(clockText(local(11, 23, 50), { day: local(12, 0, 15) })).toBe('11 Nov 23:50')
+    expect(clockText(local(12, 14, 38), { withDate: true })).toBe('12\u00a0Nov\u00a014:38')
+    expect(clockText(local(11, 23, 50), { day: local(12, 0, 15) })).toBe('11\u00a0Nov\u00a023:50')
     expect(clockText(local(12, 0, 5), { day: local(12, 0, 15) })).toBe('00:05')
+  })
+
+  it('keeps a date with its time on one line, as every date and time in the panel is', () => {
+    // A sentence breaks before or after "13 Nov 20:00", never inside it
+    expect(NBSP).toBe('\u00a0')
+    expect(clockText(local(13, 20), { withDate: true })).toBe('13\u00a0Nov\u00a020:00')
+    expect(clockText(local(13, 20, 0, 5), { withDate: true, seconds: true })).toBe('13\u00a0Nov\u00a020:00:05')
+    expect(dateText(local(2, 9))).toBe('2\u00a0Nov')
+    expect(listStartText({ held_from: new Date(local(8, 1, 39)).toISOString(), kept_days: 7, reach_days: 7, cut_by: 'kept', expired: false, partly_expired: true })).toBe(
+      '8\u00a0Nov\u00a001:39',
+    )
   })
 
   it('gives both ends of a span their dates only when it spans days', () => {
     expect(spanEnds(local(12, 14, 30), local(12, 15, 45))).toEqual(['14:30', '15:45'])
     expect(spanEnds(local(12, 23, 30), local(13, 0))).toEqual(['23:30', '00:00'])
-    expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12 Nov 23:30', '13 Nov 00:45'])
+    expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12\u00a0Nov\u00a023:30', '13\u00a0Nov\u00a000:45'])
   })
 })
 
@@ -328,17 +343,17 @@ describe('Open in Traces', () => {
 })
 
 describe('the panel’s words', () => {
-  it('heads By time by its bar, for exactly the widths the API gives', () => {
+  it('heads By time by its bar, for exactly the widths the API gives, each number kept with its unit', () => {
     expect([60, 300, 900, 3600, 21_600, 86_400, 172_800, 432_000, 7_776_000].map(byTimeHeading)).toEqual([
       'By minute',
-      'By 5 minutes',
-      'By 15 minutes',
+      'By 5\u00a0minutes',
+      'By 15\u00a0minutes',
       'By hour',
-      'By 6 hours',
+      'By 6\u00a0hours',
       'By day',
-      'By 2 days',
-      'By 5 days',
-      'By 90 days',
+      'By 2\u00a0days',
+      'By 5\u00a0days',
+      'By 90\u00a0days',
     ])
   })
 
@@ -370,7 +385,7 @@ describe('the panel’s words', () => {
     // At 100
     expect(listStops(100)).toBe('The list stops at 100. A shorter range shows others.')
     // Earlier alert, its long window as a length
-    expect(raisedBefore('bucket', lengthWords(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1 h.")
+    expect(raisedBefore('bucket', lengthWords(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1\u00a0h.")
     // Old activity
     expect(olderActivityFrom('2 Jul 09:00')).toBe("Older activity isn't kept, so this starts at 2 Jul 09:00.")
     expect(olderActivityNone('range')).toBe("Older activity isn't kept, so there's none for this range.")
@@ -383,32 +398,32 @@ describe('the panel’s words', () => {
     expect(NO_STATUS_CODE).toBe('No status code')
     // A long range by its dates, and its length in days
     const aug14 = new Date(2026, 7, 14).getTime()
-    expect(`${daySpan(aug14, new Date(2026, 10, 12).getTime())} · ${lengthWords(90 * 86_400_000)}`).toBe('14 Aug – 12 Nov · 90 days')
-    expect(lengthWords(9 * 86_400_000)).toBe('9 days')
+    expect(`${daySpan(aug14, new Date(2026, 10, 12).getTime())} · ${lengthWords(90 * 86_400_000)}`).toBe('14\u00a0Aug – 12\u00a0Nov · 90\u00a0days')
+    expect(lengthWords(9 * 86_400_000)).toBe('9\u00a0days')
   })
 
   it('gives one of each in the approved singular', () => {
     expect(badWords(false, '300 ms').count(1)).toBe('1 error')
     expect(ofRequests(1, false)).toBe('of 1 request')
     expect(otherOperations(1)).toBe('1 other operation')
-    expect(keptFor(1)).toBe('1 day')
-    expect(tracesPartlyExpired(keptFor(1), '12 Nov 14:38')).toBe(
-      'Traces are kept for 1 day, so this list starts at 12 Nov 14:38. The counts above cover the whole range.',
+    expect(keptFor(1)).toBe('1\u00a0day')
+    expect(tracesPartlyExpired(keptFor(1), '12\u00a0Nov\u00a014:38')).toBe(
+      'Traces are kept for 1\u00a0day, so this list starts at 12\u00a0Nov\u00a014:38. The counts above cover the whole range.',
     )
-    expect(tracesExpired(keptFor(1), 'errors')).toBe("Traces are kept for 1 day, so these errors can't be listed. The counts above still hold.")
-    expect(keptFor(7)).toBe('7 days')
+    expect(tracesExpired(keptFor(1), 'errors')).toBe("Traces are kept for 1\u00a0day, so these errors can't be listed. The counts above still hold.")
+    expect(keptFor(7)).toBe('7\u00a0days')
     // One request with no kept trace, on an availability SLO and on a latency one
     expect(noKeptTrace(1, '1', badWords(false, '300 ms').noun)).toBe("1 of these errors has no kept trace, so it can't be listed.")
     expect(noKeptTrace(1, '1', badWords(true, '300 ms').noun)).toBe("1 of these slow requests has no kept trace, so it can't be listed.")
   })
 
   it('says why a list starts late: the traces kept in the approved line, the list’s reach in its placeholder', () => {
-    expect(NEEDS_UX_LIST_REACH(7, '5 Nov 16:08')).toBe(
-      'A list covers at most the last 7 days of a range, so this one starts at 5 Nov 16:08. The counts above cover the whole range.',
+    expect(NEEDS_UX_LIST_REACH(7, '5\u00a0Nov\u00a016:08')).toBe(
+      'A list covers at most the last 7\u00a0days of a range, so this one starts at 5\u00a0Nov\u00a016:08. The counts above cover the whole range.',
     )
     // Its days in keptFor's words: "1 day", never "1 days"
-    expect(NEEDS_UX_LIST_REACH(1, '11 Nov 16:08')).toBe(
-      'A list covers at most the last 1 day of a range, so this one starts at 11 Nov 16:08. The counts above cover the whole range.',
+    expect(NEEDS_UX_LIST_REACH(1, '11\u00a0Nov\u00a016:08')).toBe(
+      'A list covers at most the last 1\u00a0day of a range, so this one starts at 11\u00a0Nov\u00a016:08. The counts above cover the whole range.',
     )
     expect(NEEDS_UX_NOT_LISTED_ROW('5 Nov 16:08')).toBe('Before 5 Nov 16:08')
     const traces = { held_from: '2026-11-05T12:00:00Z', expired: false, partly_expired: true, reach_days: 7 }
@@ -423,13 +438,25 @@ describe('the panel’s words', () => {
     expect(listCut({ ...traces, kept_days: 3, cut_by: null })).toEqual({ by: 'kept', days: 3 })
   })
 
+  it('keeps a number with its unit, and a range’s dates each whole, its en dash free to break', () => {
+    expect(lengthWords(4 * 3_600_000)).toBe('4\u00a0h')
+    expect(lengthWords(30 * 3_600_000)).toBe('30\u00a0h')
+    // "1 h 30 min" is one length, kept whole as a date is with its time
+    expect(lengthWords(90 * 60_000)).toBe('1\u00a0h\u00a030\u00a0min')
+    expect(keptFor(7)).toBe('7\u00a0days')
+    expect(deployedWhere('checkout', 18, 'bucket')).toBe(' to checkout · 18\u00a0min before this bucket')
+    expect(deployedWhere('checkout', null, 'range')).toBe(' to checkout · in this range')
+    // The spaces around the en dash are plain ones
+    expect(daySpan(new Date(2026, 7, 14).getTime(), new Date(2026, 10, 12).getTime())).toBe('14\u00a0Aug – 12\u00a0Nov')
+  })
+
   it('says how long traces are kept in its own words, never as a length', () => {
     const D = 86_400_000
-    expect(keptFor(1)).toBe('1 day')
-    expect(lengthWords(D)).toBe('24 h')
-    expect(keptFor(2)).toBe('2 days')
-    expect(keptFor(7)).toBe('7 days')
-    expect(keptFor(30)).toBe('30 days')
+    expect(keptFor(1)).toBe('1\u00a0day')
+    expect(lengthWords(D)).toBe('24\u00a0h')
+    expect(keptFor(2)).toBe('2\u00a0days')
+    expect(keptFor(7)).toBe('7\u00a0days')
+    expect(keptFor(30)).toBe('30\u00a0days')
   })
 
   it('ends What changed’s empty line at now while the last bucket is still filling up', () => {
@@ -442,27 +469,27 @@ describe('the panel’s words', () => {
     const H = 60 * MIN
     const D = 24 * H
     // Minutes under an hour
-    expect(lengthWords(MIN)).toBe('1 min')
-    expect(lengthWords(45 * MIN)).toBe('45 min')
-    expect(lengthWords(59 * MIN)).toBe('59 min')
+    expect(lengthWords(MIN)).toBe('1\u00a0min')
+    expect(lengthWords(45 * MIN)).toBe('45\u00a0min')
+    expect(lengthWords(59 * MIN)).toBe('59\u00a0min')
     // Whole hours, at any length that isn't whole days from 2 days
-    expect(lengthWords(60 * MIN)).toBe('1 h')
-    expect(lengthWords(2 * H)).toBe('2 h')
-    expect(lengthWords(24 * H)).toBe('24 h')
-    expect(lengthWords(47 * H)).toBe('47 h')
-    expect(lengthWords(49 * H)).toBe('49 h')
-    expect(lengthWords(73 * H)).toBe('73 h')
+    expect(lengthWords(60 * MIN)).toBe('1\u00a0h')
+    expect(lengthWords(2 * H)).toBe('2\u00a0h')
+    expect(lengthWords(24 * H)).toBe('24\u00a0h')
+    expect(lengthWords(47 * H)).toBe('47\u00a0h')
+    expect(lengthWords(49 * H)).toBe('49\u00a0h')
+    expect(lengthWords(73 * H)).toBe('73\u00a0h')
     // Hours and minutes otherwise
-    expect(lengthWords(61 * MIN)).toBe('1 h 1 min')
-    expect(lengthWords(90 * MIN)).toBe('1 h 30 min')
-    expect(lengthWords(23 * H + 59 * MIN)).toBe('23 h 59 min')
-    expect(lengthWords(30 * H + 15 * MIN)).toBe('30 h 15 min')
-    expect(lengthWords(47 * H + 45 * MIN)).toBe('47 h 45 min')
-    expect(lengthWords(48 * H + 15 * MIN)).toBe('48 h 15 min')
+    expect(lengthWords(61 * MIN)).toBe('1\u00a0h\u00a01\u00a0min')
+    expect(lengthWords(90 * MIN)).toBe('1\u00a0h\u00a030\u00a0min')
+    expect(lengthWords(23 * H + 59 * MIN)).toBe('23\u00a0h\u00a059\u00a0min')
+    expect(lengthWords(30 * H + 15 * MIN)).toBe('30\u00a0h\u00a015\u00a0min')
+    expect(lengthWords(47 * H + 45 * MIN)).toBe('47\u00a0h\u00a045\u00a0min')
+    expect(lengthWords(48 * H + 15 * MIN)).toBe('48\u00a0h\u00a015\u00a0min')
     // Whole days from 2 days
-    expect(lengthWords(48 * H)).toBe('2 days')
-    expect(lengthWords(72 * H)).toBe('3 days')
-    expect(lengthWords(90 * D)).toBe('90 days')
+    expect(lengthWords(48 * H)).toBe('2\u00a0days')
+    expect(lengthWords(72 * H)).toBe('3\u00a0days')
+    expect(lengthWords(90 * D)).toBe('90\u00a0days')
     // Nothing under a minute, or off a whole minute
     expect(lengthWords(0)).toBeNull()
     expect(lengthWords(30_000)).toBeNull()
@@ -475,10 +502,10 @@ describe('the panel’s words', () => {
   it('words an earlier alert’s window by each long window the alert table has', () => {
     // BURN_RATE_ALERT_WINDOWS' long windows: 1 h, 6 h, 24 h and 72 h
     expect([1, 6, 24, 72].map(h => raisedBefore('range', lengthWords(h * 3_600_000) as string))).toEqual([
-      "Raised before this range. It isn't raised again within 1 h.",
-      "Raised before this range. It isn't raised again within 6 h.",
-      "Raised before this range. It isn't raised again within 24 h.",
-      "Raised before this range. It isn't raised again within 3 days.",
+      "Raised before this range. It isn't raised again within 1\u00a0h.",
+      "Raised before this range. It isn't raised again within 6\u00a0h.",
+      "Raised before this range. It isn't raised again within 24\u00a0h.",
+      "Raised before this range. It isn't raised again within 3\u00a0days.",
     ])
   })
 

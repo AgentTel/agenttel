@@ -12,6 +12,16 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
+/**
+ * A no-break space (U+00A0). The drill's words put it between day and month, date and time, and a number and its
+ * unit, so "12 Nov 20:00" and "4 h" never split at the end of a line. The spaces around an en dash stay breakable.
+ */
+export const NBSP = '\u00a0'
+/** A date in the drill's words, as dayjs formats it: "12 Nov", kept together. */
+export const DATE_FORMAT = `D${NBSP}MMM`
+/** A date and time in the drill's words, `clock` dayjs's format for the time: "12 Nov 14:30", kept together. */
+export const datedFormat = (clock: string) => `${DATE_FORMAT}${NBSP}${clock}`
+
 // --- The chart ---
 
 /** Said after the chart's own name when it takes focus. */
@@ -47,14 +57,16 @@ export const LINK_WHAT = 'link'
 
 // --- A length: "14:15 – 15:00 · 45 min", "14:00 – 15:30 · 1 h 30 min", "14 Aug – 12 Nov · 90 days", "within 6 h" ---
 
+// Each number is kept with its unit (NBSP), and "1 h 30 min" kept whole, as a date is with its time
+
 /** "45 min", as the approved design has it. */
-const minutes = (n: number) => `${n} min`
+const minutes = (n: number) => `${n}${NBSP}min`
 /** "3 h", as the charts name their steps ("1 h buckets"). */
-const hours = (n: number) => `${n} h`
+const hours = (n: number) => `${n}${NBSP}h`
 /** "1 h 30 min": whole hours, then the minutes past them. */
-const hoursAndMinutes = (h: number, m: number) => `${hours(h)} ${minutes(m)}`
+const hoursAndMinutes = (h: number, m: number) => `${hours(h)}${NBSP}${minutes(m)}`
 /** "9 days", as a long range has it: "3 Nov 12:00 – 12 Nov 12:00 · 9 days". */
-const days = (n: number) => `${n} days`
+const days = (n: number) => `${n}${NBSP}days`
 
 /**
  * A length, in one set of words wherever the panel gives one: a range's beside the panel's heading and on
@@ -75,7 +87,7 @@ export function lengthWords(ms: number): string | null {
 
 /** A range of day buckets by its dates: "14 Aug – 12 Nov". */
 export function daySpan(from: number, to: number): string {
-  return `${dayjs(from).format('D MMM')} – ${dayjs(to).format('D MMM')}`
+  return `${dayjs(from).format(DATE_FORMAT)} – ${dayjs(to).format(DATE_FORMAT)}`
 }
 
 // --- The panel's sections ---
@@ -134,13 +146,16 @@ export const inThis = (unit: SelectionUnit) => `in this ${unit}`
 /** A bucket or range with no requests: the figures' place says so. */
 export const noRequestsIn = (unit: SelectionUnit) => `No requests in this ${unit}.`
 
-/** By time's heading for each bar width the API gives: 1, 5 and 15 minutes, an hour, 6 hours and a day. */
+/**
+ * By time's heading for each bar width the API gives: 1, 5 and 15 minutes, an hour, 6 hours and a day. Each number
+ * is kept with its unit (NBSP), as a length is.
+ */
 const BY_TIME: Readonly<Record<number, string>> = {
   60: 'By minute',
-  300: 'By 5 minutes',
-  900: 'By 15 minutes',
+  300: `By 5${NBSP}minutes`,
+  900: `By 15${NBSP}minutes`,
   3600: 'By hour',
-  21_600: 'By 6 hours',
+  21_600: `By 6${NBSP}hours`,
   86_400: 'By day',
 }
 
@@ -153,7 +168,7 @@ export function byTimeHeading(barSeconds: number): string | null {
   const s = barSeconds
   const named = BY_TIME[s]
   if (named) return named
-  if (Number.isInteger(s) && s >= 2 * 86_400 && s % 86_400 === 0) return `By ${s / 86_400} days`
+  if (Number.isInteger(s) && s >= 2 * 86_400 && s % 86_400 === 0) return `By ${s / 86_400}${NBSP}days`
   return null
 }
 /**
@@ -190,7 +205,7 @@ export const changesSpanToNow = (from: string, unit: SelectionUnit) => `${from} 
 /** "Deployed v2.3.1" (bold), then " to checkout · 18 min before this bucket". */
 export const deployed = (version: string) => `Deployed ${version}`
 export const deployedWhere = (service: string, minutesBefore: number | null, unit: SelectionUnit) =>
-  ` to ${service} · ${minutesBefore == null ? `in this ${unit}` : `${minutesBefore} min before this ${unit}`}`
+  ` to ${service} · ${minutesBefore == null ? `in this ${unit}` : `${minutesBefore}${NBSP}min before this ${unit}`}`
 /** "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts." */
 export const CORRECTION = 'Correction'
 export const correctionUntil = (to: string, reason: string) => ` until ${to}: ${reason}. Left out of the budget and burn-rate alerts.`
@@ -231,7 +246,7 @@ export const tracesExpired = (kept: string, noun: string) =>
  * How long traces are kept, or how far back one list reaches, in its own words rather than a length's ("1 day",
  * never "24 h"): "7 days", "1 day".
  */
-export const keptFor = (days: number) => (days === 1 ? '1 day' : `${days} days`)
+export const keptFor = (days: number) => (days === 1 ? `1${NBSP}day` : `${days}${NBSP}days`)
 /** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
