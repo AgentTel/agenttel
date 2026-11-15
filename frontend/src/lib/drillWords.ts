@@ -316,9 +316,12 @@ export const TRY_AGAIN = 'Try again'
 
 // --- Status codes ---
 
+/** The name both schemes give a call that went well: "200 OK", "gRPC 0 OK". */
+const OK = 'OK'
+
 /** HTTP's reason phrases (RFC 9110): "502 Bad Gateway". */
 const HTTP_REASONS: Record<number, string> = {
-  200: 'OK',
+  200: OK,
   201: 'Created',
   202: 'Accepted',
   204: 'No Content',
@@ -370,7 +373,7 @@ const HTTP_REASONS: Record<number, string> = {
 
 /** gRPC's status names, in sentence case: "gRPC 14 Unavailable". */
 const GRPC_NAMES: Record<number, string> = {
-  0: 'OK',
+  0: OK,
   1: 'Cancelled',
   2: 'Unknown',
   3: 'Invalid argument',
@@ -389,15 +392,25 @@ const GRPC_NAMES: Record<number, string> = {
   16: 'Unauthenticated',
 }
 
+/** A status's name after its code, as By status gives it: "Bad Gateway", "Unavailable". Undefined with none. */
+function statusName(scheme: 'http' | 'grpc', code: number): string | undefined {
+  return scheme === 'grpc' ? GRPC_NAMES[code] : HTTP_REASONS[code]
+}
+
 /** By status's label for a status: "502 Bad Gateway", "gRPC 14 Unavailable", "No status code". */
 export function statusLabel(scheme: 'http' | 'grpc' | null, code: number | null): string {
   if (scheme == null || code == null) return NO_STATUS_CODE
-  if (scheme === 'grpc') {
-    const name = GRPC_NAMES[code]
-    return name ? `gRPC ${code} ${name}` : grpcUnnamed(code)
-  }
-  const reason = HTTP_REASONS[code]
-  return reason ? `${code} ${reason}` : httpUnnamed(code)
+  const name = statusName(scheme, code)
+  if (scheme === 'grpc') return name ? `gRPC ${code} ${name}` : grpcUnnamed(code)
+  return name ? `${code} ${name}` : httpUnnamed(code)
+}
+
+/**
+ * Whether By status calls a status OK, its label reading "200 OK" or "gRPC 0 OK": read from the same names, so a
+ * request row and its By status row can't disagree. False with no status code.
+ */
+export function statusOk(scheme: 'http' | 'grpc' | null, code: number | null): boolean {
+  return scheme != null && code != null && statusName(scheme, code) === OK
 }
 /** A status code with no name to give it, by its number alone: "418", "gRPC 17". */
 export const httpUnnamed = (code: number) => String(code)

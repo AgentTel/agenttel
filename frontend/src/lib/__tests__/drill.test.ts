@@ -60,6 +60,7 @@ import {
   raisedBefore,
   rowStatus,
   statusLabel,
+  statusOk,
   tooManyToList,
   tooManyToSort,
   tracesExpired,
@@ -742,6 +743,20 @@ describe('the panel’s words', () => {
     expect(rowStatus('http', 502)).toBe('502')
     expect(rowStatus('grpc', 14)).toBe('gRPC 14')
     expect(rowStatus(null, null)).toBeNull()
+  })
+
+  it('calls a status OK exactly where By status’s label does, 200 and gRPC 0, and none with no status code', () => {
+    expect(statusOk('http', 200)).toBe(true)
+    expect(statusOk('grpc', 0)).toBe(true)
+    expect(statusOk('grpc', 13)).toBe(false)
+    expect(statusOk('http', 500)).toBe(false)
+    expect(statusOk(null, null)).toBe(false)
+    // Every code, read from the same names: a row is never grey for a status By status names otherwise, nor red for one it calls OK
+    const codes = [
+      ...Array.from({ length: 500 }, (_, i) => ['http', 100 + i] as const),
+      ...Array.from({ length: 18 }, (_, i) => ['grpc', i] as const),
+    ]
+    for (const [scheme, code] of codes) expect(statusOk(scheme, code), `${scheme} ${code}`).toBe(statusLabel(scheme, code).endsWith(' OK'))
   })
 
   it('counts requests in full, one as one', () => {

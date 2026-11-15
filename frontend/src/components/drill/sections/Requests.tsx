@@ -25,6 +25,7 @@ import {
   rowStatus,
   showMore,
   showing,
+  statusOk,
   tooManyToList,
   tracesExpired,
   tracesPartlyExpired,
@@ -75,9 +76,10 @@ function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords): s
 }
 
 function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: boolean; wide: boolean; dated: boolean }) {
-  const failed = span.status === 'error'
   // The code By status counts it under, as the server read it: a gRPC code over an HTTP one, so the two agree
   const status = rowStatus(span.scheme, span.code)
+  // Red for a request that failed, unless By status calls its status OK: an error whose call said gRPC 0 is grey
+  const failed = span.status === 'error' && !statusOk(span.scheme, span.code)
   // On a service-wide SLO the second line starts with the operation; otherwise it's there only for an error
   const detail = [wide ? span.operation : null, span.error].filter(Boolean).join(' · ')
   return (

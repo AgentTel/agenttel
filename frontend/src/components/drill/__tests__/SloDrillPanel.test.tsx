@@ -499,7 +499,7 @@ describe('the same panel in other cases', () => {
             matched: 61,
             spans: [
               span(at(12, 14, 41, 12), { operation: 'GET /search', code: 200, status: 'ok', error: null, duration_ms: 4810 }),
-              span(at(12, 14, 33, 40), { operation: 'GET /search', code: 200, status: 'ok', error: null, duration_ms: 3590 }),
+              span(at(12, 14, 33, 40), { operation: 'GET /search', code: 404, status: 'ok', error: null, duration_ms: 3590 }),
               span(at(12, 14, 39, 5), { operation: 'GET /search', code: 503, error: 'search-index: shard 4 unavailable', duration_ms: 2910 }),
             ],
             stored: { spans: 61, weight: 61, capped: false },
@@ -533,6 +533,10 @@ describe('the same panel in other cases', () => {
       expect(within(rows[0] as HTMLElement).getByText('200')).toHaveClass('text-text-2')
       expect(within(rows[0] as HTMLElement).getByText('4.8 s')).toHaveClass('font-semibold')
       expect(within(rows[0] as HTMLElement).getByText('4.8 s').textContent).toBe('4.8\u00a0s')
+      // Grey too with a status By status doesn't call OK, as a 404 the server answered without failing
+      expect(rows[1]).toHaveTextContent(/^14:33:40 404 3.6 s$/)
+      expect(within(rows[1] as HTMLElement).getByText('404')).toHaveClass('font-medium', 'text-text-2')
+      expect(within(rows[1] as HTMLElement).getByText('404')).not.toHaveClass('text-bad-text')
       expect(rows[2]).toHaveTextContent('14:39:05 503 2.9 s search-index: shard 4 unavailable')
       expect(within(rows[2] as HTMLElement).getByText('503')).toHaveClass('text-bad-text')
       // No By status for latency
@@ -2509,6 +2513,52 @@ describe('O: status labels', () => {
       '14:42:00 503 1.2\u00a0s Service Unavailable',
       '14:41:00 1.2\u00a0s timed out',
     ])
+  })
+
+  it('colours a row’s code as By status calls it: red unless By status calls it OK, so an error whose call said gRPC 0 is grey', async () => {
+    // 15 Nov 00:15: GetQuote answered gRPC 0, and the span still failed after its reply. By status reads "gRPC 0 OK",
+    // so the row's code isn't red; nor is a 200 on a failed span, which By status reads "200 OK"
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ figures: { ...breakdown().figures, total: 1812, errors: 4, bad: 4 } }),
+        requests: requestPage({
+          matched: 4,
+          spans: [
+            span(at(12, 14, 44), { scheme: 'grpc', code: 0, error: 'quote-cache: write-back failed after reply' }),
+            span(at(12, 14, 43), { scheme: 'grpc', code: 13, error: 'internal error' }),
+            span(at(12, 14, 42), { scheme: 'http', code: 500, error: 'Internal Server Error' }),
+            span(at(12, 14, 41), { scheme: 'http', code: 200, error: 'receipt-store: write failed after reply' }),
+          ],
+          stored: { spans: 4, weight: 4, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'grpc', code: 0, spans: 1, weight: 1 },
+              { scheme: 'grpc', code: 13, spans: 1, weight: 1 },
+              { scheme: 'http', code: 500, spans: 1, weight: 1 },
+              { scheme: 'http', code: 200, spans: 1, weight: 1 },
+            ],
+            unattributed: null,
+          },
+        }),
+      },
+    })
+    open({ series: chartSeries({ buckets: [{ start: iso(from), total: 1812, errors: 4, bad: 4, sli: 0.9978, burn_rate: 0.4, p99_ms: 900 }] }), from, to: from + Q })
+    await screen.findByText('All 4 errors')
+    expect(breakdownRows('By status')).toEqual(['gRPC 0 OK 1', 'gRPC 13 Internal 1', '200 OK 1', '500 Internal Server Error 1'])
+    const [grpcOk, grpcInternal, http500, http200] = requestLinks('The errors') as HTMLElement[]
+    const code = (row: HTMLElement | undefined, text: string) => within(row as HTMLElement).getByText(text)
+    // Grey and medium, as a request that didn't fail
+    for (const shown of [code(grpcOk, 'gRPC 0'), code(http200, '200')]) {
+      expect(shown).toHaveClass('font-medium', 'text-text-2')
+      expect(shown).not.toHaveClass('text-bad-text')
+    }
+    // Red and bold
+    for (const shown of [code(grpcInternal, 'gRPC 13'), code(http500, '500')]) {
+      expect(shown).toHaveClass('font-semibold', 'text-bad-text')
+      expect(shown).not.toHaveClass('text-text-2')
+    }
   })
 })
 
