@@ -1,8 +1,11 @@
-"""The Error Budget agent's rows that quote a budget name the SLO whose budget it is.
+"""The Error Budget agent's rows that quote a budget name the SLO whose budget it is, and a lift its freeze's.
 
-    a service's budget ──▶ its tightest SLO's (summarize) ──▶ a warning, a freeze and a lift by itself quote it
+    a service's budget ──▶ its tightest SLO's (summarize) ──▶ a warning and a freeze quote it
         └─▶ their params carry that SLO's slo_id, and so does every row of theirs: an SLO's drill-down
             reads input_data.slo_id and leaves out a row that names another SLO
+    a lift by itself ──▶ quotes it too, but names the SLO its freeze named (freeze_slo), whichever has the
+                         least left by then: asked, approved, run or only recorded. A freeze that named
+                         none: the tightest now
     a freeze request closed ──▶ its close's rows name the SLO the request named (close_freeze_requests),
                                 whether its budget recovered or an SLO's edit closed it
     a deploy's warning ──▶ the deploy and the service's burn, no one SLO's ──▶ names none
@@ -106,6 +109,105 @@ async def test_a_freeze_and_the_lift_it_makes_by_itself_name_the_slo_whose_budge
     [lift] = await _rows("lift_deployment_freeze")
     assert (lift.status, lift.input_data["slo_id"]) == ("executed", tight.id)
     assert lift.description == "Its budget is back to 60.0% left. Deploys can go ahead."
+
+
+async def _frozen_on(tight_first: bool, agent: ErrorBudgetAgent) -> tuple[SloDefinition, SloDefinition]:
+    """A freeze the agent recorded by itself on the SLO with 5% left, then the budgets back with the other SLO
+    now the one with the least left (40% to 60%): (the SLO it froze on, the other)."""
+    froze_on, other = await _two(tight_first, 0.05, 0.9)
+    for _ in range(2):  # freeze_sustained_cycles
+        await _cycle(agent)
+    [freeze] = await _rows("enforce_deployment_freeze")
+    assert (freeze.status, freeze.input_data["slo_id"]) == ("executed", froze_on.id)
+    await _left(froze_on, 0.6)
+    await _left(other, 0.4)
+    return froze_on, other
+
+
+@either_order
+async def test_a_lift_names_the_slo_its_freeze_named_when_another_has_the_least_left_by_then(tight_first):
+    """Frozen on checkout availability's 5%, lifted with checkout latency the lower at 40%: the lift is listed
+    where the freeze is, on availability's drill-down. It quotes the service's budget, as ever."""
+    agent = _agent("auto-approve")
+    froze_on, _ = await _frozen_on(tight_first, agent)
+
+    await _cycle(agent)
+
+    [lift] = await _rows("lift_deployment_freeze")
+    assert (lift.status, lift.input_data["slo_id"]) == ("executed", froze_on.id)
+    assert lift.description == "Its budget is back to 40.0% left. Deploys can go ahead."
+
+
+@either_order
+async def test_a_lift_a_person_approves_names_the_slo_its_freeze_named(tight_first, registered, monkeypatch):
+    """The freeze approved by a person and run, then a lift its policy sends to a person (a service on the
+    approval list): the ask, the person's row and the run's row name the SLO the freeze named."""
+    from agenttel_server.core.policy import PolicyDecision, policy_engine
+
+    froze_on, other = await _two(tight_first, 0.05, 0.9)
+    for _ in range(2):
+        await _cycle(registered)
+    [request] = await _requests("pending")
+    assert (await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))).execution_status == "executed"
+    await _left(froze_on, 0.6)
+    await _left(other, 0.4)
+    monkeypatch.setitem(policy_engine._overrides, "lift_deployment_freeze", PolicyDecision.REQUIRE_APPROVAL)
+
+    await _cycle(registered)
+    [ask] = [a for a in await storage.list_approvals(status="pending") if a.action_type == "lift_deployment_freeze"]
+    resolved = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    assert resolved.execution_status == "executed", resolved.execution_result
+    assert ask.params["slo_id"] == froze_on.id
+    assert sorted((row.status, row.input_data["slo_id"]) for row in await _rows("lift_deployment_freeze")) == [
+        ("approved", froze_on.id), ("executed", froze_on.id), ("pending_approval", froze_on.id),
+    ]
+
+
+@either_order
+async def test_under_record_only_the_lift_it_would_have_made_names_the_slo_its_freeze_named(tight_first):
+    froze_on, _ = await _frozen_on(tight_first, _agent("auto-approve"))
+
+    await _cycle(_agent("record-only"))
+
+    [lift] = await _rows("lift_deployment_freeze")
+    assert (lift.status, lift.input_data["slo_id"]) == ("skipped", froze_on.id)
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+
+
+async def test_a_lift_of_a_freeze_with_no_row_of_its_own_names_the_one_with_the_least_left_now():
+    """A freeze whose row the audit log no longer has keeps the lift as it was: it names the SLO whose budget
+    the service's is now. An earlier freeze's row, which named one, isn't this freeze's."""
+    agent = _agent("auto-approve")
+    _, other = await _frozen_on(True, agent)
+    await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by="error-budget-agent")
+
+    await _cycle(agent)
+
+    [lift] = await _rows("lift_deployment_freeze")
+    assert (lift.status, lift.input_data["slo_id"]) == ("executed", other.id)
+
+
+async def test_a_lift_of_a_freeze_whose_row_names_no_slo_names_the_one_with_the_least_left_now():
+    """The freeze's own row, from before freezes named their SLO: its id and no slo_id. The lift names the SLO
+    whose budget the service's is now, as it did then."""
+    from agenttel_server.platform.audit import audit_logger
+
+    other, lowest = await _slo(), await _slo()
+    await _left(other, 0.6)
+    await _left(lowest, 0.4)
+    freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="r", started_by="error-budget-agent")
+    await audit_logger.log_action(
+        agent_id="error-budget-agent", action_type="enforce_deployment_freeze", description="r",
+        input_data={"service": SERVICE, "zone": "red", "budget_remaining": 0.05, "burn_rate": 3.1},
+        output_data={"service": SERVICE, "freeze_active": True, "freeze_id": freeze.id},
+    )
+
+    await _cycle(_agent("auto-approve"))
+
+    [lift] = await _rows("lift_deployment_freeze")
+    assert (lift.status, lift.input_data["slo_id"]) == ("executed", lowest.id)
 
 
 @either_order

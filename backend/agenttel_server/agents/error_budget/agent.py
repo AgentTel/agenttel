@@ -45,6 +45,7 @@ from agenttel_server.agents.error_budget.service_budgets import (
     SetChange,
     ask_stands,
     counted_sets,
+    freeze_slo,
     held_freezes,
     latest_lift_ask,
     recorded_sets,
@@ -841,9 +842,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             svc_trend = trends.get(svc, {})
             trend_direction = str(svc_trend.get("trend", "stable"))
 
-            # The service's budget is its tightest SLO's: a freeze, a lift by itself and a warning, whose rows
-            # quote that budget ("Its budget is down to 16.6% left"), name that SLO, so the drill-down of
-            # another of the service's SLOs leaves them out (it reads input_data.slo_id).
+            # The service's budget is its tightest SLO's: a freeze and a warning, whose rows quote that budget
+            # ("Its budget is down to 16.6% left"), name that SLO, so the drill-down of another of the
+            # service's SLOs leaves them out (it reads input_data.slo_id). A lift by itself names the SLO its
+            # freeze named, so it's listed where the freeze is (_lift).
             tightest = assessment.get("tightest_slo_id")
             named: dict[str, object] = {"slo_id": tightest} if isinstance(tightest, str) and tightest else {}
 
@@ -1116,13 +1118,16 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         asks a person, as a lift asked for through a tool does, once a freeze: a person's answer stands
         for that freeze. None when it has asked already, or can't yet say why.
 
-        ``named``: the SLO whose budget the service's is, which only the lift by itself names, as its rows
-        quote that budget. The ask's rows quote none (the question, or who approved it), and an SLO's
+        Only the lift by itself names an SLO: the one its freeze named (freeze_slo), so the freeze and its
+        lift are listed on that SLO's drill-down even when another SLO has the least budget left now. The
+        lift of a freeze that named none names ``named``, the SLO whose budget the service's is now, as its
+        rows quote that budget. The ask's rows quote none (the question, or who approved it), and an SLO's
         removal closes a request that names it, which isn't the ask's to lose (expire_for_removed_slo)."""
         freeze = await storage.get_active_deploy_freeze(svc)
         change = set_change(freeze.sli_sets if freeze is not None else None, counted)
         left = float(params["budget_remaining"]) * 100  # type: ignore[arg-type]
         if freeze is None or change is None:
+            froze_on = await freeze_slo(freeze) if freeze is not None else None
             return AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
@@ -1131,7 +1136,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 # only recorded, refused by its policy, or run once the freeze had ended, the budget it was
                 # decided on (lift_budget), never that deploys can go ahead.
                 description=LIFT_ASK_TITLE.format(service=svc),
-                params={**params, **named},
+                params={**params, **({"slo_id": froze_on} if froze_on else named)},
                 tenant_id=get_tenant_id(),
             )
         why = self._lift_ask_words(svc, left, change, counted)

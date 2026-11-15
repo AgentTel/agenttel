@@ -1388,9 +1388,10 @@ export interface AuditEntryInfo {
 }
 
 /**
- * The Error Budget agent's freezes, their lifts and closes, and its budget warnings. They name the SLO whose budget
- * they quote (slo_id) only so an SLO's drill-down lists them on that SLO's chart: a freeze stops the whole service's
- * deploys, so the agent page links them to the service, and a request's card doesn't list the id.
+ * The Error Budget agent's freezes, their lifts and closes, and its budget warnings. They name an SLO (slo_id) only so
+ * an SLO's drill-down lists them on that SLO's chart: a freeze or a warning the SLO whose budget it quotes, a close
+ * the SLO its request named, and a lift the SLO its freeze named. A freeze stops the whole service's deploys, so the
+ * agent page links them to the service, and a request's card doesn't list the id.
  */
 export const SERVICE_WIDE_ACTIONS: ReadonlySet<string> = new Set([
   'enforce_deployment_freeze',

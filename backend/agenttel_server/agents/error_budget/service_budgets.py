@@ -19,6 +19,11 @@ set a zone, a warning or a freeze. So is a low budget spent by too few bad reque
 A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
 SLO that held it low is gone, which isn't a recovery (held_freezes).
 
+A freeze names the SLO with the least budget left when it's decided, and the lift the agent makes by
+itself names that same SLO (freeze_slo), whichever SLO has the least left by the time it lifts. The ask
+it puts to a person instead, once what an SLO counts changed or it stopped serving (lift_deploy_freeze,
+below), names none, nor does that ask's close.
+
 What each SLO's SLI counts can change under a freeze: one SERVER, CONSUMER or unknown-kind span
 turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
 span. Either can read as a recovery that isn't one, so a freeze records the sets of the SLOs that set
@@ -36,6 +41,7 @@ from datetime import datetime, timedelta
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus
+from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
@@ -198,6 +204,33 @@ async def latest_lift_ask(freeze_id: str) -> ApprovalRequest | None:
     """The agent's newest ask to lift this freeze. Only its own asks name a freeze: a lift a person asks
     for through a tool, under the same agent and action type, names none."""
     return await storage.get_latest_approval_for_freeze(AGENT_ID, "lift_deploy_freeze", freeze_id)
+
+
+# The agent's freeze, and one a request saved before the tool raised enforce_deployment_freeze.
+FREEZE_ACTION_TYPES = ("enforce_deployment_freeze", "enforce_deploy_freeze")
+
+
+async def freeze_slo(freeze: DeployFreeze) -> str | None:
+    """The SLO the agent's freeze named when it was recorded: its params' slo_id, which the row of its
+    recording keeps beside the freeze's id (execute_freeze). The lift it makes by itself names it too, so a
+    freeze and that lift are listed on the same SLO's drill-down whichever SLO has the least budget left by
+    then. An agent's freeze row that ran is written only when a freeze starts, and none starts on a service
+    while one is on, so the active freeze's row is the service's newest. None when it named none: recorded
+    before freezes named their SLO, carried over from agent memory, or older than the audit log keeps. One
+    asked for through a tool read no budget, so it names none either, and it's held: the agent doesn't lift
+    it by itself (held_freezes)."""
+    page = await storage.query_audit_entries(
+        AuditQuery(
+            agent_id=AGENT_ID, actor_kind="agent", action_types=FREEZE_ACTION_TYPES, service=freeze.service_name,
+            outcome="executed",
+        ),
+        limit=1,
+    )
+    for entry in page.entries:
+        if entry.output_data.get("freeze_id") == freeze.id:
+            slo_id = entry.input_data.get("slo_id")
+            return slo_id if isinstance(slo_id, str) and slo_id else None
+    return None
 
 
 async def active_freezes() -> list[dict[str, object]]:
