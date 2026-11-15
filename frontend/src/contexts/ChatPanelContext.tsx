@@ -16,9 +16,8 @@ export interface ChatPanelContextValue {
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
   /**
-   * The ref for the app's own chat button, the sidebar's (Ask Agent, or Open chat when it's collapsed). When the
-   * panel closes with focus in it and what opened it isn't known or can't take focus, focus goes there, when it
-   * can take it.
+   * The ref for the app's own chat button, the sidebar's Ask Agent (expanded or collapsed). When the panel closes
+   * with focus in it and what opened it isn't known or can't take focus, focus goes there, when it can take it.
    */
   registerChatButton: RefCallback<HTMLButtonElement>
   /** The chat button registered last; it can have left the page since. */

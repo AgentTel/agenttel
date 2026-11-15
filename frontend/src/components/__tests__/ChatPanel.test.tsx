@@ -18,6 +18,7 @@ vi.mock('../../hooks/useChat', () => ({
 import { ChatPanel, type ChatPanelContext } from '../ChatPanel'
 import { ChatPanelWrapper } from '../ChatPanelWrapper'
 import { ChatPanelProvider, useChatPanel } from '../../contexts/ChatPanelContext'
+import { SidebarProvider, useSidebar } from '../layout/SidebarContext'
 import { Tooltip, TooltipProvider } from '../Tooltip'
 
 // React warns about an attribute once, at the first render that earns it, so this listens from the start
@@ -175,7 +176,7 @@ function SidebarButton({ inert, hidden, collapsed }: SidebarProps) {
     <div inert={inert ? '' : undefined} hidden={hidden}>
       {collapsed ? (
         <Tooltip content="Ask Agent" side="right">
-          <button ref={registerChatButton} onClick={() => open()} aria-label="Open chat" />
+          <button ref={registerChatButton} onClick={() => open()} aria-label="Ask Agent" />
         </Tooltip>
       ) : (
         <button ref={registerChatButton} onClick={() => open()}>Ask Agent</button>
@@ -194,10 +195,12 @@ describe('ChatPanel, closed with the shortcut', () => {
     const user = setupUser()
     render(
       <ChatPanelProvider>
-        <MemoryRouter>
-          <SidebarButton />
-          <ChatPanelWrapper />
-        </MemoryRouter>
+        <SidebarProvider>
+          <MemoryRouter>
+            <SidebarButton />
+            <ChatPanelWrapper />
+          </MemoryRouter>
+        </SidebarProvider>
       </ChatPanelProvider>,
     )
     const opener = screen.getByRole('button', { name: 'Ask Agent' })
@@ -227,21 +230,33 @@ function PageButton({ inert }: { inert?: boolean }) {
   )
 }
 
-interface AppProps { sidebar?: SidebarProps; palette?: boolean; page?: 'shown' | 'inert' | 'gone' }
+/**
+ * The top bar's menu button, which opens the phone's drawer, wired to the sidebar's context as TopBar's is; `hidden`
+ * is how it is from md up, not rendered.
+ */
+function MenuButton({ hidden }: { hidden?: boolean }) {
+  const { menuButtonRef } = useSidebar()
+  return <button ref={menuButtonRef} hidden={hidden} aria-label="Open navigation" />
+}
 
-/** The app around the panel, in App's order: the panel, then the sidebar, then the page. */
-function App({ sidebar, palette, page }: AppProps) {
+interface AppProps { sidebar?: SidebarProps; menu?: 'shown' | 'hidden'; palette?: boolean; page?: 'shown' | 'inert' | 'gone' }
+
+/** The app around the panel, in App's order: the panel, then the top bar's menu button, the sidebar and the page. */
+function App({ sidebar, menu, palette, page }: AppProps) {
   return (
     <ChatPanelProvider>
-      <TooltipProvider>
-        <MemoryRouter>
-          {palette && <PaletteItem />}
-          <ChatPanelWrapper />
-          <SidebarButton {...sidebar} />
-          {page && page !== 'gone' && <PageButton inert={page === 'inert'} />}
-          <button>Elsewhere</button>
-        </MemoryRouter>
-      </TooltipProvider>
+      <SidebarProvider>
+        <TooltipProvider>
+          <MemoryRouter>
+            {palette && <PaletteItem />}
+            <ChatPanelWrapper />
+            {menu && <MenuButton hidden={menu === 'hidden'} />}
+            <SidebarButton {...sidebar} />
+            {page && page !== 'gone' && <PageButton inert={page === 'inert'} />}
+            <button>Elsewhere</button>
+          </MemoryRouter>
+        </TooltipProvider>
+      </SidebarProvider>
     </ChatPanelProvider>
   )
 }
@@ -295,13 +310,13 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
   })
 
-  it("sends focus to the collapsed sidebar's Open chat, a tooltip's trigger, when it was open at load", async () => {
+  it("sends focus to the collapsed sidebar's Ask Agent, a tooltip's trigger, when it was open at load", async () => {
     openAtLoad()
     const user = setupUser()
     renderApp({ sidebar: { collapsed: true } })
     await questionBoxHasFocus()
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
-    expect(screen.getByRole('button', { name: 'Open chat' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
   })
 
   it('sends focus to the sidebar button when the shortcut opened it from the page body', async () => {
@@ -347,6 +362,39 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     await questionBoxHasFocus()
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(screen.getByRole('button', { name: 'Ask Agent', hidden: true })).not.toHaveFocus()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  // Below md the sidebar's chat button is in the phone's drawer, inert once that's closed: focus goes on to the
+  // menu button that opens it
+  it('sends focus on to the menu button when it was open at load and the sidebar button is in the closed drawer', async () => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp({ sidebar: { inert: true }, menu: 'shown' })
+    await questionBoxHasFocus()
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(screen.getByRole('button', { name: 'Open navigation' })).toHaveFocus()
+  })
+
+  it("sends focus on to the menu button when the drawer's Ask Agent opened it and the drawer has closed since", async () => {
+    const user = setupUser()
+    const { rerender } = renderApp({ menu: 'shown' })
+    const opener = screen.getByRole('button', { name: 'Ask Agent' })
+    await user.click(opener)
+    const textarea = await questionBoxHasFocus()
+    rerender({ sidebar: { inert: true }, menu: 'shown' })
+    await user.keyboard(SHORTCUT)
+    expect(textarea.closest('[inert]')).not.toBeNull()
+    expect(opener).not.toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Open navigation' })).toHaveFocus()
+  })
+
+  it("skips the menu button when it can't take focus (from md up it isn't rendered), and focus goes to the page body", async () => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp({ sidebar: { inert: true }, menu: 'hidden' })
+    await questionBoxHasFocus()
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(document.activeElement).toBe(document.body)
   })
 

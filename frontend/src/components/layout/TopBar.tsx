@@ -70,7 +70,7 @@ function usePageTitle(): { segments: Crumb[] } {
 }
 
 export function TopBar() {
-  const { collapsed, toggle, setMobileOpen } = useSidebar()
+  const { collapsed, toggle, setMobileOpen, menuButtonRef } = useSidebar()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const { mode } = useLLMStatus()
@@ -180,8 +180,9 @@ export function TopBar() {
         )}
       </div>
 
-      {/* Mobile hamburger */}
+      {/* Mobile hamburger: it opens the drawer, and focus comes back to it when the drawer closes with focus in it */}
       <button
+        ref={menuButtonRef}
         onClick={() => setMobileOpen(true)}
         className="md:hidden p-1.5 ml-2 rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-secondary)] transition-colors"
         aria-label="Open navigation"

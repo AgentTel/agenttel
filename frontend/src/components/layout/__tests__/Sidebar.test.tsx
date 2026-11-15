@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { SidebarProvider } from '../SidebarContext'
+import { SidebarProvider, useSidebar } from '../SidebarContext'
 import { Sidebar } from '../Sidebar'
 import { TooltipProvider } from '../../Tooltip'
 
@@ -29,6 +30,11 @@ function renderSidebar() {
 }
 
 describe('Sidebar', () => {
+  // The test window is jsdom's 1024 px (src/test/setup.ts), md and up: the sidebar these tests read is shown
+  it("is shown, not inert, at the test window's width", () => {
+    expect(renderSidebar()).not.toHaveAttribute('inert')
+  })
+
   it('lists the places in the design order, each linking to its route', () => {
     const nav = renderSidebar()
     const links = within(nav).getAllByRole('link')
@@ -55,13 +61,181 @@ describe('Sidebar', () => {
     expect(within(nav).getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
   })
 
-  // Focus goes to it when the chat panel closes and its opener isn't known or can't take focus
+  // Focus goes to it when the chat panel closes and its opener isn't known or can't take focus. Collapsed, it's
+  // named as its tooltip and the expanded button read (WCAG 2.5.3, label in name).
   it.each([
-    ['expanded', 'false', 'Ask Agent'],
-    ['collapsed', 'true', 'Open chat'],
-  ])('registers its chat button with the chat panel, %s', (_, collapsed, name) => {
+    ['expanded', 'false'],
+    ['collapsed', 'true'],
+  ])('registers its chat button, Ask Agent, with the chat panel, %s', (_, collapsed) => {
     localStorage.setItem('agenttel_sidebar_collapsed', collapsed)
     const nav = renderSidebar()
-    expect(registerChatButton).toHaveBeenLastCalledWith(within(nav).getByRole('button', { name }))
+    expect(registerChatButton).toHaveBeenLastCalledWith(within(nav).getByRole('button', { name: 'Ask Agent' }))
+  })
+})
+
+// jsdom has no layout, so the window's width is this fake's: wide is Tailwind's md and up (768px), where the
+// sidebar is always shown, and a resize across it is the query's change event.
+const width = { wide: false, listeners: new Set<() => void>() }
+
+function fakeMatchMedia(query: string): MediaQueryList {
+  return {
+    get matches() { return query === '(min-width: 768px)' && width.wide },
+    media: query,
+    onchange: null,
+    addEventListener: (_: string, listener: () => void) => { width.listeners.add(listener) },
+    removeEventListener: (_: string, listener: () => void) => { width.listeners.delete(listener) },
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  } as unknown as MediaQueryList
+}
+
+function resize(wide: boolean) {
+  act(() => {
+    width.wide = wide
+    width.listeners.forEach(listener => listener())
+  })
+}
+
+/** The top bar's menu button, wired as TopBar wires it: it opens the drawer, and focus comes back to it. */
+function MenuButton() {
+  const { setMobileOpen, menuButtonRef } = useSidebar()
+  return <button ref={menuButtonRef} onClick={() => setMobileOpen(true)} aria-label="Open navigation" />
+}
+
+/** The app around the sidebar: the menu button before it, as the top bar is, and a page control after. */
+function renderApp() {
+  const { container } = render(
+    <MemoryRouter initialEntries={['/settings/llm']}>
+      <SidebarProvider>
+        <TooltipProvider>
+          <MenuButton />
+          <Sidebar showLogout username="admin" />
+          <button>On the page</button>
+        </TooltipProvider>
+      </SidebarProvider>
+    </MemoryRouter>,
+  )
+  return {
+    aside: screen.getByRole('complementary', { name: 'Main navigation' }),
+    menu: screen.getByRole('button', { name: 'Open navigation' }),
+    overlay: () => container.querySelector<HTMLElement>('div.fixed.inset-0'),
+  }
+}
+
+const CONTROLS = 'a[href], button, input, select, textarea, [tabindex]'
+
+// jsdom has no inert of its own, so these read the HTML rule: an element is inert when it or an ancestor has
+// the attribute, and an inert element takes no focus and isn't read. The browser check runs Chromium's.
+const isInert = (el: Element) => el.closest('[inert]') != null
+
+describe('Sidebar, below md (the phone drawer)', () => {
+  beforeEach(() => {
+    width.wide = false
+    vi.spyOn(window, 'matchMedia').mockImplementation(fakeMatchMedia)
+  })
+  afterEach(() => {
+    vi.mocked(window.matchMedia).mockRestore()
+    width.listeners.clear()
+  })
+
+  it('is inert closed, so none of its links or buttons takes focus or is read', () => {
+    const { aside, menu } = renderApp()
+    expect(aside).toHaveAttribute('inert', '')
+    const controls = [...aside.querySelectorAll(CONTROLS)]
+    expect(controls.map(c => c.getAttribute('aria-label') ?? c.textContent)).toEqual(expect.arrayContaining([
+      'Home', 'Settings', 'Ask Agent', 'Change password', 'Sign out',
+    ]))
+    expect(controls.filter(c => !isInert(c))).toEqual([])
+    // The page around it stays as it was
+    expect(isInert(menu)).toBe(false)
+    expect(isInert(screen.getByRole('button', { name: 'On the page' }))).toBe(false)
+  })
+
+  it('opens from the menu button without inert, and a link in it closes it inert again', async () => {
+    const user = userEvent.setup()
+    const { aside, menu } = renderApp()
+    await user.click(menu)
+    expect(aside).not.toHaveAttribute('inert')
+    expect(aside.querySelector('[inert]')).toBeNull()
+    await user.click(within(aside).getByRole('link', { name: 'SLOs' }))
+    expect(aside).toHaveAttribute('inert', '')
+  })
+
+  it('sends focus from a link in it back to the menu button as the link closes it', async () => {
+    const user = userEvent.setup()
+    const { aside, menu } = renderApp()
+    await user.click(menu)
+    await user.tab()
+    const home = within(aside).getByRole('link', { name: 'Home' })
+    expect(home).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveFocus()
+  })
+
+  it('leaves focus where a click on the overlay put it', async () => {
+    const user = userEvent.setup()
+    const { aside, menu, overlay } = renderApp()
+    await user.click(menu)
+    await user.click(overlay()!)
+    expect(overlay()).toBeNull()
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).not.toHaveFocus()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+describe('Sidebar, md and up', () => {
+  beforeEach(() => {
+    width.wide = true
+    vi.spyOn(window, 'matchMedia').mockImplementation(fakeMatchMedia)
+  })
+  afterEach(() => {
+    vi.mocked(window.matchMedia).mockRestore()
+    width.listeners.clear()
+  })
+
+  it('is never inert, before or after the drawer state changes', async () => {
+    const user = userEvent.setup()
+    const { aside, menu } = renderApp()
+    expect(aside).not.toHaveAttribute('inert')
+    await user.click(menu)
+    await user.click(within(aside).getByRole('link', { name: 'SLOs' }))
+    expect(aside).not.toHaveAttribute('inert')
+    expect(aside.querySelector('[inert]')).toBeNull()
+  })
+
+  it('follows a resize across md either way, closed or open', async () => {
+    const user = userEvent.setup()
+    const { aside, menu } = renderApp()
+    resize(false)
+    expect(aside).toHaveAttribute('inert', '')
+    resize(true)
+    expect(aside).not.toHaveAttribute('inert')
+    // Opened below md, it stays open across md and back
+    resize(false)
+    await user.click(menu)
+    resize(true)
+    expect(aside).not.toHaveAttribute('inert')
+    resize(false)
+    expect(aside).not.toHaveAttribute('inert')
+  })
+
+  it('sends focus in it to the menu button when the window narrows below md', () => {
+    const { aside, menu } = renderApp()
+    const home = within(aside).getByRole('link', { name: 'Home' })
+    act(() => home.focus())
+    resize(false)
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveFocus()
+  })
+
+  it('leaves focus on the page where it is when the window narrows below md', () => {
+    renderApp()
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    resize(false)
+    expect(onPage).toHaveFocus()
   })
 })

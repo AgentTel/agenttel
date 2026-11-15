@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { TooltipProvider } from '../../Tooltip'
-import { SidebarProvider } from '../SidebarContext'
+import { SidebarProvider, useSidebar } from '../SidebarContext'
 import { PageTitleProvider } from '../PageTitleContext'
 import { TopBar } from '../TopBar'
 
@@ -21,6 +21,13 @@ function Where() {
   return <output data-testid="where">{useLocation().pathname}</output>
 }
 
+// What the sidebar reads from its context: the drawer sends focus back to the menu button through it
+let sidebar: ReturnType<typeof useSidebar> | null = null
+function SidebarProbe() {
+  sidebar = useSidebar()
+  return null
+}
+
 function tree(url: string, client: QueryClient) {
   return (
     <QueryClientProvider client={client}>
@@ -31,6 +38,7 @@ function tree(url: string, client: QueryClient) {
               <TooltipProvider>
                 <TopBar />
                 <Where />
+                <SidebarProbe />
               </TooltipProvider>
             </PageTitleProvider>
           </SidebarProvider>
@@ -94,5 +102,13 @@ describe('TopBar', () => {
   it('shows no chip while the LLM is on', () => {
     renderAt('/')
     expect(screen.queryByRole('button', { name: /Rules mode|LLM paused/ })).not.toBeInTheDocument()
+  })
+
+  it('opens the drawer from its menu button, the one the drawer sends focus back to as it closes', async () => {
+    renderAt('/')
+    const menu = screen.getByRole('button', { name: 'Open navigation' })
+    expect(sidebar?.menuButtonRef.current).toBe(menu)
+    await userEvent.click(menu)
+    expect(sidebar?.mobileOpen).toBe(true)
   })
 })

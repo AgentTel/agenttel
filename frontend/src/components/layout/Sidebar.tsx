@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import {
   Home, CheckCircle, MessageSquare,
   Settings, LogOut, KeyRound, FileText,
@@ -9,6 +9,7 @@ import type { ExtensionNavItem } from '../../extensions/types'
 import { useDecisionCount } from '../decisions/useDecisionQueue'
 import { useAuth } from '../../auth/useAuth'
 import { useChatPanel } from '../../contexts/ChatPanelContext'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useSidebar } from './SidebarContext'
 import { SidebarItem } from './SidebarItem'
 import { SidebarAgentList } from './SidebarAgentList'
@@ -20,16 +21,28 @@ export interface SidebarProps {
   username?: string
 }
 
+/** Tailwind's md: from there up the sidebar is always shown (md:translate-x-0); below it, it's the phone's drawer. */
+const MD_UP = '(min-width: 768px)'
+
 export function Sidebar({ showLogout = true, username }: SidebarProps) {
-  const { collapsed, mobileOpen, setMobileOpen } = useSidebar()
+  const { collapsed, mobileOpen, setMobileOpen, focusMenuButton } = useSidebar()
   const auth = useAuth()
   const [changingPassword, setChangingPassword] = useState(false)
   const { open: openChat, registerChatButton } = useChatPanel()
+  const asideRef = useRef<HTMLElement>(null)
+  const shown = useMediaQuery(MD_UP) || mobileOpen
 
   // The same list as the Decisions page and Home's Decide tab: proposals count one each
   const pendingCount = useDecisionCount()
 
   const sidebarWidth = collapsed ? 'w-14' : 'w-60'
+
+  // Not shown, the sidebar is inert, so focus can't stay in it: when the drawer closes (a link in it closes it
+  // as it goes) or the window narrows below md with focus in the sidebar, focus goes to the menu button that
+  // opens the drawer (SidebarContext's one rule for focus that belongs in the closed drawer).
+  useLayoutEffect(() => {
+    if (!shown && asideRef.current?.contains(document.activeElement)) focusMenuButton()
+  }, [shown, focusMenuButton])
 
   return (
     <>
@@ -41,7 +54,12 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
         />
       )}
 
+      {/* Below md, the closed drawer slides off the screen and is inert: out of the tab order and the screen
+          reader's reading. From md up it's always shown. As in the chat panel, '' sets inert and undefined
+          removes it (React 18). */}
       <aside
+        ref={asideRef}
+        inert={shown ? undefined : ''}
         data-print="hide"
         aria-label="Main navigation"
         className={`fixed top-10 left-0 bottom-0 z-40 bg-[var(--color-sidebar-bg,#ffffff)] border-r border-[var(--color-border-primary,theme(colors.surface.200))] flex flex-col transition-all duration-200 ${
@@ -76,7 +94,7 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
                 ref={registerChatButton}
                 onClick={() => openChat()}
                 className="w-full p-2 rounded-lg text-surface-500 hover:text-primary-600 hover:bg-primary-50 transition-colors flex items-center justify-center"
-                aria-label="Open chat"
+                aria-label="Ask Agent"
               >
                 <MessageSquare className="w-4 h-4" />
               </button>
