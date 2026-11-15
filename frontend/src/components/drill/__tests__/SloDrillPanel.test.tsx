@@ -471,7 +471,7 @@ describe('the same panel in other cases', () => {
               operation: 'GET /search',
               entry: 'served',
               tab: 'slow',
-              min_duration: 304.4370214406966,
+              min_duration: 300,
               from: iso(from),
               to: iso(from + Q),
             },
@@ -498,8 +498,9 @@ describe('the same panel in other cases', () => {
       // No By status for latency
       expect(api.callsTo('GET /api/slos/:id/bad-requests')[0]?.query.get('group')).toBeNull()
       const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+      // The SLO's own threshold, as the link gives it: the number its user set, not the edge the cells count above
       expect(traces.searchParams.get('tab')).toBe('slow')
-      expect(traces.searchParams.get('min_duration')).toBe('304.4370214406966')
+      expect(traces.searchParams.get('min_duration')).toBe('300')
     })
 
     it('shows an empty band at 0, keeping its shape', async () => {

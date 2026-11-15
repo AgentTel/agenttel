@@ -129,7 +129,9 @@ class DrillStatusGroups(BaseModel):
 
 class TracesLink(BaseModel):
     """The Traces page's URL parameters for the list's own population: Open in Traces. It never promises
-    the count, since the Traces tabs list at most 100."""
+    the count, since the Traces tabs list at most 100. A latency SLO's slow tab asks from the SLO's own
+    threshold, so it can also hold the requests just over it that the threshold's histogram bucket counts
+    as under."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -137,7 +139,10 @@ class TracesLink(BaseModel):
     operation: str | None  # None: the whole service, as the all tab always is (it keeps no operation)
     entry: Literal["served"] | None  # served: only the requests the service served (its entry spans)
     tab: Literal["all", "errors", "slow"]  # all: a service chart's list of every request (match=all)
-    min_duration: float | None  # the slow tab's histogram edge, at full precision
+    # The slow tab's threshold: a latency SLO's own, as its user set it (300 for 300 ms), though its list counts
+    # above the top of that histogram bucket (304.437); a service chart's, the top of its p99's bucket at full
+    # precision, as its list counts
+    min_duration: float | None
     from_: datetime = Field(alias="from")  # where the list reads: the selection's start, or traces.held_from
     to: datetime  # where it stops: the end of to's minute or hour, never past the chart's as_of
 

@@ -35,7 +35,6 @@ from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.slo.drill import link_to
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
-    histogram,
     telemetry_store,
 )
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
@@ -290,7 +289,7 @@ async def test_nothing_bad_reads_no_stored_spans(client, memory_telemetry_store,
 async def test_a_latency_slos_slow_requests_come_slowest_first(client, memory_telemetry_store, clock, weight, reasons):
     """Slow is over the top of the threshold's histogram bucket, as the bar counts it: 302 ms isn't listed at
     300 ms. The 20 slowest are the list, however their weights guide the read. Open in Traces goes to the slow
-    tab at that edge, at full precision."""
+    tab at the SLO's own threshold, the number its user set, not that edge."""
     slo = await _slo(SloType.LATENCY, 300.0)
     start = _quarter(clock)
     slow = [
@@ -313,10 +312,8 @@ async def test_a_latency_slos_slow_requests_come_slowest_first(client, memory_te
     assert data["limited_by"] == reasons
     assert _ids(data) == [s.span_id for s in sorted(slow, key=lambda s: s.duration_ms, reverse=True)[:20]]
     assert meta["has_more"] is True
-    edge = histogram.bucket_upper(histogram.bucket_index(300.0))
     assert data["traces_link"]["tab"] == "slow"
-    assert data["traces_link"]["min_duration"] == edge
-    assert "304.4370214406966" in resp.text  # every digit the edge has
+    assert data["traces_link"]["min_duration"] == 300.0
 
 
 async def test_failed_requests_can_come_slowest_first(client, memory_telemetry_store, clock):

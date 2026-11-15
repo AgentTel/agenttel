@@ -59,7 +59,8 @@ export function readTracesView(params: URLSearchParams): TracesView {
 
 /**
  * Writes the view into `params` after what they already hold (the range), leaving out what's at its default
- * or doesn't apply to its tab, and returns them. The threshold keeps its full precision ("304.4370214406966").
+ * or doesn't apply to its tab, and returns them. The threshold keeps the precision the link gave it: a latency
+ * SLO's as its user set it ("1.27"), a service chart's in full ("304.4370214406966").
  */
 export function writeTracesView(params: URLSearchParams, view: TracesView): URLSearchParams {
   const spans = filtersSpans(view.tab)

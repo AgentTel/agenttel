@@ -67,7 +67,8 @@ def _bucket(spans: list[SpanRecord]) -> SliBucket:
 def test_a_300_ms_slo_lists_requests_slower_than_its_thresholds_bucket():
     slo = _slo(SloType.LATENCY, 300.0)
     bad = bad_spans(slo)
-    assert bad == BadSpans(over_bucket=bucket_index(300.0))
+    assert bad == BadSpans(threshold_ms=300.0)
+    assert bad.over_bucket == bucket_index(300.0)
     assert bad.slow_over_ms == TOP_OF_300
     assert round(bad.slow_over_ms, 3) == 304.437
 

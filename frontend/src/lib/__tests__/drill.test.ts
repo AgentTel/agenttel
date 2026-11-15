@@ -284,12 +284,12 @@ describe('Open in Traces', () => {
     )
   })
 
-  it('and on the slow tab at the histogram’s edge, at full precision', () => {
+  it('and on the slow tab at the SLO’s own threshold, as the link gives it', () => {
     const href = new URL(
-      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 304.4370214406966, from: 'a', to: 'b' }),
+      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 300, from: 'a', to: 'b' }),
       'http://x',
     )
-    expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'search', tab: 'slow', min_duration: '304.4370214406966', from: 'a', to: 'b' })
+    expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'search', tab: 'slow', min_duration: '300', from: 'a', to: 'b' })
   })
 
   it('and on the all tab for a list of every request, which names no operation', () => {

@@ -446,14 +446,14 @@ describe('Open in Traces', () => {
     expect(where()).toBe(href)
   })
 
-  it('lands on the slow tab at the histogram’s edge, at full precision', async () => {
-    renderAt(tracesHref({ ...ERRORS, operation: null, tab: 'slow', min_duration: 304.4370214406966 }))
-    const asks = await asked('/api/traces/slow', { min_duration_ms: '304.4370214406966', service_name: 'checkout', entry: 'served' })
+  it('lands on the slow tab at the SLO’s own threshold, the number its user set', async () => {
+    renderAt(tracesHref({ ...ERRORS, operation: null, tab: 'slow', min_duration: 800 }))
+    const asks = await asked('/api/traces/slow', { min_duration_ms: '800', service_name: 'checkout', entry: 'served' })
     expect(asks).not.toHaveProperty('operation')
-    expect(screen.getByText('Min Duration: 304 ms')).toBeInTheDocument()
+    expect(screen.getByText('Min Duration: 800 ms')).toBeInTheDocument()
     expect(operationFilter()).toBeNull()
     expect(screen.getByText(SERVED)).toBeInTheDocument()
-    expect(where()).toBe(`/traces?${RANGE}&tab=slow&service=checkout&entry=served&min_duration=304.4370214406966`)
+    expect(where()).toBe(`/traces?${RANGE}&tab=slow&service=checkout&entry=served&min_duration=800`)
   })
 
   it('takes a bucket still filling up, whose list ends at the chart’s as_of, as the link gives it', async () => {

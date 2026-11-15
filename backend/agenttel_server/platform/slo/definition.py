@@ -72,10 +72,17 @@ class BadSpans:
     Availability: the failed ones. Latency: those in a histogram bucket above ``over_bucket``, the
     one holding the threshold, so a 300 ms SLO's slow spans are slower than 304.437 ms, as its bars
     count them. Which of a key's spans count at all is the read's ``sli_set``, not this.
+    ``threshold_ms`` is the threshold itself, the number its user set, for whatever asks by that number
+    rather than counts (Open in Traces' slow tab); the bucket is read from it, so the two always agree.
     """
 
     errors_only: bool = False
-    over_bucket: int | None = None  # a histogram bucket above this one is slow
+    threshold_ms: float | None = None  # the latency SLO's threshold as it was set: 300 for 300 ms
+
+    @property
+    def over_bucket(self) -> int | None:
+        """The histogram bucket holding the threshold: a bucket above this one is slow. None: no threshold."""
+        return None if self.threshold_ms is None else bucket_index(self.threshold_ms)
 
     @property
     def slow_over_ms(self) -> float | None:
@@ -96,7 +103,7 @@ def bad_spans(slo: SloDefinition) -> BadSpans | None:
         return BadSpans(errors_only=True)
     if slo.slo_type == SloType.LATENCY:
         threshold = _latency_threshold(slo)
-        return None if threshold is None else BadSpans(over_bucket=bucket_index(threshold))
+        return None if threshold is None else BadSpans(threshold_ms=threshold)
     raise ValueError(f"Unknown SLO type: {slo.slo_type}")
 
 

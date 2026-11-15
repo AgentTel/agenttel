@@ -3,7 +3,8 @@
     GET /bad-requests ──▶ the stored requests a selection of an SLO chart's bars counts, and traces_link
          │  service, operation, entry, from, to; tab, and on the slow tab min_duration
          ▼
-    GET /traces/errors or /traces/slow ──▶ the same spans, in the same order
+    GET /traces/errors or /traces/slow ──▶ the same spans, in the same order; the slow tab, from the SLO's
+                                           own threshold, also those its histogram bucket counts as under
 
 ``operation`` keeps one operation of ``service_name``. ``entry=served`` keeps what a served key's SLI counts:
 SERVER, CONSUMER and unknown-kind spans and INTERNAL roots, never a call out or an INTERNAL child. The lists
@@ -112,8 +113,10 @@ async def test_open_in_traces_lists_what_the_drill_lists(client, store, clock, s
     """A settled bucket of the 24-hour chart, everything held. Its bars count what checkout served: entry spans
     and an INTERNAL root, of the SLO's operation or of every one. A call out, an INTERNAL child, another
     service's operation of the same name and requests either side of the bucket aren't counted, so neither
-    list has them. The tab holds the drill's spans in its order, a page of 20 and the whole of them. (A
-    latency SLO is always an operation's: one saved on a whole service can't be measured.)"""
+    list has them. The tab holds the drill's spans in its order, a page of 20 and the whole of them; the
+    latency SLO's slow tab, asking from its own 300 ms, also holds the 302 and 304 ms requests its histogram
+    bucket counts as under it. (A latency SLO is always an operation's: one saved on a whole service can't be
+    measured.)"""
     slo = await _slo(slo_type, operation)
     start = floor_to(clock.at, QUARTER) - 4 * QUARTER
     payments = [
@@ -147,7 +150,18 @@ async def test_open_in_traces_lists_what_the_drill_lists(client, store, clock, s
     link = whole["traces_link"]
     assert (link["service"], link["operation"], link["entry"]) == (SERVICE, operation, "served")
     assert link["tab"] == ("slow" if slo_type == SloType.LATENCY else "errors")
-    assert _ids(await _open_in_traces(client, link, 100)) == _ids(whole["spans"])
+    opened = await _open_in_traces(client, link, 100)
+    if slo_type == SloType.LATENCY:
+        # The slow tab asks from the SLO's own 300 ms, the number its user set, so it also holds the 302 and
+        # 304 ms requests, which the bars count as under it (in its histogram bucket): the drill's are the rest
+        assert link["min_duration"] == THRESHOLD_MS
+        listed = set(_ids(whole["spans"]))
+        assert [row["span_id"] for row in opened if row["span_id"] in listed] == _ids(whole["spans"])
+        assert sorted(row["duration_ms"] for row in opened if row["span_id"] not in listed) == [302.0] * 8 + [304.0] * 8
+    else:
+        assert link["min_duration"] is None
+        assert _ids(opened) == _ids(whole["spans"])
+    # The slowest 20 are all well over the bucket, so a page of 20 is the drill's on either list
     assert _ids(await _open_in_traces(client, first["traces_link"], 20)) == _ids(first["spans"])
 
 

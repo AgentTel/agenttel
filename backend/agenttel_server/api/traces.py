@@ -280,8 +280,10 @@ async def list_slow_traces(
     ``operation``s, and with ``entry=served`` only the requests it served.
 
     Over ``from`` and ``to`` when given, otherwise the recent ones (see ``_recent``). Open in Traces
-    sends a latency SLO's histogram edge at full precision, so this ``>=`` differs from its bars' ``>``
-    only on a span of exactly that duration.
+    sends a latency SLO's own threshold, as its user set it, so this lists from there: it can also hold the
+    few spans just over it that the SLO's bars, counting above the top of that histogram bucket, count as
+    under. A service chart's link sends the top of its p99's bucket at full precision, so there this ``>=``
+    differs from its list's ``>`` only on a span of exactly that duration.
     """
     query = SpanQuery(**key, min_duration_ms=min_duration_ms, order=SpanOrder.SLOWEST, limit=limit)
     return {"data": await _spans(query, time_range), "error": None}

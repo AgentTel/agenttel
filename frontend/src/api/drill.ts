@@ -166,7 +166,11 @@ export interface DrillTracesLink {
   entry: 'served' | null
   /** all: a service chart's list of every request (match=all), which names no operation. */
   tab: 'all' | 'errors' | 'slow'
-  /** The histogram edge, at full precision, on the slow tab. */
+  /**
+   * The slow tab's threshold: a latency SLO's own, as its user set it (300 for 300 ms), though its list counts above
+   * the top of that histogram bucket (`rule.slow_over_ms`, 304.437), so the tab can also hold the few requests in
+   * between; a service chart's, the top of its p99's histogram bucket at full precision.
+   */
   min_duration: number | null
   /** The list's start: the selection's, or `traces.held_from` when that's later. */
   from: string

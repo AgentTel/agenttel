@@ -232,6 +232,8 @@ export function spanEnds(from: number, to: number): [string, string] {
  * at the traces still held and reaches back at most the 7 days the Traces page lists, and a bucket still filling
  * up's ends at the chart's as_of. Nothing here rebuilds it. Only an as_of further past this browser's clock than
  * the page takes, on a browser behind the server by more than that, ends the link at the browser's now (tracesPath).
+ * The slow tab's threshold is the link's too: a latency SLO's own, as its user set it ("Min Duration: 800 ms"),
+ * not the histogram edge the list counts above.
  */
 export function tracesHref(link: DrillTracesLink): string {
   const view: Partial<TracesView> = { tab: link.tab, service: link.service, operation: link.operation ?? '', entry: link.entry }

@@ -435,16 +435,19 @@ async def list_stored(tenant_id: str, query: SpanQuery, guided: SpanQuery, *, no
 def _traces_link(
     key: OperationKey, pin: Pin, window: tuple[datetime, datetime] | None, sli_set: SliSet, bad: BadSpans | None,
 ) -> TracesLink:
-    """Open in Traces on the list's own population: the errors tab, or the slow tab over the top of the
-    threshold's histogram bucket at full precision, so its >= differs from the bars' > only at exact
-    equality, from where the list reads (``link_from``). An SLO that can't be measured counts nothing bad,
-    and the panel offers no link for it."""
+    """Open in Traces on the list's own population, from where the list reads (``link_from``): the errors
+    tab, or the slow tab at the SLO's own threshold, the number its user set ("Min Duration: 800 ms"), not
+    the top of its histogram bucket (806.9) that the bars and the list count above. So the slow tab can
+    also hold the few requests just over the threshold that its bucket counts as under it, which the
+    SLO page's precision note explains. An SLO that can't be measured counts nothing bad, and the panel
+    offers no link for it."""
+    threshold = bad.threshold_ms if bad is not None else None
     return TracesLink(
         service=key.service_name,
         operation=key.operation_name,
         entry="served" if sli_set == SliSet.SERVED else None,
-        tab="slow" if bad is not None and bad.over_bucket is not None else "errors",
-        min_duration=bad.slow_over_ms if bad is not None else None,
+        tab="slow" if threshold is not None else "errors",
+        min_duration=threshold,
         from_=link_from(pin, window),
         to=link_to(pin),
     )
