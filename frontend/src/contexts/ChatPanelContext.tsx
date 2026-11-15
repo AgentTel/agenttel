@@ -12,7 +12,14 @@ export interface ChatPanelPageContext {
 export interface ChatPanelContextValue {
   isOpen: boolean
   context: ChatPanelPageContext | null
-  open: (ctx?: ChatPanelPageContext) => void
+  /**
+   * Opens the panel, and its question box takes focus. Open already, the panel stays as it is, unless `refocus`
+   * asks for it again: then it's opened again, focus and all. The phone drawer's Ask Agent does, as it closes the
+   * drawer over the open panel.
+   */
+  open: (ctx?: ChatPanelPageContext, options?: { refocus?: boolean }) => void
+  /** Goes up by one each time an opener asks for the open panel again (`refocus`). */
+  focusRequest: number
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
   /**
@@ -31,12 +38,14 @@ const STORAGE_KEY = 'agenttel_chat_open'
 export function ChatPanelProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(() => localStorage.getItem(STORAGE_KEY) === 'true')
   const [context, setContextRaw] = useState<ChatPanelPageContext | null>(null)
+  const [focusRequest, setFocusRequest] = useState(0)
   const chatButtonRef = useRef<HTMLButtonElement | null>(null)
 
-  const open = useCallback((ctx?: ChatPanelPageContext) => {
+  const open = useCallback((ctx?: ChatPanelPageContext, options?: { refocus?: boolean }) => {
     setIsOpen(true)
     localStorage.setItem(STORAGE_KEY, 'true')
     if (ctx) setContextRaw(ctx)
+    if (options?.refocus) setFocusRequest(n => n + 1)
   }, [])
 
   const close = useCallback(() => {
@@ -56,8 +65,8 @@ export function ChatPanelProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<ChatPanelContextValue>(
-    () => ({ isOpen, context, open, close, setContext, registerChatButton, chatButtonRef }),
-    [isOpen, context, open, close, setContext, registerChatButton],
+    () => ({ isOpen, context, open, focusRequest, close, setContext, registerChatButton, chatButtonRef }),
+    [isOpen, context, open, focusRequest, close, setContext, registerChatButton],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>

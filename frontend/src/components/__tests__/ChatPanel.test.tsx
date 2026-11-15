@@ -236,7 +236,7 @@ function PageButton({ inert }: { inert?: boolean }) {
  */
 function MenuButton({ hidden }: { hidden?: boolean }) {
   const { menuButtonRef } = useSidebar()
-  return <button ref={menuButtonRef} hidden={hidden} aria-label="Open navigation" />
+  return <button ref={menuButtonRef} hidden={hidden} aria-label="Main navigation" />
 }
 
 interface AppProps { sidebar?: SidebarProps; menu?: 'shown' | 'hidden'; palette?: boolean; page?: 'shown' | 'inert' | 'gone' }
@@ -373,7 +373,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     renderApp({ sidebar: { inert: true }, menu: 'shown' })
     await questionBoxHasFocus()
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
-    expect(screen.getByRole('button', { name: 'Open navigation' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Main navigation' })).toHaveFocus()
   })
 
   it("sends focus on to the menu button when the drawer's Ask Agent opened it and the drawer has closed since", async () => {
@@ -386,7 +386,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     await user.keyboard(SHORTCUT)
     expect(textarea.closest('[inert]')).not.toBeNull()
     expect(opener).not.toHaveFocus()
-    expect(screen.getByRole('button', { name: 'Open navigation' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Main navigation' })).toHaveFocus()
   })
 
   it("skips the menu button when it can't take focus (from md up it isn't rendered), and focus goes to the page body", async () => {

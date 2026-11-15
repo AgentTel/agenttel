@@ -97,10 +97,10 @@ function resize(wide: boolean) {
   })
 }
 
-/** The top bar's menu button, wired as TopBar wires it: it opens the drawer, and focus comes back to it. */
+/** The top bar's menu button, wired as TopBar wires it: it opens and closes the drawer, and focus comes back to it. */
 function MenuButton() {
-  const { setMobileOpen, menuButtonRef } = useSidebar()
-  return <button ref={menuButtonRef} onClick={() => setMobileOpen(true)} aria-label="Open navigation" />
+  const { mobileOpen, setMobileOpen, menuButtonRef } = useSidebar()
+  return <button ref={menuButtonRef} onClick={() => setMobileOpen(!mobileOpen)} aria-label="Main navigation" aria-expanded={mobileOpen} />
 }
 
 /** The app around the sidebar: the menu button before it, as the top bar is, and a page control after. */
@@ -118,7 +118,7 @@ function renderApp() {
   )
   return {
     aside: screen.getByRole('complementary', { name: 'Main navigation' }),
-    menu: screen.getByRole('button', { name: 'Open navigation' }),
+    menu: screen.getByRole('button', { name: 'Main navigation' }),
     overlay: () => container.querySelector<HTMLElement>('div.fixed.inset-0'),
   }
 }

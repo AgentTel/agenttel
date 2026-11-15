@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { TooltipProvider } from '../../Tooltip'
-import { SidebarProvider, useSidebar } from '../SidebarContext'
+import { SIDEBAR_ID, SidebarProvider, useSidebar } from '../SidebarContext'
 import { PageTitleProvider } from '../PageTitleContext'
 import { TopBar } from '../TopBar'
 
@@ -104,11 +104,18 @@ describe('TopBar', () => {
     expect(screen.queryByRole('button', { name: /Rules mode|LLM paused/ })).not.toBeInTheDocument()
   })
 
-  it('opens the drawer from its menu button, the one the drawer sends focus back to as it closes', async () => {
+  // A disclosure: named as the drawer is, it says whether that's open and which element it is
+  it('opens and closes the drawer from its menu button, the one the drawer sends focus back to as it closes', async () => {
     renderAt('/')
-    const menu = screen.getByRole('button', { name: 'Open navigation' })
+    const menu = screen.getByRole('button', { name: 'Main navigation' })
     expect(sidebar?.menuButtonRef.current).toBe(menu)
+    expect(menu).toHaveAttribute('aria-controls', SIDEBAR_ID)
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
     await userEvent.click(menu)
     expect(sidebar?.mobileOpen).toBe(true)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    await userEvent.click(menu)
+    expect(sidebar?.mobileOpen).toBe(false)
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
   })
 })

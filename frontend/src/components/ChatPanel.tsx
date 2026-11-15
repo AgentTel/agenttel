@@ -28,6 +28,11 @@ export interface ChatPanelProps {
    * menu button that opens the drawer and says whether it took it. SidebarContext's, which is stable.
    */
   focusMenuButton?: () => boolean
+  /**
+   * Goes up when an opener asks for the open panel again (ChatPanelContext's `refocus`): it's opened again, so what
+   * has focus then is its opener and its question box takes focus.
+   */
+  focusRequest?: number
 }
 
 function getContextLabel(context?: ChatPanelContext): string {
@@ -40,7 +45,7 @@ function getContextLabel(context?: ChatPanelContext): string {
   return 'General'
 }
 
-export function ChatPanel({ isOpen, onClose, context, className = '', chatButtonRef, focusMenuButton }: ChatPanelProps) {
+export function ChatPanel({ isOpen, onClose, context, className = '', chatButtonRef, focusMenuButton, focusRequest }: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
   const navigate = useNavigate()
@@ -49,7 +54,7 @@ export function ChatPanel({ isOpen, onClose, context, className = '', chatButton
   const panelRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  // What had focus when the panel opened: focus goes back there when the panel closes
+  // What had focus when the panel opened, or was asked for again: focus goes back there when the panel closes
   const openerRef = useRef<HTMLElement | null>(null)
 
   const host = useMemo<ChatHost>(() => ({ addMessage, setBusy: setExtensionBusy }), [addMessage])
@@ -77,13 +82,14 @@ export function ChatPanel({ isOpen, onClose, context, className = '', chatButton
     // Nothing outside took it. A browser moves focus off an inert element only at its next paint, and WebKit
     // keeps the question box's caret even then, so typing still lands in the closed panel: the panel lets go now.
     if (active instanceof HTMLElement) active.blur()
-  }, [isOpen, chatButtonRef, focusMenuButton])
+  }, [isOpen, focusRequest, chatButtonRef, focusMenuButton])
 
+  // Opened, or asked for again, it puts focus in its question box
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 200)
     }
-  }, [isOpen])
+  }, [isOpen, focusRequest])
 
   const handleSend = useCallback(() => {
     const trimmed = input.trim()
