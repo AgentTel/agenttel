@@ -10,8 +10,9 @@ import type { SloBreakdown } from '@/api/drill'
 import { sloTitle } from '@/components/slo/sloText'
 import type { PageDeploys } from '@/hooks/useDrillContext'
 import { RAW_READ_WAIT_MS } from '@/hooks/useSloDrill'
+import { drillTime } from '@/lib/drill'
 import { selectionLength, selectionText } from '@/ui/timeBuckets'
-import { failed, ok, refused, stubApi, type ApiStub } from '@/test/apiStub'
+import { failed, ok, refused, stubApi, type ApiStub, type StubHandler } from '@/test/apiStub'
 import {
   AS_OF,
   DAY,
@@ -136,6 +137,12 @@ const breakdownRows = (name: string | RegExp) =>
     .map(li => `${li.children[0]?.textContent} ${li.children[2]?.textContent}`)
 const requestLinks = (name: string | RegExp) => within(region(name)).queryAllByRole('link')
 const headings = () => within(panel()).getAllByRole('heading', { level: 3 }).map(h => h.textContent)
+/** Open in Traces, and its link's params. */
+const traces = () => within(panel()).queryByRole('link', { name: 'Open in Traces' })
+const tracesParams = () => {
+  const href = traces()?.getAttribute('href')
+  return href == null ? null : Object.fromEntries(new URL(href, 'http://x').searchParams)
+}
 
 beforeEach(() => {
   api = stubApi()
@@ -1447,7 +1454,8 @@ describe('when the stored traces can’t reach every request', () => {
     expect(await screen.findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
     expect(within(region('By status')).getByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
     expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
-    expect(within(panel()).queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
+    // Open in Traces stays, from the selection's own start, as for a list nothing cut short
+    expect(tracesParams()).toMatchObject({ from: drillTime(from), to: drillTime(to), tab: 'errors' })
   })
 
   it('a list that fails otherwise says so in its own place, and Try again reads it again', async () => {
@@ -1505,6 +1513,168 @@ describe('busy or down: each section that can’t read says so in its own place'
     busy = false
     await user.click(within(region('The errors')).getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+  })
+})
+
+describe('Open in Traces, whatever the list’s read is doing', () => {
+  const from = at(12, 14, 30)
+  const to = from + Q
+  /** A read that answers only once it's let go. */
+  const held = () => {
+    let release = () => {}
+    const gate = new Promise<void>(resolve => (release = resolve))
+    return {
+      release,
+      answer: (response: () => ReturnType<typeof ok>) => async () => {
+        await gate
+        return response()
+      },
+    }
+  }
+  /** The list's link, its range as the server writes one: to the second, its as_of as the chart gave it. */
+  const listPage = (overrides: Parameters<typeof requestPage>[0] = {}) =>
+    requestPage({ ...overrides, link: { from: drillTime(from), to: drillTime(to), ...overrides.link } })
+  const UNCUT = { service: 'checkout', operation: 'POST /payments', entry: 'served', tab: 'errors', from: drillTime(from), to: drillTime(to) }
+
+  it('loading, then in and nothing cut it: from the selection’s own start, the same link the list then gives', async () => {
+    const list = held()
+    serveDrill(api, { [from]: { requests: list.answer(() => ok(listPage(), { has_more: true })) } })
+    open({ from, to })
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests'))
+    expect(within(region('The errors')).queryByText(/^Showing/)).not.toBeInTheDocument()
+    const loading = traces()?.getAttribute('href')
+    expect(tracesParams()).toEqual(UNCUT)
+    list.release()
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(traces()?.getAttribute('href')).toBe(loading)
+  })
+
+  it('loading, then in and cut by the traces kept: from where the figures’ traces say the list reads, the same link it then gives', async () => {
+    const list = held()
+    // The server's own time, as both reads write held_from
+    const kept = heldTraces({ cut_by: 'kept', held_from: drillTime(at(12, 14, 38)), partly_expired: true })
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ traces: kept }),
+        requests: list.answer(() => ok(listPage({ limited_by: ['expired_before'], traces: kept, link: { from: drillTime(at(12, 14, 38)) } }))),
+      },
+    })
+    open({ from, to })
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests'))
+    const loading = traces()?.getAttribute('href')
+    expect(tracesParams()).toEqual({ ...UNCUT, from: drillTime(at(12, 14, 38)) })
+    list.release()
+    await screen.findByText(/^Traces are kept for 7/)
+    expect(traces()?.getAttribute('href')).toBe(loading)
+  })
+
+  describe('a drag past the 7 days one list reaches back: never longer than the Traces page lists', () => {
+    // 3 Nov 12:00 to 12 Nov 12:00 on the 30-day chart's 6-hour buckets, read in hours: the list reads its last 7 days
+    const drag = at(3, 12)
+    const end = at(12, 12)
+    const figures = { total: 2_000_000, errors: 4906, bad: 4906, sli: 0.997547, burn_rate: 0.49, p99_ms: 900 }
+    const series = () => chartSeries({ from: iso(at(13, 0) - 30 * DAY), step_seconds: 21_600, resolution_seconds: 3600, buckets: [{ start: iso(drag), ...figures }] })
+    const reach = heldTraces({ kept_days: null, cut_by: 'reach', held_from: drillTime(end - 7 * DAY), partly_expired: true })
+    const READS = { ...UNCUT, from: drillTime(end - 7 * DAY), to: drillTime(end) }
+    const page = () =>
+      ok(requestPage({ from: iso(drag), to: iso(end), matched: 4906, limited_by: ['expired_before'], traces: reach, link: { from: READS.from, to: READS.to } }))
+    const serve = (requests: StubHandler) =>
+      serveDrill(api, {
+        [drag]: {
+          breakdown: breakdown({ from: iso(drag), to: iso(end), figures, by_time: { bar_seconds: 21_600, anchored: 'epoch', bars: [] }, traces: reach }),
+          requests,
+        },
+      })
+    /** How long the link's range is. */
+    const linkLength = () => {
+      const params = tracesParams() as { from: string; to: string }
+      return Date.parse(params.to) - Date.parse(params.from)
+    }
+
+    it('loading, then in: from where the list reads, never the drag’s start, the same link the list then gives', async () => {
+      const list = held()
+      serve(list.answer(page))
+      open({ series: series(), from: drag, to: end })
+      await waitFor(() => expect(cells()[0]).toBe('Errors · 4,906 · of 2,000,000 requests'))
+      expect(tracesParams()).toEqual(READS)
+      expect(linkLength()).toBe(7 * DAY)
+      list.release()
+      await screen.findByText(/^A list covers at most the last 7/)
+      expect(tracesParams()).toEqual(READS)
+    })
+
+    it('refused as too costly: the same, for good', async () => {
+      serve(() => failed(422, 'The read is too costly: narrow it'))
+      open({ series: series(), from: drag, to: end })
+      expect(await screen.findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
+      expect(tracesParams()).toEqual(READS)
+      expect(linkLength()).toBe(7 * DAY)
+    })
+  })
+
+  it('a list that failed: from the selection’s own start, until Try again reads it', async () => {
+    let down = true
+    serveDrill(api, { [from]: { requests: () => (down ? refused(404, 'Not found') : ok(listPage({ link: { from: '2026-11-12T14:31:00Z' } }))) } })
+    const user = userEvent.setup()
+    open({ from, to })
+    await within(await findRegion('The errors')).findByRole('button', { name: 'Try again' })
+    expect(tracesParams()).toEqual(UNCUT)
+    down = false
+    await user.click(within(region('The errors')).getByRole('button', { name: 'Try again' }))
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(tracesParams()).toEqual({ ...UNCUT, from: '2026-11-12T14:31:00Z' })
+  })
+
+  it('none before the figures, as for the list’s own section: they say whether there’s anything to open, and which requests the SLO counts', async () => {
+    const figures = held()
+    serveDrill(api, { [from]: { breakdown: figures.answer(() => ok(breakdown())), requests: () => new Promise(() => {}) } })
+    open({ from, to })
+    await findRegion('The errors')
+    expect(traces()).toBeNull()
+    figures.release()
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests'))
+    expect(tracesParams()).toEqual(UNCUT)
+  })
+
+  it('none on an old bucket the chart drew with errors whose traces expired, before its figures are in as after: it never shows only to go', async () => {
+    const old = at(3, 12)
+    const series = chartSeries({
+      from: iso(at(13, 0) - 30 * DAY),
+      step_seconds: 21_600,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(old), total: 41_880, errors: 1146, bad: 1146, sli: 0.97264, burn_rate: 5.4728, p99_ms: 900 }],
+    })
+    const expired = heldTraces({ cut_by: 'kept', expired: true })
+    const figures = held()
+    serveDrill(api, {
+      [old]: {
+        breakdown: figures.answer(() =>
+          ok(breakdown({ from: iso(old), to: iso(old + 6 * HOUR), figures: { total: 41_880, errors: 1146, bad: 1146, sli: 0.97264, burn_rate: 5.4728, p99_ms: 900 }, traces: expired })),
+        ),
+        requests: () => new Promise(() => {}),
+      },
+    })
+    open({ series, from: old, to: old + 6 * HOUR })
+    await findRegion('The errors')
+    expect(traces()).toBeNull()
+    figures.release()
+    await screen.findByText("Traces are kept for 7 days, so these errors can't be listed. The counts above still hold.")
+    expect(traces()).toBeNull()
+  })
+
+  it('none on a bucket the chart drew with nothing bad, before its figures are in as after', async () => {
+    const quiet = at(12, 10)
+    const figures = held()
+    serveDrill(api, {
+      [quiet]: {
+        breakdown: figures.answer(() => ok(breakdown({ from: iso(quiet), to: iso(quiet + Q), figures: { total: 1790, errors: 0, bad: 0, sli: 1, burn_rate: 0, p99_ms: 250 } }))),
+      },
+    })
+    open({ from: quiet, to: quiet + Q })
+    expect(traces()).toBeNull()
+    figures.release()
+    expect(await screen.findByText('No errors in this bucket.')).toBeInTheDocument()
+    expect(traces()).toBeNull()
   })
 })
 

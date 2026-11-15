@@ -4,7 +4,7 @@
  * rule for when two counts are the same.
  */
 import dayjs from 'dayjs'
-import type { SloSeries } from '@/api/client'
+import type { SloInfo, SloSeries } from '@/api/client'
 import type { ChartPin, DrillListCut, DrillTraces, DrillTracesLink } from '@/api/drill'
 import type { ChartBucket } from '@/ui/timeBuckets'
 import { bucketsIn, spansDays } from '@/ui/timeBuckets'
@@ -244,4 +244,35 @@ export function tracesHref(link: DrillTracesLink): string {
   const view: Partial<TracesView> = { tab: link.tab, service: link.service, operation: link.operation ?? '', entry: link.entry }
   if (link.min_duration != null) view.minDuration = link.min_duration
   return tracesPath(view, { from: link.from, to: link.to })
+}
+
+/**
+ * The link the server gives the selection's request list (platform/slo/drill.py's _traces_link), for Open in Traces
+ * while the list is still being read or its read failed, from what the breakdown already says: the SLO's service and
+ * operation, its served requests when it counts those (`sliSet`, the breakdown's rule), and the errors tab, or a
+ * latency SLO's slow tab at its own threshold. It runs from where the list reads (link_from): the selection's start,
+ * or the first minute of the traces still held when that's later (`traces.held_from`, the breakdown's, from the same
+ * traces_held as the list's), so it never asks the Traces page for more than the 7 days one list reaches back. It
+ * ends where the list stops reading (link_to): the end of `to`'s minute or hour, never past the chart's as_of, which
+ * then ends it as the chart gave it. Once the list is in, Open in Traces takes the list's own link (tracesHref): the
+ * same, but for a minute the traces kept may have moved on between the two reads.
+ */
+export function listTracesLink(
+  slo: Pick<SloInfo, 'service_name' | 'operation_name' | 'slo_type' | 'threshold_ms'>,
+  pin: ChartPin,
+  traces: Pick<DrillTraces, 'held_from'>,
+  sliSet: 'served' | 'all',
+): DrillTracesLink {
+  const resolution = pin.resolution * 1000
+  const end = Math.ceil(Date.parse(pin.to) / resolution) * resolution
+  const threshold = slo.slo_type === 'latency' ? slo.threshold_ms : null
+  return {
+    service: slo.service_name,
+    operation: slo.operation_name || null,
+    entry: sliSet === 'served' ? 'served' : null,
+    tab: threshold != null ? 'slow' : 'errors',
+    min_duration: threshold,
+    from: Date.parse(traces.held_from) > Date.parse(pin.from) ? traces.held_from : pin.from,
+    to: Date.parse(pin.as_of) < end ? pin.as_of : drillTime(end),
+  }
 }

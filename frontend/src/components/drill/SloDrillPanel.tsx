@@ -1,5 +1,5 @@
 import { useSloDrill, type SloDrillInput } from '@/hooks/useSloDrill'
-import { tracesHref } from '@/lib/drill'
+import { listTracesLink, tracesHref } from '@/lib/drill'
 import { DrillPanel, type DrillPanelProps } from './DrillPanel'
 import { Activity, Changes } from './sections/Activity'
 import { Breakdown } from './sections/Breakdown'
@@ -19,10 +19,15 @@ export type SloDrillPanelProps = SloDrillInput & {
 export function SloDrillPanel({ panel, ...input }: SloDrillPanelProps) {
   const drill = useSloDrill(input)
   const { slo } = input
-  const figures = drill.breakdown.data?.figures
+  const b = drill.breakdown.data
   const page = drill.requests.query.data?.page
-  // Open in Traces lands on the list's own population, where it reads; there's none to open with nothing bad, or nothing kept
-  const href = figures && figures.bad > 0 && page && !page.traces.expired ? tracesHref(page.traces_link) : null
+  // Open in Traces lands on the list's own population, whatever the list's read is doing: where the list reads once it's
+  // in, and while it's read or when its read failed, where the figures' traces say it reads, as the server gives it. As
+  // the list's own section, it waits for the figures: there's none to open with nothing bad, or nothing kept
+  const href =
+    b && b.figures.bad > 0 && !(b.traces.expired || page?.traces.expired)
+      ? tracesHref(page ? page.traces_link : listTracesLink(slo, drill.pin, b.traces, b.rule.sli_set))
+      : null
 
   return (
     <DrillPanel {...panel} tracesHref={href}>

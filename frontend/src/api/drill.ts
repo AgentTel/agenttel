@@ -158,8 +158,10 @@ export type DrillLimit = 'expired' | 'expired_before' | 'uncounted' | 'capped' |
 
 /**
  * The Traces page's URL params for the list's own population (lib/traces-url.ts reads the same names). `from` and
- * `to` are where the list reads, so Open in Traces takes them as they are: never rebuilt from the pin. Only a `to`
- * further past the browser's clock than the Traces page takes is cut, at the browser's now (lib/traces-url.ts).
+ * `to` are where the list reads, so Open in Traces takes them as they are. Only a `to` further past the browser's
+ * clock than the Traces page takes is cut, at the browser's now (lib/traces-url.ts). Until the list is in, or when its
+ * read fails, Open in Traces has the same link built from the breakdown's traces and rule (lib/drill.ts's
+ * listTracesLink).
  */
 export interface DrillTracesLink {
   service: string

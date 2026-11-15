@@ -14,6 +14,7 @@ import {
   drillTime,
   listCut,
   listStartText,
+  listTracesLink,
   moveSelection,
   pickedBars,
   readDrill,
@@ -342,6 +343,69 @@ describe('Open in Traces', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('before the list is in: the link the server gives its list, from the breakdown', () => {
+    // The links the backend's own tests give, as its API serializes them (tests/test_slo_bad_requests.py, and
+    // tests/test_drill_plan.py's held_traces, raw_window and raw_end, which link_from and link_to are): checkout's
+    // POST /payments availability SLO, which counts what it served, and a 300 ms latency SLO, against a chart read
+    // at 16:02:13.418, on an install keeping traces 7 days, so held from 5 Nov 16:08
+    const AS_OF = '2026-11-12T16:02:13.418000Z'
+    const HELD = { held_from: '2026-11-05T16:08:00Z' }
+    const payments = { service_name: 'checkout', operation_name: 'POST /payments', slo_type: 'availability', threshold_ms: null } as const
+    const pin = (from: string, to: string, step = 900, resolution = 60) => ({ from, to, step, resolution, as_of: AS_OF })
+    const same = (built: Parameters<typeof tracesHref>[0], served: Parameters<typeof tracesHref>[0]) => {
+      expect(built).toEqual(served)
+      expect(tracesHref(built)).toBe(tracesHref(served))
+    }
+    const days = (link: { from: string; to: string }) => (Date.parse(link.to) - Date.parse(link.from)) / 86_400_000
+
+    it('a closed bucket inside the traces held: its own start and end (test_every_request_the_bar_counts_is_listed_newest_first_and_by_status)', () => {
+      same(listTracesLink(payments, pin('2026-11-12T14:30:00Z', '2026-11-12T14:45:00Z'), HELD, 'served'), {
+        service: 'checkout', operation: 'POST /payments', entry: 'served', tab: 'errors', min_duration: null,
+        from: '2026-11-12T14:30:00Z', to: '2026-11-12T14:45:00Z',
+      })
+    })
+
+    it('starts where the list reads when the traces held start later: never more than the 7 days one list reaches back (test_a_list_says_which_limit_starts_it_late, test_open_in_traces_over_a_drag_past_7_days_opens_the_days_the_list_reads)', () => {
+      // A 10-day drag of the 30-day chart: the traces kept start the list, or on an install keeping 30 days, the reach
+      const tenDays = pin('2026-11-02T12:00:00Z', '2026-11-12T12:00:00Z', 21_600, 3600)
+      const kept = listTracesLink(payments, tenDays, HELD, 'served')
+      const reach = listTracesLink(payments, tenDays, { held_from: '2026-11-05T12:00:00Z' }, 'served')
+      expect([kept.from, kept.to]).toEqual(['2026-11-05T16:08:00Z', '2026-11-12T12:00:00Z'])
+      expect([reach.from, reach.to]).toEqual(['2026-11-05T12:00:00Z', '2026-11-12T12:00:00Z'])
+      expect([days(kept) < 7, days(reach)]).toEqual([true, 7])
+      // Eight days up to the bucket still filling up, its rollups kept longer than its traces (test_a_raw_read_never_covers_more_than_a_lookup)
+      const live = listTracesLink(payments, pin('2026-11-04T12:00:00Z', AS_OF, 21_600, 3600), HELD, 'served')
+      expect([live.from, live.to]).toEqual(['2026-11-05T16:08:00Z', AS_OF])
+    })
+
+    it('and where an hourly bar the horizon cuts through began counting, which no limit cut (test_a_list_never_starts_before_its_hourly_bar_does, test_open_in_traces_on_an_hourly_bar_the_horizon_cuts_through_opens_what_the_bar_counted)', () => {
+      const link = listTracesLink(payments, pin('2026-11-05T12:00:00Z', '2026-11-05T18:00:00Z', 21_600, 3600), { held_from: '2026-11-05T17:00:00Z' }, 'served')
+      expect([link.from, link.to]).toEqual(['2026-11-05T17:00:00Z', '2026-11-05T18:00:00Z'])
+    })
+
+    it('ends at the end of to’s minute or hour, or at the chart’s as_of as the chart gave it, whichever is first (test_open_in_traces_ends_where_the_list_stops_reading)', () => {
+      const to = (from: string, end: string, step?: number, resolution?: number) => listTracesLink(payments, pin(from, end, step, resolution), HELD, 'served').to
+      // A past range's to inside its minute
+      expect(to('2026-11-12T14:30:00Z', '2026-11-12T14:44:30Z')).toBe('2026-11-12T14:45:00Z')
+      // A to a little after as_of, from a clock a little off, and a bucket still filling up's to, the chart's own
+      expect(to('2026-11-12T16:00:00Z', '2026-11-12T16:02:43.418000Z')).toBe(AS_OF)
+      expect(to('2026-11-12T16:00:00Z', AS_OF)).toBe(AS_OF)
+      // An hourly chart's bucket still filling up ends at as_of, not the end of its hour
+      expect(to('2026-11-12T12:00:00Z', AS_OF, 21_600, 3600)).toBe(AS_OF)
+      expect(to('2026-11-12T12:00:00Z', '2026-11-12T14:20:00Z', 21_600, 3600)).toBe('2026-11-12T15:00:00Z')
+    })
+
+    it('a latency SLO’s slow tab at its own threshold (test_a_latency_slos_slow_requests_come_slowest_first); a whole service names no operation, and one counting every span no entry', () => {
+      const search = { service_name: 'checkout', operation_name: 'POST /payments', slo_type: 'latency', threshold_ms: 300 } as const
+      same(listTracesLink(search, pin('2026-11-12T14:30:00Z', '2026-11-12T14:45:00Z'), HELD, 'served'), {
+        service: 'checkout', operation: 'POST /payments', entry: 'served', tab: 'slow', min_duration: 300,
+        from: '2026-11-12T14:30:00Z', to: '2026-11-12T14:45:00Z',
+      })
+      const every = listTracesLink({ ...payments, operation_name: null }, pin('2026-11-12T14:30:00Z', '2026-11-12T14:45:00Z'), HELD, 'all')
+      expect([every.operation, every.entry]).toEqual([null, null])
+    })
   })
 })
 
