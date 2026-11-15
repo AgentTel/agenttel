@@ -39,8 +39,9 @@ export interface SloDrillBar extends SloDrillFigures {
 }
 
 /**
- * The selection a step finer: at most 60 bars that add up to the figures. `anchored: "from"` is a drag of more
- * than 60 buckets, regrouped from the selection's start, its last bar shorter.
+ * The selection a step finer: at most 60 bars that add up to the figures. `anchored: "epoch"` when the bars' width
+ * divides the chart's step, one bar a cell; `"from"` otherwise (a drag of more than 60 buckets, or a step that isn't
+ * one of the widths), the bars starting at the selection's start, its last bar shorter.
  */
 export interface SloDrillByTime {
   /** Only ever 60, 300, 900, 3600, 21600 or 86400, or a whole number of days. */
@@ -103,7 +104,8 @@ export interface SloBreakdown {
     /** The histogram edge a latency SLO counts "slow" above: 304.437 for 300 ms. */
     slow_over_ms: number | null
     sli_set: 'served' | 'all'
-    entry_lookback_days: number
+    /** How many days back the store looked to decide `sli_set`; null when it decided nothing, as with no buckets. */
+    entry_lookback_days: number | null
   }
   by_time: SloDrillByTime
   group_by: SloDrillGroupBy
@@ -126,7 +128,8 @@ export interface DrillSpan {
   start_time: string
   end_time: string
   duration_ms: number
-  status: 'ok' | 'error' | 'unset' | string
+  /** error: the SLI counted it as failed. */
+  status: 'ok' | 'error' | 'unset'
   http_status: number | null
   grpc_status: number | null
   /** Under 140 characters: the status message, else the first exception's message or type. */
@@ -162,7 +165,7 @@ export interface DrillTracesLink {
   min_duration: number | null
   /** The list's start: the selection's, or `traces.held_from` when that's later. */
   from: string
-  /** The list's end: the selection's, a bucket still filling up's at the chart's as_of. */
+  /** The list's end: the selection's end rounded up to the chart's resolution, never past the chart's as_of. */
   to: string
 }
 
