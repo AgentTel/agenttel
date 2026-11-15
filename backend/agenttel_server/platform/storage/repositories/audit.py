@@ -50,6 +50,20 @@ _STANDS_IN_FOR_RUN = (
     " OR ((output_data::jsonb ->> 'run_logged') IS NULL"
     " AND (output_data::jsonb ->> 'execution_result') = agent_id || ?)))"
 )
+# An entry names the SLOs in its input: input_data.slo_id when it's a string, and when input_data.slos
+# is a list, each of its slo_ids that is a string (a burn-rate alert lists every SLO it was raised for).
+# Anything else names none. The entry passes when it names the SLO (the parameter), or names none. The
+# input is read as JSON once a row: OFFSET 0 keeps the planner from reading it again at each use. Only
+# ->, ->> and jsonb_typeof read it, never jsonb's ? operator: every ? outside quotes is a placeholder
+# (connection._normalize_sql).
+_NAMES_SLO_OR_NONE = (
+    "(SELECT COALESCE(bool_or(named.slo_id = ?), TRUE)"
+    " FROM (SELECT input_data::jsonb AS input_json OFFSET 0) AS row_input,"
+    " LATERAL (SELECT input_json ->> 'slo_id' WHERE jsonb_typeof(input_json -> 'slo_id') = 'string'"
+    " UNION ALL SELECT listed ->> 'slo_id' FROM jsonb_array_elements("
+    "CASE WHEN jsonb_typeof(input_json -> 'slos') = 'array' THEN input_json -> 'slos' ELSE '[]'::jsonb END"
+    ") AS listed WHERE jsonb_typeof(listed -> 'slo_id') = 'string') AS named (slo_id))"
+)
 # How a page reads in each order: the tenant column's order on the recorded-only read, the
 # (timestamp, id) direction, and how a page continues after the last key. Oldest first reads the
 # same indexes, (tenant_id, timestamp DESC, id DESC), backwards: within a tenant that is
@@ -301,6 +315,9 @@ class AuditRepository:
                 params.append(value)
         if query.actor_kind:
             where.append(_ACTOR_KIND[query.actor_kind])
+        if query.slo_id:
+            where.append(_NAMES_SLO_OR_NONE)
+            params.append(query.slo_id)
         if query.action_types:
             where.append("action_type = ANY(?::text[])")
             params.append(list(query.action_types))

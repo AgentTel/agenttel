@@ -51,6 +51,7 @@ class AuditQuery(BaseModel):
     outcome: AuditOutcome | None = None
     service: str | None = None
     actor_kind: ActorKind | None = None
+    slo_id: str | None = None  # entries that name this SLO in their input, or name none
     action_types: tuple[str, ...] = ()  # any of these (empty: any type)
     exclude_action_types: tuple[str, ...] = ()  # e.g. the routine ones
     exclude_outcomes: tuple[AuditOutcome, ...] = ()  # e.g. the actions only recorded
