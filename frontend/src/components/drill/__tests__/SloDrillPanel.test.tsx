@@ -1752,6 +1752,57 @@ describe('Open in Traces, whatever the list’s read is doing', () => {
     expect(traces()?.getAttribute('href')).toBe(loading)
   })
 
+  it('loading, then in holding none because nothing of it is kept: there from the figures, gone with the list', async () => {
+    const list = held()
+    const one = { total: 4911, errors: 1, bad: 1, sli: 0.999796, burn_rate: 0.04, p99_ms: 66 }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ figures: one }),
+        requests: list.answer(() =>
+          ok(
+            listPage({
+              matched: 1,
+              spans: [],
+              stored: { spans: 0, weight: 0, capped: false },
+              limited_by: ['not_kept'],
+              groups: { by: 'status', rows: [], unattributed: { weight: 1, reason: 'not_kept' } },
+            }),
+          ),
+        ),
+      },
+    })
+    open({ from, to })
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 1 · of 4,911 requests'))
+    // While the list is read the figures can't tell: it's there, as ever, and a keyboard can be on it
+    expect(tracesParams()).toEqual(UNCUT)
+    act(() => traces()?.focus())
+    list.release()
+    await screen.findByText("1 of these errors has no kept trace, so it can't be listed.")
+    // No control that does nothing: the Traces page would list none of it
+    expect(traces()).toBeNull()
+    // Focus it had goes on to the next control, not to the page
+    expect(within(panel()).getByRole('button', { name: 'Zoom page to this' })).toHaveFocus()
+    expect(within(panel()).getByRole('button', { name: 'Copy link' })).toBeInTheDocument()
+  })
+
+  it('in with one row and the rest not kept: it stays, from where the list reads', async () => {
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ figures: { total: 4911, errors: 2, bad: 2, sli: 0.9996, burn_rate: 0.08, p99_ms: 66 } }),
+        requests: listPage({
+          matched: 2,
+          spans: [span(at(12, 14, 40))],
+          stored: { spans: 1, weight: 1, capped: false },
+          limited_by: ['not_kept'],
+          groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 1, weight: 1 }], unattributed: { weight: 1, reason: 'not_kept' } },
+        }),
+      },
+    })
+    open({ from, to })
+    await screen.findByText("1 of these errors has no kept trace, so it can't be listed.")
+    expect(tracesParams()).toEqual(UNCUT)
+  })
+
   describe('a drag past the 7 days one list reaches back: never longer than the Traces page lists', () => {
     // 3 Nov 12:00 to 12 Nov 12:00 on the 30-day chart's 6-hour buckets, read in hours: the list reads its last 7 days.
     // Each on a bucket's edge, as a real drag's is: the buckets fall every 6 hours from the epoch, in UTC, and the link

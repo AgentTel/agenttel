@@ -164,6 +164,20 @@ describe('DrillPanel, docked', () => {
     expect(screen.getByRole('link', { name: 'Open in Traces' })).toHaveAttribute('href', '/traces?service=checkout&tab=errors')
   })
 
+  it('Open in Traces going while it has focus leaves focus on Zoom page to this, the next control, not on the page', () => {
+    const { rerender, Page } = setup({ tracesHref: '/traces?service=checkout&tab=errors' })
+    screen.getByRole('link', { name: 'Open in Traces' }).focus()
+    rerender(<Page tracesHref={null} />)
+    expect(screen.queryByRole('link', { name: 'Open in Traces' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zoom page to this' })).toHaveFocus()
+    // Going with focus somewhere else, focus stays there
+    rerender(<Page tracesHref="/traces?service=checkout&tab=errors" />)
+    const other = screen.getByRole('button', { name: 'Somewhere else' })
+    other.focus()
+    rerender(<Page tracesHref={null} />)
+    expect(other).toHaveFocus()
+  })
+
   it('the footer stays put while the sections scroll', () => {
     setup()
     const sections = screen.getByText('The sections').parentElement as HTMLElement
@@ -306,6 +320,16 @@ describe('DrillPanel, a sheet under 1024 px', () => {
     await screen.findByRole('dialog')
     close()
     await waitFor(() => expect(chart).toHaveFocus())
+  })
+
+  it('Open in Traces going while it has focus leaves focus on Zoom page to this, not on the sheet', async () => {
+    const { rerender, Page } = setup({ docked: false, tracesHref: '/traces?service=checkout&tab=errors' })
+    const sheet = await screen.findByRole('dialog')
+    within(sheet).getByRole('link', { name: 'Open in Traces' }).focus()
+    rerender(<Page docked={false} tracesHref={null} />)
+    // The dialog's own trap, which takes focus left on the page, has had its turn
+    await act(async () => {})
+    expect(within(sheet).getByRole('button', { name: 'Zoom page to this' })).toHaveFocus()
   })
 
   it('a swipe down its top closes it; a short one, or a mouse drag, does not', async () => {

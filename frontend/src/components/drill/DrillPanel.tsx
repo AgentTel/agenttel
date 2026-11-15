@@ -345,15 +345,37 @@ function useHeightToSheetBottom(footer: RefObject<HTMLElement>): number {
 
 /** The actions, at the bottom while the sections scroll. */
 function PanelFooter({ tracesHref, onZoom, onCopyLink, footer }: DrillPanelProps & { footer?: RefObject<HTMLDivElement> }) {
+  const zoom = useRef<HTMLButtonElement>(null)
+  const traces = useFocusNextOnGoing(zoom)
   return (
     <div ref={footer} className="flex flex-none flex-wrap gap-2 border-t border-line bg-surface px-4 py-2.5">
       {tracesHref && (
-        <Link to={tracesHref} className={TRACES_LINK}>
+        <Link ref={traces} to={tracesHref} className={TRACES_LINK}>
           {OPEN_IN_TRACES}
         </Link>
       )}
-      <Button onClick={onZoom}>{ZOOM_PAGE}</Button>
+      <Button ref={zoom} onClick={onZoom}>{ZOOM_PAGE}</Button>
       <Button onClick={onCopyLink}>{COPY_LINK}</Button>
     </div>
   )
+}
+
+/**
+ * A ref for a control that can go while it has focus: Open in Traces comes with the figures, and goes once the list is
+ * in holding none because it has nothing to list. Focus then moves on to `next`, the control after it, rather than to
+ * the page. React lets go of the ref just before the control leaves the page, with focus still on it; focus moves once
+ * it has gone.
+ */
+function useFocusNextOnGoing(next: RefObject<HTMLElement>): (el: HTMLElement | null) => void {
+  const el = useRef<HTMLElement | null>(null)
+  const went = useRef(false)
+  useLayoutEffect(() => {
+    if (!went.current) return
+    went.current = false
+    next.current?.focus()
+  })
+  return useCallback((node: HTMLElement | null) => {
+    if (!node && el.current && el.current === document.activeElement) went.current = true
+    el.current = node
+  }, [])
 }
