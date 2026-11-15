@@ -211,6 +211,31 @@ describe('frame 1: one bucket open', () => {
     expect(screen.getByText('14:45', { selector: 'p > span' })).toBeInTheDocument()
   })
 
+  it('a busiest minute tied with another names none: no "most at" line', async () => {
+    // Two minutes at 30, and two at 30 once sampled weights are rounded as the line would print them
+    const minutes = [24, 27, 25, 29, 30, 28, 27, 30, 26, 25, 28, 27, 26, 27, 23]
+    const sampled = [24, 27, 25, 29, 30.4, 28, 27, 29.6, 26, 25, 28, 27, 26, 27, 23]
+    const fig = (bad: number) => ({ total: 1812, errors: bad, bad, sli: 1 - bad / 1812, burn_rate: bad / 1812 / 0.005, p99_ms: 900 })
+    const byMinute = (start: number, counts: number[]) => ({ bar_seconds: 60, anchored: 'epoch' as const, bars: bars(start, 60, counts) })
+    serveDrill(api, { [from]: { breakdown: breakdown({ figures: fig(402), by_time: byMinute(from, minutes) }) } })
+    const { move } = open({ from, to })
+    expect((await screen.findByText('By minute')).nextSibling?.nextSibling?.textContent).toBe('')
+    expect(within(panel()).queryByText(/^most at/)).not.toBeInTheDocument()
+    expect(panel().querySelectorAll('[data-bar]')).toHaveLength(15)
+
+    serveDrill(api, { [from - Q]: { breakdown: breakdown({ from: iso(from - Q), to: iso(from), figures: fig(402), by_time: byMinute(from - Q, sampled) }) } })
+    move({ from: from - Q, to: from })
+    await waitFor(() => expect(Date.parse(api.callsTo('GET /api/slos/:id/breakdown').at(-1)?.query.get('from') as string)).toBe(from - Q))
+    expect(await screen.findByText('By minute')).toBeInTheDocument()
+    expect(within(panel()).queryByText(/^most at/)).not.toBeInTheDocument()
+
+    // Not tied once rounded: 30.6 reads 31, the busiest named as before
+    const untied = [24, 27, 25, 29, 30.6, 28, 27, 29.6, 26, 25, 28, 27, 26, 27, 23.8]
+    serveDrill(api, { [from - 2 * Q]: { breakdown: breakdown({ from: iso(from - 2 * Q), to: iso(from - Q), figures: fig(402), by_time: byMinute(from - 2 * Q, untied) }) } })
+    move({ from: from - 2 * Q, to: from - Q })
+    expect(await screen.findByText('most at 14:04: 31 errors')).toBeInTheDocument()
+  })
+
   it('What the agents did: this SLO’s rows and those naming none, oldest first', async () => {
     open({ from, to })
     await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
@@ -328,7 +353,8 @@ describe('frame 1b: a range', () => {
     expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 14:15 – 15:00 · 45 min')
     expect(within(panel()).getByRole('heading', { level: 2 }).textContent).toBe('12\u00a0Nov\u00a014:15 – 15:00 ·\u00a045\u00a0min')
     expect(cells()).toEqual(['Errors · 897 · of 5,407 requests', 'SLI · 83.41% · vs 99.50%', 'Burn · 33× · in this range'])
-    expect(screen.getByText('most at 14:27: 30 errors')).toBeInTheDocument()
+    // Its busiest minutes, 14:27 and 14:37, both have 30: no one minute is named
+    expect(within(panel()).queryByText(/^most at/)).not.toBeInTheDocument()
     expect(panel().querySelectorAll('[data-bar]')).toHaveLength(45)
     expect(describedAs('What the agents did')).toBe('14:15 to 16:00 · this range and the hour after')
     expect(describedAs('What changed')).toBe('13:15 to 15:00 · the hour before and this range')
@@ -1884,6 +1910,31 @@ describe('M: a long drag, in wider bars from its start', () => {
     expect(drawn[44]?.style.flexGrow).toBe('0.5')
     expect(screen.getByText(dayjs(from).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
     expect(screen.getByText(dayjs(to).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
+  })
+
+  it('a busiest day tied with another names none either: no "most on" line', async () => {
+    const from = new Date(2026, 7, 14).getTime()
+    const to = from + 6 * DAY
+    const daily = chartSeries({
+      from: iso(from),
+      step_seconds: 86_400,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(from), total: 600_000, errors: 3000, bad: 3000, sli: 0.995, burn_rate: 1, p99_ms: 900 }],
+    })
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(to),
+          figures: { total: 600_000, errors: 3000, bad: 3000, sli: 0.995, burn_rate: 1, p99_ms: 900 },
+          by_time: { bar_seconds: 86_400, anchored: 'epoch', bars: bars(from, 86_400, [400, 700, 300, 700, 500, 400]) },
+        }),
+      },
+    })
+    open({ series: daily, from, to })
+    expect(await screen.findByText('By day')).toBeInTheDocument()
+    expect(within(panel()).queryByText(/^most on/)).not.toBeInTheDocument()
+    expect(panel().querySelectorAll('[data-bar]')).toHaveLength(6)
   })
 
   it('a bar width the approved words don’t name has no heading; the busiest bar is still named', async () => {

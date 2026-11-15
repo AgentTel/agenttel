@@ -89,7 +89,8 @@ export function Figures({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
 /**
  * The selection a step finer, as grey bars like the chart's line: "By minute · most at 14:37: 30 errors".
  * Hidden with nothing bad in it, or when the selection is already the smallest step. Bars regrouped from a
- * long drag's start end with a shorter one, drawn narrower.
+ * long drag's start end with a shorter one, drawn narrower. With another bar as busy as the busiest, by the
+ * whole count the line would print, there's no one bar to name, and no "most at" line.
  */
 export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const b = drill.breakdown.data
@@ -104,7 +105,8 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const topAt = Date.parse((top as (typeof bars)[number]).start)
   const count = words.count(max)
   const days = barMs >= DAY
-  const most = days ? mostOn(dateText(topAt), count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
+  const tied = bars.filter(bar => Math.round(bar.bad) === Math.round(max)).length > 1
+  const most = tied ? null : days ? mostOn(dateText(topAt), count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
   const [startText, endText] = days ? [dateText(first), dateText(last)] : spanEnds(first, last)
   // A bar width with no approved words leaves its place empty, the busiest bar still on the right
   const heading = byTimeHeading(b.by_time.bar_seconds)
