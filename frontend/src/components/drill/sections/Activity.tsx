@@ -54,19 +54,31 @@ function ownLift(entry: AuditEntryInfo): boolean {
 }
 
 /**
+ * Of the rows of a lift, a person's by hand (api/error_budget.py, manual_unfreeze) that names its freeze's SLO, as it
+ * does where the freeze named one: done, by a person, and not their decision on a request.
+ */
+function handLift(entry: AuditEntryInfo): boolean {
+  return entry.actor_kind === 'person' && entry.outcome === 'executed' && !isDecision(entry) && typeof entry.input_data?.slo_id === 'string'
+}
+
+/**
  * A row the panel reads by its label alone, as the agent page reads it. Some say all their description does: a close
  * the agent only recorded, under record-only, which closed nothing ("Would have closed a freeze request"), and an SLO
  * created, by the gate or by accepting a proposal, which the row names, so it's on that SLO's panel alone ("Created an
  * SLO", "Accepted an SLO proposal"). A create that names no SLO made none (refused, failed or only recorded), and keeps
  * the description that says which; so does an accept from before accepts named their SLO, which is on each SLO's
- * panel of the service. The agent's own lift (ownLift), done, only recorded, refused or lifting nothing, reads "Lifted
- * a freeze" ("Would have lifted a freeze", "Tried to lift a freeze"): its notice's "Its budget is back to 18.4% left."
- * follows a title naming the service in the bell, but here reads as this SLO's, though it's the service's least budget
- * left, and the SLO the row names, its freeze's, can have more.
+ * panel of the service. A person's lift by hand that names its freeze's SLO (handLift), so it's on that SLO's panel
+ * alone, reads "sam · Lifted a freeze": its description ("Manual unfreeze: checkout by sam") only says the label and
+ * the person again. One that names no SLO, from before lifts by hand named their freeze's or of a freeze that named
+ * none, keeps its description and is on each SLO's panel of the service, as such an accept is. The agent's own lift
+ * (ownLift), done, only recorded, refused or lifting nothing, reads "Lifted a freeze" ("Would have lifted a freeze",
+ * "Tried to lift a freeze"): its notice's "Its budget is back to 18.4% left." follows a title naming the service in
+ * the bell, but here reads as this SLO's, though it's the service's least budget left, and the SLO the row names, its
+ * freeze's, can have more.
  */
 function saidByLabel(entry: AuditEntryInfo): boolean {
   if (CREATE_ROWS.has(entry.action_type)) return typeof entry.input_data?.slo_id === 'string'
-  if (entry.action_type === 'lift_deployment_freeze') return ownLift(entry)
+  if (entry.action_type === 'lift_deployment_freeze') return ownLift(entry) || handLift(entry)
   return CLOSE_ROWS.has(entry.action_type) && entry.outcome === 'skipped'
 }
 

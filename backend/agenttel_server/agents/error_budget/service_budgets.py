@@ -20,9 +20,9 @@ A freeze stays when an SLO of its service is removed: the budget can read health
 SLO that held it low is gone, which isn't a recovery (held_freezes).
 
 A freeze names the SLO with the least budget left when it's decided, and the lift the agent makes by
-itself names that same SLO (freeze_slo), whichever SLO has the least left by the time it lifts. The ask
-it puts to a person instead, once what an SLO counts changed or it stopped serving (lift_deploy_freeze,
-below), names none, nor does that ask's close.
+itself names that same SLO (freeze_slo), whichever SLO has the least left by the time it lifts, as does a
+person's lift by hand. The ask it puts to a person instead, once what an SLO counts changed or it stopped
+serving (lift_deploy_freeze, below), names none, nor does that ask's close.
 
 What each SLO's SLI counts can change under a freeze: one SERVER, CONSUMER or unknown-kind span
 turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
@@ -35,6 +35,7 @@ under its name, which every span would count, go on.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -47,6 +48,8 @@ from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.slo.reads import budget_series, burn_series
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -215,9 +218,10 @@ FREEZE_ACTION_TYPES = ("enforce_deployment_freeze", "enforce_deploy_freeze")
 
 async def freeze_slo(freeze: DeployFreeze) -> str | None:
     """The SLO the agent's freeze named when it was recorded: its params' slo_id, which the row of its
-    recording keeps beside the freeze's id (execute_freeze). The lift it makes by itself names it too, so a
-    freeze and that lift are listed on the same SLO's drill-down whichever SLO has the least budget left by
-    then. An agent's freeze row that ran is written only when a freeze starts, and none starts on a service
+    recording keeps beside the freeze's id (execute_freeze). The lift it makes by itself names it too, and so
+    does a person's lift by hand (api/error_budget.py, manual_unfreeze), so a freeze and its lift are listed on
+    the same SLO's drill-down whichever SLO has the least budget left by then, and the lift by hand on no other
+    SLO's. An agent's freeze row that ran is written only when a freeze starts, and none starts on a service
     while one is on, so the active freeze's row is the service's newest. None when it named none: recorded
     before freezes named their SLO, carried over from agent memory, or older than the audit log keeps. One
     asked for through a tool read no budget, so it names none either, and it's held: the agent doesn't lift
@@ -234,6 +238,18 @@ async def freeze_slo(freeze: DeployFreeze) -> str | None:
             slo_id = entry.input_data.get("slo_id")
             return slo_id if isinstance(slo_id, str) and slo_id else None
     return None
+
+
+async def lifted_freeze_slo(freeze: DeployFreeze) -> str | None:
+    """freeze_slo for a lift that has lifted ``freeze``: its row names what this gives. The freeze is off by the
+    time it reads, so a read that fails names none, and is logged: the lift is still recorded and answered as
+    done, listed on each SLO's drill-down of the service as a lift that names none is. Should another freeze
+    have started since, the newest row it finds can be that one's, which isn't this freeze's: none then too."""
+    try:
+        return await freeze_slo(freeze)
+    except Exception as e:
+        logger.warning("Failed to read the SLO the freeze on %s named: %s", freeze.service_name, e)
+        return None
 
 
 async def active_freezes() -> list[dict[str, object]]:

@@ -51,12 +51,19 @@ async def manual_freeze(service: str, by: str, note: str | None = None) -> dict:
 
 
 async def manual_unfreeze(service: str, by: str, note: str | None = None) -> dict:
-    """Lift a service's freeze by hand; idempotent and audited."""
+    """Lift a service's freeze by hand; idempotent and audited. Its row names the SLO the freeze named, as the
+    lift the agent makes by itself does (freeze_slo), so an SLO's drill-down lists it where the freeze is, not
+    on each SLO's of the service. A freeze that named none, as one made by hand, keeps a lift that names none,
+    and so does one whose SLO can't be read once it's lifted (lifted_freeze_slo): the lift still stands."""
+    from agenttel_server.agents.error_budget.service_budgets import lifted_freeze_slo
+
     lifted = await storage.lift_deploy_freeze(service, lifted_by=by)
     if lifted:
+        froze_on = await lifted_freeze_slo(lifted)
         await audit_logger.log_action(
             agent_id="error-budget-agent", action_type="lift_deployment_freeze",
-            description=f"Manual unfreeze: {service} by {by}", input_data={"note": note}, status="executed",
+            description=f"Manual unfreeze: {service} by {by}",
+            input_data={"note": note, **({"slo_id": froze_on} if froze_on else {})}, status="executed",
             person=by, service=service,
         )
     return {"data": {"service": service, "frozen": False, "was_frozen": lifted is not None}, "error": None}

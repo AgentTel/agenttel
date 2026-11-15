@@ -1875,7 +1875,7 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  it('the agent’s own lift reads its label alone, done, recorded, refused or lifting nothing; other lifts keep their words', async () => {
+  it('the agent’s own lift, done, recorded, refused or lifting nothing, and a lift by hand that names its freeze’s SLO read their label alone; other lifts keep their words', async () => {
     const from = at(12, 14, 30)
     const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
     // The budget the agent's own lift was decided on, naming the SLO its freeze named (error_budget/agent.py, _lift)
@@ -1920,7 +1920,8 @@ describe('agents and changes, at their edges', () => {
             input_data: decided,
             output_data: { result: 'The action failed' },
           }),
-          // A person's lift by hand (api/error_budget.py, manual_unfreeze), naming no SLO
+          // A person's lift by hand (api/error_budget.py, manual_unfreeze), naming no SLO: from before lifts by hand named
+          // their freeze's, or of a freeze that named none, it's on each SLO's panel of the service
           auditRow('hand-lift', at(12, 14, 50), {
             agent_id: 'error-budget-agent',
             actor_kind: 'person',
@@ -1930,6 +1931,17 @@ describe('agents and changes, at their edges', () => {
             action_label: 'Lifted a freeze',
             description: 'Manual unfreeze: checkout by sam',
             input_data: { note: null },
+          }),
+          // A person's lift by hand naming the SLO its freeze named, which is this one: on this SLO's panel alone
+          auditRow('hand-lift-named', at(12, 14, 52), {
+            agent_id: 'error-budget-agent',
+            actor_kind: 'person',
+            actor: 'sam',
+            actor_label: 'sam',
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by sam',
+            input_data: { note: null, slo_id: paymentsSlo.id },
           }),
           // Its ask, under a policy that asks (ErrorBudgetAgent.act, REQUIRE_APPROVAL): the question
           auditRow('asked-lift', at(12, 14, 55), {
@@ -1992,13 +2004,14 @@ describe('agents and changes, at their edges', () => {
       },
     })
     open({ from, to: from + Q })
-    await within(await findRegion('What the agents did')).findByText(/Manual unfreeze/)
+    await within(await findRegion('What the agents did')).findByText(/Override freeze for checkout/)
     // The notice's "Its budget" would read as this SLO's here, where it's the service's least budget left
     expect(timedRows('What the agents did')).toEqual([
       '14:35 | Error Budget agent · Would have lifted a freeze',
       '14:40 | Error Budget agent · Tried to lift a freeze',
       '14:45 | Error Budget agent · Tried to lift a freeze: Lift the deployment freeze on checkout?',
       '14:50 | sam · Lifted a freeze: Manual unfreeze: checkout by sam',
+      '14:52 | sam · Lifted a freeze',
       '14:55 | Error Budget agent · Asked to lift a freeze: Lift the deployment freeze on checkout?',
       '15:05 | Error Budget agent · Lifted a freeze: Override freeze for checkout',
       '15:10 | Error Budget agent · Lifted a freeze',

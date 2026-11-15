@@ -8,6 +8,8 @@
     a lift by itself ──▶ quotes it too, but names the SLO its freeze named (freeze_slo), whichever has the
                          least left by then: asked, approved, run or only recorded. A freeze that named
                          none: the tightest now
+    a lift by hand ──▶ names the SLO its freeze named too (freeze_slo), so it's listed on that SLO's
+                       drill-down alone. A freeze made by hand, or one that named none: none
     a freeze request closed ──▶ its close's rows name the SLO the request named (close_freeze_requests),
                                 whether its budget recovered or an SLO's edit closed it
     a deploy's warning ──▶ the deploy and the service's burn, no one SLO's ──▶ names none
@@ -27,6 +29,7 @@ import pytest
 from agenttel_server.agents.error_budget import agent as agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.registry import agent_registry
+from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
 from agenttel_server.models.approval import ApprovalDecision
@@ -189,6 +192,114 @@ async def test_a_lift_of_a_freeze_with_no_row_of_its_own_names_the_one_with_the_
 
     [lift] = await _rows("lift_deployment_freeze")
     assert (lift.status, lift.input_data["slo_id"]) == ("executed", other.id)
+
+
+by_hand = pytest.mark.parametrize("route", [
+    "/api/error-budget/services/{service}/unfreeze",
+    "/api/agents/error-budget-agent/services/{service}/unfreeze",
+], ids=["error-budget", "agents"])
+
+
+async def _lift_by_hand(
+    client, operator: dict[str, str], route: str = "/api/error-budget/services/{service}/unfreeze",
+) -> AuditEntry:
+    """A person lifts the service's freeze by hand (manual_unfreeze): the row it writes."""
+    resp = await client.post(route.format(service=SERVICE), json={}, headers=operator)
+    assert resp.json()["data"]["was_frozen"] is True, resp.text
+    [row] = [row for row in await _rows("lift_deployment_freeze") if row.actor_kind == "person"]
+    return row
+
+
+async def _listed_for(client, operator: dict[str, str], slo: SloDefinition) -> list[tuple[str, str]]:
+    """The lifts an SLO's drill-down reads (GET /api/audit slo=), those that name it or none, by id and label."""
+    resp = await client.get(f"/api/audit?service={SERVICE}&slo={slo.id}&action=lift_deployment_freeze", headers=operator)
+    return [(entry["id"], entry["action_label"]) for entry in resp.json()["data"]]
+
+
+@either_order
+@by_hand
+async def test_a_lift_by_hand_names_the_slo_its_freeze_named(tight_first, route, client, as_role):
+    """Frozen on checkout availability's 5%, lifted by a person with checkout latency the lower at 40%: the lift
+    names the SLO the freeze named, as the agent's own lift would, so it's on availability's drill-down and not on
+    latency's. Its words are as they were."""
+    froze_on, other = await _frozen_on(tight_first, _agent("auto-approve"))
+    operator = await as_role(Role.OPERATOR)
+
+    lift = await _lift_by_hand(client, operator, route)
+
+    assert lift.input_data == {"note": None, "slo_id": froze_on.id}
+    assert (lift.status, lift.description) == ("executed", f"Manual unfreeze: {SERVICE} by {lift.actor}")
+    assert await _listed_for(client, operator, froze_on) == [(lift.id, "Lifted a freeze")]
+    assert await _listed_for(client, operator, other) == []
+
+
+async def test_a_lift_by_hand_of_a_freeze_made_by_hand_names_no_slo(client, as_role):
+    """A person's freeze quotes no budget and names no SLO, so its lift names none and is listed on every SLO of
+    the service, as before. An earlier freeze's row, which named one, isn't this freeze's."""
+    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
+    await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
+    operator = await as_role(Role.OPERATOR)
+    resp = await client.post(f"/api/error-budget/services/{SERVICE}/freeze", json={"note": "release train"}, headers=operator)
+    assert resp.json()["data"]["already_frozen"] is False, resp.text
+
+    lift = await _lift_by_hand(client, operator)
+
+    assert lift.input_data == {"note": None}
+    assert await _listed_for(client, operator, froze_on) == [(lift.id, "Lifted a freeze")]
+    assert await _listed_for(client, operator, other) == [(lift.id, "Lifted a freeze")]
+
+
+@pytest.fixture
+def freeze_row_unread(monkeypatch):
+    """Called, the read of a freeze's own row (freeze_slo) fails from then on, as an audit log that's down would;
+    every other read works."""
+    from agenttel_server.agents.error_budget.service_budgets import FREEZE_ACTION_TYPES
+
+    real = storage.query_audit_entries
+
+    async def down(query: AuditQuery, *args, **kwargs):
+        if query.action_types == FREEZE_ACTION_TYPES:
+            raise ConnectionError("postgres down")
+        return await real(query, *args, **kwargs)
+
+    return lambda: monkeypatch.setattr(storage, "query_audit_entries", down)
+
+
+@by_hand
+async def test_a_lift_by_hand_stands_when_its_freezes_slo_cant_be_read(route, client, as_role, freeze_row_unread, caplog):
+    """The SLO the freeze named is read once the freeze is lifted (lifted_freeze_slo). When that read fails, the
+    freeze is off all the same, so the person is told it was frozen and the row says it was lifted, naming none:
+    it's listed on every SLO of the service, as a lift that names none is. The failure is logged."""
+    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
+    operator = await as_role(Role.OPERATOR)
+    freeze_row_unread()
+
+    lift = await _lift_by_hand(client, operator, route)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    assert (lift.status, lift.input_data) == ("executed", {"note": None})
+    assert lift.description == f"Manual unfreeze: {SERVICE} by {lift.actor}"
+    for slo in (froze_on, other):
+        assert await _listed_for(client, operator, slo) == [(lift.id, "Lifted a freeze")]
+    assert f"Failed to read the SLO the freeze on {SERVICE} named: postgres down" in caplog.text
+
+
+async def test_a_lift_by_hand_of_a_freeze_whose_row_names_no_slo_names_none(client, as_role):
+    """The freeze's own row, from before freezes named their SLO: its id and no slo_id. A person's lift of it
+    names none, where the agent's would name the SLO whose budget the service's is now: it quotes no budget."""
+    from agenttel_server.platform.audit import audit_logger
+
+    await _left(await _slo(), 0.6)
+    freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="r", started_by="error-budget-agent")
+    await audit_logger.log_action(
+        agent_id="error-budget-agent", action_type="enforce_deployment_freeze", description="r",
+        input_data={"service": SERVICE, "zone": "red", "budget_remaining": 0.05, "burn_rate": 3.1},
+        output_data={"service": SERVICE, "freeze_active": True, "freeze_id": freeze.id},
+    )
+
+    lift = await _lift_by_hand(client, await as_role(Role.OPERATOR))
+
+    assert lift.input_data == {"note": None}
 
 
 async def test_a_lift_of_a_freeze_whose_row_names_no_slo_names_the_one_with_the_least_left_now():
