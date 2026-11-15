@@ -33,15 +33,18 @@ const HOUR = 60 * MINUTE
 const CORRECTION_ROWS = new Set(['correction_window_created', 'correction_window_removed'])
 /** A request's close: a freeze request, or the agent's own request to lift a freeze. */
 const CLOSE_ROWS = new Set(['close_freeze_request', 'close_lift_request'])
+/** The rows that create an SLO: the gate's create, and a person's accept of a proposal, saved with the SLO it makes. */
+const CREATE_ROWS = new Set(['create_slo', 'accept_slo_proposal'])
 
 /**
  * A row whose label says all its description does, as the agent page reads it: a close the agent only recorded,
- * under record-only, which closed nothing ("Would have closed a freeze request"), and the SLO the gate created,
- * which the row names, so it's on that SLO's panel alone ("Created an SLO"). A create that names no SLO made none
- * (refused, failed or only recorded), and keeps the description that says which.
+ * under record-only, which closed nothing ("Would have closed a freeze request"), and an SLO created, by the gate or
+ * by accepting a proposal, which the row names, so it's on that SLO's panel alone ("Created an SLO", "Accepted an
+ * SLO proposal"). A create that names no SLO made none (refused, failed or only recorded), and keeps the description
+ * that says which; so does an accept from before accepts named their SLO, which is on each SLO's panel of the service.
  */
 function saidByLabel(entry: AuditEntryInfo): boolean {
-  if (entry.action_type === 'create_slo') return typeof entry.input_data?.slo_id === 'string'
+  if (CREATE_ROWS.has(entry.action_type)) return typeof entry.input_data?.slo_id === 'string'
   return CLOSE_ROWS.has(entry.action_type) && entry.outcome === 'skipped'
 }
 

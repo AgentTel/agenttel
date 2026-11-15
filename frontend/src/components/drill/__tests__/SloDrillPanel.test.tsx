@@ -1931,6 +1931,46 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('a proposal accepted reads its label alone where its row names this SLO, which it created; a proposal keeps its description', async () => {
+    const from = at(12, 14, 30)
+    // As POST /api/slos/proposals/{id}/accept writes it, in the transaction that saves the SLO it creates (api/slos.py)
+    const accepted = (slo: Record<string, string>) => ({
+      actor_kind: 'person' as const,
+      actor: 'sam',
+      actor_label: 'sam',
+      action_type: 'accept_slo_proposal',
+      action_label: 'Accepted an SLO proposal',
+      description: 'Accepted the proposed availability SLO for checkout POST /payments',
+      input_data: { proposal_id: 'prop-1', service: 'checkout', operation: 'POST /payments', slo_type: 'availability', target: 0.995, ...slo },
+      output_data: {},
+    })
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        activity: [
+          auditRow('proposed', at(12, 14, 35), {
+            action_type: 'propose_slo',
+            action_label: 'Proposed an SLO',
+            description: 'POST /payments availability at 99.5%',
+            input_data: { service: 'checkout', operation: 'POST /payments' },
+          }),
+          auditRow('accepted', at(12, 14, 40), accepted({ slo_id: paymentsSlo.id })),
+          // Another SLO's accept is on that SLO's panel, not this one's
+          auditRow('accepted-other', at(12, 14, 45), accepted({ slo_id: 'slo-cart' })),
+          // An accept from before accepts named their SLO names none: on each SLO's panel of the service, it says which
+          auditRow('accepted-older', at(12, 14, 50), accepted({})),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Proposed an SLO/)
+    expect(timedRows('What the agents did')).toEqual([
+      '14:35 | SLO agent · Proposed an SLO: POST /payments availability at 99.5%',
+      '14:40 | sam · Accepted an SLO proposal',
+      '14:50 | sam · Accepted an SLO proposal: Accepted the proposed availability SLO for checkout POST /payments',
+    ])
+  })
+
   it('L: an alert with a 72-hour window says so in days, as a length does', async () => {
     const from = at(12, 15)
     serveDrill(api, {
