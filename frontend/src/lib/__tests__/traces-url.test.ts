@@ -36,6 +36,13 @@ describe('the Traces page’s URL', () => {
     expect(written({ ...filtered, tab: 'slow' })).toBe('tab=slow&service=checkout&operation=POST+%2Fpayments&entry=served')
   })
 
+  it('takes an operation only with its service, which it is one of: without one it neither reads nor writes it', () => {
+    expect(read('tab=errors&operation=POST+%2Fpayments')).toEqual({ ...DEFAULT, tab: 'errors' })
+    expect(read('tab=slow&operation=POST+%2Fpayments&entry=served')).toEqual({ ...DEFAULT, tab: 'slow', entry: 'served' })
+    expect(written({ ...DEFAULT, tab: 'errors', operation: 'POST /payments' })).toBe('tab=errors')
+    expect(tracesPath({ tab: 'errors', operation: 'POST /payments' })).toBe('/traces?tab=errors')
+  })
+
   it('writes the threshold only on the slow tab and away from its default, at full precision', () => {
     expect(written({ ...DEFAULT, tab: 'slow', minDuration: 304.4370214406966 })).toBe('tab=slow&min_duration=304.4370214406966')
     expect(written({ ...DEFAULT, tab: 'slow' })).toBe('tab=slow')

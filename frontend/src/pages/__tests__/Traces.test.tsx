@@ -88,6 +88,10 @@ beforeEach(() => {
     vi.fn(async (input: string) => {
       const url = new URL(input, 'http://test')
       requests.push(url)
+      // As the API answers it (api/traces.py): an operation is one service's
+      if (url.pathname.startsWith('/api/traces') && url.searchParams.has('operation') && !url.searchParams.get('service_name')) {
+        return { ok: false, status: 422, json: async () => ({ detail: 'give operation with its service_name' }) }
+      }
       if (refuse && url.pathname.startsWith('/api/traces')) {
         return { ok: false, status: 422, json: async () => (refuse?.startsWith('Query') ? { data: null, error: refuse } : { detail: refuse }) }
       }
@@ -591,6 +595,23 @@ describe('Open in Traces', () => {
       await screen.findByText('Nothing in this range: Last 1 hour. Try a longer range. Traces appear when your services send span data.'),
     ).toBeInTheDocument()
     expect(screen.queryByText(/POST \/payments/)).toBeNull()
+  })
+
+  it('takes no operation without its service: it neither asks for it nor shows it, so the lists load', async () => {
+    // A link made by hand: the server lists an operation only of a service
+    renderAt('/traces?tab=errors&operation=POST+%2Fpayments&entry=served')
+    expect(await asked('/api/traces/errors', { entry: 'served' })).not.toHaveProperty('operation')
+    expect(await asked('/api/traces/slow', { entry: 'served' })).not.toHaveProperty('operation')
+    expect(await screen.findByText(/^checkouttrace/)).toBeInTheDocument()
+    expect(screen.queryByText('Failed to load traces')).toBeNull()
+    expect(operationFilter()).toBeNull()
+    expect(screen.getByText(SERVED)).toBeInTheDocument()
+    await waitFor(() => expect(where()).toBe('/traces?tab=errors&entry=served'))
+    // Nor on the slow tab
+    await userEvent.click(tab(/Slow Traces/))
+    expect(await screen.findByText(/^checkouttrace/)).toBeInTheDocument()
+    expect(screen.queryByText('Failed to load traces')).toBeNull()
+    expect(operationFilter()).toBeNull()
   })
 
   it('filters nothing for a link without them, or with an entry it doesn’t know', async () => {
