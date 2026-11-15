@@ -98,9 +98,16 @@ export function lengthWords(ms: number): string | null {
  */
 export const afterEnds = (length: string) => `·${NBSP}${length}`
 
-/** A range of day buckets by its dates: "14 Aug – 12 Nov". */
-export function daySpan(from: number, to: number): string {
-  return `${dayjs(from).format(DATE_FORMAT)} – ${dayjs(to).format(DATE_FORMAT)}`
+/**
+ * A range of day buckets by its dates, as the panel's header gives it: "14 Aug – 12 Nov". With `lastDay`, `to` is
+ * the range's own last day rather than where it ends, as By time names a bar of days, and what the two days share
+ * is written once: "6 – 7 Nov", "31 Oct – 1 Nov", and one day alone, "7 Nov".
+ */
+export function daySpan(from: number, to: number, { lastDay = false }: { lastDay?: boolean } = {}): string {
+  const first = dayjs(from)
+  const last = dayjs(to)
+  if (lastDay && last.isSame(first, 'day')) return first.format(DATE_FORMAT)
+  return `${first.format(lastDay && last.isSame(first, 'month') ? 'D' : DATE_FORMAT)} – ${last.format(DATE_FORMAT)}`
 }
 
 // --- The panel's sections ---
@@ -193,8 +200,8 @@ export function byTimeHeading(barSeconds: number): string | null {
  * its date, "most at 12 Nov 14:30: …".
  */
 export const mostAt = (time: string, count: string) => `most at ${time}: ${count}`
-/** The busiest bar of a day or more: "most on 2 Nov: 1,146 errors". */
-export const mostOn = (date: string, count: string) => `most on ${date}: ${count}`
+/** The busiest bar of a day or more, by its days: "most on 2 Nov: 1,146 errors", "most on 6 – 7 Nov: 2,213 errors". */
+export const mostOn = (days: string, count: string) => `most on ${days}: ${count}`
 
 /** What the agents did, over the selection and the hour after it, each row its own time. */
 export const AGENTS_HEADING = 'What the agents did'

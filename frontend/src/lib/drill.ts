@@ -10,7 +10,7 @@ import type { ChartBucket } from '@/ui/timeBuckets'
 import { bucketsIn, spansDays } from '@/ui/timeBuckets'
 import { toastDone } from '@/ui/toast'
 import { copyWithToast } from './clipboard'
-import { DATE_FORMAT, LINK_COPIED, LINK_WHAT, datedFormat, type SelectionUnit } from './drillWords'
+import { DATE_FORMAT, LINK_COPIED, LINK_WHAT, datedFormat, daySpan, type SelectionUnit } from './drillWords'
 import { DRILL_PARAMS, withoutRightEdge } from './right-edge'
 import { absoluteParams, relativeOffset } from './time-range'
 import { tracesPath, type TracesView } from './traces-url'
@@ -292,6 +292,17 @@ export function clockText(t: number, { withDate = false, day, seconds = false }:
 /** A day in a panel's words: "12 Nov", kept together on one line. */
 export function dateText(t: number): string {
   return dayjs(t).format(DATE_FORMAT)
+}
+
+/**
+ * The days a bar of By time [start, end) covers, by its first and last, as the header writes days (daySpan): "6 – 7
+ * Nov", "31 Oct – 1 Nov". Its last day is its end's, or the day before when it ends at midnight; a bar on one day is
+ * that day, "7 Nov".
+ */
+export function barDaysText(start: number, end: number): string {
+  const until = dayjs(end)
+  const last = until.isSame(until.startOf('day')) ? until.subtract(1, 'day') : until
+  return daySpan(start, last.valueOf(), { lastDay: true })
 }
 
 /** Both ends of a span in a section's words: "14:30" and "15:45", or each with its date when they span days. */

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { SloInfo } from '@/api/client'
 import { LATENCY_PRECISION, thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText, dateText, spanEnds } from '@/lib/drill'
+import { barDaysText, clockText, dateText, spanEnds } from '@/lib/drill'
 import {
   BURN_CELL,
   SLI_CELL,
@@ -105,8 +105,10 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const topAt = Date.parse((top as (typeof bars)[number]).start)
   const count = words.count(max)
   const days = barMs >= DAY
+  // A day's bar is named by its date, a longer one by its days: "most on 6 – 7 Nov"
+  const topDays = barMs > DAY ? barDaysText(topAt, Date.parse((top as (typeof bars)[number]).end)) : dateText(topAt)
   const tied = bars.filter(bar => Math.round(bar.bad) === Math.round(max)).length > 1
-  const most = tied ? null : days ? mostOn(dateText(topAt), count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
+  const most = tied ? null : days ? mostOn(topDays, count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
   const [startText, endText] = days ? [dateText(first), dateText(last)] : spanEnds(first, last)
   // A bar width with no approved words leaves its place empty, the busiest bar still on the right
   const heading = byTimeHeading(b.by_time.bar_seconds)

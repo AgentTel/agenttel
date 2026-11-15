@@ -6,6 +6,7 @@ vi.mock('@/ui/toast', () => ({ toastDone, toastFailed }))
 
 import {
   apportion,
+  barDaysText,
   chartPin,
   clockText,
   copyDrillLink,
@@ -395,6 +396,19 @@ describe('the panel’s times', () => {
     expect(spanEnds(local(12, 23, 30), local(13, 0))).toEqual(['23:30', '00:00'])
     expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12\u00a0Nov\u00a023:30', '13\u00a0Nov\u00a000:45'])
   })
+
+  it('names a bar of days by its first and last day, as the header writes days, what they share once', () => {
+    // Its last day is the one before its end at midnight
+    expect(barDaysText(local(6, 0), local(8, 0))).toBe('6 – 7\u00a0Nov')
+    expect(barDaysText(new Date(2026, 9, 31).getTime(), local(2, 0))).toBe('31\u00a0Oct – 1\u00a0Nov')
+    expect(barDaysText(local(1, 0), local(15, 0))).toBe('1 – 14\u00a0Nov')
+    // A bar from a drag's start at noon ends at noon: its end's day is its last
+    expect(barDaysText(local(3, 12), local(5, 12))).toBe('3 – 5\u00a0Nov')
+    // A shorter last bar on one day is that day
+    expect(barDaysText(local(10, 0), local(11, 0))).toBe('10\u00a0Nov')
+    // The header's days are as they were: both dates, the second where the range ends
+    expect(daySpan(local(6, 0), local(8, 0))).toBe('6\u00a0Nov – 8\u00a0Nov')
+  })
 })
 
 describe('Open in Traces', () => {
@@ -586,8 +600,9 @@ describe('the panel’s words', () => {
     expect(nothingRecorded('checkout', '09:00', '11:00')).toBe('Nothing recorded for checkout from 09:00 to 11:00.')
     expect(nothingRecordedToNow(THIS_SLO, '16:28')).toBe('Nothing recorded for this SLO from 16:28 to now.')
     expect(nothingRecordedToNow('checkout', '16:28')).toBe('Nothing recorded for checkout from 16:28 to now.')
-    // By time: the busiest bar of a day or more by its date, a shorter one by its time, dated over days
+    // By time: the busiest bar of a day by its date, of more by its days, a shorter one by its time, dated over days
     expect(mostOn('2 Nov', '1,146 errors')).toBe('most on 2 Nov: 1,146 errors')
+    expect(mostOn('6 – 7\u00a0Nov', '2,213 errors')).toBe('most on 6 – 7\u00a0Nov: 2,213 errors')
     expect(mostAt('12 Nov 14:30', '214 errors')).toBe('most at 12 Nov 14:30: 214 errors')
     // Labels
     expect(otherOperations(12)).toBe('12 other operations')

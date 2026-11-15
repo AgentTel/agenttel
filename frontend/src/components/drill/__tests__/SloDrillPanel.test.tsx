@@ -2657,10 +2657,11 @@ describe('agents and changes, at their edges', () => {
 })
 
 describe('M: a long drag, in wider bars from its start', () => {
-  it('names the bars by days and the busiest by its date; the last, shorter bar is narrower', async () => {
-    // 89 daily buckets: 45 bars of 2 days from the drag's start, the last one a day
-    const from = new Date(2026, 7, 14).getTime()
-    const to = from + 89 * DAY
+  it('names the bars by days and the busiest by its days; the last, shorter bar is narrower', async () => {
+    // 89 daily buckets: 45 bars of 2 days from the drag's start, the last one a day, each from a local midnight
+    const day = (n: number) => new Date(2026, 7, 14 + n).getTime()
+    const from = day(0)
+    const to = day(89)
     const daily = chartSeries({
       from: iso(from),
       step_seconds: 86_400,
@@ -2670,7 +2671,7 @@ describe('M: a long drag, in wider bars from its start', () => {
     const counts = Array<number>(45).fill(80)
     counts[40] = 1146
     counts[0] = 4906 - 80 * 43 - 1146
-    const wide = bars(from, 2 * 86_400, counts).map((bar, i, all) => (i === all.length - 1 ? { ...bar, end: iso(to) } : bar))
+    const wide = counts.map((bad, i) => ({ ...bars(day(2 * i), 2 * 86_400, [bad])[0]!, end: iso(day(Math.min(2 * i + 2, 89))) }))
     serveDrill(api, {
       [from]: {
         breakdown: breakdown({
@@ -2683,13 +2684,44 @@ describe('M: a long drag, in wider bars from its start', () => {
     })
     open({ series: daily, from, to })
     expect((await screen.findByText('By 2 days')).textContent).toBe('By\u00a02\u00a0days')
-    expect(screen.getByText(`most on ${dayjs(from + 80 * DAY).format('D MMM')}: 1,146 errors`)).toBeInTheDocument()
+    // The busiest bar, 2 Nov 00:00 to 4 Nov 00:00, by its two days, not its first: what the two share written once
+    expect(screen.getByText('most on 2 – 3 Nov: 1,146 errors').textContent).toBe('most on 2 – 3\u00a0Nov: 1,146 errors')
     const drawn = panel().querySelectorAll<HTMLElement>('[data-bar]')
     expect(drawn).toHaveLength(45)
     expect(drawn[0]?.style.flexGrow).toBe('1')
     expect(drawn[44]?.style.flexGrow).toBe('0.5')
     expect(screen.getByText(dayjs(from).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
     expect(screen.getByText(dayjs(to).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
+  })
+
+  it('a busiest bar across a month names both months; a day’s bar, its date alone, as before', async () => {
+    const day = (n: number) => new Date(2026, 9, 25 + n).getTime()
+    const figures = { total: 600_000, errors: 3000, bad: 3000, sli: 0.995, burn_rate: 1, p99_ms: 900 }
+    const daily = chartSeries({
+      from: iso(day(0)),
+      step_seconds: 86_400,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(day(0)), ...figures }],
+    })
+    // Bars of 2 days from 25 Oct: the busiest is 31 Oct and 1 Nov
+    const twoDays = [400, 300, 500, 1200, 600].map((bad, i) => ({ ...bars(day(2 * i), 2 * 86_400, [bad])[0]!, end: iso(day(2 * i + 2)) }))
+    serveDrill(api, {
+      [day(0)]: {
+        breakdown: breakdown({ from: iso(day(0)), to: iso(day(10)), figures, by_time: { bar_seconds: 172_800, anchored: 'from', bars: twoDays } }),
+      },
+    })
+    const { move } = open({ series: daily, from: day(0), to: day(10) })
+    expect((await screen.findByText('most on 31 Oct – 1 Nov: 1,200 errors')).textContent).toBe('most on 31\u00a0Oct – 1\u00a0Nov: 1,200 errors')
+
+    // By day: the busiest day, 7 Nov, by its date
+    const oneDay = [400, 300, 500, 1200, 600].map((bad, i) => ({ ...bars(day(9 + i), 86_400, [bad])[0]!, end: iso(day(10 + i)) }))
+    serveDrill(api, {
+      [day(9)]: {
+        breakdown: breakdown({ from: iso(day(9)), to: iso(day(14)), figures, by_time: { bar_seconds: 86_400, anchored: 'epoch', bars: oneDay } }),
+      },
+    })
+    move({ series: daily, from: day(9), to: day(14) })
+    expect((await screen.findByText('most on 6 Nov: 1,200 errors')).textContent).toBe('most on 6\u00a0Nov: 1,200 errors')
   })
 
   it('a busiest day tied with another names none either: no "most on" line', async () => {
