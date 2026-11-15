@@ -102,10 +102,15 @@ describe('useDrillState', () => {
     vi.useFakeTimers({ now: at(20), toFake: ['Date'] })
     const { seen, search } = setup()
     act(() => seen.state.show('errors', at(0), at(3)))
-    act(() => seen.state.zoom(at(0), at(3)))
+    let zoomed: boolean | undefined
+    act(() => {
+      zoomed = seen.state.zoom(at(0), at(3))
+    })
+    expect(zoomed).toBe(true)
     expect(seen.state.drill).toBeNull()
-    expect(Date.parse(search().get('from') as string)).toBe(at(0))
-    expect(Date.parse(search().get('to') as string)).toBe(at(3))
+    // In UTC, as the drill's own times are, never this browser's offset ("+00:00", "+01:00")
+    expect(search().get('from')).toBe('2026-11-12T14:15:00Z')
+    expect(search().get('to')).toBe('2026-11-12T15:00:00Z')
     expect(search().get('drill')).toBeNull()
 
     await act(async () => seen.back())
@@ -113,12 +118,26 @@ describe('useDrillState', () => {
     expect(search().get('from')).toBe('now-24h')
   })
 
-  it('zooming to a bucket still filling up ends the range now', () => {
-    vi.useFakeTimers({ now: at(6) + 5 * 60_000, toFake: ['Date'] })
+  it('zooming to a bucket still filling up ends the range now, to the second', () => {
+    vi.useFakeTimers({ now: at(6) + 5 * 60_000 + 678, toFake: ['Date'] })
     const { seen, search } = setup()
     act(() => seen.state.zoom(at(6), at(7)))
-    expect(Date.parse(search().get('from') as string)).toBe(at(6))
-    expect(Date.parse(search().get('to') as string)).toBe(at(6) + 5 * 60_000)
+    expect(search().get('from')).toBe('2026-11-12T15:45:00Z')
+    expect(search().get('to')).toBe('2026-11-12T15:50:00Z')
+  })
+
+  it('zooming to a selection that starts at now, to the second, changes nothing and says so', () => {
+    vi.useFakeTimers({ now: at(6) + 678, toFake: ['Date'] })
+    const { seen, search } = setup()
+    act(() => seen.state.show('errors', at(6), at(7)))
+    let zoomed: boolean | undefined
+    act(() => {
+      zoomed = seen.state.zoom(at(6), at(7))
+    })
+    expect(zoomed).toBe(false)
+    expect(seen.state.drill).toEqual({ chart: 'errors', from: at(6), to: at(7) })
+    expect(search().get('from')).toBe('now-24h')
+    expect(search().get('to')).toBeNull()
   })
 
   it('links to the page as it is, its range pinned as the chart read it', () => {

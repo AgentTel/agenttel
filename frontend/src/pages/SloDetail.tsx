@@ -624,6 +624,7 @@ function ChartsSection({
     [],
   )
   const panelCardRef = useMemo(() => cardRef(panelChart), [cardRef, panelChart])
+  const chartElement = (chart: string) => panelCards.current.get(chart)?.querySelector<HTMLElement>('[role="application"]') ?? null
   const openChart = panel?.chart
 
   // The page narrows beside the docked panel and its charts go to one column: keep the picked chart's card in
@@ -633,6 +634,25 @@ function ChartsSection({
     const frame = window.requestAnimationFrame(() => panelCards.current.get(openChart)?.scrollIntoView?.({ block: 'nearest' }))
     return () => window.cancelAnimationFrame(frame)
   }, [docked, dockedWidth, openChart])
+
+  // Zoom page to this closes the panel as the page reads its new range, and the chart's card holds a placeholder until
+  // that's in: focus goes to the chart once it's back, as closing puts it there, unless focus has gone somewhere else
+  // meanwhile. The router moves to the new range in a transition, so the page can draw again before that with the
+  // panel still open and focus still on its button (a read coming in): that waits for the panel to go
+  const zoomedFrom = useRef<string | null>(null)
+  useEffect(() => {
+    const chart = zoomedFrom.current
+    if (chart == null || panel) return
+    const focused = document.activeElement
+    if (focused && focused !== document.body) {
+      zoomedFrom.current = null
+      return
+    }
+    const el = chartElement(chart)
+    if (!el) return
+    zoomedFrom.current = null
+    el.focus()
+  })
 
   /** A pick on a chart opens that chart's panel on its whole buckets, or moves the open one there. */
   const pickOn = (chart: string) => (from: Date, to: Date) => {
@@ -754,9 +774,12 @@ function ChartsSection({
             onEarlier: earlier ? () => drillState.show(panel.chart, earlier.from, earlier.to) : undefined,
             onLater: later ? () => drillState.show(panel.chart, later.from, later.to) : undefined,
             onClose: drillState.close,
-            onZoom: () => drillState.zoom(panel.from, panel.to),
+            // With nothing to zoom to (the selection starts at now) the panel stays open, and focus where it is
+            onZoom: () => {
+              if (drillState.zoom(panel.from, panel.to)) zoomedFrom.current = panel.chart
+            },
             onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
-            returnFocus: () => panelCards.current.get(panel.chart)?.querySelector<HTMLElement>('[role="application"]') ?? null,
+            returnFocus: () => chartElement(panel.chart),
           }}
         />
       )}

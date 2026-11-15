@@ -1,7 +1,6 @@
 import { useCallback, useMemo } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { drillLink, readDrill, writeDrill, type DrillSelection } from '@/lib/drill'
-import { toParam } from '@/lib/time-range'
+import { drillLink, drillTime, readDrill, writeDrill, type DrillSelection } from '@/lib/drill'
 
 /** The history entry a panel opened on, so closing it can go back to the one before. */
 const OPENED = 'drillOpened'
@@ -19,8 +18,12 @@ export interface DrillState {
   close: () => void
   /** Takes a drill the page can't show out of the URL, in place: a link to buckets its chart doesn't have. */
   drop: () => void
-  /** Sets the page's range to [from, to) and closes the panel: an end past now is cut to now. */
-  zoom: (from: number, to: number) => void
+  /**
+   * Sets the page's range to [from, to) and closes the panel: an end past now is cut to now, to the second. The range
+   * is written in UTC, as the drill's own times are ("2026-11-12T14:15:00Z"). False when that leaves nothing to zoom
+   * to (the selection starts at now): the URL and the panel stay as they are.
+   */
+  zoom: (from: number, to: number) => boolean
   /** The link to the page as it is, its range pinned as the chart read it at `chartNow`. */
   link: (page: { from: string; to: string }, chartNow: Date) => string
 }
@@ -67,13 +70,15 @@ export function useDrillState(charts: readonly string[]): DrillState {
 
   const zoom = useCallback(
     (zoomFrom: number, zoomTo: number) => {
-      const until = Math.min(zoomTo, Date.now())
-      if (until <= zoomFrom) return
+      // To the second, as the time control writes a range; but in UTC, where its toParam writes this browser's offset
+      const until = Math.floor(Math.min(zoomTo, Date.now()) / 1000) * 1000
+      if (until <= zoomFrom) return false
       setParams(p => {
-        p.set('from', toParam(new Date(zoomFrom)))
-        p.set('to', toParam(new Date(until)))
+        p.set('from', drillTime(zoomFrom))
+        p.set('to', drillTime(until))
         return writeDrill(p, null)
       })
+      return true
     },
     [setParams],
   )

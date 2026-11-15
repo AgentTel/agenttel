@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect, useRef, type CSSProperties } from 'react'
+import { useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, type SloAgentInsights, type SloBudgetInfo, type SloInfo, type SloSeries } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
 import { stubApi, type ApiStub } from '@/test/apiStub'
@@ -70,14 +70,33 @@ const series: SloSeries = {
 let budget: { data: SloBudgetInfo; isLoading: boolean; isError: boolean; refetch: () => void }
 const seriesAsked = vi.fn()
 const seriesRefetch = vi.fn()
+// A test can hold back the series of a range, by its from, as a read still on the wire: the chart's card shows its
+// placeholder until the test lets it in. Or have the series come in again, the same figures: the page draws again
+const seriesWire = { held: null as string | null, reads: 0, listeners: new Set<() => void>() }
+function seriesRead(held: string | null) {
+  seriesWire.held = held
+  seriesWire.reads++
+  for (const listener of seriesWire.listeners) listener()
+}
+const letSeriesIn = () => seriesRead(null)
+const seriesAgain = () => seriesRead(seriesWire.held)
 let drillApi: ApiStub
 
 vi.mock('@/hooks/useSlos', () => ({
   useSloBudget: () => budget,
   useSloStatusHistory: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
   useSloStatusHistoryInRange: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
-  useSloSeries: (_id: string, _range: unknown, options?: { frozen?: boolean }) => {
+  useSloSeries: (_id: string, range: { from: string }, options?: { frozen?: boolean }) => {
     seriesAsked(options)
+    useSyncExternalStore(
+      listener => {
+        seriesWire.listeners.add(listener)
+        return () => seriesWire.listeners.delete(listener)
+      },
+      () => seriesWire.reads,
+    )
+    const { held } = seriesWire
+    if (held != null && held === range.from) return { data: undefined, isLoading: true, error: null, refetch: seriesRefetch, dataUpdatedAt: 0 }
     return { data: series, isLoading: false, error: null, refetch: seriesRefetch, dataUpdatedAt: AS_OF }
   },
   useSloBudgetHistory: () => ({
@@ -146,8 +165,12 @@ let viewport = 1440
 let coarse = false
 const realMatchMedia = window.matchMedia
 
+// The browser's Back
+let goBack = () => {}
 function Where() {
   const { search } = useLocation()
+  const navigate = useNavigate()
+  goBack = () => navigate(-1)
   return <span data-testid="search">{search}</span>
 }
 const search = () => new URLSearchParams(screen.getByTestId('search').textContent ?? '')
@@ -174,6 +197,8 @@ const bandLeft = (el: HTMLElement) => band(el)?.style.left
 // x on the stand-in's plot for a time on the chart's axis, 14:00 to 16:02
 const xAt = (t: number) => `${40 + ((t - local(14)) / (AS_OF - local(14))) * 480}px`
 const press = (el: HTMLElement, key: string, shiftKey = false) => fireEvent.keyDown(el, { key, shiftKey })
+/** A time as the drill writes it into the URL: UTC, to the second. */
+const utc = (t: number) => new Date(t).toISOString().replace('.000Z', 'Z')
 const drillUrl = (from: number, to: number, chart = 'errors') =>
   `/slos/slo-1?${new URLSearchParams({ drill: chart, dfrom: new Date(from).toISOString(), dto: new Date(to).toISOString() })}`
 
@@ -212,6 +237,7 @@ beforeEach(() => {
   }
   seriesAsked.mockClear()
   seriesRefetch.mockClear()
+  seriesWire.held = null
   // The drill's own reads: the 15:00 bucket as its bar has it, unless a test says otherwise
   drillApi = stubApi()
   serveDrill(drillApi, {
@@ -382,9 +408,83 @@ describe('the SLO page’s drill-down', () => {
     renderPage(drillUrl(local(14, 15), local(15)))
     await user.click(screen.getByRole('button', { name: 'Zoom page to this' }))
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
-    expect(Date.parse(search().get('from') as string)).toBe(local(14, 15))
-    expect(Date.parse(search().get('to') as string)).toBe(local(15))
+    // In the form the drill's own times have in the URL, never this browser's offset
+    expect(search().get('from')).toBe(utc(local(14, 15)))
+    expect(search().get('to')).toBe(utc(local(15)))
     expect(search().get('drill')).toBeNull()
+  })
+
+  it.each([
+    ['docked beside the page', 1440],
+    ['a sheet', 900],
+  ])('after Zoom page to this on the panel %s, focus goes to the chart once it’s drawn on the new range', async (_, width) => {
+    viewport = width
+    vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+    const user = userEvent.setup()
+    renderPage(drillUrl(local(14, 15), local(15)))
+    // The new range's series is still on its way: the Errors card holds its placeholder, with no chart to focus
+    seriesWire.held = utc(local(14, 15))
+    await user.click(await screen.findByRole('button', { name: 'Zoom page to this' }))
+    expect(screen.queryByRole('application', { hidden: true })).not.toBeInTheDocument()
+    // The sheet hands focus back a moment after it's gone
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    act(() => letSeriesIn())
+    expect(errorsChart()).toHaveFocus()
+  })
+
+  it.each([
+    ['docked beside the page', 1440],
+    ['a sheet', 900],
+  ])('after Zoom page to this on the panel %s, focus goes to the chart when the page draws again before its range moves', async (_, width) => {
+    viewport = width
+    vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+    renderPage(drillUrl(local(14, 15), local(15)))
+    seriesWire.held = utc(local(14, 15))
+    const zoom = await screen.findByRole('button', { name: 'Zoom page to this' })
+    act(() => zoom.focus())
+    // The router moves to the new range in a transition: a read that comes in first, here the chart's series again,
+    // draws the page with the panel still open and focus still on Zoom page to this
+    act(() => {
+      fireEvent.click(zoom)
+      seriesAgain()
+    })
+    expect(screen.queryByRole('application', { hidden: true })).not.toBeInTheDocument()
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    act(() => letSeriesIn())
+    expect(errorsChart()).toHaveFocus()
+  })
+
+  it('Zoom page to this with nothing to zoom to leaves the page as it is, and focus with it', async () => {
+    // This browser's clock is a little behind the server's: the last bucket, filling up as the chart read it, starts at
+    // this browser's now, to the second
+    vi.useFakeTimers({ now: local(16) + 500, toFake: ['Date'] })
+    const user = userEvent.setup()
+    renderPage()
+    pickWithKeys(0)
+    const before = search().toString()
+    const zoom = screen.getByRole('button', { name: 'Zoom page to this' })
+    await user.click(zoom)
+    expect(screen.getByRole('complementary')).toBeInTheDocument()
+    expect(search().toString()).toBe(before)
+    expect(zoom).toHaveFocus()
+    // Back closes it later with focus outside it, which stays where the reader left it, as it does for any panel
+    act(() => zoom.blur())
+    await act(async () => goBack())
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
+    expect(search().get('drill')).toBeNull()
+    expect(document.body).toHaveFocus()
+  })
+
+  it('after Zoom page to this, focus the reader has put somewhere else meanwhile stays there', async () => {
+    vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+    const user = userEvent.setup()
+    renderPage(drillUrl(local(14, 15), local(15)))
+    seriesWire.held = utc(local(14, 15))
+    await user.click(screen.getByRole('button', { name: 'Zoom page to this' }))
+    const more = screen.getByRole('button', { name: 'More actions' })
+    act(() => more.focus())
+    act(() => letSeriesIn())
+    expect(more).toHaveFocus()
   })
 
   it('Copy link copies the page with its range pinned where the chart read it', async () => {
