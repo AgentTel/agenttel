@@ -118,9 +118,9 @@ class Unattributed(BaseModel):
 
 class DrillStatusGroups(BaseModel):
     """By status, from the same scan as the count: its rows, heaviest first, and ``unattributed`` add up to
-    what the bars count up to where the list stops. While the last bucket fills, that leaves out the stored
-    spans that ended after as_of in its minute or hour: the rollups' count holds them, the list doesn't, and
-    no reason explains them. A span landing after the rollup read can still make the rows count more."""
+    what the bars count, up to where the list stops. While the last bucket fills, the bars' count of the
+    cell holding as_of is the stored spans that had ended by then, as the list reads them, so nothing that
+    ended after as_of is in it. A span landing after the count's read can still make the rows count more."""
 
     by: Literal["status"]
     rows: list[SpanGroup]  # scheme and code None: no status code
@@ -160,7 +160,7 @@ class RequestPage(BaseModel):
     to: datetime
     as_of: datetime  # the chart's
     order: SpanOrder
-    matched: float  # the rollups' count of the list's population, as the bars count it
+    matched: float  # the bars' count of the list's population, as the breakdown's figures count it
     spans: list[DrillSpan]
     stored: StoredSpans  # how many stored spans the list chooses from
     groups: DrillStatusGroups | None  # with group=status (an SLO's list only)
@@ -244,7 +244,9 @@ class DurationBand(BaseModel):
 class SloBreakdown(BaseModel):
     """A selection of an SLO chart's bars (GET /api/slos/{id}/breakdown), from one read of the chart's
     rollups with the chart's plan: figures, By time, and By operation or By duration, every section
-    adding up to ``figures.bad``. By status comes with the request list, from the stored spans."""
+    adding up to ``figures.bad``. In a bucket still filling, the cell holding as_of is counted to as_of
+    from the stored spans, in the figures and By time; By operation and By duration stay the rollups' as
+    read, which can count past it. By status comes with the request list, from the stored spans."""
 
     model_config = ConfigDict(populate_by_name=True)
 

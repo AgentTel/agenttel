@@ -45,10 +45,13 @@ from tests.test_slo_drill import (
     SERVICE,
     Clock,
     _api_key,
+    _by_time_adds_up,
     _chart,
+    _drill,
     _index,
     _iso,
     _pin,
+    _same_figures,
     _time,
 )
 
@@ -662,10 +665,9 @@ async def test_open_in_traces_opens_the_requests_up_to_where_the_list_stops(clie
 
     data, _ = await _requests(client, slo, pin)
 
-    if case.startswith("a past"):
-        assert (_time(data["traces_link"]["to"]), data["matched"]) == (ceil_to(end, MINUTE), 3.0)
-    else:  # the rollups count by the minute: matched, so far, holds the late one too
-        assert (_time(data["traces_link"]["to"]), data["matched"]) == (as_of, 3.0)
+    # The rollups count by the minute, but a live bucket's matched counts its last minute to as_of, as the bar did
+    stops = ceil_to(end, MINUTE) if past else as_of
+    assert (_time(data["traces_link"]["to"]), data["matched"]) == (stops, float(len(counted)))
     assert sorted(_ids(data)) == sorted(s.span_id for s in counted)
     assert await _open_in_traces(client, data) == sorted(_ids(data))
 
@@ -761,13 +763,14 @@ async def test_a_count_at_its_cap_is_capped(client, memory_telemetry_store, cloc
     assert meta["has_more"] is True
 
 
-@pytest.mark.parametrize(("bucket", "reasons"), [("closed", ["not_kept"]), ("still filling", [])])
+@pytest.mark.parametrize("bucket", ["closed", "still filling"])
 async def test_requests_the_bar_counted_with_no_stored_span_are_not_kept(
-    client, memory_telemetry_store, clock, monkeypatch, bucket, reasons,
+    client, memory_telemetry_store, clock, monkeypatch, bucket,
 ):
     """Two failed requests the rollup counted have no stored span (a row from before the store kept entry
-    spans apart, say). A closed bucket says not_kept, and By status puts them under it. A bucket still
-    filling never does: its spans can land between the two reads."""
+    spans apart, say). A closed bucket says not_kept, and By status puts them under it. So does a bucket
+    still filling, now that matched counts its last minute to as_of from the stored spans, as the list reads
+    them: only its earlier minutes' rollups can count a request with no stored span."""
     slo = await _slo()
     start = _quarter(clock) if bucket == "closed" else floor_to(clock.at, QUARTER)
     errors = [_request(start + i * 20 * SECOND, error=True, http=500) for i in range(12)]
@@ -784,25 +787,24 @@ async def test_requests_the_bar_counted_with_no_stored_span_are_not_kept(
 
     assert data["matched"] == 12.0
     assert data["stored"] == {"spans": 10, "weight": 10.0, "capped": False}
-    assert data["limited_by"] == reasons
+    assert data["limited_by"] == ["not_kept"]
     assert not lost & {row["trace_id"] for row in data["spans"]}
-    if reasons:
-        assert data["groups"]["unattributed"] == {"weight": 2.0, "reason": "not_kept"}
-        _by_status_adds_up(data, 12.0)
-    else:
-        assert data["groups"]["unattributed"] is None
+    assert data["groups"]["unattributed"] == {"weight": 2.0, "reason": "not_kept"}
+    _by_status_adds_up(data, 12.0)
 
 
 @pytest.mark.parametrize("since", ["now-24h", "now-30d"], ids=["15 minutes in minutes", "6 hours in hours"])
 @pytest.mark.parametrize("slo_type", [SloType.AVAILABILITY, SloType.LATENCY])
-async def test_a_live_buckets_list_holds_no_request_that_ended_after_the_chart(
+async def test_a_live_bucket_counts_nothing_that_ended_after_the_chart(
     client, memory_telemetry_store, clock, since, slo_type,
 ):
-    """The chart's last bucket, still filling at its as_of. Three failed, slow requests end after it, in as_of's
-    own minute and later in its hour, and are stored by the click two minutes on: the bar never counted them,
-    and the list neither lists nor counts them, nor puts them in By status, so a page of exactly the 20 it drew
-    has no more. Open in Traces ends at as_of too. The rollups count by the minute or hour, so the figures
-    and matched, so far, hold the ones in as_of's minute (its hour, on an hourly chart)."""
+    """The chart's last bucket, still filling at its as_of. Three failed, slow requests and a fine one end after
+    it, in as_of's own minute and later in its hour, and are stored by the click two minutes on: the bar never
+    counted them, and the list neither lists nor counts them, nor puts them in By status, so a page of exactly
+    the 20 it drew has no more. Open in Traces ends at as_of too. The rollups count by the minute or hour, and
+    hold the ones in as_of's minute (its hour, on an hourly chart), but the breakdown counts that cell to as_of
+    from the stored spans, as the bar was drawn: the figures, SLI and burn are the bar's, By time's last bar
+    holds that cell as counted, and matched and By status add up to the same figure."""
     slo = await _slo(slo_type, target=0.995 if slo_type == SloType.AVAILABILITY else 300.0)
     as_of = clock.at
     drawn = [_request(as_of - (5 + 5 * n) * SECOND, error=True, ms=900.0, http=502) for n in range(20)]
@@ -815,23 +817,29 @@ async def test_a_live_buckets_list_holds_no_request_that_ended_after_the_chart(
     assert chart["buckets"][last]["bad"] == 20.0
     after = [
         _request(as_of + 10 * SECOND, error=True, ms=900.0, http=503),
+        _request(as_of + 15 * SECOND),
         _request(as_of + 20 * SECOND, error=True, ms=900.0, http=504),
         _request(as_of + 20 * MINUTE, error=True, ms=900.0, http=500),
     ]
     await memory_telemetry_store.write_spans(get_tenant_id(), after)
     clock.at = as_of + 2 * MINUTE
 
-    figures = await _figures(client, slo, pin)
+    breakdown = await _drill(client, slo, pin)
     data, meta = await _requests(client, slo, pin, group="status")
 
+    figures = breakdown["figures"]
+    assert breakdown["in_progress"] and (figures["total"], figures["bad"]) == (30.0, 20.0)
+    _same_figures(figures, chart["buckets"][last])
+    _by_time_adds_up(breakdown)
+    cell = floor_to(as_of, MINUTE if since == "now-24h" else HOUR)
+    assert breakdown["by_time"]["bars"][-1]["total"] == sum(1.0 for s in [*drawn, *fine] if s.end_time >= cell)
     assert _ids(data) == _newest(drawn, 20)
     assert data["stored"] == {"spans": 20, "weight": 20.0, "capped": False}
     assert meta["has_more"] is False
     assert data["groups"]["rows"] == [{"scheme": "http", "code": 502, "spans": 20, "weight": 20.0}]
     assert (data["limited_by"], data["groups"]["unattributed"]) == ([], None)
     assert _time(data["traces_link"]["to"]) == as_of
-    in_the_bar = 2 if since == "now-24h" else 3
-    assert data["matched"] == figures["bad"] == 20.0 + in_the_bar
+    assert data["matched"] == figures["bad"] == sum(row["weight"] for row in data["groups"]["rows"])
     longer, _ = await _requests(client, slo, pin, limit=40)
     assert _ids(longer) == _newest(drawn, 20)
 
@@ -839,8 +847,8 @@ async def test_a_live_buckets_list_holds_no_request_that_ended_after_the_chart(
 async def test_by_status_puts_none_of_what_ended_after_the_chart_under_its_reason(client, memory_telemetry_store, clock):
     """Ten days of the 30-day chart up to its live bucket, on a store deleting nothing: the 7 days one list
     reaches start it late (expired_before). Six failures end after as_of, in its hour, and are stored by the
-    click. The rollups count by the hour, so matched holds them, but the list stops at as_of: By status's rest
-    is what the list can't reach, and not those six as well."""
+    click. The rollups count by the hour, but matched counts that hour to as_of, as the bar did, and the list
+    stops there too: By status's rest is what the list can't reach, and not those six as well."""
     slo = await _slo()
     as_of = clock.at
     old = [_request(as_of - k * 6 * HOUR - 2 * HOUR, error=True, http=502) for k in range(60)]
@@ -859,19 +867,21 @@ async def test_by_status_puts_none_of_what_ended_after_the_chart_under_its_reaso
     start, held_from = _time(pin["from"]), _time(data["traces"]["held_from"])
     listed = [s for s in old if held_from <= s.end_time < as_of]
     unreached = [s for s in old if start <= s.end_time < held_from]
-    assert (len(listed), len(unreached), data["matched"]) == (28, 12, 28 + 12 + 6.0)
+    # 11 or 12 before the list's start, by where as_of falls in its 6 hours
+    assert (len(listed), data["matched"]) == (28, 28.0 + len(unreached)) and len(unreached) in (11, 12)
     assert (data["limited_by"], data["traces"]["cut_by"]) == (["expired_before"], "reach")
     assert data["groups"] == {
         "by": "status", "rows": [{"scheme": "http", "code": 502, "spans": 28, "weight": 28.0}],
-        "unattributed": {"weight": 12.0, "reason": "expired_before"},
+        "unattributed": {"weight": float(len(unreached)), "reason": "expired_before"},
     }
-    _by_status_adds_up(data, data["matched"] - 6.0)
+    _by_status_adds_up(data, data["matched"])
 
 
 async def test_by_status_in_a_live_minute_leaves_out_what_ended_after_the_chart(client, memory_telemetry_store, clock):
     """The 24-hour chart's live bucket, each kept span standing for 2.5 requests (sampled). Two failures end
-    after as_of in its minute and are stored by the click: the rollups count them, the list doesn't, and By
-    status's rest under sampled is what the kept spans weigh over their count, nothing for those two."""
+    after as_of in its minute and are stored by the click: the rollups count them, but matched counts that
+    minute to as_of, as the bar did, and the list stops there too. By status's rest under sampled is what
+    the kept spans weigh over their count: nothing, and nothing for those two."""
     slo = await _slo()
     as_of = clock.at
     drawn = [_request(as_of - (5 + 10 * n) * SECOND, error=True, weight=2.5, http=502) for n in range(8)]
@@ -886,13 +896,131 @@ async def test_by_status_in_a_live_minute_leaves_out_what_ended_after_the_chart(
 
     data, _ = await _requests(client, slo, pin, group="status")
 
-    assert (data["matched"], data["limited_by"]) == (25.0, ["sampled"])
+    assert (data["matched"], data["limited_by"]) == (20.0, ["sampled"])
     assert data["stored"] == {"spans": 8, "weight": 20.0, "capped": False}
     assert data["groups"] == {
         "by": "status", "rows": [{"scheme": "http", "code": 502, "spans": 8, "weight": 20.0}],
         "unattributed": {"weight": 0.0, "reason": "sampled"},
     }
     assert _ids(data) == _newest(drawn, 20)
+
+
+@pytest.mark.parametrize(("why", "counted"), [
+    # Every count of the minute holding as_of: its rollups less the stored spans past as_of in it, still as of as_of
+    ("out of time", (3.0, 4.0, 3.0)),
+    ("at its cap", (3.0, 4.0, 3.0)),
+    # Every request's only, as an hour's cell of a busy service caps: the bad ones counted, the total as of as_of too
+    ("every request out of time", (3.0, 4.0, 3.0)),
+    ("every request at its cap", (3.0, 4.0, 3.0)),
+    # Nor what came after: the rollups as read, past as_of, in the figures and matched alike
+    ("after as_of too", (5.0, 10.0, 5.0)),
+    ("every request after as_of too", (3.0, 10.0, 3.0)),
+])
+async def test_a_live_cell_the_stored_spans_cant_count_is_its_rollups_less_what_came_after(
+    client, memory_telemetry_store, clock, monkeypatch, why, counted,
+):
+    """The 24-hour chart's live bucket, whose minute holding as_of has 3 failures and a fine request before it,
+    and 2 failures and 4 fine requests after it, stored by the click. When the stored spans of that minute can't
+    be counted (out of time, or at the cap, where part would read as the whole), a number is its rollups as read
+    less the stored spans that ended after as_of in it, as of as_of all the same. Only when those can't be
+    counted either is it the rollups' as read, past as_of, in the figures and matched alike, and that's never
+    not_kept."""
+    slo = await _slo()
+    as_of = clock.at
+    cell = floor_to(as_of, MINUTE)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *(_request(as_of - (3 + 4 * n) * SECOND, error=True, http=502) for n in range(3)), _request(as_of - SECOND),
+    ])
+    chart = await _chart(client, slo, "now-24h")
+    pin = _pin(chart, len(chart["buckets"]) - 1)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *(_request(as_of + (5 + n) * SECOND, error=True, http=503) for n in range(2)),
+        *(_request(as_of + (8 + n) * SECOND) for n in range(4)),
+    ])
+    clock.at = as_of + 2 * MINUTE
+    real = memory_telemetry_store.count_spans
+
+    async def cant_count(tenant_id, query, **kwargs):
+        whole = query.start == cell or (why.endswith("after as_of too") and query.start == as_of)
+        if whole and (not why.startswith("every request") or not query.errors_only):
+            if why.endswith("at its cap"):
+                return await real(tenant_id, query, **{**kwargs, "cap": 1})
+            raise TelemetryQueryLimitError("the count ran out of its 3 s")
+        return await real(tenant_id, query, **kwargs)
+
+    monkeypatch.setattr(memory_telemetry_store, "count_spans", cant_count)
+    figures = await _figures(client, slo, pin)
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    assert (figures["bad"], figures["total"], data["matched"]) == counted
+    assert data["stored"] == {"spans": 3, "weight": 3.0, "capped": False}
+    assert (data["limited_by"], data["groups"]["unattributed"]) == ([], None)
+
+
+async def test_a_live_pin_to_a_little_past_as_of_counts_nothing_in_the_minute_after(client, memory_telemetry_store, clock):
+    """The 24-hour chart's live bucket, its to a little after the chart's as_of (a clock a little ahead), into
+    the next minute. A failure and a fine request end in that minute, stored by the click, and a failure later
+    in as_of's own: the rollups hold them all, but every one ended after as_of, so none is in the figures, By
+    time (its last bar counts none), matched or By status."""
+    slo = await _slo()
+    as_of = clock.at
+    drawn = [_request(as_of - (5 + 10 * n) * SECOND, error=True, http=502) for n in range(3)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*drawn, _request(as_of - 2 * SECOND)])
+    chart = await _chart(client, slo, "now-24h")
+    last = len(chart["buckets"]) - 1
+    pin = {**_pin(chart, last), "to": _iso(as_of + 50 * SECOND)}
+    after = ceil_to(as_of, MINUTE)
+    assert as_of + 50 * SECOND > after
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _request(as_of + 10 * SECOND, error=True, http=503),
+        _request(after + 5 * SECOND, error=True, http=504),
+        _request(after + 8 * SECOND),
+    ])
+    clock.at = as_of + 2 * MINUTE
+
+    breakdown = await _drill(client, slo, pin)
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    figures = breakdown["figures"]
+    assert breakdown["in_progress"] and (figures["total"], figures["bad"]) == (4.0, 3.0)
+    _same_figures(figures, chart["buckets"][last])
+    _by_time_adds_up(breakdown)
+    bar = breakdown["by_time"]["bars"][-1]
+    assert (_time(bar["start"]), bar["total"], bar["bad"]) == (after, 0.0, 0.0)
+    assert data["matched"] == figures["bad"] == 3.0
+    assert data["groups"] == {
+        "by": "status", "rows": [{"scheme": "http", "code": 502, "spans": 3, "weight": 3.0}], "unattributed": None,
+    }
+    assert data["limited_by"] == []
+
+
+async def test_a_settled_buckets_breakdown_is_its_rollups_and_reads_no_stored_span(
+    client, memory_telemetry_store, clock, monkeypatch,
+):
+    """A closed bucket's figures are its rollups' as they always were: two failed requests they count with no
+    stored span are in them, and its breakdown reads no stored span. The bucket still filling reads them."""
+    slo = await _slo()
+    start = _quarter(clock)
+    errors = [_request(start + i * 20 * SECOND, error=True, http=500) for i in range(12)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*errors, _request(clock.at - 5 * SECOND, error=True)])
+    chart = await _chart(client, slo, "now-24h")
+    lost = {errors[0].trace_id, errors[5].trace_id}
+    real, count, counts = memory_telemetry_store._spans_matching, memory_telemetry_store.count_spans, []
+
+    def without_the_lost(*args):
+        return (span for span in real(*args) if span.trace_id not in lost)
+
+    async def counted(tenant_id, query, **kwargs):
+        counts.append(query)
+        return await count(tenant_id, query, **kwargs)
+
+    monkeypatch.setattr(memory_telemetry_store, "_spans_matching", without_the_lost)
+    monkeypatch.setattr(memory_telemetry_store, "count_spans", counted)
+    settled = await _figures(client, slo, _pin(chart, _index(chart, start)))
+
+    assert (settled["bad"], settled["total"], counts) == (12.0, 12.0, [])
+    await _figures(client, slo, _pin(chart, len(chart["buckets"]) - 1))
+    assert counts
 
 
 async def test_a_settled_buckets_list_reads_to_the_end_of_its_last_minute_as_before(client, memory_telemetry_store, clock):
@@ -1055,13 +1183,16 @@ def gate(monkeypatch):
 async def test_a_tenant_whose_raw_reads_are_all_taken_gets_a_429(
     client, memory_telemetry_store, clock, gate, isolated_test_tenant,
 ):
-    """Only the reads of stored spans wait for the gate: the breakdown still loads, as does a list with
-    nothing bad to read."""
+    """Only the reads of stored spans wait for the gate: a settled bucket's breakdown still loads, as does a
+    list with nothing bad to read. A bucket still filling's breakdown counts its minute holding as_of from the
+    stored spans, so it waits too."""
     slo = await _slo()
     start = _quarter(clock)
     await _errors_each_minute(memory_telemetry_store, start)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [_request(clock.at - 5 * SECOND, error=True)])
     pin = await _pinned(client, slo, start)
     quiet = await _pinned(client, slo, start - QUARTER)
+    live = await _pinned(client, slo, floor_to(clock.at, QUARTER))
     release = asyncio.Event()
 
     async def hold() -> None:
@@ -1078,6 +1209,8 @@ async def test_a_tenant_whose_raw_reads_are_all_taken_gets_a_429(
         assert busy.json() == {"data": None, "error": "Too many drill-down reads at once; try again shortly"}
         assert (await client.get(f"/api/slos/{slo.id}/breakdown", params=pin)).status_code == 200
         assert (await _requests(client, slo, quiet))[0]["matched"] == 0.0
+        filling = await client.get(f"/api/slos/{slo.id}/breakdown", params=live)
+        assert (filling.status_code, filling.headers["retry-after"]) == (429, "2")
     finally:
         release.set()
         await asyncio.gather(*holding)

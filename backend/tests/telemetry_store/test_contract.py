@@ -51,7 +51,14 @@ from agenttel_server.models.telemetry_store import (
     TraceQuery,
 )
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.drill import Pin, held_traces, limited_by, raw_window
+from agenttel_server.platform.drill import (
+    Pin,
+    held_traces,
+    limited_by,
+    open_cell,
+    open_tail,
+    raw_window,
+)
 from agenttel_server.platform.metrics import metrics_aggregator
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.service_summary import services_traffic
@@ -939,14 +946,17 @@ async def test_a_list_over_an_hourly_bar_the_horizon_cuts_through_weighs_what_th
     assert sum(g.weight for g in count.groups) == pytest.approx(counted)
     assert not traces.expired and not traces.partly_expired
     stored = StoredSpans(spans=count.spans, weight=count.weight, capped=count.capped)
-    assert limited_by(traces, stored, counted, in_progress=pin.in_progress) == []
+    assert limited_by(traces, stored, counted, past_as_of=pin.in_progress) == []
 
 
 @pytest.mark.parametrize(("step", "resolution"), [(15 * MINUTE, MINUTE), (HOUR, HOUR)], ids=["in minutes", "in hours"])
 async def test_a_live_buckets_list_holds_no_span_that_ended_after_the_chart(store, step, resolution):
     """A chart's last bucket, still filling at its as_of. Its list reads up to as_of, not to the end of as_of's
     minute or hour: a span that ended after the chart was drawn, stored by the time of the click two minutes
-    later, is neither counted nor listed, failed or slow, newest or slowest first, nor in By status."""
+    later, is neither counted nor listed, failed or slow, newest or slowest first, nor in By status. Nor is it
+    in the breakdown's count of the cell holding as_of, every request of it, which its rollups can't say. A
+    count of what the cell holds past as_of, which a count of the whole cell that can't finish takes off its
+    rollups, holds those after it in the cell and nothing before."""
     as_of = floor_to(datetime.now(timezone.utc), HOUR) - HOUR + 37 * MINUTE + timedelta(seconds=29.5)
     asked = as_of + 2 * MINUTE
     tenant, start = _tenant(), floor_to(as_of, step)
@@ -986,6 +996,21 @@ async def test_a_live_buckets_list_holds_no_span_that_ended_after_the_chart(stor
         assert sorted(span.span_id for span in found) == expected, (errors_only, order)
         assert (count.spans, count.weight) == (len(expected), pytest.approx(len(expected)))
         assert sum(group.spans for group in count.groups) == len(expected)
+
+    cell = open_cell(pin, resolution)
+    every = SpanQuery(
+        service_name="svc", operation_name="pay", entry_only=True, start=cell[0], end=cell[1], weighted_only=True,
+    )
+    in_cell = [span for span in drawn if span.end_time >= cell[0]]
+    count = await store.count_spans(tenant, every, now=asked)
+    assert cell == (floor_to(as_of, resolution), as_of) and len(in_cell) == (5 if resolution == MINUTE else 9)
+    assert (count.spans, count.weight) == (len(in_cell), pytest.approx(len(in_cell)))
+
+    tail = open_tail(pin, resolution)
+    late = await store.count_spans(tenant, every.model_copy(update={"start": tail[0], "end": tail[1]}), now=asked)
+    in_tail = [span for span in after if span.end_time < tail[1]]
+    assert tail == (as_of, cell[0] + resolution) and len(in_tail) == (2 if resolution == MINUTE else 3)
+    assert (late.spans, late.weight) == (len(in_tail), pytest.approx(len(in_tail)))
 
 
 async def test_a_read_at_a_resolution_no_store_keeps_is_refused(store):

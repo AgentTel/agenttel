@@ -47,7 +47,6 @@ from agenttel_server.platform.slo.reads import (
     CURRENT,
     RunningCounts,
     SloReading,
-    bucket_burn,
     correction_parts,
     counted_range,
     covered_from,
@@ -60,6 +59,7 @@ from agenttel_server.platform.slo.windows import (
     allowed_bad,
     bad_ratio,
     budget_remaining,
+    burn_rate,
     without,
 )
 from agenttel_server.platform.telemetry_store.series import (
@@ -95,13 +95,15 @@ def chart_step(duration: timedelta) -> timedelta:
     return DAY
 
 
-def series_bucket(slo: SloDefinition, bucket: SliBucket) -> SloSeriesBucket:
+def series_bucket(slo: SloDefinition, bucket: SliBucket, counts: Counts | None = None) -> SloSeriesBucket:
     """A bucket as the SLO's charts draw it: its counts, what's bad by ``sli_counts``, the SLI and burn
     rate rounded, and the p99 to read (none for an SLO that can't be measured). A drill-down's figures
-    and bars are their buckets through this too, so they read as the chart's bars do."""
-    counts = sli_counts(slo, bucket)
+    and bars are their buckets through this too, so they read as the chart's bars do. ``counts``: its
+    requests and bad ones where its own histogram can't say, a drill-down's bucket still filling counted
+    in part from stored spans (slo/drill.py)."""
+    counts = sli_counts(slo, bucket) if counts is None else counts
     ratio = bad_ratio(counts)
-    burn = bucket_burn(slo, bucket)
+    burn = burn_rate(counts, slo.objective)
     return SloSeriesBucket(
         start=bucket.start,
         total=bucket.total,

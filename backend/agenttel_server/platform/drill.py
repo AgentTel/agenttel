@@ -11,6 +11,9 @@ gate on raw reads. Nothing here reads the store or knows a kind of SLO.
           │   span since the chart: the entry rule looks back from as_of with no end, series.py)
           ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars of a width the panel names,
           │   adding up to those figures
+          ├─▶ open_cell: in a bucket still filling, the last cell up to as_of, which an SLO's drill counts
+          │   from the stored spans, since its rollups also hold what ended after (after_as_of); open_tail:
+          │   what they hold past as_of, to take off them where a count of the whole cell can't finish
           └─▶ held_traces ──▶ raw_window, after_as_of, newest_range (newest_cell, split_cell),
               slowest_bucket, limited_by: which stored spans a request list reads, and why it can't cover
               every request the bars count; check_page, request_row, status_groups, more_listed: the page
@@ -299,13 +302,15 @@ def bars_for(pin: Pin, finest: timedelta) -> BarPlan:
 def minute_bars(pin: Pin, minutes_held_from: datetime | None) -> BarPlan | None:
     """By time in bars finer than an hourly chart's, from a second read in minutes, when that read counts
     what the chart's hours did: the store holds minutes for the whole selection (``minutes_held_from``,
-    the store's ``sli_held_from(MINUTE, now=pin.as_of)``), and it ends on the hour, which a bucket still
-    filling doesn't. Over whole hours, minutes and hours count the same spans (telemetry_store/series.py).
+    the store's ``sli_held_from(MINUTE, now=pin.as_of)``), and it ends on the hour. Over whole hours, minutes
+    and hours count the same spans (telemetry_store/series.py). Never where its last cell counts past as_of
+    (``after_as_of``), even with ``to`` on the hour, a clock a little ahead: that cell is the chart's, which
+    an SLO's drill counts to as_of (``open_cell``).
 
     None: By time stays at the chart's resolution (``bars_for(pin, pin.resolution)``). The caller still
     checks the second read's sum against the figures (``same_count``) and keeps the chart's cells if not.
     """
-    if ceil_to(pin.end, pin.resolution) != pin.end:
+    if after_as_of(pin) is not None or ceil_to(pin.end, pin.resolution) != pin.end:
         return None
     if minutes_held_from is not None and pin.start < to_utc(minutes_held_from):
         return None
@@ -380,6 +385,39 @@ def after_as_of(pin: Pin) -> tuple[datetime, datetime] | None:
     there are none: a closed bucket's list reads through everything its cells count."""
     end, counted_to = raw_end(pin), ceil_to(pin.end, pin.resolution)
     return (end, counted_to) if end < counted_to else None
+
+
+def open_cell(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:
+    """The span end times a bucket still filling's last cell (``cell`` wide, as a read at By time's cell has
+    it) counted when the bar was drawn: [the cell's start, ``raw_end``). Its rollups also hold what ended after
+    as_of in it (``after_as_of``) and can't say what they held at as_of, so a drill counts it from the stored
+    spans over this instead, as its list reads them: every number then counts to as_of. Empty when as_of is
+    the cell's start. None when nothing is counted past as_of: a closed bucket's cells, every one. A cell
+    after it (a ``to`` a little past as_of, a clock ahead) holds only what ended after as_of: it counts none.
+
+        rollup cells   [ ─ closed ─ ][ ─ closed ─ ][ ── the cell holding as_of ── )[ after )
+        counted from   rollups       rollups       [ stored spans )as_of             none
+    """
+    if after_as_of(pin) is None:
+        return None
+    end = raw_end(pin)
+    return max(pin.start, floor_to(end, cell)), end
+
+
+def open_tail(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:
+    """What the rollups of a bucket still filling's cell holding as_of (``open_cell``) count past it, read since:
+    [``raw_end``, the end of ``to``'s minute or hour, or the cell's end if that comes first). It holds only what
+    ended between the chart's read and the drill's, so a count of it finishes where one of the whole cell can't
+    (an hour of a busy service), and the cell up to as_of is its rollups less that. None for a closed bucket.
+
+        the cell's rollups   [ ─────────── the cell holding as_of ─────────── )
+        stored spans         [ open_cell )as_of[ open_tail )
+    """
+    late = after_as_of(pin)
+    if late is None:
+        return None
+    end, counted_to = late
+    return end, min(counted_to, floor_to(end, cell) + cell)
 
 
 def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | None) -> DrillTraces:
@@ -499,12 +537,13 @@ def slowest_bucket(latency: Mapping[int, float], limit: int, over_bucket: int | 
     return over_bucket
 
 
-def limited_by(traces: DrillTraces, stored: StoredSpans, matched: float, *, in_progress: bool) -> list[LimitedBy]:
+def limited_by(traces: DrillTraces, stored: StoredSpans, matched: float, *, past_as_of: bool) -> list[LimitedBy]:
     """Every reason a request list can't cover what its bars count, in LIMITED_BY's order.
 
-    ``matched`` is the rollup's count of the list's population, ``stored`` what the count found among
-    the stored spans. ``not_kept`` is for none of the others, and never while the last bucket is still
-    filling, when spans arrive between the two reads. Empty: every request the bars count is there.
+    ``matched`` is the bars' count of the list's population, ``stored`` what the count found among the
+    stored spans. ``not_kept`` is for none of the others, and never when ``matched`` holds spans that ended
+    after as_of, which the stored spans stop before (``past_as_of``: a bucket still filling's last cell as
+    its rollups count it, read after the bar was drawn). Empty: every request the bars count is there.
     """
     reasons: set[LimitedBy] = set()
     if traces.expired:
@@ -518,7 +557,7 @@ def limited_by(traces: DrillTraces, stored: StoredSpans, matched: float, *, in_p
             reasons.add("capped")
         if stored.weight > stored.spans and not same_count(stored.weight, stored.spans):
             reasons.add("sampled")
-        if not reasons and not in_progress and stored.weight < matched and not same_count(stored.weight, matched):
+        if not reasons and not past_as_of and stored.weight < matched and not same_count(stored.weight, matched):
             reasons.add("not_kept")
     return [reason for reason in LIMITED_BY if reason in reasons]
 
@@ -574,9 +613,9 @@ def status_groups(groups: Sequence[SpanGroup] | None, matched: float, reasons: S
     """By status: the count's groups (none when it ran out of time), and, when the list can't cover what
     the bars count, the rest of ``matched`` under the first reason why, never below 0.
 
-    ``matched`` is what the bars count up to where the list stops: in a bucket still filling, the caller
-    takes off the stored spans that ended after as_of (``after_as_of``), which its rollups count and no
-    reason explains. The rows and the rest add up to it, but for spans landing between the reads."""
+    ``matched`` is what the bars count, up to where the list stops: in a bucket still filling, its last cell
+    up to as_of (``open_cell``), so the rest never holds what ended after as_of, which no reason explains.
+    The rows and the rest add up to it, but for spans landing between the reads."""
     rows = list(groups or [])
     unattributed = None
     if reasons:

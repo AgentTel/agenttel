@@ -3,6 +3,8 @@ gate on raw reads.
 
     chart response ─▶ parse_pin ─▶ Pin (from, to, step, resolution, as_of)
                                     ├─ bars_for / minute_bars / regroup: ≤ 60 bars adding up to the selection
+                                    ├─ open_cell, open_tail: a bucket still filling's cell holding as_of, up
+                                    │  to as_of, and what its rollups hold past it
                                     ├─ held_traces (the request's own now) ─▶ raw_window, newest_range
                                     │  (newest_cell, split_cell), slowest_bucket, limited_by
                                     └─ raw_slot: 2 a tenant, 4 a process, 429 past them
@@ -46,6 +48,8 @@ from agenttel_server.platform.drill import (
     named_widths,
     newest_cell,
     newest_range,
+    open_cell,
+    open_tail,
     parse_pin,
     raw_end,
     raw_window,
@@ -389,8 +393,17 @@ def test_minutes_inside_an_hourly_charts_bucket():
     assert minute_bars(six_hours, _t("2026-11-05T16:03:00Z")) == bars_for(six_hours, MINUTE)
     # The store no longer holds its first minutes.
     assert minute_bars(six_hours, _t("2026-11-12T06:01:00Z")) is None
-    # Still filling: it ends at as_of, not on the hour.
+    # Still filling: it ends at as_of, not on the hour. And when its to is the hour's end, a clock a little off,
+    # its last hour is still the chart's, the cell its drill counts to as_of (open_cell).
     assert minute_bars(_pin("2026-11-12T12:00:00Z", AS_OF.isoformat(), 21600, 3600), None) is None
+    late_in_the_hour = AS_OF.replace(minute=59, second=30)
+    on_the_hour = _pin("2026-11-12T12:00:00Z", "2026-11-12T17:00:00Z", 21600, 3600, as_of=late_in_the_hour)
+    assert on_the_hour.in_progress and minute_bars(on_the_hour, None) is None
+    # A range whose to is on the hour before as_of, inside a bucket closing later: in progress, but its last
+    # cell counts nothing past as_of, so its minutes count what its hours did.
+    cut = _pin("2026-11-12T12:00:00Z", "2026-11-12T16:00:00Z", 21600, 3600)
+    assert cut.in_progress and after_as_of(cut) is None
+    assert minute_bars(cut, None) == BarPlan(width=5 * MINUTE, cell=5 * MINUTE, anchored="epoch")
     # Two 6-hour buckets: 48 bars of 15 minutes.
     two = _pin("2026-11-11T00:00:00Z", "2026-11-11T12:00:00Z", 21600, 3600)
     assert minute_bars(two, None) == BarPlan(width=15 * MINUTE, cell=15 * MINUTE, anchored="epoch")
@@ -633,6 +646,47 @@ def test_a_live_buckets_cells_count_past_where_its_list_stops():
     assert after_as_of(_pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:00Z", 900, 60, as_of=on_the_minute)) is None
 
 
+def test_a_live_buckets_cell_holding_as_of_is_counted_up_to_as_of():
+    """The cell of a bucket still filling that holds as_of, as a read at By time's cell has it, up to as_of:
+    its rollups hold what ended after as_of in it too, so a drill counts it from the stored spans."""
+    # A closed bucket's cells all count from the rollups, a past range's to inside its last bucket too.
+    assert open_cell(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60), MINUTE) is None
+    assert open_cell(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:44:30Z", 900, 60), MINUTE) is None
+    # Still filling: as_of's minute, or its hour on an hourly chart, or a wider cell from its start.
+    live = _pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, 60)
+    assert open_cell(live, MINUTE) == (_t("2026-11-12T16:02:00Z"), AS_OF)
+    assert open_cell(live, 5 * MINUTE) == (_t("2026-11-12T16:00:00Z"), AS_OF)
+    assert open_cell(_pin("2026-11-12T12:00:00Z", AS_OF.isoformat(), 21600, 3600), HOUR) == (_t("2026-11-12T16:00:00Z"), AS_OF)
+    # A to a little after as_of, from a clock a little off: still up to as_of.
+    ahead = _pin("2026-11-12T16:00:00Z", (AS_OF + timedelta(seconds=50)).isoformat(), 900, 60)
+    assert open_cell(ahead, MINUTE) == (_t("2026-11-12T16:02:00Z"), AS_OF)
+    # as_of on a cell's start, to past it: the bar counted nothing in that cell.
+    on_the_minute = _t("2026-11-12T16:02:00Z")
+    empty = _pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:30Z", 900, 60, as_of=on_the_minute)
+    assert open_cell(empty, MINUTE) == (on_the_minute, on_the_minute)
+    # as_of on the minute with to there too: nothing after it, so nothing to count apart.
+    assert open_cell(_pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:00Z", 900, 60, as_of=on_the_minute), MINUTE) is None
+
+
+def test_what_a_live_buckets_cell_holding_as_of_counts_past_it():
+    """What the rollups of that cell hold past as_of, read since: from as_of to the end of to's minute or hour,
+    never past the cell's end, which a cell after it (a clock a little ahead) holds."""
+    assert open_tail(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60), MINUTE) is None
+    live = _pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, 60)
+    assert open_tail(live, MINUTE) == (AS_OF, _t("2026-11-12T16:03:00Z"))
+    # A wider cell: the rollups were read at a minute's resolution, so they count only to its end.
+    assert open_tail(live, 5 * MINUTE) == (AS_OF, _t("2026-11-12T16:03:00Z"))
+    assert open_tail(_pin("2026-11-12T12:00:00Z", AS_OF.isoformat(), 21600, 3600), HOUR) == (AS_OF, _t("2026-11-12T17:00:00Z"))
+    # to into the next minute: that minute is a cell of its own, counting none.
+    ahead = _pin("2026-11-12T16:00:00Z", (AS_OF + timedelta(seconds=50)).isoformat(), 900, 60)
+    assert after_as_of(ahead) == (AS_OF, _t("2026-11-12T16:04:00Z"))
+    assert open_tail(ahead, MINUTE) == (AS_OF, _t("2026-11-12T16:03:00Z"))
+    # as_of on a cell's start: all its cell holds is past it.
+    on_the_minute = _t("2026-11-12T16:02:00Z")
+    empty = _pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:30Z", 900, 60, as_of=on_the_minute)
+    assert open_tail(empty, MINUTE) == (on_the_minute, _t("2026-11-12T16:03:00Z"))
+
+
 @pytest.mark.parametrize("step", [60, 300, 900, 3600, 21600, 86400, 360, 10080])
 def test_a_settled_buckets_spans_end_where_they_always_did(step):
     """Only a bucket still filling at as_of is cut there: a closed one's end is on the resolution's grid, at or
@@ -836,7 +890,7 @@ def test_the_reasons_come_in_the_panels_order():
     assert LIMITED_BY == ("expired", "expired_before", "uncounted", "capped", "sampled", "not_kept")
 
 
-@pytest.mark.parametrize(("traces", "stored", "matched", "in_progress", "reasons"), [
+@pytest.mark.parametrize(("traces", "stored", "matched", "past_as_of", "reasons"), [
     # Every request the bars count is stored.
     (_traces(), StoredSpans(spans=402, weight=402.0), 402.0, False, []),
     (_traces(), StoredSpans(spans=0, weight=0.0), 0.0, False, []),
@@ -850,13 +904,13 @@ def test_the_reasons_come_in_the_panels_order():
     (_traces(partly=True), StoredSpans(spans=10_000, weight=40_000.0, capped=True), 90_000.0, False,
      ["expired_before", "capped", "sampled"]),
     (_traces(), StoredSpans(spans=398, weight=398.0), 402.0, False, ["not_kept"]),
-    # Spans can arrive between the rollup read and the count while the bucket fills.
+    # matched holds what ended after as_of, which the stored spans stop before: a bucket still filling's rollups.
     (_traces(), StoredSpans(spans=398, weight=398.0), 402.0, True, []),
     # A list short for a reason above isn't not_kept as well.
     (_traces(), StoredSpans(spans=30, weight=300.0), 402.0, False, ["sampled"]),
 ])
-def test_what_a_list_cant_cover_and_why(traces, stored, matched, in_progress, reasons):
-    assert limited_by(traces, stored, matched, in_progress=in_progress) == reasons
+def test_what_a_list_cant_cover_and_why(traces, stored, matched, past_as_of, reasons):
+    assert limited_by(traces, stored, matched, past_as_of=past_as_of) == reasons
 
 
 def test_by_status_puts_the_rest_under_the_first_reason():
@@ -864,7 +918,7 @@ def test_by_status_puts_the_rest_under_the_first_reason():
     under expired_before, the reason the panel words first."""
     rows = [SpanGroup(scheme="http", code=502, spans=40, weight=100.0), SpanGroup(scheme=None, code=None, spans=8, weight=20.0)]
     reasons = limited_by(
-        _traces(partly=True), StoredSpans(spans=48, weight=120.0), 402.0, in_progress=False,
+        _traces(partly=True), StoredSpans(spans=48, weight=120.0), 402.0, past_as_of=False,
     )
 
     groups = status_groups(rows, 402.0, reasons)

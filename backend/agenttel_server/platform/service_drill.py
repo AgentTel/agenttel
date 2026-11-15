@@ -25,7 +25,8 @@ to read, and the API refuses it before this.
       ├─▶ the stored spans by the same rule (any kind, nothing that weighs 0) over drill.raw_window
       ├─▶ one turn at the gate (drill.raw_slot): count_spans, then find_spans where the cells say the
       │   newest or slowest are (slo/drill.guide, list_stored)
-      └─▶ limited_by: why the stored spans can't cover matched, as on an SLO's list
+      └─▶ limited_by: why the stored spans can't cover matched, as on an SLO's list; in a bucket still
+          filling, matched is the rollups' as read, past as_of, which is never not_kept
 
 Every section of the breakdown comes from read 1's cells, so each adds up to the figures by
 construction, within float order (``drill.same_count``). The service page has no By status.
@@ -259,7 +260,7 @@ async def service_requests(
             listed = await list_stored(tenant_id, query, guided, now=now)
     stored = stored_spans(count)
     # Nothing to list: there's nothing for the list to cover, however long ago it was.
-    reasons = limited_by(traces, stored, matched, in_progress=pin.in_progress) if matched > 0 else []
+    reasons = limited_by(traces, stored, matched, past_as_of=pin.in_progress) if matched > 0 else []
     return RequestPage(
         from_=pin.start,
         to=pin.end,

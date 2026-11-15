@@ -5,16 +5,26 @@ requests behind them (GET /api/slos/{id}/bad-requests).
       │
       ▼  read 1: sli_breakdown of the SLO's key with the chart's plan (now=as_of, its resolution),
       │  at By time's cell: the cells the chart's bars are made of, split by operation
-      ├─▶ figures        every cell added up, as the chart draws a bucket (charts.series_bucket)
-      ├─▶ By time        the cells as bars (drill.regroup); inside an hourly chart's selection of under 60
-      │                  hours, read 2 in minutes, kept only when it adds up to the figures
+      ├─▶ the open cell  in a bucket still filling, the cell holding as_of (drill.open_cell): its rollups,
+      │                  read since, hold what ended after as_of too, so one turn at the gate counts it from
+      │                  the stored spans over [its start, as_of), by the list's rule: requests, failed, bad.
+      │                  A count that can't finish is its rollups less the stored spans past as_of in it
+      │                  (drill.open_tail); a cell after it, all past as_of, counts none
+      ├─▶ figures        every cell added up, as the chart draws a bucket (charts.series_bucket), the open
+      │                  cell as counted: so far, to as_of
+      ├─▶ By time        the cells as bars (drill.regroup), the last holding the open cell as counted; inside
+      │                  an hourly chart's settled selection of under 60 hours, read 2 in minutes, kept only
+      │                  when it adds up to the figures
       ├─▶ By operation   a whole service's SLO: the store's ranked rows and the others, by the SLO's rule
       ├─▶ By duration    a latency SLO: definition.slow_bands of the merged histogram
       └─▶ traces, activity_from: what the request list and the audit log still hold, on the request's clock
 
-Every section comes from read 1's cells, so each adds up to ``figures.bad`` by construction, within
-float order (``drill.same_count``). Every rollup read here is a lookup (sli_breakdown, and sli_series with
-``lookup=True``): whoever waits on the panel can move on, and the store stops it at its lookup limit. What's bad, how operations rank and what the bad requests are
+Every section of a settled selection comes from read 1's cells, so each adds up to ``figures.bad`` by
+construction, within float order (``drill.same_count``). In a bucket still filling, By time adds up to the
+figures too, but By operation and By duration are the rollups' as read, past as_of (the panel scales them to
+the figures), as only stored spans can say what a cell held at an earlier instant. Every rollup read here
+is a lookup (sli_breakdown, and sli_series with ``lookup=True``): whoever waits on the panel can move on,
+and the store stops it at its lookup limit. What's bad, how operations rank and what the bad requests are
 grouped by come from ``definition``: nothing here asks what kind of SLO it has. By status isn't here:
 status codes are only on stored spans, so it comes with the request list.
 
@@ -26,11 +36,12 @@ status codes are only on stored spans, so it comes with the request list.
       │   drill.raw_window: held since the bars began counting and on the request's clock
       ├─▶ guide: where the cells say the newest or slowest are (a whole service's newest, to the minute),
       │   from rollup reads only
-      ├─▶ one turn at the gate (drill.raw_slot): count_spans, by status with group=status, then find_spans
-      │   where the guide says, and once more over the whole window if short; with group=status in a
-      │   bucket still filling, a count of what its cells hold after as_of too (drill.after_as_of)
+      ├─▶ one turn at the gate (drill.raw_slot): in a bucket still filling, the open cell's bad counted to
+      │   as_of as the breakdown counts it, in matched in place of its rollups' (a cell after it counting
+      │   none); then count_spans, by status with group=status, and find_spans where the guide says, once
+      │   more over the whole window if short
       └─▶ limited_by: why the stored spans can't cover matched; By status's rest goes under the first
-          reason, less that count, which no reason explains
+          reason, so it never holds what ended after as_of, which no reason explains
 
 The service page's breakdown and request list (platform/service_drill.py) read through the same
 helpers, each told by its caller what it counts: by_time_cells, traces_held, guide, count_stored and
@@ -42,8 +53,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
-from datetime import datetime
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 
 from agenttel_server.models.drill import (
     DrillByTime,
@@ -75,6 +86,7 @@ from agenttel_server.models.telemetry_store import (
 )
 from agenttel_server.platform.drill import (
     REQUEST_PAGE,
+    Bar,
     BarPlan,
     DrillRequestError,
     Pin,
@@ -87,6 +99,8 @@ from agenttel_server.platform.drill import (
     minute_bars,
     newest_cell,
     newest_range,
+    open_cell,
+    open_tail,
     raw_end,
     raw_slot,
     raw_window,
@@ -108,6 +122,7 @@ from agenttel_server.platform.slo.definition import (
     slow_bands,
 )
 from agenttel_server.platform.slo.reads import slo_key
+from agenttel_server.platform.slo.windows import Counts
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import DRILL_SPANS_SECONDS
 from agenttel_server.platform.telemetry_store.series import MINUTE, to_utc
@@ -134,20 +149,24 @@ async def traces_held(pin: Pin, now: datetime) -> DrillTraces:
 
 async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: datetime) -> SloBreakdown:
     """The selected bars' figures and how they split, from one read of the chart's rollups planned as the
-    chart's was, and a second, in minutes, only for By time inside an hourly chart.
+    chart's was, and a second, in minutes, only for By time inside an hourly chart. In a bucket still
+    filling, the cell holding as_of is counted to as_of from the stored spans (``_open_counts``), in the
+    figures and By time alike.
 
     ``now`` is the request's own clock (the held clock): which raw spans a request list can still read,
     and how far back the audit log reaches. What the figures count is the pin's (its as_of).
 
-    Raises ``TelemetryStoreUnavailableError`` when the store can't answer, and
-    ``TelemetryQueryLimitError`` when it refuses the read as too costly.
+    Raises ``TelemetryStoreUnavailableError`` when the store can't answer, ``TelemetryQueryLimitError``
+    when it refuses the read as too costly, and, in a bucket still filling, DrillBusyError when the
+    tenant's raw reads are all taken.
     """
     key = slo_key(slo)
     defaults = drill_defaults(slo)
     bars = bars_for(pin, pin.resolution)
     read = await _read_one(tenant_id, key, pin, bars, defaults.rank)
     whole = merge_buckets(read.series.buckets, pin.start)
-    figures = series_bucket(slo, whole)
+    opened = await _open_counts(tenant_id, slo, key, pin, read.series.buckets, bars.cell, whole.sli_set, now=now)
+    figures = _so_far(slo, read.series.buckets, pin.start, opened)
     any_bad = figures.bad > 0
     cells, bars = await by_time_cells(
         tenant_id, key, pin, read.series.buckets, bars, whole,
@@ -171,10 +190,7 @@ async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: da
         by_time=DrillByTime(
             bar_seconds=int(bars.width.total_seconds()),
             anchored=bars.anchored,
-            bars=[
-                SloDrillBar(**series_bucket(slo, bar.bucket).model_dump(), end=bar.end)
-                for bar in regroup(cells, pin, bars)
-            ],
+            bars=[_bar(slo, bar, cells, opened) for bar in regroup(cells, pin, bars)],
         ),
         group_by=defaults.group,
         operations=_operations(slo, read, pin, any_bad=any_bad) if defaults.group == "operation" else None,
@@ -213,6 +229,117 @@ async def by_time_cells(
         what, pin.start.isoformat(), pin.end.isoformat(), [a for a, _ in pairs], [b for _, b in pairs],
     )
     return cells, bars
+
+
+# -- a bucket still filling ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class OpenCell:
+    """A bucket still filling's cell holding as_of, as its bar counted it: the stored spans that ended in it
+    by as_of (``drill.open_cell``), by the bars' rule (the read's sli_set, weights summed). Its rollups, read
+    since, also hold what ended after. Where a count can't be made that way (out of time, or at the cap), it's
+    the rollups' as read less what ended after as_of in the cell (``_to_as_of``); where every request or the
+    failed ones can't be counted even so, that number is the rollups' as read."""
+
+    start: datetime
+    total: float
+    errors: float
+    bad: float
+
+
+async def _counted_weight(tenant_id: str, query: SpanQuery, *, now: datetime) -> float | None:
+    """What ``query``'s stored spans weigh, as a figure counts them: None when the count can't finish, out of
+    its time or at its cap, where part of it would read as the whole."""
+    count = await count_stored(tenant_id, query, now=now)
+    return None if count is None or count.capped else count.weight
+
+
+async def _to_as_of(
+    tenant_id: str, query: SpanQuery, cell: tuple[datetime, datetime], tail: tuple[datetime, datetime] | None,
+    rolled: float, *, now: datetime,
+) -> float | None:
+    """What ``query``'s population (by one of a figure's rules) weighs in the cell holding as_of up to it
+    (``drill.open_cell``): 0 for an empty one, else counted from the stored spans. Where that count can't
+    finish, out of its time or at its cap (an hour's cell of a busy service), the cell's rollups as read
+    (``rolled``) less what the stored spans weigh past as_of in it (``drill.open_tail``), only what ended
+    since the chart was drawn; None when that can't finish either. The caller holds a turn at the gate."""
+    start, end = cell
+    if start >= end:
+        return 0.0
+    counted = await _counted_weight(tenant_id, query.model_copy(update={"start": start, "end": end}), now=now)
+    if counted is not None or tail is None:
+        return counted
+    late = await _counted_weight(tenant_id, query.model_copy(update={"start": tail[0], "end": tail[1]}), now=now)
+    return max(0.0, rolled - late) if late is not None else None
+
+
+async def _open_counts(
+    tenant_id: str, slo: SloDefinition, key: OperationKey, pin: Pin, cells: Sequence[SliBucket], width: timedelta,
+    sli_set: SliSet, *, now: datetime,
+) -> OpenCell | None:
+    """In a bucket still filling, read 1's cell (``width`` wide) holding as_of, counted to as_of in one turn at
+    the gate (``_to_as_of``): its bad requests by ``definition.bad_spans``, as the request list counts them,
+    its failed ones and every one. None for a closed bucket; for an SLO that can't be measured, which counts
+    nothing bad; and when the bad ones can't be counted, which leaves the cell the rollups', as read, as the
+    list's matched is then. A cell its rollups hold nothing in has nothing stored by as_of either: no read.
+    """
+    found, bad = open_cell(pin, width), bad_spans(slo)
+    if found is None or bad is None:
+        return None
+    start, end = found
+    rolled = merge_buckets([cell for cell in cells if to_utc(cell.start) == start], start)
+    if start >= end or not rolled.total > 0:
+        return OpenCell(start=start, total=0.0, errors=0.0, bad=0.0)
+    tail = open_tail(pin, width)
+    every = SpanQuery(
+        service_name=key.service_name, operation_name=key.operation_name, entry_only=sli_set == SliSet.SERVED,
+        start=start, end=end, weighted_only=True,
+    )
+    async with raw_slot(tenant_id):
+        counted = await _to_as_of(
+            tenant_id, every.model_copy(update={"errors_only": bad.errors_only, "over_bucket": bad.over_bucket}), found,
+            tail, sli_counts(slo, rolled).bad, now=now,
+        )
+        if counted is None:
+            return None
+        failed = counted if bad.errors_only else await _to_as_of(
+            tenant_id, every.model_copy(update={"errors_only": True}), found, tail, rolled.errors, now=now,
+        )
+        total = await _to_as_of(tenant_id, every, found, tail, rolled.total, now=now)
+    return OpenCell(
+        start=start,
+        total=total if total is not None else rolled.total,
+        errors=failed if failed is not None else rolled.errors,
+        bad=counted,
+    )
+
+
+def _so_far(slo: SloDefinition, cells: Sequence[SliBucket], start: datetime, opened: OpenCell | None) -> SloSeriesBucket:
+    """``cells`` added up at ``start`` as the chart adds a bucket's (``charts.series_bucket``), and in a bucket
+    still filling, as of as_of: the cells before its cell holding as_of (``opened``) from the rollups, that one
+    as counted to as_of, not as its rollups count it, when ``start`` is at or before it, and none after it,
+    every span of which ended after as_of. The p99 stays the rollups' merged histogram's: a percentile to
+    read, not a count."""
+    if opened is None:
+        return series_bucket(slo, merge_buckets(cells, start))
+    held = [cell for cell in cells if to_utc(cell.start) <= opened.start]
+    closed = merge_buckets([cell for cell in held if to_utc(cell.start) < opened.start], start)
+    counts = sli_counts(slo, closed)
+    here = opened if start <= opened.start else OpenCell(start=opened.start, total=0.0, errors=0.0, bad=0.0)
+    counted = merge_buckets(held, start).model_copy(update={
+        "total": closed.total + here.total, "errors": closed.errors + here.errors, "latency": None,
+    })
+    return series_bucket(slo, counted, Counts(counts.total + here.total, counts.bad + here.bad))
+
+
+def _bar(slo: SloDefinition, bar: Bar, cells: Sequence[SliBucket], opened: OpenCell | None) -> SloDrillBar:
+    """One of By time's bars, counted as the chart counts a bucket; from a bucket still filling's cell holding
+    as_of on, as of as_of (``_so_far``), so the bars add up to the figures."""
+    if opened is None or bar.end <= opened.start:
+        return SloDrillBar(**series_bucket(slo, bar.bucket).model_dump(), end=bar.end)
+    inside = [cell for cell in cells if bar.start <= to_utc(cell.start) < bar.end]
+    return SloDrillBar(**_so_far(slo, inside, bar.start, opened).model_dump(), end=bar.end)
 
 
 def _operations(slo: SloDefinition, read: SliBreakdown, pin: Pin, *, any_bad: bool) -> DrillOperations:
@@ -254,11 +381,12 @@ async def slo_bad_requests(
     ``definition.drill_defaults``, by default), at most ``limit``; with ``by_status``, By status from the
     same scan as their count. ``operation``: a named row of a whole service's SLO's By operation.
 
-    ``matched`` is what the bars count of them, from the chart's rollups planned as the chart's were. The
-    stored spans are chosen by the bars' own rule (``definition.bad_spans``, and the read's ``sli_set``
-    for entry spans), from where the bars began counting, on the request's own ``now``: when they can't
-    cover ``matched``, ``limited_by`` says why. With nothing bad, or nothing of the selection held, no raw
-    span is read.
+    ``matched`` is what the bars count of them, from the chart's rollups planned as the chart's were, and in
+    a bucket still filling, its cell holding as_of counted to as_of as the breakdown's figures count it
+    (``_to_as_of``), and none after it. The stored spans are chosen by the bars' own rule
+    (``definition.bad_spans``, and the read's ``sli_set`` for entry spans), from where the bars began
+    counting, on the request's own ``now``: when they can't cover ``matched``, ``limited_by`` says why. With
+    nothing bad, or nothing of the selection held, no raw span is read.
 
     Raises DrillRequestError for a length no page has or an operation the breakdown doesn't name,
     DrillBusyError when the tenant's raw reads are all taken, TelemetryStoreUnavailableError, and
@@ -276,10 +404,13 @@ async def slo_bad_requests(
     matched = sli_counts(slo, whole).bad
     traces = await traces_held(pin, now)
     window = raw_window(pin, traces)
+    # In a bucket still filling, the rollups' cell holding as_of holds what ended after it too, until counted.
+    width = bars_for(pin, pin.resolution).cell
+    opened = open_cell(pin, width)
+    past_as_of = opened is not None
 
     found: list[SpanRecord] = []
     count: SpanCount | None = SpanCount(spans=0, weight=0.0, heaviest=0.0, capped=False)
-    late: SpanCount | None = None
     if bad is not None and window is not None and matched > 0:
         query = SpanQuery(
             service_name=key.service_name, operation_name=key.operation_name,
@@ -290,20 +421,22 @@ async def slo_bad_requests(
             tenant_id, key, query, window, cells, pin, weigh=lambda cell: sli_counts(slo, cell).bad,
             with_latency=needs_latency([slo]),
         )
-        tail = after_as_of(pin) if by_status else None
         async with raw_slot(tenant_id):
-            count = await count_stored(tenant_id, query, by_status=by_status, now=now)
-            if tail is not None:
-                after = query.model_copy(update={"start": tail[0], "end": tail[1]})
-                late = await count_stored(tenant_id, after, now=now)
-            found = await list_stored(tenant_id, query, guided, now=now)
+            if opened is not None:
+                rolled = merge_buckets([cell for cell in cells if to_utc(cell.start) == opened[0]], opened[0])
+                counted = await _to_as_of(
+                    tenant_id, query, opened, open_tail(pin, width), sli_counts(slo, rolled).bad, now=now,
+                )
+                if counted is not None:  # a cell after it holds only what ended after as_of
+                    closed = [cell for cell in cells if to_utc(cell.start) < opened[0]]
+                    matched, past_as_of = sli_counts(slo, merge_buckets(closed, pin.start)).bad + counted, False
+            if matched > 0:
+                count = await count_stored(tenant_id, query, by_status=by_status, now=now)
+                found = await list_stored(tenant_id, query, guided, now=now)
     stored = stored_spans(count)
-    # Nothing bad: there's nothing for the list to cover, however long ago it was.
-    reasons = limited_by(traces, stored, matched, in_progress=pin.in_progress) if matched > 0 else []
-    # By status's rest is what a reason explains: never the spans a bucket still filling's rollups count after
-    # as_of, which the list stops before (a tail its count ran out of time on stays in). limited_by compares
-    # with matched only for a closed bucket, which has none.
-    drawn = matched - (late.weight if late is not None else 0.0)
+    # Nothing bad: there's nothing for the list to cover, however long ago it was. Where its count of the cell
+    # holding as_of couldn't finish, matched holds what ended after it, which no reason explains.
+    reasons = limited_by(traces, stored, matched, past_as_of=past_as_of) if matched > 0 else []
     return RequestPage(
         from_=pin.start,
         to=pin.end,
@@ -312,7 +445,7 @@ async def slo_bad_requests(
         matched=matched,
         spans=[request_row(span) for span in found],
         stored=stored,
-        groups=status_groups(count.groups if count is not None else None, drawn, reasons) if by_status else None,
+        groups=status_groups(count.groups if count is not None else None, matched, reasons) if by_status else None,
         traces=traces,
         limited_by=reasons,
         traces_link=_traces_link(key, pin, window, whole.sli_set, bad),

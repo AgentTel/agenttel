@@ -1091,17 +1091,21 @@ def _check_readable_window(slo: SloDefinition) -> None:
     "the slow requests by band, round labels, counts cut at the histogram edges above them), `status` "
     "for an operation's availability SLO, which GET /bad-requests gives from the stored traces. With "
     "nothing bad, `operations.rows` and `durations` are empty. `in_progress`: the last bucket was still "
-    "filling at `as_of`, so the figures are so far and can pass the bar; `settling`: it closed under 5 "
-    "minutes before. `traces` says which stored traces a request list can still read (from `held_from`) "
+    "filling at `as_of`, so the figures are so far: the cell holding `as_of` is counted from the stored "
+    "traces that ended in it by then, by the list's rule, in the figures and `by_time` alike, while "
+    "`operations` and `durations` are the rollups' as read, which can count past it; `settling`: it "
+    "closed under 5 minutes before. `traces` says which stored traces a request list can still read (from `held_from`) "
     "and, in `cut_by`, why it starts after where the bars began: `kept`, raw retention (`kept_days`, null "
     "while no spans are deleted), or `reach`, the `reach_days` (7) one list reads back; null when neither. "
     "`activity_from` is where the audit log starts when that's after `from`. `slo_updated_at`: when the "
     "SLO was last saved, as this read saw it. 404 for an unknown SLO (a removed one adds `removed_at`); "
     "422 for a pin no chart sent or one planned over an hour ago (\"the chart is out of date\": load it "
-    "again), or when the telemetry store refuses the read as too costly; 503 when it can't answer.",
+    "again), or when the telemetry store refuses the read as too costly; 429 with Retry-After, on a bucket "
+    "still filling, when the tenant's reads of stored traces are all taken; 503 when it can't answer.",
     responses={
         404: {"description": "No such SLO"},
         422: {"description": "A pin no chart sent, a chart out of date, or a read too costly for the telemetry store"},
+        429: {"description": "A bucket still filling, with the tenant's reads of stored traces all taken; try again after Retry-After"},
         503: {"description": "Telemetry store unavailable"},
     },
 )
@@ -1136,15 +1140,15 @@ async def get_slo_breakdown(
     "chosen by the bars' own rule: entry spans where the SLI counts only those, a latency SLO's slow ones "
     "over the top of its threshold's histogram bucket, from where the bars began counting, and in a "
     "bucket still filling only those that ended by `as_of`. `matched` is "
-    "what the bars count of them, read again for the coverage check: the panel's \"of N\" is the "
+    "what the bars count of them, read again for the coverage check, the cell holding `as_of` of a bucket "
+    "still filling counted to `as_of` as the breakdown counts it: the panel's \"of N\" is the "
     "breakdown's `figures.bad`. `stored` says how many stored spans the list chooses from and their "
     "weight (null when counting them ran out of its 3 s), `capped` at 10,000. `limited_by` lists why "
     "the stored spans can't cover `matched`, in order: `expired` (none of the selection's traces are "
     "kept), `expired_before` (part of it), `uncounted`, `capped`, `sampled` (a kept span stands for "
     "more than one request), `not_kept`; empty, every request the bars count is in the list's "
     "population. `group=status` adds By status from the same scan as the count: its rows and "
-    "`unattributed` (the rest, under the first reason) add up to `matched`, less, in a bucket still "
-    "filling, the stored spans that ended after `as_of`, which no reason explains. `operation` lists one "
+    "`unattributed` (the rest, under the first reason) add up to `matched`. `operation` lists one "
     "named row of a whole service's SLO's By operation; empty is the SLO's own key. `traces_link` "
     "holds the Traces page's parameters for the same population, from where the list reads to where it "
     "stops, never past `as_of`; "
