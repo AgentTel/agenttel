@@ -650,7 +650,10 @@ function ChartsSection({
   const later = panel && moveSelection(pickable, panel.from, panel.to, 1)
 
   return (
-    <div className={cn('grid gap-3.5', !docked && 'lg:grid-cols-2')}>
+    // Columns of minmax(0, 1fr), never a bare grid's auto column. A canvas stays as wide as it was last drawn
+    // until its chart is narrower, and an auto column is no narrower than its items' content: as the page
+    // narrows beside the panel, the column would hold the charts at their old width, under the panel
+    <div className={cn('grid grid-cols-1 gap-3.5', !docked && 'lg:grid-cols-2')}>
       <BurnDownCard slo={slo} budget={budget} warm={warm} />
       <ChartCard
         title={latency ? `Requests under ${thresholdText(slo)}` : 'Availability (SLI)'}
@@ -707,8 +710,9 @@ function ChartsSection({
       </ChartCard>
       {latency && (
         // To read alongside: no target line, because it decides nothing. Beside the docked panel the grid has
-        // one column, and a span of two would add a second
-        <div className={cn(!docked && 'lg:col-span-2')}>
+        // one column, and a span of two would add a second. min-w-0, as every card has it, for the same reason
+        // as the grid's columns: its canvas was drawn across both
+        <div className={cn('min-w-0', !docked && 'lg:col-span-2')}>
           <ChartCard title="p99 latency" description={`${step} · to read alongside; the SLO counts slow requests, not this line`} {...state}>
             <TimeChart
               {...common}
