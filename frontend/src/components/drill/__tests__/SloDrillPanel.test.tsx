@@ -892,7 +892,7 @@ describe('the same panel in other cases', () => {
     const user = userEvent.setup()
     open({ from, to: from + Q })
     await screen.findByText('Showing 4 of 4 · newest first · each opens its trace')
-    expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 · in progress' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })).toBeInTheDocument()
     expect(cells()).toEqual(['Errors · 4 · of 830 requests so far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so far'])
     // The pin ends where the chart does
     expect(api.callsTo('GET /api/slos/:id/breakdown')[0]?.query.get('to')).toBe(iso(AS_OF))

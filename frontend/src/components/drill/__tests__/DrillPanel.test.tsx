@@ -100,12 +100,14 @@ describe('DrillPanel, docked', () => {
   it('a range reads with its length, and the last bucket says it is in progress', () => {
     setup({ when: '12 Nov 15:15 – 16:00', length: '45 min', inProgress: true, onLater: undefined })
     // The length reads after the time, as "in progress" does, and isn't part of the panel's name
-    const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:15 – 16:00 · in progress' })
-    const heading = within(panel).getByRole('heading', { name: '12 Nov 15:15 – 16:00 ·\u00a045 min · in progress' })
+    const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:15 – 16:00 ·\u00a0in\u00a0progress' })
+    const heading = within(panel).getByRole('heading', { name: '12 Nov 15:15 – 16:00 ·\u00a045 min ·\u00a0in\u00a0progress' })
     expect(within(heading).getByText('· 45 min')).toHaveClass('text-[13px]', 'font-normal', 'text-text-3')
     // The dot is kept with the length, as its number is with its unit; the space before the dot breaks
     expect(within(heading).getByText('· 45 min').textContent).toBe(' ·\u00a045 min')
     expect(within(heading).getByText('· in progress')).toHaveClass('text-[13px]', 'font-normal', 'text-text-3')
+    // "· in progress" is kept together the same way, the dot with both words
+    expect(within(heading).getByText('· in progress').textContent).toBe(' ·\u00a0in\u00a0progress')
     // Later is off on the last bucket
     expect(within(panel).getByRole('button', { name: 'Later' })).toHaveAttribute('aria-disabled', 'true')
     expect(within(panel).getByRole('button', { name: 'Earlier' })).not.toHaveAttribute('aria-disabled')

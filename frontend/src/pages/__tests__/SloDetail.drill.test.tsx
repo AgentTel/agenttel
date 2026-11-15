@@ -424,8 +424,10 @@ describe('the SLO page’s drill-down', () => {
   it('the last bucket reads in progress, and Later is off on it', () => {
     renderPage()
     pickWithKeys(0)
-    const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 · in progress' })
+    const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })
     expect(within(panel).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 16:00 – 16:15 · in progress')
+    // "· in progress" moves to a new line whole, as "· 45 min" does: only the space before the dot and the en dash's break
+    expect(within(panel).getByRole('heading', { level: 2 }).textContent).toBe('12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress')
     expect(within(panel).getByRole('button', { name: 'Later' })).toHaveAttribute('aria-disabled', 'true')
     expect(Date.parse(search().get('dto') as string)).toBe(local(16, 15))
   })
