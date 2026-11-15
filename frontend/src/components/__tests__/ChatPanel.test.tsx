@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
 // A registry with suggestions for its own pages, as an extension declares them
@@ -57,5 +57,53 @@ describe('ChatPanel', () => {
   it('names the service first, when the caller gives both', () => {
     open({ page: 'runbook-detail', service: 'checkout', label: 'Runbook #42' })
     expect(screen.getByText('Context: checkout')).toBeInTheDocument()
+  })
+
+  it('slides in and out at the window’s edge, and with its slide off opens and closes at once', () => {
+    Element.prototype.scrollIntoView = () => {}
+    const panel = (slide?: boolean) => (
+      <MemoryRouter>
+        <ChatPanel isOpen={false} slide={slide} onClose={() => {}} />
+      </MemoryRouter>
+    )
+    const { rerender } = render(panel())
+    const root = () => screen.getByRole('textbox', { name: 'Ask a question', hidden: true }).closest('.fixed')
+    expect(root()).toHaveClass('translate-x-full', 'transition-transform')
+    rerender(panel(false))
+    expect(root()).toHaveClass('translate-x-full', 'transition-none')
+    expect(root()).not.toHaveClass('transition-transform')
+  })
+})
+
+describe('ChatPanel focus', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const panel = (isOpen: boolean) => (
+    <MemoryRouter>
+      <ChatPanel isOpen={isOpen} onClose={() => {}} />
+    </MemoryRouter>
+  )
+
+  it('puts focus in its question box 200 ms after it opens', () => {
+    vi.useFakeTimers()
+    Element.prototype.scrollIntoView = () => {}
+    const { rerender } = render(panel(false))
+    rerender(panel(true))
+    act(() => vi.advanceTimersByTime(200))
+    expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
+  })
+
+  it('not once it has closed again before then: the box is off the window', () => {
+    // A drill-down opening as the page loads, with the chat stored open, closes it at once
+    vi.useFakeTimers()
+    Element.prototype.scrollIntoView = () => {}
+    const { rerender } = render(panel(true))
+    act(() => vi.advanceTimersByTime(100))
+    rerender(panel(false))
+    act(() => vi.advanceTimersByTime(200))
+    expect(screen.getByRole('textbox', { name: 'Ask a question' })).not.toHaveFocus()
+    expect(document.body).toHaveFocus()
   })
 })

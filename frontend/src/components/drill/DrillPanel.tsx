@@ -11,6 +11,7 @@ import {
 import { Link } from 'react-router-dom'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useRightPanel } from '@/contexts/ChatPanelContext'
 import { CLOSE, COPY_LINK, EARLIER, LATER, OPEN_IN_TRACES, ZOOM_PAGE, afterEnds, panelTitle } from '@/lib/drillWords'
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
@@ -87,6 +88,9 @@ function DockedPanel(props: DrillPanelProps) {
     onClose()
   }, [onClose])
 
+  // The chat opens at the same edge, over the panel: opening this closes it, and opening it closes this as Close does
+  useRightPanel(dismiss)
+
   // Esc closes it from anywhere on the page, unless something nearer took the key: a menu, a dialog,
   // the toasts with focus in them, or the chart dropping a range being picked
   useEffect(() => {
@@ -128,6 +132,9 @@ function SheetPanel(props: DrillPanelProps) {
   const { onClose, returnFocus } = props
   const heading = useRef<HTMLHeadingElement>(null)
   const swipe = useRef<{ id: number; y: number } | null>(null)
+
+  // As docked: opening this closes the chat, and opening the chat closes this as Close does, focus back on the chart
+  useRightPanel(onClose)
 
   // Touch only: a mouse drag over the header selects its words
   const onPointerDown = (e: ReactPointerEvent) => {

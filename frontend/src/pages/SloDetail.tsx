@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
@@ -638,17 +638,20 @@ function ChartsSection({
   // Zoom page to this closes the panel as the page reads its new range, and the chart's card holds a placeholder until
   // that's in: focus goes to the chart once it's back, as closing puts it there, unless focus has gone somewhere else
   // meanwhile. The router moves to the new range in a transition, so the page can draw again before that with the
-  // panel still open and focus still on its button (a read coming in): that waits for the panel to go
-  const zoomedFrom = useRef<string | null>(null)
+  // panel still open and focus still on its button (a read coming in), or with the panel closed already (Esc, or the
+  // chat opening, as the zoom was on its way) and focus on the chart about to give way to its placeholder: that waits
+  // for the router to draw the zoom, a new location
+  const location = useLocation()
+  const zoomedFrom = useRef<{ chart: string; on: Location } | null>(null)
   useEffect(() => {
-    const chart = zoomedFrom.current
-    if (chart == null || panel) return
+    const zoomed = zoomedFrom.current
+    if (zoomed == null || zoomed.on === location || panel) return
     const focused = document.activeElement
     if (focused && focused !== document.body) {
       zoomedFrom.current = null
       return
     }
-    const el = chartElement(chart)
+    const el = chartElement(zoomed.chart)
     if (!el) return
     zoomedFrom.current = null
     el.focus()
@@ -776,7 +779,7 @@ function ChartsSection({
             onClose: drillState.close,
             // With nothing to zoom to (the selection starts at now) the panel stays open, and focus where it is
             onZoom: () => {
-              if (drillState.zoom(panel.from, panel.to)) zoomedFrom.current = panel.chart
+              if (drillState.zoom(panel.from, panel.to)) zoomedFrom.current = { chart: panel.chart, on: location }
             },
             onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
             returnFocus: () => chartElement(panel.chart),

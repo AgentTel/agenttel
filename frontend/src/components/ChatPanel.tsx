@@ -17,6 +17,12 @@ export interface ChatPanelContext {
 
 export interface ChatPanelProps {
   isOpen: boolean
+  /**
+   * Slides in and out at the window's right edge, unless false: then it opens or closes at once, with no transition at
+   * all. Reduced motion cuts every transition to 0.01 ms rather than taking it away, and that still draws a frame or two
+   * of where it was.
+   */
+  slide?: boolean
   onClose: () => void
   context?: ChatPanelContext
   className?: string
@@ -32,7 +38,7 @@ function getContextLabel(context?: ChatPanelContext): string {
   return 'General'
 }
 
-export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPanelProps) {
+export function ChatPanel({ isOpen, slide = true, onClose, context, className = '' }: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
   const navigate = useNavigate()
@@ -47,10 +53,11 @@ export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPane
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
+  // Not once it has closed again: a drill-down opening as the page loads closes it, and focus would go to a box off screen
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 200)
-    }
+    if (!isOpen) return
+    const timer = setTimeout(() => inputRef.current?.focus(), 200)
+    return () => clearTimeout(timer)
   }, [isOpen])
 
   const handleSend = useCallback(() => {
@@ -94,7 +101,7 @@ export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPane
     <div
       className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-40 flex flex-col
         bg-[var(--color-card-bg,#ffffff)] border-l border-[var(--color-border-primary,#e5e7eb)]
-        shadow-xl transform transition-transform duration-300 ease-out
+        shadow-xl transform ${slide ? 'transition-transform duration-300 ease-out' : 'transition-none'}
         ${isOpen ? 'translate-x-0' : 'translate-x-full'}
         ${className}
       `}

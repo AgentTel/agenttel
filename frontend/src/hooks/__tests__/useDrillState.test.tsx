@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import { Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import { SlowBackRouter } from '@/test/slowBackRouter'
 import { useDrillState, type DrillState } from '../useDrillState'
 
 // The panel lives in the URL: opening adds a history entry, so Back closes it, and a link opens it
@@ -9,24 +10,27 @@ const Q = 15 * 60_000
 const T = Date.UTC(2026, 10, 12, 14, 15)
 const at = (quarters: number) => T + quarters * Q
 
-function setup(url = '/slos/slo-1?from=now-24h') {
-  const seen = {} as { state: DrillState; back: () => void; search: string; pathname: string; action: string }
+/** The page at `url`; `before` is the entry before it, and `landsIn` how long Back and Forward take to land, as in a browser. */
+function setup(url = '/slos/slo-1?from=now-24h', { before, landsIn }: { before?: string; landsIn?: number } = {}) {
+  const seen = {} as { state: DrillState; back: () => void; forward: () => void; search: string; pathname: string; action: string }
   function Page() {
     seen.state = useDrillState(['errors'])
     const navigate = useNavigate()
     const location = useLocation()
     seen.back = () => navigate(-1)
+    seen.forward = () => navigate(1)
     seen.search = location.search
     seen.pathname = location.pathname
     seen.action = useNavigationType()
     return null
   }
   render(
-    <MemoryRouter initialEntries={[url]}>
+    <SlowBackRouter initialEntries={before ? [before, url] : [url]} initialIndex={before ? 1 : 0} landsIn={landsIn}>
       <Routes>
+        <Route path="/slos" element={<Page />} />
         <Route path="/slos/:sloId" element={<Page />} />
       </Routes>
-    </MemoryRouter>,
+    </SlowBackRouter>,
   )
   const search = () => new URLSearchParams(seen.search)
   return { seen, search }
@@ -83,6 +87,82 @@ describe('useDrillState', () => {
     expect(search().toString()).toBe('from=now-24h')
     expect(seen.action).toBe('REPLACE')
     expect(seen.pathname).toBe('/slos/slo-1')
+  })
+
+  it('closing shuts the panel at once, though Back lands a moment later; closing again goes back no second entry', async () => {
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
+    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    act(() => seen.state.show('errors', at(1), at(2)))
+    act(() => seen.state.close())
+    expect(seen.state.drill).toBeNull()
+    // The URL still has it: Back is on its way
+    expect(search().get('drill')).toBe('errors')
+    // Esc, or the chat opening, before then
+    act(() => seen.state.close())
+    await landed()
+    expect(seen.pathname).toBe('/slos/slo-1')
+    expect(search().toString()).toBe('from=now-24h')
+    expect(seen.state.drill).toBeNull()
+    // Forward to the panel's entry opens it again: it was shut until the location moved, not on that entry
+    act(() => seen.forward())
+    await landed()
+    expect(seen.state.drill).toEqual({ chart: 'errors', from: at(1), to: at(2) })
+  })
+
+  it('a move on its way as the panel closes goes with it: shut on the move too, Back lands one entry back, and Forward opens it there', async () => {
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
+    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    act(() => seen.state.show('errors', at(1), at(2)))
+    // Later, then the chat (or Esc) before the router has drawn the move, which it does before Back lands
+    act(() => {
+      seen.state.show('errors', at(2), at(3))
+      seen.state.close()
+    })
+    expect(Date.parse(search().get('dfrom') as string)).toBe(at(2))
+    expect(seen.state.drill).toBeNull()
+    act(() => seen.state.close())
+    await landed()
+    expect(seen.pathname).toBe('/slos/slo-1')
+    expect(search().toString()).toBe('from=now-24h')
+    expect(seen.state.drill).toBeNull()
+    act(() => seen.forward())
+    await landed()
+    expect(seen.state.drill).toEqual({ chart: 'errors', from: at(2), to: at(3) })
+  })
+
+  it('a move on its way as the panel closes, drawn with Back as it lands: Forward opens it there', async () => {
+    // Back lands inside the call here, so the router draws the move and Back together, the page as it was before
+    const { seen, search } = setup()
+    act(() => seen.state.show('errors', at(1), at(2)))
+    await act(async () => {
+      seen.state.show('errors', at(2), at(3))
+      seen.state.close()
+    })
+    expect(search().toString()).toBe('from=now-24h')
+    expect(seen.state.drill).toBeNull()
+    await act(async () => seen.forward())
+    expect(seen.state.drill).toEqual({ chart: 'errors', from: at(2), to: at(3) })
+  })
+
+  it('Zoom page to this on its way as the panel closes: the page zooms, no entry is gone back, and Back opens the panel again', async () => {
+    vi.useFakeTimers({ now: at(20), toFake: ['Date'] })
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
+    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    act(() => seen.state.show('errors', at(0), at(3)))
+    act(() => {
+      seen.state.zoom(at(0), at(3))
+      seen.state.close()
+    })
+    expect(seen.state.drill).toBeNull()
+    await landed()
+    expect(seen.state.drill).toBeNull()
+    expect(search().get('from')).toBe('2026-11-12T14:15:00Z')
+    expect(search().get('drill')).toBeNull()
+    expect(seen.action).toBe('PUSH')
+    act(() => seen.back())
+    await landed()
+    expect(seen.state.drill).toEqual({ chart: 'errors', from: at(0), to: at(3) })
+    expect(search().get('from')).toBe('now-24h')
   })
 
   it('drops a drill the page can’t show from the URL in place, keeping the rest', () => {
