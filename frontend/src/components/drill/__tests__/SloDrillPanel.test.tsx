@@ -28,6 +28,7 @@ import {
   breakdown,
   chartSeries,
   checkoutSlo,
+  correctionRow,
   heldTraces,
   iso,
   newestErrors,
@@ -1207,6 +1208,42 @@ describe('agents and changes, at their edges', () => {
     expect(line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(timedRows('What changed')).toEqual([
       '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
+    ])
+  })
+
+  it('a correction’s rows read its reason after the label; another SLO’s correction is left out', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        activity: [
+          auditRow('added', at(12, 14, 52), correctionRow('payment-gateway outage')),
+          auditRow(
+            'cart',
+            at(12, 14, 55),
+            correctionRow('cart cache warm-up', {
+              description: 'Correction window for SLO cart-availability: cart cache warm-up',
+              input_data: { slo_id: 'slo-cart', reason: 'cart cache warm-up' },
+            }),
+          ),
+          auditRow(
+            'removed',
+            at(12, 15, 10),
+            correctionRow('payment-gateway outage', {
+              action_type: 'correction_window_removed',
+              action_label: 'Removed a correction',
+              description: `Removed the correction window for SLO ${paymentsSlo.name}: payment-gateway outage`,
+              input_data: { slo_id: paymentsSlo.id, window_id: 'cw-1', reason: 'payment-gateway outage', created_by: 'sam' },
+            }),
+          ),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Removed a correction/)
+    expect(timedRows('What the agents did')).toEqual([
+      '14:52 | sam · Added a correction window: payment-gateway outage',
+      '15:10 | sam · Removed a correction: payment-gateway outage',
     ])
   })
 

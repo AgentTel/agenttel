@@ -29,13 +29,22 @@ import { DrillSection, EmptyLine, FailedLine, PendingLine, TimedRow } from './pa
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
-/** An audit row as the service page has it: who, then what they did. */
+/** A correction's rows: their descriptions say the label again and name the SLO ("Correction window for SLO …: {reason}"). */
+const CORRECTION_ROWS = new Set(['correction_window_created', 'correction_window_removed'])
+
+/**
+ * An audit row as the service page has it: who, then what they did. A correction's reads its reason after the
+ * label ("Added a correction window: payment-gateway outage"): the panel shows only this SLO's, so naming it
+ * again says nothing.
+ */
 function AuditText({ entry }: { entry: AuditEntryInfo }) {
+  const reason = CORRECTION_ROWS.has(entry.action_type) ? entry.input_data?.reason : undefined
+  const what = entry.action_label && typeof reason === 'string' && reason ? reason : entry.description
   return (
     <>
       <b className="font-medium text-text">{entry.actor_label ?? entry.agent_id}</b> ·{' '}
       {/* A person's decision says it all in its label; its description only says it again */}
-      {entry.action_label && isDecision(entry) ? entry.action_label : `${entry.action_label ? `${entry.action_label}: ` : ''}${entry.description}`}
+      {entry.action_label && isDecision(entry) ? entry.action_label : `${entry.action_label ? `${entry.action_label}: ` : ''}${what}`}
     </>
   )
 }

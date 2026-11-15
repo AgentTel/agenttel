@@ -255,17 +255,23 @@ export const OUTAGE_ACTIVITY: AuditEntryInfo[] = [
     description: 'GET /cart availability is burning at 7× over the last hour.',
     input_data: { slo_id: 'slo-cart', alert_window: { long_window_hours: 6 } },
   }),
-  auditRow('a-correction', at(12, 14, 52), {
-    agent_id: 'sam',
-    action_type: 'add_correction_window',
-    description: 'payment-gateway outage',
+  auditRow('a-correction', at(12, 14, 52), correctionRow('payment-gateway outage')),
+]
+
+/** A person's correction row of this SLO's, as POST /api/slos/{id}/correction-windows writes it. */
+export function correctionRow(reason: string, overrides: Partial<AuditEntryInfo> = {}): Partial<AuditEntryInfo> {
+  return {
+    agent_id: 'user',
+    action_type: 'correction_window_created',
+    description: `Correction window for SLO ${paymentsSlo.name}: ${reason}`,
     actor_kind: 'person',
     actor: 'sam',
     actor_label: 'sam',
     action_label: 'Added a correction window',
-    input_data: { slo_id: paymentsSlo.id },
-  }),
-]
+    input_data: { slo_id: paymentsSlo.id, start: iso(at(12, 14, 15)), end: iso(at(12, 15)), reason },
+    ...overrides,
+  }
+}
 
 export const OUTAGE_DEPLOY: Deployment = {
   id: 'dep-231',
