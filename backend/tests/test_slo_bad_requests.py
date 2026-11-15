@@ -587,6 +587,45 @@ async def test_open_in_traces_over_a_drag_past_7_days_opens_the_days_the_list_re
     assert set(_ids(data)) < set(opened)
 
 
+@pytest.mark.parametrize(("cut", "kept_days"), [("kept", 7), ("reach", 30)])
+async def test_open_in_traces_starts_where_the_list_does_whichever_limit_cut_it(
+    client, memory_telemetry_store, clock, monkeypatch, cut, kept_days,
+):
+    """Ten days of the 30-day chart, whose bars count every request (rollups kept longer than raw spans, as on
+    ClickHouse). A store keeping raw spans 7 days starts the list at its horizon ("Traces are kept for 7 days, so
+    this list starts at …"); one keeping 30 days starts it at the 7 days one list reaches back from the
+    selection's end ("A list covers at most the last 7 days of a range, so this one starts at …"). Either way
+    Open in Traces starts where the list does, at the time that line names, so the Traces tab holds the
+    requests the list chooses from and none from before it."""
+
+    async def horizon(*, now: datetime | None = None) -> datetime:
+        return (now or clock.at) - kept_days * DAY
+
+    monkeypatch.setattr(settings, "retention_raw_days", kept_days)
+    monkeypatch.setattr(memory_telemetry_store, "span_retention_horizon", horizon)
+    slo = await _slo()
+    failures = [_request(clock.at - k * 6 * HOUR - 2 * HOUR, error=True, http=502) for k in range(60)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), failures)
+    chart = await _chart(client, slo, "now-30d")
+    last = len(chart["buckets"]) - 2  # closed
+    pin = _pin(chart, last - 39, last)  # 40 six-hour buckets: 10 days
+
+    data, _ = await _requests(client, slo, pin)
+
+    traces, link = data["traces"], data["traces_link"]
+    held_from, end = _time(traces["held_from"]), _time(pin["to"])
+    assert (traces["cut_by"], traces["kept_days"], data["limited_by"]) == (cut, kept_days, ["expired_before"])
+    if cut == "kept":
+        assert held_from == ceil_to(clock.at - 7 * DAY + drill.OPEN_MARGIN, MINUTE)
+    else:
+        assert held_from == end - 7 * DAY
+    assert (_time(link["from"]), _time(link["to"])) == (held_from, end)
+    population = sorted(s.span_id for s in failures if held_from <= s.end_time < end)
+    assert data["stored"]["spans"] == len(population) > 20
+    assert set(_ids(data)) <= set(population)
+    assert await _open_in_traces(client, data) == population
+
+
 def test_open_in_traces_ends_where_the_list_stops_reading():
     """As the list does: at as_of for a pin whose to is a little after it, from a clock a little off, and at
     the end of to's minute for a past range's to inside it."""
