@@ -1604,11 +1604,15 @@ describe('Open in Traces, whatever the list’s read is doing', () => {
   })
 
   describe('a drag past the 7 days one list reaches back: never longer than the Traces page lists', () => {
-    // 3 Nov 12:00 to 12 Nov 12:00 on the 30-day chart's 6-hour buckets, read in hours: the list reads its last 7 days
-    const drag = at(3, 12)
-    const end = at(12, 12)
+    // 3 Nov 12:00 to 12 Nov 12:00 on the 30-day chart's 6-hour buckets, read in hours: the list reads its last 7 days.
+    // Each on a bucket's edge, as a real drag's is: the buckets fall every 6 hours from the epoch, in UTC, and the link
+    // rounds the list's end up to the hour from the epoch, as the server does. A local 12:00 in a zone off the UTC hour
+    // (+05:30, -03:30) isn't on one, so it's taken back to the edge before it, still before the chart's as_of
+    const edge = (t: number) => Math.floor(t / (6 * HOUR)) * 6 * HOUR
+    const drag = edge(at(3, 12))
+    const end = edge(at(12, 12))
     const figures = { total: 2_000_000, errors: 4906, bad: 4906, sli: 0.997547, burn_rate: 0.49, p99_ms: 900 }
-    const series = () => chartSeries({ from: iso(at(13, 0) - 30 * DAY), step_seconds: 21_600, resolution_seconds: 3600, buckets: [{ start: iso(drag), ...figures }] })
+    const series = () => chartSeries({ from: iso(edge(at(13, 0) - 30 * DAY)), step_seconds: 21_600, resolution_seconds: 3600, buckets: [{ start: iso(drag), ...figures }] })
     const reach = heldTraces({ kept_days: null, cut_by: 'reach', held_from: drillTime(end - 7 * DAY), partly_expired: true })
     const READS = { ...UNCUT, from: drillTime(end - 7 * DAY), to: drillTime(end) }
     const page = () =>
