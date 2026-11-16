@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { SidebarProvider, useSidebar } from '../SidebarContext'
 import { Sidebar, type SidebarProps } from '../Sidebar'
 import { TooltipProvider } from '../../Tooltip'
 
-// The same count as the Decisions page: proposals and agent requests waiting
-vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => 3 }))
+// The same count as the Decisions page: proposals and agent requests waiting (3, unless a test sets it)
+const decisionCount = vi.hoisted(() => ({ value: 3 }))
+vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => decisionCount.value }))
 vi.mock('../../../auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 // The chat panel's context, with the ref its chat button registers through
 const registerChatButton = vi.hoisted(() => vi.fn())
@@ -36,6 +37,7 @@ describe('Sidebar', () => {
   })
   afterEach(() => {
     vi.unstubAllGlobals()
+    decisionCount.value = 3
   })
 
   // The test window is jsdom's 1024 px (src/test/setup.ts), md and up: the sidebar these tests read is shown
@@ -89,6 +91,40 @@ describe('Sidebar', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Ask Agent')
     expect(chat).toHaveAccessibleName('Ask Agent')
     expect(chat).toHaveAccessibleDescription('')
+  })
+
+  const PLACES = ['Home', 'Decisions', 'SLOs', 'Services', 'Traces', 'Report', 'Settings']
+
+  // Collapsed, each place draws only its icon: it's named as expanded (WCAG 4.1.2), by its label, and Decisions
+  // with its count. Its tooltip, the label, is already in that name, so it adds no description: each is said once.
+  it('names each place collapsed as expanded, Decisions with its count, said once with its tooltip open', async () => {
+    localStorage.setItem('agenttel_sidebar_collapsed', 'true')
+    const nav = renderSidebar()
+    const links = within(nav).getAllByRole('link')
+    expect(links).toHaveLength(PLACES.length)
+    for (const [i, link] of links.entries()) {
+      const place = PLACES[i]!
+      expect(link).toHaveAccessibleName(place === 'Decisions' ? 'Decisions 3' : place)
+      act(() => link.focus())
+      await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent(place))
+      expect(link).toHaveAccessibleDescription('')
+    }
+  })
+
+  // Expanded, each is named by its own text, as before: the Decisions name has its count
+  it('names each place by its own text expanded, the count in the Decisions name', () => {
+    const nav = renderSidebar()
+    const links = within(nav).getAllByRole('link')
+    expect(links.filter(link => link.hasAttribute('aria-label'))).toEqual([])
+    expect(links.map(link => link.textContent)).toEqual(PLACES.map(place => (place === 'Decisions' ? 'Decisions3' : place)))
+  })
+
+  // With nothing waiting, no count is drawn expanded, so the collapsed name has none either
+  it('names Decisions by its label alone collapsed when nothing waits', () => {
+    decisionCount.value = 0
+    localStorage.setItem('agenttel_sidebar_collapsed', 'true')
+    const nav = renderSidebar()
+    expect(within(nav).getByRole('link', { name: 'Decisions' })).toHaveAttribute('href', '/decisions')
   })
 
   // Its rows are its children: the places, Settings, Ask Agent, then the footer when it has something in it

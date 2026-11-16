@@ -19,10 +19,17 @@ export interface SidebarItemProps {
 export function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot, statusPulse, trailing }: SidebarItemProps) {
   const { collapsed, setMobileOpen } = useSidebar()
 
+  // The count it draws expanded, when there's one
+  const count = badge !== undefined && badge > 0 ? badge : undefined
+
+  // Collapsed, it draws only its icon, which names nothing, so it's named by the words it shows expanded (WCAG
+  // 4.1.2): its label, then its count when it has one ("Decisions 1"), so the count isn't lost. The tooltip shows
+  // the label, which that name already says, so it adds no description: the name is said once.
   const link = (
     <NavLink
       to={to}
       end={end}
+      aria-label={collapsed ? (count === undefined ? label : `${label} ${count}`) : undefined}
       onClick={() => setMobileOpen(false)}
       className={({ isActive }) =>
         `group flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
@@ -42,11 +49,11 @@ export function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot
         <>
           <span className="truncate flex-1">{label}</span>
           {trailing}
-          {badge !== undefined && badge > 0 && (
+          {count !== undefined && (
             // Counts are blue (design system): a queue isn't an emergency
             badgeColor
-              ? <span className={`text-[10px] font-medium text-white px-1.5 py-0.5 rounded-full ${badgeColor}`}>{badge}</span>
-              : <Count value={badge} />
+              ? <span className={`text-[10px] font-medium text-white px-1.5 py-0.5 rounded-full ${badgeColor}`}>{count}</span>
+              : <Count value={count} />
           )}
         </>
       )}
