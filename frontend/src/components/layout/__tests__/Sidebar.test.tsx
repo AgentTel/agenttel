@@ -30,6 +30,14 @@ function renderSidebar(props: SidebarProps = { showLogout: false }) {
 }
 
 describe('Sidebar', () => {
+  beforeEach(() => {
+    // Radix places a tooltip with floating-ui, which measures with ResizeObserver; jsdom has none
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   // The test window is jsdom's 1024 px (src/test/setup.ts), md and up: the sidebar these tests read is shown
   it("is shown, not inert, at the test window's width", () => {
     expect(renderSidebar()).not.toHaveAttribute('inert')
@@ -70,6 +78,17 @@ describe('Sidebar', () => {
     localStorage.setItem('agenttel_sidebar_collapsed', collapsed)
     const nav = renderSidebar()
     expect(registerChatButton).toHaveBeenLastCalledWith(within(nav).getByRole('button', { name: 'Ask Agent' }))
+  })
+
+  // Collapsed, its tooltip's text is its name: open, the tooltip adds no description, so Ask Agent is said once
+  it('says Ask Agent once with its tooltip open, collapsed', async () => {
+    localStorage.setItem('agenttel_sidebar_collapsed', 'true')
+    const nav = renderSidebar()
+    const chat = within(nav).getByRole('button', { name: 'Ask Agent' })
+    act(() => chat.focus())
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Ask Agent')
+    expect(chat).toHaveAccessibleName('Ask Agent')
+    expect(chat).toHaveAccessibleDescription('')
   })
 
   // Its rows are its children: the places, Settings, Ask Agent, then the footer when it has something in it

@@ -1,5 +1,5 @@
 import * as RadixTooltip from '@radix-ui/react-tooltip'
-import type { ReactNode } from 'react'
+import { isValidElement, type ReactNode } from 'react'
 
 export interface TooltipProps {
   content: string
@@ -12,10 +12,46 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   return <RadixTooltip.Provider delayDuration={300}>{children}</RadixTooltip.Provider>
 }
 
+/**
+ * The trigger's name as its own props give it: its aria-label, or with none its text when that's all it holds.
+ * Undefined when its props don't say: named by aria-labelledby, or holding more than one string.
+ */
+function nameInProps(trigger: ReactNode): string | undefined {
+  if (!isValidElement<{ 'aria-label'?: string; 'aria-labelledby'?: string; children?: ReactNode }>(trigger)) return undefined
+  const { 'aria-label': label, 'aria-labelledby': labelledBy, children } = trigger.props
+  if (labelledBy) return undefined
+  if (label) return label
+  return typeof children === 'string' ? children : undefined
+}
+
+// A letter or a digit: two side by side are one word
+const inWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c)
+
+/**
+ * Whether `name` already says `text`: holds it as whole words, neither end inside a longer word. "Decisions 1"
+ * says "Decisions" and "Theme: System theme. Click to cycle." says "System theme"; "Unlock" doesn't say "lock".
+ * Case and spacing count, as written: no trimming or case folding.
+ */
+function says(name: string, text: string): boolean {
+  if (!text) return false
+  for (let at = name.indexOf(text); at !== -1; at = name.indexOf(text, at + 1)) {
+    const startsWord = !(inWord(name[at - 1]) && inWord(text[0]))
+    const endsWord = !(inWord(text[text.length - 1]) && inWord(name[at + text.length]))
+    if (startsWord && endsWord) return true
+  }
+  return false
+}
+
 export function Tooltip({ content, children, side = 'top', delayDuration = 300 }: TooltipProps) {
+  // While it's open, Radix describes the trigger by the tooltip (aria-describedby). When the trigger's name already
+  // says the tooltip's text (the same string, or that and more: "Decisions 1" with "Decisions"), that says it
+  // twice, so the description is left off: Radix sets it before the props given to Trigger, and an undefined one
+  // there takes its place. Every other tooltip keeps it, as does one whose name its props don't give.
+  const name = nameInProps(children)
+  const saidByName = name !== undefined && says(name, content)
   return (
     <RadixTooltip.Root delayDuration={delayDuration}>
-      <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>
+      <RadixTooltip.Trigger asChild {...(saidByName ? { 'aria-describedby': undefined } : {})}>{children}</RadixTooltip.Trigger>
       <RadixTooltip.Portal>
         <RadixTooltip.Content
           side={side}
