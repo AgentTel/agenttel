@@ -1,6 +1,6 @@
 """Team: who can sign in to a tenant, and an admin managing them.
 
-This is how teammates join a self-hosted install, where public sign-up is off
+This is how teammates join an install, where public sign-up is off by default
 (SIGNUP_ENABLED): the admin adds them here and hands over a one-time password.
 Everyone signed in sees their own tenant's team, as Settings shows every
 section; only an admin adds or deactivates a teammate. No route reaches outside

@@ -1,14 +1,13 @@
-"""Regression tests for the Create SLO modal polish.
+"""Regression tests for how a created SLO is named and who it says created it.
 
-Covers the two backend-visible parts:
-- (J) Agent-accept paths must use `slo_type.value` (lowercase string) when
+- Agent-accept paths must use `slo_type.value` (lowercase string) when
   composing the SLO name. Otherwise on Python 3.11+, `f"{enum_value}"`
   produces `"SloType.LATENCY"` instead of `"latency"`, polluting the
   stored name.
-- (M) `slos.created_by` for manually-created SLOs must come from the
+- `slos.created_by` for manually-created SLOs must come from the
   authenticated user, not the literal string `"manual"`.
 
-The (K) custom +/- spinner buttons are exercised by the frontend; no
+The Create SLO dialog's +/- buttons are exercised by the frontend; no
 backend test applies.
 """
 
@@ -55,15 +54,15 @@ def _make_proposal(
 
 
 class TestCreatedByFromAuthenticatedUser:
-    """(M) — server overrides created_by with the authenticated user."""
+    """The server overrides created_by with the authenticated user."""
 
     async def test_created_by_uses_authenticated_username(self, client: AsyncClient):
-        await storage.save_service(_make_service("test-svc-62m"))
+        await storage.save_service(_make_service("test-svc-created-by"))
         resp = await client.post(
             "/api/slos",
             json={
-                "name": "test-svc-62m-latency-GET /api/x",
-                "service_name": "test-svc-62m",
+                "name": "test-svc-created-by-latency-GET /api/x",
+                "service_name": "test-svc-created-by",
                 "operation_name": "GET /api/x",
                 "slo_type": "latency",
                 "target": 100.0,
@@ -79,23 +78,23 @@ class TestCreatedByFromAuthenticatedUser:
 
 
 class TestAcceptProposalNameFormat:
-    """(J) — accept-proposal name uses lowercase slo_type, not the enum repr."""
+    """The accept-proposal name uses lowercase slo_type, not the enum repr."""
 
     async def test_accept_proposal_name_uses_lowercase_slo_type(self, client: AsyncClient):
-        await storage.save_service(_make_service("checkout-service-62"))
-        proposal = _make_proposal(service="checkout-service-62", slo_type=SloType.LATENCY)
+        await storage.save_service(_make_service("checkout-service-named"))
+        proposal = _make_proposal(service="checkout-service-named", slo_type=SloType.LATENCY)
         await storage.save_slo_proposal(proposal)
 
         resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept")
         assert resp.status_code == 200, resp.text
         data = resp.json()["data"]
         assert "SloType.LATENCY" not in data["name"]
-        assert data["name"] == "checkout-service-62-latency-POST /api/carts"
+        assert data["name"] == "checkout-service-named-latency-POST /api/carts"
 
     async def test_accept_proposal_availability_name(self, client: AsyncClient):
-        await storage.save_service(_make_service("orders-service-62"))
+        await storage.save_service(_make_service("orders-service-named"))
         proposal = _make_proposal(
-            service="orders-service-62",
+            service="orders-service-named",
             operation="GET /api/orders",
             slo_type=SloType.AVAILABILITY,
         )
@@ -105,17 +104,17 @@ class TestAcceptProposalNameFormat:
         assert resp.status_code == 200, resp.text
         data = resp.json()["data"]
         assert "SloType.AVAILABILITY" not in data["name"]
-        assert data["name"] == "orders-service-62-availability-GET /api/orders"
+        assert data["name"] == "orders-service-named-availability-GET /api/orders"
 
 
 class TestAcceptAllProposalsNameFormat:
-    """(J) — accept-all-proposals composes both the dedupe key and the SLO
+    """Accept-all-proposals composes both the dedupe key and the SLO
     name from slo_type. Both must use .value."""
 
     async def test_accept_all_proposals_lowercase_in_name(self, client: AsyncClient):
-        await storage.save_service(_make_service("ledger-service-62"))
+        await storage.save_service(_make_service("ledger-service-named"))
         proposal = _make_proposal(
-            service="ledger-service-62",
+            service="ledger-service-named",
             operation="POST /api/ledger/post",
             slo_type=SloType.LATENCY,
         )
@@ -124,6 +123,6 @@ class TestAcceptAllProposalsNameFormat:
         resp = await client.post("/api/slos/proposals/accept-all")
         assert resp.status_code == 200, resp.text
 
-        slos = await storage.list_slos(service_name="ledger-service-62")
+        slos = await storage.list_slos(service_name="ledger-service-named")
         names = [s.name for s in slos]
         assert any("SloType.LATENCY" not in n and "-latency-" in n for n in names), names

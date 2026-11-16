@@ -13,8 +13,8 @@ What a channel's server sends back is held down too, since a tenant names that s
 an overall limit (``_ANSWER_LIMIT_SECONDS``), and all that counts of the answer is its status: a little
 of the body is read and thrown away, and no more (``_StatusOnlyTransport``).
 
-Refused: loopback, private (RFC 1918, fc00::/7), link-local (the cloud metadata
-address too), unspecified, multicast, reserved, CGNAT and everything else that isn't
+Refused: loopback, private (RFC 1918, fc00::/7), link-local (the instance metadata
+address, 169.254.169.254, too), unspecified, multicast, reserved, CGNAT and everything else that isn't
 globally routable, the same inside IPv6 (``::ffff:10.0.0.1``, 6to4), any way of
 writing them (``2130706433``, ``0x7f.1``, ``0177.0.0.1``, ``127.0.0.1.``), local names
 (``localhost``, ``*.localhost``, ...), and a name that resolves to any of them.
