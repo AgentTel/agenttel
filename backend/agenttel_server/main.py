@@ -325,7 +325,7 @@ app.add_middleware(
     expose_headers=["X-Request-ID", "X-Total-Count", "traceparent", "tracestate"],
 )
 app.add_middleware(TenantContextMiddleware)
-app.add_middleware(TenantRateLimitMiddleware, default_rpm=600)
+app.add_middleware(TenantRateLimitMiddleware)
 app.add_middleware(ResponseMetaMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 # Outermost, so it sees the server's own send (ws/transport.py). It only reads a websocket's scope.

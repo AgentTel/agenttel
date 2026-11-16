@@ -32,7 +32,6 @@ async def create_tenant(
         tenant_id=tenant_id,
         name=body.name,
         slug=body.slug,
-        plan=body.plan.value,
         created_at=now,
     )
     return {
@@ -40,7 +39,7 @@ async def create_tenant(
             "id": tenant_id,
             "name": body.name,
             "slug": body.slug,
-            "plan": body.plan.value,
+            "rate_limit_rpm": None,
             "is_active": True,
             "created_at": now,
         },
@@ -81,7 +80,6 @@ async def update_tenant(
         tenant_id=tenant_id,
         name=body.get("name", tenant["name"]),
         slug=body.get("slug", tenant["slug"]),
-        plan=body.get("plan", tenant["plan"]),
         created_at=tenant["created_at"],
     )
     updated = await storage.get_tenant(tenant_id)
