@@ -127,7 +127,7 @@ async def test_ingest_microbench_under_10us_per_span() -> None:
 
 @pytest.mark.asyncio
 async def test_ingest_uses_correct_tenant_import() -> None:
-    """OVERRIDE #1 — must import get_tenant_id from agenttel_server.platform.context."""
+    """Ingestion imports get_tenant_id from agenttel_server.platform.context."""
     import inspect
 
     from agenttel_server.platform.telemetry import ingestion as ingestion_mod
