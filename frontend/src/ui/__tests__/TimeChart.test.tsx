@@ -1442,7 +1442,8 @@ describe('bucket and range words', () => {
     expect(selectionLength(local(22), local(26), 60 * MIN)).toBe('4\u00a0h')
     const DAY = 24 * 60 * MIN
     expect(selectionText(local(0), local(0) + DAY, DAY)).toBe('12\u00a0Nov')
-    expect(selectionLength(local(0), local(0) + DAY, DAY)).toBeNull()
+    // A bucket of a day has its length beside it, as one that isn't a whole local day gives both its ends
+    expect(selectionLength(local(0), local(0) + DAY, DAY)).toBe('24\u00a0h')
     expect(selectionText(local(0), local(0) + 3 * DAY, DAY)).toBe('12 – 14\u00a0Nov')
     expect(selectionLength(local(0), local(0) + 3 * DAY, DAY)).toBe('3\u00a0days')
     const nov6 = new Date(2026, 10, 6).getTime()
@@ -1495,6 +1496,70 @@ describe('a 90-day chart’s days, read in UTC', () => {
     // series' days are: from one local midnight to another, 31 Oct to 2 Nov is 49 hours where summer time ends 1 Nov
     expect(rangeLabel(days[84]!, days[85]!, DAY, false, to - from)).toBe('6 – 7\u00a0Nov ·\u00a02\u00a0days')
     expect(spanText(days[78]!, days[79]!, DAY)).toBe('31\u00a0Oct – 1\u00a0Nov')
+  })
+})
+
+/**
+ * A 90-day chart's day buckets are UTC's (the series' steps are), so a bucket is a whole local day only where UTC's
+ * midnight is a local one: in UTC, and in London in winter. Anywhere else, or in London's summer, each is named by its
+ * times. A day of it, two, and the whole chart, as the tooltip, the chart's live region, the band's label and the
+ * panel's header name them, in each zone.
+ */
+const FROM_90 = Date.UTC(2026, 7, 14)
+const TO_90 = Date.UTC(2026, 10, 12)
+describe.each([
+  {
+    zone: 'UTC', when: 'any day', day: Date.UTC(2026, 10, 6),
+    tip: '6 Nov', live: '6\u00a0Nov', one: '6\u00a0Nov ·\u00a024\u00a0h', two: '6 – 7\u00a0Nov ·\u00a02\u00a0days',
+    all: '14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'Europe/London', when: 'a summer day, before 25 Oct', day: Date.UTC(2026, 7, 20),
+    tip: '20 Aug 01:00 – 21 Aug 01:00', live: '20\u00a0Aug\u00a001:00 – 21\u00a0Aug\u00a001:00',
+    one: '20\u00a0Aug\u00a001:00 – 21\u00a0Aug\u00a001:00 ·\u00a024\u00a0h', two: '20\u00a0Aug\u00a001:00 – 22\u00a0Aug\u00a001:00 ·\u00a02\u00a0days',
+    all: '14\u00a0Aug\u00a001:00 – 12\u00a0Nov\u00a000:00 ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'Europe/London', when: 'a winter day', day: Date.UTC(2026, 10, 6),
+    tip: '6 Nov', live: '6\u00a0Nov', one: '6\u00a0Nov ·\u00a024\u00a0h', two: '6 – 7\u00a0Nov ·\u00a02\u00a0days',
+    all: '14\u00a0Aug\u00a001:00 – 12\u00a0Nov\u00a000:00 ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'Asia/Kolkata', when: '+05:30', day: Date.UTC(2026, 10, 6),
+    tip: '6 Nov 05:30 – 7 Nov 05:30', live: '6\u00a0Nov\u00a005:30 – 7\u00a0Nov\u00a005:30',
+    one: '6\u00a0Nov\u00a005:30 – 7\u00a0Nov\u00a005:30 ·\u00a024\u00a0h', two: '6\u00a0Nov\u00a005:30 – 8\u00a0Nov\u00a005:30 ·\u00a02\u00a0days',
+    all: '14\u00a0Aug\u00a005:30 – 12\u00a0Nov\u00a005:30 ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'America/St_Johns', when: '-03:30', day: Date.UTC(2026, 10, 6),
+    tip: '5 Nov 20:30 – 6 Nov 20:30', live: '5\u00a0Nov\u00a020:30 – 6\u00a0Nov\u00a020:30',
+    one: '5\u00a0Nov\u00a020:30 – 6\u00a0Nov\u00a020:30 ·\u00a024\u00a0h', two: '5\u00a0Nov\u00a020:30 – 7\u00a0Nov\u00a020:30 ·\u00a02\u00a0days',
+    // Its summer's -02:30 at the start
+    all: '13\u00a0Aug\u00a021:30 – 11\u00a0Nov\u00a020:30 ·\u00a090\u00a0days',
+  },
+])('a 90-day chart read in $zone, $when', ({ zone, day, tip, live, one, two, all }) => {
+  inZone(zone)
+  const DAY = 24 * 60 * MIN
+  const header = (from: number, to: number) => `${selectionText(from, to, DAY)} ·\u00a0${selectionLength(from, to, DAY)}`
+
+  it('names a bucket of a day as whole days only from a local midnight to one, and by both its times otherwise', () => {
+    const days = chartBuckets({ series: [], from: FROM_90, to: TO_90, bucketMs: DAY })
+    const i = days.findIndex(b => b.from === day)
+    const bucket = days[i]!
+    // The tooltip's date line, spaced as it always is
+    const option = build({ series: [{ name: 'Errors', points: [[day, 5]] }], from: FROM_90, to: TO_90, bucketMs: DAY, now: TO_90 + DAY })
+    const html: string = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'Errors', value: [day, 5], color: PALETTE.accent, axisValue: day }])
+    expect(/^<div[^>]*>([^<]*)<\/div>/.exec(html)?.[1]).toBe(tip)
+    expect(formatBucket(day, DAY)).toBe(tip)
+    // The chart's live region on it, and the panel's header with its length
+    expect(spanText(bucket, bucket, DAY)).toBe(live)
+    expect(header(bucket.from, bucket.end)).toBe(one)
+    // Two of them: the band's label and the header
+    expect(rangeLabel(bucket, days[i + 1]!, DAY, false, TO_90 - FROM_90)).toBe(two)
+    expect(header(bucket.from, days[i + 1]!.end)).toBe(two)
+    // The whole chart
+    expect(rangeLabel(days[0]!, days[89]!, DAY, false, TO_90 - FROM_90)).toBe(all)
+    expect(header(FROM_90, TO_90)).toBe(all)
   })
 })
 

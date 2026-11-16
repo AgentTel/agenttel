@@ -6,7 +6,6 @@ vi.mock('@/ui/toast', () => ({ toastDone, toastFailed }))
 
 import {
   apportion,
-  barDaysText,
   chartPin,
   clockText,
   copyDrillLink,
@@ -408,22 +407,21 @@ describe('the panel’s times', () => {
     expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12\u00a0Nov\u00a023:30', '13\u00a0Nov\u00a000:45'])
   })
 
-  it('names a bar of days by its first and last day, as the header writes days, what they share once', () => {
-    // Its last day is the one before its end at midnight
-    expect(barDaysText(local(6, 0), local(8, 0))).toBe('6 – 7\u00a0Nov')
-    expect(barDaysText(new Date(2026, 9, 31).getTime(), local(2, 0))).toBe('31\u00a0Oct – 1\u00a0Nov')
-    expect(barDaysText(local(1, 0), local(15, 0))).toBe('1 – 14\u00a0Nov')
-    // A bar from a drag's start at noon ends at noon: its end's day is its last
-    expect(barDaysText(local(3, 12), local(5, 12))).toBe('3 – 5\u00a0Nov')
-    // A shorter last bar on one day is that day
-    expect(barDaysText(local(10, 0), local(11, 0))).toBe('10\u00a0Nov')
-    // The header's whole days the same way: a range from 6 Nov 00:00 to 8 Nov 00:00 is 6 and 7 Nov, never "6 Nov – 8 Nov"
+  it('names whole local days by their first and last day, what they share once, as By time and the header name them', () => {
+    // Its last day is the one before its end at midnight: 6 Nov 00:00 to 8 Nov 00:00 is 6 and 7 Nov, never "6 Nov – 8 Nov"
     expect(wholeDays(local(6, 0), local(8, 0))).toBe('6 – 7\u00a0Nov')
     expect(wholeDays(new Date(2026, 9, 31).getTime(), local(2, 0))).toBe('31\u00a0Oct – 1\u00a0Nov')
+    expect(wholeDays(local(1, 0), local(15, 0))).toBe('1 – 14\u00a0Nov')
+    // One day, or a shorter last bar on one day, is that day
     expect(wholeDays(local(7, 0), local(8, 0))).toBe('7\u00a0Nov')
-    // Not whole local days: none
+    expect(wholeDays(local(10, 0), local(11, 0))).toBe('10\u00a0Nov')
+    // In the tooltip's spacing
+    expect(wholeDays(local(7, 0), local(8, 0), 'D MMM')).toBe('7 Nov')
+    // Not whole local days, so none: a bar from UTC's midnight where it's 05:30, one ending at noon, and one from a
+    // drag's start at noon, each named by its start
     expect(wholeDays(local(6, 5, 30), local(8, 5, 30))).toBeNull()
     expect(wholeDays(local(6, 0), local(8, 12))).toBeNull()
+    expect(wholeDays(local(3, 12), local(5, 12))).toBeNull()
   })
 })
 

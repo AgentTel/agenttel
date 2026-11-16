@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { SloInfo } from '@/api/client'
 import { LATENCY_PRECISION, thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { barDaysText, clockText, dateText, spanEnds } from '@/lib/drill'
+import { clockText, dateText, spanEnds } from '@/lib/drill'
 import {
   BURN_CELL,
   SLI_CELL,
@@ -21,7 +21,7 @@ import {
 import { formatBurn, formatObjective, formatPercent, formatSloTarget, formatWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Coverage } from '@/ui'
-import { dayEnds, spansDays } from '@/ui/timeBuckets'
+import { dayEnds, spansDays, wholeDays } from '@/ui/timeBuckets'
 import { FailedLine, PendingLine } from './parts'
 
 const DAY = 86_400_000
@@ -100,20 +100,29 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   if (!b || !(b.figures.total > 0) || !(b.figures.bad > 0) || bars.length < 2) return null
   const words = badWords(drill.latency, withUnit(thresholdText(slo)))
   const barMs = b.by_time.bar_seconds * 1000
+  const lastBar = bars[bars.length - 1] as (typeof bars)[number]
   const first = Date.parse((bars[0] as (typeof bars)[number]).start)
-  const last = Date.parse((bars[bars.length - 1] as (typeof bars)[number]).end)
+  const last = Date.parse(lastBar.end)
   const max = Math.max(...bars.map(bar => bar.bad))
   const top = bars.find(bar => bar.bad === max) ?? bars[0]
   const topAt = Date.parse((top as (typeof bars)[number]).start)
   const count = words.count(max)
   const days = barMs >= DAY
-  // A day's bar is named by its date, a longer one by its days: "most on 6 – 7 Nov"
-  const topDays = barMs > DAY ? barDaysText(topAt, Date.parse((top as (typeof bars)[number]).end)) : dateText(topAt)
+  // Where a bar ends as it's named: on a selection still filling up, the last one is cut at the chart's as_of, but is
+  // named as the bar it fills, up to the selection's own end, as the header names a bucket still filling up
+  const ownEnd = (bar: (typeof bars)[number]) =>
+    b.in_progress && bar === lastBar ? Math.min(Date.parse(bar.start) + barMs, drill.to) : Date.parse(bar.end)
+  // A bar of a day or more is named by its days when it runs from a local midnight to one: "most on 7 Nov",
+  // "most on 6 – 7 Nov". Otherwise it's named by its start, as a shorter bar is, "most at 6 Nov 05:30": its days are
+  // UTC's, or start where a long drag does, so its ends often aren't midnights
+  const topDays = days ? wholeDays(topAt, ownEnd(top as (typeof bars)[number])) : null
   const tied = bars.filter(bar => Math.round(bar.bad) === Math.round(max)).length > 1
-  const most = tied ? null : days ? mostOn(topDays, count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
-  // The right end of bars running from a local midnight to one is their last day, not the midnight after it
-  // (dayEnds): "14 Aug" and "11 Nov" for a range to 12 Nov 00:00
-  const [startText, endText] = days ? [dateText(first), dateText(dayEnds(first, last)?.[1] ?? last)] : spanEnds(first, last)
+  const most = tied ? null : topDays ? mostOn(topDays, count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
+  // The two ends by their days where the bars run from a local midnight to one, as they're named, so the right one is
+  // the last day, not the midnight after it (dayEnds): "14 Aug" and "11 Nov" for a range to 12 Nov 00:00. By their
+  // times otherwise
+  const stripDays = days ? dayEnds(first, ownEnd(lastBar)) : null
+  const [startText, endText] = stripDays ? [dateText(stripDays[0]), dateText(stripDays[1])] : spanEnds(first, last)
   // A bar width with no approved words leaves its place empty, the busiest bar still on the right
   const heading = byTimeHeading(b.by_time.bar_seconds)
 

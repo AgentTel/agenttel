@@ -99,16 +99,15 @@ export function lengthWords(ms: number): string | null {
 export const afterEnds = (length: string) => `·${NBSP}${length}`
 
 /**
- * A range of day buckets by its dates. With `lastDay`, `to` is the range's own last day rather than where it ends,
- * as By time names a bar of days and the panel's header whole local days (wholeDays), and what the two days share is
- * written once: "6 – 7 Nov", "31 Oct – 1 Nov", "14 Aug – 11 Nov", and one day alone, "7 Nov". Without it, both dates,
- * the second where the range ends, as the header gives days that aren't whole local days: "6 Nov – 8 Nov".
+ * Days by their first and last, as By time names a bar of days and the panel's header a range of them, when they're
+ * whole local days (wholeDays): what the two share is written once, "6 – 7 Nov", "31 Oct – 1 Nov", "14 Aug – 11 Nov",
+ * and one day alone, "7 Nov". `date` is the format a day takes: the drill's, kept together, by default.
  */
-export function daySpan(from: number, to: number, { lastDay = false }: { lastDay?: boolean } = {}): string {
-  const first = dayjs(from)
-  const last = dayjs(to)
-  if (lastDay && last.isSame(first, 'day')) return first.format(DATE_FORMAT)
-  return `${first.format(lastDay && last.isSame(first, 'month') ? 'D' : DATE_FORMAT)} – ${last.format(DATE_FORMAT)}`
+export function daySpan(firstDay: number, lastDay: number, date = DATE_FORMAT): string {
+  const first = dayjs(firstDay)
+  const last = dayjs(lastDay)
+  if (last.isSame(first, 'day')) return first.format(date)
+  return `${first.format(last.isSame(first, 'month') ? 'D' : date)} – ${last.format(date)}`
 }
 
 // --- The panel's sections ---
@@ -197,11 +196,15 @@ export function byTimeHeading(barSeconds: number): string | null {
   return null
 }
 /**
- * The busiest bar of a step under a day: "most at 14:37: 30 errors". Over a range spanning days the time has
- * its date, "most at 12 Nov 14:30: …".
+ * The busiest bar by its start: one of a step under a day, "most at 14:37: 30 errors", the time with its date over a
+ * range spanning days, "most at 12 Nov 14:30: …"; and one of a day or more that isn't whole local days, as the series'
+ * days are UTC's, "most at 6 Nov 05:30: 2,213 errors".
  */
 export const mostAt = (time: string, count: string) => `most at ${time}: ${count}`
-/** The busiest bar of a day or more, by its days: "most on 2 Nov: 1,146 errors", "most on 6 – 7 Nov: 2,213 errors". */
+/**
+ * The busiest bar of a day or more that is whole local days, by its days: "most on 2 Nov: 1,146 errors",
+ * "most on 6 – 7 Nov: 2,213 errors".
+ */
 export const mostOn = (days: string, count: string) => `most on ${days}: ${count}`
 
 /** What the agents did, over the selection and the hour after it, each row its own time. */

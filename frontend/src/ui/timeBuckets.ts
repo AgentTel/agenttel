@@ -20,13 +20,16 @@ export function toMs(t: TimeInput): number {
 const clock = (bucketMs: number) => (bucketMs < MINUTE ? 'HH:mm:ss' : 'HH:mm')
 
 /**
- * A bucket as the tooltip gives it: "12 Nov 14:30 – 14:45", or a day's: "12 Nov". `together` keeps day, month and
- * time on one line, as the drill's words do (datedFormat); the tooltip's are spaced as they always were.
+ * A bucket as the tooltip gives it: "12 Nov 14:30 – 14:45", or a whole local day's: "12 Nov". One of a day or more
+ * that isn't whole local days, as the series' days are UTC's, by both its ends: "6 Nov 05:30 – 7 Nov 05:30".
+ * `together` keeps day, month and time on one line, as the drill's words do (datedFormat); the tooltip's are spaced
+ * as they always were.
  */
 export function formatBucket(t: number, bucketMs: number, { together = false }: { together?: boolean } = {}): string {
-  if (bucketMs >= DAY) return dayjs(t).format(together ? DATE_FORMAT : 'D MMM')
   const fmt = clock(bucketMs)
-  return `${dayjs(t).format(together ? datedFormat(fmt) : `D MMM ${fmt}`)} – ${dayjs(t + bucketMs).format(fmt)}`
+  const dated = together ? datedFormat(fmt) : `D MMM ${fmt}`
+  if (bucketMs >= DAY) return wholeDays(t, t + bucketMs, together ? DATE_FORMAT : 'D MMM') ?? clockSpan(t, t + bucketMs, fmt, dated)
+  return `${dayjs(t).format(dated)} – ${dayjs(t + bucketMs).format(fmt)}`
 }
 
 /** One bucket a reader can pick. */
@@ -148,13 +151,24 @@ export function dayEnds(from: number, to: number): [number, number] | null {
 }
 
 /**
- * Whole days [from, to) by their first and last day (dayEnds), as By time names a bar of days (daySpan): "6 – 7 Nov",
- * "31 Oct – 1 Nov", "14 Aug – 11 Nov", and one day alone, "7 Nov", whatever the buckets they're made of: an hour's
- * from 11 Nov 00:00 to 13 Nov 00:00 too, "11 – 12 Nov". Null when either end isn't on a local midnight.
+ * Whole days [from, to) by their first and last day (dayEnds, daySpan): "6 – 7 Nov", "31 Oct – 1 Nov", "14 Aug – 11 Nov",
+ * and one day alone, "7 Nov", whatever the buckets they're made of: an hour's from 11 Nov 00:00 to 13 Nov 00:00 too,
+ * "11 – 12 Nov". Null when either end isn't on a local midnight: the series' days are UTC's, so in most time zones a
+ * bucket or a bar of days runs from one time of day to the same time, as do By time's bars from a long drag's start,
+ * wherever it starts, and each is named by its times. `date` is the drill's date format, or the tooltip's.
  */
-export function wholeDays(from: number, to: number): string | null {
+export function wholeDays(from: number, to: number, date = DATE_FORMAT): string | null {
   const days = dayEnds(from, to)
-  return days && daySpan(days[0], days[1], { lastDay: true })
+  return days && daySpan(days[0], days[1], date)
+}
+
+/**
+ * A span by its times, the end's date only when it's on another day: "12 Nov 14:15 – 15:00",
+ * "6 Nov 05:30 – 8 Nov 05:30". `dated` is the format of a time with its date: kept together, as the drill's words
+ * are, unless the tooltip's is given.
+ */
+function clockSpan(from: number, to: number, fmt: string, dated = datedFormat(fmt)): string {
+  return `${dayjs(from).format(dated)} – ${dayjs(to).format(spansDays(from, to) ? dated : fmt)}`
 }
 
 /** Where a range of buckets ends in its words: a bucket's own end, or a reading's time. */
@@ -163,18 +177,15 @@ const endOf = (last: ChartBucket, readings?: boolean) => (readings ? last.to : l
 /**
  * A bucket as the tooltip gives it, or a range of them: "12 Nov 14:15 – 15:00", with the end's
  * date only when it's on another day; days by their first and last when they're whole local days
- * (wholeDays), whatever the buckets' size, "6 – 7 Nov", "11 – 12 Nov", and day buckets by their
- * dates otherwise. A range of readings ends at a reading's time, an instant, so it keeps its times.
- * In the drill's words: each date and time kept on one line, the en dash's spaces left to break.
+ * (wholeDays), whatever the buckets' size, "6 – 7 Nov", "11 – 12 Nov", and by their times otherwise:
+ * "6 Nov 05:30 – 8 Nov 05:30". A range of readings ends at a reading's time, an instant, so it keeps
+ * its times. In the drill's words: each date and time kept on one line, the en dash's spaces left to
+ * break.
  */
 export function spanText(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean): string {
   if (first === last) return readings ? dayjs(first.at).format(datedFormat('HH:mm')) : formatBucket(first.at, bucketMs, { together: true })
   const end = endOf(last, readings)
-  const days = readings ? null : wholeDays(first.from, end)
-  if (days) return days
-  if (bucketMs >= DAY && !readings) return daySpan(first.from, end)
-  const fmt = clock(bucketMs)
-  return `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(spansDays(first.from, end) ? datedFormat(fmt) : fmt)}`
+  return (readings ? null : wholeDays(first.from, end)) ?? clockSpan(first.from, end, clock(bucketMs))
 }
 
 /**
@@ -190,10 +201,14 @@ export function selectionText(from: number, to: number, bucketMs: number): strin
   return spanText(first, last, step)
 }
 
-/** A range of whole buckets' length, which a panel's header gives after its ends: "45 min". Null for one bucket. */
+/**
+ * A range of whole buckets' length, which a panel's header gives after its ends: "45 min". Null for one bucket under
+ * a day; one of a day or more has its length too, as its header may give both its ends: "7 Nov · 24 h",
+ * "6 Nov 05:30 – 7 Nov 05:30 · 24 h".
+ */
 export function selectionLength(from: number, to: number, bucketMs: number): string | null {
   const step = bucketMs > 0 ? bucketMs : to - from
-  return to - from > step ? lengthWords(to - from) : null
+  return to - from > step || step >= DAY ? lengthWords(to - from) : null
 }
 
 /**

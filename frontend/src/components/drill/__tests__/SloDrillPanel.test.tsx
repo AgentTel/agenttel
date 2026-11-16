@@ -2893,6 +2893,24 @@ describe('M: a long drag, in wider bars from its start', () => {
       // The live region says the same once the panel has moved
       expect(panel().querySelector('[aria-live]')?.textContent).toMatch(/^14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days/)
     })
+
+    it('names bars of days from a drag’s start off midnight by their start, and the strip’s ends by their times', async () => {
+      // The 30-day chart's 6-hour buckets: a drag of more than 15 days is in days, from where it starts, here 06:00
+      const from = Date.UTC(2026, 9, 20, 6)
+      const to = Date.UTC(2026, 10, 9, 12)
+      const figures = { total: 600_000, errors: 3000, bad: 3000, sli: 0.995, burn_rate: 1, p99_ms: 900 }
+      const sixHourly = chartSeries({ from: iso(Date.UTC(2026, 9, 17)), step_seconds: 21_600, resolution_seconds: 3600, buckets: [] })
+      // 20 whole days and a last bar of 6 hours; the busiest from 6 Nov 06:00
+      const counts = Array<number>(21).fill(60)
+      counts[17] = 2213
+      const fromStart = counts.map((bad, i) => ({ ...bars(from + i * DAY, 86_400, [bad])[0]!, end: iso(Math.min(from + (i + 1) * DAY, to)) }))
+      serveDrill(api, {
+        [from]: { breakdown: breakdown({ from: iso(from), to: iso(to), figures, by_time: { bar_seconds: 86_400, anchored: 'from', bars: fromStart } }) },
+      })
+      open({ series: sixHourly, from, to })
+      expect(await busiestLine()).toBe('most at 6\u00a0Nov\u00a006:00: 2,213 errors')
+      expect(stripEnds()).toEqual(['20\u00a0Oct\u00a006:00', '9\u00a0Nov\u00a012:00'])
+    })
   })
 
   it('names the bars by days and the busiest by its days; the last, shorter bar is narrower', async () => {
@@ -3006,6 +3024,131 @@ describe('M: a long drag, in wider bars from its start', () => {
     expect(most.previousSibling?.previousSibling?.textContent).toBe('')
     expect(within(panel()).queryByText(/^By (\d|minute|hour|day)/)).not.toBeInTheDocument()
     expect(panel().querySelectorAll('[data-bar]')).toHaveLength(4)
+  })
+})
+
+/**
+ * The series' days are UTC's, so a bar of a day or more is whole local days only where UTC's midnight is a local one: in
+ * UTC, and in London in winter. Anywhere else, or in London's summer, it's named by its start, as a shorter bar is: the
+ * busiest bar's line, the strip's ends, and the header of one day picked on the 90-day chart. Bars of 2 days and of 1,
+ * the busiest 6 Nov (20 Aug for London's summer) from UTC's midnight, and 20 days to that day still filling up.
+ */
+describe.each([
+  {
+    zone: 'UTC', when: 'any day', from2: Date.UTC(2026, 10, 2), from1: Date.UTC(2026, 10, 3),
+    most2: 'most on 6 – 7\u00a0Nov: 2,213 errors', ends2: ['2\u00a0Nov', '13\u00a0Nov'], head2: '2 – 13\u00a0Nov ·\u00a012\u00a0days',
+    most1: 'most on 6\u00a0Nov: 1,200 errors', ends1: ['3\u00a0Nov', '9\u00a0Nov'], head1: '6\u00a0Nov ·\u00a024\u00a0h', name1: 'Errors, 6\u00a0Nov',
+    mostLive: 'most on 6\u00a0Nov: 1,754 errors', endsLive: ['18\u00a0Oct', '6\u00a0Nov'],
+    headLive: '18\u00a0Oct – 6\u00a0Nov ·\u00a020\u00a0days ·\u00a0in\u00a0progress',
+  },
+  {
+    zone: 'Europe/London', when: 'in summer, before 25 Oct', from2: Date.UTC(2026, 7, 18), from1: Date.UTC(2026, 7, 17),
+    most2: 'most at 20\u00a0Aug\u00a001:00: 2,213 errors', ends2: ['18\u00a0Aug\u00a001:00', '30\u00a0Aug\u00a001:00'],
+    head2: '18\u00a0Aug\u00a001:00 – 30\u00a0Aug\u00a001:00 ·\u00a012\u00a0days',
+    most1: 'most at 20\u00a0Aug\u00a001:00: 1,200 errors', ends1: ['17\u00a0Aug\u00a001:00', '24\u00a0Aug\u00a001:00'],
+    head1: '20\u00a0Aug\u00a001:00 – 21\u00a0Aug\u00a001:00 ·\u00a024\u00a0h', name1: 'Errors, 20\u00a0Aug\u00a001:00 – 21\u00a0Aug\u00a001:00',
+    mostLive: 'most at 20\u00a0Aug\u00a001:00: 1,754 errors', endsLive: ['1\u00a0Aug\u00a001:00', '20\u00a0Aug\u00a010:37'],
+    headLive: '1\u00a0Aug\u00a001:00 – 21\u00a0Aug\u00a001:00 ·\u00a020\u00a0days ·\u00a0in\u00a0progress',
+  },
+  {
+    zone: 'Europe/London', when: 'in winter', from2: Date.UTC(2026, 10, 2), from1: Date.UTC(2026, 10, 3),
+    most2: 'most on 6 – 7\u00a0Nov: 2,213 errors', ends2: ['2\u00a0Nov', '13\u00a0Nov'], head2: '2 – 13\u00a0Nov ·\u00a012\u00a0days',
+    most1: 'most on 6\u00a0Nov: 1,200 errors', ends1: ['3\u00a0Nov', '9\u00a0Nov'], head1: '6\u00a0Nov ·\u00a024\u00a0h', name1: 'Errors, 6\u00a0Nov',
+    // From 18 Oct, still summer time: the range starts at 01:00, its last day is a whole one
+    mostLive: 'most on 6\u00a0Nov: 1,754 errors', endsLive: ['18\u00a0Oct\u00a001:00', '6\u00a0Nov\u00a009:37'],
+    headLive: '18\u00a0Oct\u00a001:00 – 7\u00a0Nov\u00a000:00 ·\u00a020\u00a0days ·\u00a0in\u00a0progress',
+  },
+  {
+    zone: 'Asia/Kolkata', when: '+05:30', from2: Date.UTC(2026, 10, 2), from1: Date.UTC(2026, 10, 3),
+    most2: 'most at 6\u00a0Nov\u00a005:30: 2,213 errors', ends2: ['2\u00a0Nov\u00a005:30', '14\u00a0Nov\u00a005:30'],
+    head2: '2\u00a0Nov\u00a005:30 – 14\u00a0Nov\u00a005:30 ·\u00a012\u00a0days',
+    most1: 'most at 6\u00a0Nov\u00a005:30: 1,200 errors', ends1: ['3\u00a0Nov\u00a005:30', '10\u00a0Nov\u00a005:30'],
+    head1: '6\u00a0Nov\u00a005:30 – 7\u00a0Nov\u00a005:30 ·\u00a024\u00a0h', name1: 'Errors, 6\u00a0Nov\u00a005:30 – 7\u00a0Nov\u00a005:30',
+    mostLive: 'most at 6\u00a0Nov\u00a005:30: 1,754 errors', endsLive: ['18\u00a0Oct\u00a005:30', '6\u00a0Nov\u00a015:07'],
+    headLive: '18\u00a0Oct\u00a005:30 – 7\u00a0Nov\u00a005:30 ·\u00a020\u00a0days ·\u00a0in\u00a0progress',
+  },
+  {
+    zone: 'America/St_Johns', when: '-03:30', from2: Date.UTC(2026, 10, 2), from1: Date.UTC(2026, 10, 3),
+    most2: 'most at 5\u00a0Nov\u00a020:30: 2,213 errors', ends2: ['1\u00a0Nov\u00a020:30', '13\u00a0Nov\u00a020:30'],
+    head2: '1\u00a0Nov\u00a020:30 – 13\u00a0Nov\u00a020:30 ·\u00a012\u00a0days',
+    most1: 'most at 5\u00a0Nov\u00a020:30: 1,200 errors', ends1: ['2\u00a0Nov\u00a020:30', '9\u00a0Nov\u00a020:30'],
+    head1: '5\u00a0Nov\u00a020:30 – 6\u00a0Nov\u00a020:30 ·\u00a024\u00a0h', name1: 'Errors, 5\u00a0Nov\u00a020:30 – 6\u00a0Nov\u00a020:30',
+    mostLive: 'most at 5\u00a0Nov\u00a020:30: 1,754 errors', endsLive: ['17\u00a0Oct\u00a021:30', '6\u00a0Nov\u00a006:07'],
+    headLive: '17\u00a0Oct\u00a021:30 – 6\u00a0Nov\u00a020:30 ·\u00a020\u00a0days ·\u00a0in\u00a0progress',
+  },
+])('bars of days read in $zone, $when', ({ zone, from2, from1, most2, ends2, head2, most1, ends1, head1, name1, mostLive, endsLive, headLive }) => {
+  inZone(zone)
+  const figures = { total: 600_000, errors: 3000, bad: 3000, sli: 0.995, burn_rate: 1, p99_ms: 900 }
+  // The 90-day chart's day buckets, from UTC's midnights
+  const daily = chartSeries({
+    from: iso(Date.UTC(2026, 7, 14)),
+    step_seconds: 86_400,
+    resolution_seconds: 3600,
+    as_of: iso(Date.UTC(2026, 11, 1)),
+    buckets: [{ start: iso(from1), ...figures }],
+  })
+  it('names the busiest bar of 2 days, and the strip’s ends and the header, by the rule', async () => {
+    const to = from2 + 12 * DAY
+    // The bar from the busiest day, three after from1, is the busiest
+    const counts = [60, 60, 60, 60, 60, 60]
+    counts[(from1 + 3 * DAY - from2) / (2 * DAY)] = 2213
+    serveDrill(api, {
+      [from2]: { breakdown: breakdown({ from: iso(from2), to: iso(to), figures, by_time: { bar_seconds: 172_800, anchored: 'from', bars: bars(from2, 172_800, counts) } }) },
+    })
+    open({ series: daily, from: from2, to })
+    expect(await busiestLine()).toBe(most2)
+    expect(stripEnds()).toEqual(ends2)
+    expect(panelHeading()).toBe(head2)
+  })
+
+  it('names the busiest bar of a day, the strip’s ends, and the header of that one day picked', async () => {
+    const to = from1 + 7 * DAY
+    const top = from1 + 3 * DAY
+    serveDrill(api, {
+      [from1]: { breakdown: breakdown({ from: iso(from1), to: iso(to), figures, by_time: { bar_seconds: 86_400, anchored: 'epoch', bars: bars(from1, 86_400, [400, 300, 500, 1200, 600, 200, 100]) } }) },
+      [top]: { breakdown: breakdown({ from: iso(top), to: iso(top + DAY), figures, by_time: { bar_seconds: 3600, anchored: 'epoch', bars: bars(top, 3600, Array<number>(24).fill(125)) } }) },
+    })
+    const { move } = open({ series: daily, from: from1, to })
+    expect(await busiestLine()).toBe(most1)
+    expect(stripEnds()).toEqual(ends1)
+    // That day alone, as the chart's bucket: both its ends and its length, or its date and its length
+    move({ series: daily, from: top, to: top + DAY })
+    expect(panelHeading()).toBe(head1)
+    expect(panel().getAttribute('aria-label')).toBe(name1)
+  })
+
+  it('names the day still filling up as the day it fills, though its bar is cut at the chart’s as_of, as the header does', async () => {
+    // 20 days to the busiest day, its bar still filling up at 09:37 UTC: the strip's right end
+    const top = from1 + 3 * DAY
+    const from = top - 19 * DAY
+    const asOf = top + 9 * HOUR + 37 * MIN
+    const filling = chartSeries({
+      from: iso(Date.UTC(2026, 7, 14) - 60 * DAY),
+      to: iso(asOf),
+      as_of: iso(asOf),
+      step_seconds: 86_400,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(from), ...figures }],
+    })
+    const counts = Array<number>(20).fill(60)
+    counts[19] = 1754
+    const days = bars(from, 86_400, counts).map((bar, i) => (i === 19 ? { ...bar, end: iso(asOf) } : bar))
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(asOf),
+          as_of: iso(asOf),
+          in_progress: true,
+          figures,
+          by_time: { bar_seconds: 86_400, anchored: 'epoch', bars: days },
+        }),
+      },
+    })
+    open({ series: filling, from, to: top + DAY })
+    expect(await busiestLine()).toBe(mostLive)
+    expect(stripEnds()).toEqual(endsLive)
+    expect(panelHeading()).toBe(headLive)
   })
 })
 
