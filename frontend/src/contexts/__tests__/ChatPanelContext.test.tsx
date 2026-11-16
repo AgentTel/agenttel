@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { useLayoutEffect, useState } from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { ChatPanelProvider, useChatPanel, useRightPanel, type ChatPanelContextValue } from '../ChatPanelContext'
 
 // One panel on the right at a time: the chat, or another panel that opens at the same edge (a chart's drill-down).
@@ -167,5 +167,54 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
     render(<RightPanel close={close} />)
     expect(screen.getByRole('complementary', { name: 'The other panel' })).toBeInTheDocument()
     expect(close).not.toHaveBeenCalled()
+  })
+})
+
+describe('ChatPanelProvider, a link to another panel on the right', () => {
+  // The URL the app loads on, as BrowserRouter has it: the window's
+  const loadOn = (url: string) => window.history.replaceState(null, '', url)
+  afterEach(() => loadOn('/'))
+
+  /** Whether the chat is open on each render of its context, from the first. */
+  function renders() {
+    const seen = { open: [] as boolean[] } as { open: boolean[]; chat: ChatPanelContextValue }
+    function Page() {
+      seen.chat = useChatPanel()
+      seen.open.push(seen.chat.isOpen)
+      return null
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    return seen
+  }
+
+  it.each([
+    ['a chart’s drill-down', '/slos/slo-1?from=now-24h&drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z'],
+    // Whether or not the page can open it
+    ['a drill the page can’t read', '/slos/slo-1?drill=errors'],
+  ])('with %s in the URL, the chat stored open starts closed, from the first render, and is stored closed', (_, url) => {
+    loadOn(url)
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const seen = renders()
+    expect(seen.open[0]).toBe(false)
+    expect(seen.open).not.toContain(true)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+    // It opens as it always has
+    act(() => seen.chat.open())
+    expect(seen.chat.isOpen).toBe(true)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+  })
+
+  it('with none, the chat stored open opens, and stored closed stays closed', () => {
+    loadOn('/slos/slo-1?from=now-24h')
+    localStorage.setItem('agenttel_chat_open', 'true')
+    expect(renders().open[0]).toBe(true)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+    cleanup()
+    localStorage.setItem('agenttel_chat_open', 'false')
+    expect(renders().open[0]).toBe(false)
   })
 })

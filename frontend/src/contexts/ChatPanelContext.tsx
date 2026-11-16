@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { urlTakesRightEdge } from '@/lib/right-edge'
 
 export interface ChatPanelPageContext {
   page: string
@@ -26,7 +27,14 @@ const ChatPanelContext = createContext<ChatPanelContextValue | null>(null)
 const STORAGE_KEY = 'agenttel_chat_open'
 
 export function ChatPanelProvider({ children }: { children: ReactNode }) {
-  const [isOpen, setIsOpen] = useState(() => localStorage.getItem(STORAGE_KEY) === 'true')
+  // A link that gives the right edge to another panel (a chart's drill-down) wins over the chat stored open: the chat
+  // starts closed, stored so, as that panel opening would close it. Read from the URL the app loads on, since the chat
+  // is drawn before the code of the page that opens the panel is in, and whether or not that page can open it
+  const [linked] = useState(() => urlTakesRightEdge(window.location.search))
+  const [isOpen, setIsOpen] = useState(() => !linked && localStorage.getItem(STORAGE_KEY) === 'true')
+  useEffect(() => {
+    if (linked) localStorage.setItem(STORAGE_KEY, 'false')
+  }, [linked])
   const [context, setContextRaw] = useState<ChatPanelPageContext | null>(null)
   // One panel on the right at a time: the chat, or the other one that opens there (a chart's drill-down), which the
   // chat would cover. While the other one is open, how it closes

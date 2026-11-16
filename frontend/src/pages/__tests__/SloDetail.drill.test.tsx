@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react'
+import { Suspense, lazy, useEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, type SloAgentInsights, type SloBudgetInfo, type SloInfo, type SloSeries } from '@/api/client'
@@ -72,8 +72,9 @@ let budget: { data: SloBudgetInfo; isLoading: boolean; isError: boolean; refetch
 const seriesAsked = vi.fn()
 const seriesRefetch = vi.fn()
 // A test can hold back the series of a range, by its from, as a read still on the wire: the chart's card shows its
-// placeholder until the test lets it in. Or have the series come in again, the same figures: the page draws again
-const seriesWire = { held: null as string | null, reads: 0, listeners: new Set<() => void>() }
+// placeholder until the test lets it in. Or have the series come in again, the same figures: the page draws again.
+// Or have every read fail
+const seriesWire = { held: null as string | null, failing: false, reads: 0, listeners: new Set<() => void>() }
 function seriesRead(held: string | null) {
   seriesWire.held = held
   seriesWire.reads++
@@ -97,6 +98,7 @@ vi.mock('@/hooks/useSlos', () => ({
       () => seriesWire.reads,
     )
     const { held } = seriesWire
+    if (seriesWire.failing) return { data: undefined, isLoading: false, error: new Error('Server error'), refetch: seriesRefetch, dataUpdatedAt: 0 }
     if (held != null && held === range.from) return { data: undefined, isLoading: true, error: null, refetch: seriesRefetch, dataUpdatedAt: 0 }
     return { data: series, isLoading: false, error: null, refetch: seriesRefetch, dataUpdatedAt: AS_OF }
   },
@@ -168,7 +170,7 @@ vi.mock('@/components/layout/SidebarAgentList', () => ({ SidebarAgentList: () =>
 vi.mock('@/auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 
 import { SloDetail } from '../SloDetail'
-import { ChatPanelProvider } from '@/contexts/ChatPanelContext'
+import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
 import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
 import { CommandPalette } from '@/components/CommandPalette'
 import { Sidebar } from '@/components/layout/Sidebar'
@@ -257,6 +259,7 @@ beforeEach(() => {
   seriesAsked.mockClear()
   seriesRefetch.mockClear()
   seriesWire.held = null
+  seriesWire.failing = false
   // The drill's own reads: the 15:00 bucket as its bar has it, unless a test says otherwise
   drillApi = stubApi()
   serveDrill(drillApi, {
@@ -664,21 +667,26 @@ describe('the SLO page’s drill-down', () => {
 describe('the drill-down and the chat, one panel on the right at a time', () => {
   // The page as the app holds it: with the chat and its ways in (the sidebar's Ask Agent, the command palette's Open
   // Chat, Ctrl+Shift+C), and the SLO list as the entry before it, so Back says how far it goes. Back and Forward land
-  // `landsIn` ms after they're asked for, as a browser's do; at once with none
-  function renderWithChat(url = '/slos/slo-1', landsIn?: number) {
+  // `landsIn` ms after they're asked for, as a browser's do; at once with none. `page` is the SLO page, or the page
+  // as App.tsx has it, lazy; `seen` takes whether the chat is open on each render of its context, from the first
+  function renderWithChat(
+    url = '/slos/slo-1',
+    { landsIn, page = <SloDetail />, seen }: { landsIn?: number; page?: ReactNode; seen?: boolean[] } = {},
+  ) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     return render(
       <QueryClientProvider client={client}>
         <WriteAccessProvider readOnlyDemo={false} role="operator">
           <SlowBackRouter initialEntries={['/slos', url]} initialIndex={1} landsIn={landsIn}>
             <ChatPanelProvider>
+              {seen && <ChatSeen seen={seen} />}
               <SidebarProvider>
                 <CommandPalette />
                 <ChatPanelWrapper />
                 <Sidebar showLogout={false} />
                 <Routes>
                   <Route path="/slos" element={<Where />} />
-                  <Route path="/slos/:sloId" element={<><SloDetail /><Where /></>} />
+                  <Route path="/slos/:sloId" element={<>{page}<Where /></>} />
                 </Routes>
               </SidebarProvider>
             </ChatPanelProvider>
@@ -686,6 +694,10 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         </WriteAccessProvider>
       </QueryClientProvider>,
     )
+  }
+  function ChatSeen({ seen }: { seen: boolean[] }) {
+    seen.push(useChatPanel().isOpen)
+    return null
   }
 
   const question = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Ask a question', hidden: true })
@@ -871,6 +883,102 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     expect(path()).toBe('/slos')
   })
 
+  describe('a page loaded with drill= in its URL, the chat stored open', () => {
+    // The URL the app loads on, which the chat reads before the page's code is in: the window's, as BrowserRouter's is
+    const loadOn = (url: string) => window.history.replaceState(null, '', url)
+    afterEach(() => loadOn('/'))
+
+    /** The SLO page as App.tsx has it, lazy: its code comes in when the test lets it. */
+    function lazyPage() {
+      let letIn = () => {}
+      const Page = lazy(
+        () =>
+          new Promise<{ default: typeof SloDetail }>(resolve => {
+            letIn = () => resolve({ default: SloDetail })
+          }),
+      )
+      return {
+        page: (
+          <Suspense fallback={<span>Loading...</span>}>
+            <Page />
+          </Suspense>
+        ),
+        codeIn: () => act(async () => letIn()),
+      }
+    }
+
+    it.each([
+      ['docked beside the page', 1440],
+      ['a sheet', 900],
+    ])('the chat is closed from the first render, and stored so, before and after the page’s code and its chart come in; the panel opens %s', async (_, width) => {
+      viewport = width
+      const url = drillUrl(local(15), local(15, 15))
+      loadOn(url)
+      localStorage.setItem('agenttel_chat_open', 'true')
+      const seen: boolean[] = []
+      const { page, codeIn } = lazyPage()
+      // The chart's series, on the SLO's own 30 days, still on the wire once the code is in
+      seriesWire.held = 'now-30d'
+      renderWithChat(url, { page, seen })
+      expect(seen[0]).toBe(false)
+      expect(screen.getByText('Loading...')).toBeInTheDocument()
+      expect(chatOpen()).toBe(false)
+      expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+      await codeIn()
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+      expect(drillPanel()).toBeNull()
+      expect(chatOpen()).toBe(false)
+      act(() => letSeriesIn())
+      await waitFor(() => expect(drillPanel()).not.toBeNull())
+      expect(chatOpen()).toBe(false)
+      expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+      // Never open, and never with focus, past the 200 ms the chat's own focus would come at
+      await moment(250)
+      expect(seen).not.toContain(true)
+      expect(moves).not.toContain(question())
+      expect(drillHeading()).toHaveFocus()
+    })
+
+    it.each([
+      ['a chart the page doesn’t have', () => drillUrl(local(15), local(15, 15), 'slow')],
+      ['buckets outside the chart', () => drillUrl(local(10), local(10, 15))],
+      [
+        'a read of the chart that fails',
+        () => {
+          seriesWire.failing = true
+          return drillUrl(local(15), local(15, 15))
+        },
+      ],
+    ])('a link to a panel the page can’t open, %s, opens nothing: the chat stays closed too', async (_, link) => {
+      const url = link()
+      loadOn(url)
+      localStorage.setItem('agenttel_chat_open', 'true')
+      const seen: boolean[] = []
+      const user = userEvent.setup()
+      renderWithChat(url, { seen })
+      await moment(250)
+      expect(drillPanel()).toBeNull()
+      expect(chatOpen()).toBe(false)
+      expect(seen).not.toContain(true)
+      expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+      expect(moves).not.toContain(question())
+      // The chat still opens, as it always has
+      await user.click(askAgent())
+      expect(chatOpen()).toBe(true)
+    })
+
+    it('a page loaded without drill= opens the chat stored open, as it always has', async () => {
+      loadOn('/slos/slo-1')
+      localStorage.setItem('agenttel_chat_open', 'true')
+      const seen: boolean[] = []
+      renderWithChat('/slos/slo-1', { seen })
+      expect(seen[0]).toBe(true)
+      expect(chatOpen()).toBe(true)
+      await waitFor(() => expect(question()).toHaveFocus())
+      expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+    })
+  })
+
   describe('with Back landing after the chat’s 200 ms, as on a slow machine', () => {
     // In a browser Back lands a moment after it's asked for, and the router draws the page in a transition after that
     const LANDS_IN = 300
@@ -885,7 +993,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     ])('%s closes the panel %s at once, and focus ends in the question box', async (opener, _, width) => {
       viewport = width
       const user = userEvent.setup()
-      renderWithChat('/slos/slo-1', LANDS_IN)
+      renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
       pickWithKeys(4)
       await waitFor(() => expect(drillHeading()).toHaveFocus())
       moves = []
@@ -920,7 +1028,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       }],
     ])('%s before Back lands go back the panel’s one entry, not two', async (_, steps) => {
       const user = userEvent.setup()
-      renderWithChat('/slos/slo-1', LANDS_IN)
+      renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
       pickWithKeys(4)
       await waitFor(() => expect(drillHeading()).toHaveFocus())
       await steps(user)
@@ -981,7 +1089,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       ])('Later, then %s: the panel %s goes for good, as the move is drawn and as Back lands, and the chat keeps focus', async (opener, _, width) => {
         viewport = width
         const user = userEvent.setup()
-        renderWithChat('/slos/slo-1', LANDS_IN)
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
         const { later } = await openPanel()
         const { ready, now } = chatOpeners[opener]!
         await ready?.(user)
@@ -1013,7 +1121,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ['Esc', 'a sheet', 900],
       ])('Later, then its own %s: the panel %s goes for good, and focus goes back to the chart', async (how, _, width) => {
         viewport = width
-        renderWithChat('/slos/slo-1', LANDS_IN)
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
         const { later, close } = await openPanel()
         act(() => {
           later.click()
@@ -1037,7 +1145,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ['Close', 'docked beside the page', 1440],
       ])('Later, then %s, then Esc before Back lands: the panel %s goes back its one entry, not two', async (how, _, width) => {
         viewport = width
-        renderWithChat('/slos/slo-1', LANDS_IN)
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
         const { later, close } = await openPanel()
         act(() => {
           later.click()
@@ -1058,7 +1166,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'Zoom page to this, then %s: the page zooms, the panel goes with no entry gone back, focus lands once the chart is in, and Back opens the panel again',
         async how => {
           vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
-          renderWithChat('/slos/slo-1', LANDS_IN)
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
           const { zoom } = await openPanel()
           // The new range's series is still on its way once the zoom is drawn: the Errors card holds its placeholder
           seriesWire.held = utc(local(15))
