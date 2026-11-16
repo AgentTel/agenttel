@@ -61,7 +61,7 @@ export const LINK_COPIED = 'Link copied'
  */
 export const LINK_WHAT = 'link'
 
-// --- A length: "14:15 – 15:00 · 45 min", "14:00 – 15:30 · 1 h 30 min", "14 Aug – 12 Nov · 90 days", "within 6 h" ---
+// --- A length: "14:15 – 15:00 · 45 min", "14:00 – 15:30 · 1 h 30 min", "14 Aug – 11 Nov · 90 days", "within 6 h" ---
 
 // Each number is kept with its unit (NBSP), and "1 h 30 min" kept whole, as a date is with its time
 
@@ -99,9 +99,10 @@ export function lengthWords(ms: number): string | null {
 export const afterEnds = (length: string) => `·${NBSP}${length}`
 
 /**
- * A range of day buckets by its dates, as the panel's header gives it: "14 Aug – 12 Nov". With `lastDay`, `to` is
- * the range's own last day rather than where it ends, as By time names a bar of days, and what the two days share
- * is written once: "6 – 7 Nov", "31 Oct – 1 Nov", and one day alone, "7 Nov".
+ * A range of day buckets by its dates. With `lastDay`, `to` is the range's own last day rather than where it ends,
+ * as By time names a bar of days and the panel's header whole local days (wholeDays), and what the two days share is
+ * written once: "6 – 7 Nov", "31 Oct – 1 Nov", "14 Aug – 11 Nov", and one day alone, "7 Nov". Without it, both dates,
+ * the second where the range ends, as the header gives days that aren't whole local days: "6 Nov – 8 Nov".
  */
 export function daySpan(from: number, to: number, { lastDay = false }: { lastDay?: boolean } = {}): string {
   const first = dayjs(from)

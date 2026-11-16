@@ -1418,12 +1418,19 @@ describe('bucket and range words', () => {
     expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK + 37 * MIN)).toBe('12\u00a0Nov\u00a016:00 – 20:00 ·\u00a04\u00a0h')
   })
 
-  it('give days by their dates, a long range with its length in days', () => {
+  it('give whole local days by their first and last day, what they share once, a long range with its length in days', () => {
     const DAY = 24 * 60 * MIN
     const days = chartBuckets({ series: [], from: local(0), to: local(0) + 3 * DAY, bucketMs: DAY })
     expect(spanText(days[0]!, days[0]!, DAY)).toBe('12\u00a0Nov')
-    expect(spanText(days[0]!, days[2]!, DAY)).toBe('12\u00a0Nov – 15\u00a0Nov')
-    expect(rangeLabel(days[0]!, days[2]!, DAY)).toBe('12\u00a0Nov – 15\u00a0Nov ·\u00a03\u00a0days')
+    // The range ends at 15 Nov 00:00, so its last day is 14 Nov: never "12 Nov – 15 Nov", which reads as four
+    expect(spanText(days[0]!, days[2]!, DAY)).toBe('12 – 14\u00a0Nov')
+    expect(rangeLabel(days[0]!, days[2]!, DAY)).toBe('12 – 14\u00a0Nov ·\u00a03\u00a0days')
+    // On the 90-day chart, its band's label as the header gives it
+    expect(rangeLabel(days[0]!, days[1]!, DAY, false, 90 * DAY)).toBe('12 – 13\u00a0Nov ·\u00a02\u00a0days')
+    // Buckets under a day too: from midnight to midnight they're whole days, named by their days, never by the
+    // midnight after them
+    const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + 2 * DAY, bucketMs: 60 * MIN })
+    expect(spanText(hourly[0]!, hourly[47]!, 60 * MIN)).toBe('12 – 13\u00a0Nov')
   })
 
   it('give a panel’s selection as the tooltip gives a bucket, and a range by its ends with its length beside', () => {
@@ -1436,18 +1443,20 @@ describe('bucket and range words', () => {
     const DAY = 24 * 60 * MIN
     expect(selectionText(local(0), local(0) + DAY, DAY)).toBe('12\u00a0Nov')
     expect(selectionLength(local(0), local(0) + DAY, DAY)).toBeNull()
-    expect(selectionText(local(0), local(0) + 3 * DAY, DAY)).toBe('12\u00a0Nov – 15\u00a0Nov')
+    expect(selectionText(local(0), local(0) + 3 * DAY, DAY)).toBe('12 – 14\u00a0Nov')
     expect(selectionLength(local(0), local(0) + 3 * DAY, DAY)).toBe('3\u00a0days')
+    const nov6 = new Date(2026, 10, 6).getTime()
+    expect(selectionText(nov6, new Date(2026, 10, 8).getTime(), DAY)).toBe('6 – 7\u00a0Nov')
   })
 
   it('give the band and the panel’s heading one length: minutes under an hour, whole hours, hours and minutes, whole days from 2', () => {
     const HOUR = 60 * MIN
     const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + 7 * 24 * HOUR, bucketMs: HOUR })
     const ends = (n: number) => [hourly[0]!, hourly[n - 1]!] as const
-    // The 7-day page's hour buckets: 36 of them, 48, and 49
+    // The 7-day page's hour buckets: 36 of them, 48, and 49. The 48 run from midnight to midnight, two whole days
     expect(rangeLabel(...ends(36), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 13\u00a0Nov\u00a012:00 ·\u00a036\u00a0h')
     expect(selectionLength(local(0), local(0) + 36 * HOUR, HOUR)).toBe('36\u00a0h')
-    expect(rangeLabel(...ends(48), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 14\u00a0Nov\u00a000:00 ·\u00a02\u00a0days')
+    expect(rangeLabel(...ends(48), HOUR)).toBe('12 – 13\u00a0Nov ·\u00a02\u00a0days')
     expect(selectionLength(local(0), local(0) + 48 * HOUR, HOUR)).toBe('2\u00a0days')
     expect(rangeLabel(...ends(49), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 14\u00a0Nov\u00a001:00 ·\u00a049\u00a0h')
     expect(selectionLength(local(0), local(0) + 49 * HOUR, HOUR)).toBe('49\u00a0h')
@@ -1455,6 +1464,37 @@ describe('bucket and range words', () => {
     expect(selectionLength(local(14), local(15, 30), Q)).toBe('1\u00a0h\u00a030\u00a0min')
     // A custom range's quarter hours past 2 days, never rounded to days
     expect(selectionLength(local(0), local(0) + 48 * HOUR + Q, Q)).toBe('48\u00a0h\u00a015\u00a0min')
+  })
+})
+
+/** A describe's tests with the clock in `zone`, as a reader there has it: the series' days are UTC's wherever they are. */
+function inZone(zone: string) {
+  const was = process.env.TZ
+  beforeAll(() => {
+    process.env.TZ = zone
+  })
+  afterAll(() => {
+    if (was === undefined) delete process.env.TZ
+    else process.env.TZ = was
+  })
+}
+
+describe('a 90-day chart’s days, read in UTC', () => {
+  inZone('UTC')
+  const DAY = 24 * 60 * MIN
+  const from = Date.UTC(2026, 7, 14)
+  const to = Date.UTC(2026, 10, 12)
+  const days = chartBuckets({ series: [], from, to, bucketMs: DAY })
+
+  it('heads the whole range by its first and last day, as the approved design’s frame M has it with its last day', () => {
+    expect(days).toHaveLength(90)
+    // It ends at 12 Nov 00:00: 11 Nov is its last day
+    expect(`${selectionText(from, to, DAY)} ·\u00a0${selectionLength(from, to, DAY)}`).toBe('14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days')
+    expect(rangeLabel(days[0]!, days[89]!, DAY, false, to - from)).toBe('14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days')
+    // Two of its days, and across a month both months, as the chart's live region names them too. In UTC, as the
+    // series' days are: from one local midnight to another, 31 Oct to 2 Nov is 49 hours where summer time ends 1 Nov
+    expect(rangeLabel(days[84]!, days[85]!, DAY, false, to - from)).toBe('6 – 7\u00a0Nov ·\u00a02\u00a0days')
+    expect(spanText(days[78]!, days[79]!, DAY)).toBe('31\u00a0Oct – 1\u00a0Nov')
   })
 })
 
@@ -1530,5 +1570,110 @@ describe('AlignedTimeCharts', () => {
     )
     expect(lastOf(1).grid.left).toBe(4)
     expect(lastOf(500).grid.left).toBe(4)
+  })
+})
+
+/**
+ * One rule for every end: a date on its own names a whole day, so a range's last end is its last day; an end with a
+ * time names that instant. So a range from a local midnight to a local midnight is named by its days whatever its
+ * buckets, its length as true as ever across a change of the clocks, and one whose ends aren't both local midnights
+ * keeps its times. The series' hours, quarter hours and 6 hours are UTC's: the chart's live region, the band's label
+ * and the panel's header, in each zone.
+ */
+interface Picked {
+  from: number
+  to: number
+  step: number
+  chart: number
+  span: string
+  length: string
+}
+const DAY_MS = 24 * H
+describe.each<{ zone: string; when: string; whole: Picked; timed: Picked }>([
+  {
+    zone: 'UTC', when: 'a 7-day chart’s hours',
+    whole: { from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 13), step: H, chart: 7 * DAY_MS, span: '11 – 12\u00a0Nov', length: '2\u00a0days' },
+    timed: {
+      from: Date.UTC(2026, 10, 11, 6), to: Date.UTC(2026, 10, 13, 6), step: H, chart: 7 * DAY_MS,
+      span: '11\u00a0Nov\u00a006:00 – 13\u00a0Nov\u00a006:00', length: '2\u00a0days',
+    },
+  },
+  {
+    // Summer time ends at 02:00 on 25 Oct: 24 Oct 00:00 to 26 Oct 00:00 is 49 hours
+    zone: 'Europe/London', when: 'across 25 Oct',
+    whole: { from: Date.UTC(2026, 9, 23, 23), to: Date.UTC(2026, 9, 26), step: H, chart: 7 * DAY_MS, span: '24 – 25\u00a0Oct', length: '49\u00a0h' },
+    // UTC's days there: from 01:00 in summer time to midnight in winter time, one end with a time
+    timed: {
+      from: Date.UTC(2026, 9, 24), to: Date.UTC(2026, 9, 26), step: H, chart: 7 * DAY_MS,
+      span: '24\u00a0Oct\u00a001:00 – 26\u00a0Oct\u00a000:00', length: '2\u00a0days',
+    },
+  },
+  {
+    zone: 'Europe/London', when: 'in winter',
+    whole: { from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 13), step: H, chart: 7 * DAY_MS, span: '11 – 12\u00a0Nov', length: '2\u00a0days' },
+    timed: {
+      from: Date.UTC(2026, 10, 11, 6), to: Date.UTC(2026, 10, 13, 6), step: H, chart: 7 * DAY_MS,
+      span: '11\u00a0Nov\u00a006:00 – 13\u00a0Nov\u00a006:00', length: '2\u00a0days',
+    },
+  },
+  {
+    // A day's chart of quarter hours, whose clock times would say which day: its whole day still by its date
+    zone: 'Asia/Kolkata', when: '+05:30, a day’s quarter hours',
+    whole: { from: Date.UTC(2026, 10, 10, 18, 30), to: Date.UTC(2026, 10, 11, 18, 30), step: Q, chart: DAY_MS, span: '11\u00a0Nov', length: '24\u00a0h' },
+    // UTC's day, 05:30 to 05:30
+    timed: {
+      from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 12), step: Q, chart: DAY_MS,
+      span: '11\u00a0Nov\u00a005:30 – 12\u00a0Nov\u00a005:30', length: '24\u00a0h',
+    },
+  },
+  {
+    // Summer time ends at 02:00 on 1 Nov, -02:30 to -03:30: its day is 25 hours
+    zone: 'America/St_Johns', when: 'across 1 Nov',
+    whole: { from: Date.UTC(2026, 10, 1, 2, 30), to: Date.UTC(2026, 10, 2, 3, 30), step: Q, chart: 2 * DAY_MS, span: '1\u00a0Nov', length: '25\u00a0h' },
+    // The 30-day chart's 6 hours from 06:00 UTC, 20 days across the change
+    timed: {
+      from: Date.UTC(2026, 9, 20, 6), to: Date.UTC(2026, 10, 9, 6), step: 6 * H, chart: 30 * DAY_MS,
+      span: '20\u00a0Oct\u00a003:30 – 9\u00a0Nov\u00a002:30', length: '20\u00a0days',
+    },
+  },
+  {
+    // Summer time ends at 02:00 on 1 Nov: 31 Oct 00:00 to 2 Nov 00:00 is 49 hours
+    zone: 'America/New_York', when: 'across 1 Nov',
+    whole: { from: Date.UTC(2026, 9, 31, 4), to: Date.UTC(2026, 10, 2, 5), step: H, chart: 7 * DAY_MS, span: '31\u00a0Oct – 1\u00a0Nov', length: '49\u00a0h' },
+    timed: {
+      from: Date.UTC(2026, 9, 31), to: Date.UTC(2026, 10, 2), step: H, chart: 7 * DAY_MS,
+      span: '30\u00a0Oct\u00a020:00 – 1\u00a0Nov\u00a019:00', length: '2\u00a0days',
+    },
+  },
+  {
+    zone: 'America/New_York', when: 'in winter',
+    whole: { from: Date.UTC(2026, 10, 11, 5), to: Date.UTC(2026, 10, 13, 5), step: H, chart: 7 * DAY_MS, span: '11 – 12\u00a0Nov', length: '2\u00a0days' },
+    timed: {
+      from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 13), step: H, chart: 7 * DAY_MS,
+      span: '10\u00a0Nov\u00a019:00 – 12\u00a0Nov\u00a019:00', length: '2\u00a0days',
+    },
+  },
+])('a range of buckets under a day, read in $zone, $when', ({ zone, whole, timed }) => {
+  inZone(zone)
+  /** The range's buckets on a chart reaching a day either side, and its words where each place gives them. */
+  const words = ({ from, to, step, chart }: Picked) => {
+    const buckets = chartBuckets({ series: [], from: from - DAY_MS, to: to + DAY_MS, bucketMs: step })
+    const first = buckets.find(b => b.from === from)!
+    const last = buckets.find(b => b.end === to)!
+    return {
+      live: spanText(first, last, step),
+      band: rangeLabel(first, last, step, false, chart),
+      header: `${selectionText(from, to, step)} ·\u00a0${selectionLength(from, to, step)}`,
+    }
+  }
+
+  it('names a range from a local midnight to one by its days, with its length, wherever it’s written', () => {
+    const { span, length } = whole
+    expect(words(whole)).toEqual({ live: span, band: `${span} ·\u00a0${length}`, header: `${span} ·\u00a0${length}` })
+  })
+
+  it('keeps the times of a range whose ends aren’t both local midnights', () => {
+    const { span, length } = timed
+    expect(words(timed)).toEqual({ live: span, band: `${span} ·\u00a0${length}`, header: `${span} ·\u00a0${length}` })
   })
 })

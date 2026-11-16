@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -2854,7 +2854,47 @@ describe('agents and changes, at their edges', () => {
   })
 })
 
+/** A describe's tests with the clock in `zone`, as a reader there has it: the series' days are UTC's wherever they are. */
+function inZone(zone: string) {
+  const was = process.env.TZ
+  beforeAll(() => {
+    process.env.TZ = zone
+  })
+  afterAll(() => {
+    if (was === undefined) delete process.env.TZ
+    else process.env.TZ = was
+  })
+}
+
+/** By time's busiest bar's line, the two ends under its strip, and the panel's heading. */
+const busiestLine = async () => (await within(panel()).findByText(/^most (on|at) /)).textContent
+const stripEnds = () => Array.from(panel().querySelector('[data-bar]')?.parentElement?.nextElementSibling?.children ?? []).map(e => e.textContent)
+const panelHeading = () => within(panel()).getByRole('heading', { level: 2 }).textContent
+
 describe('M: a long drag, in wider bars from its start', () => {
+  describe('in UTC, where the series’ days are whole days', () => {
+    // Built from UTC's midnights, as the series' days are: from one local midnight to another, 31 Oct to 2 Nov is
+    // 49 hours where summer time ends on 1 Nov
+    inZone('UTC')
+
+    it('heads whole local days by their first and last day, as the bars name them: the range’s end isn’t one of its days', async () => {
+      const daily = chartSeries({ from: iso(Date.UTC(2026, 7, 14)), step_seconds: 86_400, resolution_seconds: 3600, buckets: [] })
+      const heading = () => within(panel()).getByRole('heading', { level: 2 }).textContent
+      // 6 Nov 00:00 to 8 Nov 00:00 is 6 and 7 Nov, the month written once
+      const { move } = open({ series: daily, from: Date.UTC(2026, 10, 6), to: Date.UTC(2026, 10, 8) })
+      expect(heading()).toBe('6 – 7\u00a0Nov ·\u00a02\u00a0days')
+      expect(screen.getByRole('complementary', { name: 'Errors, 6 – 7\u00a0Nov' })).toBeInTheDocument()
+      // Across a month, both
+      move({ series: daily, from: Date.UTC(2026, 9, 31), to: Date.UTC(2026, 10, 2) })
+      expect(heading()).toBe('31\u00a0Oct – 1\u00a0Nov ·\u00a02\u00a0days')
+      // The 90-day chart's whole range, ending 12 Nov 00:00: the approved design's frame M, its last day 11 Nov
+      move({ series: daily, from: Date.UTC(2026, 7, 14), to: Date.UTC(2026, 10, 12) })
+      expect(heading()).toBe('14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days')
+      // The live region says the same once the panel has moved
+      expect(panel().querySelector('[aria-live]')?.textContent).toMatch(/^14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days/)
+    })
+  })
+
   it('names the bars by days and the busiest by its days; the last, shorter bar is narrower', async () => {
     // 89 daily buckets: 45 bars of 2 days from the drag's start, the last one a day, each from a local midnight
     const day = (n: number) => new Date(2026, 7, 14 + n).getTime()
@@ -2889,7 +2929,9 @@ describe('M: a long drag, in wider bars from its start', () => {
     expect(drawn[0]?.style.flexGrow).toBe('1')
     expect(drawn[44]?.style.flexGrow).toBe('0.5')
     expect(screen.getByText(dayjs(from).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
-    expect(screen.getByText(dayjs(to).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
+    // The right end is the last day, 10 Nov: the range ends at 11 Nov 00:00, which isn't one of its days
+    expect(screen.getByText(dayjs(day(88)).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
+    expect(screen.queryByText(dayjs(to).format('D MMM'), { selector: 'p > span' })).not.toBeInTheDocument()
   })
 
   it('a busiest bar across a month names both months; a day’s bar, its date alone, as before', async () => {
@@ -3573,5 +3615,139 @@ describe('the fixtures', () => {
     const rows = requestPage().groups?.rows ?? []
     expect(rows.reduce((a, r) => a + r.weight, 0)).toBe(402)
     expect(MIN * 15).toBe(Q)
+  })
+})
+
+/**
+ * One rule for every end: a date on its own names a whole day, so a range's last end is its last day; an end with a
+ * time names that instant. In the panel: whole local days head it by their days whatever the chart's buckets, in its
+ * heading, its name and its live region, and By time's strip under bars of days ends on its last day; ends with times
+ * stay as they are. The series' steps are UTC's, read in each zone.
+ */
+describe('every end by one rule', () => {
+  const figures = { total: 600_000, errors: 3000, bad: 3000, sli: 0.995, burn_rate: 1, p99_ms: 900 }
+  /** A chart of `step` seconds from 14 Aug, read long after its last bucket, so nothing is still filling up. */
+  const chartOf = (step: number) =>
+    chartSeries({ from: iso(Date.UTC(2026, 7, 14)), step_seconds: step, resolution_seconds: Math.min(step, 3600), as_of: iso(Date.UTC(2026, 11, 1)), buckets: [] })
+  /** Opens the panel on `start`, moves it to [from, to), and gives its heading, its name and its live region. */
+  const headed = (step: number, start: [number, number], [from, to]: [number, number]) => {
+    const { move } = open({ series: chartOf(step), from: start[0], to: start[1] })
+    move({ series: chartOf(step), from, to })
+    return [panelHeading(), panel().getAttribute('aria-label'), panel().querySelector('[aria-live]')?.textContent]
+  }
+  /** By time over [from, to) in bars of `width` seconds from `from`, the busiest the one `top` starts. */
+  const byTime = (from: number, to: number, width: number, top: number) => {
+    const counts = Array<number>(Math.ceil((to - from) / (width * 1000))).fill(60)
+    counts[Math.floor((top - from) / (width * 1000))] = 1146
+    const anchored: 'epoch' | 'from' = width === 172_800 ? 'from' : 'epoch'
+    return { breakdown: breakdown({ from: iso(from), to: iso(to), figures, by_time: { bar_seconds: width, anchored, bars: bars(from, width, counts) } }) }
+  }
+
+  describe('in UTC', () => {
+    inZone('UTC')
+
+    it('heads 11 Nov 00:00 to 13 Nov 00:00 of the 7-day chart’s hours by its two days', () => {
+      expect(headed(3600, [Date.UTC(2026, 10, 11, 6), Date.UTC(2026, 10, 13, 6)], [Date.UTC(2026, 10, 11), Date.UTC(2026, 10, 13)])).toEqual([
+        '11 – 12\u00a0Nov ·\u00a02\u00a0days',
+        'Errors, 11 – 12\u00a0Nov',
+        expect.stringMatching(/^11 – 12\u00a0Nov ·\u00a02\u00a0days/),
+      ])
+    })
+
+    it('ends By time’s strip under bars of days on its last day: the 90-day range, and 16 days of it', async () => {
+      const from = Date.UTC(2026, 7, 14)
+      const days16 = Date.UTC(2026, 9, 27)
+      const to = Date.UTC(2026, 10, 12)
+      serveDrill(api, { [from]: byTime(from, to, 172_800, Date.UTC(2026, 10, 2)), [days16]: byTime(days16, to, 86_400, Date.UTC(2026, 10, 6)) })
+      const { move } = open({ series: chartOf(86_400), from, to })
+      expect(await busiestLine()).toBe('most on 2 – 3\u00a0Nov: 1,146 errors')
+      expect(stripEnds()).toEqual(['14\u00a0Aug', '11\u00a0Nov'])
+      expect(panelHeading()).toBe('14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days')
+      move({ series: chartOf(86_400), from: days16, to })
+      expect(await within(panel()).findByText('most on 6 Nov: 1,146 errors')).toBeInTheDocument()
+      expect(stripEnds()).toEqual(['27\u00a0Oct', '11\u00a0Nov'])
+      expect(panelHeading()).toBe('27\u00a0Oct – 11\u00a0Nov ·\u00a016\u00a0days')
+    })
+
+    it('keeps the strip’s times under bars under a day: a day By hour, from midnight to midnight', async () => {
+      const day = Date.UTC(2026, 10, 6)
+      serveDrill(api, { [day]: byTime(day, day + DAY, 3600, day + 14 * HOUR) })
+      open({ series: chartOf(86_400), from: day, to: day + DAY })
+      expect(await busiestLine()).toBe('most at 14:00: 1,146 errors')
+      expect(stripEnds()).toEqual(['00:00', '00:00'])
+    })
+  })
+
+  describe('in Europe/London', () => {
+    inZone('Europe/London')
+
+    it('heads 24 Oct 00:00 to 26 Oct 00:00, across the end of summer time, by its two days and its 49 hours', () => {
+      // UTC's days there first: from 01:00 in summer time to midnight in winter time, by their times
+      const { move } = open({ series: chartOf(3600), from: Date.UTC(2026, 9, 24), to: Date.UTC(2026, 9, 26) })
+      expect(panelHeading()).toBe('24\u00a0Oct\u00a001:00 – 26\u00a0Oct\u00a000:00 ·\u00a02\u00a0days')
+      move({ series: chartOf(3600), from: Date.UTC(2026, 9, 23, 23), to: Date.UTC(2026, 9, 26) })
+      expect(panelHeading()).toBe('24 – 25\u00a0Oct ·\u00a049\u00a0h')
+      expect(panel().getAttribute('aria-label')).toBe('Errors, 24 – 25\u00a0Oct')
+      expect(panel().querySelector('[aria-live]')?.textContent).toMatch(/^24 – 25\u00a0Oct ·\u00a049\u00a0h/)
+    })
+
+    it('in winter, ends the strip under bars of days on its last day: 27 Oct to 11 Nov', async () => {
+      const from = Date.UTC(2026, 9, 27)
+      const to = Date.UTC(2026, 10, 12)
+      serveDrill(api, { [from]: byTime(from, to, 86_400, Date.UTC(2026, 10, 6)) })
+      open({ series: chartOf(86_400), from, to })
+      expect(await busiestLine()).toBe('most on 6\u00a0Nov: 1,146 errors')
+      expect(stripEnds()).toEqual(['27\u00a0Oct', '11\u00a0Nov'])
+      expect(panelHeading()).toBe('27\u00a0Oct – 11\u00a0Nov ·\u00a016\u00a0days')
+    })
+  })
+
+  describe('in Asia/Kolkata', () => {
+    inZone('Asia/Kolkata')
+
+    it('heads a day of quarter hours from its own midnight by its date', () => {
+      expect(headed(900, [Date.UTC(2026, 10, 11), Date.UTC(2026, 10, 12)], [Date.UTC(2026, 10, 10, 18, 30), Date.UTC(2026, 10, 11, 18, 30)])).toEqual([
+        '11\u00a0Nov ·\u00a024\u00a0h',
+        'Errors, 11\u00a0Nov',
+        expect.stringMatching(/^11\u00a0Nov ·\u00a024\u00a0h/),
+      ])
+    })
+
+    it('keeps the strip’s times where the bars run from 05:30: UTC’s day By hour', async () => {
+      const day = Date.UTC(2026, 10, 6)
+      serveDrill(api, { [day]: byTime(day, day + DAY, 3600, day + 14 * HOUR) })
+      open({ series: chartOf(86_400), from: day, to: day + DAY })
+      expect(await busiestLine()).toBe('most at 6\u00a0Nov\u00a019:30: 1,146 errors')
+      expect(stripEnds()).toEqual(['6\u00a0Nov\u00a005:30', '7\u00a0Nov\u00a005:30'])
+    })
+  })
+
+  describe('in America/St_Johns', () => {
+    inZone('America/St_Johns')
+
+    it('heads its 1 Nov of quarter hours, 25 hours as summer time ends, by its date', () => {
+      expect(headed(900, [Date.UTC(2026, 10, 1), Date.UTC(2026, 10, 2)], [Date.UTC(2026, 10, 1, 2, 30), Date.UTC(2026, 10, 2, 3, 30)])).toEqual([
+        '1\u00a0Nov ·\u00a025\u00a0h',
+        'Errors, 1\u00a0Nov',
+        expect.stringMatching(/^1\u00a0Nov ·\u00a025\u00a0h/),
+      ])
+    })
+
+    it('keeps the times of 20 days of the 30-day chart’s 6 hours across the change', () => {
+      open({ series: chartOf(21_600), from: Date.UTC(2026, 9, 20, 6), to: Date.UTC(2026, 10, 9, 6) })
+      expect(panelHeading()).toBe('20\u00a0Oct\u00a003:30 – 9\u00a0Nov\u00a002:30 ·\u00a020\u00a0days')
+    })
+  })
+
+  describe('in America/New_York', () => {
+    inZone('America/New_York')
+
+    it('heads 31 Oct 00:00 to 2 Nov 00:00 of hours, across the end of summer time, by its two days and its 49 hours', () => {
+      expect(headed(3600, [Date.UTC(2026, 9, 31), Date.UTC(2026, 10, 2)], [Date.UTC(2026, 9, 31, 4), Date.UTC(2026, 10, 2, 5)])).toEqual([
+        '31\u00a0Oct – 1\u00a0Nov ·\u00a049\u00a0h',
+        'Errors, 31\u00a0Oct – 1\u00a0Nov',
+        expect.stringMatching(/^31\u00a0Oct – 1\u00a0Nov ·\u00a049\u00a0h/),
+      ])
+    })
   })
 })

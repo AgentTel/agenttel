@@ -131,17 +131,47 @@ export function spansDays(from: number, to: number): boolean {
   return !dayjs(to).isSame(start, 'day') && !dayjs(to).isSame(start.add(1, 'day').startOf('day'))
 }
 
+/** Whether a time is a midnight where the reader is: where one of their days starts. */
+export function onMidnight(t: number): boolean {
+  return dayjs(t).startOf('day').valueOf() === t
+}
+
+/**
+ * The first and last day of whole days [from, to), from a local midnight to a local midnight: the midnight `to` starts
+ * the day after the last, so it isn't one of them. Null when either end isn't on a local midnight. One rule for every
+ * end: a date on its own names a whole day, so a range's last end is its last day; an end with a time names that
+ * instant.
+ */
+export function dayEnds(from: number, to: number): [number, number] | null {
+  if (!(to > from) || !onMidnight(from) || !onMidnight(to)) return null
+  return [from, dayjs(to).subtract(1, 'day').valueOf()]
+}
+
+/**
+ * Whole days [from, to) by their first and last day (dayEnds), as By time names a bar of days (daySpan): "6 – 7 Nov",
+ * "31 Oct – 1 Nov", "14 Aug – 11 Nov", and one day alone, "7 Nov", whatever the buckets they're made of: an hour's
+ * from 11 Nov 00:00 to 13 Nov 00:00 too, "11 – 12 Nov". Null when either end isn't on a local midnight.
+ */
+export function wholeDays(from: number, to: number): string | null {
+  const days = dayEnds(from, to)
+  return days && daySpan(days[0], days[1], { lastDay: true })
+}
+
 /** Where a range of buckets ends in its words: a bucket's own end, or a reading's time. */
 const endOf = (last: ChartBucket, readings?: boolean) => (readings ? last.to : last.end)
 
 /**
  * A bucket as the tooltip gives it, or a range of them: "12 Nov 14:15 – 15:00", with the end's
- * date only when it's on another day; days by their dates. In the drill's words: each date and time
- * kept on one line, the en dash's spaces left to break.
+ * date only when it's on another day; days by their first and last when they're whole local days
+ * (wholeDays), whatever the buckets' size, "6 – 7 Nov", "11 – 12 Nov", and day buckets by their
+ * dates otherwise. A range of readings ends at a reading's time, an instant, so it keeps its times.
+ * In the drill's words: each date and time kept on one line, the en dash's spaces left to break.
  */
 export function spanText(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean): string {
   if (first === last) return readings ? dayjs(first.at).format(datedFormat('HH:mm')) : formatBucket(first.at, bucketMs, { together: true })
   const end = endOf(last, readings)
+  const days = readings ? null : wholeDays(first.from, end)
+  if (days) return days
   if (bucketMs >= DAY && !readings) return daySpan(first.from, end)
   const fmt = clock(bucketMs)
   return `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(spansDays(first.from, end) ? datedFormat(fmt) : fmt)}`
@@ -149,8 +179,8 @@ export function spanText(first: ChartBucket, last: ChartBucket, bucketMs: number
 
 /**
  * Whole buckets [from, to), to the last one's own end, as a panel's header gives them: one bucket as the
- * tooltip does ("12 Nov 14:30 – 14:45"), and a range by its ends ("12 Nov 14:15 – 15:00"), its length
- * beside it (selectionLength).
+ * tooltip does ("12 Nov 14:30 – 14:45"), and a range by its ends ("12 Nov 14:15 – 15:00"), or by its days
+ * when they're whole local days ("11 – 12 Nov"), its length beside it (selectionLength).
  */
 export function selectionText(from: number, to: number, bucketMs: number): string {
   const step = bucketMs > 0 ? bucketMs : to - from
@@ -170,20 +200,19 @@ export function selectionLength(from: number, to: number, bucketMs: number): str
  * The label above a range while it's picked, and its length, in the drill's words: "14:15 – 15:00 · 45 min".
  * On a chart longer than a day (`chartMs`), whose clock times alone don't say which day, the range as the
  * panel's header gives it: "13 Nov 16:00 – 20:00 · 4 h", "13 Nov 22:00 – 14 Nov 02:00 · 4 h" (spanText, which
- * selectionText is for whole buckets). Longer than a day less its first bucket, which starts up to a step
+ * selectionText is for whole buckets), as are days on any chart, and whole local days whatever the buckets' size:
+ * "6 – 7 Nov · 2 days", "11 – 12 Nov · 2 days". Longer than a day less its first bucket, which starts up to a step
  * before the range asked for: a Last 24 hours chart is a day and part of a bucket, and keeps its clock times.
  */
 export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean, chartMs = 0): string {
   const end = endOf(last, readings)
   const fmt = clock(bucketMs)
   const span =
-    chartMs - bucketMs > DAY
+    chartMs - bucketMs > DAY || (bucketMs >= DAY && !readings) || (!readings && dayEnds(first.from, end) != null)
       ? spanText(first, last, bucketMs, readings)
-      : bucketMs >= DAY && !readings
-        ? daySpan(first.from, end)
-        : spansDays(first.from, end)
-          ? `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(datedFormat(fmt))}`
-          : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
+      : spansDays(first.from, end)
+        ? `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(datedFormat(fmt))}`
+        : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
   const length = lengthWords(end - first.from)
   return length ? `${span} ${afterEnds(length)}` : span
 }

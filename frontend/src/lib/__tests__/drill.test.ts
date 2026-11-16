@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { chartBuckets } from '@/ui/timeBuckets'
+import { chartBuckets, wholeDays } from '@/ui/timeBuckets'
 
 const { toastDone, toastFailed } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn() }))
 vi.mock('@/ui/toast', () => ({ toastDone, toastFailed }))
@@ -44,7 +44,6 @@ import {
   bandOver,
   badWords,
   byTimeHeading,
-  daySpan,
   deployedWhere,
   keptFor,
   lengthWords,
@@ -418,8 +417,13 @@ describe('the panel’s times', () => {
     expect(barDaysText(local(3, 12), local(5, 12))).toBe('3 – 5\u00a0Nov')
     // A shorter last bar on one day is that day
     expect(barDaysText(local(10, 0), local(11, 0))).toBe('10\u00a0Nov')
-    // The header's days are as they were: both dates, the second where the range ends
-    expect(daySpan(local(6, 0), local(8, 0))).toBe('6\u00a0Nov – 8\u00a0Nov')
+    // The header's whole days the same way: a range from 6 Nov 00:00 to 8 Nov 00:00 is 6 and 7 Nov, never "6 Nov – 8 Nov"
+    expect(wholeDays(local(6, 0), local(8, 0))).toBe('6 – 7\u00a0Nov')
+    expect(wholeDays(new Date(2026, 9, 31).getTime(), local(2, 0))).toBe('31\u00a0Oct – 1\u00a0Nov')
+    expect(wholeDays(local(7, 0), local(8, 0))).toBe('7\u00a0Nov')
+    // Not whole local days: none
+    expect(wholeDays(local(6, 5, 30), local(8, 5, 30))).toBeNull()
+    expect(wholeDays(local(6, 0), local(8, 12))).toBeNull()
   })
 })
 
@@ -624,9 +628,9 @@ describe('the panel’s words', () => {
     expect(otherOperations(12)).toBe('12 other operations')
     expect(statusLabel('grpc', 14)).toBe('gRPC 14 Unavailable')
     expect(NO_STATUS_CODE).toBe('No status code')
-    // A long range by its dates, and its length in days
+    // A long range by its first and last day, and its length in days: to 12 Nov 00:00, its last day is 11 Nov
     const aug14 = new Date(2026, 7, 14).getTime()
-    expect(`${daySpan(aug14, new Date(2026, 10, 12).getTime())} · ${lengthWords(90 * 86_400_000)}`).toBe('14\u00a0Aug – 12\u00a0Nov · 90\u00a0days')
+    expect(`${wholeDays(aug14, new Date(2026, 10, 12).getTime())} · ${lengthWords(90 * 86_400_000)}`).toBe('14\u00a0Aug – 11\u00a0Nov · 90\u00a0days')
     expect(lengthWords(9 * 86_400_000)).toBe('9\u00a0days')
   })
 
@@ -682,7 +686,7 @@ describe('the panel’s words', () => {
     expect(deployedWhere('checkout', 18, 'bucket')).toBe(' to checkout · 18\u00a0min before this bucket')
     expect(deployedWhere('checkout', null, 'range')).toBe(' to checkout · in this range')
     // The spaces around the en dash are plain ones
-    expect(daySpan(new Date(2026, 7, 14).getTime(), new Date(2026, 10, 12).getTime())).toBe('14\u00a0Aug – 12\u00a0Nov')
+    expect(wholeDays(new Date(2026, 7, 14).getTime(), new Date(2026, 10, 12).getTime())).toBe('14\u00a0Aug – 11\u00a0Nov')
   })
 
   it('keeps a threshold or a duration from main’s formatters with its unit in the panel’s words, the formatters as they are', () => {

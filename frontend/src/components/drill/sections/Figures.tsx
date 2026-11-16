@@ -21,7 +21,7 @@ import {
 import { formatBurn, formatObjective, formatPercent, formatSloTarget, formatWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Coverage } from '@/ui'
-import { spansDays } from '@/ui/timeBuckets'
+import { dayEnds, spansDays } from '@/ui/timeBuckets'
 import { FailedLine, PendingLine } from './parts'
 
 const DAY = 86_400_000
@@ -111,7 +111,9 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const topDays = barMs > DAY ? barDaysText(topAt, Date.parse((top as (typeof bars)[number]).end)) : dateText(topAt)
   const tied = bars.filter(bar => Math.round(bar.bad) === Math.round(max)).length > 1
   const most = tied ? null : days ? mostOn(topDays, count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
-  const [startText, endText] = days ? [dateText(first), dateText(last)] : spanEnds(first, last)
+  // The right end of bars running from a local midnight to one is their last day, not the midnight after it
+  // (dayEnds): "14 Aug" and "11 Nov" for a range to 12 Nov 00:00
+  const [startText, endText] = days ? [dateText(first), dateText(dayEnds(first, last)?.[1] ?? last)] : spanEnds(first, last)
   // A bar width with no approved words leaves its place empty, the busiest bar still on the right
   const heading = byTimeHeading(b.by_time.bar_seconds)
 
