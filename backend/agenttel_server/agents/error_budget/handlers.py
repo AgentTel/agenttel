@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from agenttel_server.agents.error_budget.policy import get_deployment_policy, zone_recommendation
+from agenttel_server.agents.error_budget.service_budgets import lifted_freeze_slo
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
@@ -214,6 +215,7 @@ async def execute_lift_freeze(
     action: AgentAction,
     *,
     reads_notice: bool = False,
+    names_its_freeze: bool = False,
 ) -> AgentAction:
     """Lift a deployment freeze on a service. None on, as when a person asked to override a freeze that
     ended before it was approved, or on a service that wasn't frozen: the run did nothing, and its row and
@@ -221,7 +223,14 @@ async def execute_lift_freeze(
     agent's own lift, decided as the question it asks ("Lift the deployment freeze on checkout?"), has its
     notice's body as its row's description once it lifts, as its own freeze has once recorded, and the
     budget it was decided on, its notice's first sentence, when it lifts nothing. An override, and a lift
-    a person approved, keep their words."""
+    a person approved, keep their words. Its row names the SLO its params name, lifted or not: the agent's
+    own lift its freeze's (_lift), and an approved request's run the one its ask named, which the request
+    gave it (platform/approval.py). ``names_its_freeze``: an override's run or the run of a lift the agent
+    asked a person about, whose request kept no SLO (saved before requests kept their ask's, asked with no
+    freeze on, or whose ask's read failed), names the SLO the freeze it lifted named, read once it lifts
+    (lifted_freeze_slo), in its params from then on, so the person's approval names it too; one of a freeze
+    that named none names none, and so does one whose SLO can't be read once it's lifted, which is still
+    done."""
     svc = str(action.params.get("service", ""))
     lifted = await storage.lift_deploy_freeze(svc, lifted_by=agent_id)
     action.executed_at = datetime.now(timezone.utc)
@@ -238,6 +247,9 @@ async def execute_lift_freeze(
         )
         return action
     freeze_start = lifted.started_at.isoformat()
+    froze_on = await lifted_freeze_slo(lifted) if names_its_freeze and not action.params.get("slo_id") else None
+    if froze_on:
+        action.params = {**action.params, "slo_id": froze_on}
 
     action.status = "executed"
     action.result = f"Deployment freeze lifted on {svc}"

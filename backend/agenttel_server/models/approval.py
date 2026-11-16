@@ -57,6 +57,13 @@ class ApprovalRequest(BaseModel):
     executed_at: datetime | None = None
     # Why it closed without anyone deciding on it: status expired, "SLO removed".
     closed_reason: str | None = None
+    # The SLO its ask named that its params don't, read as it was asked (BaseAgent.ask_slo): an ask to lift or
+    # override a freeze names the one the freeze named. The row of each answer to it names it too, and its run's
+    # and its close's (platform/approval.py), so an SLO's drill-down lists them where it lists the ask. It only
+    # places those rows: an SLO's removal closes a request whose params name it (expire_for_removed_slo), not one
+    # this names, and the card in Decisions lists the params. None when the ask named none, or it was saved before
+    # requests kept it.
+    ask_slo_id: str | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property

@@ -96,6 +96,14 @@ class BaseAgent(ABC):
     # the handler declares.
     action_needs: ClassVar[dict[str, tuple[str, ...]]] = {}
 
+    async def ask_slo(self, action_type: str, params: Mapping[str, object]) -> str | None:
+        """The SLO a request of this agent's names that its params don't, read once as it's asked
+        (ApprovalRequest.ask_slo_id): the row saying it asked names it, and so do the rows answering it and
+        its run's, so an SLO's drill-down lists them together. None: what its params name, or none. A read
+        that fails names none, and so does one that raises (the approval workflow logs it), so the ask goes
+        ahead."""
+        return None
+
     def __init__(
         self,
         agent_id: str,

@@ -264,6 +264,8 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution_result TEXT;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS executed_at TEXT;
 -- Why it closed without anyone deciding on it (status expired): "SLO removed".
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS closed_reason TEXT;
+-- The SLO its ask named that its params don't, which only places its rows (ApprovalRequest.ask_slo_id).
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS ask_slo_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_approvals_tenant_action ON approvals(tenant_id, action_id);
 
 CREATE TABLE IF NOT EXISTS audit_entries (

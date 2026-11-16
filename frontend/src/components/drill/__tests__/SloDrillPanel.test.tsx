@@ -2020,6 +2020,273 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('a lift that names its freeze’s SLO, an override’s run, one asked for through a tool or the run of the agent’s ask, is on that SLO’s panel alone, in its own words', async () => {
+    const from = at(12, 14, 30)
+    const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
+    const lifted = { service: 'checkout', freeze_active: false, freeze_duration_started: iso(at(12, 13)) }
+    // Each lift as its row is written once it lifts, naming the SLO its freeze named: this one, or another of checkout's
+    const lifts = (slo: string, minute: number) => [
+      // An override's run, once a person approved it (error_budget/agent.py, _execute_override_freeze)
+      auditRow(`override-${slo}`, at(12, 15, minute), {
+        ...budgetAgent,
+        action_type: 'lift_deployment_freeze',
+        action_label: 'Lifted a freeze',
+        approved_by: 'priya',
+        description: 'Override freeze for checkout',
+        input_data: { service: 'checkout', slo_id: slo },
+        output_data: lifted,
+      }),
+      // A lift asked for through a tool, run once a person approved it (platform/actions.py, _execute_action)
+      auditRow(`tool-${slo}`, at(12, 15, minute + 1), {
+        ...budgetAgent,
+        action_type: 'lift_deploy_freeze',
+        action_label: 'Lifted a freeze',
+        description: 'Lift deploy freeze on checkout: Release train',
+        input_data: { service: 'checkout', reason: 'Release train', slo_id: slo },
+        output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
+      }),
+      // The same, run at once under a policy that lets it: the person's own row
+      auditRow(`tool-by-${slo}`, at(12, 15, minute + 2), {
+        agent_id: 'error-budget-agent',
+        actor_kind: 'person',
+        actor: 'sam',
+        actor_label: 'sam',
+        action_type: 'lift_deploy_freeze',
+        action_label: 'Lifted a freeze',
+        description: 'Lift deploy freeze on checkout: Release train',
+        input_data: { service: 'checkout', reason: 'Release train', slo_id: slo },
+        output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
+      }),
+      // The run of a lift the agent asked a person about, once they approved it (error_budget/agent.py, _execute_asked_lift)
+      auditRow(`asked-${slo}`, at(12, 15, minute + 3), {
+        ...budgetAgent,
+        action_type: 'lift_deploy_freeze',
+        action_label: 'Lifted a freeze',
+        approved_by: 'priya',
+        description: 'Lifted the deployment freeze on checkout: approved by priya.',
+        input_data: { service: 'checkout', budget_remaining: 0.9, freeze_id: 'f1', slo_id: slo },
+        output_data: lifted,
+      }),
+    ]
+    serveDrill(api, { [from]: { breakdown: breakdown(), activity: [...lifts(paymentsSlo.id, 5), ...lifts('slo-cart', 10)] } })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/approved by priya/)
+    // The read keeps the rows that name this SLO or none (GET /api/audit slo=), so another SLO's lifts are left out;
+    // each keeps its words, as before it named an SLO
+    const asked = api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
+    expect(asked.length).toBeGreaterThan(0)
+    expect(new Set(asked.map(c => c.query.get('slo')))).toEqual(new Set([paymentsSlo.id]))
+    expect(timedRows('What the agents did')).toEqual([
+      '15:05 | Error Budget agent · Lifted a freeze: Override freeze for checkout',
+      '15:06 | Error Budget agent · Lifted a freeze: Lift deploy freeze on checkout: Release train',
+      '15:07 | sam · Lifted a freeze: Lift deploy freeze on checkout: Release train',
+      '15:08 | Error Budget agent · Lifted the deployment freeze on checkout: approved by priya.',
+    ])
+  })
+
+  it('an override’s ask and its approval, and the approval of a lift asked for through a tool, are on their freeze’s SLO’s panel alone, in their own words; naming none, on every SLO’s', async () => {
+    const from = at(12, 14, 30)
+    const priya = { agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'priya', actor_label: 'priya', approved_by: 'priya', status: 'approved' } as const
+    // Each as its row is written, naming the SLO its ask named, the freeze's (this one, or another of checkout's), or none
+    const rows = (slo: string | null, minute: number) => {
+      const named = slo ? { slo_id: slo } : {}
+      return [
+        // A person's ask to override a freeze, naming the SLO its request keeps (error_budget/agent.py, ask_slo)
+        auditRow(`ask-${slo}`, at(12, 15, minute), {
+          agent_id: 'error-budget-agent',
+          actor: 'error-budget-agent',
+          actor_label: 'Error Budget agent',
+          action_type: 'override_deployment_freeze',
+          action_label: 'Asked to override a freeze',
+          status: 'pending_approval',
+          outcome: 'pending',
+          outcome_detail: 'Waiting for approval',
+          description: 'Override freeze for checkout',
+          input_data: { service: 'checkout', ...named },
+          output_data: {},
+        }),
+        // The person's approval of it, naming what its ask named (platform/approval.py)
+        auditRow(`approved-${slo}`, at(12, 15, minute + 1), {
+          ...priya,
+          action_type: 'override_deployment_freeze',
+          action_label: 'Approved a request to override a freeze',
+          description: 'Approved by priya: Override freeze for checkout',
+          input_data: { service: 'checkout', ...named },
+          output_data: { approval_id: `ap-o-${slo}`, comment: '', run_logged: true, execution_status: 'executed', execution_result: 'Deployment freeze overridden for checkout' },
+        }),
+        // The person's approval of a lift asked for through a tool, the same
+        auditRow(`tool-${slo}`, at(12, 15, minute + 2), {
+          ...priya,
+          action_type: 'lift_deploy_freeze',
+          action_label: 'Approved a request to lift a freeze',
+          description: 'Approved by priya: Lift deploy freeze on checkout: Release train',
+          input_data: { service: 'checkout', reason: 'Release train', ...named },
+          output_data: { approval_id: `ap-t-${slo}`, comment: '', run_logged: true, execution_status: 'executed', execution_result: 'Deploy freeze lifted on checkout' },
+        }),
+      ]
+    }
+    serveDrill(api, {
+      [from]: { breakdown: breakdown(), activity: [...rows(paymentsSlo.id, 5), ...rows('slo-cart', 10), ...rows(null, 15)] },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findAllByText(/Approved a request to lift a freeze/)
+    // The read keeps the rows that name this SLO or none (GET /api/audit slo=), so another SLO's are left out
+    const asked = api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
+    expect(asked.length).toBeGreaterThan(0)
+    expect(new Set(asked.map(c => c.query.get('slo')))).toEqual(new Set([paymentsSlo.id]))
+    expect(timedRows('What the agents did')).toEqual([
+      '15:05 | Error Budget agent · Asked to override a freeze: Override freeze for checkout',
+      '15:06 | priya · Approved a request to override a freeze',
+      '15:07 | priya · Approved a request to lift a freeze',
+      '15:15 | Error Budget agent · Asked to override a freeze: Override freeze for checkout',
+      '15:16 | priya · Approved a request to override a freeze',
+      '15:17 | priya · Approved a request to lift a freeze',
+    ])
+  })
+
+  it('a rejection, a lift approved once its freeze had ended, and the agent’s own ask, the answers to it and its close follow their ask onto its SLO’s panel alone, in their own words; naming none, on every SLO’s', async () => {
+    const from = at(12, 14, 30)
+    const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
+    const priya = { agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'priya', actor_label: 'priya' } as const
+    const approved = { ...priya, approved_by: 'priya', status: 'approved' } as const
+    const rejected = { ...priya, status: 'rejected', outcome: 'denied', outcome_detail: 'Rejected by priya' } as const
+    const notRun = { execution_status: null, execution_result: null }
+    // The params of the agent's own ask to lift (error_budget/agent.py, _lift)
+    const ask = { service: 'checkout', zone: 'green', budget_remaining: 0.9, freeze_id: 'f1' }
+    const ended = 'Nothing lifted: the freeze on checkout had already ended.'
+    // Each as its row is written, naming the SLO its ask named, which its request keeps (platform/approval.py): this
+    // one, another of checkout's, or none, as for an ask made with no freeze on
+    const rows = (slo: string | null, minute: number) => {
+      const named = slo ? { slo_id: slo } : {}
+      return [
+        // A person's rejection of an override
+        auditRow(`o-rejected-${slo}`, at(12, 15, minute), {
+          ...rejected,
+          action_type: 'override_deployment_freeze',
+          action_label: 'Rejected a request to override a freeze',
+          description: 'Rejected by priya: Override freeze for checkout',
+          input_data: { service: 'checkout', ...named },
+          output_data: { approval_id: `ap-o1-${slo}`, comment: '', ...notRun },
+        }),
+        // An override approved once its freeze had ended: its run, which lifted nothing (handlers.py,
+        // execute_lift_freeze), and the person's approval
+        auditRow(`o-tried-${slo}`, at(12, 15, minute + 1), {
+          ...budgetAgent,
+          action_type: 'lift_deployment_freeze',
+          action_label: 'Tried to lift a freeze',
+          status: 'failed',
+          outcome: 'failed',
+          outcome_detail: "checkout wasn't frozen",
+          description: 'Override freeze for checkout',
+          input_data: { service: 'checkout', ...named },
+          output_data: { service: 'checkout', freeze_active: false, result: "checkout wasn't frozen" },
+        }),
+        auditRow(`o-late-${slo}`, at(12, 15, minute + 2), {
+          ...approved,
+          action_type: 'override_deployment_freeze',
+          action_label: 'Approved a request to override a freeze',
+          description: 'Approved by priya: Override freeze for checkout',
+          input_data: { service: 'checkout', ...named },
+          output_data: { approval_id: `ap-o2-${slo}`, comment: '', run_logged: true, execution_status: 'failed', execution_result: "checkout wasn't frozen" },
+        }),
+        // A person's rejection of a lift asked for through a tool
+        auditRow(`t-rejected-${slo}`, at(12, 15, minute + 3), {
+          ...rejected,
+          action_type: 'lift_deploy_freeze',
+          action_label: 'Rejected a request to lift a freeze',
+          description: 'Rejected by priya: Lift deploy freeze on checkout: Release train',
+          input_data: { service: 'checkout', reason: 'Release train', ...named },
+          output_data: { approval_id: `ap-t-${slo}`, comment: '', ...notRun },
+        }),
+        // The agent's own ask to lift (error_budget/agent.py, act), a person's approval of it and a rejection of
+        // another, and an approved one that lifted nothing, its freeze having ended (_lift_refused)
+        auditRow(`a-ask-${slo}`, at(12, 15, minute + 4), {
+          ...budgetAgent,
+          action_type: 'lift_deploy_freeze',
+          action_label: 'Asked to lift a freeze',
+          status: 'pending_approval',
+          outcome: 'pending',
+          outcome_detail: 'Waiting for approval',
+          description: 'Lift the deployment freeze on checkout?',
+          input_data: { ...ask, ...named },
+          output_data: {},
+        }),
+        auditRow(`a-approved-${slo}`, at(12, 15, minute + 5), {
+          ...approved,
+          action_type: 'lift_deploy_freeze',
+          action_label: 'Approved a request to lift a freeze',
+          description: 'Approved by priya: Lift the deployment freeze on checkout?',
+          input_data: { ...ask, ...named },
+          output_data: { approval_id: `ap-a1-${slo}`, comment: '', run_logged: true, execution_status: 'executed', execution_result: 'Deployment freeze lifted on checkout' },
+        }),
+        auditRow(`a-rejected-${slo}`, at(12, 15, minute + 6), {
+          ...rejected,
+          action_type: 'lift_deploy_freeze',
+          action_label: 'Rejected a request to lift a freeze',
+          description: 'Rejected by priya: Lift the deployment freeze on checkout?',
+          input_data: { ...ask, ...named },
+          output_data: { approval_id: `ap-a2-${slo}`, comment: '', ...notRun },
+        }),
+        auditRow(`a-tried-${slo}`, at(12, 15, minute + 7), {
+          ...budgetAgent,
+          action_type: 'lift_deploy_freeze',
+          action_label: 'Tried to lift a freeze',
+          status: 'failed',
+          outcome: 'failed',
+          outcome_detail: ended,
+          description: 'Lift the deployment freeze on checkout?',
+          input_data: { ...ask, ...named },
+          output_data: { result: ended },
+        }),
+        // The close of another of the agent's asks, its freeze having ended (platform/approval.py, _record_closed),
+        // and, under record-only, the close it would have made (error_budget/agent.py, _lift_requests_to_close)
+        auditRow(`a-closed-${slo}`, at(12, 15, minute + 8), {
+          ...budgetAgent,
+          action_type: 'close_lift_request',
+          action_label: 'Closed a request to lift a freeze',
+          description: 'Closed the request to lift the freeze on checkout: freeze already ended',
+          input_data: { service: 'checkout', approval_id: `ap-a3-${slo}`, ...named },
+          output_data: { approval_id: `ap-a3-${slo}`, closed_reason: 'freeze already ended' },
+        }),
+        auditRow(`a-would-close-${slo}`, at(12, 15, minute + 9), {
+          ...budgetAgent,
+          action_type: 'close_lift_request',
+          action_label: 'Would have closed a request to lift a freeze',
+          status: 'skipped',
+          outcome: 'skipped',
+          description: 'Close the request to lift the freeze on checkout: freeze already ended',
+          input_data: { service: 'checkout', approval_id: `ap-a4-${slo}`, closed_reason: 'freeze already ended', budget_remaining: 0.9, ...named },
+          output_data: { action_id: `act-${slo}`, result: "Recorded only: the agent's policy is record-only, so nothing was done" },
+        }),
+      ]
+    }
+    serveDrill(api, {
+      [from]: { breakdown: breakdown(), activity: [...rows(paymentsSlo.id, 0), ...rows('slo-cart', 10), ...rows(null, 20)] },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findAllByText(/Asked to lift a freeze/)
+    // The read keeps the rows that name this SLO or none (GET /api/audit slo=), so another SLO's are left out
+    const asked = api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
+    expect(asked.length).toBeGreaterThan(0)
+    expect(new Set(asked.map(c => c.query.get('slo')))).toEqual(new Set([paymentsSlo.id]))
+    const words = [
+      'priya · Rejected a request to override a freeze',
+      'Error Budget agent · Tried to lift a freeze: Override freeze for checkout',
+      'priya · Approved a request to override a freeze',
+      'priya · Rejected a request to lift a freeze',
+      'Error Budget agent · Asked to lift a freeze: Lift the deployment freeze on checkout?',
+      'priya · Approved a request to lift a freeze',
+      'priya · Rejected a request to lift a freeze',
+      'Error Budget agent · Tried to lift a freeze: Lift the deployment freeze on checkout?',
+      'Error Budget agent · Closed the request to lift the freeze on checkout: freeze already ended',
+      'Error Budget agent · Would have closed a request to lift a freeze',
+    ]
+    expect(timedRows('What the agents did')).toEqual([
+      ...words.map((w, i) => `15:0${i} | ${w}`),
+      ...words.map((w, i) => `15:2${i} | ${w}`),
+    ])
+  })
+
   it('a close only recorded, and the SLO the gate created, read their label alone, as the agent page’s rows do; a proposal keeps its description', async () => {
     const from = at(12, 14, 30)
     const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }

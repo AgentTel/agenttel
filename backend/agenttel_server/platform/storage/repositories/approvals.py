@@ -47,8 +47,8 @@ class ApprovalRepository:
         await db.execute(
             """INSERT INTO approvals
                  (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
-                  risk_level, status, created_at, resolved_at, resolved_by, params)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                  risk_level, status, created_at, resolved_at, resolved_by, params, ask_slo_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
@@ -67,6 +67,7 @@ class ApprovalRepository:
                 _dt_str(approval.resolved_at),
                 approval.resolved_by,
                 json.dumps(approval.params, default=str),
+                approval.ask_slo_id,
             ),
         )
         await db.commit()
@@ -340,4 +341,5 @@ class ApprovalRepository:
             execution_result=r["execution_result"],
             executed_at=_dt(r["executed_at"]),
             closed_reason=r["closed_reason"],
+            ask_slo_id=r["ask_slo_id"],
         )

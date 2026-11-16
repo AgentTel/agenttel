@@ -524,7 +524,7 @@ def spies(monkeypatch):
 
     async def ask(**kwargs):
         seen.approvals.append(kwargs)
-        return SimpleNamespace(id="approval-spy")
+        return SimpleNamespace(id="approval-spy", ask_slo_id=None)  # an ApprovalRequest's, as the row of asking reads
 
     async def notify(**kwargs):
         seen.notifications.append(kwargs)

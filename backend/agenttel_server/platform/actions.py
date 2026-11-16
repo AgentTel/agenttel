@@ -39,7 +39,9 @@ from agenttel_server.platform.context import get_tenant_id
 logger = logging.getLogger(__name__)
 
 # handler(params, context, service) -> {"success": bool, "message": str, "details"?: dict, "slo_id"?: str},
-# slo_id: the SLO it created (create_slo), which its rows name (_execute_action)
+# slo_id: the SLO it's about that its params don't name, which its rows name (_execute_action): one it
+# created (create_slo), or the one the freeze it lifted named, when no request gave it the one its ask named
+# (lift_deploy_freeze)
 ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 
 _HANDLERS: dict[str, ActionHandler] = {}
@@ -112,8 +114,10 @@ def _blank(value: object) -> bool:
 
 
 async def run_action(action: AgentAction) -> AgentAction:
-    """Run an approved gate action through its handler, in the current tenant. One that created an SLO
-    names it in its params from then on, so the person's row of its approval names it too (approval.py)."""
+    """Run an approved gate action through its handler, in the current tenant. Its params name the SLO its
+    ask named when its request kept one (approval.py), so its row names it. One that named an SLO its params
+    don't, one it created or the one the freeze it lifted named, names it in its params from then on, so the
+    person's row of its approval names it too (approval.py)."""
     context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id=action.agent_id)
     result = await _execute_action(
         action.id, action.action_type, action.agent_id, action.params, context,
@@ -333,10 +337,12 @@ async def _execute_action(
     description: str,
     service: str = "",
 ) -> dict:
-    """Execute an action and log it. A handler that created an SLO says which (``slo_id``): the row names
-    it where a row about an SLO does (input_data.slo_id, which an SLO's drill-down reads), so it's listed on
-    that SLO's chart and no other, though the params couldn't name an SLO that wasn't there yet. The result
-    carries it too, for the person's row when a person approved it (``run_action``)."""
+    """Execute an action and log it. A handler whose run is about an SLO its params don't name says which
+    (``slo_id``): one it created, which wasn't there yet, or the one the freeze it lifted named, when no
+    request gave it the one its ask named. The row names it where a row about an SLO does (input_data.slo_id,
+    which an SLO's drill-down reads), so it's listed on that SLO's chart and no other. The result carries it
+    too, for the person's row when a person approved it (``run_action``), which is listed on that chart as
+    well."""
     from agenttel_server.platform.audit import audit_logger
 
     result = {"action_id": action_id, "action_type": action_type, "success": True, "message": ""}
