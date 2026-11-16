@@ -57,6 +57,23 @@ from agenttel_server.platform.storage.repositories import (
 
 logger = logging.getLogger(__name__)
 
+# One email per user, ignoring capitals: sign-in looks an email up that way (and the index serves
+# it). A database that already has two users with one email under different capitals can't take
+# the unique index; it gets a plain one, that email signs in neither, and every user made from
+# then on is checked (AuthStorage.create_user). Alembic 015 runs the same block.
+USERS_EMAIL_INDEX = """
+DO $$
+BEGIN
+    IF to_regclass('users') IS NOT NULL AND to_regclass('uq_users_email_lower') IS NULL THEN
+        IF EXISTS (SELECT 1 FROM users GROUP BY lower(email) HAVING count(*) > 1) THEN
+            CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (lower(email));
+        ELSE
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower ON users (lower(email));
+        END IF;
+    END IF;
+END $$;
+"""
+
 # PostgreSQL schema.
 # Uses SERIAL for autoincrement, TIMESTAMPTZ for timestamps,
 # DOUBLE PRECISION for floating-point values.
@@ -776,7 +793,7 @@ ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS latency_objective DOUBLE PREC
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share DOUBLE PRECISION;
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_from TIMESTAMPTZ;
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_days INTEGER;
-"""
+""" + USERS_EMAIL_INDEX
 
 
 # Postgres advisory locks, so workers starting together take turns.
@@ -789,6 +806,9 @@ AGENT_MEMORY_IMPORT_LOCK_KEY = 7264803
 # Creating a named ingest key once per tenant (the first-app key), with the
 # tenant and name hashed into the lock's second key.
 NAMED_INGEST_KEY_LOCK_KEY = 7264804
+# Creating a user, and a signed-up user's team (auth/storage.py), one at a time:
+# what was checked as free stays free until the insert. Held for the transaction.
+USERS_LOCK_KEY = 7264805
 
 
 @asynccontextmanager
