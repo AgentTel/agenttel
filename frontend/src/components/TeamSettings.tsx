@@ -19,8 +19,8 @@ const INPUT = 'h-control w-full rounded-lg border border-line-strong bg-surface 
 const col = createColumnHelper<TeamUser>()
 
 /**
- * Settings → Team. Sign-up is off on a self-hosted
- * install, so this is how teammates get an account: add them, then hand over the
+ * Settings → Team. Sign-up is off unless SIGNUP_ENABLED is
+ * true, so this is how teammates get an account: add them, then hand over the
  * one-time password. Every change here is an admin's: anyone else reads the list
  * with no controls on its rows, and Add teammate explains instead of acting.
  */

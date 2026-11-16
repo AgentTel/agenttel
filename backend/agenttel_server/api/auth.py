@@ -8,7 +8,6 @@ import re
 import secrets
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
@@ -38,7 +37,13 @@ from agenttel_server.auth.models import (
     UserCreate,
     UserResponse,
 )
-from agenttel_server.auth.storage import auth_storage
+from agenttel_server.auth.storage import (
+    EmailTakenError,
+    NewTeam,
+    TeamNameTakenError,
+    UsernameTakenError,
+    auth_storage,
+)
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.platform.context import set_tenant_id
@@ -66,7 +71,7 @@ def _check_signup_rate_limit(request: Request) -> None:
     if len(_signup_attempts[client_ip]) >= _SIGNUP_MAX_PER_HOUR:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many signup attempts. Try again later.",
+            detail="Too many sign-up attempts. Try again later.",
         )
     _signup_attempts[client_ip].append(now)
 
@@ -107,19 +112,25 @@ async def register(
         ) from exc
 
 
+# Checked when nobody signs in as the name given, so that takes as long to refuse as a wrong
+# password: a hash made as every password's is, of a password nobody has.
+_NO_USER_HASH = JWTManager.hash_password(secrets.token_urlsafe(32))
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(form: LoginRequest):
-    """Login with username and password. Returns a JWT access token."""
-    result = await auth_storage.get_user_by_username(form.username)
-    if result is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password",
-        )
+    """Sign in with a username or an email, and a password. Returns a JWT access token.
 
-    user, password_hash = result
+    Sign-up makes the username from the email and never shows it, so people sign in with the
+    email: ``username`` is the user with that username, else the one with that email, ignoring
+    capitals (AuthStorage.get_user_signing_in). No such user and a wrong password get the same
+    answer, each after one bcrypt check at the cost every password has.
+    """
+    found = await auth_storage.get_user_signing_in(form.username)
+    user, password_hash = found if found is not None else (None, _NO_USER_HASH)
 
-    if not JWTManager.verify_password(form.password, password_hash):
+    password_right = JWTManager.verify_password(form.password, password_hash)
+    if user is None or not password_right:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
@@ -166,55 +177,56 @@ def _username_from_email(email: str) -> str:
     return username
 
 
+def _slug_from_team_name(team_name: str) -> str:
+    """The team name in lower case, each run of anything but a-z and 0-9 a "-".
+
+    A name with none of those ("支付团队", "!!") gets a random slug: the empty one would be
+    every such team's, and each after the first would read as taken.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", team_name.lower()).strip("-")
+    return slug or f"team-{secrets.token_hex(4)}"
+
+
+# What sign-up refuses with; the form shows each as it is.
+_EMAIL_HAS_AN_ACCOUNT = "That email already has an account. Sign in instead."
+_TEAM_NAME_TAKEN = "That team name is taken. Pick another."
+_USERNAME_TRIES = 3  # the name made from the email, then with a random suffix while another user has it
+
+
+async def _create_team_admin(admin: UserCreate, team: NewTeam) -> UserResponse:
+    """``admin`` and ``team``, made together. A username another user has gets a random suffix."""
+    made_from_email = admin.username
+    for _ in range(_USERNAME_TRIES - 1):
+        try:
+            return await auth_storage.create_user(admin, team=team)
+        except UsernameTakenError:
+            admin = admin.model_copy(update={"username": f"{made_from_email}-{secrets.token_hex(3)}"})
+    return await auth_storage.create_user(admin, team=team)
+
+
 @router.post("/signup", response_model=TokenResponse, status_code=201, dependencies=[Depends(_signup_enabled)])
 async def signup(form: SignupRequest, request: Request):
-    """Public signup: create a new tenant and admin user, return JWT."""
+    """Public sign-up: a new team (tenant) and its admin, made together. Returns a JWT.
+
+    Refuses, in this order, an email that already has an account (ignoring capitals: Jane@ and
+    jane@ are one address) and a team name that's taken, so someone signing up again hears
+    about their email. A refusal leaves no team behind.
+    """
     _check_signup_rate_limit(request)
-    # Derive slug from company name if not provided
-    slug = form.org_slug
-    if not slug:
-        slug = re.sub(r"[^a-z0-9]+", "-", form.company_name.lower()).strip("-")
-
-    # Ensure slug uniqueness
-    existing = await storage.list_tenants()
-    for t in existing:
-        if t.get("slug") == slug:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Organisation slug '{slug}' already exists",
-            )
-
-    username = _username_from_email(form.email)
-
-    # Check username uniqueness — if taken, append a random suffix
-    if await auth_storage.get_user_by_username(username) is not None:
-        username = f"{username}-{secrets.token_hex(3)}"
-
-    # Create tenant
-    tenant_id = str(ULID())
-    now = datetime.now(timezone.utc).isoformat()
-    await storage.save_tenant(
-        tenant_id=tenant_id,
-        name=form.company_name,
-        slug=slug,
-        created_at=now,
-    )
-
-    # Create admin user in that tenant
-    user_create = UserCreate(
-        username=username,
+    admin = UserCreate(
+        username=_username_from_email(form.email),
         password=form.password,
         email=form.email,
         role=Role.ADMIN,
-        tenant_id=tenant_id,
+        tenant_id=str(ULID()),
     )
+    team = NewTeam(name=form.company_name, slug=form.org_slug or _slug_from_team_name(form.company_name))
     try:
-        user = await auth_storage.create_user(user_create)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Email '{form.email}' already registered",
-        ) from exc
+        user = await _create_team_admin(admin, team)
+    except EmailTakenError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_EMAIL_HAS_AN_ACCOUNT) from exc
+    except TeamNameTakenError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_TEAM_NAME_TAKEN) from exc
 
     # Issue JWT
     jwt_mgr = _get_jwt_manager()

@@ -460,7 +460,8 @@ class StorageBackend(abc.ABC):
         offset: int = 0,
         after: tuple[str, str] | None = None,
     ) -> AuditPage:
-        """Entries matching ``query``, newest first; ``after`` is the previous page's ``next_key``."""
+        """Entries matching ``query`` in ``query.order`` (newest first by default); ``after`` is the
+        previous page's ``next_key``, from the same order."""
 
     @abc.abstractmethod
     async def count_audit_entries(
