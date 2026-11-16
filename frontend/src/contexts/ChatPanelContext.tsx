@@ -21,7 +21,9 @@ export interface ChatPanelContextValue {
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
   /** See useRightPanel: another panel on the right has opened, and this is how it closes. */
-  rightPanelOpened: (close: () => void) => () => void
+  rightPanelOpened: (close: () => boolean | void) => () => void
+  /** See useLinkedRightPanel: how a panel the URL names closes while none is open on the right. */
+  rightPanelLinked: (close: () => boolean) => () => void
 }
 
 const ChatPanelContext = createContext<ChatPanelContextValue | null>(null)
@@ -40,7 +42,9 @@ export function ChatPanelProvider({ children }: { children: ReactNode }) {
   const [context, setContextRaw] = useState<ChatPanelPageContext | null>(null)
   // One panel on the right at a time: the chat, or the other one that opens there (a chart's drill-down), which the
   // chat would cover. While the other one is open, how it closes
-  const other = useRef<(() => void) | null>(null)
+  const other = useRef<(() => boolean | void) | null>(null)
+  // And how one the URL names closes, before the page that shows it has it open
+  const named = useRef<(() => boolean) | null>(null)
   const [slide, setSlide] = useState(true)
   const [handoff, setHandoff] = useState(false)
 
@@ -49,10 +53,12 @@ export function ChatPanelProvider({ children }: { children: ReactNode }) {
     // opened again meanwhile closes nothing more
     const closeOther = other.current
     other.current = null
-    if (closeOther) {
-      closeOther()
-      setHandoff(true)
-    }
+    // With none open, a panel the URL names holds the edge all the same (its page, or the page's data, still on its
+    // way), and so it does where the open one's page is on its way out, the browser gone on to another page (a link,
+    // Back or Forward), which the open one says as it closes
+    const closedOwn = closeOther != null && closeOther() !== false
+    const closedNamed = !closedOwn && named.current?.() === true
+    if (closeOther != null || closedNamed) setHandoff(true)
     setSlide(true)
     setIsOpen(true)
     localStorage.setItem(STORAGE_KEY, 'true')
@@ -70,7 +76,7 @@ export function ChatPanelProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const rightPanelOpened = useCallback(
-    (closeOther: () => void) => {
+    (closeOther: () => boolean | void) => {
       other.current = closeOther
       // At once: sliding off, it would be drawn over the panel that has just opened under it
       setSlide(false)
@@ -82,9 +88,16 @@ export function ChatPanelProvider({ children }: { children: ReactNode }) {
     [close],
   )
 
+  const rightPanelLinked = useCallback((closeNamed: () => boolean) => {
+    named.current = closeNamed
+    return () => {
+      if (named.current === closeNamed) named.current = null
+    }
+  }, [])
+
   const value = useMemo<ChatPanelContextValue>(
-    () => ({ isOpen, slide, handoff, context, open, close, setContext, rightPanelOpened }),
-    [isOpen, slide, handoff, context, open, close, setContext, rightPanelOpened],
+    () => ({ isOpen, slide, handoff, context, open, close, setContext, rightPanelOpened, rightPanelLinked }),
+    [isOpen, slide, handoff, context, open, close, setContext, rightPanelOpened, rightPanelLinked],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>
@@ -98,18 +111,49 @@ export function useChatPanel(): ChatPanelContextValue {
 
 /**
  * For a panel that opens on the window's right edge, as the chat does (a chart's drill-down): the two are never open
- * together. Opening it closes the chat (its conversation and question kept), and opening the chat, by any of its ways,
- * closes it with `close`, which should be what its own X does but for focus: the chat puts that straight in its
- * question box as the panel goes, so `close` leaves it be, and so does the panel as it goes. Where there's no chat it
- * does nothing.
+ * together. It's open while `open`, by default while it's in the page; a panel kept in the URL is open while the URL
+ * has it and its page is in, drawn or not yet (its chart's figures still on their way), and before its page is in the
+ * URL holds the edge for it (useLinkedRightPanel). Opening it closes the chat (its conversation and question kept), and
+ * opening the chat, by any of its ways, closes it with `close`, which should be what its own X does but for focus: the
+ * chat puts that straight in its question box as the panel goes, so `close` leaves it be. A panel kept in the URL says
+ * false there when the browser has gone on to another page's entry (a link, Back or Forward to it, still to be
+ * drawn), whose own panel the URL's hold then closes. True once the chat has closed it, until it opens again, so the panel leaves focus
+ * be too as it goes. Where there's no chat it does nothing.
  */
-export function useRightPanel(close: () => void): void {
+export function useRightPanel(close: () => boolean | void, open = true): { readonly current: boolean } {
   const rightPanelOpened = useContext(ChatPanelContext)?.rightPanelOpened
   const latest = useRef(close)
+  const handedOff = useRef(false)
   // As the render is put in the page, not after the window draws it: a key pressed in between closes as that render does
   useLayoutEffect(() => {
     latest.current = close
   })
   // Before the panel is first drawn, so the window never shows the two together
-  useLayoutEffect(() => rightPanelOpened?.(() => latest.current()), [rightPanelOpened])
+  useLayoutEffect(() => {
+    if (!open) return
+    handedOff.current = false
+    return rightPanelOpened?.(() => {
+      handedOff.current = true
+      return latest.current()
+    })
+  }, [open, rightPanelOpened])
+  return handedOff
+}
+
+/**
+ * For a panel a page keeps in its URL (a chart's drill-down): the URL holds the right edge for it, a level above the
+ * page, from the first paint of a link, a reload, Back or Forward to it, until the page has it open (useRightPanel),
+ * while the page's code or its data are still on their way. Opening the chat then, by any of its ways, calls `close`,
+ * which closes the panel the URL names as its X would and says whether there was one: the chat puts focus straight in
+ * its question box, as over the panel drawn. With a panel open on the right, the chat closes that one instead, and
+ * calls no `close`, unless that one's page is on its way out (see useRightPanel). Where there's no chat it does nothing.
+ */
+export function useLinkedRightPanel(close: () => boolean): void {
+  const rightPanelLinked = useContext(ChatPanelContext)?.rightPanelLinked
+  const latest = useRef(close)
+  useLayoutEffect(() => {
+    latest.current = close
+  })
+  // In the first render's own commit, before the window draws it: a key pressed after that finds it
+  useLayoutEffect(() => rightPanelLinked?.(() => latest.current()), [rightPanelLinked])
 }

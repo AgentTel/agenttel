@@ -83,6 +83,8 @@ function panelFor({ slo = paymentsSlo, series = chartSeries(), from, to, pageDep
         onZoom: vi.fn(),
         onCopyLink: vi.fn(),
         returnFocus: () => null,
+        handedOff: { current: false },
+        heldBack: { current: null },
       }}
     />
   )

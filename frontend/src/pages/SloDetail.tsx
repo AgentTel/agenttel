@@ -599,7 +599,7 @@ function ChartsSection({
   // the chart, the panel stays closed and the drill leaves the URL. Its reads would be refused otherwise
   const snapped = drill && series ? snapSelection(pickable, drill.from, drill.to) : null
   const panel = drill && snapped ? { chart: drill.chart, from: snapped.from, to: snapped.to } : null
-  const { show, drop } = drillState
+  const { show, drop, close } = drillState
   const loaded = series != null
   const snappedFrom = snapped?.from
   const snappedTo = snapped?.to
@@ -624,8 +624,18 @@ function ChartsSection({
     [],
   )
   const panelCardRef = useMemo(() => cardRef(panelChart), [cardRef, panelChart])
-  const chartElement = (chart: string) => panelCards.current.get(chart)?.querySelector<HTMLElement>('[role="application"]') ?? null
+  const chartElement = useCallback(
+    (chart: string) => panelCards.current.get(chart)?.querySelector<HTMLElement>('[role="application"]') ?? null,
+    [],
+  )
   const openChart = panel?.chart
+  // The panel is drawn once its chart's figures are in, so after the top bar's range has moved the page holds it back,
+  // drill= still in the URL, and draws it again once they're in: whether it had focus as it went decides whether it
+  // takes focus again (see DrillPanel's heldBack). Closed, it's an open next time
+  const heldBack = useRef<boolean | null>(null)
+  useEffect(() => {
+    if (!drill) heldBack.current = null
+  }, [drill])
 
   // The page narrows beside the docked panel and its charts go to one column: keep the picked chart's card in
   // view, its time axis too. In the frame after the page has made room, since that moves the card again
@@ -635,27 +645,34 @@ function ChartsSection({
     return () => window.cancelAnimationFrame(frame)
   }, [docked, dockedWidth, openChart])
 
-  // Zoom page to this closes the panel as the page reads its new range, and the chart's card holds a placeholder until
-  // that's in: focus goes to the chart once it's back, as closing puts it there, unless focus has gone somewhere else
-  // meanwhile. The router moves to the new range in a transition, so the page can draw again before that with the
-  // panel still open and focus still on its button (a read coming in), or with the panel closed already (Esc, or the
-  // chat opening, as the zoom was on its way) and focus on the chart about to give way to its placeholder: that waits
-  // for the router to draw the zoom, a new location
+  // Zoom page to this closes the panel as the page reads its new range, and so do Close and Esc with the top bar's range
+  // on its way as they close it: the chart's card holds a placeholder until that's in. Focus goes to the chart once it's
+  // back, as closing puts it there, unless focus has gone somewhere else meanwhile. The router moves to the new range in
+  // a transition, so the page can draw again before that with the panel still open and focus still on its button (a
+  // read coming in), or with the panel closed already (Esc, or the chat opening, as the zoom was on its way) and focus
+  // on the chart about to give way to its placeholder: that waits for the router to draw the new range, a new location
   const location = useLocation()
-  const zoomedFrom = useRef<{ chart: string; on: Location } | null>(null)
+  const refocus = useRef<{ chart: string; on: Location } | null>(null)
   useEffect(() => {
-    const zoomed = zoomedFrom.current
-    if (zoomed == null || zoomed.on === location || panel) return
+    const owed = refocus.current
+    if (owed == null || owed.on === location || panel) return
     const focused = document.activeElement
     if (focused && focused !== document.body) {
-      zoomedFrom.current = null
+      refocus.current = null
       return
     }
-    const el = chartElement(zoomed.chart)
+    const el = chartElement(owed.chart)
     if (!el) return
-    zoomedFrom.current = null
+    refocus.current = null
     el.focus()
   })
+  // Close and Esc put focus on the chart before they close the panel, and with a range on its way it goes back there once
+  // the chart is in, as after Zoom page to this. The chat opening closes the panel with the drill's own close, and puts
+  // focus in its question box
+  const closePanel = useCallback(() => {
+    if (openChart != null && document.activeElement === chartElement(openChart)) refocus.current = { chart: openChart, on: location }
+    close()
+  }, [openChart, location, close, chartElement])
 
   /** A pick on a chart opens that chart's panel on its whole buckets, or moves the open one there. */
   const pickOn = (chart: string) => (from: Date, to: Date) => {
@@ -776,13 +793,15 @@ function ChartsSection({
             docked,
             onEarlier: earlier ? () => drillState.show(panel.chart, earlier.from, earlier.to) : undefined,
             onLater: later ? () => drillState.show(panel.chart, later.from, later.to) : undefined,
-            onClose: drillState.close,
+            onClose: closePanel,
             // With nothing to zoom to (the selection starts at now) the panel stays open, and focus where it is
             onZoom: () => {
-              if (drillState.zoom(panel.from, panel.to)) zoomedFrom.current = { chart: panel.chart, on: location }
+              if (drillState.zoom(panel.from, panel.to)) refocus.current = { chart: panel.chart, on: location }
             },
             onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
             returnFocus: () => chartElement(panel.chart),
+            handedOff: drillState.handedOff,
+            heldBack,
           }}
         />
       )}

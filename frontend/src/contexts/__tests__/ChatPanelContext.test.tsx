@@ -1,13 +1,13 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { useLayoutEffect, useState } from 'react'
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { ChatPanelProvider, useChatPanel, useRightPanel, type ChatPanelContextValue } from '../ChatPanelContext'
+import { ChatPanelProvider, useChatPanel, useLinkedRightPanel, useRightPanel, type ChatPanelContextValue } from '../ChatPanelContext'
 
 // One panel on the right at a time: the chat, or another panel that opens at the same edge (a chart's drill-down).
 // Opening either closes the other, and closing never opens anything.
 
 /** A panel on the right, open while `shown`; `close` is what its own X does, and here it doesn't make it go. */
-function RightPanel({ close }: { close: () => void }) {
+function RightPanel({ close }: { close: () => boolean | void }) {
   useRightPanel(close)
   return <aside aria-label="The other panel" />
 }
@@ -178,11 +178,165 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
+  it('a panel kept in the URL holds the edge while its page says it’s open, drawn or not: the chat closes as it opens and closes it, which it’s told until it opens again', () => {
+    const close = vi.fn()
+    const seen = {} as { chat: ChatPanelContextValue; open: (open: boolean) => void; handedOff: { readonly current: boolean } }
+    function Page() {
+      const [open, setOpen] = useState(false)
+      seen.chat = useChatPanel()
+      seen.open = setOpen
+      // Nothing drawn: the page holds the panel back (its chart's figures on their way)
+      seen.handedOff = useRightPanel(close, open)
+      return null
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    // Not open: the chat opens and closes as it always has
+    act(() => seen.chat.open())
+    expect(seen.chat.handoff).toBe(false)
+    expect(close).not.toHaveBeenCalled()
+    act(() => seen.open(true))
+    expect(seen.chat.isOpen).toBe(false)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+    expect(seen.handedOff.current).toBe(false)
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(true)
+    expect(seen.handedOff.current).toBe(true)
+    // Closed, then open again: the chat closes, and the panel hasn't been closed by it yet
+    act(() => seen.open(false))
+    act(() => seen.open(true))
+    expect(seen.chat.isOpen).toBe(false)
+    expect(seen.handedOff.current).toBe(false)
+    act(() => seen.open(false))
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
   it('a panel on the right with no chat (a test of the panel alone) renders, and closes nothing', () => {
     const close = vi.fn()
     render(<RightPanel close={close} />)
     expect(screen.getByRole('complementary', { name: 'The other panel' })).toBeInTheDocument()
     expect(close).not.toHaveBeenCalled()
+  })
+})
+
+describe('ChatPanelProvider, a panel the URL holds the edge for, before its page has it open', () => {
+  /** The panel the URL names, held above the pages as the app holds it: `close` says whether there was one. */
+  function Linked({ close }: { close: () => boolean }) {
+    useLinkedRightPanel(close)
+    return null
+  }
+
+  function setup({ named = true, shown = false, left = false }: { named?: boolean; shown?: boolean; left?: boolean } = {}) {
+    const closeNamed = vi.fn(() => named)
+    // `left`: the open panel's page is on its way out, the browser gone on to another page's entry
+    const closeOpen = vi.fn(() => (left ? false : undefined))
+    const seen = {} as { chat: ChatPanelContextValue; show: (shown: boolean) => void; hold: (held: boolean) => void }
+    function Page() {
+      const [open, show] = useState(shown)
+      const [held, hold] = useState(true)
+      seen.chat = useChatPanel()
+      seen.show = show
+      seen.hold = hold
+      return (
+        <>
+          {held && <Linked close={closeNamed} />}
+          {open && <RightPanel close={closeOpen} />}
+        </>
+      )
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    return { seen, closeNamed, closeOpen }
+  }
+
+  it('with no panel open, the chat opening closes the one the URL names, and says it opened in its place, for its focus', () => {
+    const { seen, closeNamed } = setup()
+    act(() => seen.chat.open({ page: 'slos' }))
+    expect(closeNamed).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(true)
+    expect(seen.chat.context).toEqual({ page: 'slos' })
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+  })
+
+  it('with none named there, the chat opens as it always has', () => {
+    const { seen, closeNamed } = setup({ named: false })
+    act(() => seen.chat.open())
+    expect(closeNamed).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(false)
+  })
+
+  it('with a panel open on the right, the chat closes that one, and only that one', () => {
+    const { seen, closeNamed, closeOpen } = setup({ shown: true })
+    act(() => seen.chat.open())
+    expect(closeOpen).toHaveBeenCalledTimes(1)
+    expect(closeNamed).not.toHaveBeenCalled()
+    expect(seen.chat.handoff).toBe(true)
+  })
+
+  it('with a panel open whose page the browser has left, the chat closes that one, then the one the URL names there', () => {
+    const { seen, closeNamed, closeOpen } = setup({ shown: true, left: true })
+    act(() => seen.chat.open())
+    expect(closeOpen).toHaveBeenCalledTimes(1)
+    expect(closeNamed).toHaveBeenCalledTimes(1)
+    expect(closeOpen.mock.invocationCallOrder[0]).toBeLessThan(closeNamed.mock.invocationCallOrder[0]!)
+    expect(seen.chat.handoff).toBe(true)
+  })
+
+  it('held from the first commit, before the window draws it: the chat opened as that render is put in the page closes it', () => {
+    const closeNamed = vi.fn(() => true)
+    function OpenChatNow() {
+      const { open } = useChatPanel()
+      useLayoutEffect(() => open(), [open])
+      return null
+    }
+    render(
+      <ChatPanelProvider>
+        <Linked close={closeNamed} />
+        <OpenChatNow />
+      </ChatPanelProvider>,
+    )
+    expect(closeNamed).toHaveBeenCalledTimes(1)
+  })
+
+  it('once nothing holds it, the chat closes nothing', () => {
+    const { seen, closeNamed } = setup()
+    act(() => seen.hold(false))
+    act(() => seen.chat.open())
+    expect(closeNamed).not.toHaveBeenCalled()
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(false)
+  })
+
+  it('the chat opening closes it with the close it has now', () => {
+    const first = vi.fn(() => true)
+    const latest = vi.fn(() => true)
+    const seen = {} as { chat: ChatPanelContextValue; move: () => void }
+    function Page() {
+      const [moved, setMoved] = useState(false)
+      seen.chat = useChatPanel()
+      seen.move = () => setMoved(true)
+      return <Linked close={moved ? latest : first} />
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    act(() => seen.move())
+    act(() => seen.chat.open())
+    expect(first).not.toHaveBeenCalled()
+    expect(latest).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -1,5 +1,9 @@
 import { useState, type ReactNode } from 'react'
-import { UNSAFE_createMemoryHistory as createMemoryHistory, unstable_HistoryRouter as HistoryRouter } from 'react-router-dom'
+import {
+  UNSAFE_createMemoryHistory as createMemoryHistory,
+  unstable_HistoryRouter as HistoryRouter,
+  type InitialEntry,
+} from 'react-router-dom'
 
 /**
  * A router whose Back and Forward land as a browser's do: `landsIn` ms after the call (the popstate), not inside it as
@@ -12,7 +16,8 @@ export function SlowBackRouter({
   landsIn = 0,
   children,
 }: {
-  initialEntries: string[]
+  /** Each a URL, or a location with its state, as the page left it: a reload of the panel's own entry. */
+  initialEntries: InitialEntry[]
   initialIndex?: number
   landsIn?: number
   children: ReactNode

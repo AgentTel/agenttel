@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { StrictMode, useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { toast } from 'sonner'
 import { toastDone } from '@/ui/toast'
@@ -59,6 +59,8 @@ function setup(props: Partial<DrillPanelProps> = {}, { open = true }: { open?: b
             when="12 Nov 14:30 – 14:45"
             docked
             returnFocus={() => document.querySelector<HTMLElement>('[role="application"]')}
+            handedOff={{ current: false }}
+            heldBack={{ current: null }}
             {...handlers}
             {...over}
           >
@@ -206,6 +208,72 @@ describe('DrillPanel, docked', () => {
     other.focus()
     close()
     expect(other).toHaveFocus()
+  })
+
+  it('drawn again after the page held it back is not an open: it takes focus back only if it had it as it went, and nothing has it now; in strict mode too, as in development', () => {
+    // The page's record, kept across the panel's comings and goings while the URL has it
+    const heldBack = { current: null as boolean | null }
+    const handedOff = { current: false }
+    // Held back with its chart's figures on their way, so the chart is its placeholder: nothing to go back to
+    let chartDrawn = true
+    function Page({ shown }: { shown: boolean }) {
+      return (
+        <>
+          <div role="application" tabIndex={0} aria-label="Errors of POST /payments availability" />
+          <button type="button">Somewhere else</button>
+          {shown && (
+            <DrillPanel
+              chart="Errors"
+              subject="POST /payments availability"
+              when="12 Nov 14:30 – 14:45"
+              docked
+              returnFocus={() => (chartDrawn ? document.querySelector<HTMLElement>('[role="application"]') : null)}
+              handedOff={handedOff}
+              heldBack={heldBack}
+              onClose={vi.fn()}
+              onZoom={vi.fn()}
+              onCopyLink={vi.fn()}
+            />
+          )}
+        </>
+      )
+    }
+    const page = (shown: boolean) => (
+      <StrictMode>
+        <MemoryRouter>
+          <Page shown={shown} />
+        </MemoryRouter>
+      </StrictMode>
+    )
+    const heading = () => screen.getByRole('heading', { level: 2 })
+    const other = () => screen.getByRole('button', { name: 'Somewhere else' })
+    const { rerender } = render(page(true))
+    // An open
+    expect(heading()).toHaveFocus()
+    // Held back with focus elsewhere (the top bar's range control): drawn again, it leaves focus there
+    chartDrawn = false
+    act(() => other().focus())
+    rerender(page(false))
+    expect(heldBack.current).toBe(false)
+    rerender(page(true))
+    expect(other()).toHaveFocus()
+    // Held back with focus in it, which falls to the page: drawn again, it takes focus back
+    act(() => heading().focus())
+    rerender(page(false))
+    expect(heldBack.current).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+    rerender(page(true))
+    expect(heading()).toHaveFocus()
+    // Held back with focus in it, then put somewhere else before it's drawn again: it leaves focus there
+    rerender(page(false))
+    act(() => other().focus())
+    rerender(page(true))
+    expect(other()).toHaveFocus()
+    // Closed, the page's record goes: opened again, focus goes to its heading
+    rerender(page(false))
+    heldBack.current = null
+    rerender(page(true))
+    expect(heading()).toHaveFocus()
   })
 })
 

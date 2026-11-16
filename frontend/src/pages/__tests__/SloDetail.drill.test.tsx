@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { Suspense, lazy, useEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useNavigationType, type InitialEntry } from 'react-router-dom'
 import { api, type SloAgentInsights, type SloBudgetInfo, type SloInfo, type SloSeries } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
 import { ok, stubApi, type ApiStub } from '@/test/apiStub'
@@ -69,6 +69,13 @@ const series: SloSeries = {
 }
 
 let budget: { data: SloBudgetInfo; isLoading: boolean; isError: boolean; refetch: () => void }
+// A test can hold back the SLO's own read, as on the wire: the page shows its loading state until the test lets it in
+const budgetWire = { held: false, reads: 0, listeners: new Set<() => void>() }
+function letBudgetIn() {
+  budgetWire.held = false
+  budgetWire.reads++
+  for (const listener of budgetWire.listeners) listener()
+}
 const seriesAsked = vi.fn()
 const seriesRefetch = vi.fn()
 // A test can hold back the series of a range, by its from, as a read still on the wire: the chart's card shows its
@@ -85,7 +92,16 @@ const seriesAgain = () => seriesRead(seriesWire.held)
 let drillApi: ApiStub
 
 vi.mock('@/hooks/useSlos', () => ({
-  useSloBudget: () => budget,
+  useSloBudget: () => {
+    useSyncExternalStore(
+      listener => {
+        budgetWire.listeners.add(listener)
+        return () => budgetWire.listeners.delete(listener)
+      },
+      () => budgetWire.reads,
+    )
+    return budgetWire.held ? { data: undefined, isLoading: true, isError: false, refetch: vi.fn() } : budget
+  },
   useSloStatusHistory: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
   useSloStatusHistoryInRange: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
   useSloSeries: (_id: string, range: { from: string }, options?: { frozen?: boolean }) => {
@@ -171,6 +187,9 @@ vi.mock('@/auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 
 import { SloDetail } from '../SloDetail'
 import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
+import { OPENED, useDrillLink } from '@/hooks/useDrillLink'
+import { DRILL_PAGES } from '@/routes'
+import { useTimeRange } from '@/contexts/TimeRangeContext'
 import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
 import { CommandPalette } from '@/components/CommandPalette'
 import { Sidebar } from '@/components/layout/Sidebar'
@@ -191,10 +210,12 @@ function Where() {
   goBack = () => navigate(-1)
   goForward = () => navigate(1)
   goTo = to => navigate(to)
-  return <span data-testid="search" data-path={pathname}>{search}</span>
+  return <span data-testid="search" data-path={pathname} data-action={useNavigationType()}>{search}</span>
 }
 const search = () => new URLSearchParams(screen.getByTestId('search').textContent ?? '')
 const path = () => screen.getByTestId('search').getAttribute('data-path')
+/** How the router came to the location it has drawn: PUSH, REPLACE (in place), or POP (Back, Forward). */
+const action = () => screen.getByTestId('search').getAttribute('data-action')
 
 function renderPage(url = '/slos/slo-1') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -260,6 +281,7 @@ beforeEach(() => {
   seriesRefetch.mockClear()
   seriesWire.held = null
   seriesWire.failing = false
+  budgetWire.held = false
   // The drill's own reads: the 15:00 bucket as its bar has it, unless a test says otherwise
   drillApi = stubApi()
   serveDrill(drillApi, {
@@ -666,28 +688,43 @@ describe('the SLO page’s drill-down', () => {
 
 describe('the drill-down and the chat, one panel on the right at a time', () => {
   // The page as the app holds it: with the chat and its ways in (the sidebar's Ask Agent, the command palette's Open
-  // Chat, Ctrl+Shift+C), and the SLO list as the entry before it, so Back says how far it goes. Back and Forward land
-  // `landsIn` ms after they're asked for, as a browser's do; at once with none. `page` is the SLO page, or the page
-  // as App.tsx has it, lazy; `seen` takes whether the chat is open on each render of its context, from the first
+  // Chat, Ctrl+Shift+C), the top bar's range, the drill the URL names held above the pages, and the SLO list as the
+  // entry before it, so Back says how far it goes. Back and Forward land `landsIn` ms after they're asked for, as a
+  // browser's do; at once with none. `page` is the SLO page, or the page as App.tsx has it, lazy; `seen` takes whether
+  // the chat is open on each render of its context, from the first. `entries` and `index` are the history otherwise,
+  // and with `fallback` the pages are under one Suspense, as App.tsx has them, so the router draws a page whose code
+  // isn't in yet once it is, the page before it drawn meanwhile
   function renderWithChat(
-    url = '/slos/slo-1',
-    { landsIn, page = <SloDetail />, seen }: { landsIn?: number; page?: ReactNode; seen?: boolean[] } = {},
+    url: InitialEntry = '/slos/slo-1',
+    {
+      landsIn,
+      page = <SloDetail />,
+      seen,
+      entries = ['/slos', url],
+      index = entries.length - 1,
+      fallback,
+    }: { landsIn?: number; page?: ReactNode; seen?: boolean[]; entries?: InitialEntry[]; index?: number; fallback?: ReactNode } = {},
   ) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const routes = (
+      <Routes>
+        <Route path="/slos" element={<Where />} />
+        <Route path="/slos/:sloId" element={<>{page}<Where /></>} />
+      </Routes>
+    )
     return render(
       <QueryClientProvider client={client}>
         <WriteAccessProvider readOnlyDemo={false} role="operator">
-          <SlowBackRouter initialEntries={['/slos', url]} initialIndex={1} landsIn={landsIn}>
+          <SlowBackRouter initialEntries={entries} initialIndex={index} landsIn={landsIn}>
             <ChatPanelProvider>
+              <DrillLink />
               {seen && <ChatSeen seen={seen} />}
               <SidebarProvider>
+                <TopBarRange />
                 <CommandPalette />
                 <ChatPanelWrapper />
                 <Sidebar showLogout={false} />
-                <Routes>
-                  <Route path="/slos" element={<Where />} />
-                  <Route path="/slos/:sloId" element={<>{page}<Where /></>} />
-                </Routes>
+                {fallback ? <Suspense fallback={fallback}>{routes}</Suspense> : routes}
               </SidebarProvider>
             </ChatPanelProvider>
           </SlowBackRouter>
@@ -697,6 +734,17 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
   }
   function ChatSeen({ seen }: { seen: boolean[] }) {
     seen.push(useChatPanel().isOpen)
+    return null
+  }
+  /** The drill the URL names, held above the pages as App.tsx holds it. */
+  function DrillLink() {
+    useDrillLink(DRILL_PAGES)
+    return null
+  }
+  /** The top bar's time control, as it writes a range: a new entry, with the rest of the URL kept. */
+  let setRange = (_from: string, _to: string) => {}
+  function TopBarRange() {
+    setRange = useTimeRange().setRange
     return null
   }
 
@@ -1079,36 +1127,39 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       expect(path()).toBe('/slos')
     })
 
+    // The chat's ways and the panel's Esc, each at once, so a test can have one in the same act as another move
+    const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement ?? document.body, init)
+    const ctrlShiftC = () => key({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true })
+    const esc = () => key({ key: 'Escape', code: 'Escape' })
+    const paletteInput = () => screen.getByPlaceholderText('Search pages, agents, services and SLOs…')
+    const chatOpeners: Record<string, { ready?: (user: ReturnType<typeof userEvent.setup>) => Promise<void>; now: () => void }> = {
+      'the sidebar’s Ask Agent': {
+        now: () => {
+          askAgent().focus()
+          askAgent().click()
+        },
+      },
+      'the command palette’s Open Chat': {
+        ready: async user => {
+          await user.keyboard('{Control>}k{/Control}')
+          fireEvent.change(paletteInput(), { target: { value: 'Open Chat' } })
+        },
+        now: () => fireEvent.keyDown(paletteInput(), { key: 'Enter', code: 'Enter' }),
+      },
+      'Ctrl+Shift+C': { now: ctrlShiftC },
+    }
+
     describe('and a move or a zoom on its way as the panel closes', () => {
       // The router draws Later's move, or Zoom page to this, in a transition too: a key or a click the window takes
       // before then closes the panel on the page the router has drawn, the move still to come. In one act, React draws
       // nothing in between
-      const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement ?? document.body, init)
-      const ctrlShiftC = () => key({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true })
-      const esc = () => key({ key: 'Escape', code: 'Escape' })
-      const paletteInput = () => screen.getByPlaceholderText('Search pages, agents, services and SLOs…')
-      const chatOpeners: Record<string, { ready?: (user: ReturnType<typeof userEvent.setup>) => Promise<void>; now: () => void }> = {
-        'the sidebar’s Ask Agent': {
-          now: () => {
-            askAgent().focus()
-            askAgent().click()
-          },
-        },
-        'the command palette’s Open Chat': {
-          ready: async user => {
-            await user.keyboard('{Control>}k{/Control}')
-            fireEvent.change(paletteInput(), { target: { value: 'Open Chat' } })
-          },
-          now: () => fireEvent.keyDown(paletteInput(), { key: 'Enter', code: 'Enter' }),
-        },
-        'Ctrl+Shift+C': { now: ctrlShiftC },
-      }
-      /** The panel on 15:00, and its Later, Close and Zoom page to this. */
+      /** The panel on 15:00, and its Earlier, Later, Close and Zoom page to this. */
       async function openPanel() {
         pickWithKeys(4)
         await waitFor(() => expect(drillHeading()).toHaveFocus())
         const panel = within(drillPanel() as HTMLElement)
         return {
+          earlier: panel.getByRole('button', { name: 'Earlier' }),
           later: panel.getByRole('button', { name: 'Later' }),
           close: panel.getByRole('button', { name: 'Close' }),
           zoom: panel.getByRole('button', { name: 'Zoom page to this' }),
@@ -1231,6 +1282,764 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(search().get('from')).toBeNull()
         },
       )
+
+      it('Zoom page to this, then Later before the zoom is drawn: the move goes with the panel, so the page zooms and the panel doesn’t come back on it; Back opens it where it was', async () => {
+        vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        const { zoom, later } = await openPanel()
+        act(() => {
+          zoom.click()
+          later.click()
+        })
+        await landed()
+        expect(search().get('from')).toBe(utc(local(15)))
+        expect(search().get('to')).toBe(utc(local(15, 15)))
+        expect(search().get('drill')).toBeNull()
+        expect(drillPanel()).toBeNull()
+        await act(async () => goBack())
+        await landed()
+        expect(search().get('from')).toBeNull()
+        expect(Date.parse(search().get('dfrom') as string)).toBe(local(15))
+        expect(drillPanel()).not.toBeNull()
+      })
+
+      it.each([['Esc'], ['Close'], ['the sidebar’s Ask Agent'], ['the command palette’s Open Chat'], ['Ctrl+Shift+C']])(
+        'the top bar’s range, then %s before it is drawn: the panel goes for good with the new range kept and no entry gone back, focus lands once the chart is in, and Back goes to the panel on the range before',
+        async how => {
+          const user = userEvent.setup()
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          const opener = chatOpeners[how]
+          await opener?.ready?.(user)
+          const chart = errorsChart()
+          // The new range's series is still on its way once the range is drawn: the Errors card holds its placeholder
+          seriesWire.held = 'now-12h'
+          moves = []
+          act(() => {
+            // A new entry that keeps drill=, drawn in a transition too: a move the panel didn't make
+            setRange('now-12h', 'now')
+            if (how === 'Esc') esc()
+            else if (how === 'Close') close.click()
+            else opener?.now()
+          })
+          const chat = opener != null
+          expect(drillPanel()).toBeNull()
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('to')).toBe('now')
+          expect(search().get('drill')).toBeNull()
+          expect(chatOpen()).toBe(chat)
+          // Close and Esc put focus on the chart, which gives way to its placeholder; the chat puts it in its box
+          expect(moves).toEqual(chat ? straightToTheBox(how) : [chart])
+          await landed()
+          expect(drillPanel()).toBeNull()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('drill')).toBeNull()
+          expect(chatOpen()).toBe(chat)
+          expect(localStorage.getItem('agenttel_chat_open')).toBe(String(chat))
+          act(() => letSeriesIn())
+          // Back on the chart once it's drawn on the new range, as after Zoom page to this; the chat keeps it
+          expect(chat ? question() : errorsChart()).toHaveFocus()
+          expect(moves).toEqual(chat ? straightToTheBox(how) : [chart, errorsChart()])
+          // The entry before the range's is the panel's own, on the page's range before: open there, on its bucket
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBeNull()
+          expect(search().get('drill')).toBe('errors')
+          expect(Date.parse(search().get('dfrom') as string)).toBe(local(15))
+          expect(drillPanel()).not.toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      it.each([['Later'], ['Earlier']])(
+        'the top bar’s range, then %s, then Esc before either is drawn: the move and the close both land on the range’s entry, so the panel goes for good with the new range kept, and Back goes to the panel where it opened, on the range before',
+        async how => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { earlier, later } = await openPanel()
+          act(() => {
+            setRange('now-12h', 'now')
+            ;(how === 'Later' ? later : earlier).click()
+            esc()
+          })
+          expect(drillPanel()).toBeNull()
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('drill')).toBeNull()
+          // Nothing was gone back, so nothing lands
+          await landed()
+          expect(drillPanel()).toBeNull()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('to')).toBe('now')
+          expect(search().get('drill')).toBeNull()
+          expect(errorsChart()).toHaveFocus()
+          // The entry before the range's is the panel's own, on the bucket it opened on and the page's range before
+          await act(async () => goBack())
+          await landed()
+          expect(search().get('from')).toBeNull()
+          expect(search().get('drill')).toBe('errors')
+          expect(Date.parse(search().get('dfrom') as string)).toBe(local(15))
+          expect(drillPanel()).not.toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      it.each([['Esc'], ['Close'], ['the sidebar’s Ask Agent'], ['the command palette’s Open Chat'], ['Ctrl+Shift+C']])(
+        '%s, then the top bar’s range before the close is drawn: the range waits for Back to land and goes on the page without the panel, which never comes back; Back goes to the page on the range before',
+        async how => {
+          const user = userEvent.setup()
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          const opener = chatOpeners[how]
+          await opener?.ready?.(user)
+          const chart = errorsChart()
+          moves = []
+          act(() => {
+            if (how === 'Esc') esc()
+            else if (how === 'Close') close.click()
+            else opener?.now()
+            setRange('now-12h', 'now')
+          })
+          const chat = opener != null
+          expect(drillPanel()).toBeNull()
+          expect(chatOpen()).toBe(chat)
+          // Nothing written over the panel's entry as Back leaves it, where Back would take it off again as it landed
+          expect(search().get('drill')).toBe('errors')
+          expect(search().get('from')).toBeNull()
+          await landed()
+          expect(drillPanel()).toBeNull()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('to')).toBe('now')
+          expect(search().get('drill')).toBeNull()
+          expect(chatOpen()).toBe(chat)
+          expect(localStorage.getItem('agenttel_chat_open')).toBe(String(chat))
+          // Close and Esc put focus on the chart, the chat in its box, and the range leaves it there
+          expect(chat ? question() : errorsChart()).toHaveFocus()
+          expect(moves).toEqual(chat ? straightToTheBox(how) : [chart])
+          // The panel's entry is gone: the one before the range's is the page before it opened, on the range before
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBeNull()
+          expect(search().get('drill')).toBeNull()
+          expect(drillPanel()).toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      it.each([['Esc'], ['Ctrl+Shift+C']])(
+        'a link to the panel, then %s, then the top bar’s range before the close is drawn: the range goes on the link’s entry without the panel, which never comes back; Back goes to the link without it',
+        async how => {
+          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          act(() => {
+            if (how === 'Esc') esc()
+            else ctrlShiftC()
+            setRange('now-12h', 'now')
+          })
+          expect(drillPanel()).toBeNull()
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('drill')).toBeNull()
+          await landed()
+          expect(drillPanel()).toBeNull()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('drill')).toBeNull()
+          expect(chatOpen()).toBe(how === 'Ctrl+Shift+C')
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBeNull()
+          expect(search().get('drill')).toBeNull()
+          expect(drillPanel()).toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+    })
+
+    describe('and the panel held back while its chart’s figures are on their way', () => {
+      // The page draws the panel once its chart has the figures it's on: after the top bar's range has moved, or as a
+      // link to it loads. drill= is in the URL all the while, and the chat opened meanwhile takes it out, as it would
+      // over the panel drawn: the panel coming in later would close the chat again, and take its focus
+      const opened = Object.keys(chatOpeners).map(how => [how])
+
+      /** The chat opened by `how`, at once, and where focus went from there: the panel is to have gone with it. */
+      async function openChat(how: string, user: ReturnType<typeof userEvent.setup>) {
+        const { ready, now } = chatOpeners[how]!
+        await ready?.(user)
+        moves = []
+        act(() => now())
+        expect(chatOpen()).toBe(true)
+        expect(search().get('drill')).toBeNull()
+      }
+      /** The chart's figures come in: no panel comes with them, and the chat keeps itself and its focus. */
+      function figuresIn(how: string) {
+        act(() => letSeriesIn())
+        expect(drillPanel()).toBeNull()
+        expect(chatOpen()).toBe(true)
+        expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+        expect(question()).toHaveFocus()
+        expect(moves).toEqual(straightToTheBox(how))
+      }
+
+      it.each(opened)(
+        'the top bar’s range drawn, then %s: drill= leaves the range’s entry in place, the panel never comes back over the chat, and Back goes to the panel on the range before',
+        async how => {
+          const user = userEvent.setup()
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          // Drawn: the panel waits for the chart's figures on the new range, still in the URL
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('drill')).toBe('errors')
+          expect(drillPanel()).toBeNull()
+          await openChat(how, user)
+          await landed()
+          figuresIn(how)
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('drill')).toBeNull()
+          // The entry before the range's is the panel's own: open there, on its bucket and the range before
+          await act(async () => goBack())
+          await landed()
+          expect(search().get('from')).toBeNull()
+          expect(Date.parse(search().get('dfrom') as string)).toBe(local(15))
+          expect(drillPanel()).not.toBeNull()
+          expect(chatOpen()).toBe(false)
+        },
+      )
+
+      it.each(opened)(
+        'a link to the panel, its chart’s figures on their way as the page loads, then %s: drill= leaves the link’s entry in place, the panel never shows over the chat, and Back leaves the page',
+        async how => {
+          const user = userEvent.setup()
+          // The SLO's own 30 days, the range the page opens on
+          seriesWire.held = 'now-30d'
+          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          expect(search().get('drill')).toBe('errors')
+          expect(drillPanel()).toBeNull()
+          await openChat(how, user)
+          await landed()
+          figuresIn(how)
+          expect(path()).toBe('/slos/slo-1')
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      // Drawn again once the figures are in, the panel isn't opening: it takes focus back only if it had it as it went
+      // and focus is still on the page, where it fell then. A control outside it stands in for the top bar's range
+      // control the range was picked with, which has focus once the pick is made
+      const elsewhere = () => screen.getByRole('link', { name: 'Services' })
+
+      it('the top bar’s range drawn with focus outside the panel: the panel comes back on its bucket and leaves focus there', async () => {
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        pickWithKeys(4)
+        await waitFor(() => expect(drillHeading()).toHaveFocus())
+        act(() => elsewhere().focus())
+        seriesWire.held = 'now-12h'
+        act(() => setRange('now-12h', 'now'))
+        expect(drillPanel()).toBeNull()
+        expect(search().get('drill')).toBe('errors')
+        moves = []
+        act(() => letSeriesIn())
+        expect(drillPanel()).not.toBeNull()
+        expect(elsewhere()).toHaveFocus()
+        await moment(250)
+        expect(elsewhere()).toHaveFocus()
+        expect(moves).toEqual([])
+      })
+
+      it('the top bar’s range drawn with focus in the panel, then put outside it before the figures are in: the panel comes back and leaves focus there', async () => {
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        pickWithKeys(4)
+        await waitFor(() => expect(drillHeading()).toHaveFocus())
+        seriesWire.held = 'now-12h'
+        act(() => setRange('now-12h', 'now'))
+        expect(drillPanel()).toBeNull()
+        expect(document.activeElement).toBe(document.body)
+        act(() => elsewhere().focus())
+        moves = []
+        act(() => letSeriesIn())
+        expect(drillPanel()).not.toBeNull()
+        expect(elsewhere()).toHaveFocus()
+        expect(moves).toEqual([])
+      })
+
+      it('the top bar’s range drawn with focus in the panel, nothing taking it since: the panel comes back with focus on its heading', async () => {
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        pickWithKeys(4)
+        await waitFor(() => expect(drillHeading()).toHaveFocus())
+        seriesWire.held = 'now-12h'
+        act(() => setRange('now-12h', 'now'))
+        expect(drillPanel()).toBeNull()
+        expect(document.activeElement).toBe(document.body)
+        act(() => letSeriesIn())
+        expect(drillHeading()).toHaveFocus()
+        // Closed, in place on the range's entry, and opened again by Back on its own: an open, focus on its heading
+        // wherever focus was
+        act(() => esc())
+        expect(drillPanel()).toBeNull()
+        await landed()
+        act(() => elsewhere().focus())
+        await act(async () => goBack())
+        await landed()
+        expect(search().get('from')).toBeNull()
+        expect(drillPanel()).not.toBeNull()
+        expect(drillHeading()).toHaveFocus()
+      })
+    })
+
+    describe('and the page itself on its way, the panel’s state not in yet', () => {
+      // drill= is in the URL before the SLO page can have the panel at all: as a link to it loads, with the page's code
+      // or the SLO's own read still on the wire, or Back to one with the router still drawing the page before. The app
+      // holds the edge from the URL meanwhile, so the chat opened then closes the drill as its Close would, and the page
+      // coming in has no panel to open over the chat
+      const link = `${drillUrl(local(15), local(15, 15))}&from=now-24h&to=now`
+      const ways = Object.keys(chatOpeners).flatMap(how => [
+        [how, 'docked beside the page', 1440],
+        [how, 'a sheet', 900],
+      ]) as [string, string, number][]
+
+      /** The SLO page as App.tsx has it, lazy: its code comes in when the test lets it. */
+      function lazySloPage() {
+        let letIn = () => {}
+        const Page = lazy(
+          () =>
+            new Promise<{ default: typeof SloDetail }>(resolve => {
+              letIn = () => resolve({ default: SloDetail })
+            }),
+        )
+        return { Page, codeIn: () => act(async () => letIn()) }
+      }
+      /** The chat opened by `how`, at once, and where focus went from there; `seen` from then on. */
+      async function openChat(how: string, user: ReturnType<typeof userEvent.setup>, seen: boolean[]) {
+        const { ready, now } = chatOpeners[how]!
+        await ready?.(user)
+        moves = []
+        act(() => now())
+        expect(chatOpen()).toBe(true)
+        expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+        expect(question()).toHaveFocus()
+        expect(moves).toEqual(straightToTheBox(how))
+        seen.length = 0
+      }
+      /** The page is in: no panel, and the chat, open all the while, keeps its focus past its own 200 ms. */
+      async function pageIn(how: string, seen: boolean[]) {
+        expect(screen.queryByLabelText('Loading the SLO')).not.toBeInTheDocument()
+        expect(errorsChart()).toBeInTheDocument()
+        await moment(250)
+        expect(drillPanel()).toBeNull()
+        expect(chatOpen()).toBe(true)
+        expect(seen).not.toContain(false)
+        expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+        expect(question()).toHaveFocus()
+        expect(moves).toEqual(straightToTheBox(how))
+      }
+      /** drill= out of the link's entry in place, the rest of it kept: no entry pushed, none gone back. */
+      function takenOutInPlace() {
+        expect(path()).toBe('/slos/slo-1')
+        expect(search().get('drill')).toBeNull()
+        expect(search().get('dfrom')).toBeNull()
+        expect(search().get('dto')).toBeNull()
+        expect(search().get('from')).toBe('now-24h')
+        expect(search().get('to')).toBe('now')
+        expect(action()).toBe('REPLACE')
+      }
+
+      it.each(ways)(
+        'the SLO’s own read on its way as a link to the panel loads, then %s: drill= leaves the link’s entry in place, and the page comes in %s with no panel, the chat open with focus in its box; Back leaves the page',
+        async (how, _, width) => {
+          viewport = width
+          const user = userEvent.setup()
+          const seen: boolean[] = []
+          budgetWire.held = true
+          renderWithChat(link, { landsIn: LANDS_IN, seen })
+          expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
+          expect(search().get('drill')).toBe('errors')
+          await openChat(how, user, seen)
+          takenOutInPlace()
+          act(() => letBudgetIn())
+          await pageIn(how, seen)
+          takenOutInPlace()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      it.each(ways)(
+        'the page’s code on its way as a link to the panel loads, then %s: drill= leaves the link’s entry in place, and the page comes in %s with no panel, the chat open with focus in its box; Back leaves the page',
+        async (how, _, width) => {
+          viewport = width
+          const user = userEvent.setup()
+          const seen: boolean[] = []
+          const { Page, codeIn } = lazySloPage()
+          renderWithChat(link, {
+            landsIn: LANDS_IN,
+            seen,
+            page: (
+              <Suspense fallback={<span>Loading...</span>}>
+                <Page />
+              </Suspense>
+            ),
+          })
+          expect(screen.getByText('Loading...')).toBeInTheDocument()
+          expect(search().get('drill')).toBe('errors')
+          await openChat(how, user, seen)
+          takenOutInPlace()
+          await codeIn()
+          await pageIn(how, seen)
+          takenOutInPlace()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      it.each(ways)(
+        'Back from the SLO list to a link’s entry, the page’s code still on its way so the router draws the list, then %s: drill= leaves that entry in place, and the page comes in %s with no panel; Back and Forward go where they went',
+        async (how, _, width) => {
+          viewport = width
+          const user = userEvent.setup()
+          const seen: boolean[] = []
+          const { Page, codeIn } = lazySloPage()
+          renderWithChat(link, {
+            landsIn: LANDS_IN,
+            seen,
+            page: <Page />,
+            entries: ['/slos', link, '/slos'],
+            fallback: <span>Loading...</span>,
+          })
+          await act(async () => goBack())
+          await landed()
+          // The browser is on the link's entry; the router draws the list until the page's code is in
+          expect(path()).toBe('/slos')
+          await openChat(how, user, seen)
+          await codeIn()
+          takenOutInPlace()
+          await pageIn(how, seen)
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+          await act(async () => goForward())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBeNull()
+          expect(drillPanel()).toBeNull()
+          await act(async () => goForward())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      it('Back to a link’s entry, the page’s code in and its SLO’s read on its way, then Ctrl+Shift+C: drill= leaves that entry in place, and Forward and Back keep it out', async () => {
+        const user = userEvent.setup()
+        const seen: boolean[] = []
+        budgetWire.held = true
+        renderWithChat(link, { landsIn: LANDS_IN, seen, entries: ['/slos', link, '/slos'] })
+        await act(async () => goBack())
+        await landed()
+        expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
+        expect(search().get('drill')).toBe('errors')
+        await openChat('Ctrl+Shift+C', user, seen)
+        takenOutInPlace()
+        act(() => letBudgetIn())
+        await pageIn('Ctrl+Shift+C', seen)
+        await act(async () => goForward())
+        await landed()
+        expect(path()).toBe('/slos')
+        await act(async () => goBack())
+        await landed()
+        expect(path()).toBe('/slos/slo-1')
+        expect(search().get('drill')).toBeNull()
+        expect(search().get('from')).toBe('now-24h')
+        expect(drillPanel()).toBeNull()
+      })
+
+      it.each(Object.keys(chatOpeners))(
+        'a reload of the panel’s own entry, the SLO’s read on its way, then %s: back to the entry before, as its Close goes, the chat staying open; Forward opens the panel again',
+        async how => {
+          const user = userEvent.setup()
+          const seen: boolean[] = []
+          budgetWire.held = true
+          const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
+          renderWithChat(own, { landsIn: LANDS_IN, seen, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+          expect(search().get('drill')).toBe('errors')
+          await openChat(how, user, seen)
+          await landed()
+          expect(action()).toBe('POP')
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBeNull()
+          expect(search().get('from')).toBe('now-24h')
+          act(() => letBudgetIn())
+          await pageIn(how, seen)
+          // The entry is there still, with the panel: Forward opens it, as after its own Close
+          await act(async () => goForward())
+          await landed()
+          expect(search().get('drill')).toBe('errors')
+          expect(drillPanel()).not.toBeNull()
+          expect(chatOpen()).toBe(false)
+          await act(async () => goBack())
+          await landed()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      describe('and the page coming in before the router has drawn the chat’s close', () => {
+        // The chat closes the drill on the entry the browser is on, and the router draws that a moment later: Back lands
+        // a moment after it's asked for, and the drill taken out in place, or an entry Forward has landed on, is drawn in a
+        // transition. The page coming in meanwhile (its SLO's own read, its code) draws on the location the router has,
+        // drill= and all: the drill is shut there, so the page opens no panel over the chat
+        const own = (): InitialEntry => ({ pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } })
+        /** The panel's own entry, as a reload of it has it, after the page it opened on and the SLO list. */
+        const reloaded = () => ['/slos', '/slos/slo-1?from=now-24h&to=now', own()]
+        /** No panel, and the chat as its opener left it: open, stored open, focus in its box, never closed since. */
+        function chatKept(how: string, seen: boolean[]) {
+          expect(drillPanel()).toBeNull()
+          expect(chatOpen()).toBe(true)
+          expect(seen).not.toContain(false)
+          expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+          expect(question()).toHaveFocus()
+          expect(moves).toEqual(straightToTheBox(how))
+        }
+        /**
+         * Back lands on the page the panel opened on (on the range `from`), as its Close goes; Forward to the panel's entry
+         * opens it again.
+         */
+        async function backThenForward(how: string, seen: boolean[], from: string | null = 'now-24h') {
+          await landed()
+          expect(action()).toBe('POP')
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBeNull()
+          expect(search().get('from')).toBe(from)
+          await moment(250)
+          chatKept(how, seen)
+          await act(async () => goForward())
+          await landed()
+          expect(search().get('drill')).toBe('errors')
+          expect(drillPanel()).not.toBeNull()
+          expect(chatOpen()).toBe(false)
+        }
+
+        it.each(ways)(
+          'a reload of the panel’s own entry, the SLO’s read on its way, then %s, and the read in before Back lands: the page comes in %s with no panel, the chat open with focus in its box; Back lands as its Close goes, and Forward opens the panel again',
+          async (how, _, width) => {
+            viewport = width
+            const user = userEvent.setup()
+            const seen: boolean[] = []
+            budgetWire.held = true
+            renderWithChat(own(), { landsIn: LANDS_IN, seen, entries: reloaded() })
+            await openChat(how, user, seen)
+            act(() => letBudgetIn())
+            // In, on the panel's entry, Back still on its way
+            expect(errorsChart()).toBeInTheDocument()
+            expect(search().get('drill')).toBe('errors')
+            chatKept(how, seen)
+            await backThenForward(how, seen)
+          },
+        )
+
+        it.each(ways)(
+          'a reload of the panel’s own entry, the page’s code on its way, then %s, and the code in before Back lands: the page comes in %s with no panel, the chat open with focus in its box; Back lands as its Close goes, and Forward opens the panel again',
+          async (how, _, width) => {
+            viewport = width
+            const user = userEvent.setup()
+            const seen: boolean[] = []
+            const { Page, codeIn } = lazySloPage()
+            renderWithChat(own(), {
+              landsIn: LANDS_IN,
+              seen,
+              entries: reloaded(),
+              page: (
+                <Suspense fallback={<span>Loading...</span>}>
+                  <Page />
+                </Suspense>
+              ),
+            })
+            expect(screen.getByText('Loading...')).toBeInTheDocument()
+            await openChat(how, user, seen)
+            await codeIn()
+            expect(errorsChart()).toBeInTheDocument()
+            expect(search().get('drill')).toBe('errors')
+            chatKept(how, seen)
+            await backThenForward(how, seen)
+          },
+        )
+
+        it.each(ways)(
+          'a link to the panel, the SLO’s read on its way, then %s with the read in within the same task, before the router draws drill= taken out: the page comes in %s with no panel, drill= leaves the link’s entry in place, and Back leaves the page',
+          async (how, _, width) => {
+            viewport = width
+            const user = userEvent.setup()
+            const seen: boolean[] = []
+            budgetWire.held = true
+            renderWithChat(link, { landsIn: LANDS_IN, seen })
+            const { ready, now } = chatOpeners[how]!
+            await ready?.(user)
+            moves = []
+            seen.length = 0
+            act(() => {
+              now()
+              letBudgetIn()
+            })
+            takenOutInPlace()
+            chatKept(how, seen)
+            await pageIn(how, seen)
+            takenOutInPlace()
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos')
+          },
+        )
+
+        it.each(ways)(
+          'Forward from the SLO list to the panel’s own entry, the page’s code on its way so the router draws the list, then %s, and the code in before Back lands: the page comes in %s with no panel; Back lands on the list, and Forward opens the panel again',
+          async (how, _, width) => {
+            viewport = width
+            const user = userEvent.setup()
+            const seen: boolean[] = []
+            const { Page, codeIn } = lazySloPage()
+            renderWithChat(own(), {
+              landsIn: LANDS_IN,
+              seen,
+              page: <Page />,
+              entries: ['/slos', own()],
+              index: 0,
+              fallback: <span>Loading...</span>,
+            })
+            await act(async () => goForward())
+            await landed()
+            // The browser is on the panel's entry; the router draws the list until the page's code is in
+            expect(path()).toBe('/slos')
+            await openChat(how, user, seen)
+            await codeIn()
+            expect(path()).toBe('/slos/slo-1')
+            expect(search().get('drill')).toBe('errors')
+            expect(errorsChart()).toBeInTheDocument()
+            chatKept(how, seen)
+            await landed()
+            expect(path()).toBe('/slos')
+            await moment(250)
+            chatKept(how, seen)
+            await act(async () => goForward())
+            await landed()
+            expect(search().get('drill')).toBe('errors')
+            expect(drillPanel()).not.toBeNull()
+            expect(chatOpen()).toBe(false)
+          },
+        )
+
+        it.each(ways)(
+          'the panel closed by Back, then Forward to its entry and %s once Forward has landed, before the router draws it: the page draws it %s with no panel; Back lands as its Close goes, and Forward opens the panel again',
+          async (how, _, width) => {
+            viewport = width
+            const user = userEvent.setup()
+            const seen: boolean[] = []
+            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, seen })
+            pickWithKeys(4)
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+            await act(async () => goBack())
+            await landed()
+            expect(drillPanel()).toBeNull()
+            // Gone as its Close goes: focus back on the chart (the sheet's own return comes a task later)
+            await waitFor(() => expect(errorsChart()).toHaveFocus())
+            const { ready, now } = chatOpeners[how]!
+            await ready?.(user)
+            moves = []
+            await act(async () => {
+              goForward()
+              // Landed: the browser is on the panel's entry, which the router draws once this act lets it
+              await new Promise(resolve => setTimeout(resolve, LANDS_IN + 20))
+              seen.length = 0
+              now()
+            })
+            expect(search().get('drill')).toBe('errors')
+            chatKept(how, seen)
+            await backThenForward(how, seen, null)
+          },
+        )
+      })
+
+      it.each([
+        ['the sidebar’s Ask Agent', 'docked beside the page', 1440],
+        ['the command palette’s Open Chat', 'docked beside the page', 1440],
+        ['Ctrl+Shift+C', 'docked beside the page', 1440],
+        ['the command palette’s Open Chat', 'a sheet', 900],
+        ['Ctrl+Shift+C', 'a sheet', 900],
+      ])(
+        'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it, then %s: the panel %s goes with its page, drill= leaves the new entry in place, and the chat stays open with focus in its box',
+        async (how, _, width) => {
+          viewport = width
+          const user = userEvent.setup()
+          const seen: boolean[] = []
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, seen })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          const { ready, now } = chatOpeners[how]!
+          await ready?.(user)
+          moves = []
+          const there = link.replace('/slos/slo-1?', '/slos/slo-2?')
+          act(() => {
+            goTo(there)
+            now()
+          })
+          seen.length = 0
+          expect(drillPanel()).toBeNull()
+          expect(chatOpen()).toBe(true)
+          expect(path()).toBe('/slos/slo-2')
+          expect(search().get('drill')).toBeNull()
+          expect(search().get('from')).toBe('now-24h')
+          expect(action()).toBe('REPLACE')
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(seen).not.toContain(false)
+          expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+          expect(question()).toHaveFocus()
+          expect(moves).toEqual(straightToTheBox(how))
+          // The entry before is the first SLO's, its panel's own: Back opens that panel, as Back to it always does
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBe('errors')
+          expect(drillPanel()).not.toBeNull()
+        },
+      )
+
+      it('a page that keeps no drill-down, drill= in its URL all the same: the chat opens as it always has, and the URL stays as it is', async () => {
+        const user = userEvent.setup()
+        const list = `/slos?${new URLSearchParams({ drill: 'errors', dfrom: new Date(local(15)).toISOString(), dto: new Date(local(15, 15)).toISOString() })}`
+        renderWithChat(list, { landsIn: LANDS_IN, entries: [list] })
+        await user.click(askAgent())
+        expect(chatOpen()).toBe(true)
+        await waitFor(() => expect(question()).toHaveFocus())
+        expect(path()).toBe('/slos')
+        expect(search().get('drill')).toBe('errors')
+        expect(action()).toBe('POP')
+      })
     })
   })
 })

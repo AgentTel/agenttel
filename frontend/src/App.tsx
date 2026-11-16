@@ -15,11 +15,12 @@ import { PreferencesProvider } from './contexts/PreferencesContext'
 import { ChatPanelProvider } from './contexts/ChatPanelContext'
 import { LLMStatusProvider } from './contexts/LLMStatusContext'
 import { FeedProvider } from './contexts/FeedContext'
+import { useDrillLink } from './hooks/useDrillLink'
 import { extensions } from '@extensions'
 import { Banner } from '@/ui/Banner'
 import { Toasts } from '@/ui/Toasts'
 import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
-import { CORE_ROUTES } from './routes'
+import { CORE_ROUTES, DRILL_PAGES } from './routes'
 
 const NotFound = lazy(() => import('./pages/NotFound').then(m => ({ default: m.NotFound })))
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })))
@@ -44,6 +45,7 @@ export function App() {
       <PreferencesProvider>
         <TimeRangeProvider>
           <ChatPanelProvider>
+            <DrillLink />
             <TooltipProvider>
               <PageScroll />
               <Toasts />
@@ -65,6 +67,16 @@ export function App() {
       </PreferencesProvider>
     </ThemeProvider>
   )
+}
+
+/**
+ * A drill-down the URL names holds the window's right edge from the first paint, so it's held here, above the pages:
+ * until its page has the panel (the page's code or its SLO still on their way), the chat's ways close it as its X would
+ * (useDrillLink).
+ */
+function DrillLink() {
+  useDrillLink(DRILL_PAGES)
+  return null
 }
 
 function AppRoutes() {

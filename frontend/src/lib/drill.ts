@@ -1,7 +1,7 @@
 /**
  * A chart's drill-down: which chart's panel is open and on which buckets, as the URL holds it
- * (?drill=errors&dfrom=…&dto=…), moving it by its own length, the link that shares it, and the
- * rule for when two counts are the same.
+ * (?drill=errors&dfrom=…&dto=…, names the right edge's: see right-edge), moving it by its own
+ * length, the link that shares it, and the rule for when two counts are the same.
  */
 import dayjs from 'dayjs'
 import type { SloInfo, SloSeries } from '@/api/client'
@@ -11,7 +11,7 @@ import { bucketsIn, spansDays } from '@/ui/timeBuckets'
 import { toastDone } from '@/ui/toast'
 import { copyWithToast } from './clipboard'
 import { DATE_FORMAT, LINK_COPIED, LINK_WHAT, datedFormat, type SelectionUnit } from './drillWords'
-import { DRILL_PARAM } from './right-edge'
+import { DRILL_PARAMS, withoutRightEdge } from './right-edge'
 import { absoluteParams, relativeOffset } from './time-range'
 import { tracesPath, type TracesView } from './traces-url'
 
@@ -22,9 +22,6 @@ export interface DrillSelection {
   from: number
   to: number
 }
-
-/** The URL's names for the drill, beside the page's own from and to. The chart's is the right edge's (see right-edge). */
-export const DRILL_PARAMS = { chart: DRILL_PARAM, from: 'dfrom', to: 'dto' } as const
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/
 
@@ -61,7 +58,7 @@ export function writeDrill(params: URLSearchParams, drill: DrillSelection | null
     params.set(DRILL_PARAMS.from, drillTime(drill.from))
     params.set(DRILL_PARAMS.to, drillTime(drill.to))
   } else {
-    for (const name of Object.values(DRILL_PARAMS)) params.delete(name)
+    withoutRightEdge(params)
   }
   return params
 }
