@@ -101,7 +101,7 @@ async def test_the_rate_limit_revision_upgrades_and_downgrades(_pg_storage):
 
 
 async def test_a_database_the_bootstrap_created_goes_back_with_the_downgrade(_pg_storage):
-    """No Alembic there: after `alembic stamp 015`, the downgrade gives an older image the column it reads."""
+    """No Alembic there: after `alembic stamp 016`, the downgrade gives an older image the column it reads."""
     created = next(s for s in _sql(_revision("003_*.py"), "upgrade") if s.startswith("CREATE TABLE tenants"))
     async with _scratch_schema(_pg_storage) as (conn, schema):
         await conn.execute(created)
