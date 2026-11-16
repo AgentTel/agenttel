@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useMatch, useResolvedPath } from 'react-router-dom'
 import { Tooltip } from '../Tooltip'
 import { Count } from '@/ui/Chip'
 import { useSidebar } from './SidebarContext'
@@ -19,6 +19,13 @@ export interface SidebarItemProps {
 export function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot, statusPulse, trailing }: SidebarItemProps) {
   const { collapsed, setMobileOpen } = useSidebar()
 
+  // Whether it's the current page, decided as NavLink decides it for aria-current: its path or under it, or with
+  // `end` its path only. Its look is a string, not NavLink's className function: collapsed, the link is the
+  // tooltip's trigger, and Radix's Slot joins class names as strings, so a function became its own source text
+  // there, every link drawn in both looks at once.
+  const { pathname } = useResolvedPath(to)
+  const current = useMatch({ path: pathname, end: end ?? false }) != null
+
   // The count it draws expanded, when there's one
   const count = badge !== undefined && badge > 0 ? badge : undefined
 
@@ -31,13 +38,11 @@ export function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot
       end={end}
       aria-label={collapsed ? (count === undefined ? label : `${label} ${count}`) : undefined}
       onClick={() => setMobileOpen(false)}
-      className={({ isActive }) =>
-        `group flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
-          isActive
-            ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 font-medium'
-            : 'text-surface-600 hover:text-surface-900 hover:bg-surface-100'
-        } ${collapsed ? 'justify-center' : ''}`
-      }
+      className={`group flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
+        current
+          ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 font-medium'
+          : 'text-surface-600 hover:text-surface-900 hover:bg-surface-100'
+      } ${collapsed ? 'justify-center' : ''}`}
     >
       <span className="shrink-0 w-5 h-5 flex items-center justify-center relative">
         {statusDot && (

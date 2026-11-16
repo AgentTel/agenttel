@@ -17,9 +17,9 @@ vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
 // The core build's places; an installed extension adds its own after SLOs
 vi.mock('@extensions', () => ({ extensions: { navItems: [] } }))
 
-function renderSidebar(props: SidebarProps = { showLogout: false }) {
+function renderSidebar(props: SidebarProps = { showLogout: false }, path = '/settings/llm') {
   render(
-    <MemoryRouter initialEntries={['/settings/llm']}>
+    <MemoryRouter initialEntries={[path]}>
       <SidebarProvider>
         <TooltipProvider>
           <Sidebar {...props} />
@@ -125,6 +125,39 @@ describe('Sidebar', () => {
     localStorage.setItem('agenttel_sidebar_collapsed', 'true')
     const nav = renderSidebar()
     expect(within(nav).getByRole('link', { name: 'Decisions' })).toHaveAttribute('href', '/decisions')
+  })
+
+  // The current page's look and every other place's, as SidebarItem draws them
+  const CURRENT = ['bg-primary-50', 'dark:bg-primary-900/30', 'text-primary-700', 'dark:text-primary-300', 'font-medium']
+  const OTHER = ['text-surface-600', 'hover:text-surface-900', 'hover:bg-surface-100']
+  const lookOf = (link: HTMLElement) => {
+    const has = (names: string[]) => names.every(name => link.classList.contains(name))
+    const hasAny = (names: string[]) => names.some(name => link.classList.contains(name))
+    if (has(CURRENT) && !hasAny(OTHER)) return 'current'
+    if (has(OTHER) && !hasAny(CURRENT)) return 'other'
+    return link.className
+  }
+
+  // Only the current page is drawn as current, collapsed as expanded, and it's the link aria-current names: Home
+  // on its own path only (end), every other place on its path and under it. Collapsed, the link is the tooltip's
+  // trigger, which joins class names as strings, so the look has to be one.
+  it.each([
+    ['expanded', '/', 'false', '/'],
+    ['collapsed', '/', 'true', '/'],
+    ['expanded', '/decisions', 'false', '/decisions'],
+    ['collapsed', '/decisions', 'true', '/decisions'],
+    ['expanded', '/settings/llm', 'false', '/settings'],
+    ['collapsed', '/settings/llm', 'true', '/settings'],
+  ])('draws only the current page as current, %s, on %s', (_, path, collapsed, current) => {
+    localStorage.setItem('agenttel_sidebar_collapsed', collapsed)
+    const nav = renderSidebar({ showLogout: false }, path)
+    const links = within(nav).getAllByRole('link')
+    expect(links.map(link => [link.getAttribute('href'), link.getAttribute('aria-current'), lookOf(link)])).toEqual(
+      links.map(link => {
+        const href = link.getAttribute('href')
+        return href === current ? [href, 'page', 'current'] : [href, null, 'other']
+      }),
+    )
   })
 
   // Its rows are its children: the places, Settings, Ask Agent, then the footer when it has something in it
