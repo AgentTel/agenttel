@@ -87,6 +87,22 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
     expect(seen.chat.context).toEqual({ page: 'slos' })
   })
 
+  it('the chat opening in place of the panel says so, for its focus; opened with nothing to close, it does not', () => {
+    const { seen } = setup({ shown: true })
+    expect(seen.chat.handoff).toBe(false)
+    act(() => seen.chat.open())
+    expect(seen.chat.handoff).toBe(true)
+    // Opened again while open: still the opening it was
+    act(() => seen.chat.open())
+    expect(seen.chat.handoff).toBe(true)
+    act(() => seen.chat.close())
+    expect(seen.chat.handoff).toBe(false)
+    act(() => seen.show(false))
+    act(() => seen.chat.open())
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(false)
+  })
+
   it('the chat opened again before the panel has gone closes it no second time', () => {
     // In a browser the panel goes a moment later, as Back does: a second close would go back a second entry
     const { seen, close } = setup({ shown: true })

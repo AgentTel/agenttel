@@ -80,11 +80,26 @@ describe('ChatPanel focus', () => {
     vi.useRealTimers()
   })
 
-  const panel = (isOpen: boolean) => (
+  const panel = (isOpen: boolean, handoff?: boolean) => (
     <MemoryRouter>
-      <ChatPanel isOpen={isOpen} onClose={() => {}} />
+      <ChatPanel isOpen={isOpen} handoff={handoff} onClose={() => {}} />
     </MemoryRouter>
   )
+
+  it('opened in place of another panel at the edge, puts focus in its question box at once, and only once', () => {
+    vi.useFakeTimers()
+    Element.prototype.scrollIntoView = () => {}
+    const { rerender } = render(panel(false))
+    const moves: Element[] = []
+    const onFocusIn = (e: FocusEvent) => moves.push(e.target as Element)
+    document.addEventListener('focusin', onFocusIn)
+    rerender(panel(true, true))
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box).toHaveFocus()
+    act(() => vi.advanceTimersByTime(250))
+    expect(moves).toEqual([box])
+    document.removeEventListener('focusin', onFocusIn)
+  })
 
   it('puts focus in its question box 200 ms after it opens', () => {
     vi.useFakeTimers()

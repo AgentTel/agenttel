@@ -23,6 +23,12 @@ export interface ChatPanelProps {
    * of where it was.
    */
   slide?: boolean
+  /**
+   * Opened in place of another panel at the same edge, which has just closed for it (a chart's drill-down): focus goes
+   * to the question box at once, as that panel goes, not 200 ms later. It can't wait in that panel, which is gone, or on
+   * the page's body, and the panel doesn't send it back to its chart on the way.
+   */
+  handoff?: boolean
   onClose: () => void
   context?: ChatPanelContext
   className?: string
@@ -38,7 +44,7 @@ function getContextLabel(context?: ChatPanelContext): string {
   return 'General'
 }
 
-export function ChatPanel({ isOpen, slide = true, onClose, context, className = '' }: ChatPanelProps) {
+export function ChatPanel({ isOpen, slide = true, handoff = false, onClose, context, className = '' }: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
   const navigate = useNavigate()
@@ -53,12 +59,18 @@ export function ChatPanel({ isOpen, slide = true, onClose, context, className = 
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  // Not once it has closed again: a drill-down opening as the page loads closes it, and focus would go to a box off screen
+  // In place of another panel, at once: an effect, not a layout effect, so a dialog's focus trap in that panel has let
+  // go of focus first. Otherwise 200 ms after it opens, and not once it has closed again: a drill-down opening as the page
+  // loads closes it, and focus would go to a box off screen
   useEffect(() => {
     if (!isOpen) return
+    if (handoff) {
+      inputRef.current?.focus({ preventScroll: true })
+      return
+    }
     const timer = setTimeout(() => inputRef.current?.focus(), 200)
     return () => clearTimeout(timer)
-  }, [isOpen])
+  }, [isOpen, handoff])
 
   const handleSend = useCallback(() => {
     const trimmed = input.trim()

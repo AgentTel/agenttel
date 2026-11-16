@@ -715,10 +715,14 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       await user.keyboard('{Control>}k{/Control}')
       // Its words in one go, not a key at a time: each key filters the whole list again
       fireEvent.change(screen.getByPlaceholderText('Search pages, agents, services and SLOs…'), { target: { value: 'Open Chat' } })
+      // Where focus goes from the key that opens the chat
+      moves = []
       await user.keyboard('{Enter}')
     },
     'Ctrl+Shift+C': user => user.keyboard('{Control>}{Shift>}C{/Shift}{/Control}'),
   }
+  /** Where focus goes from the opener's click or key on: the question box, after Ask Agent itself for a click there. */
+  const straightToTheBox = (opener: string) => (opener === 'the sidebar’s Ask Agent' ? [askAgent(), question()] : [question()])
 
   // Where focus goes, in order
   let moves: Element[] = []
@@ -742,7 +746,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     // The sheet is a dialog over the dimmed page, so the sidebar can't be reached while it's open
     ['the command palette’s Open Chat', 'a sheet', 900],
     ['Ctrl+Shift+C', 'a sheet', 900],
-  ])('%s closes the panel %s as its Close does, then the chat opens with focus in its question box', async (opener, _, width) => {
+  ])('%s closes the panel %s as its Close does, and the chat opens with focus straight in its question box', async (opener, _, width) => {
     viewport = width
     const user = userEvent.setup()
     renderWithChat()
@@ -751,6 +755,11 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     expect(drillHeading()).toHaveFocus()
     expect(search().get('drill')).toBe('errors')
     expect(chatOpen()).toBe(false)
+    // What the chart's live region says from now on
+    const region = errorsChart().querySelector('[aria-live]') as HTMLElement
+    const said: string[] = []
+    const listen = new MutationObserver(() => said.push(region.textContent ?? ''))
+    listen.observe(region, { childList: true, characterData: true, subtree: true })
     moves = []
     await openers[opener]!(user)
     expect(drillPanel()).toBeNull()
@@ -760,14 +769,38 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     expect(chatOpen()).toBe(true)
     // It slides in, as it always has: the panel has already gone
     expect(chatRoot()).toHaveClass('transition-transform')
-    // Focus back on the chart, as Close puts it, then the chat's own, 200 ms after it opens
-    await waitFor(() => expect(question()).toHaveFocus())
-    expect(moves).toContain(errorsChart())
-    expect(moves.at(-1)).toBe(question())
-    expect(chatOpen()).toBe(true)
+    // At once, with no stop on the chart (its tooltip, the bucket read out again) or the page on the way
+    expect(question()).toHaveFocus()
+    expect(moves).toEqual(straightToTheBox(opener))
+    // Nor after: not the chat's 200 ms, nor the sheet handing focus back to the chart once it has gone
+    await moment(250)
+    expect(question()).toHaveFocus()
+    expect(moves).toEqual(straightToTheBox(opener))
+    listen.disconnect()
+    expect(said).toEqual([])
     // Back leaves the page
     await act(async () => goBack())
     expect(path()).toBe('/slos')
+  })
+
+  it.each([
+    ['Close', 'docked beside the page', 1440],
+    ['Esc', 'docked beside the page', 1440],
+    ['Close', 'a sheet', 900],
+    ['Esc', 'a sheet', 900],
+  ])('its own %s, %s with the chat beside it, still puts focus back on the chart', async (how, _, width) => {
+    viewport = width
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    moves = []
+    if (how === 'Close') await user.click(within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' }))
+    else await user.keyboard('{Escape}')
+    await waitFor(() => expect(errorsChart()).toHaveFocus())
+    expect(drillPanel()).toBeNull()
+    expect(chatOpen()).toBe(false)
+    expect(moves.at(-1)).toBe(errorsChart())
   })
 
   it.each([
@@ -988,9 +1021,10 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       ['the sidebar’s Ask Agent', 'docked beside the page', 1440],
       ['Ctrl+Shift+C', 'docked beside the page', 1440],
       // With focus in the sheet, which holds it: the chat's focus would go back into the sheet while it's still there
+      ['the command palette’s Open Chat', 'docked beside the page', 1440],
       ['the command palette’s Open Chat', 'a sheet', 900],
       ['Ctrl+Shift+C', 'a sheet', 900],
-    ])('%s closes the panel %s at once, and focus ends in the question box', async (opener, _, width) => {
+    ])('%s closes the panel %s at once, and focus goes straight to the question box', async (opener, _, width) => {
       viewport = width
       const user = userEvent.setup()
       renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
@@ -998,16 +1032,17 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       await waitFor(() => expect(drillHeading()).toHaveFocus())
       moves = []
       await openers[opener]!(user)
-      // Gone in the render the chat opens in; the URL follows when Back lands
+      // Gone in the render the chat opens in, focus in its box; the URL follows when Back lands
       expect(drillPanel()).toBeNull()
       expect(chatOpen()).toBe(true)
+      expect(question()).toHaveFocus()
+      expect(moves).toEqual(straightToTheBox(opener))
       expect(search().get('drill')).toBe('errors')
       await landed()
       expect(search().get('drill')).toBeNull()
       expect(path()).toBe('/slos/slo-1')
-      await waitFor(() => expect(question()).toHaveFocus())
-      expect(moves).toContain(errorsChart())
-      expect(moves.at(-1)).toBe(question())
+      expect(question()).toHaveFocus()
+      expect(moves).toEqual(straightToTheBox(opener))
       await act(async () => goBack())
       await landed()
       expect(path()).toBe('/slos')
@@ -1102,6 +1137,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(Date.parse(search().get('dfrom') as string)).toBe(local(15, 15))
         expect(drillPanel()).toBeNull()
         expect(chatOpen()).toBe(true)
+        expect(moves).toEqual(straightToTheBox(opener))
         await landed()
         expect(drillPanel()).toBeNull()
         expect(search().get('drill')).toBeNull()
@@ -1109,6 +1145,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(chatOpen()).toBe(true)
         expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
         expect(question()).toHaveFocus()
+        expect(moves).toEqual(straightToTheBox(opener))
         await act(async () => goBack())
         await landed()
         expect(path()).toBe('/slos')
@@ -1186,6 +1223,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           act(() => letSeriesIn())
           // Esc puts focus on the chart, once it's drawn on the new range, as Zoom page to this does; the chat keeps it
           expect(how === 'Esc' ? errorsChart() : question()).toHaveFocus()
+          if (how === 'Ctrl+Shift+C') expect(moves).toEqual(straightToTheBox(how))
           await act(async () => goBack())
           await landed()
           expect(path()).toBe('/slos/slo-1')

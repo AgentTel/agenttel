@@ -61,6 +61,21 @@ export function DrillPanel(props: DrillPanelProps) {
   return props.docked ? <DockedPanel {...props} /> : <SheetPanel {...props} />
 }
 
+/**
+ * The chat opens at the same edge, over the panel: opening the panel closes it, and opening it closes the panel as Close
+ * does, but for focus, which the chat puts straight in its question box: not back on the chart on the way (its tooltip,
+ * the bucket read out again), and not on the page as the panel goes. True once the chat has closed it.
+ */
+function useChatHandOff(onClose: () => void): { readonly current: boolean } {
+  const handedOff = useRef(false)
+  const handOff = useCallback(() => {
+    handedOff.current = true
+    onClose()
+  }, [onClose])
+  useRightPanel(handOff)
+  return handedOff
+}
+
 /** The panel's name, for the landmark or the dialog: "Errors, 12 Nov 14:30 – 14:45". */
 function panelLabel({ chart, when, inProgress }: DrillPanelProps): string {
   return `${chart}, ${when}${inProgress ? ` · ${IN_PROGRESS}` : ''}`
@@ -88,8 +103,7 @@ function DockedPanel(props: DrillPanelProps) {
     onClose()
   }, [onClose])
 
-  // The chat opens at the same edge, over the panel: opening this closes it, and opening it closes this as Close does
-  useRightPanel(dismiss)
+  const handedOff = useChatHandOff(onClose)
 
   // Esc closes it from anywhere on the page, unless something nearer took the key: a menu, a dialog,
   // the toasts with focus in them, or the chart dropping a range being picked
@@ -103,15 +117,16 @@ function DockedPanel(props: DrillPanelProps) {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [dismiss])
 
-  // Closed another way (Back) with focus inside: focus goes back to the chart, not to the page's top.
-  // A layout effect, so the panel is still in the page when this runs.
+  // Closed another way (Back) with focus inside: focus goes back to the chart, not to the page's top; closed by the
+  // chat opening, it's the chat's. A layout effect, so the panel is still in the page when this runs.
   useLayoutEffect(() => {
     const el = panel.current
     const latest = back
+    const chat = handedOff
     return () => {
-      if (el?.contains(document.activeElement)) latest.current()?.focus()
+      if (!chat.current && el?.contains(document.activeElement)) latest.current()?.focus()
     }
-  }, [])
+  }, [handedOff])
 
   return (
     <aside
@@ -132,9 +147,7 @@ function SheetPanel(props: DrillPanelProps) {
   const { onClose, returnFocus } = props
   const heading = useRef<HTMLHeadingElement>(null)
   const swipe = useRef<{ id: number; y: number } | null>(null)
-
-  // As docked: opening this closes the chat, and opening the chat closes this as Close does, focus back on the chart
-  useRightPanel(onClose)
+  const handedOff = useChatHandOff(onClose)
 
   // Touch only: a mouse drag over the header selects its words
   const onPointerDown = (e: ReactPointerEvent) => {
@@ -162,7 +175,8 @@ function SheetPanel(props: DrillPanelProps) {
           }}
           onCloseAutoFocus={e => {
             e.preventDefault()
-            returnFocus()?.focus()
+            // Back on the chart, unless the chat opening closed it: focus is in its question box
+            if (!handedOff.current) returnFocus()?.focus()
           }}
           className="fixed inset-x-0 bottom-0 z-50 flex h-[90dvh] flex-col overflow-hidden rounded-t-2xl border border-line bg-surface pb-[env(safe-area-inset-bottom)] text-text shadow-pop focus:outline-none"
         >
