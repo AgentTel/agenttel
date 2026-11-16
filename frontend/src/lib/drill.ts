@@ -7,7 +7,7 @@ import dayjs from 'dayjs'
 import type { SloInfo, SloSeries } from '@/api/client'
 import type { ChartPin, DrillListCut, DrillRequestPage, DrillTraces, DrillTracesLink } from '@/api/drill'
 import type { ChartBucket } from '@/ui/timeBuckets'
-import { bucketsIn, spansDays } from '@/ui/timeBuckets'
+import { bucketsIn, clockEnds } from '@/ui/timeBuckets'
 import { toastDone } from '@/ui/toast'
 import { copyWithToast } from './clipboard'
 import { DATE_FORMAT, LINK_COPIED, LINK_WHAT, datedFormat, type SelectionUnit } from './drillWords'
@@ -303,10 +303,13 @@ export function dateText(t: number): string {
   return dayjs(t).format(DATE_FORMAT)
 }
 
-/** Both ends of a span in a section's words: "14:30" and "15:45", or each with its date when they span days. */
+/**
+ * Both ends of a span in a section's words, by the one helper every span with times is written by (clockEnds): "14:30"
+ * and "15:45", "23:30" and "00:00", or each with its date when the end is on a later day, "12 Nov 23:30" and "13 Nov
+ * 00:45".
+ */
 export function spanEnds(from: number, to: number): [string, string] {
-  const withDate = spansDays(from, to)
-  return [clockText(from, { withDate }), clockText(to, { withDate })]
+  return clockEnds(from, to, 'HH:mm', { clockOnly: true })
 }
 
 /**

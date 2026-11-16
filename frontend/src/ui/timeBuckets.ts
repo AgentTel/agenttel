@@ -20,16 +20,16 @@ export function toMs(t: TimeInput): number {
 const clock = (bucketMs: number) => (bucketMs < MINUTE ? 'HH:mm:ss' : 'HH:mm')
 
 /**
- * A bucket as the tooltip gives it: "12 Nov 14:30 – 14:45", or a whole local day's: "12 Nov". One of a day or more
- * that isn't whole local days, as the series' days are UTC's, by both its ends: "6 Nov 05:30 – 7 Nov 05:30".
- * `together` keeps day, month and time on one line, as the drill's words do (datedFormat); the tooltip's are spaced
- * as they always were.
+ * A bucket as the tooltip gives it: "12 Nov 14:30 – 14:45", or a whole local day's: "12 Nov" (wholeDays). Otherwise by
+ * its times, as every span is (clockSpan): one running past local midnight with its end's date, "12 Nov 23:30 – 13 Nov
+ * 00:30", one ending at it in the short form, "12 Nov 23:45 – 00:00", and one of a day or more that isn't whole local
+ * days, as the series' days are UTC's, "6 Nov 05:30 – 7 Nov 05:30". `together` keeps day, month and time on one line,
+ * as the drill's words do (datedFormat); the tooltip's are spaced as they always were.
  */
 export function formatBucket(t: number, bucketMs: number, { together = false }: { together?: boolean } = {}): string {
   const fmt = clock(bucketMs)
   const dated = together ? datedFormat(fmt) : `D MMM ${fmt}`
-  if (bucketMs >= DAY) return wholeDays(t, t + bucketMs, together ? DATE_FORMAT : 'D MMM') ?? clockSpan(t, t + bucketMs, fmt, dated)
-  return `${dayjs(t).format(dated)} – ${dayjs(t + bucketMs).format(fmt)}`
+  return wholeDays(t, t + bucketMs, together ? DATE_FORMAT : 'D MMM') ?? clockSpan(t, t + bucketMs, fmt, { dated })
 }
 
 /** One bucket a reader can pick. */
@@ -162,13 +162,34 @@ export function wholeDays(from: number, to: number, date = DATE_FORMAT): string 
   return days && daySpan(days[0], days[1], date)
 }
 
+/** How a span's ends are written by their times (clockEnds). */
+interface ClockForm {
+  /** The format of a time with its date: kept together, as the drill's words are, unless the tooltip's is given. */
+  dated?: string
+  /**
+   * The clock times alone say which day, as on a chart of a day or in a section of the panel: no date unless the end
+   * needs one.
+   */
+  clockOnly?: boolean
+}
+
 /**
- * A span by its times, the end's date only when it's on another day: "12 Nov 14:15 – 15:00",
- * "6 Nov 05:30 – 8 Nov 05:30". `dated` is the format of a time with its date: kept together, as the drill's words
- * are, unless the tooltip's is given.
+ * A span's two ends by their times, the one helper every span with times is written by: the start with its date, and
+ * the end with its own only when it's on a later local date than the start, "12 Nov 14:15" and "15:00", "12 Nov
+ * 18:30" and "13 Nov 00:30". An end exactly at midnight closes the start's day, so it keeps the short form, "12 Nov
+ * 23:45" and "00:00" (spansDays). Where the clock times alone say which day (`clockOnly`), the start has its date only
+ * when the end does: "14:15" and "15:00", "23:45" and "00:00", "12 Nov 22:00" and "13 Nov 02:00". `fmt` is the
+ * clock's format.
  */
-function clockSpan(from: number, to: number, fmt: string, dated = datedFormat(fmt)): string {
-  return `${dayjs(from).format(dated)} – ${dayjs(to).format(spansDays(from, to) ? dated : fmt)}`
+export function clockEnds(from: number, to: number, fmt = 'HH:mm', form: ClockForm = {}): [string, string] {
+  const { dated = datedFormat(fmt), clockOnly = false } = form
+  const later = spansDays(from, to)
+  return [dayjs(from).format(later || !clockOnly ? dated : fmt), dayjs(to).format(later ? dated : fmt)]
+}
+
+/** A span by its times (clockEnds), with an en dash: "12 Nov 18:30 – 13 Nov 00:30", "12 Nov 23:45 – 00:00". */
+function clockSpan(from: number, to: number, fmt: string, form: ClockForm = {}): string {
+  return clockEnds(from, to, fmt, form).join(' – ')
 }
 
 /** Where a range of buckets ends in its words: a bucket's own end, or a reading's time. */
@@ -217,17 +238,15 @@ export function selectionLength(from: number, to: number, bucketMs: number): str
  * panel's header gives it: "13 Nov 16:00 – 20:00 · 4 h", "13 Nov 22:00 – 14 Nov 02:00 · 4 h" (spanText, which
  * selectionText is for whole buckets), as are days on any chart, and whole local days whatever the buckets' size:
  * "6 – 7 Nov · 2 days", "11 – 12 Nov · 2 days". Longer than a day less its first bucket, which starts up to a step
- * before the range asked for: a Last 24 hours chart is a day and part of a bucket, and keeps its clock times.
+ * before the range asked for: a Last 24 hours chart is a day and part of a bucket, and keeps its clock times, dated
+ * only past midnight (clockSpan's clockOnly): "14:15 – 15:00", "13 Nov 22:00 – 14 Nov 02:00".
  */
 export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: number, readings?: boolean, chartMs = 0): string {
   const end = endOf(last, readings)
-  const fmt = clock(bucketMs)
   const span =
     chartMs - bucketMs > DAY || (bucketMs >= DAY && !readings) || (!readings && dayEnds(first.from, end) != null)
       ? spanText(first, last, bucketMs, readings)
-      : spansDays(first.from, end)
-        ? `${dayjs(first.from).format(datedFormat(fmt))} – ${dayjs(end).format(datedFormat(fmt))}`
-        : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
+      : clockSpan(first.from, end, clock(bucketMs), { clockOnly: true })
   const length = lengthWords(end - first.from)
   return length ? `${span} ${afterEnds(length)}` : span
 }

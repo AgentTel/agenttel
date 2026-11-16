@@ -246,7 +246,8 @@ export function Changes({ changes, unit }: { changes: DrillChanges; unit: Select
             ) : (
               <TimedRow key={`c-${row.id}`} time={time(row.at)} dateTime={new Date(row.at).toISOString()}>
                 <b className="font-medium text-text">{CORRECTION}</b>
-                {correctionUntil(clockText(row.end, { day: selectionFrom }), row.reason)}
+                {/* Its end against its own start, as every span's (spanEnds): dated only on a later local day, "00:00" at midnight */}
+                {correctionUntil(spanEnds(row.at, row.end)[1], row.reason)}
               </TimedRow>
             ),
           )}

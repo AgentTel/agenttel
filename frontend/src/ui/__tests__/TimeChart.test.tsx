@@ -1742,3 +1742,82 @@ describe.each<{ zone: string; when: string; whole: Picked; timed: Picked }>([
     expect(words(timed)).toEqual({ live: span, band: `${span} ·\u00a0${length}`, header: `${span} ·\u00a0${length}` })
   })
 })
+
+/**
+ * One helper for every span with times (clockEnds): an end on a later local date than its start carries its date, and
+ * an end exactly at midnight keeps the short form. A bucket under a day running past local midnight, or ending at it,
+ * from the series' UTC steps or from the time a chart asked for, in each zone: the tooltip's date line, spaced as it
+ * always is, and the chart's live region on it and the panel's header, kept together.
+ */
+type Spanned = [start: number, step: number, tooltip: string]
+describe.each<{ zone: string; when: string; past: Spanned[]; atMidnight: Spanned[] }>([
+  {
+    zone: 'UTC', when: 'a chart from the time it asked for',
+    past: [[Date.UTC(2026, 10, 12, 23, 50), Q, '12 Nov 23:50 – 13 Nov 00:05']],
+    atMidnight: [[Date.UTC(2026, 10, 12, 23, 45), Q, '12 Nov 23:45 – 00:00']],
+  },
+  {
+    zone: 'Europe/London', when: 'across 25 Oct, and in winter',
+    // 6 hours from 18:00 UTC: 19:00 to 01:00 in summer time, 18:00 to midnight in winter
+    past: [[Date.UTC(2026, 9, 24, 18), 6 * H, '24 Oct 19:00 – 25 Oct 01:00']],
+    atMidnight: [[Date.UTC(2026, 10, 12, 18), 6 * H, '12 Nov 18:00 – 00:00']],
+  },
+  {
+    zone: 'Asia/Kolkata', when: '+05:30',
+    past: [
+      [Date.UTC(2026, 10, 12, 18), H, '12 Nov 23:30 – 13 Nov 00:30'],
+      [Date.UTC(2026, 10, 12, 18), 6 * H, '12 Nov 23:30 – 13 Nov 05:30'],
+      // 6 hours from the time a chart asked for
+      [Date.UTC(2026, 10, 12, 13), 6 * H, '12 Nov 18:30 – 13 Nov 00:30'],
+    ],
+    atMidnight: [[Date.UTC(2026, 10, 12, 18, 15), Q, '12 Nov 23:45 – 00:00']],
+  },
+  {
+    zone: 'America/St_Johns', when: 'either side of 1 Nov',
+    // An hour from 02:00 UTC is 23:30 to 00:30 at -02:30, and from 03:00 UTC at -03:30
+    past: [
+      [Date.UTC(2026, 10, 1, 2), H, '31 Oct 23:30 – 1 Nov 00:30'],
+      [Date.UTC(2026, 10, 2, 3), H, '1 Nov 23:30 – 2 Nov 00:30'],
+    ],
+    atMidnight: [[Date.UTC(2026, 10, 2, 3, 15), Q, '1 Nov 23:45 – 00:00']],
+  },
+  {
+    zone: 'America/New_York', when: 'across 1 Nov, and in winter',
+    // 6 hours from midnight UTC: 20:00 in summer time to 01:00 in winter time, then 19:00 to 01:00
+    past: [
+      [Date.UTC(2026, 10, 1), 6 * H, '31 Oct 20:00 – 1 Nov 01:00'],
+      [Date.UTC(2026, 10, 12), 6 * H, '11 Nov 19:00 – 12 Nov 01:00'],
+    ],
+    atMidnight: [[Date.UTC(2026, 10, 12, 4), H, '11 Nov 23:00 – 00:00']],
+  },
+])('a bucket under a day past local midnight, read in $zone, $when', ({ zone, past, atMidnight }) => {
+  inZone(zone)
+  /** A bucket's words: the tooltip's date line on its chart, the chart's live region on it, and the panel's header. */
+  const words = ([start, step]: Spanned) => {
+    const option = build({ series: [{ name: 'Errors', points: [[start, 5]] }], from: start, to: start + step, bucketMs: step, now: start + 2 * step })
+    const html: string = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'Errors', value: [start, 5], color: PALETTE.accent, axisValue: start }])
+    const [bucket] = chartBuckets({ series: [], from: start, to: start + step, bucketMs: step })
+    return {
+      tooltip: /^<div[^>]*>([^<]*)<\/div>/.exec(html)?.[1],
+      formatted: formatBucket(start, step),
+      live: spanText(bucket!, bucket!, step),
+      header: selectionText(start, start + step, step),
+    }
+  }
+  /** The drill's words keep each date and time together, the en dash's spaces left to break. */
+  const together = (tooltip: string) => tooltip.split(' – ').map(end => end.replace(/ /g, '\u00a0')).join(' – ')
+
+  it('gives the end its date when it runs past midnight', () => {
+    for (const bucket of past) {
+      const tooltip = bucket[2]
+      expect(words(bucket)).toEqual({ tooltip, formatted: tooltip, live: together(tooltip), header: together(tooltip) })
+    }
+  })
+
+  it('keeps the short form for an end exactly at midnight', () => {
+    for (const bucket of atMidnight) {
+      const tooltip = bucket[2]
+      expect(words(bucket)).toEqual({ tooltip, formatted: tooltip, live: together(tooltip), header: together(tooltip) })
+    }
+  })
+})

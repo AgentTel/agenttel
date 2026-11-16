@@ -3894,3 +3894,90 @@ describe('every end by one rule', () => {
     })
   })
 })
+
+/**
+ * One helper for every span with times: an end on a later local date than its start carries its date, and an end
+ * exactly at midnight keeps the short form, run C's "18:00 – 00:00". A bucket under a day picked, in the panel's
+ * heading, its name and its live region; and a correction's end in What changed.
+ */
+describe('a bucket past local midnight, by one helper', () => {
+  /** A chart of `step` seconds read long after its last bucket, and the panel moved onto one of them. */
+  const picked = (step: number, from: number) => {
+    const series = chartSeries({ from: iso(Date.UTC(2026, 10, 5)), step_seconds: step, resolution_seconds: 60, as_of: iso(Date.UTC(2026, 11, 1)), buckets: [] })
+    const { move } = open({ series, from: from - step * 1000, to: from })
+    move({ series, from, to: from + step * 1000 })
+    return [panelHeading(), panel().getAttribute('aria-label'), panel().querySelector('[aria-live]')?.textContent]
+  }
+
+  describe('in Asia/Kolkata', () => {
+    inZone('Asia/Kolkata')
+
+    it('heads the hour from 23:30 with its end’s date', () => {
+      expect(picked(3600, Date.UTC(2026, 10, 12, 18))).toEqual([
+        '12\u00a0Nov\u00a023:30 – 13\u00a0Nov\u00a000:30',
+        'Errors, 12\u00a0Nov\u00a023:30 – 13\u00a0Nov\u00a000:30',
+        expect.stringMatching(/^12\u00a0Nov\u00a023:30 – 13\u00a0Nov\u00a000:30/),
+      ])
+    })
+
+    it('heads the quarter hour to midnight in the short form', () => {
+      expect(picked(900, Date.UTC(2026, 10, 12, 18, 15))).toEqual([
+        '12\u00a0Nov\u00a023:45 – 00:00',
+        'Errors, 12\u00a0Nov\u00a023:45 – 00:00',
+        expect.stringMatching(/^12\u00a0Nov\u00a023:45 – 00:00/),
+      ])
+    })
+  })
+
+  describe('in UTC', () => {
+    inZone('UTC')
+
+    it('keeps the short form for the 6 hours to midnight, as the header of a range to it', () => {
+      expect(picked(21_600, Date.UTC(2026, 10, 12, 18))).toEqual([
+        '12\u00a0Nov\u00a018:00 – 00:00',
+        'Errors, 12\u00a0Nov\u00a018:00 – 00:00',
+        expect.stringMatching(/^12\u00a0Nov\u00a018:00 – 00:00/),
+      ])
+    })
+  })
+
+  /**
+   * A correction in What changed is a span too: its row's time is its start, and the end after "until" is dated
+   * against that start, not against the selection's day. Built from the reader's own days, in whatever zone the tests
+   * run: no clocks change between 10 and 13 Nov in the zones the gates use.
+   */
+  describe('a correction’s end in What changed', () => {
+    /** What changed over [from, to) with corrections over these spans: its line on deploys, then its rows. */
+    const changedWith = async (from: number, to: number, ...spans: [number, number][]) => {
+      const corrections = spans.map(([start, end], i) => ({ ...OUTAGE_CORRECTION, id: `cw-${i + 1}`, start: iso(start), end: iso(end) }))
+      serveDrill(api, { [from]: { breakdown: breakdown(), corrections } })
+      open({ series: chartSeries({ to: iso(at(14, 0)), as_of: iso(at(14, 0)) }), from, to })
+      const changes = await findRegion('What changed')
+      await within(changes).findByRole('list')
+      return [within(changes).getByText(/^No deploys /).textContent, ...timedRows('What changed')]
+    }
+    const until = (to: string) => `Correction until ${to}: payment-gateway outage. Left out of the budget and burn-rate alerts.`
+
+    it('dates an end on a later day than its own start, and leaves one on its start’s day without', async () => {
+      expect(await changedWith(at(12, 0), at(12, 0, 15), [at(11, 10), at(11, 23, 30)], [at(11, 23, 30), at(12, 0, 30)])).toEqual([
+        'No deploys from 11\u00a0Nov\u00a023:00 to 12\u00a0Nov\u00a000:15.',
+        `11\u00a0Nov\u00a010:00 | ${until('23:30')}`,
+        `11\u00a0Nov\u00a023:30 | ${until('12\u00a0Nov\u00a000:30')}`,
+      ])
+    })
+
+    it('dates an end two days after its start, on the selection’s own day', async () => {
+      expect(await changedWith(at(12, 22), at(12, 22, 15), [at(10, 8), at(12, 23, 30)])).toEqual([
+        'No deploys from 21:00 to 22:15.',
+        `10\u00a0Nov\u00a008:00 | ${until('12\u00a0Nov\u00a023:30')}`,
+      ])
+    })
+
+    it('gives an end exactly at midnight in the short form, as the section’s own line does', async () => {
+      expect(await changedWith(at(12, 23), at(13, 0), [at(12, 22, 30), at(13, 0)])).toEqual([
+        'No deploys from 22:00 to 00:00.',
+        `22:30 | ${until('00:00')}`,
+      ])
+    })
+  })
+})
