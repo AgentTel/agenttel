@@ -216,7 +216,7 @@ services:
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
       # Unset: the first admin gets a generated password, printed once in the backend log.
       - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-}
-      # Off: admins add teammates in Settings → Team. On only for multi-tenant hosting.
+      # Off: admins add teammates in Settings → Team. On only when each sign-up should get its own tenant.
       - SIGNUP_ENABLED=${SIGNUP_ENABLED:-false}
       # A public, read-only demo: every change refused, visitors signed in as a viewer.
       - READ_ONLY_DEMO=${READ_ONLY_DEMO:-false}
@@ -232,6 +232,8 @@ services:
       - QUICKSTART_URL=${QUICKSTART_URL:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - AGENT_DEFAULT_POLICY=${AGENT_DEFAULT_POLICY:-require-approval}
+      # API requests a minute for each tenant's signed-in users together. 0 = no limit.
+      - TENANT_RATE_LIMIT_RPM=${TENANT_RATE_LIMIT_RPM:-600}
       # The MCP endpoints and external servers: off until an install turns them on.
       - MCP_ENABLED=${MCP_ENABLED:-false}
       # Hosts and CIDRs a tenant's external MCP server may be at though they are private.

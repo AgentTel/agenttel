@@ -166,7 +166,7 @@ async def test_trends_serve_the_figures_the_detectors_found(client, memory_telem
     assert seasonal["reasoning"]
 
 
-# ─── The notice's words, kept for the SLO page's note (#401) ───
+# ─── The notice's words, kept for the SLO page's note ───
 
 TIGHTER = "POST /pay on checkout could hold a tighter availability target"
 AT_RISK_LATENCY = "POST /pay on checkout may not hold its latency target"

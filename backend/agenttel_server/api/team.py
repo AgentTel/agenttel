@@ -1,6 +1,6 @@
 """Team: who can sign in to a tenant, and an admin managing them.
 
-This is how teammates join a self-hosted install, where public sign-up is off
+This is how teammates join an install, where public sign-up is off by default
 (SIGNUP_ENABLED): the admin adds them here and hands over a one-time password.
 Everyone signed in sees their own tenant's team, as Settings shows every
 section; only an admin adds or deactivates a teammate. No route reaches outside
@@ -21,7 +21,7 @@ from agenttel_server.auth.dependencies import (
     security,
 )
 from agenttel_server.auth.errors import ForbiddenRole
-from agenttel_server.auth.models import Role, UserCreate, UserResponse
+from agenttel_server.auth.models import Email, Role, UserCreate, UserResponse
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.platform.secrets_bootstrap import generate_password
 from agenttel_server.ws.events import event_bus
@@ -32,7 +32,7 @@ router = APIRouter()
 
 class TeammateCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50)
-    email: str = Field(min_length=3, max_length=254)
+    email: Email
     role: Role = Role.VIEWER
 
 

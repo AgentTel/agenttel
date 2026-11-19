@@ -1,8 +1,9 @@
 """Audit log CRUD repository.
 
 Timestamps are stored as ISO 8601 text in UTC, so they sort as text: every
-query orders by (timestamp, id) newest first, and pages continue after the last
-(timestamp, id) seen (keyset pagination, stable when timestamps repeat).
+query orders by (timestamp, id), newest first unless it asks for oldest first,
+and pages continue after the last (timestamp, id) seen in that order (keyset
+pagination, stable when timestamps repeat).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from agenttel_server.models.audit import (
     RECORDED_ONLY_OUTCOME,
     AuditActivityCount,
     AuditEntry,
+    AuditOrder,
     AuditPage,
     AuditQuery,
 )
@@ -48,6 +50,14 @@ _STANDS_IN_FOR_RUN = (
     " OR ((output_data::jsonb ->> 'run_logged') IS NULL"
     " AND (output_data::jsonb ->> 'execution_result') = agent_id || ?)))"
 )
+# How a page reads in each order: the tenant column's order on the recorded-only read, the
+# (timestamp, id) direction, and how a page continues after the last key. Oldest first reads the
+# same indexes, (tenant_id, timestamp DESC, id DESC), backwards: within a tenant that is
+# timestamp, id ascending, with nothing left to sort.
+_PAGE_ORDER: dict[AuditOrder, tuple[str, str, str]] = {
+    "newest": ("tenant_id", "DESC", "<"),
+    "oldest": ("tenant_id DESC", "ASC", ">"),
+}
 
 
 def _stored_time(value: datetime) -> str:
@@ -118,9 +128,9 @@ class AuditRepository:
         offset: int = 0,
         after: tuple[str, str] | None = None,
     ) -> AuditPage:
-        """One page of the tenant's entries matching ``query``, newest first.
+        """One page of the tenant's entries matching ``query``, in ``query.order``.
 
-        ``after`` is the (timestamp, id) of the previous page's last entry.
+        ``after`` is the (timestamp, id) of the previous page's last entry, read in the same order.
         """
         sql, params = self._page_sql(tenant_id, query, limit=limit, offset=offset, after=after)
         async with db.execute(sql, params) as cur:
@@ -140,16 +150,18 @@ class AuditRepository:
         after: tuple[str, str] | None = None,
     ) -> tuple[str, list[object]]:
         where, params = self._where(tenant_id, query)
-        order = "timestamp DESC, id DESC"
+        tenant_order, direction, continues = _PAGE_ORDER[query.order]
+        order = f"timestamp {direction}, id {direction}"
         if query.exclude_outcomes == (RECORDED_ONLY_OUTCOME,):
             # Left out, the newest rows can all be only recorded (a long record-only period),
             # and idx_audit_ts would walk every one of them on each read. The planner can't
             # see that, so it's told which order to use: tenant first (not an equality, or it
-            # drops it from the order) is the order of idx_audit_tenant_time_not_skipped alone.
+            # drops it from the order) is the order of idx_audit_tenant_time_not_skipped alone,
+            # read forwards for newest first and backwards (tenant_id DESC) for oldest first.
             where[0], params[0] = "tenant_id = ANY(?::text[])", [tenant_id]
-            order = f"tenant_id, {order}"
+            order = f"{tenant_order}, {order}"
         if after is not None:
-            where.append("(timestamp, id) < (?, ?)")
+            where.append(f"(timestamp, id) {continues} (?, ?)")
             params.extend(after)
         sql = (
             f"SELECT * FROM audit_entries WHERE {' AND '.join(where)} "

@@ -57,11 +57,13 @@ describe('Login', () => {
     expect(screen.getByText('AI-powered observability platform')).toBeInTheDocument();
   });
 
-  it('renders username input field', () => {
+  it('asks for an email or a username', () => {
     render(<Login />);
-    const usernameInput = screen.getByLabelText('Username');
-    expect(usernameInput).toBeInTheDocument();
-    expect(usernameInput).toHaveAttribute('type', 'text');
+    const input = screen.getByLabelText('Email or username');
+    expect(input).toHaveAttribute('type', 'text');
+    expect(input).toHaveAttribute('autocomplete', 'username');
+    expect(screen.getByText('Email or username')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Username')).not.toBeInTheDocument();
   });
 
   it('renders password input field', () => {
@@ -88,7 +90,7 @@ describe('Login', () => {
     const user = userEvent.setup();
     render(<Login />);
 
-    await user.type(screen.getByLabelText('Username'), 'admin');
+    await user.type(screen.getByLabelText('Email or username'), 'admin');
     await user.type(screen.getByLabelText('Password'), 'password123');
 
     const button = screen.getByRole('button', { name: 'Sign in' });
@@ -100,11 +102,23 @@ describe('Login', () => {
     const user = userEvent.setup();
     render(<Login />);
 
-    await user.type(screen.getByLabelText('Username'), 'admin');
+    await user.type(screen.getByLabelText('Email or username'), 'admin');
     await user.type(screen.getByLabelText('Password'), 'secret');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
     expect(mockLogin).toHaveBeenCalledWith('admin', 'secret');
+  });
+
+  it('sends an email as it was typed: the server looks it up', async () => {
+    mockLogin.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<Login />);
+
+    await user.type(screen.getByLabelText('Email or username'), 'Jane@Example.com');
+    await user.type(screen.getByLabelText('Password'), 'secret');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(mockLogin).toHaveBeenCalledWith('Jane@Example.com', 'secret');
   });
 
   it('shows error message when login fails', async () => {
@@ -112,7 +126,7 @@ describe('Login', () => {
     const user = userEvent.setup();
     render(<Login />);
 
-    await user.type(screen.getByLabelText('Username'), 'admin');
+    await user.type(screen.getByLabelText('Email or username'), 'admin');
     await user.type(screen.getByLabelText('Password'), 'wrong');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
@@ -124,7 +138,7 @@ describe('Login', () => {
     const user = userEvent.setup();
     render(<Login />);
 
-    await user.type(screen.getByLabelText('Username'), 'admin');
+    await user.type(screen.getByLabelText('Email or username'), 'admin');
     await user.type(screen.getByLabelText('Password'), 'wrong');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
@@ -150,7 +164,7 @@ describe('Login', () => {
       render(<Login />);
       expect(screen.queryByText(/Demo credentials/i)).not.toBeInTheDocument();
       expect(document.body.textContent).not.toMatch(/example-team/);
-      expect(screen.getByLabelText('Username')).toHaveValue('');
+      expect(screen.getByLabelText('Email or username')).toHaveValue('');
       expect(screen.getByLabelText('Password')).toHaveValue('');
     } finally {
       window.history.pushState({}, '', '/');
@@ -170,7 +184,7 @@ describe('Login', () => {
     const user = userEvent.setup();
     render(<Login />);
 
-    await user.type(screen.getByLabelText('Username'), 'admin');
+    await user.type(screen.getByLabelText('Email or username'), 'admin');
     await user.type(screen.getByLabelText('Password'), 'secret');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
@@ -184,7 +198,7 @@ describe('Login', () => {
 
   it('has placeholder text on inputs', () => {
     render(<Login />);
-    expect(screen.getByPlaceholderText('Enter your username')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Enter your email or username')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Enter your password')).toBeInTheDocument();
   });
 
@@ -205,7 +219,7 @@ describe('Login', () => {
   describe('the shake after a failed sign-in', () => {
     const failToSignIn = async () => {
       mockLogin.mockRejectedValue(new Error('Invalid credentials'));
-      fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'admin' } });
+      fireEvent.change(screen.getByLabelText('Email or username'), { target: { value: 'admin' } });
       fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'wrong' } });
       fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
       await act(async () => {});

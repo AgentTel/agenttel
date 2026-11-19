@@ -18,7 +18,7 @@ from agenttel_server.platform.slo.windows import format_budget_left
 logger = logging.getLogger(__name__)
 
 _JUDGE_SYSTEM = (
-    "You are an evaluation judge for an AI SRE agent. "
+    "You are an evaluation judge for an AI agent that manages SLOs and error budgets. "
     "You assess the quality of the agent's output against specific criteria. "
     "Be strict but fair. Score each criterion independently."
 )

@@ -16,7 +16,6 @@ from agenttel_server.config import settings
 from agenttel_server.main import app as real_app
 from agenttel_server.middleware.load_shedding import IngestLoadShedding
 from agenttel_server.middleware.rate_limit_tenant import TenantRateLimitMiddleware
-from agenttel_server.platform.context import set_tenant_id
 
 
 def _blocking_app(release: asyncio.Event, entered: asyncio.Event) -> Starlette:
@@ -90,9 +89,8 @@ async def test_ingest_is_not_limited_per_client_ip():
 
     limited = TenantRateLimitMiddleware(
         Starlette(routes=[Route("/v1/traces", ok, methods=["POST"]), Route("/api/services", ok)]),
-        default_rpm=1,
+        ip_rpm=1,
     )
-    set_tenant_id("default")  # no tenant yet: ingest resolves it from the key, after this middleware
     async with AsyncClient(transport=ASGITransport(app=limited), base_url="http://test") as client:
         for _ in range(5):
             assert (await client.post("/v1/traces")).status_code == 200  # one collector, many services
