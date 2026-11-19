@@ -1,12 +1,14 @@
 """Approval workflow — queues human approvals and runs what is approved.
 
-    agent: action needs approval ──► create_request (stores the whole action, and ask_slo_id: the SLO
-                                     its ask names that its params don't, read once as it's asked)
+    agent: action needs approval ──► create_request (stores the whole action, and ask_slo_id and
+                                     ask_freeze_id: the SLO its ask names that its params don't, and
+                                     the freeze it's about, read once, together, as it's asked)
     person approves ──► resolve: pending → approved in one UPDATE (only one wins)
                           └─► the owning agent's executor runs the action once, if the request has
                               the params its type needs; one saved without them, as before requests
                               carried params, fails without running. Its params name ask_slo_id, so
-                              its row does, whatever it did
+                              its row does, whatever it did; the executor reads ask_freeze_id from the
+                              request, and lifts that freeze or nothing
                               └─► execution_status / execution_result on the request
                           └─► a decision row, the person's; run_logged says whether the run wrote its own.
                               It names ask_slo_id, else an SLO the run named that the request couldn't,
@@ -15,7 +17,9 @@
     person rejects  ──► resolve: pending → rejected; nothing runs; a decision row, the person's,
                         naming ask_slo_id
     nobody decides  ──► close_freeze_requests / close_lift_requests: pending → expired; a close row,
-                        the agent's, naming the SLO its params name, else ask_slo_id
+                        the agent's, naming the SLO its params name, else ask_slo_id. A request to
+                        lift a freeze closes once the freeze it names, in its params or ask_freeze_id,
+                        has ended (the Error Budget agent decides it)
 
 So every row of a request, its ask's, each answer's, its run's and its close's, names the SLO its ask
 named, read once, and an SLO's drill-down lists them together.
@@ -39,7 +43,12 @@ from ulid import ULID
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.approval import (
+    ApprovalDecision,
+    ApprovalRequest,
+    ApprovalStatus,
+    AskedAbout,
+)
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.platform.actions import missing_params
 from agenttel_server.platform.audit import audit_logger
@@ -53,10 +62,10 @@ logger = logging.getLogger(__name__)
 
 # Runs an approved action and returns it with its outcome (status and result).
 ActionExecutor = Callable[[AgentAction], Awaitable[AgentAction]]
-# The SLO an ask of an agent's names that its params don't, from its action type and params, read as it's
-# asked (BaseAgent.ask_slo): None for none, and for a read that fails. One that raises, or names no SLO id,
-# names none all the same (_asked_slo), so the ask goes ahead.
-AskSlo = Callable[[str, Mapping[str, object]], Awaitable[str | None]]
+# What an ask of an agent's is about that its params don't name, from its action type and params, read as it's
+# asked (BaseAgent.ask_slo): the SLO it names and the freeze it's about; None for neither, and for a read that
+# fails. One that raises, or gives anything else, names neither all the same (_asked), so the ask goes ahead.
+AskSlo = Callable[[str, Mapping[str, object]], Awaitable[AskedAbout | None]]
 
 _EXECUTORS: dict[str, ActionExecutor] = {}
 _NAMES: dict[str, str] = {}
@@ -91,23 +100,28 @@ def unregister_executor(agent_id: str) -> None:
     _ASK_SLOS.pop(agent_id, None)
 
 
-async def _asked_slo(agent_id: str, action_type: str, params: Mapping[str, object]) -> str | None:
-    """What the agent says a request it asks names that its params don't (register_executor's ``ask_slo``),
-    read once as it's asked. None when its params name one, when the agent says none, and when its hook
-    raises or names no SLO id: that's logged, and the request is saved all the same, keeping none, since
-    the read only places its rows."""
+async def _asked(agent_id: str, action_type: str, params: Mapping[str, object]) -> AskedAbout:
+    """What the agent says a request it asks is about that its params don't name (register_executor's
+    ``ask_slo``), read once as it's asked: the SLO and the freeze, from one read. Params that name an SLO name the
+    request's, so no SLO is kept beside them, but the freeze is all the same: what an approval lifts doesn't hang
+    on how its ask was named. Neither when the agent says none, and when its hook raises or gives anything but an
+    AskedAbout: that's logged, and the request is saved all the same, keeping neither, as one saved before
+    requests kept them."""
     ask_slo = _ASK_SLOS.get(agent_id)
-    if ask_slo is None or params.get("slo_id"):
-        return None
+    if ask_slo is None:
+        return AskedAbout()
     try:
         asked = await ask_slo(action_type, params)
     except Exception:
         logger.warning("Failed to read the SLO %s's request (%s) names; it keeps none", agent_id, action_type, exc_info=True)
-        return None
-    if asked is not None and not (isinstance(asked, str) and asked):
+        return AskedAbout()
+    if asked is not None and not isinstance(asked, AskedAbout):
         logger.warning("%s named no SLO id for its request (%s): %r; it keeps none", agent_id, action_type, asked)
-        return None
-    return asked
+        return AskedAbout()
+    if asked is None:
+        return AskedAbout()
+    # An id is a non-empty string: a blank one is none
+    return AskedAbout(slo_id=None if params.get("slo_id") else asked.slo_id or None, freeze_id=asked.freeze_id or None)
 
 
 def _ask_named(request: ApprovalRequest) -> dict[str, object]:
@@ -150,11 +164,12 @@ class ApprovalWorkflow:
     ) -> ApprovalRequest:
         """Save a request for a person to decide on, and tell the approvers. ``person``: who asked, when
         a person made the request (through a tool), rather than the agent; the notice names them. Its
-        ask_slo_id is what the agent says its ask names (register_executor's ``ask_slo``), when its
-        params name no SLO: read once, here (_asked_slo), and the row saying it was asked names it from
-        the request. A read that fails keeps none, and the request is saved all the same."""
+        ask_slo_id and ask_freeze_id are what the agent says its ask names and is about (register_executor's
+        ``ask_slo``): read once, here, together (_asked), and the row saying it was asked names the SLO from the
+        request. Params that name an SLO keep no other beside them, but the freeze all the same. A read that fails
+        keeps neither, and the request is saved all the same."""
         params = params or {}
-        asked = await _asked_slo(agent_id, action_type, params)
+        asked = await _asked(agent_id, action_type, params)
         request = ApprovalRequest(
             id=str(ULID()),
             agent_id=agent_id,
@@ -164,7 +179,8 @@ class ApprovalWorkflow:
             reasoning=reasoning,
             risk_level=risk_level,
             params=params,
-            ask_slo_id=asked,
+            ask_slo_id=asked.slo_id,
+            ask_freeze_id=asked.freeze_id,
         )
         await storage.save_approval(request)
         logger.info("Approval request %s created for %s", request.id, action_type)
@@ -336,8 +352,9 @@ approval_workflow = ApprovalWorkflow()
 # Why a pending freeze request closed: its figures no longer hold.
 FREEZE_CLOSED_BUDGET_RECOVERED = "budget recovered"
 FREEZE_CLOSED_SLO_CHANGED = "SLO changed"
-# Why the Error Budget agent's own request to lift a freeze closed: its budget is red again ({line}: the
-# service's red line, "10%"), or the freeze it asked about ended, by itself, by a person, or replaced.
+# Why a request to lift a freeze closed: the Error Budget agent's own, once its budget is red again ({line}: the
+# service's red line, "10%"); it, or a person's override or lift through a tool, once the freeze it was asked
+# about ended, by itself, by a person, or replaced.
 LIFT_CLOSED_BUDGET_LOW = "budget fell to {line} or less"
 LIFT_CLOSED_FREEZE_ENDED = "freeze already ended"
 
@@ -356,9 +373,10 @@ async def close_freeze_requests(
 
 
 async def close_lift_requests(approval_ids: Iterable[str], reason: str) -> list[ApprovalRequest]:
-    """Close these of the Error Budget agent's own requests to lift a freeze, still waiting on a person
-    (they name the freeze they're about), as ``close_freeze_requests`` closes freeze requests. One a
-    person asked for through a tool rests on their reason, and stays."""
+    """Close these requests to lift a freeze, still waiting on a person, that name the freeze they're about:
+    the Error Budget agent's own ask, and a person's override or lift through a tool, which kept the freeze
+    on as it was asked (ask_freeze_id), as ``close_freeze_requests`` closes freeze requests. One that kept
+    none, saved before requests kept their freeze or asked with none on, stays."""
     closed = await storage.expire_lift_requests(list(approval_ids), reason, datetime.now(timezone.utc))
     await _record_closed(
         closed, reason, action_type="close_lift_request", words="Closed the request to lift the freeze on {service}: {reason}",

@@ -28,6 +28,7 @@ from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
 if TYPE_CHECKING:
     from agenttel_server.agents.runtime import AgentRuntime
+    from agenttel_server.models.approval import AskedAbout
     from agenttel_server.models.events import AgentEvent
 
 logger = logging.getLogger(__name__)
@@ -96,12 +97,13 @@ class BaseAgent(ABC):
     # the handler declares.
     action_needs: ClassVar[dict[str, tuple[str, ...]]] = {}
 
-    async def ask_slo(self, action_type: str, params: Mapping[str, object]) -> str | None:
-        """The SLO a request of this agent's names that its params don't, read once as it's asked
-        (ApprovalRequest.ask_slo_id): the row saying it asked names it, and so do the rows answering it and
-        its run's, so an SLO's drill-down lists them together. None: what its params name, or none. A read
-        that fails names none, and so does one that raises (the approval workflow logs it), so the ask goes
-        ahead."""
+    async def ask_slo(self, action_type: str, params: Mapping[str, object]) -> AskedAbout | None:
+        """What a request of this agent's is about that its params don't name, read once as it's asked, in one
+        read: the SLO it names and the freeze it's about (ApprovalRequest.ask_slo_id, ask_freeze_id). The row
+        saying it asked names the SLO, and so do the rows answering it and its run's, so an SLO's drill-down
+        lists them together; the agent's executor reads the freeze from the request when it runs. None: what
+        its params name, or none. A read that fails names none, and so does one that raises (the approval
+        workflow logs it), so the ask goes ahead."""
         return None
 
     def __init__(

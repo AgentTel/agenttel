@@ -113,15 +113,17 @@ def _blank(value: object) -> bool:
     return False
 
 
-async def run_action(action: AgentAction) -> AgentAction:
+async def run_action(action: AgentAction, *, handler: ActionHandler | None = None) -> AgentAction:
     """Run an approved gate action through its handler, in the current tenant. Its params name the SLO its
     ask named when its request kept one (approval.py), so its row names it. One that named an SLO its params
     don't, one it created or the one the freeze it lifted named, names it in its params from then on, so the
-    person's row of its approval names it too (approval.py)."""
+    person's row of its approval names it too (approval.py). ``handler``: the agent's own for this run, in
+    place of the one registered for its type, as when its executor has already done what the request was
+    asked about and the handler only records it; its row is the gate's all the same."""
     context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id=action.agent_id)
     result = await _execute_action(
         action.id, action.action_type, action.agent_id, action.params, context,
-        action.description, str(action.params.get("service", "")),
+        action.description, str(action.params.get("service", "")), handler=handler,
     )
     action.status = "executed" if result["success"] else "failed"
     action.result = result["message"]
@@ -336,6 +338,8 @@ async def _execute_action(
     context: ToolCallContext,
     description: str,
     service: str = "",
+    *,
+    handler: ActionHandler | None = None,
 ) -> dict:
     """Execute an action and log it. A handler whose run is about an SLO its params don't name says which
     (``slo_id``): one it created, which wasn't there yet, or the one the freeze it lifted named, when no
@@ -350,7 +354,7 @@ async def _execute_action(
 
     try:
         # Execute the actual action based on type
-        exec_result = await _do_execute(action_type, agent_id, params, context, service)
+        exec_result = await _do_execute(action_type, agent_id, params, context, service, handler=handler)
         result["success"] = exec_result.get("success", True)
         result["message"] = exec_result.get("message", f"Action {action_type} executed successfully")
         result["details"] = exec_result.get("details", {})
@@ -385,9 +389,11 @@ async def _do_execute(
     params: dict,
     context: ToolCallContext,
     service: str,
+    *,
+    handler: ActionHandler | None = None,
 ) -> dict:
-    """Actually perform the action through the handler its agent registered."""
-    handler = _HANDLERS.get(action_type)
+    """Actually perform the action through the handler its agent registered, or the one it gave for this run."""
+    handler = handler or _HANDLERS.get(action_type)
     if handler is None:
         return {"success": False, "message": f"Unknown action type: {action_type}"}
     return await handler(params, context, service)

@@ -32,7 +32,7 @@ const HOUR = 60 * MINUTE
 
 /** A correction's rows: their descriptions say the label again and name the SLO ("Correction window for SLO …: {reason}"). */
 const CORRECTION_ROWS = new Set(['correction_window_created', 'correction_window_removed'])
-/** A request's close: a freeze request, or the agent's own request to lift a freeze. */
+/** A request's close: a freeze request, or a request to lift a freeze (the agent's own, a person's override or a lift through a tool). */
 const CLOSE_ROWS = new Set(['close_freeze_request', 'close_lift_request'])
 /** The rows that create an SLO: the gate's create, and a person's accept of a proposal, saved with the SLO it makes. */
 const CREATE_ROWS = new Set(['create_slo', 'accept_slo_proposal'])

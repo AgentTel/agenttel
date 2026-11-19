@@ -33,6 +33,16 @@ def register_admin_approved_actions(action_types: Iterable[str]) -> None:
     _plugin_admin_approved.update(action_types)
 
 
+class AskedAbout(BaseModel):
+    """What an agent's ask is about that its params don't name, read once as it's asked (BaseAgent.ask_slo), in one
+    read, so the two can't disagree: the request keeps both (ApprovalRequest.ask_slo_id, ask_freeze_id)."""
+
+    # The SLO it names, as an ask to lift or override a freeze names the one the freeze named.
+    slo_id: str | None = None
+    # The freeze it's about, for an ask to lift or override one: the one on its service as it's asked.
+    freeze_id: str | None = None
+
+
 class ApprovalRequest(BaseModel):
     """A request for human approval of an agent action.
 
@@ -64,6 +74,13 @@ class ApprovalRequest(BaseModel):
     # this names, and the card in Decisions lists the params. None when the ask named none, or it was saved before
     # requests kept it.
     ask_slo_id: str | None = None
+    # The freeze its ask was about that its params don't name, read with ask_slo_id: a person's override, or a lift
+    # a person asked for through a tool, of the freeze on its service as it was asked. Approved, it lifts that freeze
+    # or nothing, never one that began since; it closes while it waits once that freeze ends (the Error Budget
+    # agent). None when no freeze was on as it was asked, the read failed, or it was saved before requests kept it:
+    # then it lifts whatever freeze is on when it's approved, as before. The agent's own ask names its freeze in its
+    # params (freeze_id), so it keeps none here.
+    ask_freeze_id: str | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property

@@ -20,8 +20,8 @@ class AgentRegistry:
     def register(self, agent: BaseAgent) -> None:
         self._agents[agent.id] = agent
         # Approved actions for this agent run through it, when they have what they need, its requests' notice
-        # names it, and its requests name the SLO it says their ask names (platform/approval.py). A plugin's
-        # agent that isn't a BaseAgent may say no needs, and name none.
+        # names it, and its requests keep the SLO and freeze it says their ask is about (platform/approval.py).
+        # A plugin's agent that isn't a BaseAgent may say no needs, and name none.
         register_executor(
             agent.id, agent.execute, name=agent.name, needs=getattr(agent, "action_needs", None),
             ask_slo=getattr(agent, "ask_slo", None),

@@ -2168,8 +2168,8 @@ describe('agents and changes, at their edges', () => {
           input_data: { service: 'checkout', ...named },
           output_data: { approval_id: `ap-o1-${slo}`, comment: '', ...notRun },
         }),
-        // An override approved once its freeze had ended: its run, which lifted nothing (handlers.py,
-        // execute_lift_freeze), and the person's approval
+        // An override saved before requests kept their freeze, approved once its freeze had ended: its run, which
+        // lifted nothing (handlers.py, execute_lift_freeze), and the person's approval
         auditRow(`o-tried-${slo}`, at(12, 15, minute + 1), {
           ...budgetAgent,
           action_type: 'lift_deployment_freeze',

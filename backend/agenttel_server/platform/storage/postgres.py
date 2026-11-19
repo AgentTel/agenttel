@@ -266,6 +266,8 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS executed_at TEXT;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS closed_reason TEXT;
 -- The SLO its ask named that its params don't, which only places its rows (ApprovalRequest.ask_slo_id).
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS ask_slo_id TEXT;
+-- The freeze its ask was about that its params don't name: approved, it lifts that or nothing (ask_freeze_id).
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS ask_freeze_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_approvals_tenant_action ON approvals(tenant_id, action_id);
 
 CREATE TABLE IF NOT EXISTS audit_entries (
@@ -1769,8 +1771,10 @@ class PostgresStorage(StorageBackend):
     ) -> tuple[DeployFreeze, bool]:
         return await self._deploy_freezes.start(self.db, get_tenant_id(), service, reason, started_by, sli_sets=sli_sets)
 
-    async def lift_deploy_freeze(self, service: str, lifted_by: str) -> DeployFreeze | None:
-        return await self._deploy_freezes.lift(self.db, get_tenant_id(), service, lifted_by)
+    async def lift_deploy_freeze(
+        self, service: str, lifted_by: str, *, freeze_id: str | None = None,
+    ) -> DeployFreeze | None:
+        return await self._deploy_freezes.lift(self.db, get_tenant_id(), service, lifted_by, freeze_id=freeze_id)
 
     async def get_active_deploy_freeze(self, service: str) -> DeployFreeze | None:
         return await self._deploy_freezes.get_active(self.db, get_tenant_id(), service)

@@ -323,8 +323,9 @@ class StorageBackend(abc.ABC):
 
     @abc.abstractmethod
     async def expire_lift_requests(self, approval_ids: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
-        """Close these of the Error Budget agent's requests to lift a freeze, those still pending that
-        name the freeze they're about (ApprovalRepository.expire_lift_requests)."""
+        """Close these requests to lift a freeze, those still pending that name the freeze they're about:
+        the Error Budget agent's own, and a person's override or lift through a tool that kept it
+        (ApprovalRepository.expire_lift_requests)."""
         ...
 
     async def get_slo_coverage_map(self) -> list[dict]: ...
@@ -801,7 +802,11 @@ class StorageBackend(abc.ABC):
         set each of its SLOs counted when the Error Budget agent measured it red, None without one."""
 
     @abc.abstractmethod
-    async def lift_deploy_freeze(self, service: str, lifted_by: str) -> DeployFreeze | None: ...
+    async def lift_deploy_freeze(
+        self, service: str, lifted_by: str, *, freeze_id: str | None = None,
+    ) -> DeployFreeze | None:
+        """Lift the active freeze on ``service``; None when there's none. ``freeze_id``: only while it's that one, in
+        the same statement, so a freeze that began since is never lifted: None when it ended or was replaced."""
 
     @abc.abstractmethod
     async def get_active_deploy_freeze(self, service: str) -> DeployFreeze | None: ...

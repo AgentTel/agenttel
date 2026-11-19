@@ -8,7 +8,8 @@ lifted or not, and so do the person's approval or rejection (platform/approval.p
 lists them where the freeze is. One whose params name no SLO, run at once or from a request that kept none,
 names the SLO the freeze it lifted named, read once it lifts (lifted_freeze_slo), as its slo_id, as a lift by
 hand does. One of a freeze that named none names none, and so does one whose SLO can't be read once it's
-lifted, which is still done.
+lifted, which is still done. Its request keeps the freeze it was asked about too: approved, the agent lifts
+that freeze or nothing (ErrorBudgetAgent._execute_tool_lift), and this records the one it lifted.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 from agenttel_server.agents.error_budget.service_budgets import lifted_freeze_slo
 from agenttel_server.data.storage import storage
 from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.platform.actions import register_action_handler
 
 
@@ -29,8 +31,14 @@ async def enforce_deploy_freeze(params: dict, context: ToolCallContext, service:
     return {"success": True, "message": f"Deploy freeze enforced on {service}"}
 
 
-async def lift_deploy_freeze(params: dict, context: ToolCallContext, service: str) -> dict:
-    lifted = await storage.lift_deploy_freeze(service, lifted_by=context.person or context.caller_agent_id or "error-budget-agent")
+async def lift_deploy_freeze(
+    params: dict, context: ToolCallContext, service: str, *, already_lifted: DeployFreeze | None = None,
+) -> dict:
+    """Lift the freeze on ``service``. ``already_lifted``: the one the agent lifted itself, the freeze an
+    approved request was asked about, lifted only while it was on: recorded as any lift is."""
+    lifted = already_lifted or await storage.lift_deploy_freeze(
+        service, lifted_by=context.person or context.caller_agent_id or "error-budget-agent",
+    )
     if not lifted:
         return {"success": False, "message": f"{service} wasn't frozen"}
     froze_on = None if params.get("slo_id") else await lifted_freeze_slo(lifted)
