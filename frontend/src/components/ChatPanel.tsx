@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type RefObject } from 'react'
 import { X, Send, Bot, User, Loader2, ArrowRight } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { extensions } from '@extensions'
@@ -6,6 +6,7 @@ import { useChat, type ChatMessage } from '../hooks/useChat'
 import type { ChatHost } from '../extensions/types'
 import { AgentMarkdown } from './AgentMarkdown'
 import { formatRelativeTime } from '../lib/format'
+import { takesFocus } from '../lib/focus'
 
 export interface ChatPanelContext {
   page: string
@@ -20,6 +21,18 @@ export interface ChatPanelProps {
   onClose: () => void
   context?: ChatPanelContext
   className?: string
+  /** The app's own chat button: focus goes there when the panel closes and its opener isn't known or can't take it. */
+  chatButtonRef?: RefObject<HTMLElement>
+  /**
+   * Next, when the chat button can't take it either (below md it's in the phone's closed drawer): moves focus to the
+   * menu button that opens the drawer and says whether it took it. SidebarContext's, which is stable.
+   */
+  focusMenuButton?: () => boolean
+  /**
+   * Goes up when an opener asks for the open panel again (ChatPanelContext's `refocus`): it's opened again, so what
+   * has focus then is its opener and its question box takes focus.
+   */
+  focusRequest?: number
 }
 
 function getContextLabel(context?: ChatPanelContext): string {
@@ -32,14 +45,17 @@ function getContextLabel(context?: ChatPanelContext): string {
   return 'General'
 }
 
-export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPanelProps) {
+export function ChatPanel({ isOpen, onClose, context, className = '', chatButtonRef, focusMenuButton, focusRequest }: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
   const navigate = useNavigate()
   const [input, setInput] = useState('')
   const [extensionBusy, setExtensionBusy] = useState(false)
+  const panelRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // What had focus when the panel opened, or was asked for again: focus goes back there when the panel closes
+  const openerRef = useRef<HTMLElement | null>(null)
 
   const host = useMemo<ChatHost>(() => ({ addMessage, setBusy: setExtensionBusy }), [addMessage])
 
@@ -47,11 +63,33 @@ export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPane
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
+  // Closed, the panel is inert, so focus can't stay in it: it goes back to the opener, when that's still on
+  // the page and takes it. When the opener isn't known (the command palette, open at load, the shortcut from
+  // the page body) or can't take it, it goes to the app's own chat button, when that takes it, and then, below md,
+  // where that button is in the closed drawer, to the menu button. Otherwise it goes to the page body.
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    if (isOpen) {
+      const active = document.activeElement
+      openerRef.current = active instanceof HTMLElement && active !== document.body && !panel.contains(active) ? active : null
+      return
+    }
+    const opener = openerRef.current
+    openerRef.current = null
+    const active = document.activeElement
+    if (!panel.contains(active) || takesFocus(opener) || takesFocus(chatButtonRef?.current) || focusMenuButton?.()) return
+    // Nothing outside took it. A browser moves focus off an inert element only at its next paint, and WebKit
+    // keeps the question box's caret even then, so typing still lands in the closed panel: the panel lets go now.
+    if (active instanceof HTMLElement) active.blur()
+  }, [isOpen, focusRequest, chatButtonRef, focusMenuButton])
+
+  // Opened, or asked for again, it puts focus in its question box
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 200)
     }
-  }, [isOpen])
+  }, [isOpen, focusRequest])
 
   const handleSend = useCallback(() => {
     const trimmed = input.trim()
@@ -91,7 +129,11 @@ export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPane
   const ExtensionTyping = chatExt.TypingIndicator
 
   return (
+    // Closed, it slides off the screen and is inert: out of the tab order and the screen reader's reading.
+    // React 18 drops a boolean `inert` with a warning, so '' sets the attribute and undefined removes it.
     <div
+      ref={panelRef}
+      inert={isOpen ? undefined : ''}
       className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-40 flex flex-col
         bg-[var(--color-card-bg,#ffffff)] border-l border-[var(--color-border-primary,#e5e7eb)]
         shadow-xl transform transition-transform duration-300 ease-out

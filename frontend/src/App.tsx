@@ -7,7 +7,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { ChatPanelWrapper } from './components/ChatPanelWrapper'
 import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
-import { SidebarProvider, Sidebar, TopBar, useSidebar, PageTitleProvider } from './components/layout'
+import { SidebarProvider, Sidebar, TopBar, UnderDrawer, useSidebar, PageTitleProvider } from './components/layout'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
@@ -106,7 +106,8 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
           <FeedProvider>
             <div className="min-h-screen bg-[var(--color-bg-primary)]">
               <CommandPalette />
-              <div data-print="hide"><ChatPanelWrapper /></div>
+              {/* The chat panel and the page are under the phone drawer's overlay: inert while it's open */}
+              <UnderDrawer data-print="hide"><ChatPanelWrapper /></UnderDrawer>
               <TopBar />
               <Sidebar showLogout={showLogout} username={username} />
 
@@ -161,11 +162,11 @@ function UnauthenticatedCatchAll() {
 function ContentArea({ children }: { children: React.ReactNode }) {
   const { collapsed } = useSidebar()
   return (
-    <div
+    <UnderDrawer
       className="sidebar-content transition-[margin-left] duration-200 mt-10"
       style={{ marginLeft: collapsed ? 56 : 240 }}
     >
       {children}
-    </div>
+    </UnderDrawer>
   )
 }

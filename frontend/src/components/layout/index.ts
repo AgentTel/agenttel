@@ -1,5 +1,6 @@
 export { SidebarProvider, useSidebar } from './SidebarContext'
 export { Sidebar } from './Sidebar'
+export { UnderDrawer } from './UnderDrawer'
 export { TopBar } from './TopBar'
 export { PageTitleProvider, useSetPageLabel } from './PageTitleContext'
 export { SidebarItem } from './SidebarItem'

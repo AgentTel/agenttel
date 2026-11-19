@@ -1,10 +1,12 @@
 import { useChatPanel } from '../contexts/ChatPanelContext'
+import { useSidebar } from './layout/SidebarContext'
 import { ChatPanel } from './ChatPanel'
 import { KeyboardShortcutsModal } from './KeyboardShortcutsModal'
 import { useGlobalKeyboardShortcuts } from '../hooks/useGlobalKeyboardShortcuts'
 
 export function ChatPanelWrapper() {
-  const { isOpen, close, context } = useChatPanel()
+  const { isOpen, close, context, chatButtonRef, focusRequest } = useChatPanel()
+  const { focusMenuButton } = useSidebar()
   const { showShortcuts, setShowShortcuts } = useGlobalKeyboardShortcuts()
 
   return (
@@ -13,6 +15,9 @@ export function ChatPanelWrapper() {
         isOpen={isOpen}
         onClose={close}
         context={context ?? undefined}
+        chatButtonRef={chatButtonRef}
+        focusMenuButton={focusMenuButton}
+        focusRequest={focusRequest}
       />
       <KeyboardShortcutsModal
         open={showShortcuts}

@@ -1,0 +1,357 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { ThemeProvider } from '@/contexts/ThemeContext'
+import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
+import { ChatPanelWrapper } from '../../ChatPanelWrapper'
+import { TooltipProvider } from '../../Tooltip'
+import { SidebarProvider } from '../SidebarContext'
+import { PageTitleProvider } from '../PageTitleContext'
+import { Sidebar } from '../Sidebar'
+import { TopBar } from '../TopBar'
+import { UnderDrawer } from '../UnderDrawer'
+
+vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => 0 }))
+vi.mock('../../../auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
+vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
+// The core build's places, and a chat with no extension's parts
+vi.mock('@extensions', () => ({ extensions: { navItems: [], agentMeta: [], chat: {}, chatSuggestions: [] } }))
+vi.mock('../../../hooks/useChat', () => ({
+  useChat: () => ({ messages: [], isLoading: false, sendMessage: vi.fn(), addMessage: vi.fn() }),
+}))
+vi.mock('../../../contexts/LLMStatusContext', () => ({ useLLMStatus: () => ({ mode: null }) }))
+vi.mock('../../../hooks/useWebSocket', () => ({ useWebSocket: () => ({ connected: false, lastEvent: null }) }))
+vi.mock('../../../api/client', () => ({
+  api: { getNotificationInbox: async () => [], markNotificationRead: vi.fn(), markAllNotificationsRead: vi.fn() },
+}))
+
+// jsdom has no layout, so the window's width is this fake's: wide is Tailwind's md and up (768px), and every other
+// query (the theme's, reduced motion) matches nothing.
+const width = { wide: false }
+
+function fakeMatchMedia(query: string): MediaQueryList {
+  return {
+    get matches() { return query === '(min-width: 768px)' && width.wide },
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  } as unknown as MediaQueryList
+}
+
+// jsdom focuses what a browser won't: an element in an inert subtree. These tests give its focus() the browser's
+// rule, so they read what really took focus.
+const realFocus = HTMLElement.prototype.focus
+function focusAsBrowsersDo() {
+  vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+    if (!this.closest('[inert], [hidden]')) realFocus.call(this, options)
+  })
+}
+
+const isInert = (el: Element) => el.closest('[inert]') != null
+
+function Where() {
+  return <output data-testid="where">{useLocation().pathname}</output>
+}
+
+/** A page's own button that opens the chat. */
+function PageChatButton() {
+  const { open } = useChatPanel()
+  return <button onClick={() => open()}>Ask about this page</button>
+}
+
+/** The app's layout, in App's order: the chat panel's layer, the top bar, the sidebar, then the page's layer. */
+function renderApp() {
+  Element.prototype.scrollIntoView = () => {}
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ThemeProvider>
+        <MemoryRouter initialEntries={['/decisions']}>
+          <ChatPanelProvider>
+            <TooltipProvider>
+              <SidebarProvider>
+                <PageTitleProvider>
+                  <UnderDrawer data-testid="chat-layer"><ChatPanelWrapper /></UnderDrawer>
+                  <TopBar />
+                  <Sidebar showLogout={false} />
+                  <UnderDrawer data-testid="page">
+                    <main>
+                      <button>On the page</button>
+                      <PageChatButton />
+                      <textarea aria-label="Notes" />
+                      <Where />
+                    </main>
+                  </UnderDrawer>
+                </PageTitleProvider>
+              </SidebarProvider>
+            </TooltipProvider>
+          </ChatPanelProvider>
+        </MemoryRouter>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  )
+  return {
+    menu: screen.getByRole('button', { name: 'Main navigation' }),
+    aside: screen.getByRole('complementary', { name: 'Main navigation' }),
+    header: screen.getByRole('banner'),
+    page: screen.getByTestId('page'),
+    chatLayer: screen.getByTestId('chat-layer'),
+    overlay: () => container.querySelector<HTMLElement>('div.fixed.inset-0'),
+  }
+}
+
+// Opening, the chat puts focus in its question box 200 ms on: the tests move a fake clock on themselves
+const setupUser = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+function onWidth(wide: boolean) {
+  beforeEach(() => {
+    width.wide = wide
+    vi.spyOn(window, 'matchMedia').mockImplementation(fakeMatchMedia)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // user-event wraps focus() the first time it's set up: set it up before the spy, so the spy wraps it
+    userEvent.setup()
+    focusAsBrowsersDo()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.mocked(window.matchMedia).mockRestore()
+  })
+}
+
+describe('The phone drawer, below md: a disclosure the menu button opens and closes', () => {
+  onWidth(false)
+
+  it("toggles from the menu button, which is named as the drawer is, names the drawer's id, and says whether it's open", async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(document.getElementById(menu.getAttribute('aria-controls')!)).toBe(aside)
+    await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    expect(aside).not.toHaveAttribute('inert')
+    // Opening leaves focus on the button
+    expect(menu).toHaveFocus()
+    await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveFocus()
+  })
+
+  it('makes the page and the chat panel under its overlay inert while it is open, and neither once it closes', async () => {
+    const user = setupUser()
+    const { menu, aside, header, page, chatLayer, overlay } = renderApp()
+    expect([page, chatLayer].map(isInert)).toEqual([false, false])
+    await user.click(menu)
+    expect(page).toHaveAttribute('inert', '')
+    expect(chatLayer).toHaveAttribute('inert', '')
+    // No Tab trap and no aria-modal: the top bar and the drawer stay reachable
+    expect([header, aside].map(isInert)).toEqual([false, false])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await user.click(menu)
+    expect([page, chatLayer].map(isInert)).toEqual([false, false])
+    // Closed with the overlay, the same
+    await user.click(menu)
+    await user.click(overlay()!)
+    expect([page, chatLayer].map(isInert)).toEqual([false, false])
+  })
+
+  it.each([
+    ['the page', 'Notes'],
+    ['the chat panel', 'Ask a question'],
+  ])('sends focus left in %s to the menu button as it opens over it, after a click that leaves focus where it was', async (_, box) => {
+    if (box === 'Ask a question') localStorage.setItem('agenttel_chat_open', 'true')
+    const { menu, page, chatLayer } = renderApp()
+    const field = screen.getByRole('textbox', { name: box })
+    act(() => field.focus())
+    expect(field).toHaveFocus()
+    // Safari's click doesn't move focus to the button
+    fireEvent.click(menu)
+    expect([page, chatLayer].map(isInert)).toEqual([true, true])
+    expect(menu).toHaveFocus()
+  })
+
+  it('closes on Escape from the top bar, and focus stays where it is there', async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await user.click(menu)
+    await user.keyboard('{Escape}')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveFocus()
+    await user.click(menu)
+    const bell = screen.getByRole('button', { name: 'Notifications' })
+    act(() => bell.focus())
+    await user.keyboard('{Escape}')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(bell).toHaveFocus()
+  })
+
+  it('closes on Escape from a link in it, and focus goes to the menu button', async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await user.click(menu)
+    const slos = within(aside).getByRole('link', { name: 'SLOs' })
+    act(() => slos.focus())
+    await user.keyboard('{Escape}')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveFocus()
+    expect(screen.getByTestId('where')).toHaveTextContent('/decisions')
+  })
+
+  it('stays open on an Escape something nearer took first (defaultPrevented)', async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await user.click(menu)
+    const slos = within(aside).getByRole('link', { name: 'SLOs' })
+    act(() => slos.focus())
+    const take = (e: KeyboardEvent) => { if (e.key === 'Escape') e.preventDefault() }
+    document.addEventListener('keydown', take, true)
+    try {
+      await user.keyboard('{Escape}')
+    } finally {
+      document.removeEventListener('keydown', take, true)
+    }
+    expect(aside).not.toHaveAttribute('inert')
+    expect(slos).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(aside).toHaveAttribute('inert', '')
+  })
+
+  it('marks the Escape it closes on taken, for any listener after it', async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await user.click(menu)
+    const seen: boolean[] = []
+    const note = (e: KeyboardEvent) => { if (e.key === 'Escape') seen.push(e.defaultPrevented) }
+    window.addEventListener('keydown', note)
+    try {
+      await user.keyboard('{Escape}')
+    } finally {
+      window.removeEventListener('keydown', note)
+    }
+    expect(aside).toHaveAttribute('inert', '')
+    expect(seen).toEqual([true])
+  })
+
+  it('leaves Escape alone while it is closed: a listener after it sees the key not taken', async () => {
+    const user = setupUser()
+    const { menu } = renderApp()
+    const seen: boolean[] = []
+    const note = (e: KeyboardEvent) => { if (e.key === 'Escape') seen.push(e.defaultPrevented) }
+    // Each time listening after anything the drawer listens with: at load, and once it has opened and closed
+    const pressEscape = async () => {
+      window.addEventListener('keydown', note)
+      try {
+        await user.keyboard('{Escape}')
+      } finally {
+        window.removeEventListener('keydown', note)
+      }
+    }
+    await pressEscape()
+    await user.click(menu)
+    await user.click(menu)
+    await pressEscape()
+    expect(seen).toEqual([false, false])
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it("closes from its Ask Agent, as from its links, and the chat's question box takes focus and keeps it", async () => {
+    const user = setupUser()
+    const { menu, aside, overlay } = renderApp()
+    await user.click(menu)
+    await user.click(within(aside).getByRole('button', { name: 'Ask Agent' }))
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(overlay()).toBeNull()
+    await later(200)
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(isInert(box)).toBe(false)
+    expect(box).toHaveFocus()
+    // The drawer's close step doesn't take focus back from the question box later
+    await later(2000)
+    expect(box).toHaveFocus()
+    // Closed from inside, the chat sends focus to its opener, the drawer's Ask Agent, which is in the closed drawer
+    // now: so on to the menu button
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(menu).toHaveFocus()
+  })
+
+  it('asks the chat, open already under its overlay, for its question box again from its Ask Agent', async () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await later(200)
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box).toHaveFocus()
+    await user.click(menu)
+    expect(menu).toHaveFocus()
+    await user.click(within(aside).getByRole('button', { name: 'Ask Agent' }))
+    expect(aside).toHaveAttribute('inert', '')
+    await later(200)
+    expect(isInert(box)).toBe(false)
+    expect(box).toHaveFocus()
+    // The drawer's close step doesn't take focus back from the question box later
+    await later(2000)
+    expect(box).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(menu).toHaveFocus()
+  })
+
+  it("makes its Ask Agent the open chat's way back when it asks for it again", async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    // Opened from the page first: the page's button is its way back
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    await later(200)
+    await user.click(menu)
+    await user.click(within(aside).getByRole('button', { name: 'Ask Agent' }))
+    await later(200)
+    expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
+    // Now it's the drawer's Ask Agent, in the closed drawer again: so on to the menu button
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(menu).toHaveFocus()
+  })
+
+  it('sends focus from the chat, open at load and closed from inside, to the menu button', async () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const user = setupUser()
+    const { menu } = renderApp()
+    await later(200)
+    expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(menu).toHaveFocus()
+  })
+})
+
+describe('The sidebar, md and up', () => {
+  onWidth(true)
+
+  it('makes no layer inert and leaves Escape alone, whatever the drawer state', async () => {
+    const user = setupUser()
+    const { menu, aside, page, chatLayer } = renderApp()
+    // The menu button isn't rendered from md up (md:hidden); jsdom draws no CSS, so it can still be clicked here
+    await user.click(menu)
+    expect([aside, page, chatLayer].map(isInert)).toEqual([false, false, false])
+    await user.keyboard('{Escape}')
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    expect([aside, page, chatLayer].map(isInert)).toEqual([false, false, false])
+  })
+
+  it('leaves an open chat as it is on Ask Agent: focus stays on the button', async () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const user = setupUser()
+    const { aside } = renderApp()
+    await later(200)
+    const ask = within(aside).getByRole('button', { name: 'Ask Agent' })
+    await user.click(ask)
+    await later(400)
+    expect(ask).toHaveFocus()
+  })
+})

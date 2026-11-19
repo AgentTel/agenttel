@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Home, CheckCircle, MessageSquare,
   Settings, LogOut, KeyRound, FileText,
@@ -9,7 +9,7 @@ import type { ExtensionNavItem } from '../../extensions/types'
 import { useDecisionCount } from '../decisions/useDecisionQueue'
 import { useAuth } from '../../auth/useAuth'
 import { useChatPanel } from '../../contexts/ChatPanelContext'
-import { useSidebar } from './SidebarContext'
+import { SIDEBAR_ID, useSidebar } from './SidebarContext'
 import { SidebarItem } from './SidebarItem'
 import { SidebarAgentList } from './SidebarAgentList'
 import { Tooltip } from '../Tooltip'
@@ -21,15 +21,45 @@ export interface SidebarProps {
 }
 
 export function Sidebar({ showLogout = true, username }: SidebarProps) {
-  const { collapsed, mobileOpen, setMobileOpen } = useSidebar()
+  const { collapsed, mobileOpen, setMobileOpen, shown, drawerOpen, focusMenuButton } = useSidebar()
   const auth = useAuth()
   const [changingPassword, setChangingPassword] = useState(false)
-  const { open: openChat } = useChatPanel()
+  const { open: openChat, registerChatButton } = useChatPanel()
+  const asideRef = useRef<HTMLElement>(null)
 
   // The same list as the Decisions page and Home's Decide tab: proposals count one each
   const pendingCount = useDecisionCount()
 
   const sidebarWidth = collapsed ? 'w-14' : 'w-60'
+
+  // Not shown, the sidebar is inert, so focus can't stay in it: when the drawer closes (a link or Ask Agent in it
+  // closes it as it goes, or Escape) or the window narrows below md with focus in the sidebar, focus goes to the
+  // menu button that opens the drawer (SidebarContext's one rule for focus that belongs in the closed drawer).
+  useLayoutEffect(() => {
+    if (!shown && asideRef.current?.contains(document.activeElement)) focusMenuButton()
+  }, [shown, focusMenuButton])
+
+  // Escape closes the open drawer, from the top bar or from inside it, unless something nearer took the key first
+  // and marked it taken (defaultPrevented), as a menu, a popover or a dialog does. It listens on the window, after
+  // every listener on the page, and marks the key taken in turn.
+  useEffect(() => {
+    if (!drawerOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      setMobileOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [drawerOpen, setMobileOpen])
+
+  // Ask Agent is one of the drawer's places: like its links, it closes the drawer as it goes, so the chat never
+  // opens under the overlay, and focus goes on into the chat's question box. With the chat open already, under the
+  // overlay, it asks for it again (refocus). From md up an open chat stays as it is.
+  const askAgent = () => {
+    setMobileOpen(false)
+    openChat(undefined, { refocus: drawerOpen })
+  }
 
   return (
     <>
@@ -41,7 +71,13 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
         />
       )}
 
+      {/* Below md, the closed drawer slides off the screen and is inert: out of the tab order and the screen
+          reader's reading. From md up it's always shown. As in the chat panel, '' sets inert and undefined
+          removes it (React 18). The menu button names it by its id. */}
       <aside
+        ref={asideRef}
+        id={SIDEBAR_ID}
+        inert={shown ? undefined : ''}
         data-print="hide"
         aria-label="Main navigation"
         className={`fixed top-10 left-0 bottom-0 z-40 bg-[var(--color-sidebar-bg,#ffffff)] border-r border-[var(--color-border-primary,theme(colors.surface.200))] flex flex-col transition-all duration-200 ${
@@ -68,21 +104,23 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
           <SidebarItem to="/settings" icon={<Settings className="w-4 h-4" />} label="Settings" />
         </div>
 
-        {/* Chat button */}
+        {/* Chat button: the app's own, registered with the chat panel for focus to go to when it closes */}
         <div className={`border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0`}>
           {collapsed ? (
             <Tooltip content="Ask Agent" side="right">
               <button
-                onClick={() => openChat()}
+                ref={registerChatButton}
+                onClick={askAgent}
                 className="w-full p-2 rounded-lg text-surface-500 hover:text-primary-600 hover:bg-primary-50 transition-colors flex items-center justify-center"
-                aria-label="Open chat"
+                aria-label="Ask Agent"
               >
                 <MessageSquare className="w-4 h-4" />
               </button>
             </Tooltip>
           ) : (
             <button
-              onClick={() => openChat()}
+              ref={registerChatButton}
+              onClick={askAgent}
               className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-surface-600 hover:text-primary-700 hover:bg-primary-50 transition-colors"
             >
               <MessageSquare className="w-4 h-4" />
@@ -91,12 +129,13 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
           )}
         </div>
 
-        {/* User footer */}
-        <div className={`border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0 ${collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center justify-between'}`}>
-          {showLogout && username && !collapsed && (
-            <span className="text-xs text-surface-500 truncate px-1">{username}</span>
-          )}
-          {showLogout && (
+        {/* User footer: the user's name, Change password and Sign out, each with sign-in on only. With sign-in off
+            (showLogout false) it would hold nothing, so it isn't drawn: no empty bordered row under Ask Agent. */}
+        {showLogout && (
+          <div className={`border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0 ${collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center justify-between'}`}>
+            {username && !collapsed && (
+              <span className="text-xs text-surface-500 truncate px-1">{username}</span>
+            )}
             <div className={collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center'}>
               <Tooltip content="Change password" side={collapsed ? 'right' : 'top'}>
                 <button
@@ -117,8 +156,8 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
                 </button>
               </Tooltip>
             </div>
-          )}
-        </div>
+          </div>
+        )}
         <ChangePasswordDialog open={changingPassword} onClose={() => setChangingPassword(false)} />
       </aside>
     </>
