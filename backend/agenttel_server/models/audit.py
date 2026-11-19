@@ -52,6 +52,9 @@ class AuditQuery(BaseModel):
     service: str | None = None
     actor_kind: ActorKind | None = None
     slo_id: str | None = None  # entries that name this SLO in their input, or name none
+    # With slo_id a service-wide SLO: also the burn-rate alerts naming an SLO on one of its service's
+    # operations, but a person's decision on one (False: only the entries above)
+    operation_alerts: bool = True
     action_types: tuple[str, ...] = ()  # any of these (empty: any type)
     exclude_action_types: tuple[str, ...] = ()  # e.g. the routine ones
     exclude_outcomes: tuple[AuditOutcome, ...] = ()  # e.g. the actions only recorded

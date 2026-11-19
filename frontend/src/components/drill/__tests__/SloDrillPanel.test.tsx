@@ -2650,6 +2650,101 @@ describe('agents and changes, at their edges', () => {
     expect(screen.queryByText(/Nothing recorded/)).not.toBeInTheDocument()
   })
 
+  describe('on a service-wide SLO, its operations’ burn-rate alerts', () => {
+    /** checkout availability's bucket from `start`, By operation, and the chart it's on. */
+    const wideFigures = { total: 11_426, errors: 455, bad: 455, sli: 0.96018, burn_rate: 7.96, p99_ms: 1300 }
+    const wideBreakdown = (start: number) =>
+      breakdown({
+        slo_id: checkoutSlo.id,
+        from: iso(start),
+        to: iso(start + Q),
+        figures: wideFigures,
+        group_by: 'operation',
+        operations: {
+          rows: [
+            { operation: 'POST /payments', total: 1812, bad: 402, sli: 0.778146 },
+            { operation: 'GET /search', total: 9614, bad: 53, sli: 0.994487 },
+          ],
+          others: null,
+        },
+      })
+    const wideSeries = (start: number) => chartSeries({ slo_id: checkoutSlo.id, buckets: [{ start: iso(start), ...wideFigures }] })
+    const SEARCH_LINE = 'GET /search latency is burning at 9× over the last 6 hours, with 70.0% of its budget left. Severity: ticket.'
+
+    it('What the agents did lists an operation’s alert among the whole service’s rows, as the API keeps them', async () => {
+      const from = at(12, 14, 30)
+      const search = { slo_id: searchSlo.id, alert_window: { long_window_hours: 6, short_window_minutes: 30 } }
+      serveDrill(api, {
+        [from]: {
+          breakdown: wideBreakdown(from),
+          requests: requestPage({ matched: 455, groups: null }),
+          activity: [
+            // POST /payments's alert, and GET /search's beside an SLO the API holds none of, come in
+            auditRow('a-payments', at(12, 14, 38)),
+            auditRow('a-search', at(12, 14, 41), { description: SEARCH_LINE, input_data: { ...search, slos: [search, { slo_id: 'slo-gone' }] } }),
+            // An alert of an SLO it doesn't hold, a budget warning about POST /payments and a person's approval of its
+            // alert stay out
+            auditRow('a-other', at(12, 14, 43), { description: 'GET /cart availability is burning at 7× over the last hour.', input_data: { slo_id: 'slo-cart' } }),
+            auditRow('a-warning', at(12, 14, 44), {
+              agent_id: 'error-budget-agent',
+              action_type: 'budget_warning',
+              actor: 'error-budget-agent',
+              actor_label: 'Error Budget agent',
+              action_label: 'Raised a budget warning',
+              description: 'checkout has 18.4% of its error budget left.',
+              input_data: { service: 'checkout', slo_id: paymentsSlo.id },
+            }),
+            auditRow('a-approved', at(12, 14, 45), {
+              status: 'approved',
+              actor_kind: 'person',
+              actor: 'sam',
+              actor_label: 'sam',
+              action_label: 'Approved a request to raise a burn-rate alert',
+              output_data: { approval_id: 'ap-1' },
+            }),
+            auditRow('a-freeze', at(12, 14, 50), {
+              agent_id: 'error-budget-agent',
+              action_type: 'deployment_freeze',
+              actor: 'error-budget-agent',
+              actor_label: 'Error Budget agent',
+              action_label: 'Recorded a freeze',
+              description: 'checkout is frozen while its budget recovers',
+              input_data: { service: 'checkout', slo_id: checkoutSlo.id },
+            }),
+          ],
+        },
+      })
+      open({ slo: checkoutSlo, series: wideSeries(from), from, to: from + Q })
+      await screen.findByText(/Recorded a freeze/)
+      expect(timedRows('What the agents did')).toEqual([
+        '14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.',
+        `14:41 | SLO agent · Raised a burn-rate alert: ${SEARCH_LINE}`,
+        '14:50 | Error Budget agent · Recorded a freeze: checkout is frozen while its budget recovers',
+      ])
+      // The list's read takes the operations' alerts with the whole service's rows; the earlier alert's read leaves them out
+      const audit = api.callsTo('GET /api/audit')
+      const list = audit.find(c => !c.query.get('action'))
+      expect([list?.query.get('slo'), list?.query.has('operation_alerts'), list?.query.get('limit')]).toEqual([checkoutSlo.id, false, '101'])
+      expect(audit.find(c => c.query.get('action'))?.query.get('operation_alerts')).toBe('false')
+    })
+
+    it('L: its own alert raised before the bucket shows behind 10 newer alerts of an operation’s', async () => {
+      const from = at(12, 15)
+      const window = { long_window_hours: 6, short_window_minutes: 30 }
+      const own = auditRow('alert-own', at(12, 14, 20), {
+        description: 'checkout availability is burning at 8× over the last 6 hours, with 70.0% of its budget left. Severity: ticket.',
+        input_data: { slo_id: checkoutSlo.id, alert_window: window, slos: [{ slo_id: checkoutSlo.id, alert_window: window }] },
+      })
+      const payments = Array.from({ length: 10 }, (_, i) => auditRow(`alert-payments-${i}`, at(12, 14, 30 + i)))
+      serveDrill(api, { [from]: { breakdown: wideBreakdown(from), requests: requestPage({ matched: 455, groups: null }), alerts: [own, ...payments] } })
+      open({ slo: checkoutSlo, series: wideSeries(from), from, to: from + Q })
+      expect(await within(await findRegion('What the agents did')).findByText("Raised before this bucket. It isn't raised again within 6 h.")).toBeInTheDocument()
+      expect(timedRows('What the agents did')).toEqual([
+        "14:20 | SLO agent · Raised a burn-rate alert: checkout availability is burning at 8× over the last 6 hours, with 70.0% of its budget left. Severity: ticket.Raised before this bucket. It isn't raised again within 6 h.",
+      ])
+    })
+  })
+
   describe('What the agents did reads the log oldest first, 100 rows at most', () => {
     const from = at(12, 14, 30)
     // Oldest first from the bucket's start: the next bucket starts later, and shows what came after where it lists the

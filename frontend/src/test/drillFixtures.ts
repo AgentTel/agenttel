@@ -1,4 +1,4 @@
-import type { AuditEntryInfo, CorrectionWindowInfo, Deployment, SloInfo, SloSeries } from '@/api/client'
+import { isDecision, type AuditEntryInfo, type CorrectionWindowInfo, type Deployment, type SloInfo, type SloSeries } from '@/api/client'
 import type { DrillRequestPage, DrillSpan, DrillTraces, DrillTracesLink, SloBreakdown, SloDrillBar } from '@/api/drill'
 import { ok, type ApiStub, type StubHandler, type StubRequest } from './apiStub'
 
@@ -306,26 +306,34 @@ export interface DrillAnswers {
 const answer = <T,>(value: T | StubHandler | undefined, fallback: T, req: StubRequest, meta?: Record<string, unknown>) =>
   typeof value === 'function' ? (value as StubHandler)(req) : ok(value ?? fallback, meta)
 
+/** The SLOs the API holds for these reads: checkout's, two on its operations and one on the whole service. */
+const HELD_SLOS = [paymentsSlo, searchSlo, checkoutSlo]
+
 /**
  * Whether GET /api/audit's slo keeps a row, as the API does (repositories/audit.py): its input names that SLO, in
- * slo_id or an slo_id in slos when each is a string, or names none.
+ * slo_id or an slo_id in slos when each is a string, or names none; and for a service-wide SLO, unless
+ * operation_alerts is false, a burn-rate alert naming an SLO held on one of its service's operations, but a
+ * person's decision on one.
  */
-function namesSloOrNone(entry: AuditEntryInfo, slo: string): boolean {
+function keptForSlo(entry: AuditEntryInfo, slo: string, operationAlerts: boolean): boolean {
   const input = entry.input_data ?? {}
   const listed = Array.isArray(input.slos) ? (input.slos as unknown[]).map(s => (s as { slo_id?: unknown } | null)?.slo_id) : []
   const ids = [input.slo_id, ...listed].filter((id): id is string => typeof id === 'string')
-  return ids.length === 0 || ids.includes(slo)
+  if (ids.length === 0 || ids.includes(slo)) return true
+  const whole = HELD_SLOS.find(s => s.id === slo && !s.operation_name)
+  if (!operationAlerts || whole == null || entry.action_type !== 'burn_rate_alert' || isDecision(entry)) return false
+  return HELD_SLOS.some(s => ids.includes(s.id) && s.service_name === whole.service_name && Boolean(s.operation_name))
 }
 
 /**
- * The audit log's rows as GET /api/audit answers a read of them: with slo, those that name that SLO or none; then
- * the first `limit`, and a next cursor when there are more.
+ * The audit log's rows as GET /api/audit answers a read of them: with slo, those it keeps for that SLO; then the
+ * first `limit`, and a next cursor when there are more.
  */
 export const auditPages =
   (rows: AuditEntryInfo[]): StubHandler =>
   req => {
     const slo = req.query.get('slo')
-    const kept = slo == null ? rows : rows.filter(e => namesSloOrNone(e, slo))
+    const kept = slo == null ? rows : rows.filter(e => keptForSlo(e, slo, req.query.get('operation_alerts') !== 'false'))
     const limit = Number(req.query.get('limit') ?? 50)
     const more = kept.length > limit
     return ok(kept.slice(0, limit), { has_more: more, next_cursor: more ? 'next-page' : null })

@@ -28,6 +28,17 @@ describe('a page of the audit log', () => {
     expect(fetch.mock.calls[0]![0]).toBe('/api/audit?service=checkout&slo=slo-1&from=2026-11-12T14%3A30%3A00Z&order=oldest&limit=101')
   })
 
+  it("asks without a service-wide SLO's operation alerts only when told to", async () => {
+    const meta = { total: 1, limit: 10, offset: 0, has_more: false, next_cursor: null }
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ data: [], error: null, meta }), { status: 200 }))
+    await api.listAudit({ service: 'checkout', slo: 'slo-1', operation_alerts: false, limit: 10 })
+    await api.listAudit({ service: 'checkout', slo: 'slo-1', operation_alerts: true, limit: 10 })
+    expect(fetch.mock.calls.map(c => c[0])).toEqual([
+      '/api/audit?service=checkout&slo=slo-1&operation_alerts=false&limit=10',
+      '/api/audit?service=checkout&slo=slo-1&limit=10',
+    ])
+  })
+
   it('asks for the first page without a cursor, and reads no next cursor as the last page', async () => {
     const fetch = respond({ total: 2, limit: 10, offset: 0, has_more: false })
     const page = await api.listAuditPage({ service: 'checkout', from: 'now-6h', to: 'now', limit: 10, cursor: undefined })

@@ -1,9 +1,10 @@
 """Audit log endpoints: what the agents and people did, newest or oldest first, and counted.
 
-    GET /api/audit?agent=&action=&outcome=&service=&slo=&actor=&include_routine=&from=&to=&order=&limit=&cursor=
+    GET /api/audit?agent=&action=&outcome=&service=&slo=&operation_alerts=&actor=&include_routine=&from=&to=&order=&limit=&cursor=
 
     filters ─▶ AuditQuery ─▶ storage (tenant-scoped, keyset by (timestamp, id) either way)
-    slo ─────▶ the entries whose input names that SLO (slo_id, or an slo_id in slos), or names none:
+    slo ─────▶ the entries whose input names that SLO (slo_id, or an slo_id in slos), or names none, and
+               for a service-wide SLO its operations' burn-rate alerts (unless operation_alerts=false):
                what an SLO chart's drill-down lists, so it reads no row it would leave out
     entries ─▶ audit_view: labels from platform/audit_labels.py, names from the agents' metadata
 
@@ -70,9 +71,11 @@ _BAD_CURSOR = "cursor is not one this endpoint returned"
     "Filter by agent, action type, outcome, service, SLO, actor kind and time range (from/to: ISO 8601 "
     "or now, now-15m, now-1h, now-7d; at most 90 days). slo keeps the entries whose input names "
     "that SLO (input_data.slo_id, or an slo_id in input_data.slos) and those that name no SLO, "
-    "as an SLO's chart lists them. Routine entries (periodic reports, "
-    "proposal re-checks) are left out unless include_routine=true, or the action filter names "
-    "one. Page with the cursor in "
+    "as an SLO's chart lists them; for a service-wide SLO, also the burn-rate alerts whose input "
+    "names an SLO on one of its service's operations (a removed one too), not a person's approval "
+    "or rejection of one; operation_alerts=false leaves those alerts out. Routine entries "
+    "(periodic reports, proposal re-checks) are left out unless include_routine=true, or the "
+    "action filter names one. Page with the cursor in "
     "meta.next_cursor, which is null on the last page. A cursor works only with the order it "
     "came from: in the other it's a 422.",
 )
@@ -83,7 +86,13 @@ async def list_audit(
         None, description="executed, denied, pending, failed or skipped (only recorded: record-only)",
     ),
     service: str | None = Query(None, description="Only entries about this service"),
-    slo: str | None = Query(None, description="SLO id: only entries that name this SLO, or name none"),
+    slo: str | None = Query(
+        None, description="SLO id: only entries that name this SLO, or name none (and, for a service-wide SLO, "
+        "its operations' burn-rate alerts)",
+    ),
+    operation_alerts: bool = Query(
+        True, description="With slo a service-wide SLO: false leaves out its operations' burn-rate alerts",
+    ),
     actor: ActorKind | None = Query(None, description="agent or person"),
     include_routine: bool = Query(False, description="Include periodic reports and other bookkeeping"),
     from_: str | None = Query(None, alias="from", description="Start: ISO 8601, or now-<n><m|h|d>"),
@@ -108,6 +117,7 @@ async def list_audit(
         outcome=outcome,
         service=service or None,
         slo_id=slo or None,
+        operation_alerts=operation_alerts,
         actor_kind=actor,
         # An action asked for by name is shown even when it's routine.
         exclude_action_types=() if include_routine else tuple(sorted(routine_action_types() - {action})),

@@ -42,7 +42,10 @@ const AROUND_READ = { ...DRILL_READ, refetchOnMount: 'always' } as const
 /** The selection a panel is on, and whose chart it is. */
 export interface DrillSubject {
   service: string
-  /** The SLO, when the chart is an SLO's: the rows that name another SLO leave, and its corrections come. */
+  /**
+   * The SLO, when the chart is an SLO's: the rows that name another SLO leave (but, on a service-wide SLO's, its
+   * operations' burn-rate alerts), and its corrections come.
+   */
   sloId?: string
   /** The picked buckets [from, to), `to` the last one's own end. */
   from: number
@@ -73,11 +76,13 @@ function longWindowHours(entry: AuditEntryInfo, sloId: string): number | null {
 
 /**
  * What the agents did: the audit log's first 100 rows for the service from the selection's start to an hour after
- * its end (up to now), oldest first; on an SLO's chart, those that name this SLO or none, as the API keeps them
- * (slo), so each row read is one the list shows. The log's next row past them is read with them, as one row more:
- * it's the first row the list leaves out (`leftOut`). An SLO's burn-rate alert raised before the selection, and
- * still inside its long window, comes with them, since it isn't raised again there: of the 10 newest alerts before
- * it that the API keeps for this SLO (slo), the newest that names it, since one naming no SLO isn't its alert.
+ * its end (up to now), oldest first; on an SLO's chart, those that name this SLO or none, and on a service-wide
+ * SLO's the burn-rate alerts of its service's operation SLOs too, as the API keeps them (slo), so each row read is
+ * one the list shows. The log's next row past them is read with them, as one row more: it's the first row the list
+ * leaves out (`leftOut`). An SLO's burn-rate alert raised before the selection, and still inside its long window,
+ * comes with them, since it isn't raised again there: of the 10 newest alerts before it that the API keeps for this
+ * SLO (slo, without its operations' alerts, which would push its own out), the newest that names it, since one
+ * naming no SLO isn't its alert.
  */
 export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const activityTo = to + HOUR
@@ -100,7 +105,7 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const alerts = useQuery({
     // Another SLO's newer alerts can't push this one's out of the 10
     queryKey: ['drill', 'alert', service, sloId, from],
-    queryFn: () => api.listAudit({ service, slo: sloId, action: 'burn_rate_alert', to: drillTime(from), limit: 10 }),
+    queryFn: () => api.listAudit({ service, slo: sloId, operation_alerts: false, action: 'burn_rate_alert', to: drillTime(from), limit: 10 }),
     enabled: sloId != null,
     ...AROUND_READ,
   })

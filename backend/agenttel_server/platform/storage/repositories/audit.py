@@ -61,13 +61,31 @@ _STANDS_IN_FOR_RUN = (
 # input is read as JSON once a row: OFFSET 0 keeps the planner from reading it again at each use. Only
 # ->, ->> and jsonb_typeof read it, never jsonb's ? operator: every ? outside quotes is a placeholder
 # (connection._normalize_sql).
-_NAMES_SLO_OR_NONE = (
-    "(SELECT COALESCE(bool_or(named.slo_id = ?), TRUE)"
+_NAMED_SLOS = (
     " FROM (SELECT input_data::jsonb AS input_json OFFSET 0) AS row_input,"
     " LATERAL (SELECT input_json ->> 'slo_id' WHERE jsonb_typeof(input_json -> 'slo_id') = 'string'"
     " UNION ALL SELECT listed ->> 'slo_id' FROM jsonb_array_elements("
     "CASE WHEN jsonb_typeof(input_json -> 'slos') = 'array' THEN input_json -> 'slos' ELSE '[]'::jsonb END"
     ") AS listed WHERE jsonb_typeof(listed -> 'slo_id') = 'string') AS named (slo_id))"
+)
+_NAMES_SLO_OR_NONE = "(SELECT COALESCE(bool_or(named.slo_id = ?), TRUE)" + _NAMED_SLOS
+# The SLOs on the operations of a service-wide SLO's service, in the tenant (the parameters: the SLO, the
+# tenant); none when the SLO is one operation's, or isn't the tenant's. Removed ones too: an alert raised
+# for one stays what the agent did then. Read once a query, ahead of the rows: inside the filter below,
+# Postgres costs it once a row, and a 7-day count past its JIT threshold took 0.5 s rather than 0.07 s.
+_WITH_OPERATION_SLOS = (
+    "WITH operation_slos AS MATERIALIZED (SELECT operation_slo.id FROM slos AS service_slo JOIN slos AS operation_slo"
+    " ON operation_slo.tenant_id = service_slo.tenant_id AND operation_slo.service_name = service_slo.service_name"
+    " WHERE service_slo.id = ? AND service_slo.tenant_id = ? AND COALESCE(service_slo.operation_name, '') = ''"
+    " AND COALESCE(operation_slo.operation_name, '') <> '') "
+)
+# A service-wide SLO's chart also lists its operations' burn-rate alerts: an entry passes as above, or
+# when it's a burn-rate alert that names one of _WITH_OPERATION_SLOS and isn't a person's decision.
+_NAMES_SLO_OR_NONE_OR_OPERATION_ALERT = (
+    "(SELECT COALESCE(bool_or(named.slo_id = ?), TRUE)"
+    " OR (action_type = 'burn_rate_alert'"
+    " AND COALESCE(bool_or(named.slo_id IN (SELECT id FROM operation_slos)), FALSE)"
+    f" AND NOT {_DECISION})" + _NAMED_SLOS
 )
 # How a page reads in each order: the tenant column's order on the recorded-only read, the
 # (timestamp, id) direction, and how a page continues after the last key. Oldest first reads the
@@ -225,6 +243,7 @@ class AuditRepository:
         offset: int = 0,
         after: tuple[str, str] | None = None,
     ) -> tuple[str, list[object]]:
+        with_, with_params = self._with(tenant_id, query)
         where, params = self._where(tenant_id, query)
         tenant_order, direction, continues = _PAGE_ORDER[query.order]
         order = f"timestamp {direction}, id {direction}"
@@ -240,10 +259,10 @@ class AuditRepository:
             where.append(f"(timestamp, id) {continues} (?, ?)")
             params.extend(after)
         sql = (
-            f"SELECT * FROM audit_entries WHERE {' AND '.join(where)} "
+            f"{with_}SELECT * FROM audit_entries WHERE {' AND '.join(where)} "
             f"ORDER BY {order} LIMIT ? OFFSET ?"
         )
-        return sql, [*params, limit + 1, offset]
+        return sql, [*with_params, *params, limit + 1, offset]
 
     async def count_audit_entries(
         self,
@@ -253,9 +272,11 @@ class AuditRepository:
         *,
         query: AuditQuery | None = None,
     ) -> int:
-        where, params = self._where(tenant_id, query or AuditQuery(agent_id=agent_id))
-        sql = f"SELECT COUNT(*) FROM audit_entries WHERE {' AND '.join(where)}"
-        async with db.execute(sql, params) as cur:
+        query = query or AuditQuery(agent_id=agent_id)
+        with_, with_params = self._with(tenant_id, query)
+        where, params = self._where(tenant_id, query)
+        sql = f"{with_}SELECT COUNT(*) FROM audit_entries WHERE {' AND '.join(where)}"
+        async with db.execute(sql, [*with_params, *params]) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
 
@@ -363,6 +384,14 @@ class AuditRepository:
             last_id = rows[-1]["id"]
 
     @staticmethod
+    def _with(tenant_id: str, query: AuditQuery) -> tuple[str, list[object]]:
+        """What the read of ``query`` starts with, and its parameters: the operations' SLOs its SLO filter
+        reads (_where), or nothing."""
+        if query.slo_id and query.operation_alerts:
+            return _WITH_OPERATION_SLOS, [query.slo_id, tenant_id]
+        return "", []
+
+    @staticmethod
     def _where(tenant_id: str, query: AuditQuery) -> tuple[list[str], list[object]]:
         where: list[str] = ["tenant_id = ?"]
         params: list[object] = [tenant_id]
@@ -377,7 +406,10 @@ class AuditRepository:
                 params.append(value)
         if query.actor_kind:
             where.append(_ACTOR_KIND[query.actor_kind])
-        if query.slo_id:
+        if query.slo_id and query.operation_alerts:  # with _with's operation_slos
+            where.append(_NAMES_SLO_OR_NONE_OR_OPERATION_ALERT)
+            params.append(query.slo_id)
+        elif query.slo_id:
             where.append(_NAMES_SLO_OR_NONE)
             params.append(query.slo_id)
         if query.action_types:

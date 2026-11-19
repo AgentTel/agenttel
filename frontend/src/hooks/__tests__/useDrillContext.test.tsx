@@ -48,9 +48,12 @@ describe('useDrillActivity and useDrillChanges', () => {
     // The API keeps this SLO's rows and those naming none (slo), so another SLO's at 14:40 isn't read
     expect(activityRead(api)?.query.get('slo')).toBe(paymentsSlo.id)
     expect(activityRead(api)?.query.get('limit')).toBe('101')
-    // And the 10 newest alerts before the selection that name this SLO or none, whatever another SLO raised after
+    // And the 10 newest alerts before the selection that name this SLO or none, whatever another SLO raised after: on a
+    // service-wide SLO's chart, not its operations' alerts, which the list's read takes
     expect(alertReads[0]?.query.get('slo')).toBe(paymentsSlo.id)
+    expect(alertReads[0]?.query.get('operation_alerts')).toBe('false')
     expect(alertReads[0]?.query.get('limit')).toBe('10')
+    expect(activityRead(api)?.query.has('operation_alerts')).toBe(false)
   })
 
   it('on an SLO’s chart: an alert listing it after another SLO, behind 10 newer of that SLO’s, is its alert, with its own window', async () => {

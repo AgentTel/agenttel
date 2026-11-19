@@ -256,6 +256,7 @@ function auditQuery(params?: AuditListParams): string {
   if (params.outcome) sp.set('outcome', params.outcome)
   if (params.service) sp.set('service', params.service)
   if (params.slo) sp.set('slo', params.slo)
+  if (params.operation_alerts === false) sp.set('operation_alerts', 'false')
   if (params.actor) sp.set('actor', params.actor)
   if (params.include_routine) sp.set('include_routine', 'true')
   if (params.from) sp.set('from', params.from)
@@ -1450,8 +1451,13 @@ export interface AuditListParams {
   action?: string
   outcome?: AuditOutcome
   service?: string
-  /** An SLO id: only the entries that name this SLO (input slo_id, or an slo_id in slos), or name none. */
+  /**
+   * An SLO id: only the entries that name this SLO (input slo_id, or an slo_id in slos), or name none; for a service-wide
+   * SLO, also the burn-rate alerts naming an SLO on one of its service's operations, but a person's decision on one.
+   */
   slo?: string
+  /** False: with a service-wide SLO's slo, leave out its operations' burn-rate alerts. */
+  operation_alerts?: boolean
   actor?: AuditActorKind
   /** Include periodic reports and other bookkeeping (hidden by default). */
   include_routine?: boolean
