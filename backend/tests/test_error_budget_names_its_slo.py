@@ -24,6 +24,8 @@
             hand, one that named none, or no freeze on as it's asked: none
         └─▶ a request that kept none (its read failed, or saved before requests kept it): its run reads the
             SLO the freeze named once it lifts (lifted_freeze_slo), and the approval names what it read
+        └─▶ one nobody is asked, only recorded or refused by its policy: its row reads that SLO as it's
+            written, the same read; no freeze on, or a read that fails: none
     a lift through a tool run at once ──▶ reads it once it lifts, as a lift by hand does
     a lift by hand or a run, once it lifts, whose read of that SLO fails (lifted_freeze_slo)
         └─▶ done all the same, as its row and its answer or approval say, naming none; a request whose read
@@ -894,6 +896,14 @@ async def _asks_to_lift(agent: ErrorBudgetAgent, froze_first: bool = True, freez
     """Frozen by the agent while checkout availability counted what it served, now counting every span: the agent
     asks a person whether to lift. The SLO the freeze named, or would have, is made first or second. (That SLO, the
     other, the freeze, the request.)"""
+    froze_on, other, freeze = await _frozen_while_served(froze_first, freeze_named)
+    await _cycle(agent)
+    [ask] = [a for a in await storage.list_approvals(status="pending") if a.action_type == "lift_deploy_freeze"]
+    return froze_on, other, freeze, ask
+
+
+async def _frozen_while_served(froze_first: bool = True, freeze_named: bool = True):
+    """_asks_to_lift's freeze, before the agent's cycle that asks: (the SLO it named, the other, the freeze)."""
     from agenttel_server.platform.audit import audit_logger
 
     first, second = await _slo(), await _slo()
@@ -913,9 +923,7 @@ async def _asks_to_lift(agent: ErrorBudgetAgent, froze_first: bool = True, freez
         },
         output_data={"service": SERVICE, "freeze_active": True, "freeze_id": freeze.id},
     )
-    await _cycle(agent)
-    [ask] = [a for a in await storage.list_approvals(status="pending") if a.action_type == "lift_deploy_freeze"]
-    return froze_on, other, freeze, ask
+    return froze_on, other, freeze
 
 
 def _agents_ask(request, **named: object) -> dict[str, object]:
@@ -1076,6 +1084,130 @@ async def test_the_close_of_the_agents_ask_to_lift_a_freeze_that_named_no_slo_na
     assert close.input_data == {"service": SERVICE, "approval_id": request.id}
     for slo in (froze_on, other):
         assert await _listed_for(client, operator, slo, "close_lift_request") == [(close.id, "Closed a request to lift a freeze")]
+
+
+# --- an ask nobody is asked: only recorded, or refused by its policy ---
+
+# How each asks nobody, and its row's label: a person's override under a record-only policy, or one its policy
+# refuses; the agent's own ask, the same two; a lift through the tool under record-only (the gate's row)
+UNASKED = {
+    "override-recorded": ("override_deployment_freeze", "skipped", "Would have overridden a freeze"),
+    "override-refused": ("override_deployment_freeze", "denied", "Tried to override a freeze"),
+    "its-ask-recorded": ("lift_deploy_freeze", "skipped", "Would have lifted a freeze"),
+    "its-ask-refused": ("lift_deploy_freeze", "denied", "Tried to lift a freeze"),
+    "tool-recorded": ("lift_deploy_freeze", "skipped", "Would have lifted a freeze"),
+}
+
+
+async def _asks_nobody(how: str, client, mcp, operator: dict[str, str], monkeypatch) -> tuple[AuditEntry, dict]:
+    """The one row of an ask, ``how`` (UNASKED), that asks nobody, with the freeze as the caller left it, and the row
+    it is but for its id and time (_whole) and the SLO it names: its params as the ask was made, and its words."""
+    from agenttel_server.core.policy import PolicyDecision, policy_engine
+    from agenttel_server.models.agent import AgentConfig
+    from agenttel_server.platform.context import get_tenant_id
+    from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
+
+    action_type, status, _ = UNASKED[how]
+    if how.endswith("-recorded") and not how.startswith("its-ask"):  # the API and the gate read the saved policy
+        await storage.save_agent_settings(get_tenant_id(), "error-budget-agent", AgentConfig(policy="record-only"), "sam")
+    if how.endswith("-refused"):
+        monkeypatch.setitem(policy_engine._overrides, action_type, PolicyDecision.DENY)
+    by = {"actor_kind": "agent", "actor": "error-budget-agent"}
+    if how.startswith("override"):
+        resp = await client.post(f"/api/error-budget/services/{SERVICE}/override", headers=operator)
+        assert resp.status_code == 200, resp.text
+        action_id, params, description = resp.json()["data"]["action_id"], {"service": SERVICE}, f"Override freeze for {SERVICE}"
+    elif how.startswith("tool"):
+        resp = await mcp.post("/mcp", json=LIFT_TOOL_CALL, headers=operator)
+        assert resp.status_code == 200, resp.text
+        action_id = json.loads(resp.json()["result"]["content"][0]["text"])["action_id"]
+        params, description = LIFT_TOOL_PARAMS, f"Lift deploy freeze on {SERVICE}: Release train"
+        by = {"actor_kind": "person", "actor": (await client.get("/api/auth/me", headers=operator)).json()["username"]}
+    else:
+        agent = _agent("record-only") if how.endswith("-recorded") else _agent()
+        decided: list = []
+        decide = agent.decide
+
+        async def deciding(analysis):  # the ask as the agent decides it, its params as a real run's
+            decided.extend(await decide(analysis))
+            return decided
+
+        monkeypatch.setattr(agent, "decide", deciding)
+        await _cycle(agent)
+        [ask] = [action for action in decided if action.action_type == action_type]
+        action_id, params, description = ask.id, ask.params, f"Lift the deployment freeze on {SERVICE}?"
+    assert await approval_workflow.list_pending() == []
+    [row] = [row for row in await _rows(action_type) if row.status == status]
+    recorded = status == "skipped"
+    return row, {
+        "agent_id": "error-budget-agent", "action_type": action_type, "description": description,
+        "input_data": json.loads(json.dumps(params)),
+        "output_data": {"action_id": action_id, "result": RECORDED_ONLY_RESULT} if recorded else {},
+        "status": status, **by, "service": SERVICE, "operation": None, "outcome": status,
+        "outcome_detail": None if recorded else "Denied by policy", "approved_by": None,
+    }
+
+
+@either_order
+@pytest.mark.parametrize("how", list(UNASKED))
+async def test_an_ask_nobody_is_asked_names_the_slo_of_the_freeze_on_its_service(
+    tight_first, how, with_tools, mcp, client, as_role, monkeypatch,
+):
+    """A person's override or the agent's own ask that its policy only records or refuses, and a lift through the
+    tool only recorded, ask nobody, so no request keeps the SLO its ask names: the row reads it as it's written,
+    through the same read the ask would go through (ask_slo), the SLO of the freeze on checkout, availability, made
+    first or second. So it's listed on availability's drill-down, as the request's rows would be, and not on
+    latency's, in its own words. Nothing else of the row changes: the whole row is as it was, beside that SLO."""
+    if how.startswith("its-ask"):
+        froze_on, other, _ = await _frozen_while_served(tight_first)
+    else:
+        froze_on, other = await _frozen_on(tight_first, _agent("auto-approve"))
+    operator = await as_role(Role.OPERATOR)
+
+    row, unnamed = await _asks_nobody(how, client, mcp, operator, monkeypatch)
+
+    assert _whole(row) == {**unnamed, "input_data": {**unnamed["input_data"], "slo_id": froze_on.id}}
+    action_type, _, label = UNASKED[how]
+    assert (row.id, label) in await _listed_for(client, operator, froze_on, action_type)
+    assert await _listed_for(client, operator, other, action_type) == []
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+
+
+@pytest.mark.parametrize("how", ["override-recorded", "override-refused", "tool-recorded"])
+async def test_an_ask_nobody_is_asked_with_no_freeze_on_names_none(how, with_tools, mcp, client, as_role, monkeypatch):
+    """With no freeze on checkout, there's no freeze's SLO to name: the row names none, as before, and is listed on
+    every SLO of the service."""
+    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
+    await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
+    operator = await as_role(Role.OPERATOR)
+
+    row, unnamed = await _asks_nobody(how, client, mcp, operator, monkeypatch)
+
+    assert _whole(row) == unnamed
+    for slo in (froze_on, other):
+        assert row.id in {row_id for row_id, _ in await _listed_for(client, operator, slo, UNASKED[how][0])}
+
+
+@pytest.mark.parametrize("fails", ["freeze-row", "hook"])
+async def test_an_ask_nobody_is_asked_is_recorded_naming_none_when_its_read_fails(
+    fails, with_tools, mcp, client, as_role, monkeypatch, freeze_row_unread, caplog,
+):
+    """The read of the freeze's SLO fails as the row of an override only recorded is written, in the freeze's row or in
+    the agent's hook itself: the row is written all the same, naming none, as a request whose read fails is saved, and
+    the failure is logged."""
+    await _frozen_on(True, _agent("auto-approve"))
+    if fails == "freeze-row":
+        freeze_row_unread()
+    else:
+        async def broken(_action_type, _params):
+            raise ConnectionError("postgres down")
+
+        monkeypatch.setattr(with_tools, "ask_slo", broken)
+
+    row, unnamed = await _asks_nobody("override-recorded", client, mcp, await as_role(Role.OPERATOR), monkeypatch)
+
+    assert _whole(row) == unnamed
+    assert "Failed to read the SLO" in caplog.text
 
 
 @pytest.mark.parametrize("asked", ["override", "tool"])

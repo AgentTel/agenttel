@@ -337,8 +337,9 @@ class BaseAgent(ABC):
         """Record an action the agent would have taken, without taking it (record-only).
 
         Exactly one audit row, outcome ``skipped``, with the action's params (the same
-        service and operation a real run records). Nothing runs, nobody is asked, no
-        notification or action event goes out, and no state says it happened.
+        service and operation a real run records), and the SLO its ask would name
+        (unasked_names). Nothing runs, nobody is asked, no notification or action event
+        goes out, and no state says it happened.
         """
         from agenttel_server.platform.audit import audit_logger
 
@@ -348,11 +349,22 @@ class BaseAgent(ABC):
             agent_id=self.id,
             action_type=action.action_type,
             description=self.not_done_description(action),
-            input_data=action.params,
+            input_data={**action.params, **await self.unasked_names(action)},
             output_data={"action_id": action.id, "result": action.result},
             status=RECORDED_ONLY_STATUS,
         )
         return action
+
+    async def unasked_names(self, action: AgentAction) -> dict[str, object]:
+        """What the row of an action that asks nobody names that its params don't: one only recorded
+        (record_only), or refused by policy where an agent's act() writes that row. The SLO its ask would
+        name (ask_slo), read as the row is written, through the read a request's ask goes through
+        (platform/approval.py, read_ask), so the two can't drift and an SLO's drill-down lists the row where
+        the request's rows would be: {"slo_id": ...}, or {} for none, as for one whose hook fails."""
+        from agenttel_server.platform.approval import read_ask
+
+        asked = await read_ask(self.ask_slo, self.id, action.action_type, action.params)
+        return {"slo_id": asked.slo_id} if asked.slo_id else {}
 
     def _repeat_key(self, action_type: str, params: Mapping[str, object]) -> str | None:
         """The memory key that spaces out a "would have" of ``action_type`` for the subject

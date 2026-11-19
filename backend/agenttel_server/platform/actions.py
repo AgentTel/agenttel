@@ -272,16 +272,21 @@ async def record_action_only(
     person: str | None = None,
 ) -> None:
     """The one audit row of an action the agent only recorded: the params a real run
-    records, outcome skipped. ``person`` when a person asked for it: the row is theirs, about the agent."""
+    records, outcome skipped. ``person`` when a person asked for it: the row is theirs, about the agent.
+    Nobody is asked, so no request keeps the SLO its ask would name: the row names it, read as it's written
+    through the agent's registered hook, the read its request's ask would go through (approval.asked_about),
+    as a lift through the Error Budget agent's tool names the SLO of the freeze on its service."""
     from agenttel_server.models.agent import RECORDED_ONLY_STATUS
+    from agenttel_server.platform.approval import asked_about
     from agenttel_server.platform.audit import audit_logger
     from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
 
+    asked = await asked_about(agent_id, action_type, params)
     await audit_logger.log_action(
         agent_id=agent_id,
         action_type=action_type,
         description=description,
-        input_data=params,
+        input_data={**params, **({"slo_id": asked.slo_id} if asked.slo_id else {})},
         output_data={"action_id": action_id, "result": RECORDED_ONLY_RESULT},
         status=RECORDED_ONLY_STATUS,
         person=person,

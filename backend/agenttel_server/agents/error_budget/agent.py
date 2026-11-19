@@ -1477,11 +1477,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         if decision == PolicyDecision.DENY:
             action.status = "denied"
             action.result = "Action denied by policy"
+            # Nobody is asked, so no request keeps the SLO its ask would name: the row reads it as it's written,
+            # as a row only recorded does (unasked_names)
             await audit_logger.log_action(
                 agent_id=self.id,
                 action_type=action.action_type,
                 description=self.not_done_description(action),
-                input_data=action.params,
+                input_data={**action.params, **await self.unasked_names(action)},
                 status="denied",
             )
             return action

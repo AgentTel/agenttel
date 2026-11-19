@@ -36,8 +36,11 @@ asked with no freeze on or whose read of the freeze failed, lifts whichever free
 One that keeps no SLO has its run read the SLO the freeze it lifted named once it lifts (lifted_freeze_slo),
 and the approval names that. When a read fails it names none and the failure is logged: the ask or the lift
 goes ahead all the same. An override or the agent's ask that its policy only records or refuses, and a lift
-asked for through a tool that it only records, ask nobody, so no request keeps an SLO, and the row names
-what its params name: none.
+asked for through a tool that it only records, ask nobody, so no request keeps anything: the row names the
+SLO of the freeze on the service as it's written, read through the same code the ask's is (ask_slo,
+asked_freeze: BaseAgent.record_only, the agent's refusal, the gate's record_action_only), so it's listed on
+that SLO's drill-down where the request's rows would be. With no freeze on, or one that named none, it names
+none, and is listed on every SLO's of the service.
 
 What each SLO's SLI counts can change under a freeze: one SERVER, CONSUMER or unknown-kind span
 turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
