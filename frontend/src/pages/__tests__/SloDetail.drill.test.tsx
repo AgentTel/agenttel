@@ -2329,6 +2329,39 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
+      // UX (R3 answers, 20 Nov): the URL says what's on screen. On an SLO page that can't show the drill-down a link names,
+      // the chat's ways take drill= out too, and as the X takes it out of a link's entry: in place, a replace, so Back
+      // never lands on that link again
+      it.each(
+        Object.keys(chatOpeners).flatMap(how => [
+          [how, 'a chart the page doesn’t have', `${drillUrl(local(15), local(15, 15), 'slow')}&from=now-24h&to=now`],
+          [how, 'a drill= it can’t read', '/slos/slo-1?drill=errors&dfrom=soon&from=now-24h&to=now'],
+        ]),
+      )(
+        'a link to a drill-down the page can’t show, then %s (%s): drill= leaves the link’s entry in place, no entry pushed, and Back and Forward never land on that link again',
+        async (how, _, dead) => {
+          const user = userEvent.setup()
+          const seen: boolean[] = []
+          renderWithChat(dead, { landsIn: LANDS_IN, seen })
+          expect(errorsChart()).toBeInTheDocument()
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(search().get('drill')).not.toBeNull()
+          await openChat(how, user, seen)
+          takenOutInPlace()
+          expect(chatOpen()).toBe(true)
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+          await act(async () => goForward())
+          await landed()
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBeNull()
+          expect(search().get('from')).toBe('now-24h')
+          expect(drillPanel()).toBeNull()
+        },
+      )
+
       describe('and Escape there', () => {
         // Escape closes the drill as its X does, as the chat's ways do: drill= out of the link's entry in place (one
         // replace, the rest kept), or back one entry from the panel's own, and the page coming in has no panel to open.
