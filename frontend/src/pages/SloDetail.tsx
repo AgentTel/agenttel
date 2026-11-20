@@ -3,7 +3,7 @@ import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
-import { DRILL_PANEL_WIDTH } from '@/components/drill/DrillPanel'
+import { DRILL_PANEL_WIDTH, focusBack, type ClosedBy } from '@/components/drill/DrillPanel'
 import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
 import { useDock, useDockedWidth } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
@@ -32,7 +32,7 @@ import {
 } from '@/components/slo/sloText'
 import { useTimeRangeDefault, type TimeRangeValue } from '@/contexts/TimeRangeContext'
 import { useDeployments } from '@/hooks/useDeployments'
-import { useLinkedDrillClose } from '@/hooks/useDrillLink'
+import { useHeldDrillEscape, useLinkedDrillClose } from '@/hooks/useDrillLink'
 import { useDrillState } from '@/hooks/useDrillState'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
@@ -677,7 +677,8 @@ function ChartsSection({
   const openChart = panel?.chart
   // The panel is drawn once its chart's figures are in, so after the top bar's range has moved the page holds it back,
   // drill= still in the URL, and draws it again once they're in: whether it had focus as it went decides whether it
-  // takes focus again (see DrillPanel's heldBack). Closed, it's an open next time
+  // takes focus again (see DrillPanel's heldBack), and whether Escape meanwhile sends focus back to the chart
+  // (escapeHeld). Closed, it's an open next time
   const heldBack = useRef<boolean | null>(null)
   useEffect(() => {
     if (!drill) heldBack.current = null
@@ -696,12 +697,21 @@ function ChartsSection({
   // back, as closing puts it there, unless focus has gone somewhere else meanwhile. The router moves to the new range in
   // a transition, so the page can draw again before that with the panel still open and focus still on its button (a
   // read coming in), or with the panel closed already (Esc, or the chat opening, as the zoom was on its way) and focus
-  // on the chart about to give way to its placeholder: that waits for the router to draw the new range, a new location
+  // on the chart about to give way to its placeholder: that waits for the router to draw the new range, a new location.
+  // With the ring or without, as the close came (focusBack); after Zoom page to this, as the browser decides. Only while
+  // the chart's figures are on their way: once its read has failed, the chart a later read brings in (Try again, or the
+  // chart's own refresh) comes with no close of its own, maybe long after, so focus stays where it is then
   const location = useLocation()
-  const refocus = useRef<{ chart: string; on: Location } | null>(null)
+  const refocus = useRef<{ chart: string; on: Location; by: ClosedBy | null } | null>(null)
+  const chartFailed = state.error != null
   useEffect(() => {
     const owed = refocus.current
-    if (owed == null || owed.on === location || panel) return
+    if (owed == null) return
+    if (chartFailed) {
+      refocus.current = null
+      return
+    }
+    if (owed.on === location || panel) return
     const focused = document.activeElement
     if (focused && focused !== document.body) {
       refocus.current = null
@@ -710,7 +720,7 @@ function ChartsSection({
     const el = chartElement(owed.chart)
     if (!el) return
     refocus.current = null
-    el.focus()
+    focusBack(el, owed.by)
   })
   // Close and Esc put focus on the chart before they close the panel, and with a range on its way it goes back there once
   // the chart is in, as after Zoom page to this. The chat opening closes the panel with the drill's own close, and puts
@@ -720,12 +730,27 @@ function ChartsSection({
   // 1), as the chat's ways close it. Close leaves that one be: its page opens it
   const closeLinked = useLinkedDrillClose()
   const closePanel = useCallback(
-    (by?: 'escape') => {
-      if (openChart != null && document.activeElement === chartElement(openChart)) refocus.current = { chart: openChart, on: location }
-      if (!close() && by === 'escape') closeLinked()
+    (by: ClosedBy) => {
+      if (openChart != null && document.activeElement === chartElement(openChart)) refocus.current = { chart: openChart, on: location, by }
+      return close() || (by === 'escape' && closeLinked())
     },
     [openChart, location, close, chartElement, closeLinked],
   )
+  // Escape with the panel held back, the URL naming it (its chart's figures on their way after the top bar's range has
+  // moved, or as a link to it loads; its chart's read failed): the URL's hold takes the key, no panel drawn to take it,
+  // and closes it with this, as the X closes it. Had the panel focus as it went, nothing taking it since (focus fell to
+  // the page), focus goes back to the chart once that's in, as the X sends it there, with the ring: a key's close (UX,
+  // R4 answers 3). Focus put somewhere else before the key stays there, as the panel drawn again would leave it; and as
+  // for the X, the page waits for the chart only while its figures are on their way (see above): focus somewhere else
+  // as the page next draws stays there, and a read that has failed is owed nothing
+  const escapeHeld = useCallback(() => {
+    const focused = document.activeElement
+    if (heldBack.current === true && (focused == null || focused === document.body)) {
+      refocus.current = { chart: panelChart, on: location, by: 'escape' }
+    }
+    return closePanel('escape')
+  }, [panelChart, location, closePanel])
+  useHeldDrillEscape(drill != null && panel == null ? escapeHeld : null)
 
   /** A pick on a chart opens that chart's panel on its whole buckets, or moves the open one there. */
   const pickOn = (chart: string) => (from: Date, to: Date) => {
@@ -853,7 +878,7 @@ function ChartsSection({
             onClose: closePanel,
             // With nothing to zoom to (the selection starts at now) the panel stays open, and focus where it is
             onZoom: () => {
-              if (drillState.zoom(panel.from, panel.to)) refocus.current = { chart: panel.chart, on: location }
+              if (drillState.zoom(panel.from, panel.to)) refocus.current = { chart: panel.chart, on: location, by: null }
             },
             onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
             returnFocus: () => chartElement(panel.chart),

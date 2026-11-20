@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { useState } from 'react'
 import { act, fireEvent, render } from '@testing-library/react'
 import {
@@ -13,7 +13,7 @@ import {
 } from 'react-router-dom'
 import { ChatPanelProvider, useChatPanel, type ChatPanelContextValue } from '@/contexts/ChatPanelContext'
 import { SlowBackRouter } from '@/test/slowBackRouter'
-import { OPENED, useDrillLink, useDrillShut, useLinkedDrillClose } from '../useDrillLink'
+import { OPENED, useDrillLink, useDrillShut, useHeldDrillEscape, useLinkedDrillClose } from '../useDrillLink'
 
 // A drill-down the URL names holds the window's right edge before its page has the panel (the page's code or its SLO
 // still on their way): the app holds it from the URL, and the chat opening then closes it as the panel's Close would
@@ -393,6 +393,75 @@ describe('useDrillLink', () => {
       expect(url()).toBe(at)
       act(() => void escape())
       expect(url()).toBe('/slos/slo-1?from=now-24h')
+    })
+
+    describe('with a page holding its panel back, which gives Escape its own close', () => {
+      const at = `/slos/slo-1?from=now-24h&${DRILL}`
+      /** The page, as it holds its panel back or not: `close` while it does. */
+      function Holding({ close }: { close: (() => boolean) | null }) {
+        useHeldDrillEscape(close)
+        return null
+      }
+      function setupHolding(close: (() => boolean) | null) {
+        const seen = { renders: [] as Seen['renders'] } as Seen
+        const utils = render(
+          <SlowBackRouter initialEntries={['/slos', at]}>
+            <ChatPanelProvider>
+              <App seen={seen} />
+              <Holding close={close} />
+            </ChatPanelProvider>
+          </SlowBackRouter>,
+        )
+        const url = () => seen.location.pathname + seen.location.search
+        const holding = (next: (() => boolean) | null) =>
+          utils.rerender(
+            <SlowBackRouter initialEntries={['/slos', at]}>
+              <ChatPanelProvider>
+                <App seen={seen} />
+                <Holding close={next} />
+              </ChatPanelProvider>
+            </SlowBackRouter>,
+          )
+        return { seen, url, holding }
+      }
+
+      it.each([
+        ['closes one', true],
+        ['closes none', false],
+      ])('the hold calls it in place of its own, once, and takes the key as it says: here it %s', (_, says) => {
+        const close = vi.fn(() => says)
+        const { url } = setupHolding(close)
+        let taken = !says
+        act(() => {
+          taken = escape()
+        })
+        expect(close).toHaveBeenCalledTimes(1)
+        expect(taken).toBe(says)
+        // The URL is the page's close's to change, not the hold's
+        expect(url()).toBe(at)
+      })
+
+      it('none given, or no longer: the hold’s own close', () => {
+        const close = vi.fn(() => true)
+        const { url, holding } = setupHolding(close)
+        holding(null)
+        act(() => void escape())
+        expect(close).not.toHaveBeenCalled()
+        expect(url()).toBe('/slos/slo-1?from=now-24h')
+      })
+
+      it('a key something nearer took: left as it is, the page’s close not called', () => {
+        const close = vi.fn(() => true)
+        setupHolding(close)
+        const nearer = (e: KeyboardEvent) => e.preventDefault()
+        document.addEventListener('keydown', nearer)
+        try {
+          act(() => void escape())
+        } finally {
+          document.removeEventListener('keydown', nearer)
+        }
+        expect(close).not.toHaveBeenCalled()
+      })
     })
 
     it.each([

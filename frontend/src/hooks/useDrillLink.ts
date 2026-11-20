@@ -157,6 +157,42 @@ export function useLinkedDrillClose(): () => boolean {
   return useCallback(() => holdOf(navigator).close?.() ?? false, [navigator])
 }
 
+/** Per history: the close a page gives Escape while it has the drill and hasn't drawn its panel (useHeldDrillEscape). */
+const heldEscapes = new WeakMap<Navigator, { close: (() => boolean) | null }>()
+
+function heldEscapeOf(navigator: Navigator): { close: (() => boolean) | null } {
+  let held = heldEscapes.get(navigator)
+  if (held == null) {
+    held = { close: null }
+    heldEscapes.set(navigator, held)
+  }
+  return held
+}
+
+/**
+ * For a page that has the drill-down the URL names and hasn't drawn its panel (its chart's figures on their way, or
+ * its chart's read failed): `close` is Escape's close then, which the URL's hold, taking the key with no panel drawn to
+ * take it (useDrillLink), calls in place of its own. It should close the drill as the hold would, as its X does, and
+ * say whether it closed one: the page adds what the URL can't know, where focus goes. Null while the page holds none back.
+ */
+export function useHeldDrillEscape(close: (() => boolean) | null): void {
+  const { navigator } = useContext(NavigationContext)
+  const latest = useRef(close)
+  useLayoutEffect(() => {
+    latest.current = close
+  })
+  const holding = close != null
+  useLayoutEffect(() => {
+    if (!holding) return
+    const held = heldEscapeOf(navigator)
+    const closeHere = () => latest.current?.() ?? false
+    held.close = closeHere
+    return () => {
+      if (held.close === closeHere) held.close = null
+    }
+  }, [navigator, holding])
+}
+
 /**
  * The right edge for a chart's drill-down the URL names on one of `pages` (an SLO's page, from the route table), held
  * by the app from the URL alone, so from the first paint of a link, a reload, Back or Forward to one: while the page's
@@ -169,8 +205,10 @@ export function useLinkedDrillClose(): () => boolean {
  * Escape closes it the same way whenever its page hasn't drawn the panel: in each of those windows, while the page
  * holds the panel back with the URL still naming it (its chart's figures on their way after the top bar's range has
  * moved, or as a link to it loads), and on a page that's in but can't show it (a chart it doesn't have, a drill= it
- * can't read, its chart's read failed), as the chat's ways do there. Drawn, the panel takes the key itself, and with the
- * browser gone on to another page's entry, its page's close leaves that entry's drill to this one (useLinkedDrillClose).
+ * can't read, its chart's read failed), as the chat's ways do there. Where the page has the drill and holds the panel
+ * back, it closes it with the page's own close for Escape (useHeldDrillEscape). Drawn, the panel takes the key itself,
+ * and with the browser gone on to another page's entry, its page's close leaves that entry's drill to this one
+ * (useLinkedDrillClose).
  */
 export function useDrillLink(pages: readonly string[]): void {
   const navigate = useNavigate()
@@ -208,19 +246,21 @@ export function useDrillLink(pages: readonly string[]): void {
   // too. What takes it before marks it taken (defaultPrevented), and is left it: the panel drawn (its listener on the
   // document, or the sheet's dialog), an open menu or popover, the command palette, the toasts with focus in them, a key
   // the chat takes with focus in it. So is an IME composing text, whose key it is: WebKit's says so by its keyCode
-  // alone (229), the composition already ended as the key comes, as the chat's own Escape reads it
+  // alone (229), the composition already ended as the key comes, as the chat's own Escape reads it. A page holding its
+  // panel back closes it with its own close for Escape, if it gives one (useHeldDrillEscape)
   useEffect(() => {
+    const held = heldEscapeOf(navigator)
     const onEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       // For this key alone: a key stopped on its way never comes back, and the next one takes it away
       const last = (back: Event) => {
         window.removeEventListener('keydown', last)
         if (back !== e || e.defaultPrevented || e.isComposing || e.keyCode === 229) return
-        if (latest.current()) e.preventDefault()
+        if ((held.close ?? latest.current)()) e.preventDefault()
       }
       window.addEventListener('keydown', last)
     }
     window.addEventListener('keydown', onEscape, true)
     return () => window.removeEventListener('keydown', onEscape, true)
-  }, [])
+  }, [navigator])
 }

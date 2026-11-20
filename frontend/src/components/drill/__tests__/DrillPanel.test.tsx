@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode, useState } from 'react'
@@ -202,13 +202,13 @@ describe('DrillPanel, docked', () => {
     expect(chart).toHaveFocus()
   })
 
-  it('says when Esc closed it, and not when Close did', async () => {
+  it('says how it was closed: Esc, or a click on Close', async () => {
     const user = userEvent.setup()
     const { onClose } = setup()
     await user.keyboard('{Escape}')
     expect(onClose).toHaveBeenLastCalledWith('escape')
     await user.click(screen.getByRole('button', { name: 'Close' }))
-    expect(onClose.mock.lastCall?.[0]).toBeUndefined()
+    expect(onClose).toHaveBeenLastCalledWith('pointer')
   })
 
   it('leaves Esc to something nearer that took it', () => {
@@ -315,14 +315,14 @@ describe('DrillPanel, a sheet under 1024 px', () => {
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
   })
 
-  it('Esc and Close close it, saying when Esc did', async () => {
+  it('Esc and Close close it, saying how', async () => {
     const user = userEvent.setup()
     const { onClose } = setup({ docked: false })
     await screen.findByRole('dialog')
     await user.keyboard('{Escape}')
     expect(onClose).toHaveBeenLastCalledWith('escape')
     await user.click(screen.getByRole('button', { name: 'Close' }))
-    expect(onClose.mock.lastCall?.[0]).toBeUndefined()
+    expect(onClose).toHaveBeenLastCalledWith('pointer')
     expect(onClose).toHaveBeenCalledTimes(2)
   })
 
@@ -355,6 +355,120 @@ describe('DrillPanel, a sheet under 1024 px', () => {
     expect(onClose).not.toHaveBeenCalled()
     swipe(260)
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('DrillPanel, focus back on the chart as the close came', () => {
+  // UX (Y2, and R4 answers 3): the ring with focus on the chart after a key's close (Escape, Enter or Space on the X),
+  // none after a pointer's (a click or a tap on the X), in every engine: focus()'s focusVisible, from the close itself.
+  // The page goes with the panel as it closes, as the SLO page has it, so the sheet gives focus back once it has gone
+  // A sheet a test before left drawn gives focus back a moment after it's taken away, to whichever chart is there then
+  beforeEach(() => act(() => new Promise(resolve => setTimeout(resolve, 0))))
+  function closing(docked: boolean) {
+    const said: string[] = []
+    function Page() {
+      const [shown, setShown] = useState(true)
+      return (
+        <>
+          <div role="application" tabIndex={0} aria-label="Errors of POST /payments availability" />
+          {shown && (
+            <DrillPanel
+              chart="Errors"
+              subject="POST /payments availability"
+              when="12 Nov 14:30 – 14:45"
+              docked={docked}
+              returnFocus={() => document.querySelector<HTMLElement>('[role="application"]')}
+              handedOff={{ current: false }}
+              heldBack={{ current: null }}
+              onClose={by => {
+                said.push(by)
+                setShown(false)
+              }}
+              onZoom={vi.fn()}
+              onCopyLink={vi.fn()}
+            />
+          )}
+        </>
+      )
+    }
+    render(<Page />, { wrapper: MemoryRouter })
+    const chart = screen.getByRole('application', { hidden: true })
+    const focus = vi.spyOn(chart, 'focus')
+    return { said, chart, focus }
+  }
+  const closeButton = () => screen.getByRole('button', { name: 'Close' })
+  type User = ReturnType<typeof userEvent.setup>
+  const ways: [string, (user: User) => Promise<void> | void, string, boolean][] = [
+    ['Escape', user => user.keyboard('{Escape}'), 'escape', true],
+    [
+      'Enter on the X',
+      async user => {
+        act(() => closeButton().focus())
+        await user.keyboard('{Enter}')
+      },
+      'key',
+      true,
+    ],
+    [
+      'Space on the X',
+      async user => {
+        act(() => closeButton().focus())
+        await user.keyboard(' ')
+      },
+      'key',
+      true,
+    ],
+    ['a mouse click on the X', user => user.click(closeButton()), 'pointer', false],
+    // A tap's click counts it and names its pointer, as a touch screen's does
+    ['a tap on the X', () => void fireEvent(closeButton(), new TestPointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerType: 'touch' })), 'pointer', false],
+    // A click that names its pointer is a pointer's, whatever its count says
+    ...(['mouse', 'touch', 'pen'] as const).map(
+      pointerType =>
+        [
+          `a click on the X naming its pointer (${pointerType}), its count 0`,
+          () => void fireEvent(closeButton(), new TestPointerEvent('click', { bubbles: true, cancelable: true, detail: 0, pointerType })),
+          'pointer',
+          false,
+        ] as [string, () => void, string, boolean],
+    ),
+  ]
+
+  it.each(ways.flatMap(([how, close, by, ring]) => [true, false].map(docked => [how, docked ? 'docked' : 'a sheet', docked, close, by, ring] as const)))(
+    '%s (%s): focus on the chart, its ring as the close came',
+    async (_, __, docked, close, by, ring) => {
+      const user = userEvent.setup()
+      const { said, chart, focus } = closing(docked)
+      if (!docked) await screen.findByRole('dialog')
+      await close(user)
+      expect(said).toEqual([by])
+      await waitFor(() => expect(chart).toHaveFocus())
+      expect(focus).toHaveBeenCalledTimes(1)
+      expect(focus).toHaveBeenLastCalledWith({ focusVisible: ring })
+    },
+  )
+
+  it('a swipe down the sheet: a pointer’s close, no ring', async () => {
+    const { said, chart, focus } = closing(false)
+    const top = await screen.findByRole('heading', { level: 2 })
+    fireEvent.pointerDown(top, { pointerId: 3, clientY: 100, pointerType: 'touch' })
+    fireEvent.pointerUp(top, { pointerId: 3, clientY: 260, pointerType: 'touch' })
+    expect(said).toEqual(['pointer'])
+    await waitFor(() => expect(chart).toHaveFocus())
+    expect(focus).toHaveBeenLastCalledWith({ focusVisible: false })
+  })
+
+  it.each([
+    ['docked', true],
+    ['a sheet', false],
+  ])('closed another way (Back), with focus inside (%s): back on the chart as the browser decides, no ring said either way', async (_, docked) => {
+    const { chart, close } = setup({ docked })
+    if (!docked) await screen.findByRole('dialog')
+    const focus = vi.spyOn(chart, 'focus')
+    act(() => screen.getByRole('button', { name: 'Later', hidden: true }).focus())
+    close()
+    await waitFor(() => expect(chart).toHaveFocus())
+    expect(focus).toHaveBeenCalledTimes(1)
+    expect(focus.mock.lastCall).toEqual([])
   })
 })
 

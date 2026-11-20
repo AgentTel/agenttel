@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -38,8 +39,8 @@ export interface DrillPanelProps {
   /** Move the selection back or on by its own length. Left out where it can't go (Later on the last bucket): its button stays, off. */
   onEarlier?: () => void
   onLater?: () => void
-  /** Closes it: `by` is 'escape' when Escape did, its X or another way otherwise. */
-  onClose: (by?: 'escape') => void
+  /** Closes it, `by` saying how: Escape, a key on its X, or a pointer. */
+  onClose: (by: ClosedBy) => void
   /** Sets the page's range to the selection. */
   onZoom: () => void
   onCopyLink: () => void
@@ -58,11 +59,47 @@ export interface DrillPanelProps {
    * moved, the page draws it again once its chart's new figures are in. Null while the panel is drawn or closed; set as
    * it goes, to whether it had focus then. Drawn again is a redraw, not an open: docked, it takes focus only if it had it
    * as it went and focus is still on the page, where it fell then; otherwise focus stays where the person has put it
-   * since (the top bar's range control). The sheet is a dialog, which always has focus as it goes.
+   * since (the top bar's range control). The sheet is a dialog, which always has focus as it goes, so it sets it true.
    */
   heldBack: { current: boolean | null }
   /** The sections. */
   children?: ReactNode
+}
+
+/**
+ * How a close came: Escape; Enter or Space on the X (a key); or a pointer, a click or a tap on the X, a swipe down the
+ * sheet, a click on the page dimmed behind it.
+ */
+export type ClosedBy = 'escape' | 'key' | 'pointer'
+
+/** The pointers a click names, where it's a PointerEvent; a click from a key names none (""). */
+const POINTERS = new Set(['mouse', 'pen', 'touch'])
+
+/**
+ * How a click on the X came, from the click itself: Enter and Space make one with no pointer, its count of clicks
+ * (detail) 0 and no pointer named; a mouse's or a touch's counts 1 or more, and names its pointer where the click is a
+ * PointerEvent.
+ */
+export function clickedBy(e: ReactMouseEvent): ClosedBy {
+  const pointer = (e.nativeEvent as { pointerType?: unknown }).pointerType
+  return e.detail === 0 && !POINTERS.has(String(pointer)) ? 'key' : 'pointer'
+}
+
+/**
+ * Focus back on the chart as a close sends it there, the one place the X and Escape share: with the ring after a key's
+ * close (Escape, Enter or Space on the X) and none after a pointer's, decided by the close itself with focus()'s
+ * focusVisible (UX's Y2), in every engine that reads it, whatever it would draw for a focus a script moves (Firefox
+ * draws the ring for a true one after a click, so a pointer's close says false). Closed neither way (Back), the browser
+ * decides, as for any focus a script moves.
+ */
+export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
+  if (el == null) return
+  if (by == null) {
+    el.focus()
+    return
+  }
+  const options: FocusOptions & { focusVisible: boolean } = { focusVisible: by !== 'pointer' }
+  el.focus(options)
 }
 
 /**
@@ -114,8 +151,8 @@ function DockedPanel(props: DrillPanelProps) {
   useToastRoom(DRILL_PANEL_WIDTH, 0)
 
   const dismiss = useCallback(
-    (by?: 'escape') => {
-      back.current()?.focus()
+    (by: ClosedBy) => {
+      focusBack(back.current(), by)
       onClose(by)
     },
     [onClose],
@@ -144,7 +181,7 @@ function DockedPanel(props: DrillPanelProps) {
     return () => {
       const had = !!el?.contains(document.activeElement)
       held.current = had
-      if (!chat.current && had) latest.current()?.focus()
+      if (!chat.current && had) focusBack(latest.current(), null)
     }
   }, [handedOff, heldBack])
 
@@ -164,9 +201,25 @@ function DockedPanel(props: DrillPanelProps) {
 }
 
 function SheetPanel(props: DrillPanelProps) {
-  const { onClose, returnFocus, handedOff } = props
+  const { onClose, returnFocus, handedOff, heldBack } = props
   const heading = useRef<HTMLHeadingElement>(null)
   const swipe = useRef<{ id: number; y: number } | null>(null)
+  // How it was closed, for focus as it goes, which the dialog gives back once it has gone
+  const closedBy = useRef<ClosedBy | null>(null)
+  const closeBy = (by: ClosedBy) => {
+    closedBy.current = by
+    onClose(by)
+  }
+
+  // Drawn, the page's record goes; going, it had focus, as a dialog always has it: kept for the page, in case it's only
+  // held back
+  useLayoutEffect(() => {
+    const held = heldBack
+    held.current = null
+    return () => {
+      held.current = true
+    }
+  }, [heldBack])
 
   // Touch only: a mouse drag over the header selects its words
   const onPointerDown = (e: ReactPointerEvent) => {
@@ -175,11 +228,12 @@ function SheetPanel(props: DrillPanelProps) {
   const onPointerUp = (e: ReactPointerEvent) => {
     const start = swipe.current
     swipe.current = null
-    if (start && start.id === e.pointerId && e.clientY - start.y > SWIPE_CLOSE_PX) onClose()
+    if (start && start.id === e.pointerId && e.clientY - start.y > SWIPE_CLOSE_PX) closeBy('pointer')
   }
 
   return (
-    <RadixDialog.Root open onOpenChange={open => !open && onClose()}>
+    // Escape is taken below: the dialog closes itself otherwise only for a pointer down on the page dimmed behind it
+    <RadixDialog.Root open onOpenChange={open => !open && closeBy('pointer')}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay data-print="hide" className="fixed inset-0 z-50 bg-scrim" />
         <RadixDialog.Content
@@ -191,7 +245,7 @@ function SheetPanel(props: DrillPanelProps) {
           // Escape closes it here, as the dialog would, saying so (taken, the dialog leaves it be)
           onEscapeKeyDown={e => {
             e.preventDefault()
-            onClose('escape')
+            closeBy('escape')
           }}
           onOpenAutoFocus={e => {
             e.preventDefault()
@@ -200,7 +254,7 @@ function SheetPanel(props: DrillPanelProps) {
           onCloseAutoFocus={e => {
             e.preventDefault()
             // Back on the chart, unless the chat opening closed it: focus is in its question box
-            if (!handedOff.current) returnFocus()?.focus()
+            if (!handedOff.current) focusBack(returnFocus(), closedBy.current)
           }}
           className="fixed inset-x-0 bottom-0 z-50 flex h-[90dvh] flex-col overflow-hidden rounded-t-2xl border border-line bg-surface pb-[env(safe-area-inset-bottom)] text-text shadow-pop focus:outline-none"
         >
@@ -211,7 +265,7 @@ function SheetPanel(props: DrillPanelProps) {
             onPointerCancel={() => (swipe.current = null)}
           >
             <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 rounded-sm bg-line-strong" />
-            <PanelHeader {...props} heading={heading} sheet />
+            <PanelHeader {...props} onClose={closeBy} heading={heading} sheet />
           </div>
           <PanelBody>{props.children}</PanelBody>
           <SheetFooter {...props} />
@@ -284,7 +338,7 @@ function PanelHeader({
       <StepButton label={LATER} onStep={onLater}>
         <ChevronRight size={16} aria-hidden="true" />
       </StepButton>
-      <button type="button" aria-label={CLOSE} title={CLOSE} onClick={() => onClose()} className={CLOSE_BUTTON}>
+      <button type="button" aria-label={CLOSE} title={CLOSE} onClick={e => onClose(clickedBy(e))} className={CLOSE_BUTTON}>
         <X size={16} aria-hidden="true" />
       </button>
     </div>

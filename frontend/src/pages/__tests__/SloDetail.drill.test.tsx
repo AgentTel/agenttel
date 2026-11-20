@@ -1479,6 +1479,95 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
+      // The ring as the close came (UX's Y2): a key's close shows it, a pointer's doesn't, once the chart is in
+      it.each([
+        ['Esc', true],
+        ['Enter or Space on Close, a click with no pointer', true],
+        ['a mouse click on Close', false],
+      ] as [string, boolean][])(
+        'the top bar’s range, then %s before it is drawn: focus back on the chart once it is in, the ring as the close came',
+        async (how, ring) => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          seriesWire.held = 'now-12h'
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => {
+            setRange('now-12h', 'now')
+            if (how === 'Esc') esc()
+            else if (how === 'a mouse click on Close') fireEvent.click(close, { detail: 1 })
+            else close.click()
+          })
+          expect(drillPanel()).toBeNull()
+          act(() => letSeriesIn())
+          expect(errorsChart()).toHaveFocus()
+          // On its way out and once it's in again, each told the same
+          const told = focus.mock.calls.filter((_, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))
+          expect(told).toEqual([[{ focusVisible: ring }], [{ focusVisible: ring }]])
+        },
+      )
+
+      // Only while the chart's figures are on their way: its read failing instead, the chart a later read brings in (Try
+      // again, or the chart's own refresh) comes with no close of its own, so focus stays where it fell
+      /** The chart's read fails, its card saying so with Try again; then a later read brings the chart in. */
+      function failsThenIn() {
+        act(() => {
+          seriesWire.failing = true
+          seriesAgain()
+        })
+        expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0)
+        act(() => {
+          seriesWire.failing = false
+          letSeriesIn()
+        })
+      }
+      const chartTold = (spy: { mock: { calls: unknown[][]; contexts: unknown[] } }) =>
+        spy.mock.calls.filter((_, i) => (spy.mock.contexts[i] as Element).matches('[role="application"]'))
+
+      it.each([
+        ['Esc', true],
+        ['Enter or Space on Close, a click with no pointer', true],
+        ['a mouse click on Close', false],
+      ] as [string, boolean][])(
+        'the top bar’s range, then %s before it is drawn, and the chart’s read fails: focus stays on the page once a later read brings the chart in',
+        async (how, ring) => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          seriesWire.held = 'now-12h'
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => {
+            setRange('now-12h', 'now')
+            if (how === 'Esc') esc()
+            else if (how === 'a mouse click on Close') fireEvent.click(close, { detail: 1 })
+            else close.click()
+          })
+          expect(drillPanel()).toBeNull()
+          failsThenIn()
+          await moment(250)
+          expect(errorsChart()).toBeInTheDocument()
+          expect(document.activeElement).toBe(document.body)
+          // Told on its way out, and never again
+          expect(chartTold(focus)).toEqual([[{ focusVisible: ring }]])
+        },
+      )
+
+      it('Zoom page to this, and the new range’s read fails: focus stays on the page once a later read brings the chart in', async () => {
+        vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        const { zoom } = await openPanel()
+        seriesWire.held = utc(local(15))
+        act(() => zoom.click())
+        expect(drillPanel()).toBeNull()
+        await landed()
+        expect(search().get('from')).toBe(utc(local(15)))
+        expect(document.activeElement).toBe(document.body)
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        failsThenIn()
+        await moment(250)
+        expect(errorsChart()).toBeInTheDocument()
+        expect(document.activeElement).toBe(document.body)
+        expect(chartTold(focus)).toEqual([])
+      })
+
       it.each([['Later'], ['Earlier']])(
         'the top bar’s range, then %s, then Esc before either is drawn: the move and the close both land on the range’s entry, so the panel goes for good with the new range kept, and Back goes to the panel where it opened, on the range before',
         async how => {
@@ -1782,6 +1871,127 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           await act(async () => goBack())
           await landed()
           expect(path()).toBe('/slos')
+        },
+      )
+
+      // UX (R4 answers, 20 Nov): Escape with the panel held back, focus fallen to the page as it hid, sends focus to the
+      // chart as its X sends it, with the ring: a key's close (Y2). The chart is its placeholder until its figures are in
+      /** Each focus() the chart had, by what it was told: focusVisible, or nothing. */
+      const chartFocus = (spy: { mock: { calls: unknown[][]; contexts: unknown[] } }) =>
+        spy.mock.calls.filter((_, i) => spy.mock.contexts[i] === errorsChart())
+
+      it.each(widths)(
+        'the top bar’s range drawn with focus in the panel, nothing taking it since, then Escape (%s): drill= out in place, and focus on the chart once its figures are in, with the ring',
+        async (_, width) => {
+          viewport = width
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          await waitFor(() => expect(document.activeElement).toBe(document.body))
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => esc())
+          expect(search().get('drill')).toBeNull()
+          expect(action()).toBe('REPLACE')
+          // Nothing to go to before the chart is in
+          expect(document.activeElement).toBe(document.body)
+          act(() => letSeriesIn())
+          await waitFor(() => expect(errorsChart()).toHaveFocus())
+          expect(chartFocus(focus)).toEqual([[{ focusVisible: true }]])
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(errorsChart()).toHaveFocus()
+        },
+      )
+
+      it.each([
+        ['focus outside the panel as the range moved', 'docked beside the page', 1440, true],
+        ['focus in the panel, put outside it since', 'docked beside the page', 1440, false],
+        ['focus in the panel, put outside it since', 'a sheet', 900, false],
+      ] as [string, string, number, boolean][])(
+        'the top bar’s range drawn with %s, then Escape (%s): drill= out in place, and focus stays where it was put',
+        async (_, __, width, before) => {
+          viewport = width
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          if (before) act(() => elsewhere().focus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          if (!before) {
+            await waitFor(() => expect(document.activeElement).toBe(document.body))
+            act(() => elsewhere().focus())
+          }
+          act(() => esc())
+          expect(search().get('drill')).toBeNull()
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(elsewhere()).toHaveFocus()
+        },
+      )
+
+      it.each(widths)(
+        'a link to the panel, its chart’s figures on their way as the page loads, then Escape (%s): no panel ever had focus, so focus stays on the page once they’re in',
+        async (_, width) => {
+          viewport = width
+          seriesWire.held = 'now-30d'
+          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          expect(document.activeElement).toBe(document.body)
+          act(() => esc())
+          expect(search().get('drill')).toBeNull()
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(document.activeElement).toBe(document.body)
+        },
+      )
+
+      // As for the X, the page waits for the chart only while its figures are on their way: its read failed, before the
+      // key or after it, the chart a later read brings in (the chart's own refresh, or Try again clicked) comes with no
+      // close of its own, maybe long after, so focus stays on the page, with no ring and no scroll to the chart
+      it.each(
+        widths.flatMap(([where, width]) => [
+          ['Escape, then the chart’s read fails, then its own refresh brings it in', where, width, false],
+          ['the chart’s read fails, then Escape, then a mouse click on Try again brings it in', where, width, true],
+        ]) as [string, string, number, boolean][],
+      )(
+        'the top bar’s range drawn with focus in the panel, nothing taking it since, then %s (%s): drill= out in place, and focus stays on the page',
+        async (_, __, width, failFirst) => {
+          viewport = width
+          const user = userEvent.setup()
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          await waitFor(() => expect(document.activeElement).toBe(document.body))
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          const fails = () =>
+            act(() => {
+              seriesWire.failing = true
+              seriesAgain()
+            })
+          if (failFirst) fails()
+          act(() => esc())
+          expect(search().get('drill')).toBeNull()
+          expect(search().get('from')).toBe('now-12h')
+          expect(action()).toBe('REPLACE')
+          if (!failFirst) fails()
+          const again = screen.getAllByRole('button', { name: 'Try again' })[0]!
+          seriesWire.failing = false
+          // The click puts focus on Try again, which goes as the chart comes in
+          if (failFirst) await user.click(again)
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(errorsChart()).toBeInTheDocument()
+          expect(document.activeElement).toBe(document.body)
+          expect(chartFocus(focus)).toEqual([])
         },
       )
 
@@ -2528,11 +2738,16 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // What stays: Close, the X, closes only its own page's drill-down there, as it always has. The drill the new
-        // entry names is that page's, which opens it once drawn
-        it.each(widths)(
-          'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it, then a mouse click on Close (%s): that entry keeps its drill=, and that page opens its panel once drawn',
-          async (_, width) => {
+        // What stays: Close, the X, closes only its own page's drill-down there, as it always has, by a pointer or by a
+        // key. The drill the new entry names is that page's, which opens it once drawn
+        it.each(
+          widths.flatMap(([where, width]) => [
+            ['a mouse click on Close', where, width],
+            ['Enter or Space on Close, a click with no pointer', where, width],
+          ]) as [string, string, number][],
+        )(
+          'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it, then %s (%s): that entry keeps its drill=, and that page opens its panel once drawn',
+          async (how, _, width) => {
             viewport = width
             renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
             pickWithKeys(4)
@@ -2540,7 +2755,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
             act(() => {
               goTo(theirs)
-              fireEvent.click(close, { detail: 1 })
+              if (how === 'a mouse click on Close') fireEvent.click(close, { detail: 1 })
+              else close.click()
             })
             expect(path()).toBe('/slos/slo-2')
             expect(search().get('drill')).toBe('errors')
@@ -2548,6 +2764,34 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             await waitFor(() => expect(drillPanel()).not.toBeNull())
             expect(path()).toBe('/slos/slo-2')
             expect(search().get('drill')).toBe('errors')
+          },
+        )
+
+        // And the panel held back after the top bar's range (its chart's figures on their way), the page's Escape the one
+        // the URL's hold calls: it closes that entry's drill too, as the drawn panel's Escape does
+        it.each(widths)(
+          'the panel held back after the top bar’s range, the browser on to another SLO’s link to its panel, the router still to draw it, then Escape (%s): drill= leaves the new entry in place, and that page comes in with no panel',
+          async (_, width) => {
+            viewport = width
+            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            pickWithKeys(4)
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+            seriesWire.held = 'now-12h'
+            act(() => setRange('now-12h', 'now'))
+            expect(drillPanel()).toBeNull()
+            expect(search().get('drill')).toBe('errors')
+            act(() => {
+              goTo(theirs)
+              esc()
+            })
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            expect(action()).toBe('REPLACE')
+            act(() => letSeriesIn())
+            await moment(250)
+            expect(drillPanel()).toBeNull()
+            expect(chatOpen()).toBe(false)
           },
         )
 
