@@ -578,6 +578,31 @@ class AgentStatusEnvelope(ApiResponse[dict]):
     pass
 
 
+class FreezeOverrideResponse(BaseModel):
+    """A person's ask to override a service's freeze, as the Error Budget agent decided it."""
+
+    service: str = Field(..., description="The service whose freeze it overrides", examples=["checkout"])
+    approval_status: str = Field(
+        ...,
+        description="What happened: pending_approval (a request waits in Decisions), skipped (record-only: only "
+        "recorded), denied (refused by policy), executed (run at once), or failed (nothing was frozen, the read of "
+        "the freeze failed, or the run failed: result says which)",
+        examples=["pending_approval", "skipped", "denied", "executed", "failed"],
+    )
+    action_id: str = Field(..., description="The action's ID; a request made for it keeps it")
+    result: str = Field(
+        ...,
+        description="The action's result. When failed, why, as its audit row's outcome says it: \"{service} wasn't "
+        "frozen\" when nothing was frozen, \"The action failed\" when the read of the freeze failed",
+        examples=["checkout wasn't frozen", "The action failed"],
+    )
+
+
+class FreezeOverrideEnvelope(ApiResponse[FreezeOverrideResponse]):
+    """The response of asking to override a freeze."""
+    pass
+
+
 # ---------------------------------------------------------------------------
 # Approval responses
 # ---------------------------------------------------------------------------

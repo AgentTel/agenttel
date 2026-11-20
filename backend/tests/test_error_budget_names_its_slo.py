@@ -12,24 +12,28 @@
                        drill-down alone. A freeze made by hand, or one that named none: none
     a request to lift or override a freeze: a person's override, a lift asked for through a tool, or the
     agent's ask to a person once what an SLO counts changed
-        └─▶ read once as it's asked, in one read, the freeze on its service and the SLO it named
-            (asked_freeze), which the request keeps beside its params (ask_freeze_id, ask_slo_id): its params
-            name none, so an SLO's removal leaves it. The agent's own ask names its freeze in its params, and
-            reads that freeze's SLO alone
+        └─▶ read once, in one read, the freeze on its service and the SLO it named (asked_freeze): a
+            person's before policy, which with no freeze on, or a read of the freeze that fails, asks nobody
+            under any policy, its one row a run's that lifted nothing, naming none, and its answer "checkout
+            wasn't frozen" or "The action failed". The request keeps that read beside its params
+            (ask_freeze_id, ask_slo_id): its params name none, so an SLO's removal leaves it. The agent's own
+            ask names its freeze in its params, and reads that freeze's SLO alone
         └─▶ approved, it lifts that freeze or nothing, never one that began since; waiting, it closes once
-            that freeze ends. One that kept no freeze (saved before requests kept theirs, or asked with none
-            on) lifts whatever is on, as before
+            that freeze ends. One that kept no freeze (saved before requests kept theirs) lifts whatever is
+            on, as before
         └─▶ every row of it names that SLO: the ask's, the person's approval or rejection, and its run's,
             lifted or not, and its close, done or only recorded, none reading it again. A freeze made by
-            hand, one that named none, or no freeze on as it's asked: none
-        └─▶ a request that kept none (its read failed, or saved before requests kept it): its run reads the
-            SLO the freeze named once it lifts (lifted_freeze_slo), and the approval names what it read
-        └─▶ one nobody is asked, only recorded or refused by its policy: its row reads that SLO as it's
-            written, the same read; no freeze on, or a read that fails: none
+            hand, or one that named none: none
+        └─▶ a request that kept no SLO (the read of its freeze's row failed, or saved before requests kept
+            it): its run reads the SLO the freeze named once it lifts (lifted_freeze_slo), and the approval
+            names what it read
+        └─▶ one nobody is asked, only recorded or refused by its policy: its row names that SLO, a person's
+            from the read before policy, the agent's own ask read as it's written; a read of the freeze's row
+            that fails: none
     a lift through a tool run at once ──▶ reads it once it lifts, as a lift by hand does
     a lift by hand or a run, once it lifts, whose read of that SLO fails (lifted_freeze_slo)
         └─▶ done all the same, as its row and its answer or approval say, naming none; a request whose read
-            of the freeze or of its row fails is asked all the same, keeping none
+            of the freeze's row fails is asked all the same, keeping the freeze and no SLO
     a freeze request closed ──▶ its close's rows name the SLO the request named (close_freeze_requests),
                                 whether its budget recovered or an SLO's edit closed it
     a deploy's warning ──▶ the deploy and the service's burn, no one SLO's ──▶ names none
@@ -51,6 +55,7 @@ from httpx import ASGITransport, AsyncClient
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.agents.error_budget import agent as agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
+from agenttel_server.agents.error_budget.service_budgets import NOT_FROZEN
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.auth.errors import register_auth_error_handlers
 from agenttel_server.auth.models import Role
@@ -59,6 +64,7 @@ from agenttel_server.llm.base import LLMResponse
 from agenttel_server.main import include_mcp_routes
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest
 from agenttel_server.models.audit import AuditEntry, AuditQuery
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.slo import SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.approval import approval_workflow
@@ -788,42 +794,263 @@ async def test_a_request_saved_before_requests_kept_their_freeze_lifts_whatever_
     assert (await storage.get_approval(old.id)).execution_status == "executed"
 
 
+# --- a person's lift reads the freeze once, before policy: with none on, or a read that fails, it asks nobody ---
+
+# The policy a person's override or lift through the tool meets: the default, which asks a person; record-only; one
+# that refuses it; one that runs it at once
+policies = pytest.mark.parametrize("policy", ["asks", "record-only", "refuses", "runs-at-once"])
+# The rows a person's lift can write: the override's (its ask, or its row when nobody is asked), an override's run, and
+# the tool's (the gate's)
+LIFT_ROW_TYPES = ("override_deployment_freeze", "lift_deployment_freeze", "lift_deploy_freeze")
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """The subjects of the notices that go out, from the approval workflow's or an agent's."""
+    from agenttel_server.platform.notifications import notification_service
+
+    subjects: list[str] = []
+
+    async def send(**kwargs):
+        subjects.append(kwargs.get("subject"))
+
+    monkeypatch.setattr(notification_service, "send", send)
+    return subjects
+
+
+async def _under(policy: str, asked: str, monkeypatch) -> None:
+    """A person's ``asked`` (override or tool) meets ``policy``: the agent's saved record-only, or the policy engine's
+    own decision for its action type, as a tenant's override of it would be."""
+    from agenttel_server.core.policy import PolicyDecision, policy_engine
+    from agenttel_server.models.agent import AgentConfig
+    from agenttel_server.platform.context import get_tenant_id
+
+    if policy == "record-only":
+        await storage.save_agent_settings(get_tenant_id(), "error-budget-agent", AgentConfig(policy="record-only"), "sam")
+    elif policy != "asks":
+        action_type = "override_deployment_freeze" if asked == "override" else "lift_deploy_freeze"
+        decision = PolicyDecision.DENY if policy == "refuses" else PolicyDecision.AUTO_APPROVE
+        monkeypatch.setitem(policy_engine._overrides, action_type, decision)
+
+
+async def _person_answered(asked: str, client, mcp, operator: dict[str, str]):
+    """A person asks to override the freeze on checkout (the API) or to lift it through the tool (/mcp): the API's
+    answer's data; the tool's error, or else its answer."""
+    if asked == "override":
+        resp = await client.post(f"/api/error-budget/services/{SERVICE}/override", headers=operator)
+        assert resp.status_code == 200, resp.text
+        return resp.json()["data"]
+    resp = await mcp.post("/mcp", json=LIFT_TOOL_CALL, headers=operator)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    return body["error"]["message"] if "error" in body else json.loads(body["result"]["content"][0]["text"])
+
+
+async def _lift_rows() -> list[AuditEntry]:
+    return [row for action_type in LIFT_ROW_TYPES for row in await _rows(action_type)]
+
+
+@pytest.fixture
+def lifts_tried(monkeypatch):
+    """Each lift of a freeze anything tries, by service: none, when nothing runs."""
+    lift, tried = storage.lift_deploy_freeze, []
+
+    async def lifting(service: str, *args, **kwargs):
+        tried.append(service)
+        return await lift(service, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "lift_deploy_freeze", lifting)
+    return tried
+
+
+def _refused(asked: str, why: str, row: AuditEntry, person: str) -> dict[str, object]:
+    """The one row of a person's lift refused before policy, ``why``: the row its run would write lifting nothing,
+    naming no SLO. An override's is a lift's (execute_lift_freeze, or the run that raised), the tool's the gate's,
+    theirs (_execute_action), whose action id only the row says."""
+    unfrozen = why == NOT_FROZEN.format(service=SERVICE)
+    if asked == "override":
+        return {
+            "agent_id": "error-budget-agent", "action_type": "lift_deployment_freeze",
+            "description": f"Override freeze for {SERVICE}", "input_data": {"service": SERVICE},
+            "output_data": {"service": SERVICE, "freeze_active": False, "result": why} if unfrozen else {"result": why},
+            "status": "failed", "actor_kind": "agent", "actor": "error-budget-agent", "service": SERVICE,
+            "operation": None, "outcome": "failed", "outcome_detail": why, "approved_by": None,
+        }
+    return {
+        "agent_id": "error-budget-agent", "action_type": "lift_deploy_freeze",
+        "description": f"Lift deploy freeze on {SERVICE}: Release train", "input_data": LIFT_TOOL_PARAMS,
+        "output_data": {
+            "action_id": row.output_data.get("action_id"), "action_type": "lift_deploy_freeze", "success": False,
+            "message": why, "details": {},
+        },
+        "status": "failed", "actor_kind": "person", "actor": person, "service": SERVICE, "operation": None,
+        "outcome": "failed", "outcome_detail": why, "approved_by": None,
+    }
+
+
+def _answered_refused(asked: str, answer, why: str) -> None:
+    """The override API answers failed, with ``why`` as its result; the tool an error with ``why``."""
+    if asked == "override":
+        assert answer == {"service": SERVICE, "approval_status": "failed", "action_id": answer["action_id"], "result": why}
+        assert answer["action_id"]
+    else:
+        assert answer == why
+
+
 @pytest.mark.parametrize("asked", ["override", "tool"])
-async def test_a_request_asked_with_no_freeze_on_and_approved_with_none_on_lifts_nothing(
-    asked, with_tools, mcp, client, as_role,
+@policies
+async def test_a_persons_lift_with_no_freeze_on_asks_nobody_whatever_its_policy(
+    asked, policy, with_tools, mcp, client, as_role, monkeypatch, sent, lifts_tried,
 ):
-    """Asked while checkout isn't frozen, a person's override or lift through the tool keeps no freeze and no SLO, and
-    approved with still none on, its run lifts nothing and says so, as one approved after its freeze ended did before
-    requests kept their freeze: "checkout wasn't frozen". Every row names none, so each SLO of the service lists it."""
+    """Asked while checkout isn't frozen, a person's override or lift through the tool reads the freeze once, before
+    policy, so every policy gives the same answer: nobody is asked, nothing runs, no notice goes out, and no row says
+    it would have or that policy refused it. Its one row is the one a run that found nothing to lift writes, naming
+    no SLO, so it's on every SLO's drill-down of the service, "Tried to lift a freeze", "checkout wasn't frozen",
+    though an earlier freeze's row named one. The override API answers failed with those words as its result, the
+    tool an error with them."""
     froze_on, other = await _frozen_on(True, _agent("auto-approve"))
     await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
     operator = await as_role(Role.OPERATOR)
-    request = await _person_asks(asked, client, mcp, operator)
-    assert (request.ask_slo_id, request.ask_freeze_id) == (None, None)
+    person = (await client.get("/api/auth/me", headers=operator)).json()["username"]
+    await _under(policy, asked, monkeypatch)
+    sent.clear()
+    lifts_tried.clear()
 
-    person = await _decide(client, operator, request, "approvals", True)
+    answer = await _person_answered(asked, client, mcp, operator)
 
-    unfrozen = f"{SERVICE} wasn't frozen"
-    action = "lift_deployment_freeze" if asked == "override" else "lift_deploy_freeze"
-    [run] = [row for row in await _rows(action) if row.actor_kind == "agent" and row.status != "pending_approval"]
-    assert (run.status, run.outcome_detail, run.input_data) == ("failed", unfrozen, request.params)
-    if asked == "override":
-        assert run.output_data == {"service": SERVICE, "freeze_active": False, "result": unfrozen}
-    else:
-        assert (run.output_data["success"], run.output_data["message"]) == (False, unfrozen)
-    [decision] = [row for row in await _rows(request.action_type) if row.actor_kind == "person"]
-    assert _whole(decision) == _decision(request, person, "approvals", "freeze-ended", unfrozen)
+    unfrozen = NOT_FROZEN.format(service=SERVICE)
+    _answered_refused(asked, answer, unfrozen)
+    [row] = await _lift_rows()
+    assert _whole(row) == _refused(asked, unfrozen, row, person)
+    assert (await approval_workflow.list_all(), sent, lifts_tried) == ([], [], [])
     for slo in (froze_on, other):
-        listed = {row_id for row_id, _ in await _listed_for(client, operator, slo, action)}
-        assert run.id in listed
+        assert await _listed_for(client, operator, slo, row.action_type) == [(row.id, "Tried to lift a freeze")]
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+
+
+@pytest.mark.parametrize("asked", ["override", "tool"])
+@policies
+@pytest.mark.parametrize("fails", ["freeze", "read"])
+async def test_a_persons_lift_whose_read_of_the_freeze_fails_asks_nobody_whatever_its_policy(
+    asked, policy, fails, with_tools, mcp, client, as_role, monkeypatch, sent, lifts_tried, caplog,
+):
+    """Checkout is frozen, but as a person asks to override it or lift it through the tool, the read of the freeze made
+    before policy fails: in the store, or the read itself raising, as a bug in it would. Whatever its policy, nobody
+    is asked, nothing runs and no notice goes out: it can't keep a freeze it couldn't read, and lifting whatever is
+    on once approved could lift one that began since. Its one row is its run's that failed, "The action failed",
+    naming no SLO, and the failure is logged. The override API answers failed with those words, the tool an error."""
+    from agenttel_server.agents.error_budget import service_budgets
+
+    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
+    freeze = await storage.get_active_deploy_freeze(SERVICE)
+    operator = await as_role(Role.OPERATOR)
+    person = (await client.get("/api/auth/me", headers=operator)).json()["username"]
+    await _under(policy, asked, monkeypatch)
+    read, down_now = storage.get_active_deploy_freeze, {"now": True}
+
+    async def down(*args, **kwargs):  # the store's read, down while the person asks
+        if down_now["now"]:
+            raise ConnectionError("postgres down")
+        return await read(*args, **kwargs)
+
+    async def raising(*_args, **_kwargs):
+        raise ConnectionError("postgres down")
+
+    if fails == "freeze":
+        monkeypatch.setattr(storage, "get_active_deploy_freeze", down)
+    else:
+        monkeypatch.setattr(service_budgets, "asked_freeze", raising)
+    sent.clear()
+    lifts_tried.clear()
+
+    answer = await _person_answered(asked, client, mcp, operator)
+
+    down_now["now"] = False
+    _answered_refused(asked, answer, ACTION_FAILED_MESSAGE)
+    [row] = await _lift_rows()
+    assert _whole(row) == _refused(asked, ACTION_FAILED_MESSAGE, row, person)
+    assert (await approval_workflow.list_all(), sent, lifts_tried) == ([], [], [])
+    for slo in (froze_on, other):
+        assert row.id in {row_id for row_id, _ in await _listed_for(client, operator, slo, row.action_type)}
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze.id
+    action_type = "override_deployment_freeze" if asked == "override" else "lift_deploy_freeze"
+    logged = {
+        "freeze": f"Failed to read the SLO the freeze on {SERVICE} named: postgres down",
+        "read": f"Failed to read the SLO error-budget-agent's request ({action_type}) names",
+    }[fails]
+    assert caplog.text.count(logged) == 1
+
+
+@pytest.mark.parametrize("asked", ["override", "tool"])
+@policies
+async def test_a_persons_lift_keeps_the_freeze_it_read_before_policy_and_reads_it_once(
+    asked, policy, with_tools, mcp, client, as_role, monkeypatch, sent,
+):
+    """With checkout frozen, a person's override or lift through the tool reads the freeze once, before its policy
+    decides, and that read is what's kept, never read again: its request keeps that freeze and the SLO it named, and
+    the row of one only recorded or refused names that SLO. Run at once, it lifts the freeze, as before. Its answer
+    says what happened, the override API's in approval_status and result."""
+    from agenttel_server.agents.error_budget import service_budgets
+    from agenttel_server.core.policy import policy_engine
+
+    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
+    freeze = await storage.get_active_deploy_freeze(SERVICE)
+    operator = await as_role(Role.OPERATOR)
+    await _under(policy, asked, monkeypatch)
+    order: list[str] = []
+    asked_freeze, evaluate, evaluate_full = service_budgets.asked_freeze, policy_engine.evaluate, policy_engine.evaluate_full
+
+    async def reading(*args, **kwargs):
+        order.append("read")
+        return await asked_freeze(*args, **kwargs)
+
+    def deciding(decide):
+        def decided(*args, **kwargs):
+            order.append("policy")
+            return decide(*args, **kwargs)
+        return decided
+
+    monkeypatch.setattr(service_budgets, "asked_freeze", reading)
+    monkeypatch.setattr(policy_engine, "evaluate", deciding(evaluate))
+    monkeypatch.setattr(policy_engine, "evaluate_full", deciding(evaluate_full))
+    sent.clear()
+
+    answer = await _person_answered(asked, client, mcp, operator)
+
+    assert order == ["read", "policy"]
+    lifted = policy == "runs-at-once"
+    requests = await approval_workflow.list_all()
+    # The gate turns a policy's refusal of a tool's action into a request (a follow-up): it keeps that read too
+    asks = policy == "asks" or (policy == "refuses" and asked == "tool")
+    if asks:
+        [request] = requests
+        assert (request.ask_freeze_id, request.ask_slo_id) == (freeze.id, froze_on.id)
+        assert sent == [request.description]
+    else:
+        assert requests == []
+        assert sent == ([f"Deployment freeze lifted on {SERVICE}"] if lifted and asked == "override" else [])
+    unasked = [row for row in await _lift_rows() if row.status in ("skipped", "denied")]
+    if policy == "record-only" or (policy == "refuses" and asked == "override"):
+        [row] = unasked
+        assert row.input_data == {**(LIFT_TOOL_PARAMS if asked == "tool" else {"service": SERVICE}), "slo_id": froze_on.id}
+    else:
+        assert unasked == []
+    assert (await storage.get_active_deploy_freeze(SERVICE) is None) is lifted
+    if asked == "override":
+        status = {"asks": "pending_approval", "record-only": "skipped", "refuses": "denied", "runs-at-once": "executed"}[policy]
+        assert (answer["approval_status"], bool(answer["result"])) == (status, True)
+        if lifted:
+            assert answer["result"] == f"Deployment freeze overridden for {SERVICE}"
+    else:
+        assert (answer["executed"], answer["recorded_only"]) == (lifted, policy == "record-only")
 
 
 @pytest.mark.parametrize("asked", ["override", "tool"])
 async def test_a_persons_request_reads_and_lifts_only_its_own_tenants_freeze(asked, with_tools, mcp, client, as_role):
     """Another tenant has checkout frozen too, its freeze's row naming an SLO of its own. Asked while this tenant's
-    checkout isn't frozen, a person's override or lift through the tool keeps no freeze and no SLO. Asked once this
-    tenant's is on, it keeps that one and the SLO it named; approved once it ended, nothing is lifted, and the other
-    tenant's freeze stays on."""
+    checkout isn't frozen, a person's override or lift through the tool finds none, the other tenant's unread, so it
+    asks nobody: "checkout wasn't frozen". Asked once this tenant's is on, it keeps that one and the SLO it named;
+    approved once it ended, nothing is lifted, and the other tenant's freeze stays on."""
     from agenttel_server.platform.audit import audit_logger
     from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 
@@ -841,9 +1068,9 @@ async def test_a_persons_request_reads_and_lifts_only_its_own_tenants_freeze(ask
         set_tenant_id(mine)
     operator = await as_role(Role.OPERATOR)
 
-    unfrozen = await _person_asks(asked, client, mcp, operator)
-    assert (unfrozen.ask_freeze_id, unfrozen.ask_slo_id) == (None, None)
-    await _decide(client, operator, unfrozen, "approvals", False)
+    answer = await _person_answered(asked, client, mcp, operator)
+    _answered_refused(asked, answer, NOT_FROZEN.format(service=SERVICE))
+    assert await approval_workflow.list_all() == []
     froze_on, _ = await _frozen_on(True, _agent("auto-approve"))
     freeze = await storage.get_active_deploy_freeze(SERVICE)
     request = await _person_asks(asked, client, mcp, operator)
@@ -1173,38 +1400,27 @@ async def test_an_ask_nobody_is_asked_names_the_slo_of_the_freeze_on_its_service
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
 
 
-@pytest.mark.parametrize("how", ["override-recorded", "override-refused", "tool-recorded"])
-async def test_an_ask_nobody_is_asked_with_no_freeze_on_names_none(how, with_tools, mcp, client, as_role, monkeypatch):
-    """With no freeze on checkout, there's no freeze's SLO to name: the row names none, as before, and is listed on
-    every SLO of the service."""
-    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
-    await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
-    operator = await as_role(Role.OPERATOR)
-
-    row, unnamed = await _asks_nobody(how, client, mcp, operator, monkeypatch)
-
-    assert _whole(row) == unnamed
-    for slo in (froze_on, other):
-        assert row.id in {row_id for row_id, _ in await _listed_for(client, operator, slo, UNASKED[how][0])}
-
-
-@pytest.mark.parametrize("fails", ["freeze-row", "hook"])
+@pytest.mark.parametrize(("how", "fails"), [("override-recorded", "freeze-row"), ("its-ask-recorded", "hook")])
 async def test_an_ask_nobody_is_asked_is_recorded_naming_none_when_its_read_fails(
-    fails, with_tools, mcp, client, as_role, monkeypatch, freeze_row_unread, caplog,
+    how, fails, with_tools, mcp, client, as_role, monkeypatch, freeze_row_unread, caplog,
 ):
-    """The read of the freeze's SLO fails as the row of an override only recorded is written, in the freeze's row or in
-    the agent's hook itself: the row is written all the same, naming none, as a request whose read fails is saved, and
-    the failure is logged."""
-    await _frozen_on(True, _agent("auto-approve"))
+    """The read of the freeze's SLO fails: of the freeze's row, as a person's override only recorded reads it before
+    policy, which finds the freeze all the same; or in the agent's hook itself, as its own ask only recorded is
+    written. The row is written all the same, naming none, as a request whose read of the freeze's row fails is
+    saved, and the failure is logged. (A person's lift whose read of the freeze fails asks nobody at all.)"""
+    if how.startswith("its-ask"):
+        await _frozen_while_served()
+    else:
+        await _frozen_on(True, _agent("auto-approve"))
     if fails == "freeze-row":
         freeze_row_unread()
     else:
-        async def broken(_action_type, _params):
+        async def broken(_agent, _action_type, _params):
             raise ConnectionError("postgres down")
 
-        monkeypatch.setattr(with_tools, "ask_slo", broken)
+        monkeypatch.setattr(ErrorBudgetAgent, "ask_slo", broken)
 
-    row, unnamed = await _asks_nobody("override-recorded", client, mcp, await as_role(Role.OPERATOR), monkeypatch)
+    row, unnamed = await _asks_nobody(how, client, mcp, await as_role(Role.OPERATOR), monkeypatch)
 
     assert _whole(row) == unnamed
     assert "Failed to read the SLO" in caplog.text
@@ -1295,26 +1511,17 @@ async def test_a_request_that_kept_no_slo_has_its_run_read_the_one_its_freeze_na
 
 
 @pytest.mark.parametrize("asked", ["override", "tool"])
-@pytest.mark.parametrize("freeze", ["unread", "row-unread", "none-on"])
 async def test_a_request_to_lift_goes_ahead_keeping_no_slo_when_there_is_none_to_read(
-    asked, freeze, with_tools, mcp, client, as_role, monkeypatch, freeze_row_unread, caplog,
+    asked, with_tools, mcp, client, as_role, freeze_row_unread, caplog,
 ):
-    """A person's ask to override a freeze, or to lift it through a tool, reads the SLO the freeze on the service named
-    as it's asked (asked_freeze): the freeze, then its row (freeze_slo). With either read failing, or no freeze on,
-    it's asked all the same, as it was before it read anything: the request is saved keeping no SLO, the override's
-    row of asking names none, and so does the person's rejection, so they're listed on every SLO of the service. A
-    read that fails is logged."""
-
-    async def down(*_args, **_kwargs):
-        raise ConnectionError("postgres down")
-
+    """A person's ask to override a freeze, or to lift it through a tool, reads the freeze on the service and the SLO it
+    named as it's asked (asked_freeze): the freeze, then its row (freeze_slo). With the freeze read and the read of its
+    row failing, it's asked all the same, as it was before it read the SLO: the request is saved keeping the freeze and
+    no SLO, the override's row of asking names none, and so does the person's rejection, so they're listed on every
+    SLO of the service. The read that fails is logged. (One whose read of the freeze fails asks nobody.)"""
     froze_on, other = await _frozen_on(True, _agent("auto-approve"))
-    if freeze == "unread":
-        monkeypatch.setattr(storage, "get_active_deploy_freeze", down)
-    elif freeze == "row-unread":
-        freeze_row_unread()
-    else:
-        await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
+    freeze = await storage.get_active_deploy_freeze(SERVICE)
+    freeze_row_unread()
     operator = await as_role(Role.OPERATOR)
 
     if asked == "override":
@@ -1326,9 +1533,8 @@ async def test_a_request_to_lift_goes_ahead_keeping_no_slo_when_there_is_none_to
 
     [request] = await approval_workflow.list_pending()
     params = {"service": SERVICE} if asked == "override" else LIFT_TOOL_PARAMS
-    assert (request.params, request.ask_slo_id) == (params, None)
-    logged = f"Failed to read the SLO the freeze on {SERVICE} named: postgres down" in caplog.text
-    assert logged is (freeze != "none-on")
+    assert (request.params, request.ask_slo_id, request.ask_freeze_id) == (params, None, freeze.id)
+    assert f"Failed to read the SLO the freeze on {SERVICE} named: postgres down" in caplog.text
     person = await _decide(client, operator, request, "approvals", False)
     rows = await _rows(request.action_type)
     asks = [row for row in rows if row.status == "pending_approval"]

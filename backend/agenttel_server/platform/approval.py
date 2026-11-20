@@ -2,7 +2,8 @@
 
     agent: action needs approval ──► create_request (stores the whole action, and ask_slo_id and
                                      ask_freeze_id: the SLO its ask names that its params don't, and
-                                     the freeze it's about, read once, together, as it's asked)
+                                     the freeze it's about, read once, together, as it's asked, or
+                                     given as the agent read them before policy)
     person approves ──► resolve: pending → approved in one UPDATE (only one wins)
                           └─► the owning agent's executor runs the action once, if the request has
                               the params its type needs; one saved without them, as before requests
@@ -106,25 +107,30 @@ async def read_ask(
     """What ``agent_id`` says an ask of its is about that its params don't name (its ``ask_slo``), read once: the
     SLO and the freeze, from one read. A request keeps both (create_request); the row of an ask nobody is asked,
     only recorded or refused by policy, names the SLO, read as it's written (BaseAgent.record_only, the gate's
-    record_action_only), so the two can't drift. Params that name an SLO name the request's, so no SLO is kept
-    beside them, but the freeze is all the same: what an approval lifts doesn't hang on how its ask was named.
-    Neither when the agent says none, and when its hook raises or gives anything but an AskedAbout: that's logged,
-    and the request or the row is written all the same, keeping neither, as one written before requests kept
-    them."""
+    record_action_only), so the two can't drift. An agent can read it before policy, as the Error Budget agent
+    reads a person's override or lift through a tool, and give that read to the request and the row instead.
+    Params that name an SLO name the request's, so no SLO is kept beside them, but the freeze is all the same:
+    what an approval lifts doesn't hang on how its ask was named. Neither when the agent says none, and when its
+    hook raises or gives anything but an AskedAbout: that's logged, and ``read_failed`` says so; the request or
+    the row is written all the same, keeping neither, as one written before requests kept them, unless the
+    agent refuses an ask it couldn't read."""
     if ask_slo is None:
         return AskedAbout()
     try:
         asked = await ask_slo(action_type, params)
     except Exception:
         logger.warning("Failed to read the SLO %s's request (%s) names; it keeps none", agent_id, action_type, exc_info=True)
-        return AskedAbout()
+        return AskedAbout(read_failed=True)
     if asked is not None and not isinstance(asked, AskedAbout):
         logger.warning("%s named no SLO id for its request (%s): %r; it keeps none", agent_id, action_type, asked)
-        return AskedAbout()
+        return AskedAbout(read_failed=True)
     if asked is None:
         return AskedAbout()
     # An id is a non-empty string: a blank one is none
-    return AskedAbout(slo_id=None if params.get("slo_id") else asked.slo_id or None, freeze_id=asked.freeze_id or None)
+    return AskedAbout(
+        slo_id=None if params.get("slo_id") else asked.slo_id or None, freeze_id=asked.freeze_id or None,
+        read_failed=asked.read_failed,
+    )
 
 
 async def asked_about(agent_id: str, action_type: str, params: Mapping[str, object]) -> AskedAbout:
@@ -170,15 +176,19 @@ class ApprovalWorkflow:
         params: dict[str, object] | None = None,
         *,
         person: str | None = None,
+        asked: AskedAbout | None = None,
     ) -> ApprovalRequest:
         """Save a request for a person to decide on, and tell the approvers. ``person``: who asked, when
         a person made the request (through a tool), rather than the agent; the notice names them. Its
         ask_slo_id and ask_freeze_id are what the agent says its ask names and is about (register_executor's
         ``ask_slo``): read once, here, together (asked_about), and the row saying it was asked names the SLO from
-        the request. Params that name an SLO keep no other beside them, but the freeze all the same. A read that
-        fails keeps neither, and the request is saved all the same."""
+        the request. ``asked``: that read, made already by the agent before policy (read_ask), kept as it is and
+        not read again, so what the agent checked and what the request keeps are one read. Params that name an SLO
+        keep no other beside them, but the freeze all the same. A read that fails keeps neither, and the request is
+        saved all the same."""
         params = params or {}
-        asked = await asked_about(agent_id, action_type, params)
+        if asked is None:
+            asked = await asked_about(agent_id, action_type, params)
         request = ApprovalRequest(
             id=str(ULID()),
             agent_id=agent_id,
@@ -385,7 +395,7 @@ async def close_lift_requests(approval_ids: Iterable[str], reason: str) -> list[
     """Close these requests to lift a freeze, still waiting on a person, that name the freeze they're about:
     the Error Budget agent's own ask, and a person's override or lift through a tool, which kept the freeze
     on as it was asked (ask_freeze_id), as ``close_freeze_requests`` closes freeze requests. One that kept
-    none, saved before requests kept their freeze or asked with none on, stays."""
+    none, saved before requests kept their freeze, stays."""
     closed = await storage.expire_lift_requests(list(approval_ids), reason, datetime.now(timezone.utc))
     await _record_closed(
         closed, reason, action_type="close_lift_request", words="Closed the request to lift the freeze on {service}: {reason}",

@@ -2155,7 +2155,7 @@ describe('agents and changes, at their edges', () => {
     const ask = { service: 'checkout', zone: 'green', budget_remaining: 0.9, freeze_id: 'f1' }
     const ended = 'Nothing lifted: the freeze on checkout had already ended.'
     // Each as its row is written, naming the SLO its ask named, which its request keeps (platform/approval.py): this
-    // one, another of checkout's, or none, as for an ask made with no freeze on
+    // one, another of checkout's, or none, as for an ask about a freeze made by hand
     const rows = (slo: string | null, minute: number) => {
       const named = slo ? { slo_id: slo } : {}
       return [

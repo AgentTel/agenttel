@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from agenttel_server.agents.error_budget.policy import get_deployment_policy, zone_recommendation
-from agenttel_server.agents.error_budget.service_budgets import lifted_freeze_slo
+from agenttel_server.agents.error_budget.service_budgets import NOT_FROZEN, lifted_freeze_slo
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
@@ -220,9 +220,9 @@ async def execute_lift_freeze(
     already_lifted: DeployFreeze | None = None,
 ) -> AgentAction:
     """Lift a deployment freeze on a service. None on, as when a request that kept no freeze (saved before
-    requests kept the one they were asked about, or asked with none on) is approved with none on: the run did
-    nothing, and its row and result say so ("checkout wasn't frozen"), with no word that a freeze was lifted.
-    One that kept its freeze lifts nothing once that one ended, and says why before it comes here
+    requests kept the one they were asked about) is approved with none on: the run did nothing, and its row and
+    result say so ("checkout wasn't frozen": lift_found_nothing), with no word that a freeze was lifted. One
+    that kept its freeze lifts nothing once that one ended, and says why before it comes here
     (ErrorBudgetAgent._lift_only). ``reads_notice``: the
     agent's own lift, decided as the question it asks ("Lift the deployment freeze on checkout?"), has its
     notice's body as its row's description once it lifts, as its own freeze has once recorded, and the
@@ -230,27 +230,17 @@ async def execute_lift_freeze(
     a person approved, keep their words. Its row names the SLO its params name, lifted or not: the agent's
     own lift its freeze's (_lift), and an approved request's run the one its ask named, which the request
     gave it (platform/approval.py). ``names_its_freeze``: an override's run or the run of a lift the agent
-    asked a person about, whose request kept no SLO (saved before requests kept their ask's, asked with no
-    freeze on, or whose ask's read failed), names the SLO the freeze it lifted named, read once it lifts
+    asked a person about, whose request kept no SLO (saved before requests kept their ask's, run at once, or
+    whose ask's read of the freeze's row failed), names the SLO the freeze it lifted named, read once it lifts
     (lifted_freeze_slo), in its params from then on, so the person's approval names it too; one of a freeze
     that named none names none, and so does one whose SLO can't be read once it's lifted, which is still
     done. ``already_lifted``: the freeze the run lifted itself, the one its request was asked about, lifted
     only while it was on (ErrorBudgetAgent._lift_only): recorded here as any lift is."""
     svc = str(action.params.get("service", ""))
     lifted = already_lifted or await storage.lift_deploy_freeze(svc, lifted_by=agent_id)
-    action.executed_at = datetime.now(timezone.utc)
     if lifted is None:
-        action.status, action.result = "failed", f"{svc} wasn't frozen"
-        await audit_logger.log_action(
-            agent_id=agent_id,
-            action_type=action.action_type,
-            description=(lift_budget(action.params) if reads_notice else None) or action.description,
-            input_data=action.params,
-            output_data={"service": svc, "freeze_active": False, "result": action.result},
-            status="failed",
-            outcome_detail=action.result,
-        )
-        return action
+        return await lift_found_nothing(agent_id, action, NOT_FROZEN.format(service=svc), reads_notice=reads_notice)
+    action.executed_at = datetime.now(timezone.utc)
     freeze_start = lifted.started_at.isoformat()
     froze_on = await lifted_freeze_slo(lifted) if names_its_freeze and not action.params.get("slo_id") else None
     if froze_on:
@@ -301,6 +291,29 @@ async def execute_lift_freeze(
     except Exception as e:
         logger.warning("Failed to send freeze lifted notification: %s", e)
 
+    return action
+
+
+async def lift_found_nothing(
+    agent_id: str, action: AgentAction, why: str, *, reads_notice: bool = False,
+) -> AgentAction:
+    """A lift that found no freeze to lift: failed, and its row and result say ``why`` ("checkout wasn't frozen"),
+    with ``freeze_active`` false and no word that a freeze was lifted; nothing is published or sent. A run of
+    execute_lift_freeze with none on writes it, and so does a person's override refused before policy with no
+    freeze on (ErrorBudgetAgent._override_asks_about), so the two read alike. ``reads_notice``: the agent's own lift
+    reads the budget it was decided on, as execute_lift_freeze says."""
+    svc = str(action.params.get("service", ""))
+    action.executed_at = datetime.now(timezone.utc)
+    action.status, action.result = "failed", why
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type=action.action_type,
+        description=(lift_budget(action.params) if reads_notice else None) or action.description,
+        input_data=action.params,
+        output_data={"service": svc, "freeze_active": False, "result": action.result},
+        status="failed",
+        outcome_detail=action.result,
+    )
     return action
 
 

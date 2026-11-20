@@ -23,24 +23,30 @@ A freeze names the SLO with the least budget left when it's decided, and the lif
 itself names that same SLO (freeze_slo), whichever SLO has the least left by the time it lifts, as does a
 person's lift by hand once it lifts. A request to lift or override a freeze is about the freeze on its
 service as it's asked, and names the SLO that freeze named, both read once, together, as it's asked
-(asked_freeze): a person's override, a lift a person asks for through a tool, and the ask the agent puts
-to a person instead of lifting, once what an SLO counts changed or it stopped serving (lift_deploy_freeze,
-below), whose params name the freeze it read deciding to ask, so it reads only that freeze's SLO. Its
-request keeps them beside its params (ApprovalRequest.ask_slo_id, ask_freeze_id), so the row saying it was
-asked, the person's approval or rejection and its run all name that SLO, whatever the run did, and so does
-its close, and nothing reads it again. Approved, it lifts that freeze, in one step that only lifts it while
-it's on, or nothing: one that ended, or was replaced by a freeze that began since, isn't what was approved
-("Nothing lifted: the freeze on checkout had already ended."), and while it waits, the agent closes it once
-its freeze ends ("freeze already ended"). A request that keeps no freeze, saved before requests kept it,
-asked with no freeze on or whose read of the freeze failed, lifts whichever freeze is on by then, as before.
-One that keeps no SLO has its run read the SLO the freeze it lifted named once it lifts (lifted_freeze_slo),
-and the approval names that. When a read fails it names none and the failure is logged: the ask or the lift
-goes ahead all the same. An override or the agent's ask that its policy only records or refuses, and a lift
-asked for through a tool that it only records, ask nobody, so no request keeps anything: the row names the
-SLO of the freeze on the service as it's written, read through the same code the ask's is (ask_slo,
-asked_freeze: BaseAgent.record_only, the agent's refusal, the gate's record_action_only), so it's listed on
-that SLO's drill-down where the request's rows would be. With no freeze on, or one that named none, it names
-none, and is listed on every SLO's of the service.
+(asks_about, asked_freeze): a person's override, a lift a person asks for through a tool, and the ask the
+agent puts to a person instead of lifting, once what an SLO counts changed or it stopped serving
+(lift_deploy_freeze, below), whose params name the freeze it read deciding to ask, so it reads only that
+freeze's SLO. Its request keeps them beside its params (ApprovalRequest.ask_slo_id, ask_freeze_id), so the
+row saying it was asked, the person's approval or rejection and its run all name that SLO, whatever the run
+did, and so does its close, and nothing reads it again. Approved, it lifts that freeze, in one step that
+only lifts it while it's on, or nothing: one that ended, or was replaced by a freeze that began since, isn't
+what was approved ("Nothing lifted: the freeze on checkout had already ended."), and while it waits, the
+agent closes it once its freeze ends ("freeze already ended").
+
+A person's override or lift through a tool reads the freeze on its service once, before policy, so every
+policy gives the same answer (nothing_to_lift). With no freeze on, or a read of the freeze that fails, it
+asks nobody and runs nothing, whatever its policy: no request, no notice, no row saying it would have, and
+its one row is the one its run would write lifting nothing, naming no SLO: "checkout wasn't frozen"
+(NOT_FROZEN), or, its read failing, "The action failed". With a freeze on, its request keeps that same read's freeze and SLO, not read again,
+and so does the row of one its policy only records or refuses. So a request that keeps no freeze is one saved
+before requests kept it: it lifts whichever freeze is on by then, as before. One that keeps no SLO, its
+freeze having named none or the read of the freeze's row having failed, has its run read the SLO the freeze
+it lifted named once it lifts (lifted_freeze_slo), and the approval names that. When a read of a freeze's row
+fails it names none and the failure is logged: the ask or the lift goes ahead all the same. The agent's own
+ask that its policy only records or refuses asks nobody either: its row names its freeze's SLO, read as it's
+written through the same code its request's is (ask_slo: BaseAgent.record_only, the agent's refusal), so
+it's listed on that SLO's drill-down where the request's rows would be; a freeze that named none, none, and
+it's listed on every SLO's of the service.
 
 What each SLO's SLI counts can change under a freeze: one SERVER, CONSUMER or unknown-kind span
 turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
@@ -61,6 +67,7 @@ from datetime import datetime, timedelta
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus, AskedAbout
 from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
@@ -68,6 +75,14 @@ from agenttel_server.platform.slo.reads import budget_series, burn_series
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
 logger = logging.getLogger(__name__)
+
+# What a lift or an override says when no freeze is on its service to lift: its run's row and result, an approval's
+# result, a tool's error and the override API's answer, and a person's override or lift through a tool refused
+# before policy (nothing_to_lift).
+NOT_FROZEN = "{service} wasn't frozen"
+# The requests to lift a freeze: the agent's own ask (lift_deploy_freeze naming its freeze in its params), a lift a
+# person asks for through a tool (the same type, naming none there) and a person's override.
+LIFT_REQUEST_TYPES = ("lift_deploy_freeze", "override_deployment_freeze")
 
 
 @dataclass
@@ -281,22 +296,53 @@ async def lifted_freeze_slo(freeze: DeployFreeze) -> str | None:
         return None
 
 
+async def asks_about(action_type: str, params: Mapping[str, object]) -> AskedAbout | None:
+    """What a request to lift or override a freeze is about, read once, in one read (ErrorBudgetAgent.ask_slo is
+    this): a person's override and a lift a person asks for through a tool, the freeze on its service and the SLO
+    it named; the agent's own ask to lift, whose params name the freeze it read deciding to ask, that freeze's SLO
+    alone (asked_freeze). A person's is read before policy (nothing_to_lift), and the request keeps that read.
+    None for every other request: it names what its params name."""
+    if action_type not in LIFT_REQUEST_TYPES:
+        return None
+    named = params.get("freeze_id") if action_type == "lift_deploy_freeze" else None
+    return await asked_freeze(str(params.get("service", "")), named if isinstance(named, str) else None)
+
+
+def nothing_to_lift(asked: AskedAbout, service: str) -> str | None:
+    """Why a person's override of the freeze on ``service``, or a lift a person asks for through a tool, asks
+    nobody and runs nothing, from the read of the freeze made before policy (asks_about, through
+    platform/approval.read_ask), so every policy gives the same answer: the read failed ("The action failed"),
+    or no freeze is on ("checkout wasn't frozen"). Its one row is the one its run would write lifting nothing, and
+    its answer, the override API's or the tool's, says the same. None while one is on: the request keeps that read's
+    freeze and SLO, so its approval acts on that freeze alone, and a row that asks nobody names that SLO."""
+    if asked.read_failed:
+        return ACTION_FAILED_MESSAGE
+    if asked.freeze_id is None:
+        return NOT_FROZEN.format(service=service)
+    return None
+
+
 async def asked_freeze(service: str, freeze_id: str | None = None) -> AskedAbout:
-    """What a request to lift or override the freeze on ``service`` is about, read once as it's asked, in one
-    read: the freeze then on, and the SLO it named (freeze_slo). The request keeps both (ApprovalRequest.ask_freeze_id,
+    """What a request to lift or override the freeze on ``service`` is about, read once, in one read: the freeze
+    then on, and the SLO it named (freeze_slo). The request keeps both (ApprovalRequest.ask_freeze_id,
     ask_slo_id): approved, it lifts that freeze or nothing, and every row of the request names that SLO. The
     agent's own ask names the freeze it read deciding to ask in its params (``freeze_id``): it gets that freeze's
     SLO alone, never another's that began since, and keeps no freeze beside its params. No freeze on: neither;
-    one that named no SLO: the freeze alone. A read that fails is logged: of the freeze, neither; of its row, the
-    freeze alone. The ask goes ahead all the same, as it did before it read anything, since a lift or an
-    override is the way through a freeze."""
-    try:
-        if freeze_id:
+    one that named no SLO: the freeze alone. A read that fails is logged: of the freeze, neither, and
+    ``read_failed``, so a person's ask is refused (nothing_to_lift); of its row, the freeze alone, and the ask goes
+    ahead, as it did before it read anything, since a lift or an override is the way through a freeze and that
+    read only places its rows."""
+    if freeze_id:
+        try:
             return AskedAbout(slo_id=await _freeze_row_slo(service, freeze_id))
+        except Exception as e:
+            logger.warning("Failed to read the SLO the freeze on %s named: %s", service, e)
+            return AskedAbout()
+    try:
         freeze = await storage.get_active_deploy_freeze(service)
     except Exception as e:
         logger.warning("Failed to read the SLO the freeze on %s named: %s", service, e)
-        return AskedAbout()
+        return AskedAbout(read_failed=True)
     if freeze is None:
         return AskedAbout()
     try:

@@ -72,6 +72,12 @@ async def _operator() -> tuple[str, str, dict[str, str]]:
     return name, tenant, {"Authorization": f"Bearer {token}"}
 
 
+async def _frozen(tenant: str, service: str) -> None:
+    """A freeze a person started on ``service`` in ``tenant``: the lift tool asks only while one is on."""
+    set_tenant_id(tenant)
+    await storage.start_deploy_freeze(service, reason="r", started_by="u-ops")
+
+
 def _call(tool: str, **arguments: object) -> dict:
     return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
 
@@ -151,7 +157,8 @@ async def test_a_freeze_on_a_service_already_frozen_is_an_error_with_its_sentenc
 
 
 async def test_an_action_waiting_for_approval_still_says_it_didnt_execute(mcp, freeze_tools):
-    _, _, operator = await _operator()
+    _, tenant, operator = await _operator()
+    await _frozen(tenant, "pay")
 
     resp = await mcp.post("/mcp", json=_call(LIFT, service="pay"), headers=operator)
 
@@ -225,6 +232,7 @@ async def test_a_freeze_over_mcp_names_the_person(mcp, freeze_tools):
 
 async def test_an_action_over_mcp_that_needs_approval_says_who_asked(mcp, freeze_tools):
     name, tenant, operator = await _operator()
+    await _frozen(tenant, "pay")
 
     resp = await mcp.post("/mcp", json=_call(LIFT, service="pay"), headers=operator)
     assert "error" not in resp.json(), resp.text

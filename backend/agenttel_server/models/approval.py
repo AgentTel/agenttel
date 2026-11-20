@@ -41,6 +41,9 @@ class AskedAbout(BaseModel):
     slo_id: str | None = None
     # The freeze it's about, for an ask to lift or override one: the one on its service as it's asked.
     freeze_id: str | None = None
+    # The read failed, so neither is known (logged where it failed). A request saved on it keeps neither; the Error
+    # Budget agent asks nobody to lift or override a freeze it couldn't read, and runs nothing.
+    read_failed: bool = False
 
 
 class ApprovalRequest(BaseModel):
@@ -77,9 +80,9 @@ class ApprovalRequest(BaseModel):
     # The freeze its ask was about that its params don't name, read with ask_slo_id: a person's override, or a lift
     # a person asked for through a tool, of the freeze on its service as it was asked. Approved, it lifts that freeze
     # or nothing, never one that began since; it closes while it waits once that freeze ends (the Error Budget
-    # agent). None when no freeze was on as it was asked, the read failed, or it was saved before requests kept it:
-    # then it lifts whatever freeze is on when it's approved, as before. The agent's own ask names its freeze in its
-    # params (freeze_id), so it keeps none here.
+    # agent). Asked with no freeze on, or with a read that failed, there's no request: it's refused before policy. So
+    # None here, for such an ask, is one saved before requests kept it: it lifts whatever freeze is on when it's
+    # approved, as before. The agent's own ask names its freeze in its params (freeze_id), so it keeps none here.
     ask_freeze_id: str | None = None
 
     @computed_field  # type: ignore[prop-decorator]

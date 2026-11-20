@@ -168,7 +168,7 @@ class ApprovalRepository:
         about: the Error Budget agent's own ask, in its params (freeze_id), and a person's override or lift
         through a tool, beside them (ask_freeze_id). By request, as two can wait on one service, about a
         freeze that ended and the one after it. Status expired, with ``reason``. One that names none, saved
-        before requests kept their freeze or asked with none on, stays. Returns them."""
+        before requests kept their freeze, stays. Returns them."""
         if not approval_ids:
             return []
         async with db.execute(

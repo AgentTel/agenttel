@@ -8,6 +8,8 @@
                                         ├─ approved (Approvals page or approve_and_execute)
                                         │    ──► the agent's executor ──► run_action ──► handler
                                         └─ rejected ──► nothing runs
+    agent tool, with nothing to act on or a read that failed, before policy
+               ──► refuse_action: one audit row, failed, as its run's would be; nothing runs, nobody asked
 
 Agents own their actions: each one registers a handler per action type with
 ``register_action_handler``, with the params the handler can't run without (``needs=``). The gate
@@ -29,6 +31,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.approval import AskedAbout
 from agenttel_server.models.capabilities import (
     ACTION_FAILED_MESSAGE,
     ToolCallContext,
@@ -142,9 +145,13 @@ async def execute_or_propose(
     context: ToolCallContext,
     reversible: bool = True,
     service: str = "",
+    *,
+    asked: AskedAbout | None = None,
 ) -> dict:
     """Check PolicyEngine, with the agent's policy for the current tenant, and execute
-    the action, only record it, or create an approval proposal.
+    the action, only record it, or create an approval proposal. ``asked``: what its ask is about, read by the
+    agent before policy (approval.read_ask): its request keeps that read, and so does its row when it's only
+    recorded, rather than reading it again.
 
     Returns dict with:
     - executed=True, result={...} for auto-executed actions
@@ -201,6 +208,7 @@ async def execute_or_propose(
     if decision == PolicyDecision.RECORD_ONLY.value:
         await record_action_only(
             action_id, action_type, agent_id, params, description, service, person=context.person or None,
+            asked=asked,
         )
         return {
             "executed": False,
@@ -243,6 +251,7 @@ async def execute_or_propose(
             risk_level=risk_level,
             params={**params, "service": service} if service else params,
             person=context.person or None,
+            asked=asked,
         )
 
         return {
@@ -250,6 +259,26 @@ async def execute_or_propose(
             "proposal": proposal.model_dump(),
             "action_id": action_id,
         }
+
+
+async def refuse_action(
+    action_type: str,
+    agent_id: str,
+    params: dict,
+    description: str,
+    context: ToolCallContext,
+    message: str,
+    service: str = "",
+) -> None:
+    """An action its agent refuses before policy, as there's nothing for it to act on, or what it would act on
+    can't be read: nobody is asked and nothing runs, whatever the policy. Its one row is the row a run that did
+    nothing writes (_execute_action), failed, with ``message`` as why, the person's when a person asked for it,
+    and the tool answers an error with the same words (ToolFailedError), as for a run that failed."""
+
+    async def refused(_params: dict, _context: ToolCallContext, _service: str) -> dict:
+        return {"success": False, "message": message}
+
+    await _execute_action(str(uuid4()), action_type, agent_id, params, context, description, service, handler=refused)
 
 
 def action_message(outcome: dict, awaiting_approval: str) -> str:
@@ -270,18 +299,21 @@ async def record_action_only(
     action_id: str, action_type: str, agent_id: str, params: dict, description: str, service: str,
     *,
     person: str | None = None,
+    asked: AskedAbout | None = None,
 ) -> None:
     """The one audit row of an action the agent only recorded: the params a real run
     records, outcome skipped. ``person`` when a person asked for it: the row is theirs, about the agent.
     Nobody is asked, so no request keeps the SLO its ask would name: the row names it, read as it's written
     through the agent's registered hook, the read its request's ask would go through (approval.asked_about),
-    as a lift through the Error Budget agent's tool names the SLO of the freeze on its service."""
+    or ``asked``, the read the agent made before policy, as a lift through the Error Budget agent's tool names
+    the SLO of the freeze on its service."""
     from agenttel_server.models.agent import RECORDED_ONLY_STATUS
     from agenttel_server.platform.approval import asked_about
     from agenttel_server.platform.audit import audit_logger
     from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
 
-    asked = await asked_about(agent_id, action_type, params)
+    if asked is None:
+        asked = await asked_about(agent_id, action_type, params)
     await audit_logger.log_action(
         agent_id=agent_id,
         action_type=action_type,
