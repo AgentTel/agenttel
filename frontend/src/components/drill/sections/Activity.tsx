@@ -40,9 +40,9 @@ const CREATE_ROWS = new Set(['create_slo', 'accept_slo_proposal'])
 /**
  * Of the rows of a lift, the Error Budget agent's own that read its notice, which quotes the budget it was decided on
  * (input_data.budget_remaining): done (by itself, or once a person approved it under a policy that asks), the
- * notice's body; only recorded, refused by its policy, or run once the freeze had ended, so lifting nothing, its first
- * sentence. That last one fails, as one whose run raised before it lifted does, but only it says the freeze isn't on
- * (output_data.freeze_active): the other reads the question it's decided with ("Lift the deployment freeze on
+ * notice's body; only recorded, refused by its policy, or run once the freeze had ended (or another had replaced it),
+ * so lifting nothing, its first sentence. That last one fails, as one whose run raised before it lifted does, but only
+ * it says the freeze it was decided on isn't on (output_data.freeze_active): the other reads the question it's decided with ("Lift the deployment freeze on
  * checkout?"), as its ask under a policy that asks does. Older rows of the same kinds, from before they read the
  * notice, have those fields too, and read their label alone as well. A lift by hand, and an override's run, quote no
  * budget. A person's decision on one reads its label alone anyway.

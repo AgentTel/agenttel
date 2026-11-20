@@ -53,6 +53,7 @@ from agenttel_server.agents.error_budget.service_budgets import (
     freeze_slo,
     held_freezes,
     latest_lift_ask,
+    liftable_freezes,
     nothing_to_lift,
     recorded_sets,
     service_burn_history,
@@ -841,8 +842,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones)]
 
         actions: list[AgentAction] = closing
-        # Read now, as an SLO can be removed while the run is on its way here.
-        held = await held_freezes()
+        # Read now, as an SLO can be removed while the run is on its way here, and once: a lift is about the freeze
+        # this read found isn't held, never one a second read finds, as a person's that replaced it since.
+        liftable = await liftable_freezes()
 
         for assessment in assessments:
             svc = str(assessment.get("service", ""))
@@ -923,9 +925,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     await self.end_would_have("enforce_deployment_freeze", {"service": svc})
 
             # --- Lift deployment freeze (budget recovered above orange) ---
-            # By itself while its SLOs count what they counted when it froze; otherwise a person decides.
-            if assessment.get("can_lift_freeze") and svc in active_freezes and svc not in held:
-                lift = await self._lift(svc, counted.get(svc, {}), {
+            # By itself while its SLOs count what they counted when it froze; otherwise a person decides. Held, or
+            # ended by the time it decides, there's no freeze it decides to lift.
+            freeze = liftable.get(svc)
+            if assessment.get("can_lift_freeze") and svc in active_freezes and freeze is not None:
+                lift = await self._lift(freeze, counted.get(svc, {}), {
                     "service": svc,
                     "zone": zone,
                     "budget_remaining": min_remaining,
@@ -1134,10 +1138,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         return isinstance(info, dict) and info.get("zone") == "red"
 
     async def _lift(
-        self, svc: str, counted: Mapping[str, Mapping[str, object]], params: dict[str, object],
+        self, freeze: DeployFreeze, counted: Mapping[str, Mapping[str, object]], params: dict[str, object],
         named: Mapping[str, object],
     ) -> AgentAction | None:
-        """The lift of ``svc``'s freeze on a recovered budget. By itself, as ever, while each of its SLOs
+        """The lift of ``freeze`` on a recovered budget. By itself, as ever, while each of its SLOs
         counts the set it counted when the freeze was measured (DeployFreeze.sli_sets; none recorded:
         every span, from before the entry-span rule). Otherwise the recovery may be only that change: one span
         of a deciding kind takes a red worker's SLO off its failures for the whole lookback, and the
@@ -1152,12 +1156,17 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         budget. The ask's params name none: its rows quote no budget (the question, or a person's answer to
         it), and an SLO's removal closes a request whose params name it, which isn't the ask's to lose
         (expire_for_removed_slo). Its request keeps the SLO the freeze named beside them instead, read as it's
-        asked (ask_slo), so its row, the person's answer, its run and its close name it all the same."""
-        freeze = await storage.get_active_deploy_freeze(svc)
-        change = set_change(freeze.sli_sets if freeze is not None else None, counted)
+        asked (ask_slo), so its row, the person's answer, its run and its close name it all the same.
+
+        The lift by itself names the freeze it decided to lift, as the ask does (``freeze_id``): run, it lifts
+        that freeze or nothing (_execute_lift_freeze), never one that began since. That freeze is the one decide()
+        read and found isn't held (liftable_freezes), never read again here, so neither the lift nor the ask is
+        about a freeze that replaced it since, a person's held one included."""
+        svc = freeze.service_name
+        change = set_change(freeze.sli_sets, counted)
         left = float(params["budget_remaining"]) * 100  # type: ignore[arg-type]
-        if freeze is None or change is None:
-            froze_on = await freeze_slo(freeze) if freeze is not None else None
+        if change is None:
+            froze_on = await freeze_slo(freeze)
             return AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
@@ -1166,7 +1175,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 # only recorded, refused by its policy, or run once the freeze had ended, the budget it was
                 # decided on (lift_budget), never that deploys can go ahead.
                 description=LIFT_ASK_TITLE.format(service=svc),
-                params={**params, **({"slo_id": froze_on} if froze_on else named)},
+                params={**params, "freeze_id": freeze.id, **({"slo_id": froze_on} if froze_on else named)},
                 tenant_id=get_tenant_id(),
             )
         why = self._lift_ask_words(svc, left, change, counted)
@@ -1642,8 +1651,22 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         return await execute_freeze(self.id, action, lift=_percent(self._lift_line(str(action.params.get("service", "")))))
 
     async def _execute_lift_freeze(self, action: AgentAction) -> AgentAction:
-        """Lift a deployment freeze on a service: lifted, its row reads its notice's body."""
-        return await execute_lift_freeze(self.id, action, reads_notice=True)
+        """Lift a deployment freeze on a service: lifted, its row reads its notice's body. Only the freeze the
+        agent decided to lift (its params' freeze_id, _lift), while it's the one on, in one step (_lift_only):
+        one that ended, or was replaced by one that began since, isn't what it decided, so nothing is lifted, and
+        the newer freeze stays on. Its row says so (LIFT_ASK_FREEZE_ENDED, as a request's run whose freeze ended
+        says it), with the budget it was decided on, as one that found none on reads it, and naming the SLO its
+        params name, as the lift's other rows do: the one the freeze that ended named, or for one that named none,
+        the one with the least left when it was decided (_lift; lift_found_nothing). One decided before its lift
+        named its freeze lifts whichever is on, as before."""
+        freeze_id = action.params.get("freeze_id")
+        if not (isinstance(freeze_id, str) and freeze_id):
+            return await execute_lift_freeze(self.id, action, reads_notice=True)
+        lifted = await self._lift_only(action, freeze_id)
+        if lifted is None:
+            svc = str(action.params.get("service", ""))
+            return await lift_found_nothing(self.id, action, LIFT_ASK_FREEZE_ENDED.format(service=svc), reads_notice=True)
+        return await execute_lift_freeze(self.id, action, reads_notice=True, already_lifted=lifted)
 
     async def _execute_asked_lift(self, action: AgentAction) -> AgentAction:
         """A lift this agent asked a person about (``_lift``), approved: the freeze it asked about, if
@@ -1686,9 +1709,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         return request.ask_freeze_id if request is not None else None
 
     async def _lift_only(self, action: AgentAction, freeze_id: str) -> DeployFreeze | None:
-        """Lift ``freeze_id``, the freeze a request was asked about, only while it's the one on the action's
-        service, in one step (storage.lift_deploy_freeze), so a freeze that began since is never lifted, however
-        close the two come. None, nothing lifted, when it ended or was replaced."""
+        """Lift ``freeze_id``, the freeze a request was asked about or the agent's own lift decided to lift, only
+        while it's the one on the action's service, in one step (storage.lift_deploy_freeze), so a freeze that
+        began since is never lifted, however close the two come. None, nothing lifted, when it ended or was
+        replaced."""
         return await storage.lift_deploy_freeze(
             str(action.params.get("service", "")), lifted_by=self.id, freeze_id=freeze_id,
         )

@@ -222,8 +222,8 @@ async def execute_lift_freeze(
     """Lift a deployment freeze on a service. None on, as when a request that kept no freeze (saved before
     requests kept the one they were asked about) is approved with none on: the run did nothing, and its row and
     result say so ("checkout wasn't frozen": lift_found_nothing), with no word that a freeze was lifted. One
-    that kept its freeze lifts nothing once that one ended, and says why before it comes here
-    (ErrorBudgetAgent._lift_only). ``reads_notice``: the
+    that kept its freeze, and the agent's own lift, which names the freeze it decided to lift, lift nothing once
+    that one ended, and say why before they come here (ErrorBudgetAgent._lift_only). ``reads_notice``: the
     agent's own lift, decided as the question it asks ("Lift the deployment freeze on checkout?"), has its
     notice's body as its row's description once it lifts, as its own freeze has once recorded, and the
     budget it was decided on, its notice's first sentence, when it lifts nothing. An override, and a lift
@@ -300,8 +300,10 @@ async def lift_found_nothing(
     """A lift that found no freeze to lift: failed, and its row and result say ``why`` ("checkout wasn't frozen"),
     with ``freeze_active`` false and no word that a freeze was lifted; nothing is published or sent. A run of
     execute_lift_freeze with none on writes it, and so does a person's override refused before policy with no
-    freeze on (ErrorBudgetAgent._override_asks_about), so the two read alike. ``reads_notice``: the agent's own lift
-    reads the budget it was decided on, as execute_lift_freeze says."""
+    freeze on (ErrorBudgetAgent._override_asks_about), so the two read alike, and the agent's own lift whose freeze
+    ended or was replaced ("Nothing lifted: the freeze on checkout had already ended.":
+    ErrorBudgetAgent._execute_lift_freeze), where ``freeze_active`` false says the freeze it decided to lift isn't
+    on. ``reads_notice``: the agent's own lift reads the budget it was decided on, as execute_lift_freeze says."""
     svc = str(action.params.get("service", ""))
     action.executed_at = datetime.now(timezone.utc)
     action.status, action.result = "failed", why

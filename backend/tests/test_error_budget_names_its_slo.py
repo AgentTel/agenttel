@@ -7,7 +7,10 @@
             two SLOs with the same least left: the one made first
     a lift by itself ──▶ quotes it too, but names the SLO its freeze named (freeze_slo), whichever has the
                          least left by then: asked, approved, run or only recorded. A freeze that named
-                         none: the tightest now
+                         none: the tightest now. It names that freeze, from the read that found it isn't
+                         held, and lifts it only while it's on: ended or replaced by the time it runs,
+                         nothing, naming the SLO it named; a person's freeze that replaced it after that
+                         read is never the one it decides on
     a lift by hand ──▶ names the SLO its freeze named too (freeze_slo), so it's listed on that SLO's
                        drill-down alone. A freeze made by hand, or one that named none: none
     a request to lift or override a freeze: a person's override, a lift asked for through a tool, or the
@@ -62,6 +65,7 @@ from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
 from agenttel_server.main import include_mcp_routes
+from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest
 from agenttel_server.models.audit import AuditEntry, AuditQuery
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
@@ -225,6 +229,146 @@ async def test_a_lift_of_a_freeze_with_no_row_of_its_own_names_the_one_with_the_
 
     [lift] = await _rows("lift_deployment_freeze")
     assert (lift.status, lift.input_data["slo_id"]) == ("executed", other.id)
+
+
+# --- the lift the agent makes by itself lifts only the freeze it decided to lift ---
+
+
+async def _lift_decided(agent: ErrorBudgetAgent, monkeypatch, before_its_run=None) -> AgentAction:
+    """A cycle of ``agent`` that decides to lift by itself, ``before_its_run`` done between its decision and its run,
+    as a person, or another run, could: the lift as it was decided."""
+    act, decided = agent.act, []
+
+    async def acting(action):
+        if action.action_type == "lift_deployment_freeze" and not decided:
+            decided.append(action.model_copy(deep=True))
+            if before_its_run is not None:
+                await before_its_run()
+        return await act(action)
+
+    monkeypatch.setattr(agent, "act", acting)
+    await _cycle(agent)
+    [lift] = decided
+    return lift
+
+
+@either_order
+@pytest.mark.parametrize("meanwhile", ["nothing", "a-persons-freeze", "the-agents-freeze"])
+async def test_the_lift_it_makes_by_itself_lifts_only_the_freeze_it_decided_to_lift(
+    tight_first, meanwhile, client, as_role, monkeypatch, sent,
+):
+    """The agent decides to lift its freeze on checkout availability's 5%, the budget back over its lift line: the lift
+    names that freeze (freeze_id), and run with it still on, lifts it. Before the lift runs, that freeze can end and
+    another begin, a person's, or the agent's own naming checkout latency: the lift acts only on the freeze it decided
+    to lift, so nothing is lifted, the newer freeze stays on, and no notice goes out. Its row says so, "Nothing
+    lifted: the freeze on checkout had already ended.", with the budget it was decided on, naming the SLO of the freeze
+    that ended, so it's on availability's drill-down alone, read there by its label alone (freeze_active false)."""
+    froze_on, other = await _frozen_on(tight_first, _agent("auto-approve"))
+    freeze = await storage.get_active_deploy_freeze(SERVICE)
+    newer: list = []
+
+    async def replaced():
+        newer.append(await _replaced(other, by="u-ops" if meanwhile == "a-persons-freeze" else "error-budget-agent"))
+
+    sent.clear()
+    lift = await _lift_decided(_agent("auto-approve"), monkeypatch, None if meanwhile == "nothing" else replaced)
+
+    assert (lift.params["freeze_id"], lift.params["slo_id"]) == (freeze.id, froze_on.id)
+    [run] = await _rows("lift_deployment_freeze")
+    operator = await as_role(Role.OPERATOR)
+    if meanwhile == "nothing":
+        assert (run.status, run.input_data) == ("executed", lift.params)
+        assert await storage.get_active_deploy_freeze(SERVICE) is None
+        assert sent == [f"Deployment freeze lifted on {SERVICE}"]
+        return
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == newer[0].id
+    assert _whole(run) == {
+        "agent_id": "error-budget-agent", "action_type": "lift_deployment_freeze",
+        "description": "Its budget is back to 40.0% left.", "input_data": lift.params,
+        "output_data": {"service": SERVICE, "freeze_active": False, "result": ENDED}, "status": "failed",
+        "actor_kind": "agent", "actor": "error-budget-agent", "service": SERVICE, "operation": None,
+        "outcome": "failed", "outcome_detail": ENDED, "approved_by": None,
+    }
+    assert sent == []
+    assert await _listed_for(client, operator, froze_on) == [(run.id, "Tried to lift a freeze")]
+    assert await _listed_for(client, operator, other) == []
+
+
+@pytest.mark.parametrize("by", ["u-ops", "error-budget-agent"], ids=["a-persons-freeze", "the-agents-freeze"])
+async def test_the_lift_it_makes_by_itself_approved_once_another_freeze_replaced_its_own_lifts_nothing(
+    by, registered, monkeypatch,
+):
+    """Under a policy that asks before the agent's own lift (a policy override of it), a person approves it once
+    another freeze replaced the one it decided to lift: nothing is lifted, the newer freeze stays on, and the
+    approval's result says why."""
+    from agenttel_server.core.policy import PolicyDecision, policy_engine
+
+    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
+    freeze = await storage.get_active_deploy_freeze(SERVICE)
+    monkeypatch.setitem(policy_engine._overrides, "lift_deployment_freeze", PolicyDecision.REQUIRE_APPROVAL)
+    await _cycle(registered)
+    [ask] = [a for a in await storage.list_approvals(status="pending") if a.action_type == "lift_deployment_freeze"]
+    assert (ask.params["freeze_id"], ask.params["slo_id"]) == (freeze.id, froze_on.id)
+    newer = await _replaced(other, by=by)
+
+    resolved = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    assert (resolved.execution_status, resolved.execution_result) == ("failed", ENDED)
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == newer.id
+
+
+async def test_the_agent_decides_no_lift_once_the_freeze_it_saw_has_ended(monkeypatch):
+    """The run saw checkout frozen, but by the time it decides, that freeze has ended: there's no freeze it decided to
+    lift, so it decides no lift, and none runs later to lift one that began since."""
+    await _frozen_on(True, _agent("auto-approve"))
+    agent = _agent("auto-approve")
+    decide = agent.decide
+
+    async def deciding(analysis):
+        assert SERVICE in analysis["active_freezes"]  # the run saw it
+        await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
+        return await decide(analysis)
+
+    monkeypatch.setattr(agent, "decide", deciding)
+    await _cycle(agent)
+
+    assert await _rows("lift_deployment_freeze") == []
+
+
+@pytest.mark.parametrize("decides", ["lift", "ask"])
+async def test_a_persons_freeze_that_replaced_its_own_after_it_read_the_freezes_is_never_the_one_it_decides_on(
+    decides, monkeypatch,
+):
+    """The agent reads the freezes on to decide and finds its own on checkout, one it lifts by itself. Before it
+    decides, a person lifts that freeze by hand and starts their own, held for their reasons. It decides on the freeze
+    it read, never reading another: its lift by itself names its own freeze, so run, it lifts nothing and the person's
+    freeze stays on; or, what checkout availability counts having changed since it froze, its ask to a person is about
+    its own freeze. Never the person's: the agent neither lifts it nor asks anyone to."""
+    if decides == "lift":
+        _, other = await _frozen_on(True, _agent("auto-approve"))
+    else:
+        _, other, _ = await _frozen_while_served()
+    read = await storage.get_active_deploy_freeze(SERVICE)
+    agent = _agent("auto-approve")
+    lift, persons = agent._lift, []
+
+    async def deciding(*args, **kwargs):
+        if not persons:
+            persons.append(await _replaced(other, by="u-ops"))
+        return await lift(*args, **kwargs)
+
+    monkeypatch.setattr(agent, "_lift", deciding)
+    await _cycle(agent)
+
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == persons[0].id
+    asks = [a for a in await storage.list_approvals(status="pending") if a.action_type == "lift_deploy_freeze"]
+    if decides == "lift":
+        [run] = await _rows("lift_deployment_freeze")
+        assert (run.status, run.input_data["freeze_id"], run.outcome_detail) == ("failed", read.id, ENDED)
+        assert asks == []
+    else:
+        assert await _rows("lift_deployment_freeze") == []
+        assert [a.params["freeze_id"] for a in asks] == [read.id]
 
 
 by_hand = pytest.mark.parametrize("route", [

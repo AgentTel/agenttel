@@ -487,6 +487,8 @@ async def test_a_freeze_the_agent_lifts_says_the_budget_it_recovered_to(client, 
 
 # The budget the agent's own lift is decided on, its notice's first sentence: a lift that didn't happen reads it
 LIFT_DECIDED_ON = "Its budget is back to 18.4% left."
+# Why a lift lifted nothing once the freeze it was decided or asked about had ended
+FREEZE_ENDED = budget_agent_module.LIFT_ASK_FREEZE_ENDED.format(service=SERVICE)
 
 
 async def test_a_lift_only_recorded_reads_the_budget_it_was_decided_on(client, budget_agent, memory_telemetry_store):
@@ -522,17 +524,18 @@ async def test_a_lift_its_policy_refused_reads_the_budget_it_was_decided_on(clie
 
 async def test_a_lift_that_found_no_freeze_reads_the_budget_and_why(client, budget_agent, memory_telemetry_store):
     """The freeze ended between the agent's decision and its run: nothing lifted, so its row gives the budget it
-    was decided on and why it lifted nothing, never that deploys can go ahead."""
+    was decided on and why it lifted nothing, the freeze it decided to lift having ended, never that deploys can go
+    ahead."""
     await _budget_at(0.184, 0.5)
-    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
-    lift = await budget_agent._lift(SERVICE, {}, {"service": SERVICE, "zone": "orange", "budget_remaining": 0.184, "burn_rate": 0.5}, {})
+    freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
+    lift = await budget_agent._lift(freeze, {}, {"service": SERVICE, "zone": "orange", "budget_remaining": 0.184, "burn_rate": 0.5}, {})
     await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
 
     await budget_agent.act_on_decided([lift])
 
     rows = (await client.get(f"/api/audit?service={SERVICE}&limit=10")).json()["data"]
     assert [(row["action_label"], row["description"], row["outcome_detail"]) for row in rows] == [
-        ("Tried to lift a freeze", LIFT_DECIDED_ON, f"{SERVICE} wasn't frozen"),
+        ("Tried to lift a freeze", LIFT_DECIDED_ON, FREEZE_ENDED),
     ]
     assert await _notices(LIFT) == []
 
@@ -550,11 +553,11 @@ async def test_a_lift_it_makes_by_itself_approved_once_the_freeze_ended_reads_th
 
     resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
 
-    assert (resolved.execution_status, resolved.execution_result) == ("failed", f"{SERVICE} wasn't frozen")
+    assert (resolved.execution_status, resolved.execution_result) == ("failed", FREEZE_ENDED)
     home, page = await _home_and_service_page(client, "lift_deployment_freeze", why=True)
     assert sorted(home) == sorted(page) == sorted([
         ("Asked to lift a freeze", LIFT_ASKED, "Waiting for approval"),
-        ("Tried to lift a freeze", LIFT_DECIDED_ON, f"{SERVICE} wasn't frozen"),
+        ("Tried to lift a freeze", LIFT_DECIDED_ON, FREEZE_ENDED),
         ("Approved a request to lift a freeze", f"Approved by sam: {LIFT_ASKED}", None),
     ])
     assert await _notices(LIFT) == []

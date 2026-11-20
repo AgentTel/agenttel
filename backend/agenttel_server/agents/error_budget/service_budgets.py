@@ -21,8 +21,10 @@ SLO that held it low is gone, which isn't a recovery (held_freezes).
 
 A freeze names the SLO with the least budget left when it's decided, and the lift the agent makes by
 itself names that same SLO (freeze_slo), whichever SLO has the least left by the time it lifts, as does a
-person's lift by hand once it lifts. A request to lift or override a freeze is about the freeze on its
-service as it's asked, and names the SLO that freeze named, both read once, together, as it's asked
+person's lift by hand once it lifts. The lift by itself names that freeze too, the one it read deciding, in
+the same read that found it isn't held (liftable_freezes), and lifts it only while it's the one on, or nothing
+("Nothing lifted: the freeze on checkout had already ended."), never a freeze that began after that read. A
+request to lift or override a freeze is about the freeze on its service as it's asked, and names the SLO that freeze named, both read once, together, as it's asked
 (asks_about, asked_freeze): a person's override, a lift a person asks for through a tool, and the ask the
 agent puts to a person instead of lifting, once what an SLO counts changed or it stopped serving
 (lift_deploy_freeze, below), whose params name the freeze it read deciding to ask, so it reads only that
@@ -224,6 +226,18 @@ async def held_freezes() -> set[str]:
     it, or an SLO of theirs was removed while it held. Its own, started after the removal, isn't held."""
     freezes = await storage.list_active_deploy_freezes()
     return _held(freezes, await storage.list_removed_slos()) if freezes else set()
+
+
+async def liftable_freezes() -> dict[str, DeployFreeze]:
+    """The active freezes the agent may lift by itself, by service: each one that isn't held (held_freezes), from
+    one read of the freezes on. Its lift, or its ask to a person, is about the freeze this read found
+    (ErrorBudgetAgent._lift), never one a second read would find: a person's that replaced it since is held, and
+    isn't the agent's to decide on."""
+    freezes = await storage.list_active_deploy_freezes()
+    if not freezes:
+        return {}
+    held = _held(freezes, await storage.list_removed_slos())
+    return {f.service_name: f for f in freezes if f.service_name not in held}
 
 
 AGENT_ID = "error-budget-agent"
