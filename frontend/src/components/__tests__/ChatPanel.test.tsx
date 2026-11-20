@@ -110,6 +110,37 @@ describe('ChatPanel focus', () => {
     expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
   })
 
+  // The box takes focus while the panel is still sliding in: scrolling it into view then would move the page, or a
+  // scrolling box under the panel, in the middle of the slide. In view once the slide ends, it needs no scroll
+  it('puts focus in its question box without scrolling, opened in place of another panel', () => {
+    vi.useFakeTimers()
+    Element.prototype.scrollIntoView = () => {}
+    const { rerender } = render(panel(false))
+    const focus = vi.spyOn(screen.getByRole('textbox', { name: 'Ask a question' }), 'focus')
+    rerender(panel(true, true))
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+  })
+
+  it('puts focus in its question box without scrolling, 200 ms after it opens', () => {
+    vi.useFakeTimers()
+    Element.prototype.scrollIntoView = () => {}
+    const { rerender } = render(panel(false))
+    const focus = vi.spyOn(screen.getByRole('textbox', { name: 'Ask a question' }), 'focus')
+    rerender(panel(true))
+    act(() => vi.advanceTimersByTime(200))
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+  })
+
+  it('puts focus back in its question box without scrolling as a suggestion fills it', () => {
+    Element.prototype.scrollIntoView = () => {}
+    render(panel(true))
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    const focus = vi.spyOn(box, 'focus')
+    act(() => screen.getByRole('button', { name: /Which SLOs are burning\?/ }).click())
+    expect(box).toHaveValue('Which SLOs are burning?')
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+  })
+
   it('not once it has closed again before then: the box is off the window', () => {
     // A drill-down opening as the page loads, with the chat stored open, closes it at once
     vi.useFakeTimers()

@@ -61,14 +61,15 @@ export function ChatPanel({ isOpen, slide = true, handoff = false, onClose, cont
 
   // In place of another panel, at once: an effect, not a layout effect, so a dialog's focus trap in that panel has let
   // go of focus first. Otherwise 200 ms after it opens, and not once it has closed again: a drill-down opening as the page
-  // loads closes it, and focus would go to a box off screen
+  // loads closes it, and focus would go to a box off screen. Either way without scrolling: the box is still sliding in,
+  // and is in view once the slide ends, so nothing on the page or in the panel moves for it
   useEffect(() => {
     if (!isOpen) return
     if (handoff) {
       inputRef.current?.focus({ preventScroll: true })
       return
     }
-    const timer = setTimeout(() => inputRef.current?.focus(), 200)
+    const timer = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 200)
     return () => clearTimeout(timer)
   }, [isOpen, handoff])
 
@@ -93,7 +94,7 @@ export function ChatPanel({ isOpen, slide = true, handoff = false, onClose, cont
   const handleSuggestionClick = useCallback(
     (question: string) => {
       setInput(question)
-      inputRef.current?.focus()
+      inputRef.current?.focus({ preventScroll: true })
     },
     [],
   )
