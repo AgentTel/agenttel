@@ -590,10 +590,11 @@ class FreezeOverrideResponse(BaseModel):
         examples=["pending_approval", "skipped", "denied", "executed", "failed"],
     )
     action_id: str = Field(..., description="The action's ID; a request made for it keeps it")
-    result: str = Field(
+    result: str | None = Field(
         ...,
-        description="The action's result. When failed, why, as its audit row's outcome says it: \"{service} wasn't "
-        "frozen\" when nothing was frozen, \"The action failed\" when the read of the freeze failed",
+        description="The action's result, in its words: present on every approval_status, and null where the action "
+        "has no words yet. When failed, why, as its audit row's outcome says it: \"{service} wasn't frozen\" when "
+        "nothing was frozen, \"The action failed\" when the read of the freeze failed",
         examples=["checkout wasn't frozen", "The action failed"],
     )
 

@@ -101,7 +101,7 @@ class BaseAgent(ABC):
         """What a request of this agent's is about that its params don't name, read once as it's asked, in one
         read: the SLO it names and the freeze it's about (ApprovalRequest.ask_slo_id, ask_freeze_id). The row
         saying it asked names the SLO, and so do the rows answering it and its run's, so an SLO's drill-down
-        lists them together; the agent's executor reads the freeze from the request when it runs. None: what
+        lists them together; the run is handed the freeze beside its params (AgentAction.ask_freeze_id). None: what
         its params name, or none. A read that fails names none, and so does one that raises (the approval
         workflow logs it, and says read_failed), so the ask goes ahead, unless the agent read it before policy
         and refuses an ask it couldn't read, as the Error Budget agent refuses a person's override."""

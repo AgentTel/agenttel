@@ -71,6 +71,7 @@ from agenttel_server.models.audit import AuditEntry, AuditQuery
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.slo import SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
+from agenttel_server.platform import approval as approval_module
 from agenttel_server.platform.approval import approval_workflow
 from tests.test_freeze_request_closing import (
     SERVICE,
@@ -86,6 +87,10 @@ from tests.test_freeze_request_closing import (
 either_order = pytest.mark.parametrize("tight_first", [True, False], ids=["tight-first", "tight-second"])
 # What an approved request to lift a freeze says when the freeze it was asked about had ended or was replaced
 ENDED = agent_module.LIFT_ASK_FREEZE_ENDED.format(service=SERVICE)
+# The output of a lift refused because the freeze it was decided on, or asked about, ended or was replaced: the
+# agent's own (lift_found_nothing), and a person's override or lift through a tool approved too late. freeze_active
+# is the freeze the row is about, not the service, which a newer freeze may hold
+REFUSED_OUTPUT = {"service": SERVICE, "freeze_active": False, "result": ENDED}
 
 
 @pytest.fixture(autouse=True)
@@ -630,7 +635,7 @@ async def test_every_row_of_an_override_names_the_slo_its_ask_named(
         assert _whole(run) == {
             **run_as, "agent_id": "error-budget-agent", "action_type": "lift_deployment_freeze",
             "description": f"Override freeze for {SERVICE}", "input_data": {"service": SERVICE, "slo_id": froze_on.id},
-            "output_data": {"result": ENDED}, "status": "failed", "outcome": "failed", "outcome_detail": ENDED,
+            "output_data": REFUSED_OUTPUT, "status": "failed", "outcome": "failed", "outcome_detail": ENDED,
             "approved_by": None,
         }
     else:
@@ -692,7 +697,7 @@ async def test_every_row_of_a_lift_asked_for_through_a_tool_names_the_slo_its_as
     else:  # the freeze it was asked about ended: nothing lifted, as the agent's own ask
         [run] = runs
         assert _whole(run) == {
-            **run_as, "output_data": {"result": ENDED}, "status": "failed", "outcome": "failed", "outcome_detail": ENDED,
+            **run_as, "output_data": REFUSED_OUTPUT, "status": "failed", "outcome": "failed", "outcome_detail": ENDED,
         }
     labels = {"approved": "Lifted a freeze", "freeze-ended": "Tried to lift a freeze"}
     assert sorted(await _listed_for(client, operator, froze_on, "lift_deploy_freeze")) == sorted([
@@ -748,7 +753,7 @@ async def test_a_request_approved_once_another_freeze_replaced_its_own_lifts_not
     params = {"service": SERVICE} if asked == "override" else LIFT_TOOL_PARAMS
     assert _whole(run) == {
         "agent_id": "error-budget-agent", "action_type": action, "description": request.description,
-        "input_data": {**params, "slo_id": froze_on.id}, "output_data": {"result": ENDED}, "status": "failed",
+        "input_data": {**params, "slo_id": froze_on.id}, "output_data": REFUSED_OUTPUT, "status": "failed",
         "actor_kind": "agent", "actor": "error-budget-agent", "service": SERVICE, "operation": None, "outcome": "failed",
         "outcome_detail": ENDED, "approved_by": None,
     }
@@ -795,6 +800,82 @@ async def test_a_persons_request_keeps_the_freeze_it_was_asked_about_and_lifts_i
     [lifted] = [f for f in await storage.list_deploy_freezes_since(freeze.started_at) if f.id == freeze.id]
     assert lifted.lifted_by == "error-budget-agent"
     assert (await storage.get_approval(request.id)).execution_status == "executed"
+
+
+@pytest.mark.parametrize("asked", ["override", "tool"])
+async def test_an_approved_persons_request_lifts_its_kept_freeze_from_the_run_not_a_read_of_the_request(
+    asked, with_tools, mcp, client, as_role, monkeypatch,
+):
+    """The approval hands the run the freeze its request kept (AgentAction.ask_freeze_id), as it hands it the SLO its
+    ask named, so the run never reads the request again to find it. Before, it read the request by the action's id,
+    and a read that found none fell back to lifting whatever freeze was on: approved once another freeze replaced the
+    one asked about, with that read finding nothing, the newer freeze, which nobody was asked to lift, was lifted. Now
+    nothing is: the newer freeze stays on, and the run's row reads as any lift approved too late does."""
+    froze_on, other = await _frozen_on(True, _agent("auto-approve"))
+    asked_about = await storage.get_active_deploy_freeze(SERVICE)
+    operator = await as_role(Role.OPERATOR)
+    request = await _person_asks(asked, client, mcp, operator)
+    assert request.ask_freeze_id == asked_about.id
+    newer = await _replaced(other)
+    handed: list[str | None] = []
+    run = with_tools.execute
+
+    async def executing(action):
+        handed.append(getattr(action, "ask_freeze_id", None))
+        return await run(action)
+
+    monkeypatch.setitem(approval_module._EXECUTORS, with_tools.id, executing)
+    by_action, gone = storage.get_approval_by_action_id, {"from": False}
+
+    async def reading(*args, **kwargs):  # from the approval on, a read of the request by its action's id finds none
+        return None if gone["from"] else await by_action(*args, **kwargs)
+
+    resolve = storage.resolve_pending_approval
+
+    async def resolving(*args, **kwargs):
+        out = await resolve(*args, **kwargs)
+        gone["from"] = True
+        return out
+
+    monkeypatch.setattr(storage, "get_approval_by_action_id", reading)
+    monkeypatch.setattr(storage, "resolve_pending_approval", resolving)
+
+    await _decide(client, operator, request, "approvals", True)
+
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == newer.id
+    assert handed == [asked_about.id]
+    action = "lift_deployment_freeze" if asked == "override" else "lift_deploy_freeze"
+    [run_row] = [row for row in await _rows(action) if row.actor_kind == "agent" and row.status != "pending_approval"]
+    assert (run_row.status, run_row.outcome_detail, run_row.output_data) == ("failed", ENDED, REFUSED_OUTPUT)
+    assert run_row.input_data["slo_id"] == froze_on.id
+    assert (await storage.get_approval(request.id)).execution_result == ENDED
+
+
+@pytest.mark.parametrize("status", ["pending_approval", "skipped", "denied", "executed", "failed"])
+async def test_the_override_apis_result_is_there_on_every_status_and_null_where_the_action_has_no_words(
+    status, registered, client, as_role, monkeypatch,
+):
+    """The override API answers one shape: ``result`` on every approval_status, the action's result in its words, and
+    null where the action has none yet, never an empty string."""
+    operator = await as_role(Role.OPERATOR)
+
+    async def decided(action):
+        action.status = status
+        return action
+
+    monkeypatch.setattr(registered, "act_for_person", decided)
+    resp = await client.post(f"/api/error-budget/services/{SERVICE}/override", headers=operator)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert (data["approval_status"], "result" in data, data["result"]) == (status, True, None)
+
+    async def worded(action):
+        action.status, action.result = status, "Some words"
+        return action
+
+    monkeypatch.setattr(registered, "act_for_person", worded)
+    data = (await client.post(f"/api/error-budget/services/{SERVICE}/override", headers=operator)).json()["data"]
+    assert (data["approval_status"], data["result"]) == (status, "Some words")
 
 
 async def test_the_agents_ask_lifts_nothing_when_its_freeze_is_replaced_as_its_approved(

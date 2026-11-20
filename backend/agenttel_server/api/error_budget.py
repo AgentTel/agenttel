@@ -92,13 +92,15 @@ async def unfreeze_service(service: str, body: UnfreezeRequest, user: UserRespon
     "naming no SLO). With one on, it follows the agent's saved policy: an override requires approval, so this "
     "creates an approval request (pending_approval) that keeps that freeze, and approved, lifts it while it's "
     "still on or nothing; under record-only it's only recorded (skipped), refused by a policy that denies it "
-    "(denied), or run at once by one that allows it (executed). Operator or admin.",
+    "(denied), or run at once by one that allows it (executed). Every answer has result, the action's result in its "
+    "words, null where the action has no words yet. Operator or admin.",
 )
 async def override_freeze(service: str) -> dict:
     """Ask to override a freeze: the agent reads the freeze on the service, then routes it through policy, decided
     with the agent's saved settings (ErrorBudgetAgent.act). That requires approval, so this creates an approval
     request; under record-only it's only recorded (approval_status "skipped"). With no freeze on, or a read of it
-    that fails, nobody is asked: "failed", and ``result`` says which."""
+    that fails, nobody is asked: "failed", and ``result`` says which. ``result`` is there on every status: the
+    action's result, or null where it has none."""
     from ulid import ULID
 
     from agenttel_server.models.agent import AgentAction
@@ -117,7 +119,7 @@ async def override_freeze(service: str) -> dict:
     )
     result = await agent.act_for_person(action)
     return {"data": {
-        "service": service, "approval_status": result.status, "action_id": action.id, "result": result.result or "",
+        "service": service, "approval_status": result.status, "action_id": action.id, "result": result.result,
     }, "error": None}
 
 

@@ -199,6 +199,20 @@ async def test_the_breakdowns_say_when_by_time_is_anchored_each_way(client: Asyn
 
 
 @pytest.mark.asyncio
+async def test_the_override_says_its_result_is_there_on_every_status_and_null_without_words(client: AsyncClient):
+    """The override's answer has ``result`` on every approval_status, null where the action has no words yet: the
+    schema has it required and nullable, and its description and the route's say so."""
+    schema = (await client.get("/openapi.json")).json()
+    answer = schema["components"]["schemas"]["FreezeOverrideResponse"]
+    result = answer["properties"]["result"]
+    assert "result" in answer["required"]
+    assert {"type": "null"} in result["anyOf"]
+    assert "present on every approval_status, and null where the action has no words yet" in result["description"]
+    route = schema["paths"]["/api/error-budget/services/{service}/override"]["post"]["description"]
+    assert "Every answer has result, the action's result in its words, null where the action has no words yet" in route
+
+
+@pytest.mark.asyncio
 async def test_schemas_section_has_response_models(client: AsyncClient):
     """The components/schemas section should contain our custom response models."""
     schema = (await client.get("/openapi.json")).json()

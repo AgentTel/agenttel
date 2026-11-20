@@ -8,8 +8,8 @@
                           └─► the owning agent's executor runs the action once, if the request has
                               the params its type needs; one saved without them, as before requests
                               carried params, fails without running. Its params name ask_slo_id, so
-                              its row does, whatever it did; the executor reads ask_freeze_id from the
-                              request, and lifts that freeze or nothing
+                              its row does, whatever it did; it's handed ask_freeze_id beside them
+                              (AgentAction.ask_freeze_id), and lifts that freeze or nothing
                               └─► execution_status / execution_result on the request
                           └─► a decision row, the person's; run_logged says whether the run wrote its own.
                               It names ask_slo_id, else an SLO the run named that the request couldn't,
@@ -304,7 +304,9 @@ class ApprovalWorkflow:
         its freeze would go on a service with no name. It fails as an action that raises does, and
         nothing asks again because of it: an agent asks anew with a request of its own. And the SLO
         the person's row names, as {"slo_id": ...}. The one its ask named (ask_slo_id): the run is given
-        it in its params, so its row names it too, whatever it did, and nothing reads it again. Else one
+        it in its params, so its row names it too, whatever it did, and nothing reads it again. The freeze its
+        ask was about (ask_freeze_id) is handed to the run beside its params, as AgentAction.ask_freeze_id, so it
+        lifts that freeze or nothing without reading the request again. Else one
         the run named that the request couldn't, from its params as the run left them, once it ran: one
         it created (actions.run_action), or the one the freeze it lifted named, read once it lifted, for
         a request that kept none, as one saved before requests kept their ask's (execute_lift_freeze,
@@ -323,6 +325,7 @@ class ApprovalWorkflow:
             status="approved",
             tenant_id=get_tenant_id(),
             approved_by=request.resolved_by,
+            ask_freeze_id=request.ask_freeze_id,
         )
         if executor is None:
             outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"
