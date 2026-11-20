@@ -202,6 +202,15 @@ describe('DrillPanel, docked', () => {
     expect(chart).toHaveFocus()
   })
 
+  it('says when Esc closed it, and not when Close did', async () => {
+    const user = userEvent.setup()
+    const { onClose } = setup()
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenLastCalledWith('escape')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose.mock.lastCall?.[0]).toBeUndefined()
+  })
+
   it('leaves Esc to something nearer that took it', () => {
     const { onClose } = setup()
     const menu = screen.getByRole('button', { name: 'Somewhere else' })
@@ -306,12 +315,14 @@ describe('DrillPanel, a sheet under 1024 px', () => {
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
   })
 
-  it('Esc and Close close it', async () => {
+  it('Esc and Close close it, saying when Esc did', async () => {
     const user = userEvent.setup()
     const { onClose } = setup({ docked: false })
     await screen.findByRole('dialog')
     await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenLastCalledWith('escape')
     await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose.mock.lastCall?.[0]).toBeUndefined()
     expect(onClose).toHaveBeenCalledTimes(2)
   })
 

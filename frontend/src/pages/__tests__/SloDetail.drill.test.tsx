@@ -2496,6 +2496,91 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
+        // UX (R4 answers, 20 Nov): Escape means no drill-down once the page settles. With the panel drawn and the browser
+        // gone on to another SLO's drill-down the router has still to draw, the panel takes the key and goes with its page,
+        // and the drill that entry names closes too, as its X will close it once drawn: the chat's ways close it there
+        const theirs = link.replace('/slos/slo-1?', '/slos/slo-2?')
+
+        it.each(widths)(
+          'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it (%s): the panel goes with its page, drill= leaves the new entry in place, and that page comes in with no panel; Back opens the first one again',
+          async (_, width) => {
+            viewport = width
+            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            pickWithKeys(4)
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+            act(() => {
+              goTo(theirs)
+              esc()
+            })
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            expect(action()).toBe('REPLACE')
+            await moment(250)
+            expect(drillPanel()).toBeNull()
+            expect(chatOpen()).toBe(false)
+            // The entry before is the first SLO's, its panel's own: Back opens that panel, as Back to it always does
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos/slo-1')
+            expect(search().get('drill')).toBe('errors')
+            expect(drillPanel()).not.toBeNull()
+          },
+        )
+
+        // What stays: Close, the X, closes only its own page's drill-down there, as it always has. The drill the new
+        // entry names is that page's, which opens it once drawn
+        it.each(widths)(
+          'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it, then a mouse click on Close (%s): that entry keeps its drill=, and that page opens its panel once drawn',
+          async (_, width) => {
+            viewport = width
+            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            pickWithKeys(4)
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+            const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
+            act(() => {
+              goTo(theirs)
+              fireEvent.click(close, { detail: 1 })
+            })
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBe('errors')
+            expect(action()).toBe('PUSH')
+            await waitFor(() => expect(drillPanel()).not.toBeNull())
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBe('errors')
+          },
+        )
+
+        it.each(widths)(
+          'the panel open on a link, Back to another SLO’s panel’s own entry, and Escape as Back lands, the router still to draw it (%s): back one entry from there, as its Close will go, and that page comes in with no panel; Forward later opens it',
+          async (_, width) => {
+            viewport = width
+            const theirOwn: InitialEntry = { pathname: '/slos/slo-2', search: new URL(theirs, 'http://x').search, state: { [OPENED]: true } }
+            renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos/slo-2?from=now-24h&to=now', theirOwn, link] })
+            await waitFor(() => expect(drillPanel()).not.toBeNull())
+            // The key comes as the browser lands, before the router draws where it landed
+            const escOnLanding = () => {
+              window.removeEventListener('popstate', escOnLanding)
+              esc()
+            }
+            window.addEventListener('popstate', escOnLanding)
+            await act(async () => goBack())
+            await landed()
+            // And the close's own Back
+            await landed()
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            expect(action()).toBe('POP')
+            await moment(250)
+            expect(drillPanel()).toBeNull()
+            await act(async () => goForward())
+            await landed()
+            expect(search().get('drill')).toBe('errors')
+            expect(drillPanel()).not.toBeNull()
+          },
+        )
+
         // The page in, with no panel it can show for the link: Escape takes drill= out all the same, as the chat's ways
         // do (UX, R3 answers, 20 Nov: the URL says what's on screen), in place, so Back never lands on that link again
         it.each([

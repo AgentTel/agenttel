@@ -38,7 +38,8 @@ export interface DrillPanelProps {
   /** Move the selection back or on by its own length. Left out where it can't go (Later on the last bucket): its button stays, off. */
   onEarlier?: () => void
   onLater?: () => void
-  onClose: () => void
+  /** Closes it: `by` is 'escape' when Escape did, its X or another way otherwise. */
+  onClose: (by?: 'escape') => void
   /** Sets the page's range to the selection. */
   onZoom: () => void
   onCopyLink: () => void
@@ -112,10 +113,13 @@ function DockedPanel(props: DrillPanelProps) {
   // The toasts ("Link copied") sit in the page's corner beside the panel, not on its footer
   useToastRoom(DRILL_PANEL_WIDTH, 0)
 
-  const dismiss = useCallback(() => {
-    back.current()?.focus()
-    onClose()
-  }, [onClose])
+  const dismiss = useCallback(
+    (by?: 'escape') => {
+      back.current()?.focus()
+      onClose(by)
+    },
+    [onClose],
+  )
 
   // Esc closes it from anywhere on the page, unless something nearer took the key: a menu, a dialog,
   // the toasts with focus in them, or the chart dropping a range being picked
@@ -123,7 +127,7 @@ function DockedPanel(props: DrillPanelProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       e.preventDefault()
-      dismiss()
+      dismiss('escape')
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -184,6 +188,11 @@ function SheetPanel(props: DrillPanelProps) {
           aria-labelledby={undefined}
           aria-describedby={undefined}
           data-print="hide"
+          // Escape closes it here, as the dialog would, saying so (taken, the dialog leaves it be)
+          onEscapeKeyDown={e => {
+            e.preventDefault()
+            onClose('escape')
+          }}
           onOpenAutoFocus={e => {
             e.preventDefault()
             heading.current?.focus()
@@ -275,7 +284,7 @@ function PanelHeader({
       <StepButton label={LATER} onStep={onLater}>
         <ChevronRight size={16} aria-hidden="true" />
       </StepButton>
-      <button type="button" aria-label={CLOSE} title={CLOSE} onClick={onClose} className={CLOSE_BUTTON}>
+      <button type="button" aria-label={CLOSE} title={CLOSE} onClick={() => onClose()} className={CLOSE_BUTTON}>
         <X size={16} aria-hidden="true" />
       </button>
     </div>

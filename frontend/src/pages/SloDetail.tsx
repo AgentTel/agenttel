@@ -32,6 +32,7 @@ import {
 } from '@/components/slo/sloText'
 import { useTimeRangeDefault, type TimeRangeValue } from '@/contexts/TimeRangeContext'
 import { useDeployments } from '@/hooks/useDeployments'
+import { useLinkedDrillClose } from '@/hooks/useDrillLink'
 import { useDrillState } from '@/hooks/useDrillState'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
@@ -713,11 +714,18 @@ function ChartsSection({
   })
   // Close and Esc put focus on the chart before they close the panel, and with a range on its way it goes back there once
   // the chart is in, as after Zoom page to this. The chat opening closes the panel with the drill's own close, and puts
-  // focus in its question box
-  const closePanel = useCallback(() => {
-    if (openChart != null && document.activeElement === chartElement(openChart)) refocus.current = { chart: openChart, on: location }
-    close()
-  }, [openChart, location, close, chartElement])
+  // focus in its question box. Escape with the browser gone on to another page's entry the router has still to draw
+  // (another SLO's drill-down, a link or Back or Forward to it): the panel goes with its page, and the drill-down that
+  // entry names is closed too, as its X will close it once drawn, so none opens as that page comes in (UX, R4 answers
+  // 1), as the chat's ways close it. Close leaves that one be: its page opens it
+  const closeLinked = useLinkedDrillClose()
+  const closePanel = useCallback(
+    (by?: 'escape') => {
+      if (openChart != null && document.activeElement === chartElement(openChart)) refocus.current = { chart: openChart, on: location }
+      if (!close() && by === 'escape') closeLinked()
+    },
+    [openChart, location, close, chartElement, closeLinked],
+  )
 
   /** A pick on a chart opens that chart's panel on its whole buckets, or moves the open one there. */
   const pickOn = (chart: string) => (from: Date, to: Date) => {

@@ -13,7 +13,7 @@ import {
 } from 'react-router-dom'
 import { ChatPanelProvider, useChatPanel, type ChatPanelContextValue } from '@/contexts/ChatPanelContext'
 import { SlowBackRouter } from '@/test/slowBackRouter'
-import { OPENED, useDrillLink, useDrillShut } from '../useDrillLink'
+import { OPENED, useDrillLink, useDrillShut, useLinkedDrillClose } from '../useDrillLink'
 
 // A drill-down the URL names holds the window's right edge before its page has the panel (the page's code or its SLO
 // still on their way): the app holds it from the URL, and the chat opening then closes it as the panel's Close would
@@ -31,6 +31,8 @@ interface Seen {
   shut: boolean
   /** Each render's URL and whether the drill was shut on it, from the first. */
   renders: { url: string; shut: boolean }[]
+  /** The URL's hold's close, as a page whose own close leaves the drill to it calls it. */
+  closeLinked: () => boolean
 }
 
 /** The app above its pages: the drill the URL names held, and the chat, with no page that has the panel. */
@@ -44,6 +46,7 @@ function Page({ seen }: { seen: Seen }) {
   seen.location = useLocation()
   seen.action = useNavigationType()
   seen.shut = useDrillShut().shut
+  seen.closeLinked = useLinkedDrillClose()
   seen.renders.push({ url: seen.location.pathname + seen.location.search, shut: seen.shut })
   return null
 }
@@ -250,6 +253,64 @@ describe('useDrillLink', () => {
     expect(seen.action).toBe('POP')
     expect(seen.chat.isOpen).toBe(true)
     expect(seen.chat.handoff).toBe(false)
+  })
+
+  describe('the hold’s close, for a page whose own close leaves the drill to the URL (another page’s entry, still to be drawn)', () => {
+    it('a link’s drill out of its entry in place, the rest kept, and shut there', () => {
+      const link = `/slos/slo-2?from=now-24h&${DRILL}`
+      const { seen, url } = setup(['/slos', link])
+      seen.renders.length = 0
+      let closed = false
+      act(() => {
+        closed = seen.closeLinked()
+      })
+      expect(closed).toBe(true)
+      expect(url()).toBe('/slos/slo-2?from=now-24h')
+      expect(seen.action).toBe('REPLACE')
+      expect(seen.renders.filter(drawn => drawn.url === link).every(drawn => drawn.shut)).toBe(true)
+      expect(seen.chat.isOpen).toBe(false)
+    })
+
+    it('the panel’s own entry: back to the entry before, as its Close goes', async () => {
+      const own = { pathname: '/slos/slo-2', search: `?from=now-24h&${DRILL}`, state: { [OPENED]: true } }
+      const { seen, url } = setup(['/slos', '/slos/slo-2?from=now-24h', own], { landsIn: 100 })
+      act(() => void seen.closeLinked())
+      expect(seen.shut).toBe(true)
+      await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+      expect(url()).toBe('/slos/slo-2?from=now-24h')
+      expect(seen.action).toBe('POP')
+    })
+
+    it.each([
+      ['a page that keeps no drill-down', `/slos?${DRILL}`],
+      ['a URL that names none', '/slos/slo-2?from=now-24h'],
+    ])('%s: nothing to close, and the URL stays as it is', (_, at) => {
+      const { seen, url } = setup([at])
+      let closed = true
+      act(() => {
+        closed = seen.closeLinked()
+      })
+      expect(closed).toBe(false)
+      expect(url()).toBe(at)
+    })
+
+    it('with no hold above the pages: nothing to close', () => {
+      const at = `/slos/slo-2?from=now-24h&${DRILL}`
+      const seen = { renders: [] as Seen['renders'] } as Seen
+      render(
+        <SlowBackRouter initialEntries={[at]}>
+          <ChatPanelProvider>
+            <Page seen={seen} />
+          </ChatPanelProvider>
+        </SlowBackRouter>,
+      )
+      let closed = true
+      act(() => {
+        closed = seen.closeLinked()
+      })
+      expect(closed).toBe(false)
+      expect(seen.location.pathname + seen.location.search).toBe(at)
+    })
   })
 
   describe('Escape, with no panel drawn to take it', () => {

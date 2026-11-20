@@ -134,6 +134,29 @@ export function useDrillShut(): DrillShut {
   )
 }
 
+/** Per history: the URL's hold's close (useDrillLink), for a page's close that leaves the drill to it (useLinkedDrillClose). */
+const holds = new WeakMap<Navigator, { close: (() => boolean) | null }>()
+
+function holdOf(navigator: Navigator): { close: (() => boolean) | null } {
+  let hold = holds.get(navigator)
+  if (hold == null) {
+    hold = { close: null }
+    holds.set(navigator, hold)
+  }
+  return hold
+}
+
+/**
+ * The URL's hold's close (useDrillLink), for a page whose own close leaves the drill to the URL: the browser gone on to
+ * another page's entry (a link, Back or Forward to another SLO's drill-down) that the router has still to draw. It
+ * closes the drill that entry names as its X will once drawn, on that entry (closeOn), and shuts it there, so its page
+ * coming in opens no panel. False where that entry names none, or the app holds none.
+ */
+export function useLinkedDrillClose(): () => boolean {
+  const { navigator } = useContext(NavigationContext)
+  return useCallback(() => holdOf(navigator).close?.() ?? false, [navigator])
+}
+
 /**
  * The right edge for a chart's drill-down the URL names on one of `pages` (an SLO's page, from the route table), held
  * by the app from the URL alone, so from the first paint of a link, a reload, Back or Forward to one: while the page's
@@ -146,7 +169,8 @@ export function useDrillShut(): DrillShut {
  * Escape closes it the same way whenever its page hasn't drawn the panel: in each of those windows, while the page
  * holds the panel back with the URL still naming it (its chart's figures on their way after the top bar's range has
  * moved, or as a link to it loads), and on a page that's in but can't show it (a chart it doesn't have, a drill= it
- * can't read, its chart's read failed), as the chat's ways do there. Drawn, the panel takes the key itself.
+ * can't read, its chart's read failed), as the chat's ways do there. Drawn, the panel takes the key itself, and with the
+ * browser gone on to another page's entry, its page's close leaves that entry's drill to this one (useLinkedDrillClose).
  */
 export function useDrillLink(pages: readonly string[]): void {
   const navigate = useNavigate()
@@ -164,6 +188,20 @@ export function useDrillLink(pages: readonly string[]): void {
     return true
   }, [names, entry, shutOn, move, back, navigate])
   useLinkedRightPanel(close)
+  const latest = useRef(close)
+  useLayoutEffect(() => {
+    latest.current = close
+  })
+  // And for a page whose own close leaves the drill to the URL (useLinkedDrillClose)
+  const { navigator } = useContext(NavigationContext)
+  useLayoutEffect(() => {
+    const hold = holdOf(navigator)
+    const closeHere = () => latest.current()
+    hold.close = closeHere
+    return () => {
+      if (hold.close === closeHere) hold.close = null
+    }
+  }, [navigator])
 
   // The key last of all, after every listener on the page: one added for each Escape as it sets out (the window's
   // capture), to the window's own as it comes back, which runs after the window's others, those added since this one
@@ -171,10 +209,6 @@ export function useDrillLink(pages: readonly string[]): void {
   // document, or the sheet's dialog), an open menu or popover, the command palette, the toasts with focus in them, a key
   // the chat takes with focus in it. So is an IME composing text, whose key it is: WebKit's says so by its keyCode
   // alone (229), the composition already ended as the key comes, as the chat's own Escape reads it
-  const latest = useRef(close)
-  useLayoutEffect(() => {
-    latest.current = close
-  })
   useEffect(() => {
     const onEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
