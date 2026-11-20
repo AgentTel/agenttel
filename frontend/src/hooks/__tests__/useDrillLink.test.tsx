@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest'
+import { useState } from 'react'
 import { act, render } from '@testing-library/react'
-import { BrowserRouter, useLocation, useNavigate, useNavigationType, type InitialEntry, type Location } from 'react-router-dom'
+import {
+  BrowserRouter,
+  Router,
+  UNSAFE_createMemoryHistory as createMemoryHistory,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  type InitialEntry,
+  type Location,
+} from 'react-router-dom'
 import { ChatPanelProvider, useChatPanel, type ChatPanelContextValue } from '@/contexts/ChatPanelContext'
 import { SlowBackRouter } from '@/test/slowBackRouter'
 import { OPENED, useDrillLink, useDrillShut } from '../useDrillLink'
@@ -129,6 +139,85 @@ describe('useDrillLink', () => {
       act(() => seen.navigate(1))
       await landed()
       expect(url()).toBe(own.pathname + own.search)
+      expect(seen.shut).toBe(false)
+    })
+
+    it('an entry Forward has landed on, and Back landing before the router has drawn it: the router hands back the location it had drawn, and Forward to that entry later opens it', async () => {
+      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { landsIn: 100, index: 0 })
+      const before = seen.location
+      // In one act, the router draws neither Forward nor Back
+      await act(async () => {
+        seen.navigate(1)
+        await new Promise(resolve => setTimeout(resolve, 120))
+        seen.chat.open()
+        await new Promise(resolve => setTimeout(resolve, 120))
+      })
+      expect(seen.location).toBe(before)
+      expect(url()).toBe('/slos/slo-1?from=now-24h')
+      act(() => seen.navigate(1))
+      await landed()
+      expect(url()).toBe(own.pathname + own.search)
+      expect(seen.shut).toBe(false)
+    })
+
+    it('the same, then the chat opened again on that entry: its drill closed at once, back one entry as its Close goes, with no Back of the first close’s still waited for', async () => {
+      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { landsIn: 100, index: 0 })
+      await act(async () => {
+        seen.navigate(1)
+        await new Promise(resolve => setTimeout(resolve, 120))
+        seen.chat.open()
+        await new Promise(resolve => setTimeout(resolve, 120))
+      })
+      act(() => seen.navigate(1))
+      await landed()
+      act(() => seen.chat.close())
+      act(() => seen.chat.open())
+      expect(seen.shut).toBe(true)
+      await landed()
+      expect(url()).toBe('/slos/slo-1?from=now-24h')
+      expect(seen.action).toBe('POP')
+      expect(seen.shut).toBe(false)
+    })
+
+    it('an entry Forward has landed on, drawn by the router only once the close’s Back has landed: still shut, until the history lands again', async () => {
+      // The router as BrowserRouter is, but drawn when the test says: the history lands, and the router draws late
+      const history = createMemoryHistory({ initialEntries: ['/slos/slo-1?from=now-24h', own], initialIndex: 0, v5Compat: true })
+      const go = history.go
+      history.go = delta => void setTimeout(() => {
+        go(delta)
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      }, 100)
+      const seen = { renders: [] as Seen['renders'] } as Seen
+      let draw = (_: Location) => {}
+      function Drawn() {
+        const [location, setLocation] = useState<Location>(history.location)
+        draw = setLocation
+        return (
+          <Router location={location} navigator={history}>
+            <ChatPanelProvider>
+              <App seen={seen} />
+            </ChatPanelProvider>
+          </Router>
+        )
+      }
+      render(<Drawn />)
+      act(() => seen.navigate(1))
+      await landed()
+      // On the panel's own entry, the router still drawing the one before: the chat closes the drill there, back one
+      const opened = history.location
+      act(() => seen.chat.open())
+      await landed()
+      expect(history.location.pathname + history.location.search).toBe('/slos/slo-1?from=now-24h')
+      act(() => draw(opened))
+      expect(seen.location.key).toBe(opened.key)
+      expect(seen.shut).toBe(true)
+      act(() => draw(history.location))
+      expect(seen.shut).toBe(false)
+      // Forward to it later opens it
+      act(() => seen.navigate(1))
+      await landed()
+      act(() => draw(history.location))
+      expect(seen.location.key).toBe(opened.key)
       expect(seen.shut).toBe(false)
     })
 

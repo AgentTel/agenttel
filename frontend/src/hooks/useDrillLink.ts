@@ -9,7 +9,7 @@ import {
   type Navigator,
 } from 'react-router-dom'
 import { useLinkedRightPanel } from '@/contexts/ChatPanelContext'
-import { useHistoryEntry, withParams } from '@/hooks/useHistoryEntry'
+import { entryOf, onLanding, useHistoryEntry, withParams } from '@/hooks/useHistoryEntry'
 import { urlTakesRightEdge, withoutRightEdge } from '@/lib/right-edge'
 
 /** The history entry a panel opened on, so closing it can go back to the one before. */
@@ -42,15 +42,46 @@ interface Shut {
   at: Location
   going: string | null
 }
-const shuts = new WeakMap<Navigator, { shut: Shut | null; listeners: Set<() => void> }>()
+/**
+ * The record, and while it has `going`: whether the history has landed off that entry since (the close's own Back),
+ * and how to stop listening for it to land.
+ */
+interface Kept {
+  shut: Shut | null
+  listeners: Set<() => void>
+  left: boolean
+  stop: (() => void) | null
+}
+const shuts = new WeakMap<Navigator, Kept>()
 
-function shutsOf(navigator: Navigator) {
+function shutsOf(navigator: Navigator): Kept {
   let kept = shuts.get(navigator)
   if (kept == null) {
-    kept = { shut: null, listeners: new Set() }
+    kept = { shut: null, listeners: new Set(), left: false, stop: null }
     shuts.set(navigator, kept)
   }
   return kept
+}
+
+function record(navigator: Navigator, kept: Kept, next: Shut): void {
+  if (next.going !== kept.shut?.going) {
+    kept.stop?.()
+    kept.left = false
+    kept.stop = next.going == null ? null : onLanding(() => landing(navigator, kept))
+  }
+  kept.shut = next
+  for (const listener of kept.listeners) listener()
+}
+
+// The history landing: first off the entry the close was made on (its own Back), and then once more, anywhere (Forward
+// to that entry again, or on), which ends it whether or not the router has drawn anything since. Before then, a draw of
+// that entry is the router catching up with the close
+function landing(navigator: Navigator, kept: Kept): void {
+  const last = kept.shut
+  const on = entryOf(navigator)
+  if (last?.going == null || on == null) return
+  if (kept.left) record(navigator, kept, { at: last.at, going: null })
+  else if (on.key !== last.going) kept.left = true
 }
 
 export interface DrillShut {
@@ -68,9 +99,11 @@ export interface DrillShut {
  * each move in a transition after that, so for a moment the location it has drawn still names the panel. Whatever
  * renders then (the chat opening over it, the page's code or its SLO's own read coming in) has the panel shut, on the
  * location it closed on, and on each the router draws for the entry it was made on when that one was still to be drawn,
- * until it draws another (the close landing). Forward to that entry later is a new location, and opens it. One
- * record for the history, kept beside the drill's URL moves, so the panel reads it shut whichever closed it: its own X,
- * or the URL's hold before the page had it (useDrillLink).
+ * until it draws another (the close landing), or the history has landed once more after the close's own Back. The
+ * router may never draw that entry at all: Back landing first, it hands back the location it had drawn, and nothing
+ * renders. Forward to that entry later is a new location, and opens it. One record for the history, kept beside the
+ * drill's URL moves, so the panel reads it shut whichever closed it: its own X, or the URL's hold before the page had
+ * it (useDrillLink).
  */
 export function useDrillShut(): DrillShut {
   const { navigator } = useContext(NavigationContext)
@@ -84,13 +117,7 @@ export function useDrillShut(): DrillShut {
     [kept],
   )
   const shut = useSyncExternalStore(subscribe, () => kept.shut)
-  const write = useCallback(
-    (next: Shut) => {
-      kept.shut = next
-      for (const listener of kept.listeners) listener()
-    },
-    [kept],
-  )
+  const write = useCallback((next: Shut) => record(navigator, kept, next), [navigator, kept])
   // Drawing the entry it was going to, the router has it shut there as on the location it closed on; drawing any
   // other, the close has landed
   useLayoutEffect(() => {

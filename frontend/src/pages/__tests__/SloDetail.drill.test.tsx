@@ -2059,6 +2059,112 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             await backThenForward(how, seen, null)
           },
         )
+
+        describe('and Back landing before the router has drawn that entry at all', () => {
+          // Back lands in milliseconds, and the router may not have drawn the entry it leaves by then: the page's code
+          // still on its way, or Forward's own draw still to come. It hands back the location it had drawn, as it was,
+          // and nothing renders. The close is over all the same: Forward to that entry later opens the panel, and a move
+          // made there is made at once, on it
+          /** Forward from the SLO list to the panel's own entry, the page's code held, and `how` there: Back lands first. */
+          async function closedUndrawn(how: string, user: ReturnType<typeof userEvent.setup>, seen: boolean[]) {
+            const { Page, codeIn } = lazySloPage()
+            renderWithChat(own(), { landsIn: LANDS_IN, seen, page: <Page />, entries: ['/slos', own()], index: 0, fallback: <span>Loading...</span> })
+            await act(async () => goForward())
+            await landed()
+            expect(path()).toBe('/slos')
+            await openChat(how, user, seen)
+            await landed()
+            // Back on the list, which the router has drawn all the while
+            expect(path()).toBe('/slos')
+            await codeIn()
+            await moment(250)
+            expect(path()).toBe('/slos')
+            chatKept(how, seen)
+          }
+
+          it.each(ways)(
+            'Forward from the SLO list to the panel’s own entry, the page’s code on its way, then %s, and Back lands before the code is in: the chat stays open %s, and Forward later opens the panel and closes it',
+            async (how, _, width) => {
+              viewport = width
+              const user = userEvent.setup()
+              const seen: boolean[] = []
+              await closedUndrawn(how, user, seen)
+              await act(async () => goForward())
+              await landed()
+              expect(path()).toBe('/slos/slo-1')
+              expect(search().get('drill')).toBe('errors')
+              expect(drillPanel()).not.toBeNull()
+              expect(chatOpen()).toBe(false)
+              expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+            },
+          )
+
+          it.each(ways)(
+            'the panel closed by Back, then Forward to its entry and %s once Forward has landed, and Back landing before the router draws either: no panel %s, and Forward later opens it',
+            async (how, _, width) => {
+              viewport = width
+              const user = userEvent.setup()
+              const seen: boolean[] = []
+              renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, seen })
+              pickWithKeys(4)
+              await waitFor(() => expect(drillHeading()).toHaveFocus())
+              await act(async () => goBack())
+              await landed()
+              expect(drillPanel()).toBeNull()
+              await waitFor(() => expect(errorsChart()).toHaveFocus())
+              const { ready, now } = chatOpeners[how]!
+              await ready?.(user)
+              moves = []
+              // In one act, the router draws neither Forward nor Back
+              await act(async () => {
+                goForward()
+                await new Promise(resolve => setTimeout(resolve, LANDS_IN + 20))
+                seen.length = 0
+                now()
+                await new Promise(resolve => setTimeout(resolve, LANDS_IN + 20))
+              })
+              expect(path()).toBe('/slos/slo-1')
+              expect(search().get('drill')).toBeNull()
+              await moment(250)
+              chatKept(how, seen)
+              await act(async () => goForward())
+              await landed()
+              expect(search().get('drill')).toBe('errors')
+              expect(drillPanel()).not.toBeNull()
+              expect(chatOpen()).toBe(false)
+            },
+          )
+
+          it.each([
+            ['docked beside the page', 1440],
+            ['a sheet', 900],
+          ])(
+            'after that, Forward to the panel’s entry, %s: the top bar’s range goes on that entry at once, and Back goes to the panel on the range before, then to the list as it was',
+            async (_, width) => {
+              viewport = width as number
+              const user = userEvent.setup()
+              const seen: boolean[] = []
+              await closedUndrawn('Ctrl+Shift+C', user, seen)
+              await act(async () => goForward())
+              await landed()
+              expect(drillPanel()).not.toBeNull()
+              act(() => setRange('now-12h', 'now'))
+              expect(path()).toBe('/slos/slo-1')
+              expect(search().get('from')).toBe('now-12h')
+              expect(search().get('drill')).toBe('errors')
+              await act(async () => goBack())
+              await landed()
+              expect(path()).toBe('/slos/slo-1')
+              expect(search().get('from')).toBe('now-24h')
+              expect(search().get('drill')).toBe('errors')
+              expect(drillPanel()).not.toBeNull()
+              await act(async () => goBack())
+              await landed()
+              expect(path()).toBe('/slos')
+              expect(search().toString()).toBe('')
+            },
+          )
+        })
       })
 
       it.each([

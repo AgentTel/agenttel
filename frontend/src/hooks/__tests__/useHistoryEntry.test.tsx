@@ -81,4 +81,59 @@ describe('useHistoryEntry', () => {
     await act(() => new Promise(resolve => setTimeout(resolve, 150)))
     expect(seen.search).toBe('?a=1')
   })
+
+  // Forward lands, then a Back asked for there lands too, before the router has drawn either: it hands back the
+  // location it had drawn, and nothing renders. The Back has landed all the same, and a move made on the entry it left,
+  // Forward to it later, is made at once
+  it('a Back that lands before the router has drawn the entry it leaves has landed: a move on that entry later is made at once', async () => {
+    const seen = {} as Seen
+    render(
+      <SlowBackRouter initialEntries={['/slos?a=1', '/slos?a=1&p=1']} initialIndex={0} landsIn={100}>
+        <Page seen={seen} />
+      </SlowBackRouter>,
+    )
+    await act(async () => {
+      seen.navigate(1)
+      await new Promise(resolve => setTimeout(resolve, 120))
+      seen.history.back()
+      await new Promise(resolve => setTimeout(resolve, 120))
+    })
+    expect(seen.search).toBe('?a=1')
+    act(() => seen.navigate(1))
+    await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    expect(seen.search).toBe('?a=1&p=1')
+    act(() => setOn(seen, 'b', '1'))
+    expect(seen.search).toBe('?a=1&p=1&b=1')
+  })
+
+  it('the same with the app’s own BrowserRouter, whose Back and Forward land with the window’s popstate', async () => {
+    window.history.replaceState(null, '', '/slos?a=1')
+    const traversed = () => act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    try {
+      const seen = {} as Seen
+      render(
+        <BrowserRouter>
+          <Page seen={seen} />
+        </BrowserRouter>,
+      )
+      act(() => seen.navigate('/slos?a=1&p=1'))
+      act(() => seen.navigate(-1))
+      await traversed()
+      expect(seen.search).toBe('?a=1')
+      await act(async () => {
+        seen.navigate(1)
+        await new Promise(resolve => setTimeout(resolve, 50))
+        seen.history.back()
+        await new Promise(resolve => setTimeout(resolve, 50))
+      })
+      expect(window.location.search).toBe('?a=1')
+      act(() => seen.navigate(1))
+      await traversed()
+      expect(seen.search).toBe('?a=1&p=1')
+      act(() => setOn(seen, 'b', '1'))
+      expect(window.location.search).toBe('?a=1&p=1&b=1')
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
+  })
 })
