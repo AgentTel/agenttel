@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   UNSAFE_NavigationContext as NavigationContext,
   matchPath,
@@ -143,6 +143,11 @@ export function useDrillShut(): DrillShut {
  * (useDrillShut), so the page coming in before the router has drawn that close opens no panel. Once the page has the
  * panel open, useDrillState holds the edge instead, until the browser goes on to another page's entry, which its close
  * says; a page that isn't in `pages` keeps its URL as it is.
+ *
+ * Escape closes it the same way whenever its page hasn't drawn the panel: in each of those windows, while the page
+ * holds the panel back with the URL still naming it (its chart's figures on their way after the top bar's range has
+ * moved, or as a link to it loads), and on a page that's in but can't show it (a chart it doesn't have, a drill= it
+ * can't read, its chart's read failed), as the chat's ways do there. Drawn, the panel takes the key itself.
  */
 export function useDrillLink(pages: readonly string[]): void {
   const navigate = useNavigate()
@@ -163,4 +168,29 @@ export function useDrillLink(pages: readonly string[]): void {
     return true
   }, [names, entry, shutOn, move, back, navigate])
   useLinkedRightPanel(close)
+
+  // The key last of all, after every listener on the page: one added for each Escape as it sets out (the window's
+  // capture), to the window's own as it comes back, which runs after the window's others, those added since this one
+  // too. What takes it before marks it taken (defaultPrevented), and is left it: the panel drawn (its listener on the
+  // document, or the sheet's dialog), an open menu or popover, the command palette, the toasts with focus in them, a key
+  // the chat takes with focus in it. So is an IME composing text, whose key it is: WebKit's says so by its keyCode
+  // alone (229), the composition already ended as the key comes, as the chat's own Escape reads it
+  const latest = useRef(close)
+  useLayoutEffect(() => {
+    latest.current = close
+  })
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      // For this key alone: a key stopped on its way never comes back, and the next one takes it away
+      const last = (back: Event) => {
+        window.removeEventListener('keydown', last)
+        if (back !== e || e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+        if (latest.current()) e.preventDefault()
+      }
+      window.addEventListener('keydown', last)
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [])
 }

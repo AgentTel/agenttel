@@ -71,8 +71,8 @@ export function App() {
 
 /**
  * A drill-down the URL names holds the window's right edge from the first paint, so it's held here, above the pages:
- * until its page has the panel (the page's code or its SLO still on their way), the chat's ways close it as its X would
- * (useDrillLink).
+ * until its page has the panel (the page's code or its SLO still on their way), the chat's ways and Escape close it as
+ * its X would (useDrillLink).
  */
 function DrillLink() {
   useDrillLink(DRILL_PAGES)

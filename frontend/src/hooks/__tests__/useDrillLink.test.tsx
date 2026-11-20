@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { useState } from 'react'
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import {
   BrowserRouter,
   Router,
@@ -250,6 +250,102 @@ describe('useDrillLink', () => {
     expect(seen.action).toBe('POP')
     expect(seen.chat.isOpen).toBe(true)
     expect(seen.chat.handoff).toBe(false)
+  })
+
+  describe('Escape, with no panel drawn to take it', () => {
+    /** Escape as it reaches the page; whether something marked it taken. */
+    const escape = (init: KeyboardEventInit = {}) => !fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape', ...init })
+
+    it('a link’s drill out of its entry in place, the rest kept, and the key taken', () => {
+      const { seen, url } = setup(['/slos', { pathname: '/slos/slo-1', search: `?from=now-24h&${DRILL}`, hash: '#burn', state: { kept: 1 } }])
+      let taken = false
+      act(() => {
+        taken = escape()
+      })
+      expect(taken).toBe(true)
+      expect(url()).toBe('/slos/slo-1?from=now-24h#burn')
+      expect(seen.location.state).toEqual({ kept: 1 })
+      expect(seen.action).toBe('REPLACE')
+      expect(seen.chat.isOpen).toBe(false)
+    })
+
+    it('the panel’s own entry: back to the entry before, as its Close goes; a second Escape before Back lands goes back no second entry', async () => {
+      const { seen, url } = setup(
+        ['/slos', '/slos/slo-1?from=now-24h', { pathname: '/slos/slo-1', search: `?from=now-24h&${DRILL}`, state: { [OPENED]: true } }],
+        { landsIn: 100 },
+      )
+      act(() => void escape())
+      act(() => void escape())
+      await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+      expect(url()).toBe('/slos/slo-1?from=now-24h')
+      expect(seen.action).toBe('POP')
+      await act(async () => seen.navigate(-1))
+      await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+      expect(url()).toBe('/slos')
+    })
+
+    it('a key something nearer took (a menu, the palette, the panel drawn), or one an IME is composing with: left as it is', () => {
+      const at = `/slos/slo-1?from=now-24h&${DRILL}`
+      const { url } = setup(['/slos', at])
+      const nearer = (e: KeyboardEvent) => e.preventDefault()
+      document.addEventListener('keydown', nearer)
+      try {
+        act(() => void escape())
+      } finally {
+        document.removeEventListener('keydown', nearer)
+      }
+      expect(url()).toBe(at)
+      // On the window too, added after the hold's own: it comes last all the same
+      window.addEventListener('keydown', nearer)
+      try {
+        act(() => void escape())
+      } finally {
+        window.removeEventListener('keydown', nearer)
+      }
+      expect(url()).toBe(at)
+      let taken = true
+      act(() => {
+        taken = escape({ isComposing: true })
+      })
+      expect(taken).toBe(false)
+      expect(url()).toBe(at)
+      // WebKit's: the composition already ended as the key comes, only its keyCode says it was the IME's
+      act(() => {
+        taken = escape({ keyCode: 229 })
+      })
+      expect(taken).toBe(false)
+      expect(url()).toBe(at)
+    })
+
+    it('a key stopped on its way: left as it is, and the next key that isn’t Escape closes nothing; the next Escape does', () => {
+      const at = `/slos/slo-1?from=now-24h&${DRILL}`
+      const { url } = setup(['/slos', at])
+      const stop = (e: KeyboardEvent) => e.stopPropagation()
+      document.addEventListener('keydown', stop)
+      try {
+        act(() => void escape())
+      } finally {
+        document.removeEventListener('keydown', stop)
+      }
+      expect(url()).toBe(at)
+      act(() => void fireEvent.keyDown(document.body, { key: 'a', code: 'KeyA' }))
+      expect(url()).toBe(at)
+      act(() => void escape())
+      expect(url()).toBe('/slos/slo-1?from=now-24h')
+    })
+
+    it.each([
+      ['a page that keeps no drill-down', `/slos?${DRILL}`],
+      ['a URL that names none', '/slos/slo-1?from=now-24h'],
+    ])('%s: the URL stays as it is, and the key isn’t taken', (_, at) => {
+      const { url } = setup([at])
+      let taken = true
+      act(() => {
+        taken = escape()
+      })
+      expect(taken).toBe(false)
+      expect(url()).toBe(at)
+    })
   })
 
   it('with the app’s own BrowserRouter, as a link loads', () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
@@ -9,10 +9,12 @@ import { MemoryRouter, useLocation, useNavigate, useNavigationType } from 'react
 vi.mock('../auth/AuthContext', () => ({
   AuthProvider: ({ children }: { children: ReactNode }) => children,
 }))
+// The sign-in check answered (authEnabled true), or still on its way (null)
+const auth = vi.hoisted(() => ({ enabled: true as boolean | null }))
 vi.mock('../auth/useAuth', () => ({
   useAuth: () => ({
     isAuthenticated: true,
-    authEnabled: true,
+    authEnabled: auth.enabled,
     readOnlyDemo: false,
     quickstartUrl: null,
     user: { username: 'admin', role: 'admin' },
@@ -68,7 +70,10 @@ function CurrentUrl() {
 const url = () => screen.getByTestId('url')
 const askAgent = () => screen.getByRole('button', { name: 'Ask Agent' })
 
-afterEach(() => localStorage.clear())
+afterEach(() => {
+  localStorage.clear()
+  auth.enabled = true
+})
 
 describe('a drill-down the URL names, held by the app before its page has the panel', () => {
   it('a link to an SLO’s, the page still loading: the chat opening takes drill= out of the link’s entry in place, and opens', async () => {
@@ -86,6 +91,23 @@ describe('a drill-down the URL names, held by the app before its page has the pa
     expect(askAgent()).toHaveAttribute('aria-pressed', 'true')
     expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
     // No entry pushed, none gone back
+    await act(async () => back())
+    expect(url().textContent).toBe('/slos')
+  })
+
+  it('a link to an SLO’s, the sign-in check still on its way: Escape takes drill= out of the link’s entry in place, and Back goes to the entry before', async () => {
+    auth.enabled = null
+    render(
+      <MemoryRouter initialEntries={['/slos', `/slos/slo-1?from=now-24h&${DRILL}`]} initialIndex={1}>
+        <App />
+        <CurrentUrl />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('Loading...')).toBeInTheDocument()
+    expect(screen.queryByText('Loading the SLO')).not.toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+    expect(url().textContent).toBe('/slos/slo-1?from=now-24h')
+    expect(url()).toHaveAttribute('data-action', 'REPLACE')
     await act(async () => back())
     expect(url().textContent).toBe('/slos')
   })

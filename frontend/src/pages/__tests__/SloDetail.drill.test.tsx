@@ -199,6 +199,9 @@ import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
 import { CommandPalette } from '@/components/CommandPalette'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { SidebarProvider } from '@/components/layout/SidebarContext'
+import { TimeControl } from '@/ui/TimeControl'
+import { Toasts } from '@/ui/Toasts'
+import { toast } from 'sonner'
 
 // The window: wide enough to dock the panel, or not; a mouse, or a touch screen
 let viewport = 1440
@@ -770,7 +773,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
   // browser's do; at once with none. `page` is the SLO page, or the page as App.tsx has it, lazy; `seen` takes whether
   // the chat is open on each render of its context, from the first. `entries` and `index` are the history otherwise,
   // and with `fallback` the pages are under one Suspense, as App.tsx has them, so the router draws a page whose code
-  // isn't in yet once it is, the page before it drawn meanwhile
+  // isn't in yet once it is, the page before it drawn meanwhile. `more` is more of the app beside them (the top bar's
+  // time control, the toasts), and with `chatEscape` the chat takes Escape with focus in it (ChatEscape)
   function renderWithChat(
     url: InitialEntry = '/slos/slo-1',
     {
@@ -780,7 +784,18 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       entries = ['/slos', url],
       index = entries.length - 1,
       fallback,
-    }: { landsIn?: number; page?: ReactNode; seen?: boolean[]; entries?: InitialEntry[]; index?: number; fallback?: ReactNode } = {},
+      more,
+      chatEscape = false,
+    }: {
+      landsIn?: number
+      page?: ReactNode
+      seen?: boolean[]
+      entries?: InitialEntry[]
+      index?: number
+      fallback?: ReactNode
+      more?: ReactNode
+      chatEscape?: boolean
+    } = {},
   ) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const routes = (
@@ -798,8 +813,15 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
               {seen && <ChatSeen seen={seen} />}
               <SidebarProvider>
                 <TopBarRange />
+                {more}
                 <CommandPalette />
-                <ChatPanelWrapper />
+                {chatEscape ? (
+                  <ChatEscape>
+                    <ChatPanelWrapper />
+                  </ChatEscape>
+                ) : (
+                  <ChatPanelWrapper />
+                )}
                 <Sidebar showLogout={false} />
                 {fallback ? <Suspense fallback={fallback}>{routes}</Suspense> : routes}
               </SidebarProvider>
@@ -817,6 +839,26 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
   function DrillLink() {
     useDrillLink(DRILL_PAGES)
     return null
+  }
+  /**
+   * A chat that takes Escape with focus in it, as the chat's own work has it: React's onKeyDown as the key bubbles, which
+   * closes the chat and marks the key taken, but not an IME's key (WebKit's says so by its keyCode alone, 229). Here so
+   * the drill's own Escape can be seen to leave it be.
+   */
+  function ChatEscape({ children }: { children: ReactNode }) {
+    const { isOpen, close } = useChatPanel()
+    return (
+      <div
+        onKeyDown={e => {
+          if (e.key !== 'Escape' || !isOpen || e.defaultPrevented) return
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+          e.preventDefault()
+          close()
+        }}
+      >
+        {children}
+      </div>
+    )
   }
   /** The top bar's time control, as it writes a range: a new entry, with the rest of the URL kept. */
   let setRange = (_from: string, _to: string) => {}
@@ -1686,6 +1728,81 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(drillPanel()).not.toBeNull()
         expect(drillHeading()).toHaveFocus()
       })
+
+      // Escape while the panel is held back closes it as its X does: drill= out of the URL, so the panel never comes back
+      const widths = [
+        ['docked beside the page', 1440],
+        ['a sheet', 900],
+      ] as [string, number][]
+
+      it.each(widths)(
+        'the top bar’s range drawn, then Escape (%s): drill= leaves the range’s entry in place, the range kept, no panel comes once the figures are in, and Back goes to the panel on the range before',
+        async (_, width) => {
+          viewport = width
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(search().get('drill')).toBe('errors')
+          expect(drillPanel()).toBeNull()
+          act(() => esc())
+          expect(search().get('drill')).toBeNull()
+          expect(search().get('dfrom')).toBeNull()
+          expect(search().get('from')).toBe('now-12h')
+          expect(action()).toBe('REPLACE')
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(chatOpen()).toBe(false)
+          expect(search().get('drill')).toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(search().get('from')).toBeNull()
+          expect(Date.parse(search().get('dfrom') as string)).toBe(local(15))
+          expect(drillPanel()).not.toBeNull()
+        },
+      )
+
+      it.each(widths)(
+        'a link to the panel, its chart’s figures on their way as the page loads, then Escape (%s): drill= leaves the link’s entry in place, no panel comes once they’re in, and Back leaves the page',
+        async (_, width) => {
+          viewport = width
+          seriesWire.held = 'now-30d'
+          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          expect(search().get('drill')).toBe('errors')
+          act(() => esc())
+          expect(path()).toBe('/slos/slo-1')
+          expect(search().get('drill')).toBeNull()
+          expect(action()).toBe('REPLACE')
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        },
+      )
+
+      it('the top bar’s range drawn, the page’s More actions menu open, then Escape: the menu takes it and closes, drill= stays; the next Escape takes drill= out', async () => {
+        const user = userEvent.setup()
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        pickWithKeys(4)
+        await waitFor(() => expect(drillHeading()).toHaveFocus())
+        seriesWire.held = 'now-12h'
+        act(() => setRange('now-12h', 'now'))
+        act(() => screen.getByRole('button', { name: 'More actions' }).focus())
+        await user.keyboard('{Enter}')
+        expect(await screen.findByRole('menu')).toBeInTheDocument()
+        await user.keyboard('{Escape}')
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+        expect(search().get('drill')).toBe('errors')
+        await user.keyboard('{Escape}')
+        expect(search().get('drill')).toBeNull()
+        expect(search().get('from')).toBe('now-12h')
+        act(() => letSeriesIn())
+        expect(drillPanel()).toBeNull()
+      })
     })
 
     describe('and the page itself on its way, the panel’s state not in yet', () => {
@@ -2211,6 +2328,295 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(drillPanel()).not.toBeNull()
         },
       )
+
+      describe('and Escape there', () => {
+        // Escape closes the drill as its X does, as the chat's ways do: drill= out of the link's entry in place (one
+        // replace, the rest kept), or back one entry from the panel's own, and the page coming in has no panel to open.
+        // Unless something nearer takes the key first
+        const widths = [
+          ['docked beside the page', 1440],
+          ['a sheet', 900],
+        ] as [string, number][]
+        /** The page is in, with no panel, and the chat as it was: closed. */
+        async function inWithNoPanel() {
+          expect(errorsChart()).toBeInTheDocument()
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(chatOpen()).toBe(false)
+        }
+
+        it.each(widths)(
+          'the SLO’s own read on its way as a link to the panel loads (%s): drill= leaves the link’s entry in place, the page comes in with no panel, and Back leaves the page',
+          async (_, width) => {
+            viewport = width
+            budgetWire.held = true
+            renderWithChat(link, { landsIn: LANDS_IN })
+            expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
+            act(() => esc())
+            takenOutInPlace()
+            act(() => letBudgetIn())
+            await inWithNoPanel()
+            takenOutInPlace()
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos')
+          },
+        )
+
+        it.each(widths)(
+          'the page’s code on its way as a link to the panel loads (%s): drill= leaves the link’s entry in place, the page comes in with no panel, and Back leaves the page',
+          async (_, width) => {
+            viewport = width
+            const { Page, codeIn } = lazySloPage()
+            renderWithChat(link, {
+              landsIn: LANDS_IN,
+              page: (
+                <Suspense fallback={<span>Loading...</span>}>
+                  <Page />
+                </Suspense>
+              ),
+            })
+            expect(screen.getByText('Loading...')).toBeInTheDocument()
+            act(() => esc())
+            takenOutInPlace()
+            await codeIn()
+            await inWithNoPanel()
+            takenOutInPlace()
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos')
+          },
+        )
+
+        it.each(widths)(
+          'a reload of the panel’s own entry, the SLO’s read on its way (%s): back to the entry before, as its Close goes, a second Escape going back no second entry; Forward opens the panel again',
+          async (_, width) => {
+            viewport = width
+            budgetWire.held = true
+            const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
+            renderWithChat(own, { landsIn: LANDS_IN, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+            act(() => esc())
+            act(() => esc())
+            await landed()
+            expect(action()).toBe('POP')
+            expect(path()).toBe('/slos/slo-1')
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            act(() => letBudgetIn())
+            await inWithNoPanel()
+            await act(async () => goForward())
+            await landed()
+            expect(search().get('drill')).toBe('errors')
+            expect(drillPanel()).not.toBeNull()
+            await act(async () => goBack())
+            await landed()
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos')
+          },
+        )
+
+        it.each(widths)(
+          'Back from the SLO list to a link’s entry, the page’s code on its way so the router draws the list (%s): drill= leaves that entry in place, the page comes in with no panel; Back and Forward go where they went',
+          async (_, width) => {
+            viewport = width
+            const { Page, codeIn } = lazySloPage()
+            renderWithChat(link, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span> })
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos')
+            act(() => esc())
+            await codeIn()
+            takenOutInPlace()
+            await inWithNoPanel()
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos')
+            await act(async () => goForward())
+            await landed()
+            expect(path()).toBe('/slos/slo-1')
+            expect(search().get('drill')).toBeNull()
+            expect(drillPanel()).toBeNull()
+          },
+        )
+
+        it.each(widths)(
+          'Forward from the SLO list to the panel’s own entry, the page’s code on its way so the router draws the list (%s): back to the list, as its Close goes, and Forward later opens the panel',
+          async (_, width) => {
+            viewport = width
+            const { Page, codeIn } = lazySloPage()
+            const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
+            renderWithChat(own, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', own], index: 0, fallback: <span>Loading...</span> })
+            await act(async () => goForward())
+            await landed()
+            expect(path()).toBe('/slos')
+            act(() => esc())
+            await landed()
+            await codeIn()
+            await moment(250)
+            expect(path()).toBe('/slos')
+            await act(async () => goForward())
+            await landed()
+            expect(search().get('drill')).toBe('errors')
+            expect(drillPanel()).not.toBeNull()
+          },
+        )
+
+        // The page in, with no panel it can show for the link: Escape takes drill= out all the same, as the chat's ways
+        // do (UX, R3 answers, 20 Nov: the URL says what's on screen), in place, so Back never lands on that link again
+        it.each([
+          ['a chart the page doesn’t have', `${drillUrl(local(15), local(15, 15), 'slow')}&from=now-24h&to=now`],
+          ['a drill= it can’t read', '/slos/slo-1?drill=errors&dfrom=soon&from=now-24h&to=now'],
+        ])(
+          'a link to a drill-down the page can’t show (%s), the page in: drill= leaves the link’s entry in place, the key taken, and Back and Forward never land on that link again',
+          async (_, dead) => {
+            renderWithChat(dead, { landsIn: LANDS_IN })
+            expect(errorsChart()).toBeInTheDocument()
+            await moment(250)
+            expect(drillPanel()).toBeNull()
+            expect(search().get('drill')).not.toBeNull()
+            let taken = false
+            act(() => {
+              taken = !esc()
+            })
+            expect(taken).toBe(true)
+            takenOutInPlace()
+            expect(chatOpen()).toBe(false)
+            await act(async () => goBack())
+            await landed()
+            expect(path()).toBe('/slos')
+            await act(async () => goForward())
+            await landed()
+            expect(path()).toBe('/slos/slo-1')
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            expect(drillPanel()).toBeNull()
+          },
+        )
+
+        it('a link whose chart’s read failed, the page in: drill= leaves the link’s entry in place, and the chart read again opens no panel', async () => {
+          seriesWire.failing = true
+          renderWithChat(link, { landsIn: LANDS_IN })
+          const again = () => screen.getAllByRole('button', { name: 'Try again' })[0]!
+          expect(again()).toBeInTheDocument()
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(search().get('drill')).toBe('errors')
+          act(() => esc())
+          takenOutInPlace()
+          // Try again, and the read comes in
+          fireEvent.click(again())
+          expect(seriesRefetch).toHaveBeenCalled()
+          seriesWire.failing = false
+          act(() => seriesAgain())
+          await inWithNoPanel()
+          takenOutInPlace()
+        })
+
+        // What's nearer takes the key first, and the drill is left as it is: the next Escape, with nothing nearer, closes it
+        /** A link to the panel loading, its SLO's own read on its way. */
+        function loading(options: { more?: ReactNode } = {}) {
+          budgetWire.held = true
+          renderWithChat(link, { landsIn: LANDS_IN, ...options })
+          expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
+        }
+        /** The next Escape closes the drill, and the page comes in with no panel. */
+        async function nextEscapeCloses(user: ReturnType<typeof userEvent.setup>) {
+          expect(search().get('drill')).toBe('errors')
+          await user.keyboard('{Escape}')
+          takenOutInPlace()
+          act(() => letBudgetIn())
+          await inWithNoPanel()
+        }
+
+        it('the command palette open: it takes Escape and closes, drill= stays', async () => {
+          const user = userEvent.setup()
+          loading()
+          await user.keyboard('{Control>}k{/Control}')
+          expect(paletteInput()).toHaveFocus()
+          await user.keyboard('{Escape}')
+          expect(screen.queryByPlaceholderText('Search pages, agents, services and SLOs…')).not.toBeInTheDocument()
+          await nextEscapeCloses(user)
+        })
+
+        it('the top bar’s time control open: its popover takes Escape and closes, drill= stays', async () => {
+          const user = userEvent.setup()
+          loading({ more: <TimeControl /> })
+          await user.click(screen.getByRole('button', { name: /^Time range: / }))
+          expect(await screen.findByRole('group', { name: 'Presets' })).toBeInTheDocument()
+          await user.keyboard('{Escape}')
+          expect(screen.queryByRole('group', { name: 'Presets' })).not.toBeInTheDocument()
+          await nextEscapeCloses(user)
+        })
+
+        it('focus in the toasts: they take Escape, drill= stays', async () => {
+          const user = userEvent.setup()
+          loading({ more: <Toasts /> })
+          act(() => {
+            toast('Link copied')
+          })
+          const list = await waitFor(() => {
+            const found = document.querySelector<HTMLElement>('[data-sonner-toaster]')
+            expect(found).not.toBeNull()
+            return found as HTMLElement
+          })
+          // sonner's Alt+T puts focus on the toasts
+          await user.keyboard('{Alt>}t{/Alt}')
+          expect(list).toHaveFocus()
+          await user.keyboard('{Escape}')
+          expect(list).not.toHaveFocus()
+          await nextEscapeCloses(user)
+          act(() => {
+            toast.dismiss()
+          })
+        })
+
+        it('the chat open with focus in it, Back to a link’s entry with the page’s code on its way: the chat’s own Escape takes the key and closes it, drill= stays, and the page comes in with the panel', async () => {
+          const user = userEvent.setup()
+          const { Page, codeIn } = lazySloPage()
+          renderWithChat(link, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span>, chatEscape: true })
+          await user.click(askAgent())
+          await waitFor(() => expect(question()).toHaveFocus())
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+          expect(question()).toHaveFocus()
+          act(() => esc())
+          expect(chatOpen()).toBe(false)
+          await codeIn()
+          expect(search().get('drill')).toBe('errors')
+          await waitFor(() => expect(drillPanel()).not.toBeNull())
+        })
+
+        it('the chat open with focus in it, Back to a link’s entry with its SLO’s read on its way: an Escape that ends an IME’s composition is the IME’s, the chat’s own Escape takes the next, drill= staying through both; the next Escape takes drill= out of that entry in place, and the page comes in with no panel', async () => {
+          const user = userEvent.setup()
+          budgetWire.held = true
+          renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos', link, '/slos'], chatEscape: true })
+          await user.click(askAgent())
+          await waitFor(() => expect(question()).toHaveFocus())
+          await act(async () => goBack())
+          await landed()
+          expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
+          expect(search().get('drill')).toBe('errors')
+          expect(chatOpen()).toBe(true)
+          expect(question()).toHaveFocus()
+          // WebKit's: the composition already ended as the key comes, only its keyCode says it was the IME's
+          act(() => void key({ key: 'Escape', code: 'Escape', keyCode: 229 }))
+          expect(chatOpen()).toBe(true)
+          expect(search().get('drill')).toBe('errors')
+          act(() => esc())
+          expect(chatOpen()).toBe(false)
+          expect(search().get('drill')).toBe('errors')
+          expect(action()).toBe('POP')
+          act(() => esc())
+          takenOutInPlace()
+          act(() => letBudgetIn())
+          await inWithNoPanel()
+          await act(async () => goBack())
+          await landed()
+          expect(path()).toBe('/slos')
+        })
+      })
 
       it('a page that keeps no drill-down, drill= in its URL all the same: the chat opens as it always has, and the URL stays as it is', async () => {
         const user = userEvent.setup()
