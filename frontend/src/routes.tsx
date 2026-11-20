@@ -19,7 +19,7 @@ export interface AppRoute {
   element: ReactNode
   /**
    * The page keeps a chart's drill-down in its URL (?drill=): a link to it holds the window's right edge from the first
-   * paint, before the page's code is in (useDrillLink).
+   * paint, before the page's code is in (useDrillLink), and the chat starts closed on it (ChatPanelProvider).
    */
   drill?: true
 }

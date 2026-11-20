@@ -345,8 +345,10 @@ describe('ChatPanelProvider, a link to another panel on the right', () => {
   const loadOn = (url: string) => window.history.replaceState(null, '', url)
   afterEach(() => loadOn('/'))
 
-  /** Whether the chat is open on each render of its context, from the first. */
-  function renders() {
+  /** The pages that keep a drill-down, as the route table has them: an SLO's. */
+  const PAGES = ['/slos/:sloId']
+  /** Whether the chat is open on each render of its context, from the first, told of `pages` as App tells it (null: none told). */
+  function renders(pages: readonly string[] | null = PAGES) {
     const seen = { open: [] as boolean[] } as { open: boolean[]; chat: ChatPanelContextValue }
     function Page() {
       seen.chat = useChatPanel()
@@ -354,7 +356,7 @@ describe('ChatPanelProvider, a link to another panel on the right', () => {
       return null
     }
     render(
-      <ChatPanelProvider>
+      <ChatPanelProvider rightEdgePages={pages ?? undefined}>
         <Page />
       </ChatPanelProvider>,
     )
@@ -386,5 +388,23 @@ describe('ChatPanelProvider, a link to another panel on the right', () => {
     cleanup()
     localStorage.setItem('agenttel_chat_open', 'false')
     expect(renders().open[0]).toBe(false)
+  })
+
+  // On any other page drill= means nothing, and the chat opens as it was stored
+  it.each([
+    ['a page that keeps none', '/slos?drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z', PAGES],
+    ['another', '/services?drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z', PAGES],
+    ['an SLO’s, with no pages told', '/slos/slo-1?drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z', null],
+  ])('with drill= on %s, the chat stored open opens from the first render, and stays stored open; stored closed stays closed', (_, url, pages) => {
+    loadOn(url)
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const seen = renders(pages)
+    expect(seen.open[0]).toBe(true)
+    expect(seen.open).not.toContain(false)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+    cleanup()
+    localStorage.setItem('agenttel_chat_open', 'false')
+    expect(renders(pages).open[0]).toBe(false)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
   })
 })

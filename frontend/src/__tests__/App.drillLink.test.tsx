@@ -127,3 +127,37 @@ describe('a drill-down the URL names, held by the app before its page has the pa
     expect(url()).toHaveAttribute('data-action', 'POP')
   })
 })
+
+describe('the chat at the first paint of a link with drill= in it, stored open or closed', () => {
+  // The URL the app loads on, which the chat reads before any page's code is in: the window's, as BrowserRouter's is
+  const loadOn = (at: string) => window.history.replaceState(null, '', at)
+  afterEach(() => loadOn('/'))
+  const renderOn = (at: string) => {
+    loadOn(at)
+    render(
+      <MemoryRouter initialEntries={[at]}>
+        <App />
+        <CurrentUrl />
+      </MemoryRouter>,
+    )
+  }
+
+  it.each([
+    ['stored open', 'true', 'true'],
+    ['stored closed', 'false', 'false'],
+  ])('on a page that keeps none, drill= means nothing: the chat %s opens as it was stored', async (_, stored, pressed) => {
+    localStorage.setItem('agenttel_chat_open', stored)
+    renderOn(`/services?${DRILL}`)
+    expect(await screen.findByText('services page')).toBeInTheDocument()
+    expect(askAgent()).toHaveAttribute('aria-pressed', pressed)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe(stored)
+  })
+
+  it('on an SLO’s page, as before: the chat stored open starts closed, and is stored closed', async () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    renderOn(`/slos/slo-1?from=now-24h&${DRILL}`)
+    expect(await screen.findByText('Loading the SLO')).toBeInTheDocument()
+    expect(askAgent()).toHaveAttribute('aria-pressed', 'false')
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+  })
+})

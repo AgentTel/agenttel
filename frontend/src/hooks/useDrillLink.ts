@@ -1,7 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   UNSAFE_NavigationContext as NavigationContext,
-  matchPath,
   useLocation,
   useNavigate,
   type Location,
@@ -153,10 +152,7 @@ export function useDrillLink(pages: readonly string[]): void {
   const navigate = useNavigate()
   const { entry, move, back } = useHistoryEntry()
   const { shutOn } = useDrillShut()
-  const names = useCallback(
-    (at: Location) => urlTakesRightEdge(at.search) && pages.some(page => matchPath(page, at.pathname) != null),
-    [pages],
-  )
+  const names = useCallback((at: Location) => urlTakesRightEdge(at, pages), [pages])
   const close = useCallback(() => {
     const at = entry()
     if (!names(at)) return false

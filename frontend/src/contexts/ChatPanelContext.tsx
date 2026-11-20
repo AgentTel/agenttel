@@ -30,11 +30,24 @@ const ChatPanelContext = createContext<ChatPanelContextValue | null>(null)
 
 const STORAGE_KEY = 'agenttel_chat_open'
 
-export function ChatPanelProvider({ children }: { children: ReactNode }) {
+const NO_PAGES: readonly string[] = []
+
+export function ChatPanelProvider({
+  children,
+  rightEdgePages = NO_PAGES,
+}: {
+  children: ReactNode
+  /**
+   * The pages that keep another panel on the right in their URL (an SLO's, for its chart's drill-down), by their paths:
+   * the route table's DRILL_PAGES, the same pages the URL holds that panel's edge on (useDrillLink). None by default.
+   */
+  rightEdgePages?: readonly string[]
+}) {
   // A link that gives the right edge to another panel (a chart's drill-down) wins over the chat stored open: the chat
   // starts closed, stored so, as that panel opening would close it. Read from the URL the app loads on, since the chat
-  // is drawn before the code of the page that opens the panel is in, and whether or not that page can open it
-  const [linked] = useState(() => urlTakesRightEdge(window.location.search))
+  // is drawn before the code of the page that opens the panel is in, and whether or not that page can open it. Only on
+  // a page that keeps one: on any other, drill= means nothing, and the chat opens as it was stored
+  const [linked] = useState(() => urlTakesRightEdge(window.location, rightEdgePages))
   const [isOpen, setIsOpen] = useState(() => !linked && localStorage.getItem(STORAGE_KEY) === 'true')
   useEffect(() => {
     if (linked) localStorage.setItem(STORAGE_KEY, 'false')

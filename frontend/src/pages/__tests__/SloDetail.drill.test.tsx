@@ -768,13 +768,14 @@ describe('the SLO page’s drill-down', () => {
 
 describe('the drill-down and the chat, one panel on the right at a time', () => {
   // The page as the app holds it: with the chat and its ways in (the sidebar's Ask Agent, the command palette's Open
-  // Chat, Ctrl+Shift+C), the top bar's range, the drill the URL names held above the pages, and the SLO list as the
-  // entry before it, so Back says how far it goes. Back and Forward land `landsIn` ms after they're asked for, as a
-  // browser's do; at once with none. `page` is the SLO page, or the page as App.tsx has it, lazy; `seen` takes whether
-  // the chat is open on each render of its context, from the first. `entries` and `index` are the history otherwise,
-  // and with `fallback` the pages are under one Suspense, as App.tsx has them, so the router draws a page whose code
-  // isn't in yet once it is, the page before it drawn meanwhile. `more` is more of the app beside them (the top bar's
-  // time control, the toasts), and with `chatEscape` the chat takes Escape with focus in it (ChatEscape)
+  // Chat, Ctrl+Shift+C), told the pages that keep a drill-down as App.tsx tells it, the top bar's range, the drill the
+  // URL names held above the pages, and the SLO list as the entry before it, so Back says how far it goes. Back and
+  // Forward land `landsIn` ms after they're asked for, as a browser's do; at once with none. `page` is the SLO page, or
+  // the page as App.tsx has it, lazy; `seen` takes whether the chat is open on each render of its context, from the
+  // first. `entries` and `index` are the history otherwise, and with `fallback` the pages are under one Suspense, as
+  // App.tsx has them, so the router draws a page whose code isn't in yet once it is, the page before it drawn
+  // meanwhile. `more` is more of the app beside them (the top bar's time control, the toasts), and with `chatEscape`
+  // the chat takes Escape with focus in it (ChatEscape)
   function renderWithChat(
     url: InitialEntry = '/slos/slo-1',
     {
@@ -808,7 +809,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       <QueryClientProvider client={client}>
         <WriteAccessProvider readOnlyDemo={false} role="operator">
           <SlowBackRouter initialEntries={entries} initialIndex={index} landsIn={landsIn}>
-            <ChatPanelProvider>
+            <ChatPanelProvider rightEdgePages={DRILL_PAGES}>
               <DrillLink />
               {seen && <ChatSeen seen={seen} />}
               <SidebarProvider>

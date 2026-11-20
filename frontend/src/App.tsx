@@ -44,7 +44,7 @@ export function App() {
     <ThemeProvider>
       <PreferencesProvider>
         <TimeRangeProvider>
-          <ChatPanelProvider>
+          <ChatPanelProvider rightEdgePages={DRILL_PAGES}>
             <DrillLink />
             <TooltipProvider>
               <PageScroll />
