@@ -88,8 +88,8 @@ either_order = pytest.mark.parametrize("tight_first", [True, False], ids=["tight
 # What an approved request to lift a freeze says when the freeze it was asked about had ended or was replaced
 ENDED = agent_module.LIFT_ASK_FREEZE_ENDED.format(service=SERVICE)
 # The output of a lift refused because the freeze it was decided on, or asked about, ended or was replaced: the
-# agent's own (lift_found_nothing), and a person's override or lift through a tool approved too late. freeze_active
-# is the freeze the row is about, not the service, which a newer freeze may hold
+# agent's own, run at once or its ask approved too late (lift_found_nothing), and a person's override or lift through
+# a tool approved too late. freeze_active is the freeze the row is about, not the service, which a newer freeze may hold
 REFUSED_OUTPUT = {"service": SERVICE, "freeze_active": False, "result": ENDED}
 
 
@@ -878,12 +878,15 @@ async def test_the_override_apis_result_is_there_on_every_status_and_null_where_
     assert (data["approval_status"], data["result"]) == (status, "Some words")
 
 
+@pytest.mark.parametrize("replaced", ["before-its-read", "between-its-read-and-the-lift"])
 async def test_the_agents_ask_lifts_nothing_when_its_freeze_is_replaced_as_its_approved(
-    registered, client, as_role, monkeypatch,
+    replaced, registered, client, as_role, monkeypatch,
 ):
     """The agent's own ask reads the freeze on the service when it's approved, then lifts it only while it's still
-    that one, in the same step as the lift (_lift_only): replaced between the read and the lift, nothing is lifted, and
-    the newer freeze, which nobody was asked to lift, stays on. The run reads as refused, naming the ask's SLO."""
+    that one, in the same step as the lift (_lift_only): replaced before that read, or between the read and the lift,
+    nothing is lifted, and the newer freeze, which nobody was asked to lift, stays on. The run reads as refused, naming
+    the ask's SLO, and its output as any lift's approved too late: freeze_active false, about the freeze it asked
+    about, though the service is frozen."""
     froze_on, other, freeze, request = await _asks_to_lift(registered)
     newer = await _replaced(other)
     read = storage.get_active_deploy_freeze
@@ -891,13 +894,15 @@ async def test_the_agents_ask_lifts_nothing_when_its_freeze_is_replaced_as_its_a
     async def as_read_just_before(service: str):  # the run's read sees the freeze it asked about, still on
         return freeze if service == SERVICE else await read(service)
 
-    monkeypatch.setattr(storage, "get_active_deploy_freeze", as_read_just_before)
+    if replaced == "between-its-read-and-the-lift":
+        monkeypatch.setattr(storage, "get_active_deploy_freeze", as_read_just_before)
 
     await _decide(client, await as_role(Role.OPERATOR), request, "approvals", True)
 
     assert (await read(SERVICE)).id == newer.id
     [run] = [row for row in await _rows("lift_deploy_freeze") if row.outcome == "failed"]
     assert (run.input_data, run.outcome_detail) == ({**request.params, "slo_id": froze_on.id}, ENDED)
+    assert run.output_data == REFUSED_OUTPUT
     assert (await storage.get_approval(request.id)).execution_result == ENDED
 
 
@@ -1428,11 +1433,11 @@ async def test_every_row_of_the_agents_ask_to_lift_names_the_slo_its_ask_named(
             "input_data": {**request.params, "slo_id": froze_on.id}, "output_data": _lifted(freeze),
             "status": "executed", "outcome": "executed", "outcome_detail": None, "approved_by": person,
         }
-    elif decided == "freeze-ended":
+    elif decided == "freeze-ended":  # its output as any lift's whose freeze ended: freeze_active false
         [run] = runs
         assert _whole(run) == {
             **run_as, "description": f"Lift the deployment freeze on {SERVICE}?",
-            "input_data": {**request.params, "slo_id": froze_on.id}, "output_data": {"result": ended},
+            "input_data": {**request.params, "slo_id": froze_on.id}, "output_data": REFUSED_OUTPUT,
             "status": "failed", "outcome": "failed", "outcome_detail": ended, "approved_by": None,
         }
     else:

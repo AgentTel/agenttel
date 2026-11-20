@@ -302,9 +302,10 @@ async def lift_found_nothing(
     execute_lift_freeze with none on writes it, and so does a person's override refused before policy with no
     freeze on (ErrorBudgetAgent._override_asks_about), so the two read alike, and the agent's own lift whose freeze
     ended or was replaced ("Nothing lifted: the freeze on checkout had already ended.":
-    ErrorBudgetAgent._execute_lift_freeze), as does an approved override or lift through a tool whose freeze did
-    (_execute_override_freeze, _execute_tool_lift). There ``freeze_active`` false describes the freeze the row is
-    about, the one decided on or asked about, which isn't on, not the service, which a newer freeze may hold.
+    ErrorBudgetAgent._execute_lift_freeze), as does an approved override, lift through a tool or ask of the agent's
+    whose freeze did (_execute_override_freeze, _execute_tool_lift, _execute_asked_lift). There ``freeze_active``
+    false describes the freeze the row is about, the one decided on or asked about, which isn't on, not the
+    service, which a newer freeze may hold.
     ``reads_notice``: the agent's own lift reads the budget it was decided on, as execute_lift_freeze says."""
     svc = str(action.params.get("service", ""))
     action.executed_at = datetime.now(timezone.utc)

@@ -1675,16 +1675,18 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         One lifted meanwhile, or replaced by a new freeze, isn't what was approved; and the figure the
         person approved on may not hold any more, as when the budget went red again in the cycle before
         the agent closed the ask. Either way nothing is lifted, and the result says why; the request, run
-        and failed, doesn't stand for the freeze (``ask_stands``). It lifts that freeze only while it's
-        the one on, in one step (_lift_only), so a freeze that began since is never lifted, however close
-        the read and the lift come. A service with no budget that can set a zone now has nothing to say
-        against the person's approval. Its rows name the SLO its ask named, given in its params by its
-        request (ask_slo), lifted or not; one whose request kept none names the SLO the freeze named, read
-        once it lifts (execute_lift_freeze)."""
+        and failed, doesn't stand for the freeze (``ask_stands``). A freeze that ended or was replaced reads
+        as any lift whose freeze did (LIFT_ASK_FREEZE_ENDED, freeze_active false: lift_found_nothing); a
+        budget back under the line leaves the freeze on, and its row says why alone (_lift_refused). It
+        lifts that freeze only while it's the one on, in one step (_lift_only), so a freeze that began since
+        is never lifted, however close the read and the lift come. A service with no budget that can set a
+        zone now has nothing to say against the person's approval. Its rows name the SLO its ask named,
+        given in its params by its request (ask_slo), lifted or not; one whose request kept none names the
+        SLO the freeze named, read once it lifts (execute_lift_freeze)."""
         svc = str(action.params.get("service", ""))
         freeze = await storage.get_active_deploy_freeze(svc)
         if freeze is None or freeze.id != action.params.get("freeze_id"):
-            return await self._lift_refused(action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
+            return await lift_found_nothing(self.id, action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
         line = self._lift_line(svc)
         slos = await storage.list_slos(service_name=svc)
         now = summarize(slos, await self._current_budgets(slos)).get(svc)
@@ -1692,7 +1694,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return await self._lift_refused(action, LIFT_ASK_BUDGET_LOW.format(service=svc, line=_percent(line)))
         lifted = await self._lift_only(action, freeze.id)
         if lifted is None:  # it ended, or was replaced, since it was read just now
-            return await self._lift_refused(action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
+            return await lift_found_nothing(self.id, action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
         if now is not None:  # the lift's notification gives the budget it lifted on
             action.params = {**action.params, "budget_remaining": now.min_budget_remaining}
         if action.approved_by:
@@ -1709,7 +1711,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         )
 
     async def _lift_refused(self, action: AgentAction, sentence: str) -> AgentAction:
-        """An approved lift that lifts nothing: the result and its row say why."""
+        """The agent's own ask, approved, that lifts nothing because its budget is back under the line: the result
+        and its row say why, and nothing of the freeze, which is still on. One whose freeze ended or was replaced
+        says so as any lift does (lift_found_nothing)."""
         action.status = "failed"
         action.executed_at = datetime.now(timezone.utc)
         action.result = sentence

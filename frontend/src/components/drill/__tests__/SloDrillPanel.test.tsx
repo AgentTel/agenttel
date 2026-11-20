@@ -2397,7 +2397,9 @@ describe('agents and changes, at their edges', () => {
           output_data: { approval_id: `ap-t-${slo}`, comment: '', ...notRun },
         }),
         // The agent's own ask to lift (error_budget/agent.py, act), a person's approval of it and a rejection of
-        // another, and an approved one that lifted nothing, its freeze having ended (_lift_refused)
+        // another, and an approved one that lifted nothing, its freeze having ended (lift_found_nothing): it fails with
+        // the freeze it asked about not on (freeze_active), and the budget it asked on, but isn't a lift_deployment_freeze
+        // row, so it keeps the question it asked (ownLift reads only those)
         auditRow(`a-ask-${slo}`, at(12, 15, minute + 4), {
           ...budgetAgent,
           action_type: 'lift_deploy_freeze',
@@ -2434,7 +2436,7 @@ describe('agents and changes, at their edges', () => {
           outcome_detail: ended,
           description: 'Lift the deployment freeze on checkout?',
           input_data: { ...ask, ...named },
-          output_data: { result: ended },
+          output_data: { service: 'checkout', freeze_active: false, result: ended },
         }),
         // The close of another of the agent's asks, its freeze having ended (platform/approval.py, _record_closed),
         // and, under record-only, the close it would have made (error_budget/agent.py, _lift_requests_to_close)
