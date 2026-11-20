@@ -7,7 +7,6 @@ import {
   BY_DURATION,
   BY_OPERATION,
   BY_STATUS,
-  NEEDS_UX_TOO_MANY_TO_SORT_BUCKET,
   NO_TRACE_KEPT_ROW,
   TRACES_EXPIRED_ROW,
   allOf,
@@ -18,6 +17,7 @@ import {
   otherOperations,
   statusLabel,
   tooManyToSort,
+  tooManyToSortBucket,
   withUnit,
 } from '@/lib/drillWords'
 import { formatMs, formatWhole } from '@/lib/format'
@@ -119,7 +119,7 @@ export function Breakdown({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const { breakdown, groupBy, requests } = drill
   const words = badWords(drill.latency, withUnit(thresholdText(slo)))
   const title = groupBy === 'status' ? BY_STATUS : groupBy === 'operation' ? BY_OPERATION : BY_DURATION
-  const tooMany = drill.unit === 'bucket' ? NEEDS_UX_TOO_MANY_TO_SORT_BUCKET(words.noun, drill.zoomsFiner) : tooManyToSort(words.noun)
+  const tooMany = drill.unit === 'bucket' ? tooManyToSortBucket(words.noun, drill.zoomsFiner) : tooManyToSort(words.noun)
 
   if (breakdown.isError) {
     return (

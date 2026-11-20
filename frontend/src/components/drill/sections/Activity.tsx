@@ -5,8 +5,8 @@ import {
   AGENTS_HEADING,
   CHANGES_HEADING,
   CORRECTION,
-  NEEDS_UX_ACTIVITY_STOPS,
   THIS_SLO,
+  activityStops,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
@@ -167,7 +167,7 @@ export function Activity({
   const alertWindow = alert ? lengthWords(alert.hours * HOUR) : null
   const empty = !alert && activity.rows.length === 0
   // The log has rows in the span past the 100 read, each one listed: the list ends saying it stops there
-  const stops = activity.more ? NEEDS_UX_ACTIVITY_STOPS(ACTIVITY_LIMIT, unit, later) : null
+  const stops = activity.more ? activityStops(ACTIVITY_LIMIT, unit, later) : null
   // With no rows, a line says so: over the span, or over the part of it the log keeps, when it keeps any. On an SLO's
   // chart it names this SLO, on a service's the service
   const nothingFrom = !empty ? null : late == null ? activity.from : late < end ? late : null

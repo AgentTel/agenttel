@@ -1,9 +1,8 @@
 /**
  * The chart drill-down's words, in one place.
  *
- * The approved designs' words (14 and 15 Nov), for the panel, for the limits the API finds and for the Traces
- * page Open in Traces lands on, and the answers approved for the words they left open, are used as they are. A
- * word none of them has is a placeholder named NEEDS_UX_…, waiting for approval, so swapping it is one edit.
+ * The approved designs' words (14, 15 and 19 Nov), for the panel, for the limits the API finds and for the Traces
+ * page Open in Traces lands on, and the answers approved for the words they left open, are used as they are.
  */
 import dayjs from 'dayjs'
 import { formatWhole } from './format'
@@ -268,9 +267,11 @@ export const NO_TRACE_KEPT_ROW = 'No trace kept'
 export const NO_STATUS_CODE = 'No status code'
 /** By status can't be counted in time for a range. */
 export const tooManyToSort = (noun: string) => `Too many ${noun} to sort by status for this range. Pick a shorter one.`
-// NEEDS_UX: By status can't be counted in time for one bucket, which can't be picked shorter; where Zoom page to this
-// gives the page shorter buckets (`zoom`), the line says so, and otherwise it ends after its first sentence
-export const NEEDS_UX_TOO_MANY_TO_SORT_BUCKET = (noun: string, zoom: boolean) =>
+/**
+ * By status can't be counted in time for one bucket, which can't be picked shorter; where Zoom page to this gives the
+ * page shorter buckets (`zoom`), the line says so, and otherwise it ends after its first sentence.
+ */
+export const tooManyToSortBucket = (noun: string, zoom: boolean) =>
   `Too many ${noun} to sort by status for this bucket.${zoom ? ' Zoom the page to it for shorter buckets.' : ''}`
 
 /** A latency SLO's bands, by their round edges, each kept with its unit (withUnit): "300 ms to 1 s", "Over 3 s". */
@@ -315,24 +316,29 @@ export const noKeptTrace = (n: number, count: string, noun: string) =>
     : `${count} of these ${noun} have no kept trace, so they can't be listed.`
 /** The list is refused as too costly for a range. */
 export const tooManyToList = (noun: string) => `Too many ${noun} to list for this range. Pick a shorter one.`
-// NEEDS_UX: the list is refused as too costly for one bucket; where Zoom page to this gives the page shorter buckets
-// (`zoom`), the line says so, and otherwise it ends after its first sentence
-export const NEEDS_UX_TOO_MANY_TO_LIST_BUCKET = (noun: string, zoom: boolean) =>
+/**
+ * The list is refused as too costly for one bucket; where Zoom page to this gives the page shorter buckets (`zoom`),
+ * the line says so, and otherwise it ends after its first sentence.
+ */
+export const tooManyToListBucket = (noun: string, zoom: boolean) =>
   `Too many ${noun} to list for this bucket.${zoom ? ' Zoom the page to it for shorter buckets.' : ''}`
 /**
  * Show more has reached its last step on a range: "The list stops at 100. …". The list is the range's newest (or
  * slowest) first, so a shorter range shows others.
  */
 export const listStops = (n: number) => `The list stops at ${n}. A shorter range shows others.`
-// NEEDS_UX: Show more has reached its last step on one bucket; where Zoom page to this gives the page shorter buckets
-// (`zoom`), the line says so, and otherwise it ends after its first sentence
-export const NEEDS_UX_LIST_STOPS_BUCKET = (n: number, zoom: boolean) =>
+/**
+ * Show more has reached its last step on one bucket; where Zoom page to this gives the page shorter buckets (`zoom`),
+ * the line says so, and otherwise it ends after its first sentence.
+ */
+export const listStopsBucket = (n: number, zoom: boolean) =>
   `The list stops at ${n}.${zoom ? ' Zoom the page to this bucket for shorter ones.' : ''}`
-// NEEDS_UX: What the agents did has more rows in its span than the 100 it reads, oldest first from its start, so a
-// shorter span with the same start shows the same rows: only a later start shows what came after. Where one lists the
-// first row left out (`later`, laterStartLists), the line says so, and otherwise it ends after its first sentence.
-// Under the fallback to first sentences only, the line is `The list stops at ${n}.` whatever `later` says
-export const NEEDS_UX_ACTIVITY_STOPS = (n: number, unit: SelectionUnit, later: boolean) =>
+/**
+ * What the agents did has more rows in its span than the 100 it reads, oldest first from its start, so a shorter span
+ * with the same start shows the same rows: only a later start shows what came after. Where one lists the first row
+ * left out (`later`, laterStartLists), the line says so, and otherwise it ends after its first sentence.
+ */
+export const activityStops = (n: number, unit: SelectionUnit, later: boolean) =>
   `The list stops at ${n}.${
     later ? (unit === 'bucket' ? ' The next bucket shows what came after.' : ' A range that starts later shows what came after.') : ''
   }`

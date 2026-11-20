@@ -14,12 +14,11 @@ import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
 import { clockText, listCut, listStartText, nothingToList } from '@/lib/drill'
 import {
-  NEEDS_UX_LIST_STOPS_BUCKET,
-  NEEDS_UX_TOO_MANY_TO_LIST_BUCKET,
   badWords,
   keptFor,
   listReach,
   listStops,
+  listStopsBucket,
   noKeptTrace,
   onlySomeKept,
   rowStatus,
@@ -27,6 +26,7 @@ import {
   showing,
   statusOk,
   tooManyToList,
+  tooManyToListBucket,
   tracesExpired,
   tracesPartlyExpired,
   withUnit,
@@ -119,8 +119,8 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const { breakdown, requests, latency, unit } = drill
   const words = badWords(latency, withUnit(thresholdText(slo)))
   // What shows more: a shorter range, or on one bucket, which can't be picked shorter, the page zoomed to it
-  const tooMany = unit === 'bucket' ? NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(words.noun, drill.zoomsFiner) : tooManyToList(words.noun)
-  const stops = unit === 'bucket' ? NEEDS_UX_LIST_STOPS_BUCKET(MAX_REQUESTS, drill.zoomsFiner) : listStops(MAX_REQUESTS)
+  const tooMany = unit === 'bucket' ? tooManyToListBucket(words.noun, drill.zoomsFiner) : tooManyToList(words.noun)
+  const stops = unit === 'bucket' ? listStopsBucket(MAX_REQUESTS, drill.zoomsFiner) : listStops(MAX_REQUESTS)
   const list = useRef<HTMLUListElement>(null)
   const grow = useRef<number | null>(null)
   const page = requests.query.data?.page

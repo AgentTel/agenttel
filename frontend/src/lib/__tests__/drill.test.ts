@@ -30,14 +30,11 @@ import {
 } from '../drill'
 import {
   NBSP,
-  NEEDS_UX_ACTIVITY_STOPS,
-  NEEDS_UX_LIST_STOPS_BUCKET,
-  NEEDS_UX_TOO_MANY_TO_LIST_BUCKET,
-  NEEDS_UX_TOO_MANY_TO_SORT_BUCKET,
   NO_STATUS_CODE,
   NO_TRACE_KEPT_ROW,
   THIS_SLO,
   TRACES_EXPIRED_ROW,
+  activityStops,
   allOf,
   bandBetween,
   bandOver,
@@ -48,6 +45,7 @@ import {
   lengthWords,
   listReach,
   listStops,
+  listStopsBucket,
   mostAt,
   mostOn,
   noDeploys,
@@ -66,7 +64,9 @@ import {
   statusLabel,
   statusOk,
   tooManyToList,
+  tooManyToListBucket,
   tooManyToSort,
+  tooManyToSortBucket,
   tracesExpired,
   tracesPartlyExpired,
   underCell,
@@ -594,19 +594,19 @@ describe('the panel’s words', () => {
     expect(tooManyToList(slow)).toBe('Too many slow requests to list for this range. Pick a shorter one.')
     // At 100
     expect(listStops(100)).toBe('The list stops at 100. A shorter range shows others.')
-    // On one bucket, waiting for approval: the page zoomed to it, or the first sentence alone where that gives none shorter
-    expect(NEEDS_UX_TOO_MANY_TO_SORT_BUCKET(errors, true)).toBe('Too many errors to sort by status for this bucket. Zoom the page to it for shorter buckets.')
-    expect(NEEDS_UX_TOO_MANY_TO_SORT_BUCKET(slow, false)).toBe('Too many slow requests to sort by status for this bucket.')
-    expect(NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(errors, true)).toBe('Too many errors to list for this bucket. Zoom the page to it for shorter buckets.')
-    expect(NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(slow, true)).toBe('Too many slow requests to list for this bucket. Zoom the page to it for shorter buckets.')
-    expect(NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(errors, false)).toBe('Too many errors to list for this bucket.')
-    expect(NEEDS_UX_LIST_STOPS_BUCKET(100, true)).toBe('The list stops at 100. Zoom the page to this bucket for shorter ones.')
-    expect(NEEDS_UX_LIST_STOPS_BUCKET(100, false)).toBe('The list stops at 100.')
+    // On one bucket: the page zoomed to it, or the first sentence alone where that gives none shorter
+    expect(tooManyToSortBucket(errors, true)).toBe('Too many errors to sort by status for this bucket. Zoom the page to it for shorter buckets.')
+    expect(tooManyToSortBucket(slow, false)).toBe('Too many slow requests to sort by status for this bucket.')
+    expect(tooManyToListBucket(errors, true)).toBe('Too many errors to list for this bucket. Zoom the page to it for shorter buckets.')
+    expect(tooManyToListBucket(slow, true)).toBe('Too many slow requests to list for this bucket. Zoom the page to it for shorter buckets.')
+    expect(tooManyToListBucket(errors, false)).toBe('Too many errors to list for this bucket.')
+    expect(listStopsBucket(100, true)).toBe('The list stops at 100. Zoom the page to this bucket for shorter ones.')
+    expect(listStopsBucket(100, false)).toBe('The list stops at 100.')
     // The agents' list, oldest first from its span's start: only a later start shows what came after, where one lists it
-    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'bucket', true)).toBe('The list stops at 100. The next bucket shows what came after.')
-    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'range', true)).toBe('The list stops at 100. A range that starts later shows what came after.')
-    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'bucket', false)).toBe('The list stops at 100.')
-    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'range', false)).toBe('The list stops at 100.')
+    expect(activityStops(100, 'bucket', true)).toBe('The list stops at 100. The next bucket shows what came after.')
+    expect(activityStops(100, 'range', true)).toBe('The list stops at 100. A range that starts later shows what came after.')
+    expect(activityStops(100, 'bucket', false)).toBe('The list stops at 100.')
+    expect(activityStops(100, 'range', false)).toBe('The list stops at 100.')
     // Earlier alert, its long window as a length
     expect(raisedBefore('bucket', lengthWords(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1\u00a0h.")
     // Old activity
