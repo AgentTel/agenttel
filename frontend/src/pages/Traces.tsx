@@ -307,7 +307,8 @@ export function Traces() {
  * A filter the page was opened with and has no control for, as it applies, with a button that takes it off,
  * named for screen readers and on hover by the same words: Open in Traces brings an SLO's operation, and its
  * served requests. A chip in the accent's soft fill, as tall as the controls beside it. Its × answers a hover as
- * every control does: at full opacity, on a fill a step stronger than the chip's (--accent-soft-hover).
+ * every control does: at full opacity, on a fill a step stronger than the chip's (--accent-soft-hover). With keyboard
+ * focus it's at full opacity too, its ring the design system's, 2 px of accent 2 px off it, never faded with it.
  */
 function RemovableFilter({ label, removeLabel, onRemove, children }: {
   label?: string; removeLabel: string; onRemove: () => void; children: string
@@ -323,7 +324,7 @@ function RemovableFilter({ label, removeLabel, onRemove, children }: {
           onClick={onRemove}
           aria-label={removeLabel}
           title={removeLabel}
-          className="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-[.85] transition-colors hover:bg-accent-soft-hover hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-[.85] transition-colors hover:bg-accent-soft-hover hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
           <X className="w-3.5 h-3.5" aria-hidden="true" />
         </button>

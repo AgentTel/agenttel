@@ -566,6 +566,22 @@ describe('Open in Traces', () => {
     }
   })
 
+  // UX (pass P retake rulings 3): with keyboard focus the × is at full opacity, as on hover, so its ring is never faded
+  // with it, and the ring is the design system's (design-system.html:61): 2 px of accent, 2 px off the ×, over the
+  // chip's fill, which the chip's padding leaves room for
+  it('each filter’s × with keyboard focus: at full opacity, its ring 2 px of accent 2 px off it, at least 3:1 on the chip in each theme', async () => {
+    renderAt(tracesHref(ERRORS))
+    for (const name of ['Clear the operation filter', 'Clear the served requests filter']) {
+      const x = await screen.findByRole('button', { name })
+      expect(x).toHaveClass('focus-visible:opacity-100')
+      expect(x).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+    }
+    for (const tokens of [LIGHT_TOKENS, DARK_TOKENS]) {
+      expect(contrast(tokens.accent as number[], tokens['accent-soft'] as number[])).toBeGreaterThanOrEqual(3)
+      expect(contrast(tokens.accent as number[], tokens.surface as number[])).toBeGreaterThanOrEqual(3)
+    }
+  })
+
   it('takes each filter off with its own button, leaving focus on the service', async () => {
     renderAt(tracesHref(ERRORS))
     await asked('/api/traces/errors', { operation: 'POST /payments' })
