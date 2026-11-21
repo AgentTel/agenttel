@@ -724,15 +724,15 @@ function ChartsSection({
   })
   // Close and Esc put focus on the chart before they close the panel, and with a range on its way it goes back there once
   // the chart is in, as after Zoom page to this. The chat opening closes the panel with the drill's own close, and puts
-  // focus in its question box. Escape with the browser gone on to another page's entry the router has still to draw
-  // (another SLO's drill-down, a link or Back or Forward to it): the panel goes with its page, and the drill-down that
-  // entry names is closed too, as its X will close it once drawn, so none opens as that page comes in (UX, R4 answers
-  // 1), as the chat's ways close it. Close leaves that one be: its page opens it
+  // focus in its question box. Esc or Close with the browser gone on to another page's entry the router has still to
+  // draw (another SLO's drill-down, a link or Back or Forward to it): the panel goes with its page, and the drill-down
+  // that entry names is closed too, as its X will close it once drawn, so none opens as that page comes in, as the
+  // chat's ways close it. A close never ends with a drill-down opening (UX, R4 answers 1 and R5 answers 2)
   const closeLinked = useLinkedDrillClose()
   const closePanel = useCallback(
     (by: ClosedBy) => {
       if (openChart != null && document.activeElement === chartElement(openChart)) refocus.current = { chart: openChart, on: location, by }
-      return close() || (by === 'escape' && closeLinked())
+      return close() || closeLinked()
     },
     [openChart, location, close, chartElement, closeLinked],
   )

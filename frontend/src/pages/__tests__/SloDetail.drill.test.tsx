@@ -2758,32 +2758,40 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // What stays: Close, the X, closes only its own page's drill-down there, as it always has, by a pointer or by a
-        // key. The drill the new entry names is that page's, which opens it once drawn
+        // Close, the X, does the same there (UX, R5 answers 2), by a pointer or by a key: a close never ends with a
+        // drill-down opening. Focus goes back to the chart as its X sends it, the ring as the close came; the page keeps
+        // its charts' section for that SLO (its budget read), so that page's chart has it once in
         it.each(
           widths.flatMap(([where, width]) => [
-            ['a mouse click on Close', where, width],
-            ['Enter or Space on Close, a click with no pointer', where, width],
-          ]) as [string, string, number][],
+            ['a mouse click on Close', where, width, false],
+            ['Enter or Space on Close, a click with no pointer', where, width, true],
+          ]) as [string, string, number, boolean][],
         )(
-          'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it, then %s (%s): that entry keeps its drill=, and that page opens its panel once drawn',
-          async (how, _, width) => {
+          'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it, then %s (%s): drill= leaves the new entry in place, that page comes in with no panel, and focus on its chart, the ring as the close came',
+          async (how, _, width, ring) => {
             viewport = width
             renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
             pickWithKeys(4)
             await waitFor(() => expect(drillHeading()).toHaveFocus())
             const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
+            const focus = vi.spyOn(HTMLElement.prototype, 'focus')
             act(() => {
               goTo(theirs)
               if (how === 'a mouse click on Close') fireEvent.click(close, { detail: 1 })
               else close.click()
             })
             expect(path()).toBe('/slos/slo-2')
-            expect(search().get('drill')).toBe('errors')
-            expect(action()).toBe('PUSH')
-            await waitFor(() => expect(drillPanel()).not.toBeNull())
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            expect(action()).toBe('REPLACE')
+            await moment(250)
+            expect(drillPanel()).toBeNull()
+            expect(chatOpen()).toBe(false)
             expect(path()).toBe('/slos/slo-2')
-            expect(search().get('drill')).toBe('errors')
+            expect(search().get('drill')).toBeNull()
+            expect(errorsChart()).toHaveFocus()
+            const told = focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))
+            expect(told).toEqual([[{ focusVisible: ring }]])
           },
         )
 
@@ -2904,6 +2912,31 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             await landed()
             expect(search().get('drill')).toBe('errors')
             expect(drillPanel()).not.toBeNull()
+          },
+        )
+
+        it.each(widths)(
+          'the panel open on a link, Back to another SLO’s panel’s own entry, and a mouse click on Close as Back lands, the router still to draw it (%s): back one entry from there, as its Close will go, and that page comes in with no panel',
+          async (_, width) => {
+            viewport = width
+            const theirOwn: InitialEntry = { pathname: '/slos/slo-2', search: new URL(theirs, 'http://x').search, state: { [OPENED]: true } }
+            renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos/slo-2?from=now-24h&to=now', theirOwn, link] })
+            await waitFor(() => expect(drillPanel()).not.toBeNull())
+            const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
+            const clickOnLanding = () => {
+              window.removeEventListener('popstate', clickOnLanding)
+              fireEvent.click(close, { detail: 1 })
+            }
+            window.addEventListener('popstate', clickOnLanding)
+            await act(async () => goBack())
+            await landed()
+            await landed()
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            expect(action()).toBe('POP')
+            await moment(250)
+            expect(drillPanel()).toBeNull()
           },
         )
 
