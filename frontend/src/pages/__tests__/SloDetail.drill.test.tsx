@@ -1649,6 +1649,107 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(chartTold(focus)).toEqual([[]])
       })
 
+      // UX (R5 answers 5): what a close owes the chart is let go on any input from the person after the close, before the
+      // chart is in: a pointer pressed, the wheel, a touch, a key other than the closing one itself, or focus moved
+      // elsewhere. Focus then stays where the person left it, and the page doesn't scroll back to the chart. A repeat of
+      // the closing key held down is still that key: what's owed is paid. So is it after an Escape that nothing takes:
+      // the drill-down's own key, asking for the close already made (the integration pass's refix, Zoom page to this then
+      // Escape: focus on the chart, as when the panel is still there to take it); one something else takes is a move
+      // elsewhere, and lets it go
+      const takenElsewhere = (e: KeyboardEvent) => e.preventDefault()
+      const inputs: [string, () => void, boolean][] = [
+        ['a pointer pressed on the page', () => fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 }), false],
+        ['the wheel', () => fireEvent.wheel(document.body, { deltaY: 120 }), false],
+        ['a touch', () => fireEvent.touchStart(document.body), false],
+        ['another key', () => fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft' }), false],
+        [
+          'focus moved elsewhere and let go',
+          () => {
+            const link = screen.getByRole('link', { name: 'Services', hidden: true })
+            link.focus()
+            link.blur()
+          },
+          false,
+        ],
+        ['the closing key held down, its repeat', () => fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape', repeat: true }), true],
+        ['an Escape that nothing takes', () => fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' }), true],
+        [
+          'an Escape something else takes',
+          () => {
+            document.addEventListener('keydown', takenElsewhere)
+            try {
+              fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+            } finally {
+              document.removeEventListener('keydown', takenElsewhere)
+            }
+          },
+          false,
+        ],
+      ]
+      const viewports = [
+        ['docked beside the page', 1440],
+        ['a sheet', 900],
+      ] as [string, number][]
+
+      const rows = inputs.flatMap(([how, input, paid]) =>
+        viewports.map(([where, width]) => [how, where, paid ? 'paid: focus on the chart' : 'let go: focus left on the page, the chart told nothing', width, input, paid] as const),
+      )
+
+      it.each(rows)(
+        'Zoom page to this, then %s before the new range is in (%s): %s',
+        async (_, __, ___, width, input, paid) => {
+          viewport = width
+          vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { zoom } = await openPanel()
+          seriesWire.held = utc(local(15))
+          act(() => zoom.click())
+          expect(drillPanel()).toBeNull()
+          await landed()
+          expect(document.activeElement).toBe(document.body)
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => input())
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(errorsChart()).toBeInTheDocument()
+          if (paid) {
+            expect(errorsChart()).toHaveFocus()
+            expect(chartTold(focus)).toEqual([[]])
+          } else {
+            expect(document.activeElement).toBe(document.body)
+            expect(chartTold(focus)).toEqual([])
+          }
+        },
+      )
+
+      it.each(rows)(
+        'the panel held back after the top bar’s range with focus fallen to the page, Escape, then %s before the figures are in (%s): %s',
+        async (_, __, ___, width, input, paid) => {
+          viewport = width
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          await waitFor(() => expect(document.activeElement).toBe(document.body))
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => esc())
+          expect(search().get('drill')).toBeNull()
+          act(() => input())
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(errorsChart()).toBeInTheDocument()
+          if (paid) {
+            expect(errorsChart()).toHaveFocus()
+            expect(chartTold(focus)).toEqual([[{ focusVisible: true }]])
+          } else {
+            expect(document.activeElement).toBe(document.body)
+            expect(chartTold(focus)).toEqual([])
+          }
+        },
+      )
+
       it.each([['Later'], ['Earlier']])(
         'the top bar’s range, then %s, then Esc before either is drawn: the move and the close both land on the range’s entry, so the panel goes for good with the new range kept, and Back goes to the panel where it opened, on the range before',
         async how => {

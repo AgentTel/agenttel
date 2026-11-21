@@ -85,6 +85,9 @@ export function clickedBy(e: ReactMouseEvent): ClosedBy {
   return e.detail === 0 && !POINTERS.has(String(pointer)) ? 'key' : 'pointer'
 }
 
+/** True while focusBack moves focus: a move a close makes, not the person (see OwedFocus). */
+let movingBack = false
+
 /**
  * Focus back on the chart as a close sends it there, the one place the X and Escape share: with the ring after a key's
  * close (Escape, Enter or Space on the X) and none after a pointer's, decided by the close itself with focus()'s
@@ -94,18 +97,30 @@ export function clickedBy(e: ReactMouseEvent): ClosedBy {
  */
 export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
   if (el == null) return
-  if (by == null) {
-    el.focus()
-    return
+  movingBack = true
+  try {
+    if (by == null) el.focus()
+    else {
+      const options: FocusOptions & { focusVisible: boolean } = { focusVisible: by !== 'pointer' }
+      el.focus(options)
+    }
+  } finally {
+    movingBack = false
   }
-  const options: FocusOptions & { focusVisible: boolean } = { focusVisible: by !== 'pointer' }
-  el.focus(options)
 }
 
 /**
  * Focus a close owes the chart while the chart can't take it yet (its figures on their way, or its page still to come
  * in): `on` where the close was made, `by` how it came, for focusBack. Owed only when focus was in the panel that closed
- * (UX, R5 answers: otherwise focus stays where it is).
+ * (UX, R5 answers: otherwise focus stays where it is), and let go on any input from the person after the close (UX, R5
+ * answers 5): a pointer pressed, the wheel, a touch, a key other than the closing one itself (held down, its repeats are
+ * still that key), or focus moved elsewhere by anything but focusBack. Never moves focus or scrolls after they've moved
+ * on. An Escape that nothing takes isn't moving on: it asks for the close that was made (the drill-down's own key, as
+ * after Zoom page to this, the panel gone a moment before it), and what's owed is paid, as it would be had the panel
+ * still been there to take it. One something takes (a menu, a dialog, the URL's hold closing a drill-down, which owes
+ * its own) is the person's move elsewhere, and lets it go. The listeners are the document's, in the capture phase, added
+ * as the close is made: the event that made it, a key or a click, has passed the document by then, or is there now, and
+ * isn't heard.
  */
 export interface OwedFocus<T> {
   owe: (on: T, by: ClosedBy | null) => void
@@ -115,13 +130,58 @@ export interface OwedFocus<T> {
   drop: () => void
 }
 
+const LET_GO_ON = ['pointerdown', 'wheel', 'touchstart', 'keydown', 'focusin'] as const
+
+/**
+ * Runs `then` once `e` has been through the page: at the window as it comes back, after every listener the page has, or,
+ * stopped on its way there, once its dispatch is done.
+ */
+function whenThrough(e: Event, then: () => void): void {
+  let done = false
+  const run = () => {
+    if (done) return
+    done = true
+    window.removeEventListener(e.type, back)
+    window.clearTimeout(timer)
+    then()
+  }
+  const back = (seen: Event) => {
+    if (seen === e) run()
+  }
+  window.addEventListener(e.type, back)
+  const timer = window.setTimeout(run, 0)
+}
+
 export function createOwedFocus<T>(): OwedFocus<T> {
   let owed: { on: T; by: ClosedBy | null } | null = null
+  let stop: (() => void) | null = null
   const drop = () => {
     owed = null
+    stop?.()
+    stop = null
+  }
+  const letGo = (e: Event) => {
+    if (e.type === 'keydown' && (e as KeyboardEvent).repeat) return
+    if (e.type === 'focusin' && movingBack) return
+    if (e.type === 'keydown' && (e as KeyboardEvent).key === 'Escape') {
+      // Whether something takes it is known once it has been through the page: last of all, at the window as it comes
+      // back (or, stopped on its way, once it's done). Owed anew since (the URL's hold closing a drill-down), that stays
+      const was = owed
+      whenThrough(e, () => {
+        if (e.defaultPrevented && owed === was) drop()
+      })
+      return
+    }
+    drop()
   }
   const owe = (on: T, by: ClosedBy | null) => {
+    drop()
     owed = { on, by }
+    if (typeof document === 'undefined') return
+    for (const type of LET_GO_ON) document.addEventListener(type, letGo, { capture: true, passive: true })
+    stop = () => {
+      for (const type of LET_GO_ON) document.removeEventListener(type, letGo, { capture: true })
+    }
   }
   return { owe, owed: () => owed, drop }
 }
