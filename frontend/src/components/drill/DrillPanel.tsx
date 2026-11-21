@@ -103,6 +103,30 @@ export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
 }
 
 /**
+ * Focus a close owes the chart while the chart can't take it yet (its figures on their way, or its page still to come
+ * in): `on` where the close was made, `by` how it came, for focusBack. Owed only when focus was in the panel that closed
+ * (UX, R5 answers: otherwise focus stays where it is).
+ */
+export interface OwedFocus<T> {
+  owe: (on: T, by: ClosedBy | null) => void
+  /** What's owed, or null. */
+  owed: () => { on: T; by: ClosedBy | null } | null
+  /** Paid, or let go. */
+  drop: () => void
+}
+
+export function createOwedFocus<T>(): OwedFocus<T> {
+  let owed: { on: T; by: ClosedBy | null } | null = null
+  const drop = () => {
+    owed = null
+  }
+  const owe = (on: T, by: ClosedBy | null) => {
+    owed = { on, by }
+  }
+  return { owe, owed: () => owed, drop }
+}
+
+/**
  * What happened in a bucket or a range of a chart: a header naming the chart and the selection, with
  * Earlier, Later and Close; the sections, which scroll; and a footer that stays put. From 1024 px it's
  * docked on the right and the page stays usable beside it; narrower, it's a sheet from the bottom, as

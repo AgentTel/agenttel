@@ -75,9 +75,11 @@ const emptySeries: SloSeries = {
 
 let budget: { data: SloBudgetInfo; isLoading: boolean; isError: boolean; refetch: () => void }
 // A test can hold back the SLO's own read, as on the wire: the page shows its loading state until the test lets it in
-const budgetWire = { held: false, reads: 0, listeners: new Set<() => void>() }
+// Or hold back one SLO's read alone, by its id: another SLO's page, never read in this page yet
+const budgetWire = { held: false, heldId: null as string | null, reads: 0, listeners: new Set<() => void>() }
 function letBudgetIn() {
   budgetWire.held = false
+  budgetWire.heldId = null
   budgetWire.reads++
   for (const listener of budgetWire.listeners) listener()
 }
@@ -97,7 +99,7 @@ const seriesAgain = () => seriesRead(seriesWire.held)
 let drillApi: ApiStub
 
 vi.mock('@/hooks/useSlos', () => ({
-  useSloBudget: () => {
+  useSloBudget: (id: string) => {
     useSyncExternalStore(
       listener => {
         budgetWire.listeners.add(listener)
@@ -105,7 +107,7 @@ vi.mock('@/hooks/useSlos', () => ({
       },
       () => budgetWire.reads,
     )
-    return budgetWire.held ? { data: undefined, isLoading: true, isError: false, refetch: vi.fn() } : budget
+    return budgetWire.held || budgetWire.heldId === id ? { data: undefined, isLoading: true, isError: false, refetch: vi.fn() } : budget
   },
   useSloStatusHistory: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
   useSloStatusHistoryInRange: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
@@ -300,6 +302,7 @@ beforeEach(() => {
   seriesWire.failing = false
   seriesWire.empty = false
   budgetWire.held = false
+  budgetWire.heldId = null
   // The drill's own reads: the 15:00 bucket as its bar has it, unless a test says otherwise
   drillApi = stubApi()
   serveDrill(drillApi, {
@@ -2852,6 +2855,64 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             expect(told).toEqual([[{ focusVisible: ring }]])
           },
         )
+
+        // UX (R5 answers 4): focus was in the first SLO's panel as it closed, so it goes to the chart of the page that
+        // settles, with the ring for a key's close, whether the page keeps its charts' section for that SLO (its budget
+        // read, above) or draws it anew once that SLO's own read is in (here: that SLO never read in this page)
+        it.each(
+          widths.flatMap(([where, width]) => [
+            ['Escape', where, width, true],
+            ['Enter or Space on Close, a click with no pointer', where, width, true],
+            ['a mouse click on Close', where, width, false],
+          ]) as [string, string, number, boolean][],
+        )(
+          'the panel open, the browser on to another SLO’s link to its panel, its page to come in after that SLO’s own read, then %s (%s): drill= leaves the new entry in place, and focus on that page’s chart once it’s in, the ring as the close came',
+          async (how, _, width, ring) => {
+            viewport = width
+            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            pickWithKeys(4)
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+            const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
+            budgetWire.heldId = 'slo-2'
+            const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+            act(() => {
+              goTo(theirs)
+              if (how === 'Escape') esc()
+              else if (how === 'a mouse click on Close') fireEvent.click(close, { detail: 1 })
+              else close.click()
+            })
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBeNull()
+            expect(action()).toBe('REPLACE')
+            await moment(250)
+            // Its page not in yet: nothing to give focus to
+            expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
+            expect(document.activeElement).toBe(document.body)
+            act(() => letBudgetIn())
+            await waitFor(() => expect(errorsChart()).toHaveFocus())
+            expect(drillPanel()).toBeNull()
+            expect(focus.mock.calls.filter((_c, i) => focus.mock.contexts[i] === errorsChart())).toEqual([[{ focusVisible: ring }]])
+          },
+        )
+
+        // What stays: focus put somewhere else before the docked panel's close is left there, its page come in or not
+        it('the panel open, the browser on to another SLO’s link, its page to come in after its own read, then a mouse click on Close, and focus put somewhere else before that page is in: it stays there', async () => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          budgetWire.heldId = 'slo-2'
+          act(() => {
+            goTo(theirs)
+            fireEvent.click(within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' }), { detail: 1 })
+          })
+          await moment(250)
+          const elsewhere = screen.getByRole('link', { name: 'Services' })
+          act(() => elsewhere.focus())
+          act(() => letBudgetIn())
+          await moment(250)
+          expect(errorsChart()).toBeInTheDocument()
+          expect(elsewhere).toHaveFocus()
+        })
 
         // And the panel held back after the top bar's range (its chart's figures on their way), the page's Escape the one
         // the URL's hold calls: it closes that entry's drill too, as the drawn panel's Escape does

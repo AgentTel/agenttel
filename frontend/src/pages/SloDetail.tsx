@@ -3,7 +3,7 @@ import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
-import { DRILL_PANEL_WIDTH, focusBack, type ClosedBy } from '@/components/drill/DrillPanel'
+import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
 import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
 import { useDock, useDockedWidth } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
@@ -103,6 +103,10 @@ export function SloDetail() {
   const range = useTimeRangeDefault(budget?.warming_up || status === 'warming_up' ? 'now-24h' : `now-${slo?.window_days ?? 30}d`)
   const removed = removedSlo(query.error)
   useSetPageLabel(removed ? removed.name : slo ? sloTitle(slo) : 'SLO')
+  // Focus a close of a drill-down owes its chart (ChartsSection), kept here: the page stays as the route moves from one
+  // SLO to another, where the charts' section may be drawn anew, and lets it go as it leaves
+  const [owedFocus] = useState(() => createOwedFocus<Location>())
+  useEffect(() => () => owedFocus.drop(), [owedFocus])
 
   if (query.isLoading) {
     return (
@@ -138,7 +142,7 @@ export function SloDetail() {
     )
   }
 
-  return <SloPage slo={slo} budget={budget} status={status} range={range} frozen={!!query.data?.service_frozen} />
+  return <SloPage slo={slo} budget={budget} status={status} range={range} frozen={!!query.data?.service_frozen} owedFocus={owedFocus} />
 }
 
 /** The fields of a removed SLO's 404; an unknown id's 404 has none. */
@@ -191,12 +195,14 @@ function SloPage({
   status,
   range,
   frozen,
+  owedFocus,
 }: {
   slo: SloInfo
   budget: Budget | null
   status: SloStatusCode
   range: TimeRangeValue
   frozen: boolean
+  owedFocus: OwedFocus<Location>
 }) {
   const [modifying, setModifying] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -314,7 +320,7 @@ function SloPage({
           <StatusSection slo={slo} warm={!!budget?.warming_up} range={range} />
           {/* One y-axis width for all its charts, so their plots, and the band on them, line up one above another */}
           <AlignedTimeCharts>
-            <ChartsSection slo={slo} budget={budget} range={range} />
+            <ChartsSection slo={slo} budget={budget} range={range} owedFocus={owedFocus} />
           </AlignedTimeCharts>
           <BurnSection slo={slo} budget={budget} now={new Date()} />
         </>
@@ -580,10 +586,12 @@ function ChartsSection({
   slo,
   budget,
   range,
+  owedFocus,
 }: {
   slo: SloInfo
   budget: Budget | null
   range: TimeRangeValue
+  owedFocus: OwedFocus<Location>
 }) {
   const latency = sloKind(slo) === 'latency'
   const panelChart = latency ? PANEL_CHART.latency : PANEL_CHART.availability
@@ -701,41 +709,47 @@ function ChartsSection({
   // on the chart about to give way to its placeholder: that waits for the router to draw the new range, a new location.
   // With the ring or without, as the close came (focusBack); after Zoom page to this, as the browser decides. Only while
   // the chart's figures are on their way: once its read has failed, the chart a later read brings in (Try again, or the
-  // chart's own refresh) comes with no close of its own, maybe long after, so focus stays where it is then
+  // chart's own refresh) comes with no close of its own, maybe long after, so focus stays where it is then. What's owed
+  // is the SLO page's (SloDetail's), not this section's: a close made with the browser gone on to another SLO's entry
+  // is paid to the chart of the page that settles, the one that opens a panel, whether the page keeps this section for
+  // that SLO (its budget already read) or draws it anew once that's in (UX, R5 answers 4)
   const location = useLocation()
-  const refocus = useRef<{ chart: string; on: Location; by: ClosedBy | null } | null>(null)
   const chartFailed = state.error != null
   useEffect(() => {
-    const owed = refocus.current
+    const owed = owedFocus.owed()
     if (owed == null) return
     if (chartFailed) {
-      refocus.current = null
+      owedFocus.drop()
       return
     }
     if (owed.on === location || panel) return
     const focused = document.activeElement
     if (focused && focused !== document.body) {
-      refocus.current = null
+      owedFocus.drop()
       return
     }
-    const el = chartElement(owed.chart)
+    const el = chartElement(panelChart)
     if (!el) return
-    refocus.current = null
+    owedFocus.drop()
     focusBack(el, owed.by)
   })
-  // Close and Esc put focus on the chart before they close the panel, and with a range on its way it goes back there once
-  // the chart is in, as after Zoom page to this. The chat opening closes the panel with the drill's own close, and puts
-  // focus in its question box. Esc or Close with the browser gone on to another page's entry the router has still to
+  // Close and Esc put focus on the chart before they close the docked panel (DockedPanel's dismiss): Esc from anywhere
+  // on the page, wherever focus was then, so a docked Esc moves focus even from outside the panel. With a range on its
+  // way, focus goes back there once the chart is in, as after Zoom page to this: owed only once the chart has it, so a
+  // docked close whose chart took no focus owes none. The sheet, a dialog, always has focus as it goes, and
+  // gives it back to the chart once it has gone (onCloseAutoFocus): the chart that's there then, or, with none, the one
+  // that comes in. The chat opening closes the panel with the drill's own close, and puts focus in its question box. Esc
+  // or Close with the browser gone on to another page's entry the router has still to
   // draw (another SLO's drill-down, a link or Back or Forward to it): the panel goes with its page, and the drill-down
   // that entry names is closed too, as its X will close it once drawn, so none opens as that page comes in, as the
   // chat's ways close it. A close never ends with a drill-down opening (UX, R4 answers 1 and R5 answers 2)
   const closeLinked = useLinkedDrillClose()
   const closePanel = useCallback(
     (by: ClosedBy) => {
-      if (openChart != null && document.activeElement === chartElement(openChart)) refocus.current = { chart: openChart, on: location, by }
+      if (openChart != null && (!docked || document.activeElement === chartElement(openChart))) owedFocus.owe(location, by)
       return close() || closeLinked()
     },
-    [openChart, location, close, chartElement, closeLinked],
+    [openChart, docked, location, close, chartElement, closeLinked, owedFocus],
   )
   // Escape with the panel held back, the URL naming it (its chart's figures on their way after the top bar's range has
   // moved, or as a link to it loads; its chart's read failed): the URL's hold takes the key, no panel drawn to take it,
@@ -750,9 +764,9 @@ function ChartsSection({
     const focused = document.activeElement
     const had = heldBack.current === true && (focused == null || focused === document.body)
     const closed = closePanel('escape')
-    if (closed && had) refocus.current = { chart: panelChart, on: location, by: 'escape' }
+    if (closed && had) owedFocus.owe(location, 'escape')
     return closed
-  }, [panelChart, location, closePanel])
+  }, [location, closePanel, owedFocus])
   useHeldDrillEscape(drill != null && panel == null ? escapeHeld : null)
 
   /** A pick on a chart opens that chart's panel on its whole buckets, or moves the open one there. */
@@ -881,7 +895,7 @@ function ChartsSection({
             onClose: closePanel,
             // With nothing to zoom to (the selection starts at now) the panel stays open, and focus where it is
             onZoom: () => {
-              if (drillState.zoom(panel.from, panel.to)) refocus.current = { chart: panel.chart, on: location, by: null }
+              if (drillState.zoom(panel.from, panel.to)) owedFocus.owe(location, null)
             },
             onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
             returnFocus: () => chartElement(panel.chart),
