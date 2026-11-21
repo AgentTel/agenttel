@@ -894,6 +894,12 @@ describe('the same panel in other cases', () => {
     await screen.findByText('Showing 4 of 4 · newest first · each opens its trace')
     expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })).toBeInTheDocument()
     expect(cells()).toEqual(['Errors · 4 · of 830 requests so far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so far'])
+    // Each cell's words wrap within it, a third of a phone's sheet, never running past its edge to be clipped there (UX,
+    // pass P retake rulings 2): the line under each value isn't held to one line
+    for (const detail of Array.from(panel().querySelectorAll('dl > div > dd + dd'))) {
+      expect(detail).not.toHaveClass('whitespace-nowrap')
+      expect(detail).toHaveClass('break-words')
+    }
     // The pin ends where the chart does
     expect(api.callsTo('GET /api/slos/:id/breakdown')[0]?.query.get('to')).toBe(iso(AS_OF))
     // The list stops at the chart's as_of too, and Open in Traces where the list does

@@ -26,12 +26,16 @@ import { FailedLine, PendingLine } from './parts'
 
 const DAY = 86_400_000
 
+/**
+ * One figure: its label, its value and the words under it ("of 539 requests so far"). The words wrap within the cell,
+ * a third of a phone's sheet, rather than run past its edge and clip (UX, pass P retake rulings 2).
+ */
 function Cell({ label, value, detail }: { label: ReactNode; value: string; detail: string }) {
   return (
     <div className="min-w-0 border-l border-line px-3 py-[9px] first:border-l-0 first:pl-4">
       <dt className="text-[11.5px] text-text-3">{label}</dt>
       <dd className="mt-px whitespace-nowrap text-base font-semibold tabular-nums text-text">{value}</dd>
-      <dd className="whitespace-nowrap text-[11px] text-text-3">{detail}</dd>
+      <dd className="break-words text-[11px] text-text-3">{detail}</dd>
     </div>
   )
 }
