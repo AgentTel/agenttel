@@ -1371,8 +1371,21 @@ export function TimeChart({
   }, [drawn, chart, option, start])
 
   if (!option) {
+    // A whole range with no data stays a figure, nothing on it to pick. On a chart a reader picks on, it's where focus
+    // goes back to as a panel on it closes (Esc, the X): it takes focus from a script, outside the Tab order, its ring
+    // the one the chart has (UX, pass P retake rulings 5)
     return (
-      <figure role="img" aria-label={`${label}: no data in this range`} className={cn('min-w-0', className)}>
+      <figure
+        role="img"
+        aria-label={`${label}: no data in this range`}
+        tabIndex={onSelect ? -1 : undefined}
+        data-empty-range={onSelect ? '' : undefined}
+        className={cn(
+          'min-w-0',
+          onSelect && 'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+          className,
+        )}
+      >
         <div className="flex items-center justify-center rounded-token-sm" style={{ ...EMPTY_HATCH, height }}>
           <span className="rounded-md bg-surface px-2 py-1 text-xs text-text-3">No data in this range</span>
         </div>

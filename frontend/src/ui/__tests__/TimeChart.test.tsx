@@ -468,6 +468,25 @@ describe('TimeChart', () => {
     expect(charts.options).toHaveLength(0)
   })
 
+  // A chart a reader picks on keeps a figure to take focus back to with no data in its range: outside the Tab order,
+  // nothing on it to pick, its ring the chart's on a key's focus (UX, pass P retake rulings 5)
+  it('with no data, a chart a reader picks on is a figure that takes focus from a script, outside the Tab order; one that picks nothing takes none', () => {
+    const empty = (onSelect?: () => void) => (
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: [] }]} from={at(0)} to={at(24)} bucketMs={H} onSelect={onSelect} />
+      </ThemeProvider>
+    )
+    const { rerender } = render(empty(vi.fn()))
+    const figure = screen.getByRole('img', { name: 'Errors: no data in this range' })
+    expect(figure).toHaveAttribute('tabindex', '-1')
+    expect(figure).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+    expect(screen.queryByRole('application')).toBeNull()
+    act(() => figure.focus())
+    expect(figure).toHaveFocus()
+    rerender(empty())
+    expect(screen.getByRole('img', { name: 'Errors: no data in this range' })).not.toHaveAttribute('tabindex')
+  })
+
   it('takes its colours from the tokens, and again when the theme flips', async () => {
     const style = document.createElement('style')
     style.dataset.testTokens = ''

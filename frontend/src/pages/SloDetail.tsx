@@ -670,8 +670,9 @@ function ChartsSection({
     [],
   )
   const panelCardRef = useMemo(() => cardRef(panelChart), [cardRef, panelChart])
+  // The chart a reader picks on, or, with no data in the range, the figure that says so in its place (it takes focus too)
   const chartElement = useCallback(
-    (chart: string) => panelCards.current.get(chart)?.querySelector<HTMLElement>('[role="application"]') ?? null,
+    (chart: string) => panelCards.current.get(chart)?.querySelector<HTMLElement>('[role="application"], [data-empty-range]') ?? null,
     [],
   )
   const openChart = panel?.chart

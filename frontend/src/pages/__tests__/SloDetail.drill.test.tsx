@@ -68,6 +68,11 @@ const series: SloSeries = {
   })),
 }
 
+const emptySeries: SloSeries = {
+  ...series,
+  buckets: series.buckets.map(b => ({ ...b, total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null })),
+}
+
 let budget: { data: SloBudgetInfo; isLoading: boolean; isError: boolean; refetch: () => void }
 // A test can hold back the SLO's own read, as on the wire: the page shows its loading state until the test lets it in
 const budgetWire = { held: false, reads: 0, listeners: new Set<() => void>() }
@@ -81,7 +86,7 @@ const seriesRefetch = vi.fn()
 // A test can hold back the series of a range, by its from, as a read still on the wire: the chart's card shows its
 // placeholder until the test lets it in. Or have the series come in again, the same figures: the page draws again.
 // Or have every read fail
-const seriesWire = { held: null as string | null, failing: false, reads: 0, listeners: new Set<() => void>() }
+const seriesWire = { held: null as string | null, failing: false, empty: false, reads: 0, listeners: new Set<() => void>() }
 function seriesRead(held: string | null) {
   seriesWire.held = held
   seriesWire.reads++
@@ -116,6 +121,8 @@ vi.mock('@/hooks/useSlos', () => ({
     const { held } = seriesWire
     if (seriesWire.failing) return { data: undefined, isLoading: false, error: new Error('Server error'), refetch: seriesRefetch, dataUpdatedAt: 0 }
     if (held != null && held === range.from) return { data: undefined, isLoading: true, error: null, refetch: seriesRefetch, dataUpdatedAt: 0 }
+    // A range with no data at all: every bucket with no requests, so no figures
+    if (seriesWire.empty) return { data: emptySeries, isLoading: false, error: null, refetch: seriesRefetch, dataUpdatedAt: AS_OF }
     return { data: series, isLoading: false, error: null, refetch: seriesRefetch, dataUpdatedAt: AS_OF }
   },
   useSloBudgetHistory: () => ({
@@ -291,6 +298,7 @@ beforeEach(() => {
   seriesRefetch.mockClear()
   seriesWire.held = null
   seriesWire.failing = false
+  seriesWire.empty = false
   budgetWire.held = false
   // The drill's own reads: the 15:00 bucket as its bar has it, unless a test says otherwise
   drillApi = stubApi()
@@ -526,6 +534,56 @@ describe('the SLO page’s drill-down', () => {
     expect(container.querySelector('.grid.lg\\:grid-cols-2')).not.toBeNull()
     expect(container.querySelectorAll('[data-band]')).toHaveLength(0)
     expect(seriesAsked).toHaveBeenLastCalledWith({ frozen: false })
+  })
+
+  // UX (pass P retake rulings 5): a whole range with no data stays a figure saying so, nothing on it to pick. A panel a
+  // link opened on it sends focus back to that figure as it closes, as the X and Esc send it to a chart, with the ring
+  // only after a key's close. The figure is outside the Tab order
+  describe('on a range with no data', () => {
+    // Behind the sheet, the page is hidden from the accessibility tree while it's open
+    const noData = () => screen.getByRole('img', { name: /^Errors of POST \/checkout availability.*: no data in this range$/, hidden: true })
+    const dock = () => screen.queryByRole('complementary', { name: /^Errors, / }) ?? screen.queryByRole('dialog', { name: /^Errors, / })
+
+    it.each([
+      ['Esc', 'docked beside the page', 1440, true],
+      ['Esc', 'a sheet', 900, true],
+      ['Enter on Close', 'docked beside the page', 1440, true],
+      ['a mouse click on Close', 'docked beside the page', 1440, false],
+      ['a mouse click on Close', 'a sheet', 900, false],
+    ] as [string, string, number, boolean][])('a link’s panel closed by %s (%s): focus on the figure that says so, the ring as the close came', async (how, _, width, ring) => {
+      viewport = width
+      seriesWire.empty = true
+      const user = userEvent.setup()
+      renderPage(drillUrl(local(15), local(15, 15)))
+      const panel = await waitFor(() => {
+        const found = dock()
+        expect(found).not.toBeNull()
+        return found as HTMLElement
+      })
+      expect(noData()).toHaveAttribute('tabindex', '-1')
+      expect(screen.queryByRole('application', { name: /^Errors of / })).toBeNull()
+      const focus = vi.spyOn(noData(), 'focus')
+      const close = within(panel).getByRole('button', { name: 'Close' })
+      if (how === 'Esc') await user.keyboard('{Escape}')
+      else if (how === 'Enter on Close') {
+        act(() => close.focus())
+        await user.keyboard('{Enter}')
+      } else await user.click(close)
+      await waitFor(() => expect(dock()).toBeNull())
+      expect(search().get('drill')).toBeNull()
+      await waitFor(() => expect(noData()).toHaveFocus())
+      expect(focus).toHaveBeenLastCalledWith({ focusVisible: ring })
+    })
+
+    it('the figure is outside the Tab order, and a chart that picks nothing has no figure to take focus', () => {
+      seriesWire.empty = true
+      renderPage()
+      expect(noData()).toHaveAttribute('tabindex', '-1')
+      // The other charts on the time axis take no focus: no panel opens on them
+      for (const other of [/^SLI of /, /^Burn rate of /]) {
+        expect(screen.getByRole('img', { name: other, hidden: true })).not.toHaveAttribute('tabindex')
+      }
+    })
   })
 
   it('Zoom page to this sets the page’s range to the selection and closes the panel', async () => {
