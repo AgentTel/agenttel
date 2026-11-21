@@ -2888,6 +2888,115 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
+        // UX (R5 answers 1, no change): where no panel was ever drawn on the page, Escape leaves focus where it is, and the
+        // page doesn't scroll: no focus() on the chart once the page is in. Focus on the sidebar's Services stands for
+        // wherever the person has put it; on the page, nothing focused, is where a link loading leaves it, where a chart
+        // owed focus would take it
+        const noPanelYet: [string, (width: number) => Promise<void> | void][] = [
+          [
+            'a link to the panel loading, the SLO’s own read on its way',
+            () => {
+              budgetWire.held = true
+              renderWithChat(link, { landsIn: LANDS_IN })
+            },
+          ],
+          [
+            'a link to the panel loading, the SLO in and its chart’s figures on their way',
+            () => {
+              seriesWire.held = 'now-24h'
+              renderWithChat(link, { landsIn: LANDS_IN })
+            },
+          ],
+          [
+            'a reload of the panel’s own entry, the SLO’s read on its way',
+            () => {
+              budgetWire.held = true
+              const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
+              renderWithChat(own, { landsIn: LANDS_IN, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+            },
+          ],
+          [
+            'Back from the SLO list to a link’s entry, the page’s code on its way',
+            async () => {
+              const { Page, codeIn } = lazySloPage()
+              renderWithChat(link, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span> })
+              await act(async () => goBack())
+              await landed()
+              pendingCode = codeIn
+            },
+          ],
+        ]
+        let pendingCode: (() => Promise<void>) | null = null
+        const focusedOn: [string, boolean][] = [
+          ['focus on the sidebar’s Services', true],
+          ['nothing focused', false],
+        ]
+        it.each(noPanelYet.flatMap(([how, start]) => focusedOn.flatMap(([on, services]) => widths.map(([where, width]) => [how, on, where, width, start, services] as const))))(
+          '%s, %s, then Escape (%s): no panel ever drawn there, so focus stays where it is and no chart is told focus once the page is in',
+          async (_, __, ___, width, start, onServices) => {
+            viewport = width
+            pendingCode = null
+            await start(width)
+            const services = screen.getByRole('link', { name: 'Services' })
+            if (onServices) act(() => services.focus())
+            else act(() => (document.activeElement as HTMLElement | null)?.blur())
+            const focused = document.activeElement
+            const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+            act(() => esc())
+            await landed()
+            expect(search().get('drill')).toBeNull()
+            if (pendingCode) await pendingCode()
+            act(() => letBudgetIn())
+            act(() => letSeriesIn())
+            await moment(250)
+            expect(errorsChart()).toBeInTheDocument()
+            expect(drillPanel()).toBeNull()
+            expect(document.activeElement).toBe(focused)
+            if (onServices) expect(services).toHaveFocus()
+            expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([])
+          },
+        )
+
+        // UX (R5 answers 3, no change): a reload of the panel's own entry whose chart's read fails: Escape goes back one
+        // entry, as its X does, because the entry's history.state says it's the panel's own, and that survives a reload.
+        // A link's entry, with no such mark, is taken out in place (below)
+        it.each(widths)(
+          'a reload of the panel’s own entry, its chart’s read failing, the page in (%s): Escape goes back one entry, and the chart read again opens no panel',
+          async (_, width) => {
+            viewport = width
+            seriesWire.failing = true
+            const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
+            renderWithChat(own, { landsIn: LANDS_IN, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+            expect(screen.getAllByRole('button', { name: 'Try again' })[0]).toBeInTheDocument()
+            await moment(250)
+            expect(drillPanel()).toBeNull()
+            expect(search().get('drill')).toBe('errors')
+            act(() => esc())
+            await landed()
+            expect(action()).toBe('POP')
+            expect(path()).toBe('/slos/slo-1')
+            expect(search().get('drill')).toBeNull()
+            expect(search().get('from')).toBe('now-24h')
+            seriesWire.failing = false
+            act(() => seriesAgain())
+            await moment(250)
+            expect(drillPanel()).toBeNull()
+          },
+        )
+
+        it.each(widths)(
+          'a link whose chart’s read failed, the page in (%s): Escape takes drill= out of the link’s entry in place',
+          async (_, width) => {
+            viewport = width
+            seriesWire.failing = true
+            renderWithChat(link, { landsIn: LANDS_IN })
+            expect(screen.getAllByRole('button', { name: 'Try again' })[0]).toBeInTheDocument()
+            await moment(250)
+            act(() => esc())
+            takenOutInPlace()
+          },
+        )
+
         // UX (R4 answers, 20 Nov): Escape means no drill-down once the page settles. With the panel drawn and the browser
         // gone on to another SLO's drill-down the router has still to draw, the panel takes the key and goes with its page,
         // and the drill that entry names closes too, as its X will close it once drawn: the chat's ways close it there
