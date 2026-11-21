@@ -1,12 +1,19 @@
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import { NOT_LOADED, TRY_AGAIN } from '@/lib/drillWords'
 import { cn } from '@/lib/utils'
+import { clickedBy, focusBack } from '../DrillPanel'
 
 /**
  * The pieces every section of a drill-down panel is built from. A section keeps its heading whatever it
  * has to show, so the panel's shape never changes: rows, one line when it has none, or the line that
  * says it failed, with Try again, in its own place.
  */
+
+/** A section's heading, which takes focus from Try again (FailedLine), outside the Tab order. */
+const SECTION_HEADING = cn(
+  '-mx-0.5 rounded-token-sm px-0.5 text-[13px] font-semibold text-text outline-none',
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent',
+)
 
 /**
  * A section: its heading, the span it covers, then what it found. Unnamed, so it isn't a landmark of its own
@@ -25,7 +32,10 @@ export function DrillSection({
 }) {
   return (
     <section aria-busy={busy || undefined} className="border-b border-line px-4 py-3 last:border-b-0">
-      <h3 className="text-[13px] font-semibold text-text">{title}</h3>
+      {/* Try again puts focus here, the section's place while it reads again: its ring as the panel's heading has it */}
+      <h3 tabIndex={-1} className={SECTION_HEADING}>
+        {title}
+      </h3>
       {description && <p className="mb-1.5 text-xs text-text-3">{description}</p>}
       {children}
     </section>
@@ -42,14 +52,33 @@ export function LimitLine({ children }: { children: ReactNode }) {
   return <p className="mb-2 mt-0.5 rounded-[7px] bg-surface-2 px-[9px] py-[7px] text-[12.5px] text-text-2">{children}</p>
 }
 
-/** A section that failed: "Couldn't load this. Try again", the others still showing. */
+/**
+ * Where focus goes from Try again, which goes as its section reads again: that section's heading, or, for the figures,
+ * which have none, the panel's. Either stays as the read comes in or fails again.
+ */
+function headingFor(button: HTMLElement): HTMLElement | null {
+  const panel = button.closest<HTMLElement>('aside, [role="dialog"]')
+  const section = button.closest('section')
+  if (section && (panel == null || panel.contains(section))) return section.querySelector<HTMLElement>('h3')
+  return panel?.querySelector<HTMLElement>('h2') ?? null
+}
+
+/**
+ * A section that failed: "Couldn't load this. Try again", the others still showing. Try again puts focus on that
+ * section's heading, with the ring only when it was pressed by a key (UX, pass P retake rulings 10), and the section reads
+ * again: the button goes, the heading stays, and nothing moves focus again as the read ends.
+ */
 export function FailedLine({ onRetry }: { onRetry: () => void }) {
+  const retry = (e: MouseEvent<HTMLButtonElement>) => {
+    focusBack(headingFor(e.currentTarget), clickedBy(e))
+    onRetry()
+  }
   return (
     <p className="text-[12.5px] text-text-2">
       {NOT_LOADED}{' '}
       <button
         type="button"
-        onClick={onRetry}
+        onClick={retry}
         className="font-medium text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
         {TRY_AGAIN}

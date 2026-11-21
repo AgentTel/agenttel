@@ -1706,6 +1706,76 @@ describe('busy or down: each section that can’t read says so in its own place'
   })
 })
 
+// UX (pass P retake rulings 10): Try again goes as its section reads again, so focus goes to that section's heading
+// (outside the Tab order), with the ring only when Try again was pressed by a key; it stays there as the read ends, in
+// or failed again, and nothing moves it a second time. The figures have no heading of their own: the panel's
+describe('Try again puts focus on its section’s heading', () => {
+  const from = at(12, 14, 30)
+  const heading = (name: string) => within(region(name)).getByRole('heading', { level: 3 })
+
+  it.each([
+    ['a mouse click', false],
+    ['Enter', true],
+    ['Space', true],
+  ] as [string, boolean][])('the list’s Try again by %s: its heading has focus, the ring as it was pressed, and keeps it as the list comes in', async (how, ring) => {
+    let fails = true
+    serveDrill(api, { [from]: { requests: () => (fails ? refused(404, 'Not found') : ok(requestPage())) } })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const list = await findRegion('The errors')
+    const again = await within(list).findByRole('button', { name: 'Try again' })
+    const title = heading('The errors')
+    expect(title).toHaveAttribute('tabindex', '-1')
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    fails = false
+    if (how === 'a mouse click') await user.click(again)
+    else {
+      act(() => again.focus())
+      focus.mockClear()
+      await user.keyboard(how === 'Enter' ? '{Enter}' : ' ')
+    }
+    expect(title).toHaveFocus()
+    expect(await within(list).findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(title).toHaveFocus()
+    // Told once, as it was pressed, and nothing since
+    expect(focus.mock.calls.filter((_, i) => focus.mock.contexts[i] === title)).toEqual([[{ focusVisible: ring }]])
+    // (a mouse press puts focus on the button itself first, as a browser does)
+    expect(focus.mock.contexts.filter(c => c !== title && c !== again)).toEqual([])
+  })
+
+  it('What the agents did’s Try again, its read failing again: its heading keeps focus, and the new Try again takes none', async () => {
+    serveDrill(api, { [from]: { activity: () => refused(400, 'Bad range') } })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const agents = await findRegion('What the agents did')
+    await user.click(await within(agents).findByRole('button', { name: 'Try again' }))
+    const title = heading('What the agents did')
+    expect(title).toHaveFocus()
+    expect(await within(agents).findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(title).toHaveFocus()
+  })
+
+  it('the figures’ Try again, with no heading of their own: the panel’s heading has focus, and keeps it as they come in', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let down = true
+    serveDrill(api, { [from]: { breakdown: () => (down ? failed(503, 'The telemetry store is not answering') : ok(breakdown())) } })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    open({ from, to: from + Q })
+    await act(() => vi.advanceTimersByTimeAsync(3_000))
+    await waitFor(() => expect(within(panel()).getAllByText("Couldn't load this.").length).toBeGreaterThan(1))
+    // The figures' line is the first, above every section
+    const figuresAgain = within(panel()).getAllByRole('button', { name: 'Try again' })[0]!
+    expect(figuresAgain.closest('section')).toBeNull()
+    down = false
+    await user.click(figuresAgain)
+    const title = within(panel()).getByRole('heading', { level: 2 })
+    expect(title).toHaveFocus()
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests'))
+    expect(title).toHaveFocus()
+  })
+})
+
 describe('Open in Traces, whatever the list’s read is doing', () => {
   const from = at(12, 14, 30)
   const to = from + Q
