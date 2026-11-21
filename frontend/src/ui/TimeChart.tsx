@@ -259,16 +259,26 @@ function splitRuns(points: Pt[], maxStep: number): Pt[][] {
 }
 
 /**
- * Where no series has data: between points more than `maxStep` apart, and before the
- * first or after the last point when the range starts or ends without data.
+ * Where no series has data: between points more than `maxStep` apart, and before the first or after the last point
+ * when the range starts or ends without data. A point stands for its bucket, from its time to `bucketMs` after it, so a
+ * gap starts where the bucket before it ends, not at that bucket's point: a bucket with data is never hatched, a lone
+ * one between two gaps neither (gaps are gaps, run C S1). With no bucket size, a point is an instant.
  */
-export function gapRanges(times: number[], from: number, to: number, maxStep: number): [number, number][] {
-  const anchors = [from, ...times.map(t => Math.min(Math.max(t, from), to)).sort((a, b) => a - b), to]
+export function gapRanges(times: number[], from: number, to: number, maxStep: number, bucketMs = 0): [number, number][] {
+  const sorted = [...times].sort((a, b) => a - b)
+  // Each edge: where data stops or starts. The range's start and end are both; a point starts its bucket and ends it
+  const anchors: { at: number; end: number }[] = [
+    { at: from, end: from },
+    ...sorted.map(t => ({ at: Math.min(Math.max(t, from), to), end: Math.min(Math.max(t + Math.max(bucketMs, 0), from), to) })),
+    { at: to, end: to },
+  ]
   const gaps: [number, number][] = []
   for (let i = 1; i < anchors.length; i++) {
-    const a = anchors[i - 1] as number
-    const b = anchors[i] as number
-    if (b - a > maxStep) gaps.push([a, b])
+    const a = anchors[i - 1] as { at: number; end: number }
+    const b = anchors[i] as { at: number; end: number }
+    // Points as far apart as they were before: only where they're wider apart than that does the hatch go, from the
+    // end of the bucket before to the start of the one after
+    if (b.at - a.at > maxStep && b.at > a.end) gaps.push([a.end, b.at])
   }
   return gaps
 }
@@ -489,7 +499,7 @@ export function buildTimeChartOption(
   const anchor =
     series.find(s => s.type === 'line' && Array.isArray(s.data) && s.data.length > 0) ?? series[0]
   if (anchor) {
-    const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep)
+    const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs)
     const range = to - from
     anchor.markArea = {
       silent: true,

@@ -149,14 +149,83 @@ describe('buildTimeChartOption', () => {
       to: at(12),
       series: [{ name: 'p99', points: points([0, 1, 2, 3, 6, 7, 8]) }],
     })
+    // Each gap from where the bucket before it ends, its point plus a bucket, to the next point
     expect(areas(option)).toEqual([
       [at(-5), at(0)],
-      [at(3), at(6)],
-      [at(8), at(12)],
+      [at(4), at(6)],
+      [at(9), at(12)],
     ])
     expect(option.series[0].markArea.silent).toBe(true)
     expect(option.series[0].markArea.itemStyle.color).toMatchObject({ repeat: 'repeat' })
     expect(option.series[0].markArea.itemStyle.color.image).toMatch(/^data:image\/svg\+xml/)
+  })
+
+  // Gaps are gaps (run C S1): a bucket with data is never hatched. Pass P's F18 had the hatch run unbroken from 15:45
+  // to 16:45 over 16:15, which had data: each gap was drawn from the point before it, so over that point's own bucket
+  it('never hatches a lone bucket with data between two gaps, nor the bucket before a gap', () => {
+    const option = build({ series: [{ name: 'p99', points: points([...range(0, 3), 6, ...range(9, 23)]) }] })
+    expect(areas(option)).toEqual([
+      [at(4), at(6)],
+      [at(7), at(9)],
+    ])
+    // The lone point is a dot, between the two gaps, in neither
+    expect(byId(option, 's0:points').data).toEqual([[at(6), 99.5]])
+  })
+
+  it('pass P’s F18: quarter hours with data at 15:45, 16:15 and 16:45 hatch 16:00 and 16:30 alone', () => {
+    const Q = 15 * 60_000
+    const t = (h: number, m: number) => Date.UTC(2026, 10, 16, h, m)
+    const option = buildTimeChartOption(
+      {
+        from: t(15, 0),
+        to: t(17, 30),
+        bucketMs: Q,
+        now: t(18, 0),
+        series: [{ name: 'Errors', points: [t(15, 0), t(15, 15), t(15, 30), t(15, 45), t(16, 15), t(16, 45), t(17, 0), t(17, 15)].map(x => [x, 1] as ChartPoint) }],
+      },
+      PALETTE,
+    )
+    expect(areas(option)).toEqual([
+      [t(16, 0), t(16, 15)],
+      [t(16, 30), t(16, 45)],
+    ])
+  })
+
+  it('at the range’s edges: a gap runs to the first point and from the last bucket’s end', () => {
+    // Two buckets missing at each end: from the start to the first point, and from the end of the last bucket to the end
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(2, 21)) }] }))).toEqual([
+      [at(0), at(2)],
+      [at(22), at(24)],
+    ])
+    // One missing at each end: at the start, within 1.5 buckets of it, nothing, as before; at the end, that bucket
+    // alone, where the hatch ran over the last bucket with data too
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(1, 22)) }] }))).toEqual([[at(23), at(24)]])
+    // The last bucket still filling up runs past the range's end: no gap after it
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.5), now: at(23.5) }))).toEqual([])
+  })
+
+  it('day buckets across the end of summer time, a lone day with data between empty ones: the days with data never hatched', () => {
+    const D = (day: number) => Date.UTC(2026, 9, day)
+    const option = buildTimeChartOption(
+      {
+        from: D(20),
+        to: D(30),
+        bucketMs: DAY_MS,
+        now: D(31),
+        series: [{ name: 'Errors', points: [20, 21, 23, 25, 27, 28, 29].map(day => [D(day), 1] as ChartPoint) }],
+      },
+      PALETTE,
+    )
+    expect(areas(option)).toEqual([
+      [D(22), D(23)],
+      [D(24), D(25)],
+      [D(26), D(27)],
+    ])
+  })
+
+  it('a chart of readings keeps its readings as instants: a gap runs from one to the next', () => {
+    expect(gapRanges([at(0), at(3)], at(0), at(3), 1.5 * H)).toEqual([[at(0), at(3)]])
+    expect(gapRanges([at(0), at(3)], at(0), at(3), 1.5 * H, H)).toEqual([[at(1), at(3)]])
   })
 
   it('hatches nothing when the data covers the range', () => {
