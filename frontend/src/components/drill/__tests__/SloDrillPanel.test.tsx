@@ -1978,6 +1978,91 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  // UX (pass P retake rulings 1): a person's freeze rows read their label alone in every case, whether or not they name
+  // an SLO, by hand or through the chat's tools. The description by hand ("Manual freeze: checkout by admin") only says
+  // the service and the person again; the person's words, the note by hand or the reason given to a tool, stay in the
+  // row's input, not shown. The agent's own freeze keeps its words
+  it('a person’s freeze and lift, by hand or through the chat’s tools, read their label alone, naming an SLO or none, their words not shown; the agent’s freeze keeps its words', async () => {
+    const from = at(12, 15)
+    const byHand = { agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'admin', actor_label: 'admin' }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        activity: [
+          // A freeze by hand (api/error_budget.py, manual_freeze): it names no SLO
+          auditRow('hand-freeze', at(12, 15, 2), {
+            ...byHand,
+            action_type: 'enforce_deployment_freeze',
+            action_label: 'Recorded a freeze',
+            description: 'Manual freeze: checkout by admin',
+            input_data: { note: 'holding deploys for the release' },
+          }),
+          // One from before the tool raised the name, and one naming an SLO all the same
+          auditRow('hand-freeze-old', at(12, 15, 4), {
+            ...byHand,
+            action_type: 'enforce_deploy_freeze',
+            action_label: 'Recorded a freeze',
+            description: 'Manual freeze: checkout by admin',
+            input_data: { note: null, slo_id: paymentsSlo.id },
+          }),
+          // Its lift by hand, naming none, then one naming the SLO its freeze named
+          auditRow('hand-unfreeze', at(12, 15, 6), {
+            ...byHand,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by admin',
+            input_data: { note: 'release is out' },
+          }),
+          auditRow('hand-unfreeze-named', at(12, 15, 8), {
+            ...byHand,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by admin',
+            input_data: { note: null, slo_id: paymentsSlo.id },
+          }),
+          // A freeze and a lift a person asked for through the chat's tools, run at once under a policy that lets them
+          // (platform/actions.py): the person's own rows, the reason they gave in the tool's words and in its input
+          auditRow('tool-freeze', at(12, 15, 9), {
+            ...byHand,
+            action_type: 'enforce_deployment_freeze',
+            action_label: 'Recorded a freeze',
+            description: 'Enforce deploy freeze on checkout: holding for the release',
+            input_data: { service: 'checkout', reason: 'holding for the release', slo_id: paymentsSlo.id },
+            output_data: { success: true, message: 'Deploy freeze enforced on checkout' },
+          }),
+          auditRow('tool-unfreeze', at(12, 15, 9, 30), {
+            ...byHand,
+            action_type: 'lift_deploy_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Lift deploy freeze on checkout: release is out',
+            input_data: { service: 'checkout', reason: 'release is out', slo_id: paymentsSlo.id },
+            output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
+          }),
+          auditRow('agent-freeze', at(12, 15, 10), {
+            agent_id: 'error-budget-agent',
+            action_type: 'enforce_deployment_freeze',
+            actor_label: 'Error Budget agent',
+            action_label: 'Recorded a freeze',
+            description: 'checkout is frozen while its budget recovers',
+            input_data: { service: 'checkout', slo_id: paymentsSlo.id },
+          }),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/frozen while its budget recovers/)
+    expect(timedRows('What the agents did')).toEqual([
+      '15:02 | admin · Recorded a freeze',
+      '15:04 | admin · Recorded a freeze',
+      '15:06 | admin · Lifted a freeze',
+      '15:08 | admin · Lifted a freeze',
+      '15:09 | admin · Recorded a freeze',
+      '15:09 | admin · Lifted a freeze',
+      '15:10 | Error Budget agent · Recorded a freeze: checkout is frozen while its budget recovers',
+    ])
+    expect(screen.queryByText(/holding deploys|holding for the release|release is out|Manual|deploy freeze on/)).not.toBeInTheDocument()
+  })
+
   it('What changed with a correction and no deploys says so above the correction', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, { [from]: { breakdown: breakdown(), corrections: [OUTAGE_CORRECTION] } })
@@ -2073,7 +2158,7 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  it('the agent’s own lift, done, recorded, refused or lifting nothing, and a lift by hand that names its freeze’s SLO read their label alone; other lifts keep their words', async () => {
+  it('the agent’s own lift, done, recorded, refused or lifting nothing, and a person’s lift by hand, naming its freeze’s SLO or none, read their label alone; other lifts keep their words', async () => {
     const from = at(12, 14, 30)
     const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
     // The budget the agent's own lift was decided on, naming the SLO its freeze named (error_budget/agent.py, _lift)
@@ -2119,7 +2204,8 @@ describe('agents and changes, at their edges', () => {
             output_data: { result: 'The action failed' },
           }),
           // A person's lift by hand (api/error_budget.py, manual_unfreeze), naming no SLO: from before lifts by hand named
-          // their freeze's, or of a freeze that named none, it's on each SLO's panel of the service
+          // their freeze's, or of a freeze that named none, it's on each SLO's panel of the service, and reads its label
+          // alone all the same: its description only says the service and the person again
           auditRow('hand-lift', at(12, 14, 50), {
             agent_id: 'error-budget-agent',
             actor_kind: 'person',
@@ -2208,7 +2294,7 @@ describe('agents and changes, at their edges', () => {
       '14:35 | Error Budget agent · Would have lifted a freeze',
       '14:40 | Error Budget agent · Tried to lift a freeze',
       '14:45 | Error Budget agent · Tried to lift a freeze: Lift the deployment freeze on checkout?',
-      '14:50 | sam · Lifted a freeze: Manual unfreeze: checkout by sam',
+      '14:50 | sam · Lifted a freeze',
       '14:52 | sam · Lifted a freeze',
       '14:55 | Error Budget agent · Asked to lift a freeze: Lift the deployment freeze on checkout?',
       '15:05 | Error Budget agent · Lifted a freeze: Override freeze for checkout',
@@ -2218,7 +2304,7 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  it('a lift that names its freeze’s SLO, an override’s run, one asked for through a tool or the run of the agent’s ask, is on that SLO’s panel alone, in its own words', async () => {
+  it('a lift that names its freeze’s SLO, an override’s run, one asked for through a tool or the run of the agent’s ask, is on that SLO’s panel alone, in its own words, a person’s own by its label alone', async () => {
     const from = at(12, 14, 30)
     const budgetAgent = { agent_id: 'error-budget-agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent' }
     const lifted = { service: 'checkout', freeze_active: false, freeze_duration_started: iso(at(12, 13)) }
@@ -2243,7 +2329,8 @@ describe('agents and changes, at their edges', () => {
         input_data: { service: 'checkout', reason: 'Release train', slo_id: slo },
         output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
       }),
-      // The same, run at once under a policy that lets it: the person's own row
+      // The same, run at once under a policy that lets it: the person's own row, which reads its label alone, as every
+      // freeze row of a person's does (UX, pass P retake rulings 1)
       auditRow(`tool-by-${slo}`, at(12, 15, minute + 2), {
         agent_id: 'error-budget-agent',
         actor_kind: 'person',
@@ -2277,7 +2364,7 @@ describe('agents and changes, at their edges', () => {
     expect(timedRows('What the agents did')).toEqual([
       '15:05 | Error Budget agent · Lifted a freeze: Override freeze for checkout',
       '15:06 | Error Budget agent · Lifted a freeze: Lift deploy freeze on checkout: Release train',
-      '15:07 | sam · Lifted a freeze: Lift deploy freeze on checkout: Release train',
+      '15:07 | sam · Lifted a freeze',
       '15:08 | Error Budget agent · Lifted the deployment freeze on checkout: approved by priya.',
     ])
   })

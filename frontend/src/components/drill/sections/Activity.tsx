@@ -54,11 +54,19 @@ function ownLift(entry: AuditEntryInfo): boolean {
 }
 
 /**
- * Of the rows of a lift, a person's by hand (api/error_budget.py, manual_unfreeze) that names its freeze's SLO, as it
- * does where the freeze named one: done, by a person, and not their decision on a request.
+ * The action types of a freeze's rows: a freeze recorded (enforce_deploy_freeze from before the tool raised the name),
+ * or a freeze lifted, by hand (lift_deployment_freeze) or through the chat's tool (lift_deploy_freeze).
  */
-function handLift(entry: AuditEntryInfo): boolean {
-  return entry.actor_kind === 'person' && entry.outcome === 'executed' && !isDecision(entry) && typeof entry.input_data?.slo_id === 'string'
+const FREEZE_ROWS = new Set(['enforce_deployment_freeze', 'enforce_deploy_freeze', 'lift_deployment_freeze', 'lift_deploy_freeze'])
+
+/**
+ * Of a freeze's rows, a person's own: done, by a person, and not their decision on a request. By hand (api/error_budget.py,
+ * manual_freeze and manual_unfreeze), or asked for through the chat's tools and run at once (platform/actions.py, the row
+ * the person's). Whether or not it names its freeze's SLO: one that names none is a freeze made by hand, its lift, or a
+ * lift from before lifts by hand named their freeze's. A lift a person approved names them in its own words (auditLabel).
+ */
+function byHand(entry: AuditEntryInfo): boolean {
+  return entry.actor_kind === 'person' && entry.outcome === 'executed' && !isDecision(entry) && FREEZE_ROWS.has(entry.action_type)
 }
 
 /**
@@ -67,10 +75,11 @@ function handLift(entry: AuditEntryInfo): boolean {
  * created, by the gate or by accepting a proposal, which the row names, so it's on that SLO's panel alone ("Created an
  * SLO", "Accepted an SLO proposal"). A create that names no SLO made none (refused, failed or only recorded), and keeps
  * the description that says which; so does an accept from before accepts named their SLO, which is on each SLO's
- * panel of the service. A person's lift by hand that names its freeze's SLO (handLift), so it's on that SLO's panel
- * alone, reads "sam · Lifted a freeze": its description ("Manual unfreeze: checkout by sam") only says the label and
- * the person again. One that names no SLO, from before lifts by hand named their freeze's or of a freeze that named
- * none, keeps its description and is on each SLO's panel of the service, as such an accept is. The agent's own lift
+ * panel of the service. A person's own freeze or lift (byHand) reads its label alone, "sam · Recorded a freeze", "sam ·
+ * Lifted a freeze", by hand or through the chat's tools, whether or not it names its freeze's SLO (UX, pass P retake
+ * rulings 1: in every case): a description by hand ("Manual freeze: checkout by sam", "Manual unfreeze: checkout by
+ * sam") only says the service and the person again, and the person's words, the note by hand or the reason given to a
+ * tool ("Lift deploy freeze on checkout: release is out"), stay in its input, not shown. The agent's own lift
  * (ownLift), done, only recorded, refused or lifting nothing, reads "Lifted a freeze" ("Would have lifted a freeze",
  * "Tried to lift a freeze"): its notice's "Its budget is back to 18.4% left." follows a title naming the service in
  * the bell, but here reads as this SLO's, though it's the service's least budget left, and the SLO the row names, its
@@ -78,7 +87,8 @@ function handLift(entry: AuditEntryInfo): boolean {
  */
 function saidByLabel(entry: AuditEntryInfo): boolean {
   if (CREATE_ROWS.has(entry.action_type)) return typeof entry.input_data?.slo_id === 'string'
-  if (entry.action_type === 'lift_deployment_freeze') return ownLift(entry) || handLift(entry)
+  if (byHand(entry)) return true
+  if (entry.action_type === 'lift_deployment_freeze') return ownLift(entry)
   return CLOSE_ROWS.has(entry.action_type) && entry.outcome === 'skipped'
 }
 
