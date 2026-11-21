@@ -4132,6 +4132,69 @@ describe('a bucket past local midnight, by one helper', () => {
   })
 
   /**
+   * A section's span of a day or more names the date at both ends, never "00:00 to 00:00" (UX, pass P retake rulings 4):
+   * pass P's F03, London's day bucket of 25 Oct, whose hour before starts at local midnight, 25 hours before its end at
+   * the next; and a range of hours from 01:00 to midnight, whose hour before makes a whole day, in UTC and Kolkata. The
+   * agents line was dated already. A range from 02:00 keeps the short form: its span is under a day (Run S, 7)
+   */
+  describe('a span of a day or more in What changed', () => {
+    const chart = (step: number) =>
+      chartSeries({ from: iso(Date.UTC(2026, 9, 1)), step_seconds: step, resolution_seconds: Math.min(step, 3600), as_of: iso(Date.UTC(2026, 11, 1)), buckets: [] })
+    /** The agents line, What changed's line and its line on deploys, over [from, to) of a chart of `step` seconds. */
+    const spans = async (step: number, from: number, to: number) => {
+      serveDrill(api, { [from]: { breakdown: breakdown({ from: iso(from), to: iso(to) }) } })
+      open({ series: chart(step), from, to })
+      const changes = await findRegion('What changed')
+      const deploys = await within(changes).findByText(/^No deploys /)
+      await findRegion('What the agents did')
+      return [describedAs('What the agents did'), describedAs('What changed'), deploys.textContent]
+    }
+
+    describe('in Europe/London', () => {
+      inZone('Europe/London')
+
+      it('dates both ends of the day bucket of 25 Oct’s hour before and the bucket, local midnight to local midnight across the end of summer time', async () => {
+        expect(await spans(86_400, Date.UTC(2026, 9, 25), Date.UTC(2026, 9, 26))).toEqual([
+          '25\u00a0Oct\u00a001:00 to 26\u00a0Oct\u00a001:00 · this bucket and the hour after',
+          '25\u00a0Oct\u00a000:00 to 26\u00a0Oct\u00a000:00 · the hour before and this bucket',
+          'No deploys from 25\u00a0Oct\u00a000:00 to 26\u00a0Oct\u00a000:00.',
+        ])
+      })
+    })
+
+    describe('in UTC', () => {
+      inZone('UTC')
+
+      it('dates both ends of a range from 01:00 to midnight with its hour before; from 02:00, under a day, keeps the short form', async () => {
+        expect(await spans(3600, Date.UTC(2026, 10, 12, 1), Date.UTC(2026, 10, 13))).toEqual([
+          '12\u00a0Nov\u00a001:00 to 13\u00a0Nov\u00a001:00 · this range and the hour after',
+          '12\u00a0Nov\u00a000:00 to 13\u00a0Nov\u00a000:00 · the hour before and this range',
+          'No deploys from 12\u00a0Nov\u00a000:00 to 13\u00a0Nov\u00a000:00.',
+        ])
+      })
+
+      it('keeps the short form for a range from 02:00 to midnight, its hour before under a day', async () => {
+        expect((await spans(3600, Date.UTC(2026, 10, 12, 2), Date.UTC(2026, 10, 13))).slice(1)).toEqual([
+          '01:00 to 00:00 · the hour before and this range',
+          'No deploys from 01:00 to 00:00.',
+        ])
+      })
+    })
+
+    describe('in Asia/Kolkata', () => {
+      inZone('Asia/Kolkata')
+
+      it('dates both ends of a range from 01:00 to midnight with its hour before', async () => {
+        expect(await spans(3600, Date.UTC(2026, 10, 11, 19, 30), Date.UTC(2026, 10, 12, 18, 30))).toEqual([
+          '12\u00a0Nov\u00a001:00 to 13\u00a0Nov\u00a001:00 · this range and the hour after',
+          '12\u00a0Nov\u00a000:00 to 13\u00a0Nov\u00a000:00 · the hour before and this range',
+          'No deploys from 12\u00a0Nov\u00a000:00 to 13\u00a0Nov\u00a000:00.',
+        ])
+      })
+    })
+  })
+
+  /**
    * A correction in What changed is a span too: its row's time is its start, and the end after "until" is dated
    * against that start, not against the selection's day. Built from the reader's own days, in whatever zone the tests
    * run: no clocks change between 10 and 13 Nov in the zones the gates use.

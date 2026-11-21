@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { SloInfo } from '@/api/client'
 import { LATENCY_PRECISION, thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText, dateText, spanEnds } from '@/lib/drill'
+import { clockText, dateText } from '@/lib/drill'
 import {
   BURN_CELL,
   SLI_CELL,
@@ -21,7 +21,7 @@ import {
 import { formatBurn, formatObjective, formatPercent, formatSloTarget, formatWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Coverage } from '@/ui'
-import { dayEnds, spansDays, wholeDays } from '@/ui/timeBuckets'
+import { clockEnds, dayEnds, spansDays, wholeDays } from '@/ui/timeBuckets'
 import { FailedLine, PendingLine } from './parts'
 
 const DAY = 86_400_000
@@ -124,9 +124,10 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const most = tied ? null : topDays ? mostOn(topDays, count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
   // The two ends by their days where the bars run from a local midnight to one, as they're named, so the right one is
   // the last day, not the midnight after it (dayEnds): "14 Aug" and "11 Nov" for a range to 12 Nov 00:00. By their
-  // times otherwise
+  // times otherwise, as the strip's ends always were (Run S, 3 and 4): a day By hour from midnight reads "00:00" and
+  // "00:00" under its bars, where a section's span of a day names its dates (spanEnds)
   const stripDays = days ? dayEnds(first, ownEnd(lastBar)) : null
-  const [startText, endText] = stripDays ? [dateText(stripDays[0]), dateText(stripDays[1])] : spanEnds(first, last)
+  const [startText, endText] = stripDays ? [dateText(stripDays[0]), dateText(stripDays[1])] : clockEnds(first, last, 'HH:mm', { clockOnly: true })
   // A bar width with no approved words leaves its place empty, the busiest bar still on the right
   const heading = byTimeHeading(b.by_time.bar_seconds)
 
