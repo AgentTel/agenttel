@@ -487,6 +487,64 @@ describe('DrillPanel, focus back on the chart as the close came', () => {
   })
 })
 
+// Pass P retake rulings 9: a panel a link opened gave focus to its chart instead of its heading, in pass P's dark set,
+// shot at 1440 px with full-page screenshots. Chromium, taking one, gives the page a window 1 px wide for a moment: the
+// docked panel became a sheet and docked again. The race: the panel changing form as the window crosses where it docks
+// (that, or a window widened or narrowed), the dialog gave focus back to the chart a moment after it had gone, after the
+// docked panel had put it on its heading; the docked panel going sent it to the chart too. Changing form isn't a close:
+// focus stays in the panel, on the new form's heading, and the chart is told nothing
+describe('DrillPanel, changing form as the window crosses where it docks', () => {
+  /** Settles the dialog's own moves, which come a moment after it opens or goes. */
+  const moment = () => act(() => new Promise(resolve => setTimeout(resolve, 30)))
+
+  it('a sheet with focus on its heading becomes the docked panel: focus on the docked panel’s heading, the chart told nothing', async () => {
+    const { chart, rerender, Page } = setup({ docked: false })
+    await screen.findByRole('dialog')
+    await moment()
+    expect(screen.getByRole('heading', { level: 2 })).toHaveFocus()
+    const focus = vi.spyOn(chart, 'focus')
+    rerender(<Page docked />)
+    await moment()
+    const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:30 – 14:45' })
+    expect(within(panel).getByRole('heading', { level: 2 })).toHaveFocus()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('the docked panel with focus in it becomes a sheet: focus on the sheet’s heading, the chart told nothing on the way', async () => {
+    const { chart, rerender, Page } = setup()
+    const later = screen.getByRole('button', { name: 'Later' })
+    act(() => later.focus())
+    const focus = vi.spyOn(chart, 'focus')
+    rerender(<Page docked={false} />)
+    const dialog = await screen.findByRole('dialog')
+    await moment()
+    expect(within(dialog).getByRole('heading', { level: 2 })).toHaveFocus()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('docked, a sheet for a moment, then docked again, as a full-page screenshot in Chromium makes it: focus back on the docked panel’s heading, the chart told nothing', async () => {
+    const { chart, rerender, Page } = setup()
+    const docked = () => screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:30 – 14:45' })
+    await waitFor(() => expect(within(docked()).getByRole('heading', { level: 2 })).toHaveFocus())
+    const focus = vi.spyOn(chart, 'focus')
+    rerender(<Page docked={false} />)
+    await screen.findByRole('dialog')
+    rerender(<Page docked />)
+    await moment()
+    await moment()
+    expect(within(docked()).getByRole('heading', { level: 2 })).toHaveFocus()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('what stays: the sheet closed another way (Back), with focus inside, gives focus back to the chart a moment after', async () => {
+    const { chart, close } = setup({ docked: false })
+    await screen.findByRole('dialog')
+    await moment()
+    close()
+    await waitFor(() => expect(chart).toHaveFocus())
+  })
+})
+
 describe('DrillPanel and the toasts', () => {
   // "Link copied" comes up at the window's bottom right, where the panel's footer is: under the pointer that just
   // clicked Copy link, pausing there while hovered and over the footer's buttons. The panel keeps it clear.

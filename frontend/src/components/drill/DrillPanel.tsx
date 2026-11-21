@@ -109,8 +109,23 @@ export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
  * a dialog is on a phone. Esc closes it and puts focus back on the chart.
  */
 export function DrillPanel(props: DrillPanelProps) {
-  return props.docked ? <DockedPanel {...props} /> : <SheetPanel {...props} />
+  // Whether the panel itself is going, or only its form changes as the window widens or narrows past where it docks (a
+  // sheet becomes the docked panel, or the other way; Chromium taking a full-page screenshot gives the page a window 1 px
+  // wide for a moment, and the docked panel is a sheet for that moment): that's not a close, and focus stays in the
+  // panel, on the new form's heading. Set as the panel goes, before the form in it hears it is going (React lets go of a parent's layout
+  // effects before its children's)
+  const going = useRef(false)
+  useLayoutEffect(() => {
+    going.current = false
+    return () => {
+      going.current = true
+    }
+  }, [])
+  return props.docked ? <DockedPanel {...props} going={going} /> : <SheetPanel {...props} going={going} />
 }
+
+/** The panel's form, told whether the panel itself is going (DrillPanel). */
+type FormProps = DrillPanelProps & { going: { readonly current: boolean } }
 
 /**
  * "· in progress" after the heading's time, as a length is after it ("· 45 min"): the dot and both words kept together
@@ -123,8 +138,8 @@ function panelLabel({ chart, when, inProgress }: DrillPanelProps): string {
   return `${chart}, ${when}${inProgress ? ` ${IN_PROGRESS_AFTER}` : ''}`
 }
 
-function DockedPanel(props: DrillPanelProps) {
-  const { onClose, returnFocus, handedOff, heldBack } = props
+function DockedPanel(props: FormProps) {
+  const { onClose, returnFocus, handedOff, heldBack, going } = props
   const panel = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const back = useRef(returnFocus)
@@ -172,18 +187,20 @@ function DockedPanel(props: DrillPanelProps) {
 
   // Closed another way (Back) with focus inside: focus goes back to the chart, not to the page's top; closed by the
   // chat opening, it's the chat's. A layout effect, so the panel is still in the page when this runs. Whether it had
-  // focus is kept for the page, in case it's only held back
+  // focus is kept for the page, in case it's only held back, and for the sheet it becomes as the window narrows, which
+  // takes focus on its heading: no stop on the chart on the way there
   useLayoutEffect(() => {
     const el = panel.current
     const latest = back
     const chat = handedOff
     const held = heldBack
+    const leaving = going
     return () => {
       const had = !!el?.contains(document.activeElement)
       held.current = had
-      if (!chat.current && had) focusBack(latest.current(), null)
+      if (!chat.current && had && leaving.current) focusBack(latest.current(), null)
     }
-  }, [handedOff, heldBack])
+  }, [handedOff, heldBack, going])
 
   return (
     <aside
@@ -200,7 +217,7 @@ function DockedPanel(props: DrillPanelProps) {
   )
 }
 
-function SheetPanel(props: DrillPanelProps) {
+function SheetPanel(props: FormProps) {
   const { onClose, returnFocus, handedOff, heldBack } = props
   const heading = useRef<HTMLHeadingElement>(null)
   const swipe = useRef<{ id: number; y: number } | null>(null)
@@ -253,7 +270,11 @@ function SheetPanel(props: DrillPanelProps) {
           }}
           onCloseAutoFocus={e => {
             e.preventDefault()
-            // Back on the chart, unless the chat opening closed it: focus is in its question box
+            // Back on the chart, unless the chat opening closed it: focus is in its question box. The dialog gives focus
+            // back a moment after it has gone: anything that has placed focus since keeps it, the docked panel's heading
+            // as the window widened past where it docks, or the page paying a close's focus to its chart
+            const focused = document.activeElement
+            if (focused != null && focused !== document.body) return
             if (!handedOff.current) focusBack(returnFocus(), closedBy.current)
           }}
           className="fixed inset-x-0 bottom-0 z-50 flex h-[90dvh] flex-col overflow-hidden rounded-t-2xl border border-line bg-surface pb-[env(safe-area-inset-bottom)] text-text shadow-pop focus:outline-none"
