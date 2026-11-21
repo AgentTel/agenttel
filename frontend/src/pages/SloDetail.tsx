@@ -742,13 +742,15 @@ function ChartsSection({
   // the page), focus goes back to the chart once that's in, as the X sends it there, with the ring: a key's close (UX,
   // R4 answers 3). Focus put somewhere else before the key stays there, as the panel drawn again would leave it; and as
   // for the X, the page waits for the chart only while its figures are on their way (see above): focus somewhere else
-  // as the page next draws stays there, and a read that has failed is owed nothing
+  // as the page next draws stays there, and a read that has failed is owed nothing. An Escape that closes nothing (the
+  // browser gone on to another page's entry that names no drill-down) owes nothing either: no panel closed, so focus
+  // stays where it is (UX, R5 answers)
   const escapeHeld = useCallback(() => {
     const focused = document.activeElement
-    if (heldBack.current === true && (focused == null || focused === document.body)) {
-      refocus.current = { chart: panelChart, on: location, by: 'escape' }
-    }
-    return closePanel('escape')
+    const had = heldBack.current === true && (focused == null || focused === document.body)
+    const closed = closePanel('escape')
+    if (closed && had) refocus.current = { chart: panelChart, on: location, by: 'escape' }
+    return closed
   }, [panelChart, location, closePanel])
   useHeldDrillEscape(drill != null && panel == null ? escapeHeld : null)
 

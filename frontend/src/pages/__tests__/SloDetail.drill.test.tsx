@@ -212,12 +212,14 @@ const realMatchMedia = window.matchMedia
 let goBack = () => {}
 let goForward = () => {}
 let goTo = (_: string) => {}
+let goBy = (_: number) => {}
 function Where() {
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   goBack = () => navigate(-1)
   goForward = () => navigate(1)
   goTo = to => navigate(to)
+  goBy = n => navigate(n)
   return <span data-testid="search" data-path={pathname} data-action={useNavigationType()}>{search}</span>
 }
 const search = () => new URLSearchParams(screen.getByTestId('search').textContent ?? '')
@@ -2792,6 +2794,68 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             await moment(250)
             expect(drillPanel()).toBeNull()
             expect(chatOpen()).toBe(false)
+          },
+        )
+
+        // An Escape that closes nothing moves no focus (UX, R5 answers: a close moves focus only when focus was in a panel
+        // that closed). The panel held back with focus fallen to the page, and Back to another SLO's entry with no drill=
+        // in it, its budget already read so the page keeps its charts' section for it: Escape there has nothing to close,
+        // and that page coming in gives its chart no focus, as with no Escape at all
+        const plain = '/slos/slo-2?from=now-24h&to=now'
+        /** The first SLO's panel held back after the top bar's range, focus fallen to the page, the other SLO's plain entry two back. */
+        async function heldBackAfterPlain() {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, entries: ['/slos', plain, '/slos/slo-1'], index: 2 })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          await waitFor(() => expect(document.activeElement).toBe(document.body))
+        }
+        /** Each focus() a chart had, by what it was told. */
+        const chartsTold = (spy: { mock: { calls: unknown[][]; contexts: unknown[] } }) =>
+          spy.mock.calls.filter((_, i) => (spy.mock.contexts[i] as Element).matches('[role="application"]'))
+
+        it.each(widths)(
+          'the panel held back after the top bar’s range, focus fallen to the page, Back to another SLO’s entry with no drill= in it, the router still to draw it, then Escape (%s): nothing closed, the key not taken, and no chart given focus once that page is in',
+          async (_, width) => {
+            viewport = width
+            await heldBackAfterPlain()
+            const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+            let taken: boolean | null = null
+            const escOnLanding = () => {
+              window.removeEventListener('popstate', escOnLanding)
+              taken = !esc()
+            }
+            window.addEventListener('popstate', escOnLanding)
+            await act(async () => goBy(-3))
+            await landed()
+            await landed()
+            act(() => letSeriesIn())
+            await moment(250)
+            expect(path()).toBe('/slos/slo-2')
+            expect(search().get('drill')).toBeNull()
+            expect(taken).toBe(false)
+            expect(chartsTold(focus)).toEqual([])
+            expect(document.activeElement).toBe(document.body)
+          },
+        )
+
+        // What stays: with no Escape, that page coming in gives its chart no focus either
+        it.each(widths)(
+          'the panel held back after the top bar’s range, focus fallen to the page, then Back to another SLO’s entry with no drill= in it (%s): no chart given focus once that page is in',
+          async (_, width) => {
+            viewport = width
+            await heldBackAfterPlain()
+            const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+            await act(async () => goBy(-3))
+            await landed()
+            await landed()
+            act(() => letSeriesIn())
+            await moment(250)
+            expect(path()).toBe('/slos/slo-2')
+            expect(chartsTold(focus)).toEqual([])
+            expect(document.activeElement).toBe(document.body)
           },
         )
 
