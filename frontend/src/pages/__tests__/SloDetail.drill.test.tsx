@@ -1570,6 +1570,24 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(chartTold(focus)).toEqual([])
       })
 
+      // Zoom page to this isn't a close by a key or a pointer: focus goes to the chart once the new range is in, as the
+      // browser decides for a focus a script moves, with no ring said either way
+      it('Zoom page to this, the new range in: focus on the chart, focus() told nothing of the ring', async () => {
+        vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        const { zoom } = await openPanel()
+        seriesWire.held = utc(local(15))
+        act(() => zoom.click())
+        expect(drillPanel()).toBeNull()
+        await landed()
+        expect(document.activeElement).toBe(document.body)
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        act(() => letSeriesIn())
+        await moment(250)
+        expect(errorsChart()).toHaveFocus()
+        expect(chartTold(focus)).toEqual([[]])
+      })
+
       it.each([['Later'], ['Earlier']])(
         'the top bar’s range, then %s, then Esc before either is drawn: the move and the close both land on the range’s entry, so the panel goes for good with the new range kept, and Back goes to the panel where it opened, on the range before',
         async how => {

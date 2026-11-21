@@ -447,6 +447,21 @@ describe('DrillPanel, focus back on the chart as the close came', () => {
     },
   )
 
+  // The dialog closes itself for a pointer down on the page dimmed behind it: a pointer's close, so no ring
+  it('a mouse press on the page dimmed behind the sheet: a pointer’s close, no ring', async () => {
+    const { said, chart, focus } = closing(false)
+    await screen.findByRole('dialog')
+    // The dialog listens for a press outside it from the frame after it opens
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    const dimmed = document.querySelector('.bg-scrim') as HTMLElement
+    expect(dimmed).not.toBeNull()
+    fireEvent.pointerDown(dimmed, { pointerType: 'mouse', button: 0 })
+    expect(said).toEqual(['pointer'])
+    await waitFor(() => expect(chart).toHaveFocus())
+    expect(focus).toHaveBeenCalledTimes(1)
+    expect(focus).toHaveBeenLastCalledWith({ focusVisible: false })
+  })
+
   it('a swipe down the sheet: a pointer’s close, no ring', async () => {
     const { said, chart, focus } = closing(false)
     const top = await screen.findByRole('heading', { level: 2 })
