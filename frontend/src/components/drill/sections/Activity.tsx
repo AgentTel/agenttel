@@ -76,19 +76,16 @@ function byHand(entry: AuditEntryInfo): boolean {
  * they gave by hand or the reason they gave the chat's tool, which the tool keeps on the row's input as their note too
  * ("sam · Lifted a freeze: release is out"). The tool's own reason, where they gave none, isn't kept as theirs.
  *
- * Words that are empty after trimming are none, whichever row has them (wordsAfterLabel, which What changed's
- * corrections read theirs through too): null, and the row reads its label alone ("sam · Added a correction window",
- * "sam · Lifted a freeze"), never "{label}:" with nothing after it, nor its description (UX, R6 answers, and R7 answers
- * 4). Words with something in them read as each row has read them: a correction's reason as the API kept it, padding and
- * all; a person's note trimmed. Undefined when the row's input has no such words at all.
+ * Read through wordsAfterLabel, as What changed's corrections read theirs: the ends trimmed, a correction's reason and a
+ * person's note alike, the API keeping what it stored (UX, R8 answers 7c); and words that are empty after trimming are
+ * none, whichever row has them: null, and the row reads its label alone ("sam · Added a correction window", "sam ·
+ * Lifted a freeze"), never "{label}:" with nothing after it, nor its description (UX, R6 answers, and R7 answers 4).
+ * Undefined when the row's input has no such words at all.
  */
 function inputWords(entry: AuditEntryInfo): string | null | undefined {
   const input = entry.input_data
-  const correction = CORRECTION_ROWS.has(entry.action_type)
-  const words = correction ? input?.reason : byHand(entry) ? input?.note : undefined
-  if (typeof words !== 'string') return undefined
-  const kept = wordsAfterLabel(words)
-  return kept == null || correction ? kept : kept.trim()
+  const words = CORRECTION_ROWS.has(entry.action_type) ? input?.reason : byHand(entry) ? input?.note : undefined
+  return typeof words === 'string' ? wordsAfterLabel(words) : undefined
 }
 
 /**

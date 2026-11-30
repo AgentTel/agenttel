@@ -248,16 +248,17 @@ export const deployed = (version: string) => `Deployed ${version}`
 export const deployedWhere = (service: string, minutesBefore: number | null, unit: SelectionUnit) =>
   ` to ${service} · ${minutesBefore == null ? `in this ${unit}` : `${minutesBefore}${NBSP}min before this ${unit}`}`
 /**
- * A reason or a note to read after its label, "{label}: {reason}": null when it's empty after trimming, so the row reads
- * its label alone, never "{label}:" with nothing after it (UX, R7 answers 4). Words with something in them come back as
- * they were given; a caller that trims them does so itself. Every "{label}: {reason}" in the drill-down reads its words
- * through this: the agents line's rows (Activity's inputWords) and What changed's corrections (correctionUntil).
+ * A reason or a note to read after its label, "{label}: {reason}": its ends trimmed as shown (UX, R8 answers 7c), so
+ * "  payment-gateway outage  " reads "payment-gateway outage"; null when it's empty after trimming, so the row reads its
+ * label alone, never "{label}:" with nothing after it (UX, R7 answers 4). The API keeps what it stored. Every "{label}:
+ * {reason}" in the drill-down reads its words through this: the agents line's rows (Activity's inputWords), a
+ * correction's reason and a person's note alike, and What changed's corrections (correctionUntil).
  */
-export const wordsAfterLabel = (words: string): string | null => (words.trim() ? words : null)
+export const wordsAfterLabel = (words: string): string | null => words.trim() || null
 /**
  * "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.", the
- * reason as the API kept it; with a reason empty after trimming, the label alone: " until 15:00. Left out of the budget
- * and burn-rate alerts."
+ * reason's ends trimmed; with a reason empty after trimming, the label alone: " until 15:00. Left out of the budget and
+ * burn-rate alerts."
  */
 export const CORRECTION = 'Correction'
 export const correctionUntil = (to: string, reason: string) => {

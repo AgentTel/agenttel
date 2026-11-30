@@ -2542,8 +2542,8 @@ describe('agents and changes, at their edges', () => {
   // UX (R7 answers 4): a reason or a note that's empty after trimming reads the label alone, wherever "{label}: {reason}"
   // is used, a correction's rows as a person's freeze or lift: never "{label}:" with nothing after it, nor the
   // description, which names the SLO again (the API asks for three characters or more, spaces included). One helper reads
-  // both (inputWords). Words with something in them read as they did: a correction's reason as the API kept it, padding
-  // and all; a person's note trimmed
+  // both (inputWords). Words with something in them read with their ends trimmed, a correction's reason as a person's
+  // note (UX, R8 answers 7c; R8 read a correction's as the API kept it), the API keeping what it stored
   it('a correction’s reason of only spaces, or none, reads the label alone, not “Added a correction window:” nor its description', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, {
@@ -2575,7 +2575,7 @@ describe('agents and changes, at their edges', () => {
     expect(screen.queryByText(/Correction window for SLO|Removed the correction window/)).not.toBeInTheDocument()
   })
 
-  it('a correction’s padded reason reads as the API kept it, after the label; a person’s padded note trimmed, and one of only spaces the label alone', async () => {
+  it('a correction’s padded reason reads trimmed after the label, a removed one’s too, as a person’s padded note does; one of only spaces the label alone', async () => {
     const from = at(12, 14, 30)
     const byHand = { agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'admin', actor_label: 'admin' }
     serveDrill(api, {
@@ -2583,6 +2583,16 @@ describe('agents and changes, at their edges', () => {
         breakdown: breakdown(),
         activity: [
           auditRow('padded', at(12, 14, 52), correctionRow('  payment-gateway outage  ')),
+          auditRow(
+            'removed-padded',
+            at(12, 14, 53),
+            correctionRow(' \t payment-gateway outage \n', {
+              action_type: 'correction_window_removed',
+              action_label: 'Removed a correction',
+              description: `Removed the correction window for SLO ${paymentsSlo.name}:  payment-gateway outage `,
+              input_data: { slo_id: paymentsSlo.id, window_id: 'cw-1', reason: ' \t payment-gateway outage \n', created_by: 'sam' },
+            }),
+          ),
           auditRow('note-padded', at(12, 14, 54), {
             ...byHand,
             action_type: 'lift_deployment_freeze',
@@ -2603,7 +2613,8 @@ describe('agents and changes, at their edges', () => {
     open({ from, to: from + Q })
     await within(await findRegion('What the agents did')).findByText(/Added a correction window/)
     expect(timedRows('What the agents did')).toEqual([
-      '14:52 | sam · Added a correction window:   payment-gateway outage  ',
+      '14:52 | sam · Added a correction window: payment-gateway outage',
+      '14:53 | sam · Removed a correction: payment-gateway outage',
       '14:54 | admin · Lifted a freeze: release is out',
       '14:55 | admin · Lifted a freeze',
     ])
@@ -2611,9 +2622,9 @@ describe('agents and changes, at their edges', () => {
 
   // The same rule in What changed, through the same helper (wordsAfterLabel): a correction there reads "Correction until
   // {to}: {reason}. Left out of the budget and burn-rate alerts." With a reason empty after trimming, its label alone,
-  // "Correction until 15:00.", then the rest, never "until 15:00:   ."; a padded reason as the API kept it, as the agents
-  // line reads it
-  it('What changed: a correction’s reason of only spaces reads its label alone, then the rest; a padded one as the API kept it', async () => {
+  // "Correction until 15:00.", then the rest, never "until 15:00:   ."; a padded reason with its ends trimmed, as the
+  // agents line reads it (UX, R8 answers 7c; R8 read it as the API kept it, "until 15:00:   payment-gateway outage  .")
+  it('What changed: a correction’s reason of only spaces reads its label alone, then the rest; a padded one trimmed', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, {
       [from]: {
@@ -2630,7 +2641,7 @@ describe('agents and changes, at their edges', () => {
     expect(timedRows('What changed')).toEqual([
       '14:15 | Correction until 15:00. Left out of the budget and burn-rate alerts.',
       '14:20 | Correction until 15:00. Left out of the budget and burn-rate alerts.',
-      '14:25 | Correction until 15:00:   payment-gateway outage  . Left out of the budget and burn-rate alerts.',
+      '14:25 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
     ])
   })
 
