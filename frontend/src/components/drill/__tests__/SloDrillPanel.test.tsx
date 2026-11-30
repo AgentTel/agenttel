@@ -4700,13 +4700,13 @@ describe('a bucket past local midnight, by one helper', () => {
   })
 
   /**
-   * A section's span covering a whole local day or more names the date at both ends, never "00:00 to 00:00" (UX, pass P
-   * retake rulings 4, and R6 answers): pass P's F03, London's day bucket of 25 Oct, whose hour before starts at local
-   * midnight, 25 hours before its end at the next; and a range of hours from 01:00 to midnight, whose hour before makes a
-   * whole local day, in UTC and Kolkata. The agents line was dated already. A range from 02:00 keeps the short form: its
-   * span is under a whole local day (Run S, 7)
+   * A section's span names the date at both ends when it is 24 h or more by the clock, or covers a whole local day, never
+   * "00:00 to 00:00" (UX, pass P retake rulings 4, R6 answers and R7 answers 5): pass P's F03, London's day bucket of 25
+   * Oct, whose hour before starts at local midnight, 25 hours before its end at the next; and a range of hours from 01:00
+   * to midnight, whose hour before makes 24 h, a whole local day, in UTC and Kolkata. The agents line was dated already. A
+   * range from 02:00 keeps the short form: its span is 23 h by the clock and under a whole local day (Run S, 7)
    */
-  describe('a span covering a whole local day or more in What changed', () => {
+  describe('a span of 24 h or more by the clock, or covering a whole local day, in What changed', () => {
     const chart = (step: number) =>
       chartSeries({ from: iso(Date.UTC(2026, 9, 1)), step_seconds: step, resolution_seconds: Math.min(step, 3600), as_of: iso(Date.UTC(2026, 11, 1)), buckets: [] })
     /** The agents line, What changed's line and its line on deploys, over [from, to) of a chart of `step` seconds. */
@@ -4734,7 +4734,7 @@ describe('a bucket past local midnight, by one helper', () => {
     describe('in UTC', () => {
       inZone('UTC')
 
-      it('dates both ends of a range from 01:00 to midnight with its hour before, a whole local day; from 02:00, under one, keeps the short form', async () => {
+      it('dates both ends of a range from 01:00 to midnight with its hour before, 24 h and a whole local day; from 02:00, neither, keeps the short form', async () => {
         expect(await spans(3600, Date.UTC(2026, 10, 12, 1), Date.UTC(2026, 10, 13))).toEqual([
           '12\u00a0Nov\u00a001:00 to 13\u00a0Nov\u00a001:00 · this range and the hour after',
           '12\u00a0Nov\u00a000:00 to 13\u00a0Nov\u00a000:00 · the hour before and this range',
@@ -4742,7 +4742,7 @@ describe('a bucket past local midnight, by one helper', () => {
         ])
       })
 
-      it('keeps the short form for a range from 02:00 to midnight, its hour before under a whole local day', async () => {
+      it('keeps the short form for a range from 02:00 to midnight, its hour before 23 h by the clock and under a whole local day', async () => {
         expect((await spans(3600, Date.UTC(2026, 10, 12, 2), Date.UTC(2026, 10, 13))).slice(1)).toEqual([
           '01:00 to 00:00 · the hour before and this range',
           'No deploys from 01:00 to 00:00.',

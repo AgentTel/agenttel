@@ -306,11 +306,12 @@ export function dateText(t: number): string {
 /**
  * Both ends of a span in a section's words, by the one helper every span with times is written by (clockEnds): "14:30"
  * and "15:45", "23:30" and "00:00", or each with its date when the end is on a later day, "12 Nov 23:30" and "13 Nov
- * 00:45". A span covering a whole local day or more names the date at both ends whatever its ends are, "25 Oct 00:00"
- * and "26 Oct 00:00", never "00:00" and "00:00" (UX, pass P retake rulings 4, and R6 answers): it runs to its start's
- * time of day a local day on, or past it, which on the day the clocks go forward is 23 h, a whole local day all the
- * same. So does one as long as a day by the clock, which only the day the clocks go back makes shorter than a whole
- * local day there. Under a whole local day, an end at midnight keeps the short form (Run S, 7).
+ * 00:45". Both ends name their date, whatever they are, when the span is 24 h or more by the clock, or covers a whole
+ * local day (runs to its start's time of day a local day on, or past it): "25 Oct 00:00" and "26 Oct 00:00", never
+ * "00:00" and "00:00", nor "10:00" and "10:00" (UX, pass P retake rulings 4, R6 answers and R7 answers 5). The two
+ * differ only where the clocks change: the day they go forward is 23 h, under 24 h by the clock but a whole local day;
+ * the day they go back is 25 h, so 24 h by the clock on it is under a whole local day. Either way, dated. Otherwise an
+ * end at midnight keeps the short form (Run S, 7).
  */
 export function spanEnds(from: number, to: number): [string, string] {
   if (to - from >= 24 * HOUR_MS || !dayjs(to).isBefore(dayjs(from).add(1, 'day'))) {
