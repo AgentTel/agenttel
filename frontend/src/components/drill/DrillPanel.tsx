@@ -39,8 +39,12 @@ export interface DrillPanelProps {
   /** Move the selection back or on by its own length. Left out where it can't go (Later on the last bucket): its button stays, off. */
   onEarlier?: () => void
   onLater?: () => void
-  /** Closes it, `by` saying how: Escape, a key on its X, or a pointer. */
-  onClose: (by: ClosedBy) => void
+  /**
+   * Closes it, `by` saying how: Escape, a key on its X, or a pointer. `fromPanel`: focus was in the panel as it closed,
+   * so the close sends focus back to the chart: always for the sheet, a dialog, and the docked panel's X; Escape on the
+   * docked panel only with focus in it. Escape from elsewhere on the page closes it and moves no focus.
+   */
+  onClose: (by: ClosedBy, fromPanel: boolean) => void
   /** Sets the page's range to the selection. */
   onZoom: () => void
   onCopyLink: () => void
@@ -111,10 +115,12 @@ export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
 
 /**
  * Focus a close owes the chart while the chart can't take it yet (its figures on their way, or its page still to come
- * in): `on` where the close was made, `by` how it came, for focusBack. Owed only when focus was in the panel that closed
- * (UX, R5 answers: otherwise focus stays where it is), and let go on any input from the person after the close (UX, R5
- * answers 5): a pointer pressed, the wheel, a touch, a key other than the closing one itself (held down, its repeats are
- * still that key), or focus moved elsewhere by anything but focusBack. Never moves focus or scrolls after they've moved
+ * in): `on` where the close was made, `by` how it came, for focusBack. A close moves focus only when focus was in a panel
+ * that closed (UX, R5 answers, and R6 answers, with no exception): owed only then, never for a close from elsewhere on
+ * the page (the docked panel's Escape with focus outside it, focus on the chart already included), which leaves focus
+ * where it is. Let go on any input from the person after the close (UX, R5 answers 5): a pointer pressed, the wheel, a
+ * touch, a key other than the closing one itself (held down, its repeats are still that key), or focus moved elsewhere
+ * by anything but focusBack. Never moves focus or scrolls after they've moved
  * on. An Escape that nothing takes isn't moving on: it asks for the close that was made (the drill-down's own key, as
  * after Zoom page to this, the panel gone a moment before it), and what's owed is paid, as it would be had the panel
  * still been there to take it. One something takes (a menu, a dialog, the URL's hold closing a drill-down, which owes
@@ -190,7 +196,7 @@ export function createOwedFocus<T>(): OwedFocus<T> {
  * What happened in a bucket or a range of a chart: a header naming the chart and the selection, with
  * Earlier, Later and Close; the sections, which scroll; and a footer that stays put. From 1024 px it's
  * docked on the right and the page stays usable beside it; narrower, it's a sheet from the bottom, as
- * a dialog is on a phone. Esc closes it and puts focus back on the chart.
+ * a dialog is on a phone. Esc closes it, and puts focus back on the chart when focus was in it.
  */
 export function DrillPanel(props: DrillPanelProps) {
   // Whether the panel itself is going, or only its form changes as the window widens or narrows past where it docks (a
@@ -249,10 +255,13 @@ function DockedPanel(props: FormProps) {
   // The toasts ("Link copied") sit in the page's corner beside the panel, not on its footer
   useToastRoom(DRILL_PANEL_WIDTH, 0)
 
+  // Its X, or Escape with focus in it: focus back on the chart, then closed. Escape with focus anywhere else on the page,
+  // the chart included, only closes it: focus stays where it is, its ring as it was, and the page doesn't scroll (UX, R6
+  // answers: a close moves focus only when focus was in a panel that closed)
   const dismiss = useCallback(
-    (by: ClosedBy) => {
-      focusBack(back.current(), by)
-      onClose(by)
+    (by: ClosedBy, fromPanel = true) => {
+      if (fromPanel) focusBack(back.current(), by)
+      onClose(by, fromPanel)
     },
     [onClose],
   )
@@ -263,7 +272,7 @@ function DockedPanel(props: FormProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       e.preventDefault()
-      dismiss('escape')
+      dismiss('escape', !!panel.current?.contains(document.activeElement))
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -307,9 +316,10 @@ function SheetPanel(props: FormProps) {
   const swipe = useRef<{ id: number; y: number } | null>(null)
   // How it was closed, for focus as it goes, which the dialog gives back once it has gone
   const closedBy = useRef<ClosedBy | null>(null)
+  // A dialog has focus as it closes, whichever way
   const closeBy = (by: ClosedBy) => {
     closedBy.current = by
-    onClose(by)
+    onClose(by, true)
   }
 
   // Drawn, the page's record goes; going, it had focus, as a dialog always has it: kept for the page, in case it's only
@@ -406,7 +416,7 @@ function PanelHeader({
   onClose,
   heading,
   sheet = false,
-}: DrillPanelProps & { heading: RefObject<HTMLHeadingElement>; sheet?: boolean }) {
+}: Omit<DrillPanelProps, 'onClose'> & { onClose: (by: ClosedBy) => void; heading: RefObject<HTMLHeadingElement>; sheet?: boolean }) {
   // Opening puts focus here: after Enter on the chart, the ring the app gives keyboard focus shows where it is. It
   // hugs the heading, 3 px under the eyebrow's last line: its 2 px fall in that gap, never across the eyebrow's
   // words. 2 px of padding each side, which the margin takes back, keep it as far off the heading's words at the sides

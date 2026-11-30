@@ -3437,5 +3437,118 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(action()).toBe('POP')
       })
     })
+
+    // UX (R6 answers): a close moves focus only when focus was in a panel that closed, with no exception. The docked
+    // panel's Escape with focus anywhere else on the page closes it and leaves focus where it is, its ring as it was, with
+    // no scroll: no focus() on anything, the chart told nothing. Focus already on the chart stays there. However the panel
+    // came to be drawn: a link to it opened, a pick on the chart, or Back to its entry
+    describe('the docked panel, and Escape with focus outside it', () => {
+      const link = `${drillUrl(local(15), local(15, 15))}&from=now-24h&to=now`
+      const drawn: [string, () => Promise<void>][] = [
+        [
+          'a link to it opened',
+          async () => {
+            renderWithChat(link, { landsIn: LANDS_IN })
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+          },
+        ],
+        [
+          'picked on the chart',
+          async () => {
+            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            pickWithKeys(4)
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+          },
+        ],
+        [
+          'Back to its entry',
+          async () => {
+            renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos', link, '/slos'] })
+            await act(async () => goBack())
+            await landed()
+            await waitFor(() => expect(drillHeading()).toHaveFocus())
+          },
+        ],
+      ]
+      const outside: [string, () => HTMLElement | null][] = [
+        ['the sidebar’s Services', () => screen.getByRole('link', { name: 'Services' })],
+        ['the chart itself', () => errorsChart()],
+        ['nothing, the page itself', () => null],
+      ]
+      /** Focus on `where`, outside the panel: the element, or the page with nothing focused. */
+      const focusOn = (where: () => HTMLElement | null) => {
+        const el = where()
+        act(() => (el ? el.focus() : (document.activeElement as HTMLElement | null)?.blur()))
+        expect(drillPanel()?.contains(document.activeElement)).toBe(false)
+        return document.activeElement
+      }
+      const toldFocus = (spy: { mock: { contexts: unknown[] } }) => spy.mock.contexts as Element[]
+
+      it.each(drawn.flatMap(([how, draw]) => outside.map(([on, where]) => [how, on, draw, where] as const)))(
+        'the panel %s, focus on %s: Escape closes it, and focus stays where it is with no focus() and no scroll',
+        async (_, __, draw, where) => {
+          viewport = 1440
+          await draw()
+          expect(drillPanel()).toHaveAttribute('aria-label', expect.stringMatching(/^Errors, /))
+          expect(screen.queryByRole('dialog', { name: /^Errors, / })).toBeNull()
+          const focused = focusOn(where)
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+          const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+          act(() => esc())
+          expect(drillPanel()).toBeNull()
+          await landed()
+          await moment(250)
+          expect(search().get('drill')).toBeNull()
+          expect(drillPanel()).toBeNull()
+          expect(document.activeElement).toBe(focused)
+          expect(toldFocus(focus)).toEqual([])
+          expect(scrolled).not.toHaveBeenCalled()
+          expect(scrollTo).not.toHaveBeenCalled()
+        },
+      )
+
+      // Nor does it owe the chart focus for when it comes back: with the top bar's range on its way as Escape closes the
+      // panel, the chart gives way to its placeholder and comes in on the new range, and focus is left where it was, or
+      // where it fell as the chart went: the close moved none, so it pays none
+      it.each(outside.map(([on, where]) => [on, where] as const))(
+        'the panel picked on the chart, focus on %s, the top bar’s range on its way as Escape closes it: once the chart is in, focus is left where it was',
+        async (on, where) => {
+          viewport = 1440
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          const focused = focusOn(where)
+          seriesWire.held = 'now-12h'
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => {
+            setRange('now-12h', 'now')
+            esc()
+          })
+          expect(drillPanel()).toBeNull()
+          act(() => letSeriesIn())
+          await landed()
+          await moment(250)
+          expect(errorsChart()).toBeInTheDocument()
+          expect(search().get('from')).toBe('now-12h')
+          expect(search().get('drill')).toBeNull()
+          expect(toldFocus(focus)).toEqual([])
+          // The chart gave way to its placeholder as the new range was read, and focus fell to the page with it
+          expect(document.activeElement).toBe(on === 'the chart itself' ? document.body : focused)
+        },
+      )
+
+      it('what stays: Escape with focus in the panel puts focus back on the chart, with the ring', async () => {
+        viewport = 1440
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        pickWithKeys(4)
+        await waitFor(() => expect(drillHeading()).toHaveFocus())
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        act(() => esc())
+        expect(drillPanel()).toBeNull()
+        expect(errorsChart()).toHaveFocus()
+        expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([[{ focusVisible: true }]])
+      })
+    })
   })
 })

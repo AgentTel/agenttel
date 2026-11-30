@@ -733,10 +733,12 @@ function ChartsSection({
     owedFocus.drop()
     focusBack(el, owed.by)
   })
-  // Close and Esc put focus on the chart before they close the docked panel (DockedPanel's dismiss): Esc from anywhere
-  // on the page, wherever focus was then, so a docked Esc moves focus even from outside the panel. With a range on its
-  // way, focus goes back there once the chart is in, as after Zoom page to this: owed only once the chart has it, so a
-  // docked close whose chart took no focus owes none. The sheet, a dialog, always has focus as it goes, and
+  // A close moves focus only when focus was in a panel that closed (UX, R5 answers, and R6 answers, with no
+  // exception). Close, and Esc with focus in the docked panel, put focus on the chart before they close it (DockedPanel's
+  // dismiss); Esc with focus anywhere else on the page, the chart included, closes it and leaves focus where it is, its
+  // ring as it was, and owes nothing. With a range on its way, focus the close put on the chart goes back there once the
+  // chart is in, as after Zoom page to this: owed only by a close from the panel whose chart took focus, so a docked
+  // close whose chart took none owes none. The sheet, a dialog, always has focus as it goes, and
   // gives it back to the chart once it has gone (onCloseAutoFocus): the chart that's there then, or, with none, the one
   // that comes in. The chat opening closes the panel with the drill's own close, and puts focus in its question box. Esc
   // or Close with the browser gone on to another page's entry the router has still to
@@ -745,8 +747,8 @@ function ChartsSection({
   // chat's ways close it. A close never ends with a drill-down opening (UX, R4 answers 1 and R5 answers 2)
   const closeLinked = useLinkedDrillClose()
   const closePanel = useCallback(
-    (by: ClosedBy) => {
-      if (openChart != null && (!docked || document.activeElement === chartElement(openChart))) owedFocus.owe(location, by)
+    (by: ClosedBy, fromPanel: boolean) => {
+      if (openChart != null && fromPanel && (!docked || document.activeElement === chartElement(openChart))) owedFocus.owe(location, by)
       return close() || closeLinked()
     },
     [openChart, docked, location, close, chartElement, closeLinked, owedFocus],
@@ -763,7 +765,7 @@ function ChartsSection({
   const escapeHeld = useCallback(() => {
     const focused = document.activeElement
     const had = heldBack.current === true && (focused == null || focused === document.body)
-    const closed = closePanel('escape')
+    const closed = closePanel('escape', false)
     if (closed && had) owedFocus.owe(location, 'escape')
     return closed
   }, [location, closePanel, owedFocus])

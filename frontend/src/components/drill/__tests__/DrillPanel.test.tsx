@@ -193,22 +193,44 @@ describe('DrillPanel, docked', () => {
     expect(chart).toHaveFocus()
   })
 
-  it('Esc closes it from anywhere on the page, and puts focus back on the chart', async () => {
+  it('Esc with focus in it closes it, and puts focus back on the chart', async () => {
     const user = userEvent.setup()
     const { onClose, chart } = setup()
-    await user.click(screen.getByRole('button', { name: 'Somewhere else' }))
+    act(() => screen.getByRole('button', { name: 'Later' }).focus())
     await user.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenLastCalledWith('escape', true)
     expect(chart).toHaveFocus()
+  })
+
+  // UX (R6 answers): a close moves focus only when focus was in a panel that closed. Escape from elsewhere on the page
+  // closes the docked panel and leaves focus where it is, its ring as it was, with no scroll: no focus() at all
+  it.each([
+    ['another control', () => screen.getByRole('button', { name: 'Somewhere else' }) as HTMLElement | null],
+    ['the chart itself', () => screen.getByRole('application') as HTMLElement | null],
+    ['nothing, the page itself', () => null],
+  ])('Esc with focus on %s, outside it, closes it and moves no focus', async (_, where) => {
+    const user = userEvent.setup()
+    const { onClose } = setup()
+    const target = where()
+    act(() => (target ? target.focus() : (document.activeElement as HTMLElement | null)?.blur()))
+    const focused = document.activeElement
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenLastCalledWith('escape', false)
+    expect(document.activeElement).toBe(focused)
+    expect(focus).not.toHaveBeenCalled()
+    focus.mockRestore()
   })
 
   it('says how it was closed: Esc, or a click on Close', async () => {
     const user = userEvent.setup()
     const { onClose } = setup()
     await user.keyboard('{Escape}')
-    expect(onClose).toHaveBeenLastCalledWith('escape')
+    expect(onClose).toHaveBeenLastCalledWith('escape', true)
     await user.click(screen.getByRole('button', { name: 'Close' }))
-    expect(onClose).toHaveBeenLastCalledWith('pointer')
+    expect(onClose).toHaveBeenLastCalledWith('pointer', true)
   })
 
   it('leaves Esc to something nearer that took it', () => {
@@ -320,9 +342,9 @@ describe('DrillPanel, a sheet under 1024 px', () => {
     const { onClose } = setup({ docked: false })
     await screen.findByRole('dialog')
     await user.keyboard('{Escape}')
-    expect(onClose).toHaveBeenLastCalledWith('escape')
+    expect(onClose).toHaveBeenLastCalledWith('escape', true)
     await user.click(screen.getByRole('button', { name: 'Close' }))
-    expect(onClose).toHaveBeenLastCalledWith('pointer')
+    expect(onClose).toHaveBeenLastCalledWith('pointer', true)
     expect(onClose).toHaveBeenCalledTimes(2)
   })
 
