@@ -1,6 +1,6 @@
 """Every SLO chart says the plan it read, so a drill-down counts what the chart counted.
 
-    GET /series ─────────▶ as_of, step_seconds, resolution_seconds, slo_updated_at
+    GET /series ─────────▶ as_of, step_seconds, resolution_seconds, settle_seconds, slo_updated_at
     GET /budget-history ─▶ as_of (the last point's at), step_seconds, resolution_seconds
     GET /status-history ─▶ as_of, step_seconds, resolution_seconds
 
@@ -18,7 +18,7 @@ import pytest
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.drill import parse_pin
+from agenttel_server.platform.drill import SETTLE, parse_pin
 from agenttel_server.platform.slo.reads import slo_key
 from agenttel_server.platform.telemetry_store import telemetry_store
 from tests.sli_traffic import write_traffic
@@ -67,6 +67,9 @@ async def test_the_series_says_the_plan_it_read(client, memory_telemetry_store):
     assert (data["step_seconds"], data["resolution_seconds"]) == (60, 60)
     assert _time(data["to"]) == as_of  # the last bucket ends at the now the read planned against
     assert _time(data["slo_updated_at"]) == (await storage.get_slo(slo.id)).updated_at
+    # How long a closed bucket can still take late spans: the drill-down's own, so the chart and a drill-down on a
+    # bucket agree on which are settling
+    assert data["settle_seconds"] == SETTLE.total_seconds() == 300
 
 
 @pytest.mark.parametrize(("since", "step_seconds", "resolution_seconds"), [

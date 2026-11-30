@@ -67,7 +67,8 @@ async def get_dashboard_summary(service_name: str) -> dict:
     "`meta` is the plan the points were read with: `as_of` (the now it planned against), `from` "
     "(the first bucket's start), `to` (the asked end, or `as_of` for an end still to come, as from a "
     "browser's clock ahead of the server's), `step_seconds`, `resolution_seconds` (60, "
-    "or 3600 for a range starting over 7 days ago) and `source`: `spans` for points counted from "
+    "or 3600 for a range starting over 7 days ago), `settle_seconds` (how long a closed bucket can "
+    "still take late spans: 300) and `source`: `spans` for points counted from "
     "spans, `metric_points` for OTLP metric points (a service with no spans in the range, or a "
     "metric spans don't answer). A drill-down into a span chart sends the plan back.",
 )

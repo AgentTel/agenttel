@@ -502,6 +502,10 @@ class SloSeries(BaseModel):
     # the now it planned against.
     resolution_seconds: int
     as_of: datetime
+    # How long a closed bucket can still take late spans (platform/drill.py's SETTLE): one that closed
+    # less than this before as_of is settling, as a drill-down on it says, and a chart reads one with no
+    # requests as not yet known, never as a gap.
+    settle_seconds: int
     # When the SLO was last saved, as this read saw it: what's bad is today's definition, so a
     # later one means the buckets were counted by another.
     slo_updated_at: datetime | None

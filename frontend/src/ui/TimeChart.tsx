@@ -110,6 +110,12 @@ export interface TimeChartData {
    * and however much later the chart is drawn again. Defaults to Date.now().
    */
   now?: number
+  /**
+   * How long a closed bucket can still take late spans, in ms, from the API (its read's settle_seconds, the platform's
+   * SETTLE): a bucket that closed less than this before `now` is settling, and with no data it isn't hatched, as the
+   * bucket still filling up isn't. It reads as closed otherwise: drawn solid, never "in progress". 0 without it.
+   */
+  settleMs?: number
 }
 
 /** A bucket or a range of them, [from, to). */
@@ -272,16 +278,29 @@ function splitRuns(points: Pt[], maxStep: number): Pt[][] {
 /**
  * Where no series has data: between points more than `maxStep` apart, and before the first or after the last point
  * when the range starts or ends without data. A point stands for its bucket, from its time to `bucketMs` after it, so a
- * gap starts where the bucket before it ends, not at that bucket's point: every closed bucket with no data is hatched
- * across its full width, and no bucket with data is, a lone one between two gaps neither (gaps are gaps, run C S1; UX,
- * R6 answers). The bucket still filling up as of `now`, the chart's now (its figures' as_of), never is, data or none:
- * ingestion lag would put a hatch on the right edge of every fine chart, and that reads as an outage. Nor is any bucket
- * after it, which hasn't begun as of then (a browser's clock ahead of the server's draws a range past its as_of). Once
- * it has closed with no data, it's hatched like any other (UX, R7 answers 6). That bucket is on the buckets' own grid,
- * the one their points are on, wherever the range starts. With no bucket size, a point is an instant, and no bucket is
- * filling up.
+ * gap starts where the bucket before it ends, not at that bucket's point: a hatched bucket is hatched across its full
+ * width, and no bucket with data is, a lone one between two gaps neither (gaps are gaps, run C S1; UX, R6 answers).
+ *
+ * The rule: every bucket with no data that closed more than `settle` (the platform's SETTLE, 5 minutes) before `now`
+ * (the chart's now, its figures' as_of) is hatched; newer ones never are (UX, R8 answers 6). The boundary is
+ * platform/drill.py's: a bucket is settling while `now` - its end < `settle`, so one that closed exactly `settle` before
+ * has settled, and is hatched. Newer is the bucket still filling up, a closed one still settling (late spans can still
+ * land in it), and any after them, which hadn't begun as of then (a browser's clock ahead of the server's draws a range
+ * past its as_of). Ingestion lag
+ * would otherwise put a hatch on the right edge of every fine chart, and that reads as an outage (UX, R7 answers 6).
+ * Each bucket's end is its full one, on the buckets' own grid, the one their points are on, wherever the range starts,
+ * as the platform's is, though the range cut it short. With no bucket size, a point is an instant, and no bucket is
+ * filling up or settling.
  */
-export function gapRanges(times: number[], from: number, to: number, maxStep: number, bucketMs = 0, now = Infinity): [number, number][] {
+export function gapRanges(
+  times: number[],
+  from: number,
+  to: number,
+  maxStep: number,
+  bucketMs = 0,
+  now = Infinity,
+  settle = 0,
+): [number, number][] {
   const sorted = [...times].sort((a, b) => a - b)
   const step = Math.max(bucketMs, 0)
   // Each edge: where data stops or starts. The range's start and end are both; a point starts its bucket and ends it
@@ -303,13 +322,15 @@ export function gapRanges(times: number[], from: number, to: number, maxStep: nu
     // from the end of the bucket before to the start of the one after
     if ((atAnEnd || b.at - a.at > maxStep) && b.at > a.end) gaps.push([a.end, b.at])
   }
-  // The bucket now is in, still filling up, and any after it, taken out of any gap. On the buckets' own grid, which every
-  // point is on (it starts its bucket), not on the range's start: the service page's range starts where the top bar's
-  // does, between its buckets' edges. With no point, the range's start
+  // Hatched only up to the first bucket that hadn't closed `settle` before now: the one settling, or still filling up,
+  // and everything after it, taken out of any gap. On the buckets' own grid, which every point is on (it starts its
+  // bucket), not on the range's start: the service page's range starts where the top bar's does, between its buckets'
+  // edges. With no point, the range's start. A bucket closed exactly `settle` before now has settled
   if (!(step > 0)) return gaps
   const grid = sorted[0] ?? from
-  const filling = grid + Math.floor((now - grid) / step) * step
-  return gaps.flatMap(([a, b]): [number, number][] => (a >= filling ? [] : [[a, Math.min(b, filling)]]))
+  const settled = now - Math.max(settle, 0)
+  const newer = grid + Math.floor((settled - grid) / step) * step
+  return gaps.flatMap(([a, b]): [number, number][] => (a >= newer ? [] : [[a, Math.min(b, newer)]]))
 }
 
 /** Whether any series has a value inside [from, to]: without one the chart shows its empty state. */
@@ -528,8 +549,10 @@ export function buildTimeChartOption(
   const anchor =
     series.find(s => s.type === 'line' && Array.isArray(s.data) && s.data.length > 0) ?? series[0]
   if (anchor) {
-    // The bucket still filling up as the figures were read, and any after it, by the chart's now
-    const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, now)
+    // Hatched where no data came in buckets settled as the figures were read, by the chart's now: never one still
+    // filling up or settling, nor any after them
+    const settle = data.settleMs != null && Number.isFinite(data.settleMs) ? data.settleMs : 0
+    const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, now, settle)
     const range = to - from
     anchor.markArea = {
       silent: true,
@@ -1353,6 +1376,7 @@ export function TimeChart({
   yInterval,
   yWhole,
   now,
+  settleMs,
   onSelect,
   selection,
   describeSelection,
@@ -1378,11 +1402,11 @@ export function TimeChart({
       empty
         ? null
         : buildTimeChartOption(
-            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
+            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs },
             palette,
             { widthPx, heightPx: height, tipByBucket, padLeftPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height, tipByBucket, padLeftPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx],
   )
   const pick = usePicking({
     label,

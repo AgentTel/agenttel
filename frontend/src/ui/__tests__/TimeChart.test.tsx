@@ -391,6 +391,80 @@ describe('buildTimeChartOption', () => {
     })
   })
 
+  // UX (R8 answers 6): the platform's settle rule, not a grace period of the chart's own. Every bucket with no data that
+  // closed more than SETTLE (5 minutes, from the API) before the chart's now (its as_of) is hatched; newer ones never are.
+  // The boundary is platform/drill.py's: settling while as_of - its end < SETTLE, so one closed exactly 5 minutes before
+  // has settled. A settling bucket reads as closed: drawn solid where it has data, never "in progress"
+  describe('the settle rule: a closed bucket settling for 5 minutes after it closes', () => {
+    const MIN = 60_000
+    const SETTLE = 5 * MIN
+    /** Hours 0 to 22 with data, hour 23 with none, cut at 23.4 by the range; read at `now`. */
+    const lastEmpty = (now: number, settleMs = SETTLE) =>
+      areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now, settleMs }))
+
+    it.each([
+      ['4:59', 4 * MIN + 59_000, []],
+      ['5:00', 5 * MIN, [[at(23), at(23.4)]]],
+      ['5:01', 5 * MIN + 1000, [[at(23), at(23.4)]]],
+    ] as const)('an empty bucket that closed %s before as_of: hatched only once it has settled', (_, after, hatched) => {
+      expect(lastEmpty(at(24) + after)).toEqual(hatched)
+    })
+
+    it('settling, it draws no value: no point, no dashed part', () => {
+      const option = build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(24) + 2 * MIN, settleMs: SETTLE })
+      const drawn = option.series.flatMap((s: any) => (s.data ?? []).map((p: any) => (Array.isArray(p) ? p : p.value)))
+      expect(drawn.filter((p: any[]) => p[0] >= at(23) && p[1] != null)).toEqual([])
+      expect(byId(option, 's0:partial')).toBeUndefined()
+    })
+
+    it('the bucket still filling up, as before: never hatched, data or none', () => {
+      expect(lastEmpty(at(23.4))).toEqual([])
+      expect(lastEmpty(at(23.9))).toEqual([])
+    })
+
+    it('a settling bucket with data is drawn as any closed one: solid, not in progress, not hatched', () => {
+      const option = build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.4), now: at(24) + 2 * MIN, settleMs: SETTLE })
+      expect(byId(option, 's0:partial')).toBeUndefined()
+      const tip = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'p99', value: [at(23), 120], axisValue: at(23), color: '#000' }])
+      expect(tip).not.toContain('in progress')
+      expect(areas(option)).toEqual([])
+    })
+
+    it('older gaps are hatched as ever, up to the first bucket still settling', () => {
+      // Hours 20 to 23 with no data, read 2 minutes after 23 closed: 20 to 22 hatched, 23 not
+      expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 19)) }], to: at(23.4), now: at(24) + 2 * MIN, settleMs: SETTLE }))).toEqual([[at(20), at(23)]])
+      expect(gapRanges([at(0)], at(0), at(4), 1.5 * H, H, at(4) + 2 * MIN, SETTLE)).toEqual([[at(1), at(3)]])
+      expect(gapRanges([at(0)], at(0), at(4), 1.5 * H, H, at(4) + SETTLE, SETTLE)).toEqual([[at(1), at(4)]])
+    })
+
+    it('the service page’s minutes, its range between their edges: the last minute closed 4:59 before as_of not hatched, at 5:00 hatched', () => {
+      const t = (h: number, m: number, s = 0) => Date.UTC(2026, 10, 16, h, m, s)
+      const service = (now: number) =>
+        areas(
+          buildTimeChartOption(
+            {
+              from: t(10, 0, 30),
+              to: t(11, 0, 30),
+              bucketMs: MIN,
+              now,
+              settleMs: SETTLE,
+              series: [{ name: 'Errors', points: Array.from({ length: 59 }, (_, i) => [t(10, i), 0.01] as ChartPoint) }],
+            },
+            PALETTE,
+          ),
+        )
+      // 10:59 has no data and closed at 11:00; 11:00, in the range to 11:00:30, none either, closed at 11:01
+      expect(service(t(11, 4, 59))).toEqual([])
+      expect(service(t(11, 5))).toEqual([[t(10, 59), t(11, 0)]])
+      expect(service(t(11, 6))).toEqual([[t(10, 59), t(11, 0, 30)]])
+    })
+
+    it('without the API’s settle_seconds, no settling: the bucket still filling up alone is left out', () => {
+      expect(lastEmpty(at(24) + MIN, 0)).toEqual([[at(23), at(23.4)]])
+      expect(lastEmpty(at(24) + MIN, Number.NaN)).toEqual([[at(23), at(23.4)]])
+    })
+  })
+
   it('gapRanges without a bucket size: readings as instants, now leaving nothing out', () => {
     expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, 0, at(3.4))).toEqual([[at(0), at(3.4)]])
     expect(gapRanges([at(1), at(3)], at(0), at(4), 1.5 * H, 0, at(3.5))).toEqual([[at(1), at(3)]])

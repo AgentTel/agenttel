@@ -1003,7 +1003,9 @@ async def list_proposals(
     "stay in: this is what the service did. `as_of`, `step_seconds` and `resolution_seconds` "
     "are the plan the read made (the now it planned against, and 60 or 3600 for the store's "
     "resolution): a drill-down sends them back with the selected buckets' from and to, and "
-    "counts what these buckets counted. `slo_updated_at` is when the SLO was last saved, as "
+    "counts what these buckets counted. `settle_seconds` is how long a closed bucket can still "
+    "take late spans (300): one that closed less than that before `as_of` is settling, as a "
+    "drill-down on it says. `slo_updated_at` is when the SLO was last saved, as "
     "this read saw it. One telemetry read. 503 when the telemetry store "
     "can't answer, 422 when it refuses the read as too costly.",
     responses={

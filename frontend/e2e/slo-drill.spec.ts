@@ -60,6 +60,7 @@ function series(now: number, step = HOUR, idle: (start: number) => boolean = () 
     step_seconds: step / 1000,
     as_of: new Date(now).toISOString(),
     resolution_seconds: 60,
+    settle_seconds: 300,
     slo_updated_at: null,
     covered_from: null,
     buckets,

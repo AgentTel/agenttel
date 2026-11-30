@@ -5,7 +5,9 @@
     no spans, or a metric they can't ─▶ source "metric_points": nothing to drill into
     answer
 
-Each chart request plans against its own now: ``as_of``.
+Each chart request plans against its own now: ``as_of``, and says how long a closed bucket can still
+take late spans: ``settle_seconds``, the drill-down's SETTLE, so a chart judges a settling bucket as a
+drill-down on it does.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import pytest
 from httpx import AsyncClient
 
 from agenttel_server.models.telemetry_store import MetricPoint, OperationKey, SpanRecord
+from agenttel_server.platform.drill import SETTLE
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
 
@@ -63,6 +66,7 @@ async def test_a_span_chart_says_the_plan_it_read(client: AsyncClient, isolated_
     assert before <= _time(meta["as_of"]) <= _now()
     assert (_time(meta["from"]), _time(meta["to"])) == (base, end)  # the first bucket's start; the asked end
     assert (meta["step_seconds"], meta["resolution_seconds"], meta["source"]) == (60, 60, "spans")
+    assert meta["settle_seconds"] == SETTLE.total_seconds() == 300  # how long a closed bucket still takes late spans
     assert [p["value"] for p in body["data"]] == [100.0, 10.0, 0.0]
     # A read planned with the meta counts the first bar's requests: every span of the service, as the chart.
     [series] = (await telemetry_store.sli_series(
@@ -100,6 +104,7 @@ async def test_a_chart_from_metric_points_says_so(client: AsyncClient, isolated_
     assert [p["value"] for p in body["data"]] == [250.0]
     meta = body["meta"]
     assert (meta["source"], meta["step_seconds"], meta["resolution_seconds"]) == ("metric_points", 60, 60)
+    assert meta["settle_seconds"] == SETTLE.total_seconds()
     assert (_time(meta["from"]), _time(meta["to"])) == (base, base + timedelta(minutes=2))
 
 

@@ -181,6 +181,7 @@ beforeEach(() => {
     step_seconds: 21_600,
     as_of: new Date(NOW).toISOString(),
     resolution_seconds: 3600,
+    settle_seconds: 300,
     slo_updated_at: null,
     covered_from: null,
     buckets: [],

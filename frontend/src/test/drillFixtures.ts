@@ -91,6 +91,7 @@ export function chartSeries(overrides: Partial<SloSeries> = {}): SloSeries {
     step_seconds: 900,
     as_of: iso(AS_OF),
     resolution_seconds: 60,
+    settle_seconds: 300,
     slo_updated_at: SLO_UPDATED,
     covered_from: null,
     buckets,

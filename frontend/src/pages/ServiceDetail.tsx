@@ -457,13 +457,15 @@ function points(read: SeriesRead, map: (v: number) => number = v => v): [string,
 }
 
 /**
- * A chart's now: when the server read its series, their meta's as_of, the earliest where it draws more than one (a
- * bucket still filling up as of either read is still filling up on the chart). The browser's clock only where the API
- * says nothing of it.
+ * A chart's clock, from its reads' meta: its now, when the server read its series, their as_of, the earliest where it
+ * draws more than one (a bucket still filling up as of either read is still filling up on the chart); and how long a
+ * closed bucket can still take late spans (settle_seconds, the platform's SETTLE). The browser's clock only where the
+ * API says nothing of it.
  */
-function readAsOf(...reads: SeriesRead[]): number | undefined {
+function readClock(...reads: SeriesRead[]): { now: number | undefined; settleMs: number | undefined } {
   const at = reads.flatMap(r => (r?.meta?.as_of ? [Date.parse(r.meta.as_of)] : [])).filter(Number.isFinite)
-  return at.length ? Math.min(...at) : undefined
+  const settle = reads.flatMap(r => (r?.meta?.settle_seconds != null ? [r.meta.settle_seconds * 1000] : [])).filter(Number.isFinite)
+  return { now: at.length ? Math.min(...at) : undefined, settleMs: settle.length ? Math.max(...settle) : undefined }
 }
 
 function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRangeValue; deploys: TimeChartDeploy[] }) {
@@ -475,7 +477,8 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
   // A bucket with no requests is a gap, not a zero
   const perMinute = useMemo(() => points(rpm.data).filter(([, v]) => v > 0), [rpm.data])
   // Each chart's now is when its series were read, as_of from the API: one clock for which bucket is still filling up,
-  // for its dashed last segment, its tooltip's "in progress" and its hatch, whatever the browser's clock says
+  // for its dashed last segment, its tooltip's "in progress" and its hatch, whatever the browser's clock says; and, from
+  // the same reads, how long a closed bucket is settling, not hatched with no requests (readClock)
   const common = { from: range.start, to: range.end, bucketMs, deploys, height: 170 }
   // h3 titles, and a placeholder as tall as these charts while they load
   const card = { as: 'h3', height: common.height } as const
@@ -491,7 +494,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
       <ChartCard {...card} title="Requests" description="per minute" loading={rpm.isLoading} label={timeChartName(labels.requests, false)}>
         <TimeChart
           {...common}
-          now={readAsOf(rpm.data)}
+          {...readClock(rpm.data)}
           label={labels.requests}
           series={[{ name: 'Requests/min', points: perMinute }]}
           formatValue={formatCount}
@@ -501,7 +504,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
       <ChartCard {...card} title="Errors" description="share of requests" loading={errors.isLoading} label={timeChartName(labels.errors, false)}>
         <TimeChart
           {...common}
-          now={readAsOf(errors.data)}
+          {...readClock(errors.data)}
           label={labels.errors}
           series={[{ name: 'Errors', points: points(errors.data) }]}
           formatValue={v => formatPercent(v)}
@@ -511,7 +514,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
       <ChartCard {...card} title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading} label={timeChartName(labels.latency, false)}>
         <TimeChart
           {...common}
-          now={readAsOf(p99.data, p50.data)}
+          {...readClock(p99.data, p50.data)}
           label={labels.latency}
           series={[
             { name: 'P99', points: points(p99.data) },

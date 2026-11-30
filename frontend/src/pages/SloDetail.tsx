@@ -626,6 +626,10 @@ function ChartsSection({
     // progress", whatever the browser's clock says, and however late the page draws again (with the panel open its
     // figures are held, and the clock goes on)
     now: series ? Date.parse(series.as_of) : undefined,
+    // And how long a closed bucket can still take late spans, from the same read (the platform's SETTLE): one closed
+    // less than that before as_of is settling, as the drill-down's own reads report it (settling), and not hatched
+    // with no requests
+    settleMs: series ? series.settle_seconds * 1000 : undefined,
     deploys,
     height: 190,
   }

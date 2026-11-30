@@ -15,6 +15,7 @@ const SERIES: SloSeries = {
   step_seconds: 900,
   as_of: '2026-11-12T16:02:13Z',
   resolution_seconds: 60,
+  settle_seconds: 300,
   slo_updated_at: null,
   covered_from: null,
   buckets: [],

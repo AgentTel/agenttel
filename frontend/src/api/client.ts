@@ -1221,6 +1221,11 @@ export interface SloSeries {
   step_seconds: number
   /** The now the read planned against: a drill-down sends it back, so it reads what these buckets counted. */
   as_of: string
+  /**
+   * How long a closed bucket can still take late spans (the drill-down's SETTLE, 300): one that closed less than this
+   * before as_of is settling, and the chart doesn't hatch it when it has no requests.
+   */
+  settle_seconds: number
   /** The store's resolution the buckets were read at, in seconds: 60, or 3600 for a range starting over 7 days ago. */
   resolution_seconds: number
   /** When the SLO was last changed, as the read saw it: a drill-down that sees a later one reads again. */
@@ -1553,6 +1558,8 @@ export interface TimeseriesMeta {
   step_seconds: number
   /** 60, or 3600 for a range starting over 7 days ago. */
   resolution_seconds: number
+  /** How long a closed bucket can still take late spans (the drill-down's SETTLE, 300): one closed less than this before as_of is settling. */
+  settle_seconds: number
   /** `spans` for points counted from spans, `metric_points` for OTLP metric points. */
   source: 'spans' | 'metric_points'
 }

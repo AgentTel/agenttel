@@ -28,6 +28,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.metrics import TimeseriesMeta
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.drill import SETTLE
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
 from agenttel_server.platform.telemetry_store.series import plan_series, to_utc
@@ -149,7 +150,8 @@ class MetricsAggregator:
                 # The store's own plan: its buckets are dense, from the start it aligned.
                 return Timeseries(points, TimeseriesMeta(
                     as_of=now, from_=series.buckets[0].start, to=to_utc(end), step_seconds=int(series.step.total_seconds()),
-                    resolution_seconds=int(series.resolution.total_seconds()), source="spans",
+                    resolution_seconds=int(series.resolution.total_seconds()),
+                    settle_seconds=int(SETTLE.total_seconds()), source="spans",
                 ))
 
         buckets = await telemetry_store.metric_series(
@@ -173,7 +175,8 @@ class MetricsAggregator:
             for b in buckets
         ], TimeseriesMeta(
             as_of=now, from_=plan.start, to=plan.end, step_seconds=int(plan.step.total_seconds()),
-            resolution_seconds=int(plan.resolution.total_seconds()), source="metric_points",
+            resolution_seconds=int(plan.resolution.total_seconds()),
+            settle_seconds=int(SETTLE.total_seconds()), source="metric_points",
         ))
 
     async def query_dashboard_summary(self, service_name: str) -> dict:

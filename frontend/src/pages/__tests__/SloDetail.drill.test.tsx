@@ -56,6 +56,7 @@ const series: SloSeries = {
   step_seconds: 900,
   as_of: new Date(AS_OF).toISOString(),
   resolution_seconds: 60,
+  settle_seconds: 300,
   slo_updated_at: '2026-11-02T09:14:00Z',
   covered_from: null,
   buckets: BAD.map((bad, i) => ({
@@ -718,13 +719,54 @@ describe('the SLO page’s drill-down', () => {
       })
     })
 
-    it('read after it closed (the range cut where it was): hatched on every chart, as any closed bucket with no data', async () => {
-      vi.useFakeTimers({ now: local(16, 16), toFake: ['Date'] })
-      await withLastEmpty(local(16, 16), async () => {
+    // UX (R8 answers 6): the platform's settle rule, SETTLE from the series (settle_seconds). A closed bucket within 5
+    // minutes of as_of is settling: with no requests it isn't hatched, and draws no value, as the bucket still filling
+    // up doesn't; it reads as closed, never "in progress". The boundary is platform/drill.py's: as_of - its end < SETTLE
+    // is settling. R8 hatched it from the moment it closed (read at 16:16, it hatched 16:00 on every chart)
+    it.each([
+      ['1 minute', local(16, 16), false],
+      ['4:59', local(16, 19) + 59_000, false],
+      ['5:00', local(16, 20), true],
+      ['5:01', local(16, 20) + 1000, true],
+    ] as const)('read %s after it closed (the range cut where it was): hatched on every chart only once it has settled, and never in progress', async (_, asOf, settled) => {
+      vi.useFakeTimers({ now: asOf, toFake: ['Date'] })
+      await withLastEmpty(asOf, async () => {
         handed.length = 0
         renderPage()
-        for (const chart of ['SLI', 'Burn rate', 'Errors']) expect(hatchedFrom16(chart)).toEqual([[local(16), AS_OF]])
+        for (const chart of ['SLI', 'Burn rate', 'Errors']) {
+          expect(hatchedFrom16(chart)).toEqual(settled ? [[local(16), AS_OF]] : [])
+          // No value drawn in it, settling or settled: no point, no dot, no dashed part
+          const option = latest(chart) as unknown as { series: { data?: unknown[] }[] }
+          const drawn = option.series.flatMap(sr => (sr.data ?? []).map(p => (Array.isArray(p) ? p : (p as { value: unknown[] }).value)))
+          expect(drawn.filter(p => (p[0] as number) >= local(16) && p[1] != null)).toEqual([])
+        }
+        // Read as closed, as any closed bucket is: no "in progress" in the live region or on the panel
+        act(() => errorsChart().focus())
+        expect(errorsChart().querySelector('[aria-live]')).not.toHaveTextContent('in progress')
+        press(errorsChart(), 'Enter')
+        expect(screen.getByRole('complementary', { name: /^Errors, 12\u00a0Nov\u00a016:00/ }).getAttribute('aria-label')).not.toMatch(/progress/)
       })
+    })
+
+    it('read 2 minutes after it closed, its requests in: drawn as any closed bucket, solid and never in progress', async () => {
+      vi.useFakeTimers({ now: local(16, 17), toFake: ['Date'] })
+      const wasAsOf = series.as_of
+      series.as_of = new Date(local(16, 17)).toISOString()
+      try {
+        handed.length = 0
+        renderPage()
+        type Drawn = { series: { id?: string }[]; tooltip: { formatter: (params: unknown[]) => string } }
+        for (const chart of ['SLI', 'Burn rate', 'Errors']) {
+          const option = latest(chart) as unknown as Drawn
+          expect(option.series.some(s => s.id === 's0:partial')).toBe(false)
+          expect(option.tooltip.formatter([{ seriesId: 's0', seriesName: chart, value: [local(16), 1], axisValue: local(16), color: '#000' }])).not.toContain('in progress')
+          expect(hatchedFrom16(chart)).toEqual([])
+        }
+        act(() => errorsChart().focus())
+        expect(errorsChart().querySelector('[aria-live]')).toHaveTextContent('12 Nov 16:00 – 16:15, 1 error')
+      } finally {
+        series.as_of = wasAsOf
+      }
     })
   })
 

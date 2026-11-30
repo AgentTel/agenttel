@@ -664,11 +664,11 @@ describe('Service page charts, one clock: the series’ as_of', () => {
    * Every chart's series as the server read it at AS_OF over the browser's last hour (the browser's clock `clock`): a
    * point each minute from the range's first to the last the server had, but for `missing` minutes.
    */
-  function serve(clock: number, lastWithData: number, missing: number[]) {
+  function serve(clock: number, lastWithData: number, missing: number[], asOf = AS_OF) {
     const first = Math.floor((clock - 60 * MIN) / MIN) * MIN
     const points = []
     for (let t = first; t <= lastWithData; t += MIN) if (!missing.includes(t)) points.push({ timestamp: iso(t), value: 2 })
-    const meta = { as_of: iso(AS_OF), from: iso(first), to: iso(Math.min(clock, AS_OF)), step_seconds: 60, resolution_seconds: 60, source: 'spans' }
+    const meta = { as_of: iso(asOf), from: iso(first), to: iso(Math.min(clock, asOf)), step_seconds: 60, resolution_seconds: 60, settle_seconds: 300, source: 'spans' }
     for (const metric of ['throughput_rpm', 'error_rate', 'latency_p99_ms', 'latency_p50_ms']) metricsReads[metric] = { points, meta }
   }
   const CHARTS = ['Requests/min', 'Errors', 'P99']
@@ -720,5 +720,22 @@ describe('Service page charts, one clock: the series’ as_of', () => {
     serve(clock, last, [gap, last])
     renderAt('/services/checkout?from=now-1h&to=now')
     for (const chart of CHARTS) expect(hatched(chart)).toEqual([[gap, gap + MIN], [last, clock]])
+  })
+
+  // UX (R8 answers 6): the platform's settle rule on this page too, SETTLE from each read's meta (settle_seconds). A
+  // minute with no data that closed within 5 minutes of as_of is settling, and not hatched; past that it is. The
+  // boundary is platform/drill.py's: as_of - its end < SETTLE is settling
+  it.each([
+    ['4:59', 4 * MIN + 59_000, false],
+    ['5:00', 5 * MIN, true],
+    ['5:01', 5 * MIN + 1000, true],
+  ] as const)('a minute with no data that closed %s before as_of: hatched only once it has settled; none after it', (_, after, settled) => {
+    vi.setSystemTime(AS_OF)
+    // Read as the server had no point for a minute that closed `after` before, or any after it
+    const empty = Math.floor((AS_OF - after) / MIN) * MIN - MIN
+    const asOf = empty + MIN + after
+    serve(AS_OF, empty - MIN, [], asOf)
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) expect(hatched(chart)).toEqual(settled ? [[empty, empty + MIN]] : [])
   })
 })

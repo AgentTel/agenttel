@@ -24,4 +24,7 @@ class TimeseriesMeta(BaseModel):
     to: datetime  # the asked end, never past as_of: an end still to come (a clock ahead) reads up to now
     step_seconds: int  # the step used: the asked one rounded up to the resolution
     resolution_seconds: int  # 60, or 3600 for a range starting over 7 days ago
+    # How long a closed bucket can still take late spans (platform/drill.py's SETTLE): one that closed less than
+    # this before as_of is settling, and a chart reads one with no requests as not yet known, never as a gap.
+    settle_seconds: int
     source: TimeseriesSource

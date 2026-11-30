@@ -40,7 +40,7 @@ from agenttel_server.models.slo import (
     SloSeriesBucket,
 )
 from agenttel_server.models.telemetry_store import SliBucket
-from agenttel_server.platform.drill import DrillRequestError
+from agenttel_server.platform.drill import SETTLE, DrillRequestError
 from agenttel_server.platform.slo.definition import sli_counts
 from agenttel_server.platform.slo.measure import window_budget
 from agenttel_server.platform.slo.reads import (
@@ -121,6 +121,7 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
     what was counted (``counted_range``), and ``covered_from`` says when the store holds
     only part of it. ``as_of``, ``step_seconds`` and ``resolution_seconds`` are the plan the
     store read with: a drill-down planned with them counts what the buckets counted.
+    ``settle_seconds`` is how long a closed bucket can still take late spans (``SETTLE``).
 
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
@@ -138,6 +139,7 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
         step_seconds=int(plan.step.total_seconds()),
         resolution_seconds=int(plan.resolution.total_seconds()),
         as_of=now,
+        settle_seconds=int(SETTLE.total_seconds()),
         slo_updated_at=slo.updated_at,
         covered_from=await covered_from(counted_from, now),
         buckets=[series_bucket(slo, b) for b in found.buckets] if found else [],
