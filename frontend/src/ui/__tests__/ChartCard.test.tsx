@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { modelFocusVisible } from '@/test/focusVisible'
 import { ChartCard } from '../ChartCard'
 
 const chart = <div data-testid="chart" />
@@ -74,5 +76,179 @@ describe('ChartCard', () => {
     expect(screen.queryByTestId('chart')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledOnce()
+  })
+})
+
+// UX (R7 answers 2): the chart keeps focus across its own reload. The placeholder takes focus only when the chart had
+// it; it carries the chart's own name and aria-busy, with no new words, outside the Tab order; it hands focus, with no
+// scroll, to whatever takes its place, the new chart or the failed state's Try again; the ring shows afterwards only if
+// it showed before; and if focus has moved elsewhere meanwhile, nothing moves
+describe('ChartCard, the chart’s focus across its own reload', () => {
+  const NAME = 'Errors of POST /checkout availability, Last 24 hours. Arrow keys move between buckets'
+  type Holds = 'chart' | 'loading' | 'failed'
+  /** The card, holding a chart that takes focus as a picking chart does; and a button beside it, elsewhere. */
+  function Page({ holds, label = NAME, extra }: { holds: Holds; label?: string; extra?: ReactNode }) {
+    return (
+      <>
+        <button type="button">Elsewhere</button>
+        {extra}
+        <ChartCard title="Errors" description="15 min buckets" loading={holds === 'loading'} error={holds === 'failed' ? new Error('Server error') : null} onRetry={() => {}}>
+          <figure role="application" tabIndex={0} aria-label={label} />
+        </ChartCard>
+      </>
+    )
+  }
+  const theChart = () => screen.getByRole('application')
+  const placeholder = () => document.querySelector<HTMLElement>('[aria-busy="true"]')
+  /** focus()'s calls, each with what it was called on. */
+  const told = (spy: { mock: { calls: unknown[][]; contexts: unknown[] } }) => spy.mock.calls.map((args, i) => [spy.mock.contexts[i], ...args])
+
+  it.each([
+    ['a key', true],
+    ['the mouse', false],
+  ] as const)('the chart focused by %s: its placeholder holds focus with its name, then the new chart takes it, the ring as it was', async (by, ring) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const { rerender } = render(<Page holds="chart" />)
+    if (by === 'a key') {
+      await user.tab()
+      await user.tab()
+    } else await user.click(theChart())
+    expect(theChart()).toHaveFocus()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    // Its range moves: the placeholder, its figures on their way
+    rerender(<Page holds="loading" />)
+    const held = placeholder() as HTMLElement
+    expect(held).toHaveFocus()
+    // The chart's own name and aria-busy, outside the Tab order, with no words of its own
+    expect(held).toHaveAttribute('role', 'img')
+    expect(held).toHaveAccessibleName(NAME)
+    expect(held).toHaveAttribute('aria-busy', 'true')
+    expect(held).toHaveAttribute('tabindex', '-1')
+    expect(held).toHaveTextContent('')
+    expect(held.matches(':focus-visible')).toBe(ring)
+    // In, on the new range: the chart takes focus, with no scroll, its ring as it was
+    rerender(<Page holds="chart" label={NAME.replace('Last 24 hours', 'Last 12 hours')} />)
+    expect(theChart()).toHaveFocus()
+    expect(theChart().matches(':focus-visible')).toBe(ring)
+    expect(told(focus)).toEqual([
+      [held, { preventScroll: true, focusVisible: ring }],
+      [theChart(), { preventScroll: true, focusVisible: ring }],
+    ])
+  })
+
+  it.each([
+    ['a key', true],
+    ['the mouse', false],
+  ] as const)('the chart focused by %s, its new figures failing: Try again takes focus from the placeholder, the ring as it was', async (by, ring) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const { rerender } = render(<Page holds="chart" />)
+    if (by === 'a key') {
+      await user.tab()
+      await user.tab()
+    } else await user.click(theChart())
+    rerender(<Page holds="loading" />)
+    expect(placeholder()).toHaveFocus()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    rerender(<Page holds="failed" />)
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    expect(retry).toHaveFocus()
+    expect(retry.matches(':focus-visible')).toBe(ring)
+    expect(told(focus)).toEqual([[retry, { preventScroll: true, focusVisible: ring }]])
+  })
+
+  it.each([
+    ['another control', () => screen.getByRole('button', { name: 'Elsewhere' }).focus()],
+    ['the page, a click on no control', () => (document.activeElement as HTMLElement).blur()],
+  ])('focus moved to %s while the placeholder had it: nothing moves once the chart is in, or once it fails', (_, move) => {
+    for (const end of ['chart', 'failed'] as const) {
+      const { rerender, unmount } = render(<Page holds="chart" />)
+      act(() => theChart().focus())
+      rerender(<Page holds="loading" />)
+      expect(placeholder()).toHaveFocus()
+      act(() => move())
+      const was = document.activeElement
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      rerender(<Page holds={end} />)
+      expect(document.activeElement).toBe(was)
+      expect(focus).not.toHaveBeenCalled()
+      focus.mockRestore()
+      unmount()
+    }
+  })
+
+  it('takes focus only when the chart had it: with focus elsewhere as the chart goes, the placeholder is as it was, and focus stays', () => {
+    const { rerender } = render(<Page holds="chart" />)
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    act(() => elsewhere.focus())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    rerender(<Page holds="loading" />)
+    const held = placeholder() as HTMLElement
+    expect(elsewhere).toHaveFocus()
+    expect(held).not.toHaveAttribute('tabindex')
+    expect(held).not.toHaveAttribute('role')
+    expect(held).not.toHaveAttribute('aria-label')
+    rerender(<Page holds="chart" />)
+    expect(elsewhere).toHaveFocus()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  // Focus put on the chart by the same draw that takes it out (a drill-down panel going beside it sends focus back to
+  // its chart as it goes) wasn't the chart's: it falls to the page with it, as before, for the page's own rules
+  it('focus put on the chart by the very draw that takes it out is not the chart’s to keep: it falls to the page', () => {
+    /** Beside the card: as it goes, it sends focus to the chart, as a docked drill-down panel does. */
+    function SendsFocusAsItGoes() {
+      useLayoutEffect(() => () => document.querySelector<HTMLElement>('[role="application"]')?.focus(), [])
+      return <button type="button">In the panel</button>
+    }
+    const { rerender } = render(<Page holds="chart" extra={<SendsFocusAsItGoes />} />)
+    act(() => screen.getByRole('button', { name: 'In the panel' }).focus())
+    rerender(<Page holds="loading" />)
+    expect(document.activeElement).toBe(document.body)
+    expect(placeholder()).not.toHaveAttribute('tabindex')
+    rerender(<Page holds="chart" />)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  // Focus that something else on the page takes in the very draw that takes the placeholder out (a drill-down panel
+  // opening beside it puts focus on its heading as it's drawn) stays there: the placeholder hands on only focus that fell
+  // to the page with it
+  it('focus something else takes in the very draw that takes the placeholder out stays there: the hand-off moves nothing', () => {
+    /** Beside the card: drawn with `now`, it takes focus as it's drawn, as a drill-down panel's heading does. */
+    function TakesFocus({ now }: { now: boolean }) {
+      const el = useRef<HTMLButtonElement>(null)
+      useLayoutEffect(() => {
+        if (now) el.current?.focus()
+      }, [now])
+      return (
+        <button ref={el} type="button">
+          Takes focus
+        </button>
+      )
+    }
+    for (const end of ['chart', 'failed'] as const) {
+      const { rerender, unmount } = render(<Page holds="chart" extra={<TakesFocus now={false} />} />)
+      act(() => theChart().focus())
+      rerender(<Page holds="loading" extra={<TakesFocus now={false} />} />)
+      expect(placeholder()).toHaveFocus()
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      rerender(<Page holds={end} extra={<TakesFocus now />} />)
+      const took = screen.getByRole('button', { name: 'Takes focus' })
+      expect(took).toHaveFocus()
+      expect(focus.mock.contexts).toEqual([took])
+      focus.mockRestore()
+      unmount()
+    }
+  })
+
+  it('a chart that goes as the card fails, with no placeholder between, hands nothing on', () => {
+    const { rerender } = render(<Page holds="chart" />)
+    act(() => theChart().focus())
+    rerender(<Page holds="failed" />)
+    expect(document.activeElement).toBe(document.body)
+    rerender(<Page holds="loading" />)
+    expect(placeholder()).not.toHaveAttribute('tabindex')
+    expect(document.activeElement).toBe(document.body)
   })
 })

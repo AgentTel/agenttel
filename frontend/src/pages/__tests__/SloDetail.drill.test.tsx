@@ -9,6 +9,7 @@ import { WriteAccessProvider } from '@/ui'
 import { ok, stubApi, type ApiStub } from '@/test/apiStub'
 import { breakdown, newestErrors, requestPage, serveDrill } from '@/test/drillFixtures'
 import { SlowBackRouter } from '@/test/slowBackRouter'
+import { modelFocusVisible } from '@/test/focusVisible'
 
 // The SLO page's drill-down: the Errors (or Slow requests) chart opens a panel on a bucket or a
 // range, kept in the URL; the pick is a band on every chart that shares the time axis; the charts hold
@@ -1559,8 +1560,11 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(search().get('to')).toBe('now')
           expect(search().get('drill')).toBeNull()
           expect(chatOpen()).toBe(chat)
-          // Close and Esc put focus on the chart, which gives way to its placeholder; the chat puts it in its box
-          expect(moves).toEqual(chat ? straightToTheBox(how) : [chart])
+          // Close and Esc put focus on the chart, which gives way to its placeholder, which keeps it, with the chart's own
+          // name (UX, R7 answers 2); the chat puts it in its box
+          const standIn = document.querySelector('[role="img"][aria-busy="true"]')
+          expect(moves).toEqual(chat ? straightToTheBox(how) : [chart, standIn])
+          if (!chat) expect(standIn).toHaveAccessibleName(chart.getAttribute('aria-label') as string)
           await landed()
           expect(drillPanel()).toBeNull()
           expect(path()).toBe('/slos/slo-1')
@@ -1569,9 +1573,9 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(chatOpen()).toBe(chat)
           expect(localStorage.getItem('agenttel_chat_open')).toBe(String(chat))
           act(() => letSeriesIn())
-          // Back on the chart once it's drawn on the new range, as after Zoom page to this; the chat keeps it
+          // Back on the chart once it's drawn on the new range, from its placeholder; the chat keeps it
           expect(chat ? question() : errorsChart()).toHaveFocus()
-          expect(moves).toEqual(chat ? straightToTheBox(how) : [chart, errorsChart()])
+          expect(moves).toEqual(chat ? straightToTheBox(how) : [chart, standIn, errorsChart()])
           // The entry before the range's is the panel's own, on the page's range before: open there, on its bucket
           await act(async () => goBack())
           await landed()
@@ -1590,7 +1594,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // The ring as the close came (UX's Y2): a key's close shows it, a pointer's doesn't, once the chart is in
+      // The ring as the close came (UX's Y2): a key's close shows it, a pointer's doesn't, once the chart is in. The close
+      // puts focus on the chart, whose placeholder keeps it, its ring as it was, until the chart is in (UX, R7 answers 2)
       it.each([
         ['Esc', true],
         ['Enter or Space on Close, a click with no pointer', true],
@@ -1598,6 +1603,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       ] as [string, boolean][])(
         'the top bar’s range, then %s before it is drawn: focus back on the chart once it is in, the ring as the close came',
         async (how, ring) => {
+          modelFocusVisible()
           renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
@@ -1609,11 +1615,15 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             else close.click()
           })
           expect(drillPanel()).toBeNull()
+          const standIn = document.querySelector('[role="img"][aria-busy="true"]') as HTMLElement
+          expect(standIn).toHaveFocus()
+          expect(standIn.matches(':focus-visible')).toBe(ring)
           act(() => letSeriesIn())
           expect(errorsChart()).toHaveFocus()
-          // On its way out and once it's in again, each told the same
+          expect(errorsChart().matches(':focus-visible')).toBe(ring)
+          // On its way out, as the close came; once it's in again, from its placeholder, with no scroll, the ring the same
           const told = focus.mock.calls.filter((_, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))
-          expect(told).toEqual([[{ focusVisible: ring }], [{ focusVisible: ring }]])
+          expect(told).toEqual([[{ focusVisible: ring }], [{ preventScroll: true, focusVisible: ring }]])
         },
       )
 
@@ -1794,17 +1804,19 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             close.click()
           })
           expect(drillPanel()).toBeNull()
-          // The sheet, a dialog, gives focus back a moment after it has gone: with the chart still its placeholder there's
-          // none to give it to, so only what the close owes puts it there
+          // Docked, the close put focus on the chart before it gave way to its placeholder, which keeps it (UX, R7 answers
+          // 2). The sheet, a dialog, gives focus back a moment after it has gone: with the chart still its placeholder
+          // there's none to give it to, so only what the close owes puts it there
           await moment(50)
-          expect(document.activeElement).toBe(document.body)
+          const docked = width === 1440
+          expect(document.activeElement).toBe(docked ? document.querySelector('[role="img"][aria-busy="true"]') : document.body)
           // Held down: the key's repeats, wherever focus is now
           for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code, repeat: true }))
           act(() => letSeriesIn())
           await moment(250)
           expect(errorsChart()).toHaveFocus()
-          // Paid once the chart is in, as the close came: with the ring
-          expect(chartTold(focus).at(-1)).toEqual([{ focusVisible: true }])
+          // Paid once the chart is in, as the close came: with the ring (docked, handed on by the placeholder, with no scroll)
+          expect(chartTold(focus).at(-1)).toEqual([docked ? { preventScroll: true, focusVisible: true } : { focusVisible: true }])
           // Held on past it, the repeats reach the chart, and pick nothing there: a close never ends with a drill-down
           // opening (UX, R4 and R5 answers)
           for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code, repeat: true }))
@@ -3649,10 +3661,11 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       )
 
       // Nor does it owe the chart focus for when it comes back: with the top bar's range on its way as Escape closes the
-      // panel, the chart gives way to its placeholder and comes in on the new range, and focus is left where it was, or
-      // where it fell as the chart went: the close moved none, so it pays none
+      // panel, the chart gives way to its placeholder and comes in on the new range, and focus is left where it was: the
+      // close moved none, so it pays none. Focus on the chart itself stays with it as it reloads, on its placeholder and
+      // then on the new chart (UX, R7 answers 2), where R7 had it fall to the page
       it.each(outside.map(([on, where]) => [on, where] as const))(
-        'the panel picked on the chart, focus on %s, the top bar’s range on its way as Escape closes it: once the chart is in, focus is left where it was',
+        'the panel picked on the chart, focus on %s, the top bar’s range on its way as Escape closes it: once the chart is in, focus is where it was, on the chart kept across its reload',
         async (on, where) => {
           viewport = 1440
           renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
@@ -3666,15 +3679,22 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             esc()
           })
           expect(drillPanel()).toBeNull()
+          const standIn = document.querySelector('[role="img"][aria-busy="true"]')
           act(() => letSeriesIn())
           await landed()
           await moment(250)
           expect(errorsChart()).toBeInTheDocument()
           expect(search().get('from')).toBe('now-12h')
           expect(search().get('drill')).toBeNull()
-          expect(toldFocus(focus)).toEqual([])
-          // The chart gave way to its placeholder as the new range was read, and focus fell to the page with it
-          expect(document.activeElement).toBe(on === 'the chart itself' ? document.body : focused)
+          if (on === 'the chart itself') {
+            // The chart gave way to its placeholder as the new range was read: that took focus, and gave it to the new chart
+            expect(toldFocus(focus)).toEqual([standIn, errorsChart()])
+            expect(focus.mock.calls.at(-1)).toEqual([{ preventScroll: true, focusVisible: true }])
+            expect(errorsChart()).toHaveFocus()
+          } else {
+            expect(toldFocus(focus)).toEqual([])
+            expect(document.activeElement).toBe(focused)
+          }
         },
       )
 
@@ -3728,6 +3748,107 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(search().get('drill')).toBeNull()
         expect(errorsChart()).toHaveFocus()
         expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([[{ focusVisible: true }]])
+      })
+    })
+
+    // UX (R7 answers 2): the chart keeps focus across its own reload. With focus on it as the top bar's range moves, its
+    // placeholder takes focus, with the chart's own name and aria-busy, and hands it on, with no scroll, to whatever takes
+    // its place: the chart on the new range, or the failed state's Try again; the ring afterwards only if it showed
+    // before. Focus moved elsewhere meanwhile stays there
+    describe('the chart’s focus across its own reload', () => {
+      /** The Errors chart focused by a key, or by the mouse (a press, then focus): the ring as a browser decides it. */
+      function focusChart(by: 'a key' | 'the mouse') {
+        modelFocusVisible()
+        if (by === 'a key') fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab' })
+        else fireEvent.mouseDown(document.body)
+        act(() => errorsChart().focus())
+        expect(errorsChart()).toHaveFocus()
+        return { chart: errorsChart(), ring: by === 'a key' }
+      }
+      const standIn = () => document.querySelector<HTMLElement>('[role="img"][aria-busy="true"]')
+
+      it.each(['a key', 'the mouse'] as const)(
+        'the chart focused by %s, then the top bar’s range: its placeholder holds focus with its name, then the chart on the new range takes it, the ring as it was',
+        async by => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { chart, ring } = focusChart(by)
+          seriesWire.held = 'now-12h'
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => setRange('now-12h', 'now'))
+          const held = standIn() as HTMLElement
+          expect(held).toHaveFocus()
+          expect(held).toHaveAccessibleName(chart.getAttribute('aria-label') as string)
+          expect(held).toHaveAttribute('aria-busy', 'true')
+          expect(held).toHaveAttribute('tabindex', '-1')
+          expect(held.matches(':focus-visible')).toBe(ring)
+          act(() => letSeriesIn())
+          await landed()
+          expect(errorsChart()).toHaveFocus()
+          expect(errorsChart()).not.toBe(chart)
+          expect(errorsChart().matches(':focus-visible')).toBe(ring)
+          expect(focus.mock.contexts).toEqual([held, errorsChart()])
+          expect(focus.mock.calls).toEqual([
+            [{ preventScroll: true, focusVisible: ring }],
+            [{ preventScroll: true, focusVisible: ring }],
+          ])
+          expect(search().get('from')).toBe('now-12h')
+        },
+      )
+
+      it.each(['a key', 'the mouse'] as const)(
+        'the chart focused by %s, then the top bar’s range, and its read fails: Try again takes focus from the placeholder, the ring as it was',
+        async by => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { ring } = focusChart(by)
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(standIn()).toHaveFocus()
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => {
+            seriesWire.failing = true
+            seriesAgain()
+          })
+          const errors = screen.getByRole('heading', { name: 'Errors' }).closest('.rounded-token') as HTMLElement
+          const retry = within(errors).getByRole('button', { name: 'Try again' })
+          expect(retry).toHaveFocus()
+          expect(retry.matches(':focus-visible')).toBe(ring)
+          expect(focus.mock.contexts).toEqual([retry])
+          expect(focus.mock.calls).toEqual([[{ preventScroll: true, focusVisible: ring }]])
+        },
+      )
+
+      it.each([
+        ['to the sidebar’s Services', () => screen.getByRole('link', { name: 'Services' }).focus()],
+        ['to the page, a click on no control', () => (document.activeElement as HTMLElement).blur()],
+      ])('the chart focused, then the top bar’s range, then focus moved %s before the chart is in: nothing moves', async (_, move) => {
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        focusChart('a key')
+        seriesWire.held = 'now-12h'
+        act(() => setRange('now-12h', 'now'))
+        expect(standIn()).toHaveFocus()
+        act(() => move())
+        const was = document.activeElement
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        act(() => letSeriesIn())
+        await landed()
+        await moment(250)
+        expect(errorsChart()).toBeInTheDocument()
+        expect(document.activeElement).toBe(was)
+        expect(focus).not.toHaveBeenCalled()
+      })
+
+      it('the top bar’s range with focus elsewhere: the placeholder takes none, and focus stays', async () => {
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        const services = screen.getByRole('link', { name: 'Services' })
+        act(() => services.focus())
+        seriesWire.held = 'now-12h'
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        act(() => setRange('now-12h', 'now'))
+        expect(standIn()).toBeNull()
+        act(() => letSeriesIn())
+        await landed()
+        expect(services).toHaveFocus()
+        expect(focus).not.toHaveBeenCalled()
       })
     })
   })
