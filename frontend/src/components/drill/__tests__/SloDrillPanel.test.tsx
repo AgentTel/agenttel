@@ -2455,6 +2455,41 @@ describe('agents and changes, at their edges', () => {
     expect(screen.queryByText(/Manual|Budget critical|Budget recovered/)).not.toBeInTheDocument()
   })
 
+  // UX (R7 answers 3): a person's freeze or lift through the chat's tool written before the tool kept their note has
+  // their reason only in the tool's own words (input_data.reason, and the description). It reads its label alone: the
+  // reason is never read from there, nor parsed from the description, since the tool's own stands in there too
+  it('a person’s freeze or lift through the chat’s tool from before their note was kept reads its label alone, never its input’s reason or its description', async () => {
+    const from = at(12, 15)
+    const byHand = { agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'admin', actor_label: 'admin' }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        activity: [
+          auditRow('old-tool-freeze', at(12, 15, 1), {
+            ...byHand,
+            action_type: 'enforce_deployment_freeze',
+            action_label: 'Recorded a freeze',
+            description: 'Enforce deploy freeze on checkout: holding for the release',
+            input_data: { service: 'checkout', reason: 'holding for the release', requested_by: 'admin', slo_id: paymentsSlo.id },
+            output_data: { success: true, message: 'Deploy freeze enforced on checkout' },
+          }),
+          auditRow('old-tool-unfreeze', at(12, 15, 2), {
+            ...byHand,
+            action_type: 'lift_deploy_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Lift deploy freeze on checkout: release is out',
+            input_data: { service: 'checkout', reason: 'release is out', slo_id: paymentsSlo.id },
+            output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
+          }),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Lifted a freeze/)
+    expect(timedRows('What the agents did')).toEqual(['15:01 | admin · Recorded a freeze', '15:02 | admin · Lifted a freeze'])
+    expect(screen.queryByText(/holding for the release|release is out|Enforce deploy freeze|Lift deploy freeze/)).not.toBeInTheDocument()
+  })
+
   it('What changed with a correction and no deploys says so above the correction', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, { [from]: { breakdown: breakdown(), corrections: [OUTAGE_CORRECTION] } })
