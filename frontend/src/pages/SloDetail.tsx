@@ -49,6 +49,7 @@ import {
   formatMs,
   formatObjective,
   formatPercent,
+  formatSli,
   formatSloTarget,
   formatWhen,
 } from '@/lib/format'
@@ -435,7 +436,8 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
         <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
         <Metric
           label={sliLabel}
-          value={formatPercent(sli)}
+          // From its counts, rounded once, as the drill-down's is (formatSli)
+          value={formatSli(budget)}
           compare={`vs ${target}`}
           detail={
             <>
@@ -625,6 +627,10 @@ function ChartsSection({
   const state = { loading: query.isLoading, error: query.data ? null : query.error, onRetry: () => void query.refetch() }
 
   const slis = measured.flatMap(b => (b.sli == null ? [] : [b.sli]))
+  // The SLI chart's tooltip reads a bucket's SLI from its counts, rounded once, as the drill-down's figure for the
+  // same bucket does (formatSli): its line is drawn from the API's
+  const byStart = new Map(measured.map(b => [Date.parse(b.start), b]))
+  const sliAt = (at: number, v: number) => formatSli(byStart.get(at) ?? { sli: v })
   // The axis starts a little under the target, or the lowest point, rounded down to a step
   const lowest = Math.min(slo.objective - (1 - slo.objective) * 0.6, ...slis)
   const axisStep = 10 ** Math.floor(Math.log10(Math.max(1 - lowest, 1e-6)))
@@ -805,7 +811,7 @@ function ChartsSection({
           picking={picking}
           {...common}
           label={`SLI of ${sloTitle(slo)}, ${range.label}`}
-          series={[{ name: 'SLI', points: line(b => b.sli), tone: warm ? 'text-3' : 'accent' }]}
+          series={[{ name: 'SLI', points: line(b => b.sli), tone: warm ? 'text-3' : 'accent', formatPoint: sliAt }]}
           target={{ value: slo.objective, label: target, labelBelow: latency }}
           formatValue={v => formatPercent(v)}
           yMin={yMin}

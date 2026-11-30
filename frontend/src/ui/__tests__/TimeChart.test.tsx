@@ -460,6 +460,28 @@ describe('buildTimeChartOption', () => {
     expect(unfinished).toContain('in progress')
   })
 
+  // An SLI's tooltip reads its bucket's counts, rounded once (formatSli), where its line is drawn from the API's SLI
+  it('reads a point in a series’ own words in the tooltip, by its time, where the series has them; the axis and other series keep formatValue', () => {
+    const fmt = (v: number) => `${v.toFixed(2)} v`
+    const own = vi.fn((t: number, v: number) => `own ${(t - T0) / H} ${v}`)
+    const option = build({
+      series: [
+        { name: 'SLI', points: points(range(0, 7), 0.98475), formatPoint: own },
+        { name: 'Other', points: points(range(0, 7), 2) },
+      ],
+      now: at(8),
+      formatValue: fmt,
+    })
+    const html: string = option.tooltip.formatter([
+      { seriesId: 's0', seriesName: 'SLI', value: [at(3), 0.98475], color: PALETTE.accent, axisValue: at(3) },
+      { seriesId: 's1', seriesName: 'Other', value: [at(3), 2], color: PALETTE.text3, axisValue: at(3) },
+    ])
+    expect(html).toContain('own 3 0.98475')
+    expect(html).toContain('2.00 v')
+    expect(own).toHaveBeenCalledWith(at(3), 0.98475)
+    expect(option.yAxis.axisLabel.formatter(0.5)).toBe('0.50 v')
+  })
+
   it('escapes series names in the tooltip', () => {
     const option = build({ series: [{ name: '<b>p99</b>', points: points([0, 1]) }] })
     const html: string = option.tooltip.formatter([

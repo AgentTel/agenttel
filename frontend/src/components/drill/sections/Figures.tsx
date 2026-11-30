@@ -18,7 +18,7 @@ import {
   versus,
   withUnit,
 } from '@/lib/drillWords'
-import { formatBurn, formatObjective, formatPercent, formatSloTarget, formatWhole } from '@/lib/format'
+import { formatBurn, formatObjective, formatSli, formatSloTarget, formatWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Coverage } from '@/ui'
 import { clockEnds, dayEnds, spansDays, wholeDays } from '@/ui/timeBuckets'
@@ -84,7 +84,8 @@ export function Figures({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
         value={formatWhole(b.figures.bad)}
         detail={ofRequests(b.figures.total, b.in_progress)}
       />
-      <Cell label={latency ? underCell(threshold) : SLI_CELL} value={formatPercent(b.figures.sli)} detail={versus(target)} />
+      {/* From its counts, rounded once, as the SLO page's SLI is (formatSli) */}
+      <Cell label={latency ? underCell(threshold) : SLI_CELL} value={formatSli(b.figures)} detail={versus(target)} />
       <Cell label={BURN_CELL} value={formatBurn(b.figures.burn_rate)} detail={b.in_progress ? SO_FAR : inThis(unit)} />
     </dl>
   )

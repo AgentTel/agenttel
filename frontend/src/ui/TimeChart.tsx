@@ -57,6 +57,11 @@ export interface TimeChartSeries {
   tone?: ChartTone
   /** Drawn at the line's last point: "74.9%". */
   endLabel?: string
+  /**
+   * The tooltip's figure for one of its points, by the point's time, where the series knows more than the value it
+   * draws: an SLI read from its bucket's counts (formatSli). The y axis keeps formatValue.
+   */
+  formatPoint?: (at: number, value: number) => string
 }
 
 export interface TimeChartTarget {
@@ -588,12 +593,15 @@ export function buildTimeChartOption(
       if (seen.has(key)) continue
       seen.add(key)
       t = value?.[0] ?? t
+      // The series' own words for the point, where it has them: its index is its id's ("s0")
+      const own = /^s\d+$/.test(key) ? data.series[Number(key.slice(1))]?.formatPoint : undefined
+      const figure = own && value != null ? own(value[0], v) : fmt(v)
       const color = typeof p.color === 'string' ? p.color : palette.text
       rows.push(
         `<div style="display:flex;align-items:center;gap:6px;font-size:12px;color:${palette.text}">` +
           `<span style="width:8px;height:2px;border-radius:1px;background:${color}"></span>` +
           `<span>${escapeHtml(p.seriesName ?? '')}</span>` +
-          `<span style="margin-left:auto;padding-left:14px;font-weight:600;font-variant-numeric:tabular-nums">${escapeHtml(fmt(v))}</span>` +
+          `<span style="margin-left:auto;padding-left:14px;font-weight:600;font-variant-numeric:tabular-nums">${escapeHtml(figure)}</span>` +
           `</div>`,
       )
     }

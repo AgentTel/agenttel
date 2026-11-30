@@ -776,6 +776,54 @@ describe('the SLO page’s drill-down', () => {
       await waitFor(() => expect(seriesRefetch).toHaveBeenCalledTimes(1))
     })
 
+    // UX (R6 answers): an SLI is rounded once, from its counts, through one helper the panel and the SLO page share, so
+    // the two never disagree for the same window. F06's 12,159 bad of 797,314 is 98.4750048%: the API's six places,
+    // 0.98475, rounded again read 98.47% in the panel, on the chart's tooltip and over the SLO's window alike
+    it('F06’s 12,159 bad of 797,314 reads 98.48% in the panel’s SLI cell, on the SLI chart’s tooltip for that bucket, and as the SLO’s SLI', async () => {
+      const f06 = { total: 797_314, errors: 12_159, bad: 12_159, sli: 0.98475 }
+      const at15 = series.buckets[4]!
+      const was = { ...at15 }
+      Object.assign(at15, f06, { burn_rate: 3.05 })
+      budget = {
+        ...budget,
+        data: { ...budget.data, budget: { budget_remaining: 0.1, burn_rate: 3.05, ...f06, status: 'breached', status_reason: 'budget_spent', exhaustion_hours: null } },
+      }
+      serveDrill(drillApi, {
+        [local(15)]: {
+          breakdown: breakdown({
+            slo_id: 'slo-1',
+            from: new Date(local(15)).toISOString(),
+            to: new Date(local(15, 15)).toISOString(),
+            as_of: new Date(AS_OF).toISOString(),
+            figures: { ...f06, burn_rate: 3.05, p99_ms: 250 },
+            slo_updated_at: '2026-11-02T09:14:00Z',
+          }),
+        },
+      })
+      try {
+        renderPage()
+        // The SLO's SLI over its window, and its sentence
+        const answer = screen.getByRole('region', { name: 'Answer' })
+        expect(within(answer).getByText('98.48%')).toBeInTheDocument()
+        expect(within(answer).getByText(/the SLI over the 30-day window is 98\.48%/)).toBeInTheDocument()
+        expect(within(answer).queryByText(/98\.47%/)).toBeNull()
+        // The SLI chart's tooltip on the 15:00 bucket
+        const sliChart = [...handed].reverse().find(o => (o as { series?: { name?: string }[] }).series?.[0]?.name === 'SLI') as {
+          tooltip: { formatter: (params: unknown[]) => string }
+        }
+        const tip = sliChart.tooltip.formatter([{ seriesId: 's0', seriesName: 'SLI', value: [local(15), 0.98475], axisValue: local(15) }])
+        expect(tip).toContain('98.48%')
+        expect(tip).not.toContain('98.47%')
+        // The panel on that bucket
+        pickWithKeys(4)
+        const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a015:00 – 15:15' })
+        const cell = (await within(panel).findByText('SLI')).closest('div') as HTMLElement
+        expect(within(cell).getByText('98.48%')).toBeInTheDocument()
+      } finally {
+        Object.assign(at15, was)
+      }
+    })
+
     it('on a phone the sheet holds the same sections, with the footer under them', async () => {
       viewport = 375
       coarse = true

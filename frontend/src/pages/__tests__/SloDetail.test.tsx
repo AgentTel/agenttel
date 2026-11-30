@@ -933,6 +933,39 @@ describe('SLO page', () => {
     )
   })
 
+  // UX (R6 answers): the SLI from its counts, rounded once, through the helper the SLO page and the drill-down share:
+  // F06's 12,159 bad of 797,314 reads 98.48%, where the API's 0.98475 rounded again read 98.47%
+  it('previews the current SLI from its counts, rounded once, as the page reads it', async () => {
+    previewAnswer = {
+      objective: 0.995,
+      threshold_ms: null,
+      statement: '99.5% availability',
+      statement_short: '99.5%',
+      has_data: true,
+      budget_remaining: 0,
+      status: 'breached',
+      status_reason: 'budget_spent',
+      warming_up: false,
+      low_traffic: false,
+      sli: 0.98475,
+      bad: 12_159,
+      total: 797_314,
+      allowed_bad: 3986.57,
+      burn_rate: 3.05,
+      exhaustion_hours: null,
+      covered_from: null,
+      firing_rows: [],
+    }
+    renderPage()
+    await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
+    const dialog = screen.getByRole('dialog', { name: 'Modify target' })
+    const field = within(dialog).getByLabelText('New availability target')
+    await userEvent.clear(field)
+    await userEvent.type(field, '99.5')
+    expect(await within(dialog).findByText(/At the current SLI of 98\.48%,/)).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('98.47%')
+  })
+
   it('explains to a viewer instead of opening Modify target', async () => {
     renderPage({ role: 'viewer' })
     await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))

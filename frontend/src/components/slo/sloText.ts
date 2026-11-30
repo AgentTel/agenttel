@@ -1,5 +1,5 @@
 import type { BurnWindow, FiringBurnAlert, SloBudgetHistory, SloBudgetInfo, SloInfo, SloStatusCode, SloStatusReason } from '@/api/client'
-import { formatBurn, formatCountOf, formatHours, formatObjective, formatPercent, formatSince, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
+import { formatBurn, formatCountOf, formatHours, formatObjective, formatSince, formatSli, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
 
 /**
  * The words on the SLO list and the SLO page. Status comes from the API;
@@ -174,15 +174,17 @@ function statusReasonSentence(
     return `Warming up: budgets swing on a few hours of data, so this SLO shows its numbers but raises no budget warnings or freezes until it has 24 h of history.${until} Burn alerts can fire before then, once their windows fill.`
   }
   const sli = budget?.sli
+  // From its counts, rounded once, as the SLO page's figure and the drill-down's are (formatSli)
+  const sliText = formatSli(budget ?? {})
   /** The share over the window against what it promised: "97.80% of requests were under 300 ms over the 30-day window, below the 99% objective". */
   const short = latency
-    ? `${formatPercent(sli)} of requests were under ${thresholdText(slo)} over the ${slo.window_days}-day window, below the ${target} objective`
-    : `the SLI over the ${slo.window_days}-day window is ${formatPercent(sli)}, under the ${target} target`
+    ? `${sliText} of requests were under ${thresholdText(slo)} over the ${slo.window_days}-day window, below the ${target} objective`
+    : `the SLI over the ${slo.window_days}-day window is ${sliText}, under the ${target} target`
   if (status === 'healthy') {
     if (!latency) return 'Healthy: the SLI is above target and no burn-rate alert is firing.'
     return sli == null
       ? 'Healthy: no burn-rate alert is firing.'
-      : `Healthy: ${formatPercent(sli)} of requests were under ${thresholdText(slo)} over the ${slo.window_days}-day window, within the ${target} objective, and no burn-rate alert is firing.`
+      : `Healthy: ${sliText} of requests were under ${thresholdText(slo)} over the ${slo.window_days}-day window, within the ${target} objective, and no burn-rate alert is firing.`
   }
   if (status === 'breached') return `Breached: ${short}, so the error budget is spent.`
   if (budget?.status_reason === 'low_traffic') {

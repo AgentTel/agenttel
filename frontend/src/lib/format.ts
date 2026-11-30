@@ -146,6 +146,54 @@ export function formatBudgetLeft(fraction: number | null | undefined): string {
   return `${(Math.min(fraction, 1) * 100).toFixed(1)}%`
 }
 
+/** A finite number as an exact fraction, [numerator, denominator]: a double is an integer over a power of 2. */
+function exactly(x: number): [bigint, bigint] {
+  let num = x
+  let den = 1n
+  // Doubling a double is exact, so this stops at the integer its binary fraction makes
+  while (!Number.isInteger(num)) {
+    num *= 2
+    den *= 2n
+  }
+  return [BigInt(num), den]
+}
+
+/** What an SLI is of: its bad requests and its requests, and the SLI the API gives with them. */
+export interface SliCounts {
+  bad?: number | null
+  total?: number | null
+  sli?: number | null
+}
+
+/**
+ * An SLI as the drill-down and the SLO page show it, the one helper for both, so the two never disagree for the same
+ * window: from the counts it's of, the share of `total` requests that aren't `bad`, rounded once, half up, with exact
+ * arithmetic on the counts themselves, a sampled count's fraction included, never from an SLI already rounded (UX, R6
+ * answers). 12,159 bad of 797,314 is 98.4750048...%, "98.48%", where the API's six-place 0.98475, rounded again in
+ * floating point, read "98.47%". Worded as formatPercent words a share: ">99.99%" and "<0.01%" where rounding would
+ * make some bad requests a perfect 100%, or some good ones 0%; a dash with no requests. With no counts (a budget
+ * measured before it kept them), the SLI the API gives, rounded once as formatPercent does.
+ */
+export function formatSli({ bad, total, sli }: SliCounts, digits = 2): string {
+  if (bad == null || total == null || !Number.isFinite(bad) || !Number.isFinite(total)) return formatPercent(sli, digits)
+  if (!(total > 0)) return '—'
+  const step = 10 ** -digits
+  if (bad <= 0) return `${(100).toFixed(digits)}%`
+  if (bad >= total) return `${(0).toFixed(digits)}%`
+  // (total − bad) ÷ total, times 100 and 10^digits, in whole numbers: bn/bd bad of tn/td
+  const [bn, bd] = exactly(bad)
+  const [tn, td] = exactly(total)
+  const scale = 100n * 10n ** BigInt(digits)
+  const num = (tn * bd - bn * td) * scale
+  const den = tn * bd
+  const units = num / den + (2n * (num % den) >= den ? 1n : 0n)
+  if (units >= scale) return `>${(100 - step).toFixed(digits)}%`
+  if (units <= 0n) return `<${step.toFixed(digits)}%`
+  const ten = 10n ** BigInt(digits)
+  const whole = (units / ten).toString()
+  return digits > 0 ? `${whole}.${(units % ten).toString().padStart(digits, '0')}%` : `${whole}%`
+}
+
 /**
  * A 0–1 fraction as a percentage: "99.47%". It never rounds to 100% or 0%
  * unless it is exactly that (">99.99%", "<0.01%"): an SLI of 99.999% is not
