@@ -197,11 +197,93 @@ describe('buildTimeChartOption', () => {
       [at(0), at(2)],
       [at(22), at(24)],
     ])
-    // One missing at each end: at the start, within 1.5 buckets of it, nothing, as before; at the end, that bucket
-    // alone, where the hatch ran over the last bucket with data too
-    expect(areas(build({ series: [{ name: 'p99', points: points(range(1, 22)) }] }))).toEqual([[at(23), at(24)]])
+    // One missing at each end: that bucket alone at each, across its full width (UX, R6 answers: every bucket with no
+    // data is hatched); at the start it went unhatched, at the end the hatch ran over the last bucket with data too
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(1, 22)) }] }))).toEqual([
+      [at(0), at(1)],
+      [at(23), at(24)],
+    ])
     // The last bucket still filling up runs past the range's end: no gap after it
     expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.5), now: at(23.5) }))).toEqual([])
+  })
+
+  // UX (R6 answers): every bucket with no data is hatched across its full width, and no bucket with data is. The range's
+  // start was taken for a point, so a hatch there needed the first point more than 1.5 buckets after it, where between
+  // two points one bucket missing is enough: a lone missing first bucket went unhatched, as did a missing last bucket
+  // cut short at the range's end
+  it('one bucket with data between two missing ones: both hatched across their full width, the one with data not, at the start, in the middle and at the end', () => {
+    // Buckets 0 and 2 missing, 1 with data
+    expect(areas(build({ series: [{ name: 'p99', points: points([1, ...range(3, 23)]) }] }))).toEqual([
+      [at(0), at(1)],
+      [at(2), at(3)],
+    ])
+    // 11 and 13, around 12
+    expect(areas(build({ series: [{ name: 'p99', points: points([...range(0, 10), 12, ...range(14, 23)]) }] }))).toEqual([
+      [at(11), at(12)],
+      [at(13), at(14)],
+    ])
+    // 21 and 23, around 22
+    expect(areas(build({ series: [{ name: 'p99', points: points([...range(0, 20), 22]) }] }))).toEqual([
+      [at(21), at(22)],
+      [at(23), at(24)],
+    ])
+    // The bucket with data is a dot, between the two hatches, in neither
+    expect(byId(build({ series: [{ name: 'p99', points: points([1, ...range(3, 23)]) }] }), 's0:points').data).toEqual([[at(1), 99.5]])
+  })
+
+  it.each([1, 2, 5])('a run of %i missing buckets at the range’s start and at its end: hatched from the start to the first bucket with data, and from the last one’s end to the end', run => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(run, 23 - run)) }] }))).toEqual([
+      [at(0), at(run)],
+      [at(24 - run), at(24)],
+    ])
+  })
+
+  it('quarter hours, a lone one with data first in the range and the last one still to come in: each missing one hatched, the lone one not', () => {
+    const Q = 15 * 60_000
+    const t = (h: number, m: number) => Date.UTC(2026, 10, 16, h, m)
+    const option = buildTimeChartOption(
+      {
+        from: t(15, 0),
+        to: t(16, 7),
+        bucketMs: Q,
+        now: t(16, 7),
+        series: [{ name: 'Errors', points: [t(15, 15), t(15, 45)].map(x => [x, 1] as ChartPoint) }],
+      },
+      PALETTE,
+    )
+    // 15:00, 15:30, and 16:00 to now, cut at the range's end
+    expect(areas(option)).toEqual([
+      [t(15, 0), t(15, 15)],
+      [t(15, 30), t(15, 45)],
+      [t(16, 0), t(16, 7)],
+    ])
+  })
+
+  it('the last bucket cut at the range’s end, still filling up, with no data yet: hatched across what there is of it', () => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(23.4) }))).toEqual([[at(23), at(23.4)]])
+  })
+
+  it('gapRanges with a bucket size: the range’s edges are bucket edges, a missing bucket there hatched however near', () => {
+    // A lone bucket between two missing ones, the first in the range among them
+    expect(gapRanges([at(1), at(3)], at(0), at(4), 1.5 * H, H)).toEqual([
+      [at(0), at(1)],
+      [at(2), at(3)],
+    ])
+    // Missing runs at both ends
+    expect(gapRanges([at(2), at(3)], at(0), at(6), 1.5 * H, H)).toEqual([
+      [at(0), at(2)],
+      [at(4), at(6)],
+    ])
+  })
+
+  it('gapRanges without a bucket size: readings as instants, as before', () => {
+    // From one reading to the next where they're more than 1.5 steps apart, the range's ends taken as readings too, so
+    // an hour from either end of the range to its nearest reading is no gap
+    expect(gapRanges([at(1), at(3)], at(0), at(4), 1.5 * H)).toEqual([[at(1), at(3)]])
+    expect(gapRanges([at(2), at(3)], at(0), at(6), 1.5 * H)).toEqual([
+      [at(0), at(2)],
+      [at(3), at(6)],
+    ])
   })
 
   it('day buckets across the end of summer time, a lone day with data between empty ones: the days with data never hatched', () => {
