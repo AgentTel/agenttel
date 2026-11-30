@@ -203,6 +203,79 @@ describe('DrillPanel, docked', () => {
     expect(chart).toHaveFocus()
   })
 
+  // UX (R7 answers 1): the panel takes focus from a click on its plain text, so Escape then counts as from the panel:
+  // focus goes to the chart with the ring forced, as for a key's close (Y2). A click in its sections puts focus on their
+  // scroller, in the panel, so the keys that scroll move the sections, not the page behind the panel. Neither is ever a
+  // Tab stop or draws the ring; a click on a control in it still focuses that control
+  it('a click on its sections’ plain text puts focus on their scroller, in the panel, and Escape then sends focus to the chart with the ring', async () => {
+    const user = userEvent.setup()
+    const { onClose, chart } = setup()
+    const panel = screen.getByRole('complementary')
+    const scroller = screen.getByText('The sections').parentElement as HTMLElement
+    expect(scroller).toHaveClass('overflow-y-auto')
+    await user.click(screen.getByText('The sections'))
+    // Not the panel itself, which doesn't scroll: the keys would scroll the page behind it
+    expect(scroller).toHaveFocus()
+    expect(panel.contains(scroller)).toBe(true)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenLastCalledWith('escape', true)
+    expect(chart).toHaveFocus()
+    expect(focus.mock.contexts).toEqual([chart])
+    expect(focus).toHaveBeenLastCalledWith({ focusVisible: true })
+    focus.mockRestore()
+  })
+
+  it('a click on its eyebrow puts focus on the panel too; a press on a control in it focuses that control', async () => {
+    const user = userEvent.setup()
+    setup()
+    const panel = screen.getByRole('complementary')
+    await user.click(screen.getByText('Errors · POST /payments availability'))
+    expect(panel).toHaveFocus()
+    for (const name of ['Earlier', 'Later', 'Zoom page to this', 'Copy link', 'Close']) {
+      act(() => panel.focus())
+      const control = within(panel).getByRole('button', { name })
+      // Close closes it: the rest only need focus
+      if (name === 'Close') {
+        await user.pointer({ keys: '[MouseLeft>]', target: control })
+        expect(control).toHaveFocus()
+        await user.pointer({ keys: '[/MouseLeft]', target: control })
+      } else {
+        await user.click(control)
+        expect(control).toHaveFocus()
+      }
+    }
+  })
+
+  it('is never a Tab stop, forward or back, and has no ring of its own, its sections’ scroller neither', async () => {
+    const user = userEvent.setup()
+    setup()
+    const panel = screen.getByRole('complementary')
+    const scroller = screen.getByText('The sections').parentElement as HTMLElement
+    for (const el of [panel, scroller]) {
+      expect(el).toHaveAttribute('tabindex', '-1')
+      // Never the ring: the outline is none whatever focus-visible says, and no class draws one. Not Tailwind's
+      // outline-none, a transparent outline, which forced colours draw round it, focused or not
+      expect(el).toHaveClass('[outline:none]')
+      expect(el).not.toHaveClass('outline-none')
+      expect(el.className).not.toMatch(/focus(-visible)?:outline/)
+    }
+    const seen = new Set<Element | null>()
+    for (let i = 0; i < 12; i++) {
+      await user.tab()
+      seen.add(document.activeElement)
+    }
+    for (let i = 0; i < 12; i++) {
+      await user.tab({ shift: true })
+      seen.add(document.activeElement)
+    }
+    expect(seen.has(panel)).toBe(false)
+    expect(seen.has(scroller)).toBe(false)
+    // The walk went through the panel's controls, both ways
+    expect(seen.has(within(panel).getByRole('button', { name: 'Close' }))).toBe(true)
+    expect(seen.has(within(panel).getByRole('button', { name: 'Copy link' }))).toBe(true)
+  })
+
   // UX (R6 answers): a close moves focus only when focus was in a panel that closed. Escape from elsewhere on the page
   // closes the docked panel and leaves focus where it is, its ring as it was, with no scroll: no focus() at all
   it.each([

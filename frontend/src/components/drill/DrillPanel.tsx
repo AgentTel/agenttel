@@ -267,7 +267,8 @@ function DockedPanel(props: FormProps) {
   )
 
   // Esc closes it from anywhere on the page, unless something nearer took the key: a menu, a dialog,
-  // the toasts with focus in them, or the chart dropping a range being picked
+  // the toasts with focus in them, or the chart dropping a range being picked. In it: on one of its controls, or on the
+  // panel itself or its sections' scroller after a click on its text
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -296,15 +297,21 @@ function DockedPanel(props: FormProps) {
   }, [handedOff, heldBack, going])
 
   return (
+    // tabIndex -1: a click on its plain text, on no control, puts focus in it (on the panel itself, or on its sections'
+    // scroller for a click in them), so Escape then counts as from the panel and sends focus to the chart with the ring,
+    // as a key's close does (UX, R7 answers 1). Never a Tab stop, and never the ring: only its controls and a key's
+    // close draw one, so none here, after a click or a script's focus alike, nor in forced colours (outline: none, not
+    // a transparent outline, which forced colours draw). A click on a control in it still puts focus on that control
     <aside
       ref={panel}
       aria-label={panelLabel(props)}
+      tabIndex={-1}
       data-print="hide"
-      className="fixed bottom-0 right-0 top-10 z-30 flex flex-col border-l border-line bg-surface text-text"
+      className="fixed bottom-0 right-0 top-10 z-30 flex flex-col border-l border-line bg-surface text-text [outline:none]"
       style={{ width: DRILL_PANEL_WIDTH }}
     >
       <PanelHeader {...props} onClose={dismiss} heading={heading} />
-      <PanelBody>{props.children}</PanelBody>
+      <PanelBody focusable>{props.children}</PanelBody>
       <PanelFooter {...props} />
     </aside>
   )
@@ -480,8 +487,21 @@ function useMoveAnnouncement(text: string): string {
   return moved ? text : ''
 }
 
-function PanelBody({ children }: { children?: ReactNode }) {
-  return <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
+/**
+ * The sections, which scroll. `focusable`, in the docked panel: a click on their plain text puts focus here, in the
+ * panel, as a click on the rest of it puts focus on the panel itself, and the keys that scroll (Page Down, the arrows,
+ * Space, End) then scroll the sections, not the page behind the panel, as they did before the panel took focus.
+ * tabIndex -1, so never a Tab stop, and never the ring, as for the panel
+ */
+function PanelBody({ focusable = false, children }: { focusable?: boolean; children?: ReactNode }) {
+  return (
+    <div
+      {...(focusable ? { tabIndex: -1 } : {})}
+      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', focusable && '[outline:none]')}
+    >
+      {children}
+    </div>
+  )
 }
 
 const TRACES_LINK =

@@ -3689,6 +3689,46 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(errorsChart()).toHaveFocus()
         expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([[{ focusVisible: true }]])
       })
+
+      // UX (R7 answers 1): a click on the panel's plain text, on no control, puts focus in the panel: on the panel itself,
+      // or, for a click in its sections, on their scroller, so the keys that scroll move them, not the page behind it.
+      // Escape then counts as from the panel: focus on the chart with the ring, a key's close (Y2). Before, the click left
+      // focus on the page, and Escape moved none
+      const clickedOn: [string, (panel: HTMLElement) => { text: HTMLElement; focused: HTMLElement }][] = [
+        ['its eyebrow, the panel itself', panel => ({ text: within(panel).getByText(/^Errors · /), focused: panel })],
+        [
+          'its sections’ text, their scroller',
+          panel => {
+            const scroller = panel.querySelector<HTMLElement>('.overflow-y-auto') as HTMLElement
+            // Words in the sections on no control and on nothing else that takes focus (a section's heading would)
+            const text = [...scroller.querySelectorAll<HTMLElement>('p, span, li')].find(
+              el => !!el.textContent?.trim() && el.closest('[tabindex], a, button, input') === scroller,
+            ) as HTMLElement
+            return { text, focused: scroller }
+          },
+        ],
+      ]
+      it.each(drawn.flatMap(([how, draw]) => clickedOn.map(([on, where]) => [how, on, draw, where] as const)))('the panel %s, a click on %s, then Escape: focus on the chart, with the ring', async (_, __, draw, where) => {
+        viewport = 1440
+        const user = userEvent.setup()
+        await draw()
+        const panel = drillPanel() as HTMLElement
+        const { text, focused } = await waitFor(() => {
+          const found = where(panel)
+          expect(found.text).toBeTruthy()
+          return found
+        })
+        await user.click(text)
+        expect(focused).toHaveFocus()
+        expect(focused).toHaveAttribute('tabindex', '-1')
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        await user.keyboard('{Escape}')
+        expect(drillPanel()).toBeNull()
+        await landed()
+        expect(search().get('drill')).toBeNull()
+        expect(errorsChart()).toHaveFocus()
+        expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([[{ focusVisible: true }]])
+      })
     })
   })
 })
