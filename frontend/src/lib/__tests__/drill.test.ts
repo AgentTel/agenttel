@@ -408,24 +408,30 @@ describe('the panel’s times', () => {
     expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12\u00a0Nov\u00a023:30', '13\u00a0Nov\u00a000:45'])
   })
 
-  // UX (pass P retake rulings 4): a span of 24 h or more names the date at both ends, a whole local day too, never
-  // "00:00" and "00:00"; under a day, an end at midnight keeps the short form (Run S, 7). From the reader's own days, so
-  // the words hold in any zone; the day the clocks go back is 25 h in London, 24 h elsewhere
-  it('gives both ends of a span of a day or more their dates, whatever its ends; under a day, the short form', () => {
-    const d = (month: number, day: number, h = 0, m = 0) => new Date(2026, month, day, h, m).getTime()
+  // UX (pass P retake rulings 4, and R6 answers): a span covering a whole local day or more names the date at both ends,
+  // never "00:00" and "00:00"; under a whole local day, an end at midnight keeps the short form (Run S, 7). From the
+  // reader's own days, so the words hold in any zone; the day the clocks go back is 25 h in London, 24 h elsewhere
+  const d = (month: number, day: number, h = 0, m = 0) => new Date(2026, month, day, h, m).getTime()
+  it('gives both ends of a span covering a whole local day or more their dates, whatever its ends; under one, the short form', () => {
     expect(spanEnds(local(12, 0), local(13, 0))).toEqual(['12\u00a0Nov\u00a000:00', '13\u00a0Nov\u00a000:00'])
     expect(spanEnds(d(9, 25), d(9, 26))).toEqual(['25\u00a0Oct\u00a000:00', '26\u00a0Oct\u00a000:00'])
     expect(spanEnds(local(12, 14, 30), local(13, 14, 30))).toEqual(['12\u00a0Nov\u00a014:30', '13\u00a0Nov\u00a014:30'])
-    // The day the clocks go forward in Europe, 23 h there: a whole local day all the same
-    expect(spanEnds(d(2, 29), d(2, 30))).toEqual(['29\u00a0Mar\u00a000:00', '30\u00a0Mar\u00a000:00'])
-    // Under a day: the short form, an end at midnight undated
+    // Under a whole local day: the short form, an end at midnight undated
     expect(spanEnds(local(12, 1), local(13, 0))).toEqual(['01:00', '00:00'])
     expect(spanEnds(local(12, 22), local(13, 0))).toEqual(['22:00', '00:00'])
     expect(spanEnds(local(12, 23, 45), local(13, 0))).toEqual(['23:45', '00:00'])
-    // 24 h by the clock across the day the clocks go back, where that's under a whole local day: dated where it's 24 h
+    // As long as a day by the clock across the day the clocks go back, where that's under a whole local day: dated where
+    // it's that long, as built
     const from = d(9, 25, 0, 30)
     const to = d(9, 25, 23, 30)
     expect(spanEnds(from, to)).toEqual(to - from >= 24 * 3_600_000 ? ['25\u00a0Oct\u00a000:30', '25\u00a0Oct\u00a023:30'] : ['00:30', '23:30'])
+  })
+
+  // UX (R6 answers): a 23 h day the clocks go forward is a whole local day: without its dates it would read "00:00" and
+  // "00:00" again. In Europe (London the gates' zone) it's 29 Mar 2026; elsewhere the same span is a whole day of 24 h
+  it('gives both ends their dates on the day the clocks go forward, 23 h in Europe: a whole local day', () => {
+    expect(spanEnds(d(2, 29), d(2, 30))).toEqual(['29\u00a0Mar\u00a000:00', '30\u00a0Mar\u00a000:00'])
+    expect(spanEnds(d(2, 29, 12), d(2, 30, 12))).toEqual(['29\u00a0Mar\u00a012:00', '30\u00a0Mar\u00a012:00'])
   })
 
   it('names whole local days by their first and last day, what they share once, as By time and the header name them', () => {
