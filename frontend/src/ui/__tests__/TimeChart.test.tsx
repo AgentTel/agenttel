@@ -305,13 +305,16 @@ describe('buildTimeChartOption', () => {
     expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 19)) }], to: at(23.4), now: at(26) }))).toEqual([[at(20), at(23.4)]])
   })
 
-  it('gapRanges with a bucket size and now: the bucket now is in left out, data or none; closed ones as before', () => {
+  it('gapRanges with a bucket size and now: the bucket now is in left out, data or none, and any after it; closed ones as before', () => {
     // Bucket 3 filling up (now 3.4), its part of the range missing: not hatched; 1 and 2 missing and closed: hatched
     expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(3.4))).toEqual([[at(1), at(3)]])
     // Now at its end it has closed: hatched with the rest
     expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(4))).toEqual([[at(1), at(3.4)]])
-    // Now before the range: nothing is filling up in it
-    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(-1))).toEqual([[at(1), at(3.4)]])
+    // Now (the figures' as_of) in bucket 1, the range drawn to 3.4 by a browser's clock ahead of it: buckets 1 to 3
+    // haven't closed as of then, nor begun, and none is hatched
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(1.5))).toEqual([])
+    // Now before the range: nothing in it has begun as of then. R8 hatched it all, as closed with no data
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(-1))).toEqual([])
   })
 
   // The bucket still filling up is on the buckets' own grid, the one their points are on, not the range's start: the
@@ -354,14 +357,38 @@ describe('buildTimeChartOption', () => {
     })
   })
 
-  // The SLO page says when its figures were read (asOf, its series' as_of), and that decides which bucket was filling up,
-  // not the clock as the chart is drawn again: the panel open on that bucket holds the figures, and says "in progress"
-  it.each([
-    ['read while it filled up, the clock past its end: not hatched', at(23.4), at(25), []],
-    ['read as it closed, the clock behind: hatched', at(24), at(23.4), [[at(23), at(23.4)]]],
-    ['read an hour after it closed: hatched', at(25), at(25), [[at(23), at(23.4)]]],
-  ] as const)('the last bucket with no data, its figures %s', (_, asOf, now, hatched) => {
-    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now, asOf }))).toEqual(hatched)
+  // UX (R8 answers 5): the page passes its figures' as_of as the chart's now, and that one clock decides which bucket is
+  // still filling up for everything that says so: the dashed last segment, the tooltip's "in progress" and the hatch (the
+  // live region's, below), never the browser's clock, ahead of the server's or behind it. With the panel open on that
+  // bucket its figures are held, and the clock goes on past its end
+  describe('one clock: the chart’s now, its figures’ as_of, whatever the browser’s clock says', () => {
+    afterEach(() => vi.useRealTimers())
+    const clocks = [
+      ['behind it', -2 * H],
+      ['at it', 0],
+      ['ahead of it', 2 * H],
+    ] as const
+    /** The tooltip's head on the bucket at `t`, as ECharts asks for it there. */
+    const tipAt = (option: any, t: number) => option.tooltip.formatter([{ seriesId: 's0', seriesName: 'p99', value: [t, 120], axisValue: t, color: '#000' }])
+
+    it.each(clocks)('the browser’s clock %s: read while bucket 23 filled up, it is dashed, in progress, and its empty part never hatched', (_, off) => {
+      vi.useFakeTimers({ now: at(23.4) + off, toFake: ['Date'] })
+      // With data in it: dashed from the point before, and in progress in its tooltip
+      const withData = build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.4), now: at(23.4) })
+      expect(byId(withData, 's0:partial')).toBeDefined()
+      expect(tipAt(withData, at(23))).toContain('in progress')
+      expect(tipAt(withData, at(22))).not.toContain('in progress')
+      // With none: no hatch in it
+      expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(23.4) }))).toEqual([])
+    })
+
+    it.each(clocks)('the browser’s clock %s: read after bucket 23 closed, it is drawn solid, not in progress, and hatched where it has no data', (_, off) => {
+      vi.useFakeTimers({ now: at(25) + off, toFake: ['Date'] })
+      const withData = build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.4), now: at(25) })
+      expect(byId(withData, 's0:partial')).toBeUndefined()
+      expect(tipAt(withData, at(23))).not.toContain('in progress')
+      expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(25) }))).toEqual([[at(23), at(23.4)]])
+    })
   })
 
   it('gapRanges without a bucket size: readings as instants, now leaving nothing out', () => {
@@ -1331,6 +1358,31 @@ describe('picking a bucket or a range', () => {
     press(chart, 'ArrowRight')
     press(chart, 'ArrowRight')
     expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, No data')
+  })
+
+  // UX (R8 answers 5): the live region judges "still filling" by the chart's now, the page's as_of, as the dashed
+  // segment, the hatch and the panel do, never the browser's clock
+  it.each([
+    ['behind it', -2 * 3_600_000],
+    ['ahead of it', 2 * 3_600_000],
+  ] as const)('the live region by the chart’s now, the browser’s clock %s', (_, off) => {
+    const to = local(15, 52)
+    const values = [5, 118, null, 377, 41, 3, 2, 4]
+    vi.useFakeTimers({ now: to + off, toFake: ['Date'] })
+    try {
+      // Read at 15:52: the last bucket filling up then
+      const filling = renderChart({ to, now: to, series: [{ name: 'Errors', points: errorPoints(values) }], describeSelection: errorsIn(values) })
+      act(() => filling.chart.focus())
+      expect(filling.live()).toHaveTextContent('12 Nov 15:45 – 16:00 · in progress, 4 errors')
+      filling.unmount()
+      // Read at 16:05: it had closed
+      const closed = renderChart({ to, now: local(16, 5), series: [{ name: 'Errors', points: errorPoints(values) }], describeSelection: errorsIn(values) })
+      act(() => closed.chart.focus())
+      expect(closed.live()).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
+      expect(closed.live()).not.toHaveTextContent('in progress')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('Esc drops a range being picked, and is left to the page otherwise', () => {

@@ -505,6 +505,13 @@ export const api = {
   // Metrics
   getTimeseries: (service: string, operation: string, metric: string, start: string, end: string, resolution?: string) =>
     request<TimeseriesPoint[]>(`/metrics/${service}/timeseries?metric=${metric}&operation=${encodeURIComponent(operation)}&start=${start}&end=${end}${resolution ? `&resolution=${resolution}` : ''}`),
+  /** The same read, with the plan its points were read with (`meta`): for a chart, its as_of, the now it planned against. */
+  getChartTimeseries: async (service: string, operation: string, metric: string, start: string, end: string, resolution?: string) => {
+    const { data, meta } = await requestEnvelope<TimeseriesPoint[], TimeseriesMeta>(
+      `/metrics/${service}/timeseries?metric=${metric}&operation=${encodeURIComponent(operation)}&start=${start}&end=${end}${resolution ? `&resolution=${resolution}` : ''}`,
+    )
+    return { points: data, meta: meta ?? null }
+  },
 
   // Health
   getHealthScores: () => request<HealthScore[]>('/health/scores'),
@@ -1532,6 +1539,22 @@ export interface ChannelTestResult {
 export interface TimeseriesPoint {
   timestamp: string
   value: number
+}
+
+/**
+ * GET /metrics/{service}/timeseries's `meta`: the plan one chart request read its points with (models/metrics.py's
+ * TimeseriesMeta). `as_of` is the now it planned against, `from` the first bucket's start, `to` the asked end, never past
+ * `as_of`.
+ */
+export interface TimeseriesMeta {
+  as_of: string
+  from: string
+  to: string
+  step_seconds: number
+  /** 60, or 3600 for a range starting over 7 days ago. */
+  resolution_seconds: number
+  /** `spans` for points counted from spans, `metric_points` for OTLP metric points. */
+  source: 'spans' | 'metric_points'
 }
 
 export interface HealthScore {

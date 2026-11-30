@@ -484,11 +484,13 @@ describe('the SLO page’s drill-down', () => {
     }
   })
 
+  // The last bucket, 16:00, was filling up as the figures were read (their as_of, 16:02): in progress, as the panel says
+  // it is, by the same clock, whatever the browser's (here 30 Nov, far past it; R8 read it closed by that)
   it('the chart’s live region reads the bucket and its errors, counted as the panel counts them', () => {
     renderPage()
     const chart = errorsChart()
     act(() => chart.focus())
-    expect(chart.querySelector('[aria-live]')).toHaveTextContent('12 Nov 16:00 – 16:15, 1 error')
+    expect(chart.querySelector('[aria-live]')).toHaveTextContent('12 Nov 16:00 – 16:15 · in progress, 1 error')
     press(chart, 'ArrowLeft')
     expect(chart.querySelector('[aria-live]')).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
     press(chart, 'ArrowLeft', true)
@@ -632,6 +634,87 @@ describe('the SLO page’s drill-down', () => {
         expect(handed.length).toBeGreaterThan(0)
         for (const chart of ['SLI', 'Burn rate', 'Errors']) expect(hatchedFrom16(chart)).toEqual([])
         expect(screen.getByRole('complementary', { name })).toBeInTheDocument()
+      })
+    })
+
+    // UX (R8 answers 5): the page passes the series' as_of as each chart's now, so the dashed last segment, the chart's
+    // live region, the hatch and the panel all judge "still filling" by that one clock, the browser's ahead of it or
+    // behind it. R8 judged the dashed segment and the live region by the browser's clock
+    describe('one clock, the series’ as_of, the browser’s ahead of it or behind it', () => {
+      type Drawn = { series: { name?: string; id?: string; data?: unknown[]; markArea?: { data: { xAxis: number }[][] } }[]; tooltip: { formatter: (params: unknown[]) => string } }
+      const drawn = (name: string) => [...handed].reverse().find(o => (o as Drawn).series?.[0]?.name === name) as Drawn
+      const dashed = (name: string) => drawn(name).series.some(s => s.id === 's0:partial')
+      const tipOn16 = (name: string, v: number | null) =>
+        drawn(name).tooltip.formatter([{ seriesId: v == null ? 'gaps' : 's0', seriesName: name, value: [local(16), v], axisValue: local(16), color: '#000' }])
+      const live = () => errorsChart().querySelector('[aria-live]')
+      const clocks = [
+        ['ahead of it', 2 * 3_600_000],
+        ['behind it', -2 * 3_600_000],
+      ] as const
+
+      it.each(clocks)('read while 16:00 filled up, its requests in, the browser’s clock %s: dashed, in progress in the tooltip, the live region and the panel', async (_, off) => {
+        vi.useFakeTimers({ now: AS_OF + off, toFake: ['Date'] })
+        handed.length = 0
+        renderPage()
+        for (const chart of ['SLI', 'Burn rate', 'Errors']) {
+          expect(dashed(chart)).toBe(true)
+          expect(tipOn16(chart, 1)).toContain('in progress')
+          expect(hatchedFrom16(chart)).toEqual([])
+        }
+        act(() => errorsChart().focus())
+        expect(live()).toHaveTextContent('12 Nov 16:00 – 16:15 · in progress, 1 error')
+        press(errorsChart(), 'Enter')
+        expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })).toBeInTheDocument()
+      })
+
+      it.each(clocks)('read while 16:00 filled up, none of its requests in, the browser’s clock %s: not hatched, in progress in the live region and the panel', async (_, off) => {
+        vi.useFakeTimers({ now: AS_OF + off, toFake: ['Date'] })
+        serveDrill(drillApi, {
+          [local(16)]: {
+            breakdown: breakdown({
+              slo_id: 'slo-1',
+              from: new Date(local(16)).toISOString(),
+              to: new Date(local(16, 15)).toISOString(),
+              as_of: new Date(AS_OF).toISOString(),
+              in_progress: true,
+              figures: none,
+              by_time: { bar_seconds: 60, anchored: 'epoch', bars: [] },
+              slo_updated_at: '2026-11-02T09:14:00Z',
+            }),
+          },
+        })
+        await withLastEmpty(AS_OF, async () => {
+          handed.length = 0
+          renderPage()
+          for (const chart of ['SLI', 'Burn rate', 'Errors']) {
+            expect(hatchedFrom16(chart)).toEqual([])
+            // 15:45 had closed as of then: drawn solid
+            expect(dashed(chart)).toBe(false)
+          }
+          act(() => errorsChart().focus())
+          expect(live()).toHaveTextContent('12 Nov 16:00 – 16:15 · in progress, No data')
+          press(errorsChart(), 'Enter')
+          const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })
+          expect(await within(panel).findByText('No requests in this bucket.')).toBeInTheDocument()
+        })
+      })
+
+      it.each(clocks)('read after 16:00 closed, at 16:30, the range cut at 16:02, the browser’s clock %s: solid, hatched where it has no data, never in progress', async (_, off) => {
+        vi.useFakeTimers({ now: local(16, 30) + off, toFake: ['Date'] })
+        await withLastEmpty(local(16, 30), async () => {
+          handed.length = 0
+          renderPage()
+          for (const chart of ['SLI', 'Burn rate', 'Errors']) {
+            expect(hatchedFrom16(chart)).toEqual([[local(16), AS_OF]])
+            expect(dashed(chart)).toBe(false)
+            expect(tipOn16(chart, null)).not.toContain('in progress')
+          }
+          act(() => errorsChart().focus())
+          expect(live()).toHaveTextContent('No data')
+          expect(live()).not.toHaveTextContent('in progress')
+          press(errorsChart(), 'Enter')
+          expect(screen.getByRole('complementary', { name: /^Errors, 12\u00a0Nov\u00a016:00/ }).getAttribute('aria-label')).not.toMatch(/progress/)
+        })
       })
     })
 

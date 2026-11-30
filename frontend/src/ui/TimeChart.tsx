@@ -102,14 +102,14 @@ export interface TimeChartData {
   yInterval?: number
   /** The values are counts: no tick between whole numbers, which would read 0, 0, 1, 1, 1. */
   yWhole?: boolean
-  /** The current time, to tell whether the last bucket is finished. Defaults to Date.now(). */
-  now?: number
   /**
-   * When the figures were read, where the page knows it (the SLO page's series, its as_of): the bucket still filling up
-   * then is never hatched, however much later the chart is drawn again, as the drill-down reads its "in progress"
-   * against the same time. Without it, `now` decides.
+   * The chart's now: when its figures were read, where the page knows it (its read's as_of, from the API), so the one
+   * clock decides which bucket is still filling up, for everything that says so: the dashed last segment, the tooltip's
+   * and the live region's "in progress", and the hatch, which leaves that bucket and any after it out. The drill-down
+   * reads its "in progress" against the same as_of, so they agree however far the browser's clock is from the server's,
+   * and however much later the chart is drawn again. Defaults to Date.now().
    */
-  asOf?: TimeInput
+  now?: number
 }
 
 /** A bucket or a range of them, [from, to). */
@@ -274,10 +274,12 @@ function splitRuns(points: Pt[], maxStep: number): Pt[][] {
  * when the range starts or ends without data. A point stands for its bucket, from its time to `bucketMs` after it, so a
  * gap starts where the bucket before it ends, not at that bucket's point: every closed bucket with no data is hatched
  * across its full width, and no bucket with data is, a lone one between two gaps neither (gaps are gaps, run C S1; UX,
- * R6 answers). The bucket still filling up as of `now` never is, data or none: ingestion lag would put a hatch on the
- * right edge of every fine chart, and that reads as an outage. Once it has closed with no data, it's hatched like any
- * other (UX, R7 answers 6). That bucket is on the buckets' own grid, the one their points are on, wherever the range
- * starts. With no bucket size, a point is an instant, and no bucket is filling up.
+ * R6 answers). The bucket still filling up as of `now`, the chart's now (its figures' as_of), never is, data or none:
+ * ingestion lag would put a hatch on the right edge of every fine chart, and that reads as an outage. Nor is any bucket
+ * after it, which hasn't begun as of then (a browser's clock ahead of the server's draws a range past its as_of). Once
+ * it has closed with no data, it's hatched like any other (UX, R7 answers 6). That bucket is on the buckets' own grid,
+ * the one their points are on, wherever the range starts. With no bucket size, a point is an instant, and no bucket is
+ * filling up.
  */
 export function gapRanges(times: number[], from: number, to: number, maxStep: number, bucketMs = 0, now = Infinity): [number, number][] {
   const sorted = [...times].sort((a, b) => a - b)
@@ -301,22 +303,13 @@ export function gapRanges(times: number[], from: number, to: number, maxStep: nu
     // from the end of the bucket before to the start of the one after
     if ((atAnEnd || b.at - a.at > maxStep) && b.at > a.end) gaps.push([a.end, b.at])
   }
-  // The bucket now is in, still filling up, taken out of any gap. On the buckets' own grid, which every point is on (it
-  // starts its bucket), not on the range's start: the service page's range starts where the top bar's does, between
-  // its buckets' edges. With no point, the range's start
+  // The bucket now is in, still filling up, and any after it, taken out of any gap. On the buckets' own grid, which every
+  // point is on (it starts its bucket), not on the range's start: the service page's range starts where the top bar's
+  // does, between its buckets' edges. With no point, the range's start
   if (!(step > 0)) return gaps
   const grid = sorted[0] ?? from
   const filling = grid + Math.floor((now - grid) / step) * step
-  if (!(filling < to)) return gaps
-  const filled = filling + step
-  return gaps.flatMap(([a, b]): [number, number][] =>
-    b <= filling || a >= filled
-      ? [[a, b]]
-      : [
-          ...(a < filling ? [[a, filling] as [number, number]] : []),
-          ...(b > filled ? [[filled, b] as [number, number]] : []),
-        ],
-  )
+  return gaps.flatMap(([a, b]): [number, number][] => (a >= filling ? [] : [[a, Math.min(b, filling)]]))
 }
 
 /** Whether any series has a value inside [from, to]: without one the chart shows its empty state. */
@@ -535,9 +528,8 @@ export function buildTimeChartOption(
   const anchor =
     series.find(s => s.type === 'line' && Array.isArray(s.data) && s.data.length > 0) ?? series[0]
   if (anchor) {
-    // The bucket still filling up as the figures were read, where the page says when that was
-    const filling = data.asOf == null ? now : toMs(data.asOf)
-    const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, filling)
+    // The bucket still filling up as the figures were read, and any after it, by the chart's now
+    const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, now)
     const range = to - from
     anchor.markArea = {
       silent: true,
@@ -1361,7 +1353,6 @@ export function TimeChart({
   yInterval,
   yWhole,
   now,
-  asOf,
   onSelect,
   selection,
   describeSelection,
@@ -1387,11 +1378,11 @@ export function TimeChart({
       empty
         ? null
         : buildTimeChartOption(
-            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, asOf },
+            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
             palette,
             { widthPx, heightPx: height, tipByBucket, padLeftPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, asOf, palette, widthPx, height, tipByBucket, padLeftPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height, tipByBucket, padLeftPx],
   )
   const pick = usePicking({
     label,
