@@ -2059,67 +2059,105 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  // UX (pass P retake rulings 1): a person's freeze rows read their label alone in every case, whether or not they name
-  // an SLO, by hand or through the chat's tools. The description by hand ("Manual freeze: checkout by admin") only says
-  // the service and the person again; the person's words, the note by hand or the reason given to a tool, stay in the
-  // row's input, not shown. The agent's own freeze keeps its words
-  it('a person’s freeze and lift, by hand or through the chat’s tools, read their label alone, naming an SLO or none, their words not shown; the agent’s freeze keeps its words', async () => {
+  // UX (pass P retake rulings 1, and R6 answers): a person's freeze or lift row reads its label alone, whether or not
+  // it names an SLO, by hand or through the chat's tools, unless the person gave a reason: then their words follow the
+  // label, as a correction's reason does. Their words are read from the row's input, never from its description: the
+  // note by hand (api/error_budget.py), or the reason given to the chat's tool, which the tool keeps there as their note
+  // too (error_budget/tools.py, persons_note). The tool's own reason, standing in where they gave none, isn't kept as
+  // theirs. A description by hand ("Manual freeze: checkout by admin") only says the service and the person again. A row
+  // that isn't a person's keeps its words, its input's note or not
+  it('a person’s freeze and lift, by hand or through the chat’s tools, read their label alone, or with the reason they gave after it; a row that isn’t a person’s keeps its words', async () => {
     const from = at(12, 15)
     const byHand = { agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'admin', actor_label: 'admin' }
     serveDrill(api, {
       [from]: {
         breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
         activity: [
-          // A freeze by hand (api/error_budget.py, manual_freeze): it names no SLO
-          auditRow('hand-freeze', at(12, 15, 2), {
+          // A freeze by hand (api/error_budget.py, manual_freeze), with a note: it names no SLO
+          auditRow('hand-freeze', at(12, 15, 1), {
             ...byHand,
             action_type: 'enforce_deployment_freeze',
             action_label: 'Recorded a freeze',
             description: 'Manual freeze: checkout by admin',
             input_data: { note: 'holding deploys for the release' },
           }),
-          // One from before the tool raised the name, and one naming an SLO all the same
-          auditRow('hand-freeze-old', at(12, 15, 4), {
+          // One from before the tool raised the name, with no note, naming an SLO all the same
+          auditRow('hand-freeze-old', at(12, 15, 2), {
             ...byHand,
             action_type: 'enforce_deploy_freeze',
             action_label: 'Recorded a freeze',
             description: 'Manual freeze: checkout by admin',
             input_data: { note: null, slo_id: paymentsSlo.id },
           }),
-          // Its lift by hand, naming none, then one naming the SLO its freeze named
-          auditRow('hand-unfreeze', at(12, 15, 6), {
+          // Its lift by hand with a note, naming none; then one with a note naming the SLO its freeze named; then one
+          // with a note of spaces, and one with an empty note, naming it too
+          auditRow('hand-unfreeze', at(12, 15, 3), {
             ...byHand,
             action_type: 'lift_deployment_freeze',
             action_label: 'Lifted a freeze',
             description: 'Manual unfreeze: checkout by admin',
             input_data: { note: 'release is out' },
           }),
-          auditRow('hand-unfreeze-named', at(12, 15, 8), {
+          auditRow('hand-unfreeze-named', at(12, 15, 4), {
             ...byHand,
             action_type: 'lift_deployment_freeze',
             action_label: 'Lifted a freeze',
             description: 'Manual unfreeze: checkout by admin',
-            input_data: { note: null, slo_id: paymentsSlo.id },
+            input_data: { note: ' the canary is clean ', slo_id: paymentsSlo.id },
           }),
-          // A freeze and a lift a person asked for through the chat's tools, run at once under a policy that lets them
-          // (platform/actions.py): the person's own rows, the reason they gave in the tool's words and in its input
-          auditRow('tool-freeze', at(12, 15, 9), {
+          auditRow('hand-unfreeze-spaces', at(12, 15, 5), {
+            ...byHand,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by admin',
+            input_data: { note: '   ', slo_id: paymentsSlo.id },
+          }),
+          auditRow('hand-unfreeze-empty', at(12, 15, 6), {
+            ...byHand,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by admin',
+            input_data: { note: '', slo_id: paymentsSlo.id },
+          }),
+          // A freeze a person asked for through the chat's tool with a reason, run at once under a policy that lets it
+          // (platform/actions.py): the person's own row, their reason in the tool's words and on its input as their note
+          auditRow('tool-freeze', at(12, 15, 7), {
             ...byHand,
             action_type: 'enforce_deployment_freeze',
             action_label: 'Recorded a freeze',
             description: 'Enforce deploy freeze on checkout: holding for the release',
-            input_data: { service: 'checkout', reason: 'holding for the release', slo_id: paymentsSlo.id },
+            input_data: { service: 'checkout', reason: 'holding for the release', requested_by: 'admin', note: 'holding for the release', slo_id: paymentsSlo.id },
             output_data: { success: true, message: 'Deploy freeze enforced on checkout' },
           }),
-          auditRow('tool-unfreeze', at(12, 15, 9, 30), {
+          // One with no reason given: the tool's own stands in, in its words and its input, not as the person's note
+          auditRow('tool-freeze-none', at(12, 15, 8), {
+            ...byHand,
+            action_type: 'enforce_deployment_freeze',
+            action_label: 'Recorded a freeze',
+            description: 'Enforce deploy freeze on checkout: Budget critical',
+            input_data: { service: 'checkout', reason: 'Budget critical', requested_by: 'admin', slo_id: paymentsSlo.id },
+            output_data: { success: true, message: 'Deploy freeze enforced on checkout' },
+          }),
+          // A lift through the tool, done as the person's row, with a reason and with none
+          auditRow('tool-unfreeze', at(12, 15, 9), {
             ...byHand,
             action_type: 'lift_deploy_freeze',
             action_label: 'Lifted a freeze',
             description: 'Lift deploy freeze on checkout: release is out',
-            input_data: { service: 'checkout', reason: 'release is out', slo_id: paymentsSlo.id },
+            input_data: { service: 'checkout', reason: 'release is out', note: 'release is out', slo_id: paymentsSlo.id },
             output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
           }),
-          auditRow('agent-freeze', at(12, 15, 10), {
+          auditRow('tool-unfreeze-none', at(12, 15, 10), {
+            ...byHand,
+            action_type: 'lift_deploy_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Lift deploy freeze on checkout: Budget recovered',
+            input_data: { service: 'checkout', reason: 'Budget recovered', slo_id: paymentsSlo.id },
+            output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
+          }),
+          // Not a person's: the agent's own freeze, and a freeze a person asked for through the tool and another
+          // approved, run as the agent's row with the asker's note on its input: each keeps its words
+          auditRow('agent-freeze', at(12, 15, 11), {
             agent_id: 'error-budget-agent',
             action_type: 'enforce_deployment_freeze',
             actor_label: 'Error Budget agent',
@@ -2127,21 +2165,35 @@ describe('agents and changes, at their edges', () => {
             description: 'checkout is frozen while its budget recovers',
             input_data: { service: 'checkout', slo_id: paymentsSlo.id },
           }),
+          auditRow('approved-freeze', at(12, 15, 12), {
+            agent_id: 'error-budget-agent',
+            action_type: 'enforce_deployment_freeze',
+            actor_label: 'Error Budget agent',
+            action_label: 'Recorded a freeze',
+            description: 'Enforce deploy freeze on checkout: pausing for the audit',
+            input_data: { service: 'checkout', reason: 'pausing for the audit', requested_by: 'sam', note: 'pausing for the audit', slo_id: paymentsSlo.id },
+          }),
         ],
       },
     })
     open({ from, to: from + Q })
     await within(await findRegion('What the agents did')).findByText(/frozen while its budget recovers/)
     expect(timedRows('What the agents did')).toEqual([
+      '15:01 | admin · Recorded a freeze: holding deploys for the release',
       '15:02 | admin · Recorded a freeze',
-      '15:04 | admin · Recorded a freeze',
+      '15:03 | admin · Lifted a freeze: release is out',
+      '15:04 | admin · Lifted a freeze: the canary is clean',
+      '15:05 | admin · Lifted a freeze',
       '15:06 | admin · Lifted a freeze',
-      '15:08 | admin · Lifted a freeze',
-      '15:09 | admin · Recorded a freeze',
-      '15:09 | admin · Lifted a freeze',
-      '15:10 | Error Budget agent · Recorded a freeze: checkout is frozen while its budget recovers',
+      '15:07 | admin · Recorded a freeze: holding for the release',
+      '15:08 | admin · Recorded a freeze',
+      '15:09 | admin · Lifted a freeze: release is out',
+      '15:10 | admin · Lifted a freeze',
+      '15:11 | Error Budget agent · Recorded a freeze: checkout is frozen while its budget recovers',
+      '15:12 | Error Budget agent · Recorded a freeze: Enforce deploy freeze on checkout: pausing for the audit',
     ])
-    expect(screen.queryByText(/holding deploys|holding for the release|release is out|Manual|deploy freeze on/)).not.toBeInTheDocument()
+    // Never the description by hand, nor the tool's own reason where none was given
+    expect(screen.queryByText(/Manual|Budget critical|Budget recovered/)).not.toBeInTheDocument()
   })
 
   it('What changed with a correction and no deploys says so above the correction', async () => {
@@ -2191,6 +2243,19 @@ describe('agents and changes, at their edges', () => {
       '14:52 | sam · Added a correction window: payment-gateway outage',
       '15:10 | sam · Removed a correction: payment-gateway outage',
     ])
+  })
+
+  // A correction's reason reads as it always has, as the API kept it (it asks for three characters or more, spaces
+  // included): one of only spaces is still read after the label, not swapped for its description, which names the SLO
+  // again. Only a person's own words on their freeze or lift are trimmed, and none when blank (UX, R6 answers)
+  it('a correction’s reason of only spaces still reads after the label, not its description', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { breakdown: breakdown(), activity: [auditRow('blank', at(12, 14, 52), correctionRow('   '))] } })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Added a correction window/)
+    const rows = timedRows('What the agents did')
+    expect(rows.map(row => row.replace(/\s+/g, ' ').trim())).toEqual(['14:52 | sam · Added a correction window:'])
+    expect(rows[0]).not.toContain('Correction window for SLO')
   })
 
   it('a request closed, or a lift a person approved, reads as the agent page’s row does, not its label and then the same again', async () => {

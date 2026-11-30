@@ -520,8 +520,9 @@ async def mcp():
 LIFT_TOOL_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
     "name": "error-budget-agent/lift_deploy_freeze", "arguments": {"service": SERVICE, "reason": "Release train"},
 }}
-# Its params, as its request keeps them
-LIFT_TOOL_PARAMS = {"service": SERVICE, "reason": "Release train"}
+# Its params, as its request keeps them: the reason the person gave, kept as their note too (tools.py, persons_note), the
+# words an SLO's drill-down shows after their row's label
+LIFT_TOOL_PARAMS = {"service": SERVICE, "reason": "Release train", "note": "Release train"}
 
 
 def _whole(row: AuditEntry) -> dict[str, object]:

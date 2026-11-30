@@ -470,6 +470,22 @@ describe('DecisionQueue: deciding', () => {
     for (const hidden of ['sli_sets', 'recorded_sli_sets', 'freeze_id', 'f-1', 'slo-1']) expect(card).not.toHaveTextContent(hidden)
   })
 
+  // A person's lift through the chat's tool keeps the reason they gave as their note too, for its rows on an SLO's
+  // drill-down: the card shows it once, as the reason
+  it('hides the note a person’s ask through the chat’s tool keeps of their reason, which the reason row shows', async () => {
+    const ask: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-tool-lift', action_type: 'lift_deploy_freeze', description: 'Lift deploy freeze on checkout: release is out',
+      params: { service: 'checkout', reason: 'release is out', note: 'release is out' },
+    }
+    setup({ proposals: [], approvals: [ask] })
+    renderQueue()
+    const card = await screen.findByRole('article', { name: 'Lift deploy freeze on checkout: release is out' })
+    await user().click(within(card).getByRole('button', { name: 'Evidence' }))
+    expect(within(card).getByText('reason')).toBeInTheDocument()
+    expect(within(card).queryByText('note')).not.toBeInTheDocument()
+    expect(within(card).getAllByText('release is out')).toHaveLength(1)
+  })
+
   it('hides the SLO a freeze names for its rows, and shows the one a request about an SLO names', async () => {
     const freeze: ApprovalInfo = {
       ...APPROVAL, id: 'ap-freeze', action_type: 'enforce_deployment_freeze', description: 'Record a deployment freeze on checkout?',

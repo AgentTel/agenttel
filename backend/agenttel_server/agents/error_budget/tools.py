@@ -555,6 +555,14 @@ class FreezeActionOutput(BaseModel):
         )
 
 
+def persons_note(params: DeployFreezeInput, context: ToolCallContext) -> dict[str, str]:
+    """The reason a person gave the freeze or lift tool, in their own words, kept in its params as ``note``, the key a
+    freeze or lift by hand keeps theirs under (api/error_budget.py), so its rows' input has it: an SLO's drill-down
+    shows it after a person's row's label. Nothing when they gave none, or only spaces, where the tool's own reason
+    ("Budget critical", "Budget recovered") stands in, which isn't theirs; nor when the agent calls the tool."""
+    return {"note": params.reason} if context.person and params.reason.strip() else {}
+
+
 async def _tool_enforce_deploy_freeze(params: DeployFreezeInput, context: ToolCallContext) -> FreezeActionOutput:
     from agenttel_server.platform.actions import action_message, execute_or_propose
     # The tool keeps its name (MCP clients and saved plans call it); the action is the loop's.
@@ -563,6 +571,7 @@ async def _tool_enforce_deploy_freeze(params: DeployFreezeInput, context: ToolCa
         params={
             "service": params.service, "reason": params.reason or "Budget critical",
             "requested_by": context.person or context.caller_agent_id or "freeze tool",
+            **persons_note(params, context),
         },
         description=f"Enforce deploy freeze on {params.service}: {params.reason or 'Budget critical'}",
         risk_level="high", context=context, reversible=True, service=params.service,
@@ -586,7 +595,9 @@ async def _tool_lift_deploy_freeze(params: DeployFreezeInput, context: ToolCallC
     from agenttel_server.platform.actions import action_message, execute_or_propose, refuse_action
     from agenttel_server.platform.approval import read_ask
 
-    gate_params = {"service": params.service, "reason": params.reason or "Budget recovered"}
+    gate_params = {
+        "service": params.service, "reason": params.reason or "Budget recovered", **persons_note(params, context),
+    }
     description = f"Lift deploy freeze on {params.service}: {params.reason or 'Budget recovered'}"
     asked = await read_ask(asks_about, "error-budget-agent", "lift_deploy_freeze", gate_params)
     refused = nothing_to_lift(asked, params.service)

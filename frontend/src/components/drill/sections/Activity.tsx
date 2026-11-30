@@ -70,6 +70,25 @@ function byHand(entry: AuditEntryInfo): boolean {
 }
 
 /**
+ * The words a row says after its label, read from its input, never from its description: a correction's reason ("Added
+ * a correction window: payment-gateway outage"), and a person's own words on their freeze or lift (byHand), the note
+ * they gave by hand or the reason they gave the chat's tool, which the tool keeps on the row's input as their note too
+ * ("sam · Lifted a freeze: release is out"). The tool's own reason, where they gave none, isn't kept as theirs. Null
+ * when the row has none. A correction's reason reads as it always has, as the API kept it, so one of only spaces is
+ * still read in place of the description; a person's note is trimmed, and one of only spaces is none, so their row
+ * reads its label alone (UX, R6 answers).
+ */
+function inputWords(entry: AuditEntryInfo): string | null {
+  const input = entry.input_data
+  if (CORRECTION_ROWS.has(entry.action_type)) {
+    const reason = input?.reason
+    return typeof reason === 'string' && reason ? reason : null
+  }
+  const note = byHand(entry) ? input?.note : undefined
+  return typeof note === 'string' && note.trim() ? note.trim() : null
+}
+
+/**
  * A row the panel reads by its label alone, as the agent page reads it. Some say all their description does: a close
  * the agent only recorded, under record-only, which closed nothing ("Would have closed a freeze request"), and an SLO
  * created, by the gate or by accepting a proposal, which the row names, so it's on that SLO's panel alone ("Created an
@@ -77,9 +96,9 @@ function byHand(entry: AuditEntryInfo): boolean {
  * the description that says which; so does an accept from before accepts named their SLO, which is on each SLO's
  * panel of the service. A person's own freeze or lift (byHand) reads its label alone, "sam · Recorded a freeze", "sam ·
  * Lifted a freeze", by hand or through the chat's tools, whether or not it names its freeze's SLO (UX, pass P retake
- * rulings 1: in every case): a description by hand ("Manual freeze: checkout by sam", "Manual unfreeze: checkout by
- * sam") only says the service and the person again, and the person's words, the note by hand or the reason given to a
- * tool ("Lift deploy freeze on checkout: release is out"), stay in its input, not shown. The agent's own lift
+ * rulings 1): a description by hand ("Manual freeze: checkout by sam", "Manual unfreeze: checkout by sam") only says
+ * the service and the person again. Unless the person gave a reason: then their words follow the label, as a
+ * correction's reason does (inputWords; UX, R6 answers, in place of the note staying unshown). The agent's own lift
  * (ownLift), done, only recorded, refused or lifting nothing, reads "Lifted a freeze" ("Would have lifted a freeze",
  * "Tried to lift a freeze"): its notice's "Its budget is back to 18.4% left." follows a title naming the service in
  * the bell, but here reads as this SLO's, though it's the service's least budget left, and the SLO the row names, its
@@ -97,21 +116,22 @@ function saidByLabel(entry: AuditEntryInfo): boolean {
  * page has words of its own for (auditLabel) reads those, as that page's row does, since its description only says
  * them again after the label: a request closed and why ("Closed the freeze request: budget recovered"), and a lift
  * a person approved, by them. So does a row the agent page reads by its label alone (saidByLabel), and a person's
- * decision. A correction's reads its reason after the label ("Added a correction window: payment-gateway outage"):
- * the panel shows only this SLO's, so naming it again says nothing.
+ * decision. A row with words in its input (inputWords) reads them after the label in place of its description: a
+ * correction's reason ("Added a correction window: payment-gateway outage"), the panel showing only this SLO's, so
+ * naming it again says nothing; and a person's own words on their freeze or lift ("Lifted a freeze: release is out").
  */
 function AuditText({ entry }: { entry: AuditEntryInfo }) {
   const label = auditLabel(entry)
   // Its own words; for any other row auditLabel gives the API's label, which the row reads before its description
   const own = label && label !== entry.action_label ? label : null
-  const reason = CORRECTION_ROWS.has(entry.action_type) ? entry.input_data?.reason : undefined
-  const what = entry.action_label && typeof reason === 'string' && reason ? reason : entry.description
+  const words = entry.action_label ? inputWords(entry) : null
+  const what = words ?? entry.description
   return (
     <>
       <b className="font-medium text-text">{entry.actor_label ?? entry.agent_id}</b> ·{' '}
       {/* A person's decision says it all in its label; its description only says it again */}
       {own ??
-        (entry.action_label && (isDecision(entry) || saidByLabel(entry))
+        (entry.action_label && !words && (isDecision(entry) || saidByLabel(entry))
           ? entry.action_label
           : `${entry.action_label ? `${entry.action_label}: ` : ''}${what}`)}
     </>
