@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { modelFocusVisible } from '@/test/focusVisible'
 import { ChartCard } from '../ChartCard'
 
@@ -91,7 +91,19 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
    * The card, holding a chart that takes focus as a picking chart does; and a button beside it, elsewhere. `named`: the
    * page gives the card its chart's name, as the pages do.
    */
-  function Page({ holds, label = NAME, extra, named = false }: { holds: Holds; label?: string; extra?: ReactNode; named?: boolean }) {
+  function Page({
+    holds,
+    label = NAME,
+    extra,
+    named = false,
+    onRetry = () => {},
+  }: {
+    holds: Holds
+    label?: string
+    extra?: ReactNode
+    named?: boolean
+    onRetry?: () => void
+  }) {
     return (
       <>
         <button type="button">Elsewhere</button>
@@ -101,7 +113,7 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
           description="15 min buckets"
           loading={holds === 'loading'}
           error={holds === 'failed' ? new Error('Server error') : null}
-          onRetry={() => {}}
+          onRetry={onRetry}
           label={named ? label : undefined}
         >
           <figure role="application" tabIndex={0} aria-label={label} />
@@ -272,13 +284,151 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     }
   })
 
-  it('a chart that goes as the card fails, with no placeholder between, hands nothing on', () => {
+  // UX (R8 answers 3): the card keeps focus across all its own states, the failed one too. Whatever holds focus hands it,
+  // with no scroll, to whatever replaces it, the ring only if it showed. (a) A chart that goes straight to its failed
+  // state hands focus to Try again; (b) Try again, pressed, hands it through the placeholder to the new chart, or back to
+  // Try again when the read fails again
+  const retry = () => screen.getByRole('button', { name: 'Try again' })
+
+  it.each([
+    ['a key', true],
+    ['the mouse', false],
+  ] as const)('(a) the chart focused by %s, its figures failing with no placeholder between: Try again takes focus, the ring as it was', async (by, ring) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
     const { rerender } = render(<Page holds="chart" />)
-    act(() => theChart().focus())
+    if (by === 'a key') {
+      await user.tab()
+      await user.tab()
+    } else await user.click(theChart())
+    expect(theChart()).toHaveFocus()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
     rerender(<Page holds="failed" />)
-    expect(document.activeElement).toBe(document.body)
-    rerender(<Page holds="loading" />)
+    expect(retry()).toHaveFocus()
+    expect(retry().matches(':focus-visible')).toBe(ring)
+    expect(told(focus)).toEqual([[retry(), { preventScroll: true, focusVisible: ring }]])
+  })
+
+  // Try again pressed: Enter and Space keep focus on it, as a click does where the browser gives a button focus
+  const presses = [
+    ['Enter', true, (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Enter}')],
+    ['Space', true, (user: ReturnType<typeof userEvent.setup>) => user.keyboard(' ')],
+    ['a click', false, (user: ReturnType<typeof userEvent.setup>) => user.click(retry())],
+  ] as const
+  /**
+   * The chart focused (a key for a key's press, the mouse for a click), then failed straight, so Try again has focus.
+   * Try again draws what `retry` says next, as a read starting again does.
+   */
+  async function failedWithFocus(user: ReturnType<typeof userEvent.setup>, byKey: boolean, next: Holds | null = 'loading') {
+    const set: { current: (holds: Holds) => void } = { current: () => {} }
+    function Reads() {
+      const [holds, setHolds] = useState<Holds>('chart')
+      set.current = setHolds
+      return <Page holds={holds} onRetry={() => next && setHolds(next)} />
+    }
+    const { unmount } = render(<Reads />)
+    const draw = (holds: Holds) => act(() => set.current(holds))
+    if (byKey) {
+      await user.tab()
+      await user.tab()
+    } else await user.click(theChart())
+    draw('failed')
+    expect(retry()).toHaveFocus()
+    return { draw, unmount }
+  }
+  /** focus()'s calls on anything but a button: what the card did, not the press (userEvent focuses what it clicks). */
+  const cardTold = (spy: Parameters<typeof told>[0]) => told(spy).filter(([el]) => !(el as Element).matches('button'))
+
+  it.each(presses)('(b) Try again pressed by %s: its placeholder holds focus, then the new chart takes it, the ring as it was', async (_, ring, press) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const { draw } = await failedWithFocus(user, ring)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await press(user)
+    const held = placeholder() as HTMLElement
+    expect(held).toHaveFocus()
+    expect(held).toHaveAttribute('role', 'img')
+    expect(held).toHaveAttribute('aria-busy', 'true')
+    expect(held).toHaveAttribute('tabindex', '-1')
+    expect(held.matches(':focus-visible')).toBe(ring)
+    draw('chart')
+    expect(theChart()).toHaveFocus()
+    expect(theChart().matches(':focus-visible')).toBe(ring)
+    expect(cardTold(focus)).toEqual([
+      [held, { preventScroll: true, focusVisible: ring }],
+      [theChart(), { preventScroll: true, focusVisible: ring }],
+    ])
+  })
+
+  it.each(presses)('(b) Try again pressed by %s, the read failing again: focus back on Try again from the placeholder, the ring as it was', async (_, ring, press) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const { draw } = await failedWithFocus(user, ring)
+    await press(user)
+    expect(placeholder()).toHaveFocus()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    draw('failed')
+    expect(retry()).toHaveFocus()
+    expect(retry().matches(':focus-visible')).toBe(ring)
+    expect(told(focus)).toEqual([[retry(), { preventScroll: true, focusVisible: ring }]])
+  })
+
+  it.each([
+    ['another control', () => screen.getByRole('button', { name: 'Elsewhere' }).focus()],
+    ['the page, a click on no control', () => (document.activeElement as HTMLElement).blur()],
+  ])('(b) Try again pressed, then focus moved to %s before the chart is in: nothing moves, once it is in or fails again', async (_, move) => {
+    for (const end of ['chart', 'failed'] as const) {
+      const user = userEvent.setup()
+      const { draw, unmount } = await failedWithFocus(user, true)
+      await user.keyboard('{Enter}')
+      expect(placeholder()).toHaveFocus()
+      act(() => move())
+      const was = document.activeElement
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      draw(end)
+      expect(document.activeElement).toBe(was)
+      expect(focus).not.toHaveBeenCalled()
+      focus.mockRestore()
+      unmount()
+    }
+  })
+
+  // Focus on Try again as a later read brings the chart in with no placeholder between (the chart's own refresh) goes to
+  // the chart, as from the placeholder
+  it('Try again with focus, the chart in with no placeholder between: the chart takes focus, the ring as it was', async () => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const { draw } = await failedWithFocus(user, true, null)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    draw('chart')
+    expect(theChart()).toHaveFocus()
+    expect(theChart().matches(':focus-visible')).toBe(true)
+    expect(told(focus)).toEqual([[theChart(), { preventScroll: true, focusVisible: true }]])
+  })
+
+  // A click where the browser gives a button no focus (Safari), or a script's: nothing in the card had focus, so nothing
+  // moves as it reloads
+  it('Try again pressed with focus elsewhere: nothing takes focus as the card reloads', () => {
+    const { rerender } = render(<Page holds="chart" />)
+    const set: { current: (holds: Holds) => void } = { current: () => {} }
+    function Reads() {
+      const [holds, setHolds] = useState<Holds>('failed')
+      set.current = setHolds
+      return <Page holds={holds} onRetry={() => setHolds('loading')} />
+    }
+    rerender(<Reads />)
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    act(() => elsewhere.focus())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    act(() => retry().click())
     expect(placeholder()).not.toHaveAttribute('tabindex')
-    expect(document.activeElement).toBe(document.body)
+    act(() => set.current('chart'))
+    expect(elsewhere).toHaveFocus()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('has the design system’s ring on Try again, never the browser’s own', () => {
+    render(<Page holds="failed" />)
+    expect(retry()).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
   })
 })

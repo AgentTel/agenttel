@@ -49,7 +49,7 @@ export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function Cha
           <p className="flex items-center justify-center text-center text-[13px] text-text-2" style={{ height }}>
             <span>
               Couldn&apos;t load this chart. {error.message}{' '}
-              <button type="button" onClick={onRetry} className="font-medium text-accent-text hover:underline">
+              <button type="button" onClick={onRetry} className={RETRY}>
                 Try again
               </button>
             </span>
@@ -62,20 +62,24 @@ export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function Cha
   )
 })
 
+/**
+ * Try again, the failed state's one control: the design system's ring, as the app's other buttons have it, never the
+ * browser's own. Focus comes to it from the chart or its placeholder, with the ring after a key.
+ */
+const RETRY =
+  'font-medium text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+
 /** What the card's place for its chart holds: the chart, a placeholder while its data is on its way, or why it isn't there. */
 type Shows = 'chart' | 'placeholder' | 'failed'
 
-/** The chart had focus as it gave way to its placeholder: its accessible name, and whether its ring showed. */
+/**
+ * Focus in the card's place as a draw began that changes what it shows (the chart, Try again, or the placeholder had
+ * it): the accessible name of what had it, and whether its ring showed. Read before the draw changes the page.
+ */
 interface Held {
   name: string | null
   ring: boolean
 }
-
-/**
- * Read as a draw begins, before it changes the page: the chart with focus giving way to its placeholder (what it had),
- * or the placeholder with focus giving way (whether its ring showed).
- */
-type Snapshot = { held: Held } | { ring: boolean } | null
 
 /** Whether the element draws the ring now, as the browser decides it (:focus-visible). */
 function ringShows(el: Element): boolean {
@@ -114,16 +118,19 @@ interface ChartPlaceProps {
 }
 
 /**
- * The card's place for its chart, which keeps the chart's focus across its own reload (UX, R7 answers 2). A chart with
- * focus as it gives way to its placeholder (its range moved, its new figures on their way) leaves focus with the
- * placeholder, which carries the name of the chart that's coming, the page's label for its new range (UX, R8 answers 1),
- * and aria-busy, outside the Tab order. That hands focus on, with no
- * scroll, to whatever takes its place: the chart again, or the failed state's Try again. The ring shows afterwards only if
- * it showed before.
+ * The card's place for its chart, which keeps focus across all its own states: the chart, its placeholder and the failed
+ * state (UX, R7 answers 2, and R8 answers 3). Whatever holds focus as it gives way hands it, with no scroll, to whatever
+ * takes its place, and the ring shows afterwards only if it showed before:
+ * - the chart, as its range moves and its new figures are on their way, to its placeholder, which carries the name of
+ *   the chart that's coming, the page's label for its new range (UX, R8 answers 1), and aria-busy, outside the Tab order;
+ * - the chart, its figures failing with no placeholder between, to Try again;
+ * - Try again, pressed (a key or a click), to the placeholder, as the chart's stand-in again;
+ * - the placeholder to the chart on the new range, or to Try again when the read fails again.
+ * A chart that takes no focus (one nobody picks on) takes none from its placeholder either: focus is left where it fell.
  *
- * The placeholder takes focus only when the chart had it as the draw that takes it out began: focus put on the chart by
- * that same draw, as it goes (a drill-down panel closing beside it, which sends focus back to it), isn't the chart's to
- * keep, and falls to the page with it, as before. And if focus has moved elsewhere meanwhile, nothing moves. A class for
+ * Only what had focus as the draw that takes it out began hands it on: focus put on the chart by that same draw, as it
+ * goes (a drill-down panel closing beside it, which sends focus back to it), isn't the chart's to keep, and falls to the
+ * page with it, as before. And if focus has moved elsewhere meanwhile, nothing moves. A class for
  * getSnapshotBeforeUpdate, the one place that reads the page as a draw begins, before any of it changes.
  */
 class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
@@ -135,27 +142,25 @@ class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
     return props.shows !== 'placeholder' && state.standIn ? { standIn: null } : null
   }
 
-  getSnapshotBeforeUpdate(prev: ChartPlaceProps): Snapshot {
+  // What had focus in the card's place, the chart, Try again or the placeholder, as a draw began that changes what it shows
+  getSnapshotBeforeUpdate(prev: ChartPlaceProps): Held | null {
+    if (prev.shows === this.props.shows) return null
     const focused = document.activeElement
     if (!(focused instanceof HTMLElement)) return null
-    if (prev.shows === 'chart' && this.props.shows === 'placeholder') {
-      const card = this.props.card.current
-      if (!card || focused === card || !card.contains(focused)) return null
-      return { held: { name: focused.getAttribute('aria-label'), ring: ringShows(focused) } }
-    }
-    if (prev.shows === 'placeholder' && this.props.shows !== 'placeholder') {
-      return focused === this.box.current ? { ring: ringShows(focused) } : null
-    }
-    return null
+    const card = this.props.card.current
+    if (!card || focused === card || !card.contains(focused)) return null
+    return { name: focused.getAttribute('aria-label'), ring: ringShows(focused) }
   }
 
-  componentDidUpdate(_prev: ChartPlaceProps, prevState: { standIn: Held | null }, snapshot: Snapshot): void {
-    // The chart went with focus, which fell to the page with it: the placeholder takes it, as the chart's stand-in
-    if (snapshot && 'held' in snapshot && focusFree()) this.setState({ standIn: snapshot.held })
-    // The placeholder went with focus: whatever took its place, drawn now, takes it
-    if (snapshot && 'ring' in snapshot && focusFree()) {
-      const target = this.props.card.current?.querySelector<HTMLElement>(FOCUSABLE)
-      if (target) focusAsBefore(target, snapshot.ring)
+  componentDidUpdate(_prev: ChartPlaceProps, prevState: { standIn: Held | null }, held: Held | null): void {
+    // What had focus went with it, which fell to the page: what took its place takes it, the placeholder as the chart's
+    // stand-in, or the chart or Try again, drawn now
+    if (held && focusFree()) {
+      if (this.props.shows === 'placeholder') this.setState({ standIn: held })
+      else {
+        const target = this.props.card.current?.querySelector<HTMLElement>(FOCUSABLE)
+        if (target) focusAsBefore(target, held.ring)
+      }
     }
     const { standIn } = this.state
     if (standIn && !prevState.standIn && this.box.current && focusFree()) focusAsBefore(this.box.current, standIn.ring)

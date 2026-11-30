@@ -1754,8 +1754,10 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // Only while the chart's figures are on their way: its read failing instead, the chart a later read brings in (Try
-      // again, or the chart's own refresh) comes with no close of its own, so focus stays where it fell
+      // What a close owes is paid only while the chart's figures are on their way: its read failing instead, the chart a
+      // later read brings in (Try again, or the chart's own refresh) comes with no close of its own, so nothing owed puts
+      // focus there. Focus the card itself holds is its own: docked, the close put it on the chart, whose placeholder
+      // kept it, then Try again, which hands it to the chart a later read brings in (UX, R8 answers 3)
       /** The chart's read fails, its card saying so with Try again; then a later read brings the chart in. */
       function failsThenIn() {
         act(() => {
@@ -1776,8 +1778,9 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ['Enter or Space on Close, a click with no pointer', true],
         ['a mouse click on Close', false],
       ] as [string, boolean][])(
-        'the top bar’s range, then %s before it is drawn, and the chart’s read fails: focus stays on the page once a later read brings the chart in',
+        'the top bar’s range, then %s before it is drawn, and the chart’s read fails: Try again keeps focus, and hands it to the chart a later read brings in',
         async (how, ring) => {
+          modelFocusVisible()
           renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
@@ -1792,9 +1795,11 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           failsThenIn()
           await moment(250)
           expect(errorsChart()).toBeInTheDocument()
-          expect(document.activeElement).toBe(document.body)
-          // Told on its way out, and never again
-          expect(chartTold(focus)).toEqual([[{ focusVisible: ring }]])
+          // Told on its way out, as the close came; then by the card, from Try again, with no scroll, the ring the same.
+          // Nothing owed is paid: once
+          expect(errorsChart()).toHaveFocus()
+          expect(errorsChart().matches(':focus-visible')).toBe(ring)
+          expect(chartTold(focus)).toEqual([[{ focusVisible: ring }], [{ preventScroll: true, focusVisible: ring }]])
         },
       )
 
@@ -3947,6 +3952,110 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(focus.mock.calls).toEqual([[{ preventScroll: true, focusVisible: ring }]])
         },
       )
+
+      // UX (R8 answers 3): the card keeps focus across all its own states. (a) A chart whose read fails with no placeholder
+      // between (here its refresh) hands focus to Try again; (b) Try again, pressed by Enter, Space or a click, hands it
+      // through the placeholder to the chart a read brings in, or back to Try again when the read fails again
+      const errorsRetry = () =>
+        within(screen.getByRole('heading', { name: 'Errors' }).closest('.rounded-token') as HTMLElement).getByRole('button', { name: 'Try again' })
+      /** The chart on the 12 hours, focused, then its refresh failing, so its card says so with Try again. */
+      async function failsStraight(by: 'a key' | 'the mouse') {
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        act(() => setRange('now-12h', 'now'))
+        await landed()
+        const { ring } = focusChart(by)
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        act(() => {
+          seriesWire.failing = true
+          seriesAgain()
+        })
+        return { ring, focus }
+      }
+
+      it.each(['a key', 'the mouse'] as const)(
+        '(a) the chart focused by %s, its read failing with no placeholder between: Try again takes focus, the ring as it was',
+        async by => {
+          const { ring, focus } = await failsStraight(by)
+          expect(standIn()).toBeNull()
+          expect(errorsRetry()).toHaveFocus()
+          expect(errorsRetry().matches(':focus-visible')).toBe(ring)
+          expect(focus.mock.contexts).toEqual([errorsRetry()])
+          expect(focus.mock.calls).toEqual([[{ preventScroll: true, focusVisible: ring }]])
+        },
+      )
+
+      const presses = [
+        ['Enter', 'a key', (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Enter}')],
+        ['Space', 'a key', (user: ReturnType<typeof userEvent.setup>) => user.keyboard(' ')],
+        ['a click', 'the mouse', (user: ReturnType<typeof userEvent.setup>) => user.click(errorsRetry())],
+      ] as const
+      /** Try again's read: on the wire (the placeholder) until the test lets it in, or fails again. */
+      const retryReads = () =>
+        seriesRefetch.mockImplementationOnce(() => {
+          seriesWire.failing = false
+          seriesRead('now-12h')
+        })
+
+      it.each(presses)(
+        '(b) Try again pressed by %s: its placeholder holds focus, then the chart a read brings in takes it, the ring as it was',
+        async (_, by, press) => {
+          const user = userEvent.setup()
+          const { ring } = await failsStraight(by)
+          retryReads()
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          await press(user)
+          const held = standIn() as HTMLElement
+          expect(held).toHaveFocus()
+          expect(held).toHaveAccessibleName(/^Errors of POST \/checkout availability, Last 12 hours\. /)
+          expect(held.matches(':focus-visible')).toBe(ring)
+          act(() => letSeriesIn())
+          expect(errorsChart()).toHaveFocus()
+          expect(errorsChart().matches(':focus-visible')).toBe(ring)
+          const card = focus.mock.calls.flatMap((call, i) => ((focus.mock.contexts[i] as Element).matches('button') ? [] : [[focus.mock.contexts[i], ...call]]))
+          expect(card).toEqual([
+            [held, { preventScroll: true, focusVisible: ring }],
+            [errorsChart(), { preventScroll: true, focusVisible: ring }],
+          ])
+        },
+      )
+
+      it.each(presses)('(b) Try again pressed by %s, the read failing again: Try again takes focus back from the placeholder, the ring as it was', async (_, by, press) => {
+        const user = userEvent.setup()
+        const { ring } = await failsStraight(by)
+        retryReads()
+        await press(user)
+        expect(standIn()).toHaveFocus()
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        act(() => {
+          seriesWire.failing = true
+          seriesAgain()
+        })
+        expect(errorsRetry()).toHaveFocus()
+        expect(errorsRetry().matches(':focus-visible')).toBe(ring)
+        expect(focus.mock.contexts).toEqual([errorsRetry()])
+        expect(focus.mock.calls).toEqual([[{ preventScroll: true, focusVisible: ring }]])
+      })
+
+      it('(b) Try again pressed, then focus moved to the sidebar’s Services before the chart is in: nothing moves', async () => {
+        const user = userEvent.setup()
+        await failsStraight('a key')
+        retryReads()
+        await user.keyboard('{Enter}')
+        expect(standIn()).toHaveFocus()
+        const services = screen.getByRole('link', { name: 'Services' })
+        act(() => services.focus())
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        act(() => letSeriesIn())
+        await moment(250)
+        expect(errorsChart()).toBeInTheDocument()
+        expect(services).toHaveFocus()
+        expect(focus).not.toHaveBeenCalled()
+      })
+
+      it('has the design system’s ring on Try again', async () => {
+        await failsStraight('a key')
+        expect(errorsRetry()).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+      })
 
       it.each([
         ['to the sidebar’s Services', () => screen.getByRole('link', { name: 'Services' }).focus()],
