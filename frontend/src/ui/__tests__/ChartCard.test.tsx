@@ -406,6 +406,58 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     expect(told(focus)).toEqual([[theChart(), { preventScroll: true, focusVisible: true }]])
   })
 
+  // UX (R8 answers 2, keeping R5 answers 5): focus a close put on the chart, the person moving on (any input) before the
+  // chart gives way, is a move that would have waited for them: not made, to the placeholder or to Try again. Focus falls
+  // to the page with the chart, and nothing moves once the new one is in. Told nothing of the sort, the card hands it on
+  it.each([
+    ['its placeholder', 'loading'],
+    ['Try again, its read failing straight', 'failed'],
+  ] as const)('the person moved on since a close put focus on the chart (focusLetGo): nothing takes it as the chart gives way to %s', (_, next) => {
+    let letGo = true
+    function Card({ holds }: { holds: Holds }) {
+      return (
+        <ChartCard title="Errors" description="15 min buckets" loading={holds === 'loading'} error={holds === 'failed' ? new Error('Server error') : null} onRetry={() => {}} focusLetGo={() => letGo}>
+          <figure role="application" tabIndex={0} aria-label={NAME} />
+        </ChartCard>
+      )
+    }
+    const { rerender } = render(<Card holds="chart" />)
+    act(() => theChart().focus())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    rerender(<Card holds={next} />)
+    expect(document.activeElement).toBe(document.body)
+    if (next === 'loading') {
+      expect(placeholder()).not.toHaveAttribute('tabindex')
+      rerender(<Card holds="chart" />)
+      expect(document.activeElement).toBe(document.body)
+    }
+    expect(focus).not.toHaveBeenCalled()
+    // Told the person hasn't moved on, the card keeps the chart's focus
+    letGo = false
+    rerender(<Card holds="chart" />)
+    act(() => theChart().focus())
+    rerender(<Card holds={next} />)
+    expect(next === 'loading' ? placeholder() : retry()).toHaveFocus()
+  })
+
+  it('focusLetGo once the placeholder has focus: nothing waits, and the chart on the new range takes it', () => {
+    let letGo = false
+    function Card({ holds }: { holds: Holds }) {
+      return (
+        <ChartCard title="Errors" description="15 min buckets" loading={holds === 'loading'} focusLetGo={() => letGo}>
+          <figure role="application" tabIndex={0} aria-label={NAME} />
+        </ChartCard>
+      )
+    }
+    const { rerender } = render(<Card holds="chart" />)
+    act(() => theChart().focus())
+    rerender(<Card holds="loading" />)
+    expect(placeholder()).toHaveFocus()
+    letGo = true
+    rerender(<Card holds="chart" />)
+    expect(theChart()).toHaveFocus()
+  })
+
   // A click where the browser gives a button no focus (Safari), or a script's: nothing in the card had focus, so nothing
   // moves as it reloads
   it('Try again pressed with focus elsewhere: nothing takes focus as the card reloads', () => {

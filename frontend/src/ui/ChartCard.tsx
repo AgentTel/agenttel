@@ -23,13 +23,19 @@ export interface ChartCardProps {
    * the one that went, which named the range before (UX, R8 answers 1). Without it, the name the chart had as it went.
    */
   label?: string
+  /**
+   * Whether the person has moved on since a close put focus on the chart (OwedFocus's movedOn), the draw that takes the
+   * chart out still to come: the chart's focus is then not handed on, a move that would have waited (UX, R5 answers 5,
+   * and R8 answers 2). Read as that draw begins.
+   */
+  focusLetGo?: () => boolean
   className?: string
   children: ReactNode
 }
 
 /** A titled card holding one chart: the chart once its data is in, a placeholder until then, or why it isn't there. */
 export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function ChartCard(
-  { title, description, loading, error, onRetry, height = 190, as = 'h2', selected = false, label, className, children },
+  { title, description, loading, error, onRetry, height = 190, as = 'h2', selected = false, label, focusLetGo, className, children },
   ref,
 ) {
   const card = useRef<HTMLDivElement | null>(null)
@@ -44,7 +50,13 @@ export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function Cha
   return (
     <Card ref={setCard} className={cn('min-w-0', selected && 'outline outline-2 outline-offset-2 outline-accent', className)}>
       <SectionHeader as={as} title={title} description={description} />
-      <ChartPlace card={card} shows={error ? 'failed' : loading ? 'placeholder' : 'chart'} height={height} label={label}>
+      <ChartPlace
+        card={card}
+        shows={error ? 'failed' : loading ? 'placeholder' : 'chart'}
+        height={height}
+        label={label}
+        focusLetGo={focusLetGo}
+      >
         {error ? (
           <p className="flex items-center justify-center text-center text-[13px] text-text-2" style={{ height }}>
             <span>
@@ -113,6 +125,8 @@ interface ChartPlaceProps {
   height: number
   /** The name of the chart on the page's range (ChartCard's label). */
   label?: string
+  /** ChartCard's focusLetGo. */
+  focusLetGo?: () => boolean
   /** The chart, or the failed state: what the place shows when it isn't the placeholder. */
   children: ReactNode
 }
@@ -130,8 +144,12 @@ interface ChartPlaceProps {
  *
  * Only what had focus as the draw that takes it out began hands it on: focus put on the chart by that same draw, as it
  * goes (a drill-down panel closing beside it, which sends focus back to it), isn't the chart's to keep, and falls to the
- * page with it, as before. And if focus has moved elsewhere meanwhile, nothing moves. A class for
- * getSnapshotBeforeUpdate, the one place that reads the page as a draw begins, before any of it changes.
+ * page with it, as before. And if focus has moved elsewhere meanwhile, nothing moves. Focus a close put on the chart
+ * (the docked panel's Close or Escape, with the top bar's range on its way) is the chart's once it's there: the
+ * placeholder keeps it, and an input after that moves nothing. But where the person moved on after the close, before
+ * the chart gave way (focusLetGo), the move to the placeholder would have waited for them, and isn't made (UX, R5
+ * answers 5, and R8 answers 2). A class for getSnapshotBeforeUpdate, the one place that reads the page as a draw begins,
+ * before any of it changes.
  */
 class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
   state: { standIn: Held | null } = { standIn: null }
@@ -149,6 +167,8 @@ class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
     if (!(focused instanceof HTMLElement)) return null
     const card = this.props.card.current
     if (!card || focused === card || !card.contains(focused)) return null
+    // The chart's focus from a close, let go by the person before this draw: not handed on
+    if (prev.shows === 'chart' && this.props.focusLetGo?.()) return null
     return { name: focused.getAttribute('aria-label'), ring: ringShows(focused) }
   }
 

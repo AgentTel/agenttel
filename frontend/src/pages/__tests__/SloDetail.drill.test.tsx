@@ -208,6 +208,7 @@ import { useTimeRange } from '@/contexts/TimeRangeContext'
 import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
 import { CommandPalette } from '@/components/CommandPalette'
 import { Sidebar } from '@/components/layout/Sidebar'
+import { DockProvider } from '@/components/layout/DockContext'
 import { SidebarProvider } from '@/components/layout/SidebarContext'
 import { TimeControl } from '@/ui/TimeControl'
 import { Toasts } from '@/ui/Toasts'
@@ -1754,6 +1755,116 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
+      // UX (R8 answers 2): R7's hand-off replaces R5's let-go on this path. Close or Escape from the docked panel puts focus
+      // on the chart at once, and with the top bar's range on its way the chart gives way to its placeholder in that same
+      // draw: focus is on the placeholder, nothing waits, and a wheel, a touch or another key after that moves nothing.
+      // Focus ends on the new chart, handed on in place with no scroll, the ring as the close came. Where the chart gives
+      // way in a later draw than the close (in the browser, the router's transition), the move to the placeholder waits,
+      // and R5's rule holds: the person's input before that draw means none is made, focus falls to the page with the chart
+      // and stays there
+      const laterInputs: [string, () => void][] = [
+        ['the wheel', () => fireEvent.wheel(document.activeElement ?? document.body, { deltaY: 120 })],
+        ['a touch', () => fireEvent.touchStart(document.activeElement ?? document.body)],
+        ['another key', () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Shift', code: 'ShiftLeft' })],
+      ]
+      const closes = [
+        ['Esc', true],
+        ['Enter or Space on Close, a click with no pointer', true],
+        ['a mouse click on Close', false],
+      ] as [string, boolean][]
+      const closeNow = (how: string, close: HTMLElement) => {
+        if (how === 'Esc') esc()
+        else if (how === 'a mouse click on Close') fireEvent.click(close, { detail: 1 })
+        else close.click()
+      }
+
+      it.each(closes)(
+        'the top bar’s range, then %s, docked, then the wheel, a touch and another key before the chart is in: focus still ends on the new chart',
+        async (how, ring) => {
+          modelFocusVisible()
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          seriesWire.held = 'now-12h'
+          act(() => {
+            setRange('now-12h', 'now')
+            closeNow(how, close)
+          })
+          const held = document.querySelector('[role="img"][aria-busy="true"]') as HTMLElement
+          expect(held).toHaveFocus()
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          for (const [, input] of laterInputs) act(() => input())
+          expect(held).toHaveFocus()
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(errorsChart()).toHaveFocus()
+          expect(errorsChart().matches(':focus-visible')).toBe(ring)
+          expect(chartTold(focus)).toEqual([[{ preventScroll: true, focusVisible: ring }]])
+        },
+      )
+
+      it.each(laterInputs.flatMap(([input, fire]) => closes.map(([how]) => [how, input, fire] as const)))(
+        'the top bar’s range, then %s, docked, then %s before the chart gives way: the placeholder takes no focus, and nothing moves once the chart is in',
+        async (how, _, fire) => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          seriesWire.held = 'now-12h'
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => {
+            setRange('now-12h', 'now')
+            closeNow(how, close)
+            // Before the draw that closes the panel on the new range: the close's focus on the chart, waiting
+            expect(errorsChart()).toHaveFocus()
+            fire()
+          })
+          expect(drillPanel()).toBeNull()
+          // The card's placeholder, as no chart's stand-in
+          const errorsCard = screen.getByRole('heading', { name: 'Errors' }).closest('.rounded-token') as HTMLElement
+          expect(errorsCard.querySelector('[aria-busy="true"]')).not.toBeNull()
+          expect(errorsCard.querySelector('[aria-busy="true"]')).not.toHaveAttribute('tabindex')
+          expect(document.activeElement).toBe(document.body)
+          act(() => letSeriesIn())
+          await landed()
+          await moment(250)
+          expect(errorsChart()).toBeInTheDocument()
+          expect(document.activeElement).toBe(document.body)
+          // Told only as the close came, on its way out
+          expect(focus.mock.contexts.filter(el => !(el as Element).matches('[role="application"]'))).toEqual([])
+          expect(chartTold(focus)).toHaveLength(1)
+        },
+      )
+
+      // What the person moved on from is done with once the page has drawn past the close (OwedFocus's settle, on the
+      // SLO page's draw): the chart's focus is the chart's own again, and a later range change with it there hands it to
+      // the placeholder, then to the new chart, as any range change does (UX, R7 answers 2). The code review's probe
+      it.each(laterInputs)(
+        'the top bar’s range, then Esc, docked, then %s before the chart gives way; once that is drawn, the person’s own focus on the chart and the range again: the placeholder takes it, then the new chart',
+        async (_, fire) => {
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          seriesWire.held = 'now-12h'
+          act(() => {
+            setRange('now-12h', 'now')
+            closeNow('Esc', close)
+            fire()
+          })
+          act(() => letSeriesIn())
+          await landed()
+          await moment(250)
+          expect(document.activeElement).toBe(document.body)
+          // Later, the person's own focus on the chart, then the top bar's range again
+          act(() => errorsChart().focus())
+          expect(errorsChart()).toHaveFocus()
+          seriesWire.held = 'now-6h'
+          act(() => setRange('now-6h', 'now'))
+          const held = document.querySelector('[role="img"][aria-busy="true"]') as HTMLElement | null
+          expect(held).not.toBeNull()
+          expect(held).toHaveFocus()
+          act(() => letSeriesIn())
+          await landed()
+          expect(errorsChart()).toHaveFocus()
+        },
+      )
+
       // What a close owes is paid only while the chart's figures are on their way: its read failing instead, the chart a
       // later read brings in (Try again, or the chart's own refresh) comes with no close of its own, so nothing owed puts
       // focus there. Focus the card itself holds is its own: docked, the close put it on the chart, whose placeholder
@@ -2285,6 +2396,70 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(drillHeading()).toHaveFocus()
       })
 
+      // UX (R5 answers 5, kept for any move that waits by R8 answers 2): drawn again, the panel takes focus back and the
+      // page keeps its card in view, moves that wait for the figures. The person moving on meanwhile (the wheel, a touch, a
+      // pointer pressed on the page, a key) means neither is made: focus stays on the page, and nothing scrolls, as the
+      // panel comes and as the page makes room for it. A held key's repeat isn't moving on (R5's repeat rule), and with no
+      // input it's as before: focus on its heading, its card kept in view (the browser review's RB2h)
+      const meanwhile: [string, string, () => void, boolean][] = [
+        ['the wheel', 'focus stays on the page, and nothing scrolls', () => fireEvent.wheel(document.body, { deltaY: -120 }), true],
+        ['a touch', 'focus stays on the page, and nothing scrolls', () => fireEvent.touchStart(document.body), true],
+        [
+          'a pointer pressed on the page',
+          'focus stays on the page, and nothing scrolls',
+          () => fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 }),
+          true,
+        ],
+        ['a key', 'focus stays on the page, and nothing scrolls', () => fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp' }), true],
+        [
+          'a held key’s repeat',
+          'focus back on its heading, its card kept in view',
+          () => fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp', repeat: true }),
+          false,
+        ],
+        ['nothing', 'focus back on its heading, its card kept in view', () => {}, false],
+      ]
+      it.each(meanwhile)(
+        'the top bar’s range drawn with focus in the panel, nothing taking it since, then %s before the figures are in: the panel comes back, %s',
+        async (_, __, input, movedOn) => {
+          // The page in the app's DockProvider, as App.tsx has it: the docked panel's width is set as it's drawn, and the
+          // page draws again with room made for it
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, page: <DockProvider inset={0}><SloDetail /></DockProvider> })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          await moment(50)
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          expect(document.activeElement).toBe(document.body)
+          act(() => input())
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+          act(() => letSeriesIn())
+          expect(drillPanel()).not.toBeNull()
+          await moment(250)
+          const card = errorsChart().closest('.rounded-token')
+          if (movedOn) {
+            expect(document.activeElement).toBe(document.body)
+            expect(focus.mock.contexts).toEqual([])
+            expect(scrolled).not.toHaveBeenCalled()
+          } else {
+            expect(drillHeading()).toHaveFocus()
+            expect(focus.mock.contexts).toEqual([drillHeading()])
+            expect(scrolled.mock.contexts).toEqual([card])
+          }
+          // Done with as it's drawn: closed, and opened again, the panel keeps its card in view, as an open does
+          act(() => esc())
+          expect(drillPanel()).toBeNull()
+          await landed()
+          scrolled.mockClear()
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          await waitFor(() => expect(scrolled).toHaveBeenCalled())
+          expect(scrolled.mock.contexts.at(-1)).toBe(card)
+        },
+      )
+
       // Escape while the panel is held back closes it as its X does: drill= out of the URL, so the panel never comes back
       const widths = [
         ['docked beside the page', 1440],
@@ -2369,6 +2544,44 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           await moment(250)
           expect(drillPanel()).toBeNull()
           expect(errorsChart()).toHaveFocus()
+        },
+      )
+
+      // As the panel drawn again would read it: the person moved on before the key (the wheel, a pointer pressed on the
+      // page, another key), so the panel's focus as it went is let go, and Escape closes it with no focus sent anywhere
+      // (UX, R5 answers 5, kept for any move that waits by R8 answers 2)
+      it.each(
+        widths.flatMap(([where, width]) =>
+          (
+            [
+              ['the wheel', () => fireEvent.wheel(document.body, { deltaY: -120 })],
+              ['a pointer pressed on the page', () => fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 })],
+              ['another key', () => fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp' })],
+            ] as [string, () => void][]
+          ).map(([how, input]) => [how, where, width, input] as const),
+        ),
+      )(
+        'the top bar’s range drawn with focus in the panel, then %s, then Escape (%s): drill= out in place, and focus stays on the page once the figures are in',
+        async (_, __, width, input) => {
+          viewport = width
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          await waitFor(() => expect(document.activeElement).toBe(document.body))
+          act(() => input())
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => esc())
+          expect(search().get('drill')).toBeNull()
+          expect(action()).toBe('REPLACE')
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(drillPanel()).toBeNull()
+          expect(errorsChart()).toBeInTheDocument()
+          expect(document.activeElement).toBe(document.body)
+          expect(chartFocus(focus)).toEqual([])
         },
       )
 

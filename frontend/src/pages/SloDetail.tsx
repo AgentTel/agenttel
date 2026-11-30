@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
-import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
+import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, onMovingOn, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
 import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
 import { useDock, useDockedWidth } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
@@ -706,33 +706,68 @@ function ChartsSection({
   // takes focus again (see DrillPanel's heldBack), and whether Escape meanwhile sends focus back to the chart
   // (escapeHeld). Closed, it's an open next time
   const heldBack = useRef<boolean | null>(null)
+  // Drawn again, the panel takes focus back if it had it, and the page keeps its card in view: moves that wait for the
+  // figures, so the person moving on meanwhile (any input; onMovingOn) means neither is made (UX, R5 answers 5, kept for
+  // any move that waits by R8 answers 2). The record then says the panel hadn't focus as it went, so it takes none, and
+  // Escape meanwhile sends none to the chart; and the page stays where they left it as the panel comes back
+  const movedOnWhileHeld = useRef(false)
   useEffect(() => {
-    if (!drill) heldBack.current = null
+    if (!drill) {
+      heldBack.current = null
+      movedOnWhileHeld.current = false
+    }
   }, [drill])
+  // Listening from the draw that holds it back, the one the panel goes in (it has set the record as it went, a moment
+  // before), until the draw that brings it back or closes the drill. Only for a panel that went: one never drawn (a link
+  // to it, loading) opens once it's in, and waits for nothing it had
+  const holding = drill != null && panel == null
+  useLayoutEffect(() => {
+    if (!holding || heldBack.current == null) return
+    movedOnWhileHeld.current = false
+    return onMovingOn(() => {
+      if (heldBack.current != null) heldBack.current = false
+      movedOnWhileHeld.current = true
+    })
+  }, [holding])
 
   // The page narrows beside the docked panel and its charts go to one column: keep the picked chart's card in
-  // view, its time axis too. In the frame after the page has made room, since that moves the card again
+  // view, its time axis too. In the frame after the page has made room, since that moves the card again. Not as the
+  // panel is drawn again after the person moved on while it was held back: the page stays where they left it, as the
+  // panel comes and as the page makes room for it (the dock's width set, a draw later); done with once it has
   useEffect(() => {
-    if (!docked || openChart == null || typeof window.requestAnimationFrame !== 'function') return
+    if (openChart == null) return
+    const movedOn = movedOnWhileHeld.current
+    if (!docked || dockedWidth > 0) movedOnWhileHeld.current = false
+    if (movedOn || !docked || typeof window.requestAnimationFrame !== 'function') return
     const frame = window.requestAnimationFrame(() => panelCards.current.get(openChart)?.scrollIntoView?.({ block: 'nearest' }))
     return () => window.cancelAnimationFrame(frame)
   }, [docked, dockedWidth, openChart])
 
   // Zoom page to this closes the panel as the page reads its new range, and so do Close and Esc with the top bar's range
-  // on its way as they close it: the chart's card holds a placeholder until that's in. Focus goes to the chart once it's
-  // back, as closing puts it there, unless focus has gone somewhere else meanwhile. The router moves to the new range in
-  // a transition, so the page can draw again before that with the panel still open and focus still on its button (a
+  // on its way as they close it: the chart's card holds a placeholder until that's in. Focus a close owes goes to the
+  // chart once it's back, unless the person has moved on meanwhile (any input; UX, R5 answers 5): this pays what waits
+  // with focus fallen to the page (after Zoom page to this, or the sheet, a dialog, gone). A close from the docked panel
+  // owes nothing that waits once its focus is in the card: it puts focus on the chart at once, and the chart's
+  // placeholder keeps it and hands it to the chart on the new range, in place, with no scroll (ChartCard), so an input
+  // after that moves nothing (UX, R8 answers 2). Where the placeholder comes in a later task than the close (the router
+  // draws the new range in a transition), the move to it waits, and R5's rule holds: the person moving on before then
+  // (OwedFocus's movedOn) means the card hands none of that focus to its placeholder. The router moves to the new range
+  // in a transition, so the page can draw again before that with the panel still open and focus still on its button (a
   // read coming in), or with the panel closed already (Esc, or the chat opening, as the zoom was on its way) and focus
   // on the chart about to give way to its placeholder: that waits for the router to draw the new range, a new location.
   // With the ring or without, as the close came (focusBack); after Zoom page to this, as the browser decides. Only while
   // the chart's figures are on their way: once its read has failed, the chart a later read brings in (Try again, or the
-  // chart's own refresh) comes with no close of its own, maybe long after, so focus stays where it is then. What's owed
+  // chart's own refresh) comes with no close of its own, maybe long after, so nothing owed puts focus there (focus the
+  // card itself holds, on Try again, it hands on as its own; UX, R8 answers 3). What's owed
   // is the SLO page's (SloDetail's), not this section's: a close made with the browser gone on to another SLO's entry
   // is paid to the chart of the page that settles, the one that opens a panel, whether the page keeps this section for
   // that SLO (its budget already read) or draws it anew once that's in (UX, R5 answers 4)
   const location = useLocation()
   const chartFailed = state.error != null
   useEffect(() => {
+    // Drawn where a close was going: what the person did since that close is done with (OwedFocus's movedOn), after the
+    // chart's card has read it in this very draw
+    owedFocus.settle(location)
     const owed = owedFocus.owed()
     if (owed == null) return
     if (chartFailed) {
@@ -753,9 +788,9 @@ function ChartsSection({
   // A close moves focus only when focus was in a panel that closed (UX, R5 answers, and R6 answers, with no
   // exception). Close, and Esc with focus in the docked panel, put focus on the chart before they close it (DockedPanel's
   // dismiss); Esc with focus anywhere else on the page, the chart included, closes it and leaves focus where it is, its
-  // ring as it was, and owes nothing. With a range on its way, focus the close put on the chart goes back there once the
-  // chart is in, as after Zoom page to this: owed only by a close from the panel whose chart took focus, so a docked
-  // close whose chart took none owes none. The sheet, a dialog, always has focus as it goes, and
+  // ring as it was, and owes nothing. With a range on its way, focus the close put on the chart stays with the chart's
+  // card, on its placeholder, then on the chart once it's in; owed only by a close from the panel whose chart took focus,
+  // so a docked close whose chart took none owes none. The sheet, a dialog, always has focus as it goes, and
   // gives it back to the chart once it has gone (onCloseAutoFocus): the chart that's there then, or, with none, the one
   // that comes in. The chat opening closes the panel with the drill's own close, and puts focus in its question box. Esc
   // or Close with the browser gone on to another page's entry the router has still to
@@ -774,7 +809,9 @@ function ChartsSection({
   // moved, or as a link to it loads; its chart's read failed): the URL's hold takes the key, no panel drawn to take it,
   // and closes it with this, as the X closes it. Had the panel focus as it went, nothing taking it since (focus fell to
   // the page), focus goes back to the chart once that's in, as the X sends it there, with the ring: a key's close (UX,
-  // R4 answers 3). Focus put somewhere else before the key stays there, as the panel drawn again would leave it; and as
+  // R4 answers 3). Focus put somewhere else before the key stays there, as the panel drawn again would leave it, and so
+  // does focus left on the page by a person who moved on before the key (a wheel, a pointer pressed, another key: the
+  // record says false then, as the panel drawn again would read it; UX, R5 answers 5); and as
   // for the X, the page waits for the chart only while its figures are on their way (see above): focus somewhere else
   // as the page next draws stays there, and a read that has failed is owed nothing. An Escape that closes nothing (the
   // browser gone on to another page's entry that names no drill-down) owes nothing either: no panel closed, so focus
@@ -856,6 +893,8 @@ function ChartsSection({
         // Scrolled in under the top bar, and with room below for its outline
         className="scroll-mb-2 scroll-mt-14"
         label={timeChartName(labels.bad, true)}
+        // Focus a close put on the chart, let go by the person before the chart gave way, isn't handed on (UX, R8 answers 2)
+        focusLetGo={owedFocus.movedOn}
         {...state}
       >
         <TimeChart

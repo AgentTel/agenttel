@@ -7,7 +7,7 @@ import { toast } from 'sonner'
 import { toastDone } from '@/ui/toast'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { Toasts } from '@/ui/Toasts'
-import { DrillPanel, type DrillPanelProps } from '../DrillPanel'
+import { DrillPanel, createOwedFocus, focusBack, onMovingOn, type DrillPanelProps } from '../DrillPanel'
 
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
 // put; docked beside the page from 1024 px, a sheet from the bottom under it.
@@ -722,5 +722,125 @@ describe('DrillPanel and the toasts', () => {
     const el = await toaster()
     await waitFor(() => expect(offset(el, 'bottom')).toBe('81px'))
     expect([offset(el, 'right'), phoneOffset(el, 'bottom')]).toEqual(['24px', '73px'])
+  })
+})
+
+// UX (R8 answers 2, keeping R5 answers 5): what a close owes is let go on any input from the person after it, and from
+// then until the page has drawn past where the close was made, the chart's card is told the person moved on, so the
+// close's focus on the chart isn't handed to its placeholder: a move that would have waited. Paid or dropped by the page,
+// or owed anew, there's nothing the person moved on from
+describe('createOwedFocus, the person moving on', () => {
+  const inputs: [string, () => void][] = [
+    ['a pointer pressed', () => fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 })],
+    ['the wheel', () => fireEvent.wheel(document.body, { deltaY: 120 })],
+    ['a touch', () => fireEvent.touchStart(document.body)],
+    ['another key', () => fireEvent.keyDown(document.body, { key: 'Shift', code: 'ShiftLeft' })],
+    [
+      'an Escape something else takes',
+      () => {
+        const taken = (e: KeyboardEvent) => e.preventDefault()
+        document.addEventListener('keydown', taken)
+        try {
+          fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+        } finally {
+          document.removeEventListener('keydown', taken)
+        }
+      },
+    ],
+  ]
+  it.each(inputs)('%s after a close: let go, and moved on until the page has drawn another location', async (_, input) => {
+    const owed = createOwedFocus<string>()
+    expect(owed.movedOn()).toBe(false)
+    owed.owe('before', 'key')
+    expect(owed.movedOn()).toBe(false)
+    input()
+    await waitFor(() => expect(owed.owed()).toBeNull())
+    expect(owed.movedOn()).toBe(true)
+    // Drawn where the close was made: still to come
+    owed.settle('before')
+    expect(owed.movedOn()).toBe(true)
+    // Drawn past it: done with
+    owed.settle('after')
+    expect(owed.movedOn()).toBe(false)
+  })
+
+  it.each([
+    ['the closing key held down, its repeat', () => fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape', repeat: true })],
+    ['an Escape that nothing takes', () => fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })],
+  ])('%s: still owed, and nobody moved on', async (_, input) => {
+    const owed = createOwedFocus<string>()
+    owed.owe('before', 'escape')
+    input()
+    await new Promise(r => setTimeout(r, 10))
+    expect(owed.owed()).toEqual({ on: 'before', by: 'escape' })
+    expect(owed.movedOn()).toBe(false)
+  })
+
+  it('focus a close moves back to the chart is not the person moving on', () => {
+    const chart = document.createElement('button')
+    document.body.append(chart)
+    const owed = createOwedFocus<string>()
+    owed.owe('before', 'key')
+    focusBack(chart, 'key')
+    expect(owed.owed()).not.toBeNull()
+    expect(owed.movedOn()).toBe(false)
+    chart.remove()
+  })
+
+  it('paid, dropped by the page, or owed anew: nothing the person moved on from', () => {
+    const owed = createOwedFocus<string>()
+    owed.owe('before', 'key')
+    fireEvent.wheel(document.body, { deltaY: 120 })
+    expect(owed.movedOn()).toBe(true)
+    owed.owe('next', 'pointer')
+    expect(owed.movedOn()).toBe(false)
+    fireEvent.wheel(document.body, { deltaY: 120 })
+    expect(owed.movedOn()).toBe(true)
+    owed.drop()
+    expect(owed.movedOn()).toBe(false)
+    // Nothing owed: an input is no one moving on from a close
+    fireEvent.wheel(document.body, { deltaY: 120 })
+    expect(owed.movedOn()).toBe(false)
+  })
+})
+
+// UX (R5 answers 5, kept for any move that waits by R8 answers 2): while the page holds the panel back, its chart's
+// figures on their way, any input from the person means the panel drawn again moves nothing. Not a held key's repeats,
+// nor Escape, the hold's own key, which closes the drill-down the panel is held for
+describe('onMovingOn, the person moving on while the panel is held back', () => {
+  it.each([
+    ['a pointer pressed', () => fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 })],
+    ['the wheel', () => fireEvent.wheel(document.body, { deltaY: -120 })],
+    ['a touch', () => fireEvent.touchStart(document.body)],
+    ['a key', () => fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp' })],
+  ])('%s: heard once, then no longer listened for', (_, input) => {
+    const then = vi.fn()
+    onMovingOn(then)
+    input()
+    expect(then).toHaveBeenCalledTimes(1)
+    input()
+    fireEvent.wheel(document.body, { deltaY: -120 })
+    expect(then).toHaveBeenCalledTimes(1)
+  })
+
+  it('a held key’s repeat, Escape, or focus moved by a script: not the person moving on', () => {
+    const then = vi.fn()
+    const stop = onMovingOn(then)
+    fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp', repeat: true })
+    fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+    const chart = document.createElement('button')
+    document.body.append(chart)
+    focusBack(chart, 'key')
+    expect(then).not.toHaveBeenCalled()
+    chart.remove()
+    stop()
+  })
+
+  it('stopped, as the panel is drawn again or the drill-down closes: nothing heard after', () => {
+    const then = vi.fn()
+    onMovingOn(then)()
+    fireEvent.wheel(document.body, { deltaY: -120 })
+    fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 })
+    expect(then).not.toHaveBeenCalled()
   })
 })

@@ -61,9 +61,11 @@ export interface DrillPanelProps {
   /**
    * The page's record of the panel while it holds it back, the URL still having it: after the top bar's range has
    * moved, the page draws it again once its chart's new figures are in. Null while the panel is drawn or closed; set as
-   * it goes, to whether it had focus then. Drawn again is a redraw, not an open: docked, it takes focus only if it had it
-   * as it went and focus is still on the page, where it fell then; otherwise focus stays where the person has put it
-   * since (the top bar's range control). The sheet is a dialog, which always has focus as it goes, so it sets it true.
+   * it goes, to whether it had focus then, and by the page to false once the person moves on meanwhile (onMovingOn).
+   * Drawn again is a redraw, not an open: docked, it takes focus only if it had it as it went, the person hasn't moved
+   * on since, and focus is still on the page, where it fell then; otherwise focus stays where the person has put it
+   * since (the top bar's range control), or left it. The sheet is a dialog, which always has focus as it goes, so it
+   * sets it true.
    */
   heldBack: { current: boolean | null }
   /** The sections. */
@@ -127,6 +129,16 @@ export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
  * its own) is the person's move elsewhere, and lets it go. The listeners are the document's, in the capture phase, added
  * as the close is made: the event that made it, a key or a click, has passed the document by then, or is there now, and
  * isn't heard.
+ *
+ * A close from the docked panel puts focus on the chart at once, as it's made. With the top bar's range on its way, the
+ * chart then gives way to its placeholder, which keeps that focus and hands it on in place, with no scroll, to the chart
+ * on the new range (ChartCard; UX, R7 answers 2). Landing on the placeholder in the same task as the close, nothing waits,
+ * so nothing is left for an input to let go: a wheel, a touch or another key after that moves nothing, and focus ends on
+ * the new chart (UX, R8 answers 2, in place of R5's rule on that path). Where the placeholder comes in a later task (the
+ * router draws the new range in a transition), the move to it waits, and R5's rule applies to it as to any move that
+ * waits: any input from the person after the close and before then (movedOn) means the card hands the chart's focus on
+ * to nothing, and it falls to the page as the chart goes. Only focus actually moving elsewhere stops the hand-off once
+ * the placeholder has it.
  */
 export interface OwedFocus<T> {
   owe: (on: T, by: ClosedBy | null) => void
@@ -134,6 +146,14 @@ export interface OwedFocus<T> {
   owed: () => { on: T; by: ClosedBy | null } | null
   /** Paid, or let go. */
   drop: () => void
+  /**
+   * True once the person has let go of what a close owed, by any input above, until the page has drawn another location
+   * than the one the close was made on (settle): the chart's card then hands none of the focus that close put on the
+   * chart to its placeholder, a move that would have waited for the person (UX, R5 answers 5; R8 answers 2).
+   */
+  movedOn: () => boolean
+  /** The page has drawn `at`: a close made on another location has been drawn, and whatever the person did since with it. */
+  settle: (at: T) => void
 }
 
 const LET_GO_ON = ['pointerdown', 'wheel', 'touchstart', 'keydown', 'focusin'] as const
@@ -161,10 +181,22 @@ function whenThrough(e: Event, then: () => void): void {
 export function createOwedFocus<T>(): OwedFocus<T> {
   let owed: { on: T; by: ClosedBy | null } | null = null
   let stop: (() => void) | null = null
-  const drop = () => {
+  // Where the close was made whose focus the person let go, until the page has drawn past it
+  let movedOnAt: { on: T } | null = null
+  const release = () => {
     owed = null
     stop?.()
     stop = null
+  }
+  const drop = () => {
+    release()
+    movedOnAt = null
+  }
+  // The person moved on: what's owed goes, and the chart's focus that close put there isn't handed on
+  const personMovedOn = () => {
+    const was = owed
+    release()
+    if (was) movedOnAt = { on: was.on }
   }
   const letGo = (e: Event) => {
     if (e.type === 'keydown' && (e as KeyboardEvent).repeat) return
@@ -174,11 +206,11 @@ export function createOwedFocus<T>(): OwedFocus<T> {
       // back (or, stopped on its way, once it's done). Owed anew since (the URL's hold closing a drill-down), that stays
       const was = owed
       whenThrough(e, () => {
-        if (e.defaultPrevented && owed === was) drop()
+        if (e.defaultPrevented && owed === was) personMovedOn()
       })
       return
     }
-    drop()
+    personMovedOn()
   }
   const owe = (on: T, by: ClosedBy | null) => {
     drop()
@@ -189,7 +221,36 @@ export function createOwedFocus<T>(): OwedFocus<T> {
       for (const type of LET_GO_ON) document.removeEventListener(type, letGo, { capture: true })
     }
   }
-  return { owe, owed: () => owed, drop }
+  const settle = (at: T) => {
+    if (movedOnAt && movedOnAt.on !== at) movedOnAt = null
+  }
+  return { owe, owed: () => owed, drop, movedOn: () => movedOnAt != null, settle }
+}
+
+const MOVING_ON = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const
+
+/**
+ * Listens for the person moving on while the page holds its panel back (its chart's figures on their way after the top
+ * bar's range has moved): drawn again once they're in, the panel takes focus back and the page keeps its card in view,
+ * a move that waits, so R5's rule holds for it as for any move that waits (UX, R5 answers 5, and R8 answers 2): any
+ * input from the person meanwhile, and it isn't made. A pointer pressed, the wheel, a touch, or a key, but not a held
+ * key's repeats, nor Escape, the hold's own key, which closes the drill-down the panel is held for, as its X would
+ * (useHeldDrillEscape). Focus moved elsewhere needs no listening: the panel drawn again reads where focus is then. The
+ * listeners are the document's, in the capture phase. Calls `then` once, at the first such input; the function returned
+ * stops listening.
+ */
+export function onMovingOn(then: () => void): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const stop = () => {
+    for (const type of MOVING_ON) document.removeEventListener(type, heard, { capture: true })
+  }
+  const heard = (e: Event) => {
+    if (e.type === 'keydown' && ((e as KeyboardEvent).repeat || (e as KeyboardEvent).key === 'Escape')) return
+    stop()
+    then()
+  }
+  for (const type of MOVING_ON) document.addEventListener(type, heard, { capture: true, passive: true })
+  return stop
 }
 
 /**
@@ -238,7 +299,8 @@ function DockedPanel(props: FormProps) {
   })
 
   // Opening puts focus on the heading; moving the panel leaves focus where it is, and so does drawing it again after the
-  // page held it back, unless it had focus as it went and nothing has taken it since. Decided once, as it's drawn, on
+  // page held it back, unless it had focus as it went, nothing has taken it since and the person hasn't moved on meanwhile
+  // (the page's record says false then; onMovingOn). Decided once, as it's drawn, on
   // the record the page had then: in development, strict mode mounts it twice, and the first one goes as Back would
   const drawnOn = useRef(heldBack)
   const takesFocus = useRef<boolean | null>(null)
