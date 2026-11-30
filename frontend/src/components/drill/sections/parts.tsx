@@ -1,7 +1,7 @@
-import type { MouseEvent, ReactNode } from 'react'
+import { useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react'
 import { NOT_LOADED, TRY_AGAIN } from '@/lib/drillWords'
 import { cn } from '@/lib/utils'
-import { clickedBy, focusBack } from '../DrillPanel'
+import { clickedBy, focusBack, type ClosedBy } from '../DrillPanel'
 
 /**
  * The pieces every section of a drill-down panel is built from. A section keeps its heading whatever it
@@ -15,9 +15,16 @@ const SECTION_HEADING = cn(
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent',
 )
 
+/** The section headings Try again put focus on, and how it was pressed: a key, or a pointer (FailedLine). */
+const retried = new WeakMap<HTMLElement, ClosedBy>()
+
 /**
  * A section: its heading, the span it covers, then what it found. Unnamed, so it isn't a landmark of its own
- * inside the panel's: its heading gives the panel its shape.
+ * inside the panel's: its heading gives the panel its shape. After Try again it shows what a first load would, its
+ * usual line when it has nothing to list ("No deploys from …"), its heading keeping focus. Where a first load would show
+ * no section at all (By status with nothing bad, the list with no requests), it goes as it would have, and focus, on
+ * its heading from Try again, goes to the panel's heading, the ring as Try again was pressed, never to nothing (UX, R6
+ * answers).
  */
 export function DrillSection({
   title,
@@ -30,10 +37,21 @@ export function DrillSection({
   busy?: boolean
   children: ReactNode
 }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  // A layout effect, so the section is still in the panel as it goes: focus on its heading, put there by Try again,
+  // goes to the panel's own. Nothing else that goes with focus there moves it: the panel itself going sends it on first
+  useLayoutEffect(() => {
+    const el = heading.current
+    return () => {
+      const by = el && retried.get(el)
+      if (!el || by == null || el !== document.activeElement) return
+      focusBack(el.closest('aside, [role="dialog"]')?.querySelector<HTMLElement>('h2') ?? null, by)
+    }
+  }, [])
   return (
     <section aria-busy={busy || undefined} className="border-b border-line px-4 py-3 last:border-b-0">
       {/* Try again puts focus here, the section's place while it reads again: its ring as the panel's heading has it */}
-      <h3 tabIndex={-1} className={SECTION_HEADING}>
+      <h3 ref={heading} tabIndex={-1} className={SECTION_HEADING}>
         {title}
       </h3>
       {description && <p className="mb-1.5 text-xs text-text-3">{description}</p>}
@@ -66,11 +84,15 @@ function headingFor(button: HTMLElement): HTMLElement | null {
 /**
  * A section that failed: "Couldn't load this. Try again", the others still showing. Try again puts focus on that
  * section's heading, with the ring only when it was pressed by a key (UX, pass P retake rulings 10), and the section reads
- * again: the button goes, the heading stays, and nothing moves focus again as the read ends.
+ * again: the button goes, the heading stays, and nothing moves focus again as the read ends, unless the section goes
+ * with it, where a first load would show none (DrillSection).
  */
 export function FailedLine({ onRetry }: { onRetry: () => void }) {
   const retry = (e: MouseEvent<HTMLButtonElement>) => {
-    focusBack(headingFor(e.currentTarget), clickedBy(e))
+    const heading = headingFor(e.currentTarget)
+    const by = clickedBy(e)
+    focusBack(heading, by)
+    if (heading?.tagName === 'H3') retried.set(heading, by)
     onRetry()
   }
   return (

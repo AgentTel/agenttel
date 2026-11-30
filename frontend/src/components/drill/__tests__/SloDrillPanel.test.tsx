@@ -1781,6 +1781,265 @@ describe('Try again puts focus on its section’s heading', () => {
   })
 })
 
+// UX (R6 answers): after Try again a section shows exactly what a first load would show, its usual line when it has
+// nothing to list included ("No deploys from …", "Nothing recorded for this SLO from …"), and it never goes where a
+// first load would show it: its heading keeps focus. Where a first load would show no section at all (By status with
+// nothing bad, the list with no requests at all), it goes as it would have, and focus goes to the panel's heading,
+// never to nothing, with the ring only when Try again was pressed by a key. Each read failing first, then in with
+// nothing and with rows, by a mouse click and by Enter
+describe('Try again, then what a first load would show', () => {
+  const from = at(12, 14, 30)
+  const ways = [
+    ['a mouse click', false],
+    ['Enter', true],
+  ] as [string, boolean][]
+  const none = { total: 1812, errors: 0, bad: 0, sli: 1, burn_rate: 0, p99_ms: 180 }
+  const noRequests = { total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null }
+  type User = ReturnType<typeof userEvent.setup>
+  /** Try again in `scope`, pressed `how`; the focus() calls from then on. */
+  async function tryAgain(user: User, scope: HTMLElement, how: string, index = 0) {
+    const again = (await within(scope).findAllByRole('button', { name: 'Try again' }))[index]!
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    if (how === 'a mouse click') await user.click(again)
+    else {
+      act(() => again.focus())
+      focus.mockClear()
+      await user.keyboard('{Enter}')
+    }
+    return { focus, again }
+  }
+  /** What focus() was told on `el`, and on anything but `el` and Try again. */
+  const told = (focus: { mock: { calls: unknown[][]; contexts: unknown[] } }, el: Element, again: Element) => ({
+    on: focus.mock.calls.filter((_, i) => focus.mock.contexts[i] === el),
+    elsewhere: focus.mock.contexts.filter(c => c !== el && c !== again),
+  })
+  const panelHeading = () => within(panel()).getByRole('heading', { level: 2 })
+  const sectionHeading = (name: string | RegExp) => within(region(name)).getByRole('heading', { level: 3 })
+  /** The breakdown failing until `down` says otherwise, then answering `figures` (the list, its rows). */
+  function breakdownDown(figures: SloBreakdown['figures'] | null) {
+    const state = { down: true }
+    serveDrill(api, {
+      [from]: {
+        breakdown: () => (state.down ? refused(400, 'Bad range') : ok(breakdown(figures ? { figures } : {}))),
+      },
+    })
+    return state
+  }
+
+  it.each(ways)('What the agents did, its read in with nothing, by %s: its line on nothing recorded, its heading keeping focus', async (how, ring) => {
+    let fails = true
+    serveDrill(api, { [from]: { activity: req => (fails ? refused(400, 'Bad range') : auditPages([])(req)) } })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const agents = await findRegion('What the agents did')
+    fails = false
+    const { focus, again } = await tryAgain(user, agents, how)
+    const title = sectionHeading('What the agents did')
+    expect(await within(agents).findByText('Nothing recorded for this SLO from 14:30 to 15:45.')).toBeInTheDocument()
+    expect(title).toHaveFocus()
+    expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  it.each(ways)('What the agents did, its read in with rows, by %s: the rows, its heading keeping focus', async (how, ring) => {
+    let fails = true
+    serveDrill(api, { [from]: { activity: req => (fails ? refused(400, 'Bad range') : auditPages(OUTAGE_ACTIVITY)(req)) } })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const agents = await findRegion('What the agents did')
+    fails = false
+    const { focus, again } = await tryAgain(user, agents, how)
+    const title = sectionHeading('What the agents did')
+    // As a first load lists them: this SLO's rows, the other SLO's alert left out by the API
+    await waitFor(() => expect(timedRows('What the agents did')).toHaveLength(2))
+    expect(timedRows('What the agents did')[1]).toBe('14:52 | sam · Added a correction window: payment-gateway outage')
+    expect(within(agents).queryByText(/^Nothing recorded/)).not.toBeInTheDocument()
+    expect(title).toHaveFocus()
+    expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  it.each(ways)('What changed, its read in with no deploys, by %s: its line on no deploys, its heading keeping focus', async (how, ring) => {
+    let fails = true
+    serveDrill(api, { [from]: { deploys: () => (fails ? refused(400, 'Bad range') : ok([])) } })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const changes = await findRegion('What changed')
+    fails = false
+    const { focus, again } = await tryAgain(user, changes, how)
+    const title = sectionHeading('What changed')
+    expect(await within(changes).findByText('No deploys from 13:30 to 14:45.')).toBeInTheDocument()
+    expect(title).toHaveFocus()
+    expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  it.each(ways)('What changed, its read in with a deploy, by %s: the deploy, its heading keeping focus', async (how, ring) => {
+    let fails = true
+    serveDrill(api, { [from]: { deploys: () => (fails ? refused(400, 'Bad range') : ok([OUTAGE_DEPLOY])) } })
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const changes = await findRegion('What changed')
+    fails = false
+    const { focus, again } = await tryAgain(user, changes, how)
+    const title = sectionHeading('What changed')
+    expect(await within(changes).findByText('Deployed v2.3.1')).toBeInTheDocument()
+    expect(within(changes).queryByText(/^No deploys/)).not.toBeInTheDocument()
+    expect(title).toHaveFocus()
+    expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  it.each(ways)('By status, the figures’ read in with nothing bad, by %s: no section, as a first load shows none, and focus on the panel’s heading', async (how, ring) => {
+    const state = breakdownDown(none)
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const byStatus = await findRegion('By status')
+    state.down = false
+    const { focus, again } = await tryAgain(user, byStatus, how)
+    await screen.findByText('No errors in this bucket.')
+    expect(queryRegion('By status')).toBeNull()
+    expect(panelHeading()).toHaveFocus()
+    // Its own heading first, as Try again went; then the panel's, as the section went with it, the ring the same, and
+    // nothing else (a mouse press puts focus on Try again itself first, as a browser does)
+    expect(told(focus, panelHeading(), again).on).toEqual([[{ focusVisible: ring }]])
+    expect(focus.mock.calls.filter((_, i) => (focus.mock.contexts[i] as Element).tagName === 'H3')).toEqual([[{ focusVisible: ring }]])
+    expect(focus.mock.contexts.filter(c => c !== again)).toHaveLength(2)
+  })
+
+  it.each(ways)('By status, the figures’ read in with rows, by %s: its rows, its heading keeping focus', async (how, ring) => {
+    const state = breakdownDown(null)
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const byStatus = await findRegion('By status')
+    state.down = false
+    const { focus, again } = await tryAgain(user, byStatus, how)
+    const title = sectionHeading('By status')
+    expect(await within(byStatus).findByRole('list', { name: 'By status' })).toBeInTheDocument()
+    expect(title).toHaveFocus()
+    expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  // By operation on a service-wide SLO, By duration on a latency SLO: the same breakdown section, in its other forms
+  const forms = [
+    [
+      'By operation',
+      checkoutSlo,
+      { group_by: 'operation', operations: { rows: [{ operation: 'POST /payments', total: 1812, bad: 402, sli: 0.778146 }], others: null } },
+    ],
+    [
+      'By duration',
+      searchSlo,
+      {
+        rule: { slow_over_ms: 304.437, sli_set: 'served', entry_lookback_days: 90 },
+        group_by: 'duration',
+        durations: [
+          { label_from_ms: 300, label_to_ms: 1000, from_ms: 304.437, to_ms: 1002.058, bad: 302 },
+          { label_from_ms: 1000, label_to_ms: null, from_ms: 1002.058, to_ms: null, bad: 100 },
+        ],
+      },
+    ],
+  ] as [string, SloInfo, Partial<SloBreakdown>][]
+  const outcomes = [
+    ['with nothing bad: no section, as a first load shows none, and focus on the panel’s heading', true],
+    ['with rows: its rows, its heading keeping focus', false],
+  ] as [string, boolean][]
+  it.each(forms.flatMap(([name, slo, form]) => outcomes.flatMap(([then, nothingBad]) => ways.map(([how, ring]) => [name, then, how, slo, form, ring, nothingBad] as const))))(
+    '%s, the figures’ read in %s (by %s)',
+    async (name, _, how, slo, form, ring, nothingBad) => {
+      const state = { down: true }
+      serveDrill(api, {
+        [from]: {
+          breakdown: () =>
+            state.down ? refused(400, 'Bad range') : ok(breakdown({ slo_id: slo.id, ...form, ...(nothingBad ? { figures: none, operations: null, durations: [] } : {}) })),
+          requests: requestPage({ groups: null }),
+        },
+      })
+      const user = userEvent.setup()
+      open({ slo, from, to: from + Q })
+      const section = await findRegion(name)
+      state.down = false
+      const { focus, again } = await tryAgain(user, section, how)
+      if (nothingBad) {
+        // The list's line on none, as a first load has it
+        await screen.findByText(/^No (errors|requests over \S+ ms) in this bucket\.$/)
+        expect(queryRegion(name)).toBeNull()
+        expect(panelHeading()).toHaveFocus()
+        expect(told(focus, panelHeading(), again).on).toEqual([[{ focusVisible: ring }]])
+      } else {
+        const title = sectionHeading(name)
+        expect(await within(section).findByRole('list', { name })).toBeInTheDocument()
+        expect(title).toHaveFocus()
+        expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+      }
+    },
+  )
+
+  it.each(ways)('the list, the figures’ read in with no requests at all, by %s: no section, as a first load shows none, and focus on the panel’s heading', async (how, ring) => {
+    const state = breakdownDown(noRequests)
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const list = await findRegion('The errors')
+    state.down = false
+    const { focus, again } = await tryAgain(user, list, how)
+    await screen.findByText('No requests in this bucket.')
+    expect(queryRegion('The errors')).toBeNull()
+    expect(queryRegion('By status')).toBeNull()
+    expect(panelHeading()).toHaveFocus()
+    expect(told(focus, panelHeading(), again).on).toEqual([[{ focusVisible: ring }]])
+    expect(focus.mock.calls.filter((_, i) => (focus.mock.contexts[i] as Element).tagName === 'H3')).toEqual([[{ focusVisible: ring }]])
+    expect(focus.mock.contexts.filter(c => c !== again)).toHaveLength(2)
+  })
+
+  it.each(ways)('the list, the figures’ read in with requests and none bad, by %s: its line on none, its heading keeping focus', async (how, ring) => {
+    const state = breakdownDown(none)
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const list = await findRegion('The errors')
+    state.down = false
+    const { focus, again } = await tryAgain(user, list, how)
+    const title = sectionHeading('The errors')
+    expect(await within(list).findByText('No errors in this bucket.')).toBeInTheDocument()
+    expect(title).toHaveFocus()
+    expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  it.each(ways)('the list, the figures’ read in with rows, by %s: its rows, its heading keeping focus', async (how, ring) => {
+    const state = breakdownDown(null)
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    const list = await findRegion('The errors')
+    state.down = false
+    const { focus, again } = await tryAgain(user, list, how)
+    const title = sectionHeading('The errors')
+    expect(await within(list).findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(title).toHaveFocus()
+    expect(told(focus, title, again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  it.each(ways)('the figures, their read in with no requests, by %s: their line on none, the panel’s heading keeping focus', async (how, ring) => {
+    const state = breakdownDown(noRequests)
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    // The figures' line is the first, above every section
+    await waitFor(() => expect(within(panel()).getAllByText("Couldn't load this.").length).toBeGreaterThan(1))
+    state.down = false
+    const { focus, again } = await tryAgain(user, panel(), how)
+    expect(again.closest('section')).toBeNull()
+    expect(await within(panel()).findByText('No requests in this bucket.')).toBeInTheDocument()
+    expect(panelHeading()).toHaveFocus()
+    expect(told(focus, panelHeading(), again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+
+  it.each(ways)('the figures, their read in with rows, by %s: the cells, the panel’s heading keeping focus', async (how, ring) => {
+    const state = breakdownDown(null)
+    const user = userEvent.setup()
+    open({ from, to: from + Q })
+    await waitFor(() => expect(within(panel()).getAllByText("Couldn't load this.").length).toBeGreaterThan(1))
+    state.down = false
+    const { focus, again } = await tryAgain(user, panel(), how)
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests'))
+    expect(panelHeading()).toHaveFocus()
+    expect(told(focus, panelHeading(), again)).toEqual({ on: [[{ focusVisible: ring }]], elsewhere: [] })
+  })
+})
+
 describe('Open in Traces, whatever the list’s read is doing', () => {
   const from = at(12, 14, 30)
   const to = from + Q
