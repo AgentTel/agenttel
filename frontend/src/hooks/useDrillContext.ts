@@ -79,10 +79,11 @@ function longWindowHours(entry: AuditEntryInfo, sloId: string): number | null {
  * its end (up to now), oldest first; on an SLO's chart, those that name this SLO or none, and on a service-wide
  * SLO's the burn-rate alerts of its service's operation SLOs too, as the API keeps them (slo), so each row read is
  * one the list shows. The log's next row past them is read with them, as one row more: it's the first row the list
- * leaves out (`leftOut`). An SLO's burn-rate alert raised before the selection, and still inside its long window,
- * comes with them, since it isn't raised again there: of the 10 newest alerts before it that the API keeps for this
- * SLO (slo, without its operations' alerts, which would push its own out), the newest that names it, since one
- * naming no SLO isn't its alert.
+ * leaves out (`leftOut`). An SLO's burn-rate alerts raised before the selection, and still inside their long windows
+ * at its start, come with them, since they aren't raised again there: of the 10 newest alerts before it that the API
+ * keeps for this SLO (slo, without its operations' alerts, which would push its own out), those that name it (one
+ * naming no SLO isn't its alert), each whose window still covers the selection's start, newest first, at most one for
+ * each window, the newest; a newer one that has ended hides none still covering (UX, R6 answers).
  */
 export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const activityTo = to + HOUR
@@ -112,16 +113,21 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const read = activity.data?.rows ?? []
   const next = activity.data?.next ?? null
   const shown = new Set(read.map(e => e.id))
-  // An alert isn't raised again inside its own long window, so a bucket in the middle of a burn has none of its own
-  const earlier =
-    sloId == null
-      ? undefined
-      : (alerts.data ?? [])
-          .filter(e => sloIdsOf(e).includes(sloId) && !shown.has(e.id) && Date.parse(e.timestamp) < from)
-          .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))[0]
-  const earlierHours = earlier && sloId != null ? longWindowHours(earlier, sloId) : null
-  const earlierAlert =
-    earlier && earlierHours != null && from - Date.parse(earlier.timestamp) < earlierHours * HOUR ? { entry: earlier, hours: earlierHours } : null
+  // An alert isn't raised again inside its own long window, so a bucket in the middle of a burn has none of its own:
+  // each one still covering its start, newest first, the newest of each window
+  const earlierAlerts: { entry: AuditEntryInfo; hours: number }[] = []
+  if (sloId != null) {
+    const windows = new Set<number>()
+    const before = (alerts.data ?? [])
+      .filter(e => sloIdsOf(e).includes(sloId) && !shown.has(e.id) && Date.parse(e.timestamp) < from)
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+    for (const entry of before) {
+      const hours = longWindowHours(entry, sloId)
+      if (hours == null || windows.has(hours) || from - Date.parse(entry.timestamp) >= hours * HOUR) continue
+      windows.add(hours)
+      earlierAlerts.push({ entry, hours })
+    }
+  }
   const asked = sloId != null ? [activity, alerts] : [activity]
   return {
     // As the log lists them, oldest first; rows of the same time keep its order
@@ -132,7 +138,8 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
     leftOut: next?.timestamp ?? null,
     /** When the 100 rows read are, as the API gives them: all of them listed, and a later start reads past them. */
     readTimes: read.map(e => e.timestamp),
-    earlierAlert,
+    /** This SLO's alerts raised before the selection whose windows still cover its start: newest first, one a window. */
+    earlierAlerts,
     /** The chart is an SLO's: the rows read name this SLO or none (slo), so the list is the SLO's, not the service's. */
     forSlo: sloId != null,
     pending: asked.some(q => q.isPending),

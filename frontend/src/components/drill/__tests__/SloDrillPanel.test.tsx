@@ -3123,6 +3123,58 @@ describe('agents and changes, at their edges', () => {
     expect(await screen.findByText('Nothing recorded for this SLO from 15:00 to 16:15.')).toBeInTheDocument()
   })
 
+  // UX (R6 answers): "Raised before" shows each alert of this SLO's whose window still covers the selection's start, from
+  // the earlier alerts the panel reads already, newest first, at most one for each window, the newest: a newer alert
+  // that has ended hides none still covering. The same words as for one
+  describe('L: alerts raised before the bucket, each still covering its start', () => {
+    const own = (hours: number) => ({ input_data: { slo_id: paymentsSlo.id, alert_window: { long_window_hours: hours } } })
+    const alertText = 'SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.'
+    const raised = (within: string) => `Raised before this bucket. It isn't raised again within ${within}.`
+
+    it('X26’s bucket, 28 Nov 19:00: Payments’ 24 h alert from 27 Nov 20:41:33 still covers it, behind its newer 6 h alert from 28 Nov 06:22 that had ended', async () => {
+      const from = at(28, 19)
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({ from: iso(from), to: iso(from + HOUR), figures: { total: 7200, errors: 41, bad: 41, sli: 0.994306, burn_rate: 1.14, p99_ms: 900 } }),
+          alerts: [auditRow('alert-6h', at(28, 6, 22), own(6)), auditRow('alert-24h', at(27, 20, 41, 33), own(24))],
+        },
+      })
+      const series = chartSeries({ from: iso(at(28, 0)), step_seconds: 3600, resolution_seconds: 60, as_of: iso(at(29, 0)), buckets: [] })
+      open({ series, from, to: from + HOUR })
+      expect(await within(await findRegion('What the agents did')).findByText(raised('24 h'))).toBeInTheDocument()
+      expect(timedRows('What the agents did')).toEqual([`27\u00a0Nov\u00a020:41 | ${alertText}${raised('24\u00a0h')}`])
+      expect(screen.queryByText(/^Nothing recorded/)).not.toBeInTheDocument()
+    })
+
+    it('two covering alerts of different windows: both, newest first', async () => {
+      const from = at(12, 15)
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+          // A 1 h alert from 14:38, covering 15:00 to 15:38; a 6 h one from 12:10, to 18:10
+          alerts: [auditRow('alert-1h', at(12, 14, 38), own(1)), auditRow('alert-6h', at(12, 12, 10), own(6))],
+        },
+      })
+      open({ from, to: from + Q })
+      expect(await within(await findRegion('What the agents did')).findByText(raised('6 h'))).toBeInTheDocument()
+      expect(timedRows('What the agents did')).toEqual([`14:38 | ${alertText}${raised('1\u00a0h')}`, `12:10 | ${alertText}${raised('6\u00a0h')}`])
+    })
+
+    it('two covering alerts of the same window: the newer alone', async () => {
+      const from = at(12, 15)
+      serveDrill(api, {
+        [from]: {
+          breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+          // Two 6 h alerts, from 14:20 and from 12:10: both cover 15:00
+          alerts: [auditRow('alert-6h-new', at(12, 14, 20), own(6)), auditRow('alert-6h-old', at(12, 12, 10), own(6))],
+        },
+      })
+      open({ from, to: from + Q })
+      expect(await within(await findRegion('What the agents did')).findByText(raised('6 h'))).toBeInTheDocument()
+      expect(timedRows('What the agents did')).toEqual([`14:20 | ${alertText}${raised('6\u00a0h')}`])
+    })
+  })
+
   it('L: older activity isn’t kept: the line says where it starts, or that there is none', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, { [from]: { breakdown: breakdown({ activity_from: iso(at(12, 15)) }) } })

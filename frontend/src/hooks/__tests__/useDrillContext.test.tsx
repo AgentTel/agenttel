@@ -66,7 +66,7 @@ describe('useDrillActivity and useDrillChanges', () => {
     serveDrill(api, { [from]: { alerts: [listed, ...newer] } })
     const { result } = renderHook(() => useDrillActivity({ service: 'checkout', sloId: paymentsSlo.id, from, to: from + Q }), { wrapper })
     await waitFor(() => expect(result.current.pending).toBe(false))
-    expect(result.current.earlierAlert).toEqual({ entry: listed, hours: 6 })
+    expect(result.current.earlierAlerts).toEqual([{ entry: listed, hours: 6 }])
   })
 
   it('on a service’s chart: every row of the service and its deploys; no SLO’s alert or corrections are read', async () => {
@@ -76,7 +76,7 @@ describe('useDrillActivity and useDrillChanges', () => {
     expect(result.current.activity.forSlo).toBe(false)
     expect(activityRead(api)?.query.has('slo')).toBe(false)
     expect(activityRead(api)?.query.get('limit')).toBe('101')
-    expect(result.current.activity.earlierAlert).toBeNull()
+    expect(result.current.activity.earlierAlerts).toEqual([])
     expect(result.current.changes.rows.map(r => r.kind)).toEqual(['deploy'])
     expect(api.callsTo('GET /api/audit').filter(c => c.query.get('action'))).toEqual([])
     expect(api.callsTo('GET /api/slos/:id/correction-windows')).toEqual([])

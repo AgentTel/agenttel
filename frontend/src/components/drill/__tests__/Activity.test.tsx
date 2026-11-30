@@ -16,7 +16,7 @@ function read(over: Partial<DrillActivity> = {}): DrillActivity {
     more: false,
     leftOut: null,
     readTimes: [],
-    earlierAlert: null,
+    earlierAlerts: [],
     forSlo: true,
     pending: false,
     failed: false,

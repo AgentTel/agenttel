@@ -141,9 +141,10 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
 /**
  * What the agents did, from the selection's start to an hour after its end (or now, before that hour is
  * over): the audit log's rows for the chart's service (on an SLO's chart, those that name this SLO or none, and
- * on a service-wide SLO's the burn-rate alerts of its service's operation SLOs too), oldest first. A burn-rate
- * alert raised before the selection and still in its long window comes first, with a line saying so, since it
- * isn't raised again inside that window. `keptFrom` is where the audit log starts, when it doesn't reach back to
+ * on a service-wide SLO's the burn-rate alerts of its service's operation SLOs too), oldest first. The burn-rate
+ * alerts raised before the selection and still in their long windows at its start come first, newest first, one for
+ * each window, each with a line saying so, since none is raised again inside its window. `keptFrom` is where the audit
+ * log starts, when it doesn't reach back to
  * the selection. With no rows, a line says nothing was recorded for this SLO (on a service's chart, for the
  * service, as the list then holds its every row), over the span, or under the line saying older activity isn't
  * kept, from where the log starts: to its end, or to now while the hour after hasn't ended, as the span line
@@ -192,10 +193,8 @@ export function Activity({
   const keptAt = keptFrom ? Date.parse(keptFrom) : null
   const late = keptAt != null && keptAt > activity.from ? keptAt : null
   const notKept = late == null ? null : late >= end ? olderActivityNone(unit) : olderActivityFrom(clockText(late, { withDate: true }))
-  const alert = activity.earlierAlert
-  // The alert table's long windows (1 h, 6 h, 24 h, 72 h) are whole hours, so each has its length in words
-  const alertWindow = alert ? lengthWords(alert.hours * HOUR) : null
-  const empty = !alert && activity.rows.length === 0
+  const alerts = activity.earlierAlerts
+  const empty = alerts.length === 0 && activity.rows.length === 0
   // The log has rows in the span past the 100 read, each one listed: the list ends saying it stops there
   const stops = activity.more ? activityStops(ACTIVITY_LIMIT, unit, later) : null
   // With no rows, a line says so: over the span, or over the part of it the log keeps, when it keeps any. On an SLO's
@@ -212,12 +211,17 @@ export function Activity({
       )}
       {!empty && (
         <TimedList>
-          {alert && (
-            <TimedRow time={time(alert.entry.timestamp)} dateTime={alert.entry.timestamp}>
-              <AuditText entry={alert.entry} />
-              {alertWindow && <span className="mt-0.5 block text-xs text-text-3">{raisedBefore(unit, alertWindow)}</span>}
-            </TimedRow>
-          )}
+          {/* Each alert raised before it still covering its start, newest first: the alert table's long windows (1 h, 6 h,
+              24 h, 72 h) are whole hours, so each has its length in words */}
+          {alerts.map(alert => {
+            const alertWindow = lengthWords(alert.hours * HOUR)
+            return (
+              <TimedRow key={`before-${alert.entry.id}`} time={time(alert.entry.timestamp)} dateTime={alert.entry.timestamp}>
+                <AuditText entry={alert.entry} />
+                {alertWindow && <span className="mt-0.5 block text-xs text-text-3">{raisedBefore(unit, alertWindow)}</span>}
+              </TimedRow>
+            )
+          })}
           {activity.rows.map(entry => (
             <TimedRow key={entry.id} time={time(entry.timestamp)} dateTime={entry.timestamp}>
               <AuditText entry={entry} />
