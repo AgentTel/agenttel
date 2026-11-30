@@ -32,6 +32,7 @@ import {
   NBSP,
   NO_STATUS_CODE,
   NO_TRACE_KEPT_ROW,
+  SO_FAR,
   THIS_SLO,
   TRACES_EXPIRED_ROW,
   activityStops,
@@ -830,7 +831,10 @@ describe('the panel’s words', () => {
 
   it('counts requests in full, one as one', () => {
     expect(ofRequests(1812, false)).toBe('of 1,812 requests')
-    expect(ofRequests(806, true)).toBe('of 806 requests so far')
+    // "so far" kept together, so it moves to the next line whole (UX, R6 answers); the space before it breaks
+    expect(ofRequests(806, true)).toBe('of 806 requests so\u00a0far')
+    expect(ofRequests(539, true).split(' ')).toEqual(['of', '539', 'requests', 'so\u00a0far'])
+    expect(SO_FAR).toBe('so\u00a0far')
     expect(ofRequests(1, false)).toBe('of 1 request')
   })
 

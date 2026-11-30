@@ -893,7 +893,12 @@ describe('the same panel in other cases', () => {
     open({ from, to: from + Q })
     await screen.findByText('Showing 4 of 4 · newest first · each opens its trace')
     expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })).toBeInTheDocument()
-    expect(cells()).toEqual(['Errors · 4 · of 830 requests so far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so far'])
+    expect(cells()).toEqual(['Errors · 4 · of 830 requests so\u00a0far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so\u00a0far'])
+    // "so far" is kept together, a no-break space between its words, so it moves to the next line whole in a narrow cell
+    // (UX, R6 answers): "of 830 requests" / "so far", never "of 830 requests so" / "far". The space before it breaks
+    const detail = panel().querySelector('dl > div > dd + dd') as HTMLElement
+    expect(detail.textContent).toBe('of 830 requests so\u00a0far')
+    expect(detail.textContent?.split(' ')).toEqual(['of', '830', 'requests', 'so\u00a0far'])
     // Each cell's words wrap within it, a third of a phone's sheet, never running past its edge to be clipped there (UX,
     // pass P retake rulings 2): the line under each value isn't held to one line
     for (const detail of Array.from(panel().querySelectorAll('dl > div > dd + dd'))) {
@@ -3642,7 +3647,7 @@ describe('the one reading of the chart again', () => {
     // The page hands the panel the chart read again. Were it still to predate the edit, and with the bucket past
     // its bar, nothing reads the chart a second time
     move({ series: chartSeries({ as_of: iso(later), to: iso(later) }), from: live, to: live + Q })
-    await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 845 requests so far'))
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 845 requests so\u00a0far'))
     expect(api.callsTo('GET /api/slos/:id/breakdown').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(later)])
     await act(async () => {})
     expect(refetchChart).toHaveBeenCalledTimes(1)
@@ -3878,7 +3883,7 @@ describe('moving the panel', () => {
 
     // Held still on it, they go out with its list
     move({ from: live, to: live + Q })
-    await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 830 requests so far'))
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 830 requests so\u00a0far'))
     expect(figures()).toEqual([closed, live])
   })
 })

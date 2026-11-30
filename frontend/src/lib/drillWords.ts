@@ -153,10 +153,14 @@ export function badWords(latency: boolean, threshold: string): BadWords {
 /** Whether a count reads as one: "1 error", not "1 errors". */
 const one = (n: number) => Math.round(n) === 1
 
-/** The figures: "402 · of 1,812 requests", "of 1 request", "of 806 requests so far" on a bucket still filling up. */
+/**
+ * The figures: "402 · of 1,812 requests", "of 1 request", "of 806 requests so far" on a bucket still filling up. The
+ * space before "so" stays a plain one.
+ */
 export const ofRequests = (n: number, soFar: boolean) =>
   `of ${formatWhole(n)} ${one(n) ? 'request' : 'requests'}${soFar ? ` ${SO_FAR}` : ''}`
-export const SO_FAR = 'so far'
+/** "so far", its two words kept together (NBSP), so it moves to the next line whole in a narrow cell (UX, R6 answers). */
+export const SO_FAR = `so${NBSP}far`
 export const SLI_CELL = 'SLI'
 /** A latency SLO's SLI cell: "Under 300 ms". */
 export const underCell = (threshold: string) => `Under ${threshold}`
