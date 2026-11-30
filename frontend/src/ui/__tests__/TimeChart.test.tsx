@@ -1127,6 +1127,29 @@ describe('picking a bucket or a range', () => {
     expect(picked(onSelect)[1]).toEqual([local(14, 45), local(15, 15)])
   })
 
+  // Only the press picks: Enter held down on a panel's Close, or on Zoom page to this, repeats onto the chart once focus
+  // is back on it, and a close never ends with a drill-down opening (UX, R4 and R5 answers)
+  it('Enter held down picks once: its repeats pick nothing, on a bucket or over the range it picked', () => {
+    const { chart, onSelect } = renderChart()
+    act(() => chart.focus())
+    // Repeats with no press before them, as when the key went down on a Close that sent focus here
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(chart, { key: 'Enter', repeat: true })
+    expect(onSelect).not.toHaveBeenCalled()
+    for (let i = 0; i < 5; i++) press(chart, 'ArrowLeft')
+    press(chart, 'Enter')
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(chart, { key: 'Enter', repeat: true })
+    expect(picked(onSelect)).toEqual([[local(14, 30), local(14, 45)]])
+    // A range picked with Shift and an arrow stays picked: a repeat doesn't pick the cursor's bucket alone in its place
+    press(chart, 'ArrowRight')
+    press(chart, 'ArrowRight', true)
+    press(chart, 'Enter')
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(chart, { key: 'Enter', repeat: true })
+    expect(picked(onSelect)).toEqual([
+      [local(14, 30), local(14, 45)],
+      [local(14, 45), local(15, 15)],
+    ])
+  })
+
   it('labels the band while Shift and an arrow build a range, as a drag does, step by step', () => {
     const { chart, band } = renderChart()
     act(() => chart.focus())

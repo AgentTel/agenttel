@@ -1107,6 +1107,10 @@ function usePicking({
     const cur = cursor == null ? (selected?.[1] ?? last) : index(cursor)
     if (e.key === 'Enter') {
       e.preventDefault()
+      // Only the press picks, not its repeats: Enter held down on a panel's Close, or on Zoom page to this, repeats
+      // onto the chart once focus is back on it, and a close never ends with a drill-down opening (UX, R4 and R5
+      // answers). Held on the chart, they'd pick the cursor's bucket alone in place of the range the press picked
+      if (e.repeat) return
       if (pending) commit(index(pending.a), index(pending.b))
       else commit(cur, cur)
       return

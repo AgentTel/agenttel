@@ -1770,6 +1770,98 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
+      // The repeat rule (UX, R5 answers 5) with a closing key other than Escape: Enter or Space on Close, held down. Its
+      // repeats are still the closing key, not the person moving on, so what the close owes the chart is paid once the
+      // chart is in, with the ring (a key's close). Only the repeat check tells them from another key: Escape's own repeats
+      // are paid anyway, as an Escape that nothing takes
+      const held = [
+        ['Enter', 'Enter', 'Enter'],
+        ['Space', ' ', 'Space'],
+      ] as [string, string, string][]
+      it.each(held.flatMap(([name, key, code]) => viewports.map(([where, width]) => [name, where, key, code, width] as const)))(
+        'the top bar’s range, then %s held down on Close (%s), its repeats before the new range is in: focus on the chart once it is in, with the ring',
+        async (_, __, key, code, width) => {
+          viewport = width
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const { close } = await openPanel()
+          seriesWire.held = 'now-12h'
+          act(() => close.focus())
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          act(() => {
+            setRange('now-12h', 'now')
+            // The key goes down on Close, and its click closes the panel, a click with no pointer
+            fireEvent.keyDown(close, { key, code })
+            close.click()
+          })
+          expect(drillPanel()).toBeNull()
+          // The sheet, a dialog, gives focus back a moment after it has gone: with the chart still its placeholder there's
+          // none to give it to, so only what the close owes puts it there
+          await moment(50)
+          expect(document.activeElement).toBe(document.body)
+          // Held down: the key's repeats, wherever focus is now
+          for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code, repeat: true }))
+          act(() => letSeriesIn())
+          await moment(250)
+          expect(errorsChart()).toHaveFocus()
+          // Paid once the chart is in, as the close came: with the ring
+          expect(chartTold(focus).at(-1)).toEqual([{ focusVisible: true }])
+          // Held on past it, the repeats reach the chart, and pick nothing there: a close never ends with a drill-down
+          // opening (UX, R4 and R5 answers)
+          for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code, repeat: true }))
+          await landed()
+          expect(drillPanel()).toBeNull()
+          expect(search().get('drill')).toBeNull()
+          expect(errorsChart()).toHaveFocus()
+        },
+      )
+
+      // Enter held down on Close with nothing on its way: the close puts focus straight on the chart, and the key's
+      // repeats reach it there. They pick nothing: a close never ends with a drill-down opening (UX, R4 and R5 answers)
+      it.each(viewports)('Enter held down on Close (%s): focus on the chart, and the repeats there open no drill-down', async (_, width) => {
+        viewport = width
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        const { close } = await openPanel()
+        act(() => close.focus())
+        act(() => {
+          fireEvent.keyDown(close, { key: 'Enter', code: 'Enter' })
+          close.click()
+        })
+        expect(drillPanel()).toBeNull()
+        await moment(50)
+        expect(errorsChart()).toHaveFocus()
+        for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Enter', code: 'Enter', repeat: true }))
+        await landed()
+        expect(drillPanel()).toBeNull()
+        expect(search().get('drill')).toBeNull()
+        expect(errorsChart()).toHaveFocus()
+      })
+
+      // R6's verifier's probe, kept: Zoom page to this pressed by Enter, which owes the chart focus as a close does, and
+      // Enter held down after it
+      it.each(viewports)('Zoom page to this, then Enter held down, its repeats, before the new range is in (%s): paid, focus on the chart', async (_, width) => {
+        viewport = width
+        vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        const { zoom } = await openPanel()
+        seriesWire.held = utc(local(15))
+        act(() => zoom.click())
+        expect(drillPanel()).toBeNull()
+        await landed()
+        expect(document.activeElement).toBe(document.body)
+        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.body, { key: 'Enter', code: 'Enter', repeat: true }))
+        act(() => letSeriesIn())
+        await moment(250)
+        expect(errorsChart()).toHaveFocus()
+        expect(chartTold(focus)).toEqual([[]])
+        // Held on past it, the repeats reach the chart, and pick nothing on the new range (R7's browser review)
+        for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Enter', code: 'Enter', repeat: true }))
+        await landed()
+        expect(drillPanel()).toBeNull()
+        expect(search().get('drill')).toBeNull()
+        expect(errorsChart()).toHaveFocus()
+      })
+
       it.each(rows)(
         'the panel held back after the top bar’s range with focus fallen to the page, Escape, then %s before the figures are in (%s): %s',
         async (_, __, ___, width, input, paid) => {
