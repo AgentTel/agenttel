@@ -254,10 +254,11 @@ describe('DrillPanel, docked', () => {
     const scroller = screen.getByText('The sections').parentElement as HTMLElement
     for (const el of [panel, scroller]) {
       expect(el).toHaveAttribute('tabindex', '-1')
-      // Never the ring: the outline is none whatever focus-visible says, and no class draws one. Not Tailwind's
-      // outline-none, a transparent outline, which forced colours draw round it, focused or not
-      expect(el).toHaveClass('[outline:none]')
-      expect(el).not.toHaveClass('outline-none')
+      // Never the ring: no class draws one, whatever focus-visible says. Tailwind's outline-none, a transparent outline,
+      // which forced colours draw: the app puts focus back here (the toasts' Escape, below), so it keeps the outline those
+      // readers see where focus landed (UX, R8 answers 8). R8 had [outline:none]
+      expect(el).toHaveClass('outline-none')
+      expect(el).not.toHaveClass('[outline:none]')
       expect(el.className).not.toMatch(/focus(-visible)?:outline/)
     }
     const seen = new Set<Element | null>()
@@ -668,6 +669,32 @@ describe('DrillPanel and the toasts', () => {
       toast.dismiss()
     })
     vi.restoreAllMocks()
+  })
+
+  // UX (R8 answers 8): a target the app moves focus to keeps the forced-colours outline. The docked panel and its
+  // sections' scroller are such targets: focus a click put there goes into the toasts (Alt+T, sonner's hotkey), and
+  // Escape gives it back with a script's focus(). Hence Tailwind's outline-none on both (above)
+  it.each([
+    ['the panel itself, after a click on its eyebrow', () => screen.getByRole('complementary')],
+    ['its sections’ scroller, after a click in them', () => screen.getByText('The sections').parentElement as HTMLElement],
+  ])('Escape in the toasts gives focus back to %s: a focus the app moves there', async (_, target) => {
+    const user = userEvent.setup()
+    renderToasts()
+    setup()
+    const el = await toaster()
+    const into = target()
+    act(() => into.focus())
+    expect(into).toHaveFocus()
+    // Focus into the toasts, from there
+    const toastEl = el.querySelector<HTMLElement>('[data-sonner-toast]') as HTMLElement
+    act(() => toastEl.focus())
+    expect(toastEl).toHaveFocus()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await user.keyboard('{Escape}')
+    expect(into).toHaveFocus()
+    expect(focus.mock.contexts).toContain(into)
+    // The panel stays: the toasts took the key
+    expect(screen.getByRole('complementary')).toBeInTheDocument()
   })
 
   it('keep their place with no panel open', async () => {

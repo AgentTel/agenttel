@@ -362,14 +362,18 @@ function DockedPanel(props: FormProps) {
     // tabIndex -1: a click on its plain text, on no control, puts focus in it (on the panel itself, or on its sections'
     // scroller for a click in them), so Escape then counts as from the panel and sends focus to the chart with the ring,
     // as a key's close does (UX, R7 answers 1). Never a Tab stop, and never the ring: only its controls and a key's
-    // close draw one, so none here, after a click or a script's focus alike, nor in forced colours (outline: none, not
-    // a transparent outline, which forced colours draw). A click on a control in it still puts focus on that control
+    // close draw one, so none here, after a click or a script's focus alike. A click on a control in it still puts focus
+    // on that control. The app also puts focus back here, where a click had put it: the toasts give it back as Escape
+    // leaves them (Toasts' takeEscape, and sonner's own), and a copy's fallback as it ends (copyText, Copy link with the
+    // focus left here, as Safari leaves it). So, as a target the app moves focus to, it keeps Tailwind's outline-none, a
+    // transparent outline, which forced colours draw (UX, R8 answers 8): as for the headings, it shows those readers where
+    // focus landed
     <aside
       ref={panel}
       aria-label={panelLabel(props)}
       tabIndex={-1}
       data-print="hide"
-      className="fixed bottom-0 right-0 top-10 z-30 flex flex-col border-l border-line bg-surface text-text [outline:none]"
+      className="fixed bottom-0 right-0 top-10 z-30 flex flex-col border-l border-line bg-surface text-text outline-none"
       style={{ width: DRILL_PANEL_WIDTH }}
     >
       <PanelHeader {...props} onClose={dismiss} heading={heading} />
@@ -553,13 +557,14 @@ function useMoveAnnouncement(text: string): string {
  * The sections, which scroll. `focusable`, in the docked panel: a click on their plain text puts focus here, in the
  * panel, as a click on the rest of it puts focus on the panel itself, and the keys that scroll (Page Down, the arrows,
  * Space, End) then scroll the sections, not the page behind the panel, as they did before the panel took focus.
- * tabIndex -1, so never a Tab stop, and never the ring, as for the panel
+ * tabIndex -1, so never a Tab stop, and never the ring, as for the panel. As for the panel, the toasts give focus back
+ * here as Escape leaves them, so it keeps Tailwind's outline-none, which forced colours draw (UX, R8 answers 8)
  */
 function PanelBody({ focusable = false, children }: { focusable?: boolean; children?: ReactNode }) {
   return (
     <div
       {...(focusable ? { tabIndex: -1 } : {})}
-      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', focusable && '[outline:none]')}
+      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', focusable && 'outline-none')}
     >
       {children}
     </div>
