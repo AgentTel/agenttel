@@ -67,6 +67,7 @@ import {
   StatusBar,
   StatusPill,
   TimeChart,
+  timeChartName,
   type ChartPoint,
   type StatusBarSegment,
   type TimeChartDeploy,
@@ -645,6 +646,13 @@ function ChartsSection({
   // The drill-down: the buckets a reader can pick, the panel on the picked ones, and their band on every
   // chart that shares the time axis (the budget burn-down has its own)
   const badTitle = latency ? 'Slow requests' : 'Errors'
+  // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus
+  const labels = {
+    sli: `SLI of ${sloTitle(slo)}, ${range.label}`,
+    burn: `Burn rate of ${sloTitle(slo)}, ${range.label}`,
+    bad: `${badTitle} of ${sloTitle(slo)}, ${range.label}`,
+    p99: `p99 of ${sloTitle(slo)}, ${range.label}`,
+  }
   // The description counts in short ("1.1k errors"); the live region in full, as the panel does ("1,146 errors", "1 error")
   const badShort = (n: number) => `${formatCount(n)} ${latency ? `over ${thresholdText(slo)}` : 'errors'}`
   const badInFull = badWords(latency, thresholdText(slo)).count
@@ -808,12 +816,13 @@ function ChartsSection({
       <ChartCard
         title={latency ? `Requests under ${thresholdText(slo)}` : 'Availability (SLI)'}
         description={`${step} · ${target.toLowerCase()}`}
+        label={timeChartName(labels.sli, false)}
         {...state}
       >
         <SharedBandChart
           picking={picking}
           {...common}
-          label={`SLI of ${sloTitle(slo)}, ${range.label}`}
+          label={labels.sli}
           series={[{ name: 'SLI', points: line(b => b.sli), tone: warm ? 'text-3' : 'accent', formatPoint: sliAt }]}
           target={{ value: slo.objective, label: target, labelBelow: latency }}
           formatValue={v => formatPercent(v)}
@@ -822,11 +831,11 @@ function ChartsSection({
           selection={band}
         />
       </ChartCard>
-      <ChartCard title="Burn rate" description={`${step} · ${burnLinesText(burnLines)}`} {...state}>
+      <ChartCard title="Burn rate" description={`${step} · ${burnLinesText(burnLines)}`} label={timeChartName(labels.burn, false)} {...state}>
         <SharedBandChart
           picking={picking}
           {...common}
-          label={`Burn rate of ${sloTitle(slo)}, ${range.label}`}
+          label={labels.burn}
           series={[{ name: 'Burn rate', points: line(b => b.burn_rate), tone: warm ? 'text-3' : 'accent' }]}
           lines={burnLines.map(l => ({ value: l, label: `${l}×` }))}
           formatValue={formatBurn}
@@ -846,11 +855,12 @@ function ChartsSection({
         selected={openChart === panelChart}
         // Scrolled in under the top bar, and with room below for its outline
         className="scroll-mb-2 scroll-mt-14"
+        label={timeChartName(labels.bad, true)}
         {...state}
       >
         <TimeChart
           {...common}
-          label={`${badTitle} of ${sloTitle(slo)}, ${range.label}`}
+          label={labels.bad}
           series={[{ name: badTitle, points: line(b => b.bad), tone: 'text-3' }]}
           formatValue={formatCount}
           yMin={0}
@@ -866,11 +876,16 @@ function ChartsSection({
         // one column, and a span of two would add a second. min-w-0, as every card has it, for the same reason
         // as the grid's columns: its canvas was drawn across both
         <div className={cn('min-w-0', !docked && 'lg:col-span-2')}>
-          <ChartCard title="p99 latency" description={`${step} · to read alongside; the SLO counts slow requests, not this line`} {...state}>
+          <ChartCard
+            title="p99 latency"
+            description={`${step} · to read alongside; the SLO counts slow requests, not this line`}
+            label={timeChartName(labels.p99, false)}
+            {...state}
+          >
             <SharedBandChart
               picking={picking}
               {...common}
-              label={`p99 of ${sloTitle(slo)}, ${range.label}`}
+              label={labels.p99}
               series={[{ name: 'p99', points: line(b => b.p99_ms), tone: warm ? 'text-3' : 'accent' }]}
               formatValue={formatMs}
               yMin={0}
@@ -927,6 +942,7 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
   const last = points[points.length - 1]
   const to = last ? Date.parse(last.at) : now.getTime()
   const note = query.data ? budgetHistoryNote(query.data, now) : null
+  const label = `Error budget left of ${sloTitle(slo)}, ${slo.window_days}-day window`
   return (
     <ChartCard
       title="Error budget left"
@@ -934,10 +950,11 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
       loading={query.isLoading}
       error={query.data ? null : query.error}
       onRetry={() => void query.refetch()}
+      label={timeChartName(label, false)}
     >
       <TimeChart
         readings
-        label={`Error budget left of ${sloTitle(slo)}, ${slo.window_days}-day window`}
+        label={label}
         from={to - slo.window_days * 86_400_000}
         to={to}
         bucketMs={(query.data?.step_seconds ?? 0) * 1000}

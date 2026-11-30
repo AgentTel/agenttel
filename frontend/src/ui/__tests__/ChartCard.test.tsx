@@ -80,19 +80,30 @@ describe('ChartCard', () => {
 })
 
 // UX (R7 answers 2): the chart keeps focus across its own reload. The placeholder takes focus only when the chart had
-// it; it carries the chart's own name and aria-busy, with no new words, outside the Tab order; it hands focus, with no
+// it; it carries the chart's name (the page's, for the chart on its way, UX R8 answers 1; with none, the old chart's) and
+// aria-busy, with no new words, outside the Tab order; it hands focus, with no
 // scroll, to whatever takes its place, the new chart or the failed state's Try again; the ring shows afterwards only if
 // it showed before; and if focus has moved elsewhere meanwhile, nothing moves
 describe('ChartCard, the chart’s focus across its own reload', () => {
   const NAME = 'Errors of POST /checkout availability, Last 24 hours. Arrow keys move between buckets'
   type Holds = 'chart' | 'loading' | 'failed'
-  /** The card, holding a chart that takes focus as a picking chart does; and a button beside it, elsewhere. */
-  function Page({ holds, label = NAME, extra }: { holds: Holds; label?: string; extra?: ReactNode }) {
+  /**
+   * The card, holding a chart that takes focus as a picking chart does; and a button beside it, elsewhere. `named`: the
+   * page gives the card its chart's name, as the pages do.
+   */
+  function Page({ holds, label = NAME, extra, named = false }: { holds: Holds; label?: string; extra?: ReactNode; named?: boolean }) {
     return (
       <>
         <button type="button">Elsewhere</button>
         {extra}
-        <ChartCard title="Errors" description="15 min buckets" loading={holds === 'loading'} error={holds === 'failed' ? new Error('Server error') : null} onRetry={() => {}}>
+        <ChartCard
+          title="Errors"
+          description="15 min buckets"
+          loading={holds === 'loading'}
+          error={holds === 'failed' ? new Error('Server error') : null}
+          onRetry={() => {}}
+          label={named ? label : undefined}
+        >
           <figure role="application" tabIndex={0} aria-label={label} />
         </ChartCard>
       </>
@@ -135,6 +146,25 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
       [held, { preventScroll: true, focusVisible: ring }],
       [theChart(), { preventScroll: true, focusVisible: ring }],
     ])
+  })
+
+  // UX (R8 answers 1): the placeholder stands for the chart that's coming, so it carries the name the page gives it for
+  // the new range, not the name the chart had, which named the range before. With no name from the page, the chart's own
+  it('the placeholder carries the name the page gives the chart on its way, its new range, not the old chart’s', () => {
+    const NEW = NAME.replace('Last 24 hours', 'Last 3 days')
+    const { rerender } = render(<Page holds="chart" named />)
+    act(() => theChart().focus())
+    rerender(<Page holds="loading" label={NEW} named />)
+    const held = placeholder() as HTMLElement
+    expect(held).toHaveFocus()
+    expect(held).toHaveAccessibleName(NEW)
+    // The page's name follows its range while the placeholder holds focus
+    const NEWER = NAME.replace('Last 24 hours', 'Last 12 hours')
+    rerender(<Page holds="loading" label={NEWER} named />)
+    expect(held).toHaveAccessibleName(NEWER)
+    rerender(<Page holds="chart" label={NEWER} named />)
+    expect(theChart()).toHaveFocus()
+    expect(theChart()).toHaveAccessibleName(NEWER)
   })
 
   it.each([

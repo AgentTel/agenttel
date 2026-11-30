@@ -42,6 +42,7 @@ import {
   Tabs,
   Tag,
   TimeChart,
+  timeChartName,
   worstStatus,
   type StatusBarSegment,
   type TimeChartDeploy,
@@ -462,25 +463,31 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
   const common = { from: range.start, to: range.end, bucketMs, deploys, height: 170 }
   // h3 titles, and a placeholder as tall as these charts while they load
   const card = { as: 'h3', height: common.height } as const
+  // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus
+  const labels = {
+    requests: `${name} requests per minute, ${range.label}`,
+    errors: `${name} error rate, ${range.label}`,
+    latency: `${name} latency P99 and P50, ${range.label}`,
+  }
 
   return (
     <div className="grid gap-3.5 lg:grid-cols-3">
-      <ChartCard {...card} title="Requests" description="per minute" loading={rpm.isLoading}>
-        <TimeChart {...common} label={`${name} requests per minute, ${range.label}`} series={[{ name: 'Requests/min', points: perMinute }]} formatValue={formatCount} yMin={0} />
+      <ChartCard {...card} title="Requests" description="per minute" loading={rpm.isLoading} label={timeChartName(labels.requests, false)}>
+        <TimeChart {...common} label={labels.requests} series={[{ name: 'Requests/min', points: perMinute }]} formatValue={formatCount} yMin={0} />
       </ChartCard>
-      <ChartCard {...card} title="Errors" description="share of requests" loading={errors.isLoading}>
+      <ChartCard {...card} title="Errors" description="share of requests" loading={errors.isLoading} label={timeChartName(labels.errors, false)}>
         <TimeChart
           {...common}
-          label={`${name} error rate, ${range.label}`}
+          label={labels.errors}
           series={[{ name: 'Errors', points: points(errors.data) }]}
           formatValue={v => formatPercent(v)}
           yMin={0}
         />
       </ChartCard>
-      <ChartCard {...card} title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading}>
+      <ChartCard {...card} title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading} label={timeChartName(labels.latency, false)}>
         <TimeChart
           {...common}
-          label={`${name} latency P99 and P50, ${range.label}`}
+          label={labels.latency}
           series={[
             { name: 'P99', points: points(p99.data) },
             { name: 'P50', points: points(p50.data), tone: 'text-3' },

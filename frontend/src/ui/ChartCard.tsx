@@ -17,13 +17,19 @@ export interface ChartCardProps {
   as?: 'h2' | 'h3'
   /** Its chart's drill-down panel is open: the card is outlined, so it's plain which chart the panel is for. */
   selected?: boolean
+  /**
+   * The chart's accessible name, as the chart on the page's range has it (timeChartName): the page's label, for the range
+   * it reads now. While its placeholder holds the chart's focus it carries this, the name of the chart that's coming, not
+   * the one that went, which named the range before (UX, R8 answers 1). Without it, the name the chart had as it went.
+   */
+  label?: string
   className?: string
   children: ReactNode
 }
 
 /** A titled card holding one chart: the chart once its data is in, a placeholder until then, or why it isn't there. */
 export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function ChartCard(
-  { title, description, loading, error, onRetry, height = 190, as = 'h2', selected = false, className, children },
+  { title, description, loading, error, onRetry, height = 190, as = 'h2', selected = false, label, className, children },
   ref,
 ) {
   const card = useRef<HTMLDivElement | null>(null)
@@ -38,7 +44,7 @@ export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function Cha
   return (
     <Card ref={setCard} className={cn('min-w-0', selected && 'outline outline-2 outline-offset-2 outline-accent', className)}>
       <SectionHeader as={as} title={title} description={description} />
-      <ChartPlace card={card} shows={error ? 'failed' : loading ? 'placeholder' : 'chart'} height={height}>
+      <ChartPlace card={card} shows={error ? 'failed' : loading ? 'placeholder' : 'chart'} height={height} label={label}>
         {error ? (
           <p className="flex items-center justify-center text-center text-[13px] text-text-2" style={{ height }}>
             <span>
@@ -101,6 +107,8 @@ interface ChartPlaceProps {
   card: { readonly current: HTMLElement | null }
   shows: Shows
   height: number
+  /** The name of the chart on the page's range (ChartCard's label). */
+  label?: string
   /** The chart, or the failed state: what the place shows when it isn't the placeholder. */
   children: ReactNode
 }
@@ -108,7 +116,8 @@ interface ChartPlaceProps {
 /**
  * The card's place for its chart, which keeps the chart's focus across its own reload (UX, R7 answers 2). A chart with
  * focus as it gives way to its placeholder (its range moved, its new figures on their way) leaves focus with the
- * placeholder, which carries the chart's own name and aria-busy, outside the Tab order. That hands focus on, with no
+ * placeholder, which carries the name of the chart that's coming, the page's label for its new range (UX, R8 answers 1),
+ * and aria-busy, outside the Tab order. That hands focus on, with no
  * scroll, to whatever takes its place: the chart again, or the failed state's Try again. The ring shows afterwards only if
  * it showed before.
  *
@@ -153,14 +162,14 @@ class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
   }
 
   render() {
-    const { shows, height, children } = this.props
+    const { shows, height, label, children } = this.props
     if (shows !== 'placeholder') return children
     const { standIn } = this.state
     return (
       <div
         ref={this.box}
         aria-busy="true"
-        {...(standIn ? { role: 'img', 'aria-label': standIn.name ?? undefined, tabIndex: -1 } : {})}
+        {...(standIn ? { role: 'img', 'aria-label': label ?? standIn.name ?? undefined, tabIndex: -1 } : {})}
         className={cn('animate-pulse rounded-token-sm bg-surface-2', standIn && RING)}
         style={{ height }}
       />

@@ -1226,7 +1226,7 @@ function usePicking({
   const figureProps = picking
     ? {
         role: 'application',
-        'aria-label': `${label}. ${CHART_KEYS}`,
+        'aria-label': timeChartName(label, true),
         tabIndex: 0,
         onPointerDown,
         onPointerMove,
@@ -1513,6 +1513,14 @@ export function TimeChart({
       )}
     </figure>
   )
+}
+
+/**
+ * A chart's accessible name, as a chart with data has it: its label, and on a chart a reader picks on the keys it takes.
+ * A card's placeholder carries the name of the chart on its way (ChartCard's label).
+ */
+export function timeChartName(label: string, picking: boolean): string {
+  return picking ? `${label}. ${CHART_KEYS}` : label
 }
 
 /** The element's width, to the nearest 20 px; 0 until measured (and without ResizeObserver). */

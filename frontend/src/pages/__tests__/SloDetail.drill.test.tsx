@@ -1680,11 +1680,16 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(search().get('to')).toBe('now')
           expect(search().get('drill')).toBeNull()
           expect(chatOpen()).toBe(chat)
-          // Close and Esc put focus on the chart, which gives way to its placeholder, which keeps it, with the chart's own
-          // name (UX, R7 answers 2); the chat puts it in its box
+          // Close and Esc put focus on the chart, which gives way to its placeholder, which keeps it (UX, R7 answers 2), with
+          // the name of the chart that's coming, on the new range, not the one that went (UX, R8 answers 1); the chat puts
+          // it in its box
           const standIn = document.querySelector('[role="img"][aria-busy="true"]')
           expect(moves).toEqual(chat ? straightToTheBox(how) : [chart, standIn])
-          if (!chat) expect(standIn).toHaveAccessibleName(chart.getAttribute('aria-label') as string)
+          const standInName = standIn?.getAttribute('aria-label')
+          if (!chat) {
+            expect(standIn).toHaveAccessibleName(/^Errors of POST \/checkout availability, Last 12 hours\. /)
+            expect(standInName).not.toBe(chart.getAttribute('aria-label'))
+          }
           await landed()
           expect(drillPanel()).toBeNull()
           expect(path()).toBe('/slos/slo-1')
@@ -1696,6 +1701,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           // Back on the chart once it's drawn on the new range, from its placeholder; the chat keeps it
           expect(chat ? question() : errorsChart()).toHaveFocus()
           expect(moves).toEqual(chat ? straightToTheBox(how) : [chart, standIn, errorsChart()])
+          // The placeholder's name was the new chart's
+          if (!chat) expect(standInName).toBe(errorsChart().getAttribute('aria-label'))
           // The entry before the range's is the panel's own, on the page's range before: open there, on its bucket
           await act(async () => goBack())
           await landed()
@@ -3872,7 +3879,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     })
 
     // UX (R7 answers 2): the chart keeps focus across its own reload. With focus on it as the top bar's range moves, its
-    // placeholder takes focus, with the chart's own name and aria-busy, and hands it on, with no scroll, to whatever takes
+    // placeholder takes focus, with the new chart's name (UX, R8 answers 1) and aria-busy, and hands it on, with no scroll, to whatever takes
     // its place: the chart on the new range, or the failed state's Try again; the ring afterwards only if it showed
     // before. Focus moved elsewhere meanwhile stays there
     describe('the chart’s focus across its own reload', () => {
@@ -3888,7 +3895,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       const standIn = () => document.querySelector<HTMLElement>('[role="img"][aria-busy="true"]')
 
       it.each(['a key', 'the mouse'] as const)(
-        'the chart focused by %s, then the top bar’s range: its placeholder holds focus with its name, then the chart on the new range takes it, the ring as it was',
+        'the chart focused by %s, then the top bar’s range: its placeholder holds focus with the new chart’s name, then the chart on the new range takes it, the ring as it was',
         async by => {
           renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
           const { chart, ring } = focusChart(by)
@@ -3897,7 +3904,10 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           act(() => setRange('now-12h', 'now'))
           const held = standIn() as HTMLElement
           expect(held).toHaveFocus()
-          expect(held).toHaveAccessibleName(chart.getAttribute('aria-label') as string)
+          // The name of the chart that's coming, on the new range, not the old chart's (UX, R8 answers 1)
+          expect(held).toHaveAccessibleName(/^Errors of POST \/checkout availability, Last 12 hours\. /)
+          const heldName = held.getAttribute('aria-label')
+          expect(heldName).not.toBe(chart.getAttribute('aria-label'))
           expect(held).toHaveAttribute('aria-busy', 'true')
           expect(held).toHaveAttribute('tabindex', '-1')
           expect(held.matches(':focus-visible')).toBe(ring)
@@ -3905,6 +3915,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           await landed()
           expect(errorsChart()).toHaveFocus()
           expect(errorsChart()).not.toBe(chart)
+          expect(errorsChart()).toHaveAttribute('aria-label', heldName)
           expect(errorsChart().matches(':focus-visible')).toBe(ring)
           expect(focus.mock.contexts).toEqual([held, errorsChart()])
           expect(focus.mock.calls).toEqual([
