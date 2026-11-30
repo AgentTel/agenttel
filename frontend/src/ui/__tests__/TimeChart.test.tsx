@@ -238,7 +238,10 @@ describe('buildTimeChartOption', () => {
     ])
   })
 
-  it('quarter hours, a lone one with data first in the range and the last one still to come in: each missing one hatched, the lone one not', () => {
+  it.each([
+    ['still filling up: each closed missing one hatched, the lone one not, and the one filling up not', 7, false],
+    ['closed since, the range cut where it was: each missing one hatched, the lone one not, the last one too', 20, true],
+  ] as const)('quarter hours, a lone one with data first in the range, the last one cut at the range’s end with no data, %s', (_, nowAt, closed) => {
     const Q = 15 * 60_000
     const t = (h: number, m: number) => Date.UTC(2026, 10, 16, h, m)
     const option = buildTimeChartOption(
@@ -246,21 +249,124 @@ describe('buildTimeChartOption', () => {
         from: t(15, 0),
         to: t(16, 7),
         bucketMs: Q,
-        now: t(16, 7),
+        now: t(16, nowAt),
         series: [{ name: 'Errors', points: [t(15, 15), t(15, 45)].map(x => [x, 1] as ChartPoint) }],
       },
       PALETTE,
     )
-    // 15:00, 15:30, and 16:00 to now, cut at the range's end
+    // 15:00, 15:30, and 16:00 to the range's end once it has closed
     expect(areas(option)).toEqual([
       [t(15, 0), t(15, 15)],
       [t(15, 30), t(15, 45)],
-      [t(16, 0), t(16, 7)],
+      ...(closed ? [[t(16, 0), t(16, 7)]] : []),
     ])
   })
 
-  it('the last bucket cut at the range’s end, still filling up, with no data yet: hatched across what there is of it', () => {
-    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(23.4) }))).toEqual([[at(23), at(23.4)]])
+  // UX (R7 answers 6): the bucket still filling up is never hatched: ingestion lag would put a hatch on the right edge of
+  // every fine chart, and that reads as an outage. It draws no value either: no point, no line, no dot, nothing dashed.
+  // Once it closes with no data it's hatched like any other. The rule: every closed bucket with no data is hatched, and
+  // the bucket still filling never is. R7 hatched it
+  it('the last bucket cut at the range’s end, still filling up, with no data yet: not hatched, and no value drawn in it', () => {
+    const option = build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(23.4) })
+    expect(areas(option)).toEqual([])
+    // Nothing drawn in it: the line ends at 22's point, solid; no dot, no dashed part
+    const values = (id: string) => (byId(option, id)?.data ?? []).map((p: any) => (Array.isArray(p) ? p : p.value)).filter((p: any) => p[1] != null)
+    expect(values('s0').at(-1)).toEqual([at(22), 99.5])
+    for (const id of ['s0', 's0:points', 's0:partial']) expect(values(id).filter((p: any) => p[0] >= at(23))).toEqual([])
+    expect(byId(option, 's0:partial')).toBeUndefined()
+  })
+
+  it.each([
+    ['as it closes, now at its end', 24],
+    ['an hour after it closed', 25],
+  ])('the same bucket closed with no data, %s: hatched across what there is of it, like any other', (_, nowAt) => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(nowAt) }))).toEqual([[at(23), at(23.4)]])
+    // The whole of it, the range to its end
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(24), now: at(nowAt) }))).toEqual([[at(23), at(24)]])
+  })
+
+  it('the bucket still filling up, with data: drawn as before, dashed from the one before, never hatched', () => {
+    const option = build({ series: [{ name: 'p99', points: [...points(range(0, 22)), [at(23), 120]] }], to: at(23.4), now: at(23.4) })
+    expect(areas(option)).toEqual([])
+    expect(byId(option, 's0:partial').data).toEqual([
+      [at(22), 99.5],
+      [at(23), 120],
+    ])
+    expect(byId(option, 's0:partial').lineStyle.type).toBe('dashed')
+    // Alone after a gap, an open circle, the gap before it hatched up to its start
+    const lone = build({ series: [{ name: 'p99', points: [...points(range(0, 20)), [at(23), 120]] }], to: at(23.4), now: at(23.4) })
+    expect(areas(lone)).toEqual([[at(21), at(23)]])
+    expect(byId(lone, 's0:points').data).toEqual([{ value: [at(23), 120], symbol: 'emptyCircle' }])
+  })
+
+  it('a run of missing buckets up to the one still filling up: hatched to its start, and no further', () => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 19)) }], to: at(23.4), now: at(23.4) }))).toEqual([[at(20), at(23)]])
+    // Closed, the hatch runs on to the range's end
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 19)) }], to: at(23.4), now: at(26) }))).toEqual([[at(20), at(23.4)]])
+  })
+
+  it('gapRanges with a bucket size and now: the bucket now is in left out, data or none; closed ones as before', () => {
+    // Bucket 3 filling up (now 3.4), its part of the range missing: not hatched; 1 and 2 missing and closed: hatched
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(3.4))).toEqual([[at(1), at(3)]])
+    // Now at its end it has closed: hatched with the rest
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(4))).toEqual([[at(1), at(3.4)]])
+    // Now before the range: nothing is filling up in it
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(-1))).toEqual([[at(1), at(3.4)]])
+  })
+
+  // The bucket still filling up is on the buckets' own grid, the one their points are on, not the range's start: the
+  // service page's range starts where the top bar's does, between its minutes' edges, and its buckets are the API's
+  describe('a range that starts between its buckets’ edges, as the service page’s does', () => {
+    const M = 60_000
+    const t = (h: number, m: number, s = 0) => Date.UTC(2026, 10, 16, h, m, s)
+    /** Minutes from 10:00 to `last`, with data, on a range from 10:00:30 to `to`. */
+    const service = (last: number, to: number, now: number) =>
+      buildTimeChartOption(
+        {
+          from: t(10, 0, 30),
+          to,
+          bucketMs: M,
+          now,
+          series: [{ name: 'Errors', points: Array.from({ length: last + 1 }, (_, i) => [t(10, i), 0.01] as ChartPoint) }],
+        },
+        PALETTE,
+      )
+
+    it('the minute still filling up, with no point yet, is not hatched at the right edge', () => {
+      // Data to 10:59; now 11:00:35, the range to 11:00:30: the minute from 11:00 is filling up
+      expect(areas(service(59, t(11, 0, 30), t(11, 0, 35)))).toEqual([])
+    })
+
+    it('a closed minute with no data is hatched to the edge of the one filling up, never into it, whatever the range’s length', () => {
+      // 10:59 closed with no data: hatched to 11:00, not to 11:00:30 (the range's start a whole number of minutes on)
+      expect(areas(service(58, t(11, 0, 30), t(11, 0, 35)))).toEqual([[t(10, 59), t(11, 0)]])
+      // The range not a whole number of minutes long: still to 11:00, and nothing of the minute filling up
+      expect(areas(service(58, t(11, 0, 50), t(11, 0, 55)))).toEqual([[t(10, 59), t(11, 0)]])
+    })
+
+    it('once that minute has closed with no data, it is hatched like any other', () => {
+      expect(areas(service(59, t(11, 0, 30), t(11, 1, 5)))).toEqual([[t(11, 0), t(11, 0, 30)]])
+    })
+
+    it('gapRanges takes the grid from the points, or with none, from the range’s start', () => {
+      expect(gapRanges([t(10, 0), t(10, 1)], t(10, 0, 30), t(10, 3, 30), 1.5 * M, M, t(10, 3, 40))).toEqual([[t(10, 2), t(10, 3)]])
+      expect(gapRanges([], t(10, 0, 30), t(10, 3, 30), 1.5 * M, M, t(10, 3))).toEqual([[t(10, 0, 30), t(10, 2, 30)]])
+    })
+  })
+
+  // The SLO page says when its figures were read (asOf, its series' as_of), and that decides which bucket was filling up,
+  // not the clock as the chart is drawn again: the panel open on that bucket holds the figures, and says "in progress"
+  it.each([
+    ['read while it filled up, the clock past its end: not hatched', at(23.4), at(25), []],
+    ['read as it closed, the clock behind: hatched', at(24), at(23.4), [[at(23), at(23.4)]]],
+    ['read an hour after it closed: hatched', at(25), at(25), [[at(23), at(23.4)]]],
+  ] as const)('the last bucket with no data, its figures %s', (_, asOf, now, hatched) => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now, asOf }))).toEqual(hatched)
+  })
+
+  it('gapRanges without a bucket size: readings as instants, now leaving nothing out', () => {
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, 0, at(3.4))).toEqual([[at(0), at(3.4)]])
+    expect(gapRanges([at(1), at(3)], at(0), at(4), 1.5 * H, 0, at(3.5))).toEqual([[at(1), at(3)]])
   })
 
   it('gapRanges with a bucket size: the range’s edges are bucket edges, a missing bucket there hatched however near', () => {

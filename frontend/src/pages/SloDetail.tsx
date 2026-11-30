@@ -620,6 +620,9 @@ function ChartsSection({
     from: series?.from ?? range.start,
     to: series?.to ?? range.end,
     bucketMs: (series?.step_seconds ?? 0) * 1000,
+    // The bucket still filling up as the figures were read is never hatched, as the panel reads it "in progress",
+    // however late the page draws again: with the panel open its figures are held, and the clock goes on
+    asOf: series?.as_of,
     deploys,
     height: 190,
   }

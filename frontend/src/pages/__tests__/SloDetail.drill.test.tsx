@@ -524,6 +524,126 @@ describe('the SLO page’s drill-down', () => {
     expect(Date.parse(search().get('dto') as string)).toBe(local(16, 15))
   })
 
+  // UX (R7 answers 6): the bucket still filling up is never hatched, and draws no value: no point on any chart, never a
+  // full budget. The tooltip reads it as it reads any bucket with no data, and the panel on it says so in its usual
+  // words, under "· in progress", with no "so far". R7 hatched it
+  it('the last bucket still filling up with no requests: no hatch and no point on any chart, the tooltip’s no-data reading, and its panel’s no-requests line in progress', async () => {
+    vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+    const last = series.buckets[series.buckets.length - 1] as (typeof series.buckets)[number]
+    const was = { ...last }
+    Object.assign(last, { total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null })
+    const none = { total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null }
+    serveDrill(drillApi, {
+      [local(16)]: {
+        breakdown: breakdown({
+          slo_id: 'slo-1',
+          from: new Date(local(16)).toISOString(),
+          to: new Date(local(16, 15)).toISOString(),
+          as_of: new Date(AS_OF).toISOString(),
+          in_progress: true,
+          figures: none,
+          by_time: { bar_seconds: 60, anchored: 'epoch', bars: [] },
+          slo_updated_at: '2026-11-02T09:14:00Z',
+        }),
+      },
+    })
+    try {
+      handed.length = 0
+      renderPage()
+      type Option = { series: { name?: string; id?: string; data?: unknown[]; markArea?: { data: { xAxis: number }[][] } }[]; tooltip: { formatter: (params: unknown[]) => string } }
+      const latest = (name: string) => [...handed].reverse().find(o => (o as Option).series?.[0]?.name === name) as Option
+      for (const name of ['SLI', 'Burn rate', 'Errors']) {
+        const option = latest(name)
+        const hatched = (option.series[0]?.markArea?.data ?? []).map(([a, b]) => [a?.xAxis, b?.xAxis] as [number, number])
+        // Nothing hatched in it, from its start to the chart's as_of
+        expect(hatched.filter(([, b]) => b > local(16))).toEqual([])
+        // No value drawn in it on any series: no point, no dot, no dashed part
+        const drawn = option.series.flatMap(sr => (sr.data ?? []).map(p => (Array.isArray(p) ? p : (p as { value: unknown[] }).value)))
+        expect(drawn.filter(p => (p[0] as number) >= local(16) && p[1] != null)).toEqual([])
+      }
+      // The tooltip on it: the no-data reading, as for any bucket with none
+      const tip = latest('Errors').tooltip.formatter([{ seriesId: 'gaps', seriesName: undefined, value: [local(16), null], axisValue: local(16) }])
+      expect(tip).toContain('12 Nov 16:00 · No data')
+      expect(tip).not.toMatch(/in progress|so far/)
+      // Its panel: no figures, so no SLI and no budget; the usual line, under "· in progress"
+      pickWithKeys(0)
+      const panel = screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })
+      expect(await within(panel).findByText('No requests in this bucket.')).toBeInTheDocument()
+      expect(panel.querySelector('dl')).toBeNull()
+      expect(within(panel).queryByText(/so\u00a0far|so far/)).toBeNull()
+    } finally {
+      Object.assign(last, was)
+    }
+  })
+
+  // Which bucket is still filling up is decided by when the figures were read, the series' as_of, as the panel decides
+  // its "in progress", not by the clock as the page draws again: with the panel open its figures are held, and the clock
+  // goes on past the bucket's end. Figures read after it closed hatch it, as any closed bucket with no data
+  describe('the last bucket with no requests, by when its figures were read', () => {
+    type Option = { series: { name?: string; markArea?: { data: { xAxis: number }[][] } }[] }
+    const latest = (name: string) => [...handed].reverse().find(o => (o as Option).series?.[0]?.name === name) as Option
+    const hatchedFrom16 = (name: string) =>
+      (latest(name).series[0]?.markArea?.data ?? []).map(([a, b]) => [a?.xAxis, b?.xAxis] as [number, number]).filter(([, b]) => b > local(16))
+    const none = { total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null }
+    /** The series with its last bucket, 16:00, empty, read at `asOf`, for the test's length. */
+    async function withLastEmpty(asOf: number, test: () => Promise<void>) {
+      const last = series.buckets[series.buckets.length - 1] as (typeof series.buckets)[number]
+      const was = { ...last }
+      const wasAsOf = series.as_of
+      Object.assign(last, none)
+      series.as_of = new Date(asOf).toISOString()
+      try {
+        await test()
+      } finally {
+        Object.assign(last, was)
+        series.as_of = wasAsOf
+      }
+    }
+
+    it('read while it filled up, the panel open on it, the clock past its end, the page drawn again: still not hatched on any chart, and the panel still in progress', async () => {
+      vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+      serveDrill(drillApi, {
+        [local(16)]: {
+          breakdown: breakdown({
+            slo_id: 'slo-1',
+            from: new Date(local(16)).toISOString(),
+            to: new Date(local(16, 15)).toISOString(),
+            as_of: new Date(AS_OF).toISOString(),
+            in_progress: true,
+            figures: none,
+            by_time: { bar_seconds: 60, anchored: 'epoch', bars: [] },
+            slo_updated_at: '2026-11-02T09:14:00Z',
+          }),
+        },
+      })
+      await withLastEmpty(AS_OF, async () => {
+        handed.length = 0
+        renderPage()
+        pickWithKeys(0)
+        const name = 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress'
+        const panel = screen.getByRole('complementary', { name })
+        expect(await within(panel).findByText('No requests in this bucket.')).toBeInTheDocument()
+        // The clock passes the bucket's end; the figures are held while the panel is open. The budget's read coming in
+        // draws the page again
+        vi.setSystemTime(local(16, 16))
+        handed.length = 0
+        act(() => letBudgetIn())
+        expect(handed.length).toBeGreaterThan(0)
+        for (const chart of ['SLI', 'Burn rate', 'Errors']) expect(hatchedFrom16(chart)).toEqual([])
+        expect(screen.getByRole('complementary', { name })).toBeInTheDocument()
+      })
+    })
+
+    it('read after it closed (the range cut where it was): hatched on every chart, as any closed bucket with no data', async () => {
+      vi.useFakeTimers({ now: local(16, 16), toFake: ['Date'] })
+      await withLastEmpty(local(16, 16), async () => {
+        handed.length = 0
+        renderPage()
+        for (const chart of ['SLI', 'Burn rate', 'Errors']) expect(hatchedFrom16(chart)).toEqual([[local(16), AS_OF]])
+      })
+    })
+  })
+
   it('Esc closes it and puts focus back on the chart, on the same bucket', async () => {
     const user = userEvent.setup()
     const { container } = renderPage()
