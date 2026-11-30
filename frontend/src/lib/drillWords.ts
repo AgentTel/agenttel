@@ -247,9 +247,23 @@ export const changesSpanToNow = (from: string, unit: SelectionUnit) => `${from} 
 export const deployed = (version: string) => `Deployed ${version}`
 export const deployedWhere = (service: string, minutesBefore: number | null, unit: SelectionUnit) =>
   ` to ${service} · ${minutesBefore == null ? `in this ${unit}` : `${minutesBefore}${NBSP}min before this ${unit}`}`
-/** "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts." */
+/**
+ * A reason or a note to read after its label, "{label}: {reason}": null when it's empty after trimming, so the row reads
+ * its label alone, never "{label}:" with nothing after it (UX, R7 answers 4). Words with something in them come back as
+ * they were given; a caller that trims them does so itself. Every "{label}: {reason}" in the drill-down reads its words
+ * through this: the agents line's rows (Activity's inputWords) and What changed's corrections (correctionUntil).
+ */
+export const wordsAfterLabel = (words: string): string | null => (words.trim() ? words : null)
+/**
+ * "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.", the
+ * reason as the API kept it; with a reason empty after trimming, the label alone: " until 15:00. Left out of the budget
+ * and burn-rate alerts."
+ */
 export const CORRECTION = 'Correction'
-export const correctionUntil = (to: string, reason: string) => ` until ${to}: ${reason}. Left out of the budget and burn-rate alerts.`
+export const correctionUntil = (to: string, reason: string) => {
+  const words = wordsAfterLabel(reason)
+  return ` until ${to}${words == null ? '' : `: ${words}`}. Left out of the budget and burn-rate alerts.`
+}
 /** Above any correction rows, which aren't deploys: "No deploys from 13:30 to 14:45." */
 export const noDeploys = (from: string, to: string) => `No deploys from ${from} to ${to}.`
 /** The same while the last bucket is still filling up, its end "now" as the span line above it has it. */

@@ -22,6 +22,7 @@ import {
   olderActivityFrom,
   olderActivityNone,
   raisedBefore,
+  wordsAfterLabel,
   type SelectionUnit,
 } from '@/lib/drillWords'
 import { spansDays } from '@/ui/timeBuckets'
@@ -73,19 +74,21 @@ function byHand(entry: AuditEntryInfo): boolean {
  * The words a row says after its label, read from its input, never from its description: a correction's reason ("Added
  * a correction window: payment-gateway outage"), and a person's own words on their freeze or lift (byHand), the note
  * they gave by hand or the reason they gave the chat's tool, which the tool keeps on the row's input as their note too
- * ("sam · Lifted a freeze: release is out"). The tool's own reason, where they gave none, isn't kept as theirs. Null
- * when the row has none. A correction's reason reads as it always has, as the API kept it, so one of only spaces is
- * still read in place of the description; a person's note is trimmed, and one of only spaces is none, so their row
- * reads its label alone (UX, R6 answers).
+ * ("sam · Lifted a freeze: release is out"). The tool's own reason, where they gave none, isn't kept as theirs.
+ *
+ * Words that are empty after trimming are none, whichever row has them (wordsAfterLabel, which What changed's
+ * corrections read theirs through too): null, and the row reads its label alone ("sam · Added a correction window",
+ * "sam · Lifted a freeze"), never "{label}:" with nothing after it, nor its description (UX, R6 answers, and R7 answers
+ * 4). Words with something in them read as each row has read them: a correction's reason as the API kept it, padding and
+ * all; a person's note trimmed. Undefined when the row's input has no such words at all.
  */
-function inputWords(entry: AuditEntryInfo): string | null {
+function inputWords(entry: AuditEntryInfo): string | null | undefined {
   const input = entry.input_data
-  if (CORRECTION_ROWS.has(entry.action_type)) {
-    const reason = input?.reason
-    return typeof reason === 'string' && reason ? reason : null
-  }
-  const note = byHand(entry) ? input?.note : undefined
-  return typeof note === 'string' && note.trim() ? note.trim() : null
+  const correction = CORRECTION_ROWS.has(entry.action_type)
+  const words = correction ? input?.reason : byHand(entry) ? input?.note : undefined
+  if (typeof words !== 'string') return undefined
+  const kept = wordsAfterLabel(words)
+  return kept == null || correction ? kept : kept.trim()
 }
 
 /**
@@ -124,14 +127,14 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
   const label = auditLabel(entry)
   // Its own words; for any other row auditLabel gives the API's label, which the row reads before its description
   const own = label && label !== entry.action_label ? label : null
-  const words = entry.action_label ? inputWords(entry) : null
+  const words = entry.action_label ? inputWords(entry) : undefined
   const what = words ?? entry.description
   return (
     <>
       <b className="font-medium text-text">{entry.actor_label ?? entry.agent_id}</b> ·{' '}
-      {/* A person's decision says it all in its label; its description only says it again */}
+      {/* A person's decision says it all in its label; its description only says it again. Words of only spaces are none */}
       {own ??
-        (entry.action_label && !words && (isDecision(entry) || saidByLabel(entry))
+        (entry.action_label && (words === null || (!words && (isDecision(entry) || saidByLabel(entry))))
           ? entry.action_label
           : `${entry.action_label ? `${entry.action_label}: ` : ''}${what}`)}
     </>

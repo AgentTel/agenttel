@@ -2539,17 +2539,99 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  // A correction's reason reads as it always has, as the API kept it (it asks for three characters or more, spaces
-  // included): one of only spaces is still read after the label, not swapped for its description, which names the SLO
-  // again. Only a person's own words on their freeze or lift are trimmed, and none when blank (UX, R6 answers)
-  it('a correction’s reason of only spaces still reads after the label, not its description', async () => {
+  // UX (R7 answers 4): a reason or a note that's empty after trimming reads the label alone, wherever "{label}: {reason}"
+  // is used, a correction's rows as a person's freeze or lift: never "{label}:" with nothing after it, nor the
+  // description, which names the SLO again (the API asks for three characters or more, spaces included). One helper reads
+  // both (inputWords). Words with something in them read as they did: a correction's reason as the API kept it, padding
+  // and all; a person's note trimmed
+  it('a correction’s reason of only spaces, or none, reads the label alone, not “Added a correction window:” nor its description', async () => {
     const from = at(12, 14, 30)
-    serveDrill(api, { [from]: { breakdown: breakdown(), activity: [auditRow('blank', at(12, 14, 52), correctionRow('   '))] } })
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        activity: [
+          auditRow('blank', at(12, 14, 52), correctionRow('   ')),
+          auditRow('empty', at(12, 14, 53), correctionRow('')),
+          auditRow(
+            'removed-blank',
+            at(12, 15, 10),
+            correctionRow('   ', {
+              action_type: 'correction_window_removed',
+              action_label: 'Removed a correction',
+              description: `Removed the correction window for SLO ${paymentsSlo.name}:    `,
+              input_data: { slo_id: paymentsSlo.id, window_id: 'cw-1', reason: '   ', created_by: 'sam' },
+            }),
+          ),
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Removed a correction/)
+    expect(timedRows('What the agents did')).toEqual([
+      '14:52 | sam · Added a correction window',
+      '14:53 | sam · Added a correction window',
+      '15:10 | sam · Removed a correction',
+    ])
+    expect(screen.queryByText(/Correction window for SLO|Removed the correction window/)).not.toBeInTheDocument()
+  })
+
+  it('a correction’s padded reason reads as the API kept it, after the label; a person’s padded note trimmed, and one of only spaces the label alone', async () => {
+    const from = at(12, 14, 30)
+    const byHand = { agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'admin', actor_label: 'admin' }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        activity: [
+          auditRow('padded', at(12, 14, 52), correctionRow('  payment-gateway outage  ')),
+          auditRow('note-padded', at(12, 14, 54), {
+            ...byHand,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by admin',
+            input_data: { note: '  release is out  ' },
+          }),
+          auditRow('note-spaces', at(12, 14, 55), {
+            ...byHand,
+            action_type: 'lift_deployment_freeze',
+            action_label: 'Lifted a freeze',
+            description: 'Manual unfreeze: checkout by admin',
+            input_data: { note: ' \t ' },
+          }),
+        ],
+      },
+    })
     open({ from, to: from + Q })
     await within(await findRegion('What the agents did')).findByText(/Added a correction window/)
-    const rows = timedRows('What the agents did')
-    expect(rows.map(row => row.replace(/\s+/g, ' ').trim())).toEqual(['14:52 | sam · Added a correction window:'])
-    expect(rows[0]).not.toContain('Correction window for SLO')
+    expect(timedRows('What the agents did')).toEqual([
+      '14:52 | sam · Added a correction window:   payment-gateway outage  ',
+      '14:54 | admin · Lifted a freeze: release is out',
+      '14:55 | admin · Lifted a freeze',
+    ])
+  })
+
+  // The same rule in What changed, through the same helper (wordsAfterLabel): a correction there reads "Correction until
+  // {to}: {reason}. Left out of the budget and burn-rate alerts." With a reason empty after trimming, its label alone,
+  // "Correction until 15:00.", then the rest, never "until 15:00:   ."; a padded reason as the API kept it, as the agents
+  // line reads it
+  it('What changed: a correction’s reason of only spaces reads its label alone, then the rest; a padded one as the API kept it', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown(),
+        corrections: [
+          { ...OUTAGE_CORRECTION, id: 'cw-spaces', reason: '   ' },
+          { ...OUTAGE_CORRECTION, id: 'cw-blank', start: iso(at(12, 14, 20)), reason: ' \t\n\u00a0' },
+          { ...OUTAGE_CORRECTION, id: 'cw-padded', start: iso(at(12, 14, 25)), reason: '  payment-gateway outage  ' },
+        ],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What changed')).findByRole('list')
+    expect(timedRows('What changed')).toEqual([
+      '14:15 | Correction until 15:00. Left out of the budget and burn-rate alerts.',
+      '14:20 | Correction until 15:00. Left out of the budget and burn-rate alerts.',
+      '14:25 | Correction until 15:00:   payment-gateway outage  . Left out of the budget and burn-rate alerts.',
+    ])
   })
 
   it('a request closed, or a lift a person approved, reads as the agent page’s row does, not its label and then the same again', async () => {
