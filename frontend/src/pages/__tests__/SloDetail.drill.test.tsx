@@ -98,6 +98,13 @@ function seriesRead(held: string | null) {
 }
 const letSeriesIn = () => seriesRead(null)
 const seriesAgain = () => seriesRead(seriesWire.held)
+// The budget's history, Error budget left's read: a test can have it fail, or hold it on the wire, as for the series
+const burnDownRefetch = vi.fn()
+const burnDownWire = { held: false, failing: false, reads: 0, listeners: new Set<() => void>() }
+function burnDownRead() {
+  burnDownWire.reads++
+  for (const listener of burnDownWire.listeners) listener()
+}
 let drillApi: ApiStub
 
 vi.mock('@/hooks/useSlos', () => ({
@@ -129,21 +136,32 @@ vi.mock('@/hooks/useSlos', () => ({
     if (seriesWire.empty) return { data: emptySeries, isLoading: false, error: null, refetch: seriesRefetch, dataUpdatedAt: AS_OF }
     return { data: series, isLoading: false, error: null, refetch: seriesRefetch, dataUpdatedAt: AS_OF }
   },
-  useSloBudgetHistory: () => ({
-    data: {
-      slo_id: 'slo-1',
-      window_days: 30,
-      step_seconds: 21_600,
-      covered_from: null,
-      points: [
-        { at: new Date(AS_OF - 21_600_000).toISOString(), budget_remaining: 0.8, partial: false },
-        { at: new Date(AS_OF).toISOString(), budget_remaining: 0.7, partial: false },
-      ],
-    },
-    isLoading: false,
-    error: null,
-    refetch: vi.fn(),
-  }),
+  useSloBudgetHistory: () => {
+    useSyncExternalStore(
+      listener => {
+        burnDownWire.listeners.add(listener)
+        return () => burnDownWire.listeners.delete(listener)
+      },
+      () => burnDownWire.reads,
+    )
+    if (burnDownWire.failing) return { data: undefined, isLoading: false, error: new Error('Server error'), refetch: burnDownRefetch }
+    if (burnDownWire.held) return { data: undefined, isLoading: true, error: null, refetch: burnDownRefetch }
+    return {
+      data: {
+        slo_id: 'slo-1',
+        window_days: 30,
+        step_seconds: 21_600,
+        covered_from: null,
+        points: [
+          { at: new Date(AS_OF - 21_600_000).toISOString(), budget_remaining: 0.8, partial: false },
+          { at: new Date(AS_OF).toISOString(), budget_remaining: 0.7, partial: false },
+        ],
+      },
+      isLoading: false,
+      error: null,
+      refetch: burnDownRefetch,
+    }
+  },
 }))
 vi.mock('@/hooks/useSloAgent', () => ({
   useEditSloTarget: () => ({ mutate: vi.fn(), isPending: false }),
@@ -304,6 +322,9 @@ beforeEach(() => {
   seriesWire.held = null
   seriesWire.failing = false
   seriesWire.empty = false
+  burnDownWire.held = false
+  burnDownWire.failing = false
+  burnDownRefetch.mockReset()
   budgetWire.held = false
   budgetWire.heldId = null
   // The drill's own reads: the 15:00 bucket as its bar has it, unless a test says otherwise
@@ -825,13 +846,17 @@ describe('the SLO page’s drill-down', () => {
       expect(focus).toHaveBeenLastCalledWith({ focusVisible: ring })
     })
 
-    it('the figure is outside the Tab order, and a chart that picks nothing has no figure to take focus', () => {
+    it('the figure is outside the Tab order; on the charts nobody picks on it takes focus from a script too, for their card, and is no panel’s', () => {
       seriesWire.empty = true
       renderPage()
       expect(noData()).toHaveAttribute('tabindex', '-1')
-      // The other charts on the time axis take no focus: no panel opens on them
+      // The other charts on the time axis open no panel, so theirs is no panel's to go back to; but each takes focus
+      // from a script, outside the Tab order, as its card hands focus on after Try again (UX, R9 answers 2)
       for (const other of [/^SLI of /, /^Burn rate of /]) {
-        expect(screen.getByRole('img', { name: other, hidden: true })).not.toHaveAttribute('tabindex')
+        const figure = screen.getByRole('img', { name: other, hidden: true })
+        expect(figure).toHaveAttribute('tabindex', '-1')
+        expect(figure).not.toHaveAttribute('data-empty-range')
+        expect(figure).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
       }
     })
   })
@@ -2809,7 +2834,9 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       // As for the X, the page waits for the chart only while its figures are on their way: its read failed, before the
       // key or after it, the chart a later read brings in (the chart's own refresh, or Try again clicked) comes with no
-      // close of its own, maybe long after, so focus stays on the page, with no ring and no scroll to the chart
+      // close of its own, maybe long after, so the close sends no focus to the chart, with no ring and no scroll. Focus
+      // a click put on a card's Try again is that card's own, which it hands to its chart as it comes in (UX, R8 answers
+      // 3, and R9 answers 2 for the charts nobody picks on)
       it.each(
         widths.flatMap(([where, width]) => [
           ['Escape, then the chart’s read fails, then its own refresh brings it in', where, width, false],
@@ -2840,14 +2867,19 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(action()).toBe('REPLACE')
           if (!failFirst) fails()
           const again = screen.getAllByRole('button', { name: 'Try again' })[0]!
+          const againCard = again.closest('.rounded-token') as HTMLElement
           seriesWire.failing = false
-          // The click puts focus on Try again, which goes as the chart comes in
+          // The click puts focus on Try again, which its card hands to its own chart as that comes in
           if (failFirst) await user.click(again)
           act(() => letSeriesIn())
           await moment(250)
           expect(drillPanel()).toBeNull()
           expect(errorsChart()).toBeInTheDocument()
-          expect(document.activeElement).toBe(document.body)
+          if (failFirst) {
+            const own = within(againCard).getByRole('img', { name: /^SLI of / })
+            expect(own).toHaveFocus()
+            expect(errorsChart().closest('.rounded-token')).not.toBe(againCard)
+          } else expect(document.activeElement).toBe(document.body)
           expect(chartFocus(focus)).toEqual([])
         },
       )
@@ -4480,6 +4512,114 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         await landed()
         expect(services).toHaveFocus()
         expect(focus).not.toHaveBeenCalled()
+      })
+
+      // UX (R9 answers 2): on the four cards whose chart nobody picks on (the SLI, Burn rate, p99 and Error budget left),
+      // the chart takes focus from a script for the card's hand-off: Try again, pressed by a key or a click, hands focus
+      // through the placeholder to the chart, with no scroll, the ring as it was. tabIndex -1, its own name, never a Tab
+      // stop. A half hand-off (the placeholder announced, then focus lost to the page as the chart comes in) no longer
+      // happens on any card. The Errors (or Slow requests) card is as it was (above)
+      describe('on the cards whose chart nobody picks on', () => {
+        type Card = { title: string; name: RegExp; latency: boolean; fail: () => void; retryReads: () => void; letIn: () => void }
+        const series = (title: string, name: RegExp, latency = false): Card => ({
+          title,
+          name,
+          latency,
+          fail: () => {
+            seriesWire.failing = true
+          },
+          // Try again's read on the wire (the placeholder) until the test lets it in
+          retryReads: () =>
+            seriesRefetch.mockImplementationOnce(() => {
+              seriesWire.failing = false
+              seriesRead('now-30d')
+            }),
+          letIn: () => letSeriesIn(),
+        })
+        const cards: Card[] = [
+          series('Availability (SLI)', /^SLI of POST \/checkout availability, /),
+          series('Burn rate', /^Burn rate of POST \/checkout availability, /),
+          series('p99 latency', /^p99 of POST \/checkout latency, /, true),
+          {
+            title: 'Error budget left',
+            name: /^Error budget left of POST \/checkout availability, 30-day window$/,
+            latency: false,
+            fail: () => {
+              burnDownWire.failing = true
+            },
+            retryReads: () =>
+              burnDownRefetch.mockImplementationOnce(() => {
+                burnDownWire.failing = false
+                burnDownWire.held = true
+                burnDownRead()
+              }),
+            letIn: () => {
+              burnDownWire.held = false
+              burnDownRead()
+            },
+          },
+        ]
+        const cardOf = (title: string) => screen.getByRole('heading', { name: title }).closest('.rounded-token') as HTMLElement
+        const presses = [
+          ['Enter', true],
+          ['a click', false],
+        ] as const
+
+        it.each(cards.flatMap(card => presses.map(([press, ring]) => [card.title, press, card, ring] as const)))(
+          '%s: Try again pressed by %s hands focus through its placeholder to the chart, the ring as it was',
+          async (_, press, card, ring) => {
+            if (card.latency) budget = { ...budget, data: { ...budget.data, slo: latencySlo } }
+            card.fail()
+            const user = userEvent.setup()
+            modelFocusVisible()
+            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            const retry = within(cardOf(card.title)).getByRole('button', { name: 'Try again' })
+            card.retryReads()
+            const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+            if (press === 'Enter') {
+              fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab' })
+              act(() => retry.focus())
+              await user.keyboard('{Enter}')
+            } else await user.click(retry)
+            const held = cardOf(card.title).querySelector<HTMLElement>('[role="img"][aria-busy="true"]') as HTMLElement
+            expect(held).toHaveFocus()
+            expect(held).toHaveAccessibleName(card.name)
+            expect(held.matches(':focus-visible')).toBe(ring)
+            act(() => card.letIn())
+            const chart = within(cardOf(card.title)).getByRole('img', { name: card.name })
+            expect(chart).toHaveFocus()
+            expect(chart.matches(':focus-visible')).toBe(ring)
+            // Its own name, outside the Tab order
+            expect(chart).toHaveAttribute('tabindex', '-1')
+            expect(chart).not.toHaveAttribute('aria-busy')
+            const told = focus.mock.calls.flatMap((call, i) => ((focus.mock.contexts[i] as Element).matches('button') ? [] : [[focus.mock.contexts[i], ...call]]))
+            expect(told).toEqual([
+              [held, { preventScroll: true, focusVisible: ring }],
+              [chart, { preventScroll: true, focusVisible: ring }],
+            ])
+          },
+        )
+
+        it.each([
+          ['an SLO of availability', false],
+          ['an SLO of latency', true],
+        ] as const)('%s: the Tab walk through the page never stops on those charts, and still stops on the one a reader picks on', async (_, latency) => {
+          if (latency) budget = { ...budget, data: { ...budget.data, slo: latencySlo } }
+          const user = userEvent.setup()
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          const others = (latency ? [/^SLI of /, /^p99 of /] : [/^SLI of /, /^Burn rate of /]).concat([/^Error budget left of /]).map(name => screen.getByRole('img', { name }))
+          for (const chart of others) {
+            expect(chart).toHaveAttribute('tabindex', '-1')
+            expect(chart).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+          }
+          const seen = new Set<Element | null>()
+          for (let i = 0; i < 60; i++) {
+            await user.tab()
+            seen.add(document.activeElement)
+          }
+          for (const chart of others) expect(seen.has(chart)).toBe(false)
+          expect(seen.has(screen.getByRole('application', { name: latency ? /^Slow requests of / : /^Errors of / }))).toBe(true)
+        })
       })
     })
   })

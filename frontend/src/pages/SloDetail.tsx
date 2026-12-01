@@ -652,7 +652,9 @@ function ChartsSection({
   // The drill-down: the buckets a reader can pick, the panel on the picked ones, and their band on every
   // chart that shares the time axis (the budget burn-down has its own)
   const badTitle = latency ? 'Slow requests' : 'Errors'
-  // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus
+  // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus. The charts
+  // nobody picks on take focus from a script (takesFocus), outside the Tab order, so their card's hand-off after Try
+  // again ends on them, never on the page (UX, R9 answers 2)
   const labels = {
     sli: `SLI of ${sloTitle(slo)}, ${range.label}`,
     burn: `Burn rate of ${sloTitle(slo)}, ${range.label}`,
@@ -866,6 +868,7 @@ function ChartsSection({
           picking={picking}
           {...common}
           label={labels.sli}
+          takesFocus
           series={[{ name: 'SLI', points: line(b => b.sli), tone: warm ? 'text-3' : 'accent', formatPoint: sliAt }]}
           target={{ value: slo.objective, label: target, labelBelow: latency }}
           formatValue={v => formatPercent(v)}
@@ -879,6 +882,7 @@ function ChartsSection({
           picking={picking}
           {...common}
           label={labels.burn}
+          takesFocus
           series={[{ name: 'Burn rate', points: line(b => b.burn_rate), tone: warm ? 'text-3' : 'accent' }]}
           lines={burnLines.map(l => ({ value: l, label: `${l}×` }))}
           formatValue={formatBurn}
@@ -931,6 +935,7 @@ function ChartsSection({
               picking={picking}
               {...common}
               label={labels.p99}
+              takesFocus
               series={[{ name: 'p99', points: line(b => b.p99_ms), tone: warm ? 'text-3' : 'accent' }]}
               formatValue={formatMs}
               yMin={0}
@@ -1000,6 +1005,7 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
       <TimeChart
         readings
         label={label}
+        takesFocus
         from={to - slo.window_days * 86_400_000}
         to={to}
         bucketMs={(query.data?.step_seconds ?? 0) * 1000}

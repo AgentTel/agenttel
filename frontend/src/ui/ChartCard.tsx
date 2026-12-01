@@ -140,7 +140,9 @@ interface ChartPlaceProps {
  * - the chart, its figures failing with no placeholder between, to Try again;
  * - Try again, pressed (a key or a click), to the placeholder, as the chart's stand-in again;
  * - the placeholder to the chart on the new range, or to Try again when the read fails again.
- * A chart that takes no focus (one nobody picks on) takes none from its placeholder either: focus is left where it fell.
+ * A chart that takes no focus takes none from its placeholder either: focus is left where it fell. So the SLO page's
+ * charts nobody picks on take focus from a script (TimeChart's takesFocus), and the hand-off never stops half way, the
+ * placeholder announced and focus then lost to the page (UX, R9 answers 2).
  *
  * Only what had focus as the draw that takes it out began hands it on: focus put on the chart by that same draw, as it
  * goes (a drill-down panel closing beside it, which sends focus back to it), isn't the chart's to keep, and falls to the

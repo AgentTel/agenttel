@@ -135,6 +135,14 @@ interface TimeChartBaseProps extends TimeChartData {
    * out, the chart draws no band and a Shift-click grows its last pick.
    */
   selection?: TimeChartSelection | null
+  /**
+   * A chart nobody picks on that takes focus from a script, never a Tab stop (tabIndex -1), with the ring the chart a
+   * reader picks on has, which shows only if a script's focus asks for it: its card hands its focus to it as it comes in,
+   * after Try again or its placeholder (ChartCard; UX, R9 answers 2), so focus never falls to the page on the way. Its
+   * name is its own, its label (or, with no data, the figure's that says so). A chart a reader picks on is a Tab stop
+   * already, and takes no notice of it.
+   */
+  takesFocus?: boolean
 }
 
 /** A chart a reader picks on says what a pick holds, in the page's words; one without onSelect only explains. */
@@ -1381,6 +1389,7 @@ export function TimeChart({
   selection,
   describeSelection,
   onPending,
+  takesFocus = false,
 }: TimeChartProps) {
   const palette = useChartPalette()
   const [figure, setFigure] = useState<HTMLElement | null>(null)
@@ -1444,16 +1453,18 @@ export function TimeChart({
   if (!option) {
     // A whole range with no data stays a figure, nothing on it to pick. On a chart a reader picks on, it's where focus
     // goes back to as a panel on it closes (Esc, the X): it takes focus from a script, outside the Tab order, its ring
-    // the one the chart has (UX, pass P retake rulings 5)
+    // the one the chart has (UX, pass P retake rulings 5). So it does on a chart that takes focus from a script, its
+    // card's hand-off
+    const focusable = !!onSelect || takesFocus
     return (
       <figure
         role="img"
         aria-label={`${label}: no data in this range`}
-        tabIndex={onSelect ? -1 : undefined}
+        tabIndex={focusable ? -1 : undefined}
         data-empty-range={onSelect ? '' : undefined}
         className={cn(
           'min-w-0',
-          onSelect && 'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+          focusable && 'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
           className,
         )}
       >
@@ -1465,14 +1476,17 @@ export function TimeChart({
   }
 
   const { band } = pick
+  // A chart nobody picks on, taking focus from a script: outside the Tab order
+  const scriptFocus = !pick.picking && takesFocus
   return (
     <figure
       ref={setFigure}
       {...pick.figureProps}
+      {...(scriptFocus ? { tabIndex: -1 } : {})}
       className={cn(
         'min-w-0',
         pick.banded && 'relative',
-        pick.picking &&
+        (pick.picking || scriptFocus) &&
           'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
         // A chart that picks says so under the pointer. ECharts sets its own cursor on the element it draws in,
         // inline, as the pointer moves: this rule wins over that

@@ -1075,6 +1075,37 @@ describe('picking a bucket or a range', () => {
     expect(band('fill')).toBeNull()
   })
 
+  // UX (R9 answers 2): a chart nobody picks on, whose card hands focus to it after Try again or its placeholder, takes
+  // focus from a script: tabIndex -1, never a Tab stop, its own name, the ring the chart a reader picks on has, shown
+  // only as a script's focus asks. With no data in its range, its figure does the same, and is no panel's to go back to
+  it('takesFocus without onSelect: takes focus from a script, outside the Tab order, with its own name and the chart’s ring', () => {
+    const { chart, live, rerender } = renderChart({ onSelect: undefined, describeSelection: undefined, takesFocus: true })
+    expect(chart).toHaveAttribute('role', 'img')
+    expect(chart).toHaveAccessibleName('Errors of POST /payments availability, last 2 hours')
+    expect(chart).toHaveAttribute('tabindex', '-1')
+    expect(chart).toHaveClass('rounded-token-sm', 'focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+    expect(chart).not.toHaveClass('cursor-pointer')
+    expect(live()).toBeNull()
+    act(() => chart.focus())
+    expect(chart).toHaveFocus()
+    // With no data in its range
+    rerender(
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: [] }]} from={FROM} to={TO} bucketMs={Q} takesFocus />
+      </ThemeProvider>,
+    )
+    const empty = screen.getByRole('img', { name: 'Errors: no data in this range' })
+    expect(empty).toHaveAttribute('tabindex', '-1')
+    expect(empty).not.toHaveAttribute('data-empty-range')
+    expect(empty).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+  })
+
+  it('takesFocus on a chart a reader picks on: still its one Tab stop', () => {
+    const { chart } = renderChart({ takesFocus: true })
+    expect(chart).toHaveAttribute('role', 'application')
+    expect(chart).toHaveAttribute('tabindex', '0')
+  })
+
   it('a click picks the bucket whose band holds the pointer, though the next one’s point is nearer', () => {
     const { chart, onSelect } = renderChart()
     click(chart, local(14, 32))
