@@ -365,15 +365,15 @@ function DockedPanel(props: FormProps) {
     // close draw one, so none here, after a click or a script's focus alike. A click on a control in it still puts focus
     // on that control. The app also puts focus back here, where a click had put it: the toasts give it back as Escape
     // leaves them (Toasts' takeEscape, and sonner's own), and a copy's fallback as it ends (copyText, Copy link with the
-    // focus left here, as Safari leaves it). So, as a target the app moves focus to, it keeps Tailwind's outline-none, a
-    // transparent outline, which forced colours draw (UX, R8 answers 8): as for the headings, it shows those readers where
-    // focus landed
+    // focus left here, as Safari leaves it). Tailwind's focus:outline-none: a transparent outline only while it has focus,
+    // which forced colours draw, so those readers see where focus landed, and nothing at all while it hasn't (UX, R9
+    // answers 3: forced colours outline what has focus, and nothing else; the unconditional outline-none drew one always)
     <aside
       ref={panel}
       aria-label={panelLabel(props)}
       tabIndex={-1}
       data-print="hide"
-      className="fixed bottom-0 right-0 top-10 z-30 flex flex-col border-l border-line bg-surface text-text outline-none"
+      className="fixed bottom-0 right-0 top-10 z-30 flex flex-col border-l border-line bg-surface text-text focus:outline-none"
       style={{ width: DRILL_PANEL_WIDTH }}
     >
       <PanelHeader {...props} onClose={dismiss} heading={heading} />
@@ -493,13 +493,14 @@ function PanelHeader({
   // Opening puts focus here: after Enter on the chart, the ring the app gives keyboard focus shows where it is. It
   // hugs the heading, 3 px under the eyebrow's last line: its 2 px fall in that gap, never across the eyebrow's
   // words. 2 px of padding each side, which the margin takes back, keep it as far off the heading's words at the sides
-  // as before; above and below them it's 2 px nearer
+  // as before; above and below them it's 2 px nearer. Without the ring (a pointer's open), Tailwind's focus:outline-none:
+  // forced colours outline it while it has focus, and nothing while it hasn't (UX, R9 answers 3)
   const title = (
     <h2
       ref={heading}
       tabIndex={-1}
       className={cn(
-        '-mx-0.5 mt-[3px] break-words rounded-token-sm px-0.5 text-base font-semibold text-text outline-none',
+        '-mx-0.5 mt-[3px] break-words rounded-token-sm px-0.5 text-base font-semibold text-text focus:outline-none',
         'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent',
       )}
     >
@@ -558,13 +559,14 @@ function useMoveAnnouncement(text: string): string {
  * panel, as a click on the rest of it puts focus on the panel itself, and the keys that scroll (Page Down, the arrows,
  * Space, End) then scroll the sections, not the page behind the panel, as they did before the panel took focus.
  * tabIndex -1, so never a Tab stop, and never the ring, as for the panel. As for the panel, the toasts give focus back
- * here as Escape leaves them, so it keeps Tailwind's outline-none, which forced colours draw (UX, R8 answers 8)
+ * here as Escape leaves them, so it has Tailwind's focus:outline-none, which forced colours draw while it has focus, and
+ * nothing while it hasn't (UX, R9 answers 3)
  */
 function PanelBody({ focusable = false, children }: { focusable?: boolean; children?: ReactNode }) {
   return (
     <div
       {...(focusable ? { tabIndex: -1 } : {})}
-      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', focusable && 'outline-none')}
+      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', focusable && 'focus:outline-none')}
     >
       {children}
     </div>

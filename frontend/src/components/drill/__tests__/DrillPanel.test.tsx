@@ -97,6 +97,24 @@ describe('DrillPanel, docked', () => {
     expect(heading).toHaveClass(...FOCUS_RING)
   })
 
+  // UX (R9 answers 3): forced colours outline what has focus, and nothing else. Tailwind's focus:outline-none draws a
+  // transparent outline only while the element has focus, which forced colours make visible; its unconditional
+  // outline-none drew one always, with focus anywhere. On the heading, the panel itself and its sections' scroller (and
+  // each section's heading, SloDrillPanel's tests), the places the app moves focus to
+  it('its heading, the panel itself and its sections’ scroller have Tailwind’s focus:outline-none, never the unconditional outline-none', () => {
+    setup()
+    const heading = screen.getByRole('heading', { level: 2 })
+    const panel = screen.getByRole('complementary')
+    const scroller = screen.getByText('The sections').parentElement as HTMLElement
+    for (const el of [heading, panel, scroller]) {
+      expect(el).toHaveClass('focus:outline-none')
+      expect(el).not.toHaveClass('outline-none')
+      expect(el).not.toHaveClass('[outline:none]')
+    }
+    // The heading's ring after a key stays as it was
+    expect(heading).toHaveClass(...FOCUS_RING)
+  })
+
   it('a range reads with its length, and the last bucket says it is in progress', () => {
     setup({ when: '12 Nov 15:15 – 16:00', length: '45 min', inProgress: true, onLater: undefined })
     // The length reads after the time, as "in progress" does, and isn't part of the panel's name
@@ -254,12 +272,11 @@ describe('DrillPanel, docked', () => {
     const scroller = screen.getByText('The sections').parentElement as HTMLElement
     for (const el of [panel, scroller]) {
       expect(el).toHaveAttribute('tabindex', '-1')
-      // Never the ring: no class draws one, whatever focus-visible says. Tailwind's outline-none, a transparent outline,
-      // which forced colours draw: the app puts focus back here (the toasts' Escape, below), so it keeps the outline those
-      // readers see where focus landed (UX, R8 answers 8). R8 had [outline:none]
-      expect(el).toHaveClass('outline-none')
-      expect(el).not.toHaveClass('[outline:none]')
-      expect(el.className).not.toMatch(/focus(-visible)?:outline/)
+      // Never the ring: no class draws one, whatever focus-visible says. Tailwind's focus:outline-none, a transparent
+      // outline while it has focus, which forced colours draw: the app puts focus back here (the toasts' Escape, below),
+      // so those readers see where focus landed (UX, R8 answers 8), and nothing while it hasn't (R9 answers 3)
+      expect(el).toHaveClass('focus:outline-none')
+      expect(el.className).not.toMatch(/focus-visible:outline/)
     }
     const seen = new Set<Element | null>()
     for (let i = 0; i < 12; i++) {
@@ -673,7 +690,7 @@ describe('DrillPanel and the toasts', () => {
 
   // UX (R8 answers 8): a target the app moves focus to keeps the forced-colours outline. The docked panel and its
   // sections' scroller are such targets: focus a click put there goes into the toasts (Alt+T, sonner's hotkey), and
-  // Escape gives it back with a script's focus(). Hence Tailwind's outline-none on both (above)
+  // Escape gives it back with a script's focus(). Hence Tailwind's focus:outline-none on both (above)
   it.each([
     ['the panel itself, after a click on its eyebrow', () => screen.getByRole('complementary')],
     ['its sections’ scroller, after a click in them', () => screen.getByText('The sections').parentElement as HTMLElement],

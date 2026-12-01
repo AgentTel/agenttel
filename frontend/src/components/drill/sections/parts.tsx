@@ -9,9 +9,13 @@ import { clickedBy, focusBack, type ClosedBy } from '../DrillPanel'
  * says it failed, with Try again, in its own place.
  */
 
-/** A section's heading, which takes focus from Try again (FailedLine), outside the Tab order. */
+/**
+ * A section's heading, which takes focus from Try again (FailedLine), outside the Tab order: the ring after a key, and
+ * Tailwind's focus:outline-none otherwise, which forced colours draw while it has focus, and nothing while it hasn't (UX,
+ * R9 answers 3)
+ */
 const SECTION_HEADING = cn(
-  '-mx-0.5 rounded-token-sm px-0.5 text-[13px] font-semibold text-text outline-none',
+  '-mx-0.5 rounded-token-sm px-0.5 text-[13px] font-semibold text-text focus:outline-none',
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent',
 )
 

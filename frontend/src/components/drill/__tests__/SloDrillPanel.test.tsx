@@ -1796,6 +1796,21 @@ describe('Try again, then what a first load would show', () => {
   const none = { total: 1812, errors: 0, bad: 0, sli: 1, burn_rate: 0, p99_ms: 180 }
   const noRequests = { total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null }
   type User = ReturnType<typeof userEvent.setup>
+
+  // UX (R9 answers 3): forced colours outline what has focus, and nothing else. Each section's heading, where Try again
+  // puts focus, has Tailwind's focus:outline-none (a transparent outline only while it has focus, which forced colours
+  // draw), never the unconditional outline-none, which they drew round it with focus anywhere; its ring after a key stays
+  it('every section’s heading has Tailwind’s focus:outline-none and the ring after a key, never the unconditional outline-none', async () => {
+    open({ from, to: from + Q })
+    await findRegion('What the agents did')
+    const titles = within(panel()).getAllByRole('heading', { level: 3 })
+    expect(titles.length).toBeGreaterThan(1)
+    for (const title of titles) {
+      expect(title).toHaveAttribute('tabindex', '-1')
+      expect(title).toHaveClass('focus:outline-none', 'focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-0', 'focus-visible:outline-accent')
+      expect(title).not.toHaveClass('outline-none')
+    }
+  })
   /** Try again in `scope`, pressed `how`; the focus() calls from then on. */
   async function tryAgain(user: User, scope: HTMLElement, how: string, index = 0) {
     const again = (await within(scope).findAllByRole('button', { name: 'Try again' }))[index]!
