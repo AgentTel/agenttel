@@ -11,8 +11,6 @@ SLO_DECISION_PROMPT from this module.
 
 from __future__ import annotations
 
-from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
-
 # Keep backward-compatible aliases from the central library.
 # Importing code can still do:
 #   from agenttel_server.agents.slo.prompts import SLO_ANALYSIS_SYSTEM
@@ -21,15 +19,6 @@ from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 # ---------------------------------------------------------------------------
 # Enhanced System Prompt
 # ---------------------------------------------------------------------------
-
-def _burn_rows() -> str:
-    """The alert table's rows for a prompt, from the one table the alerts use."""
-    return "\n".join(
-        f"- **{str(row['severity']).capitalize()}** ({row['action']}): burn_rate >= {row['burn_rate']:g}x "
-        f"over {row['long_window_hours']:g}h and {row['short_window_minutes']:g}m ({row['description']})"
-        for row in BURN_RATE_ALERT_WINDOWS
-    )
-
 
 SLO_ANALYSIS_SYSTEM = """\
 You are a senior SRE expert who designs Service Level Objectives (SLOs) \
@@ -239,9 +228,10 @@ Return ONLY the JSON array, no markdown fences or extra text.
 # ---------------------------------------------------------------------------
 
 SLO_DECISION_PROMPT = """\
-Review these proposed SLOs and current budget statuses. Make two decisions:
+Review these proposed SLOs and decide which to submit for a person to review.
 
-## Decision 1: Which proposals to submit?
+`proposals` are numbered from 0 in the order given. `existing_slos` are the SLOs already \
+set on the same services: they are there for the duplicate and consistency checks below.
 
 Evaluate each proposal against these criteria:
 - **Confidence threshold**: Reject proposals with confidence < 0.4
@@ -258,25 +248,15 @@ or volatile period — accept those.
 or degraded services, up to ~80% is acceptable if the reasoning explicitly \
 justifies it. For floor / anti-regression targets, <5% is also acceptable. \
 Reject only if the headroom seems unjustified by the reasoning.
-- **Industry alignment**: Flag proposals that are >2x tighter than industry typical \
-as potentially unrealistic
-- **Consistency**: Targets should be consistent with other SLOs on the same service
+- **Industry alignment**: A proposal >2x tighter than industry typical is potentially \
+unrealistic
+- **Consistency**: Targets should be consistent with the existing SLOs on the same service
 
-## Decision 2: Which budgets need attention?
+Return a JSON object with one field:
+- submit_proposals: array of the indexes (0-based) of the proposals to submit; \
+an empty array submits none
 
-Evaluate each budget against multi-window burn rate thresholds:
-""" + _burn_rows() + """
-- **Low** (monitor): budget_remaining < 30% but burn_rate < 1x
-
-Also flag:
-- Services with ALL SLOs burning budget simultaneously (systemic issue)
-- Budget remaining < 10% regardless of burn rate
-- Sudden burn rate changes (if previous data available)
-
-Return JSON with:
-- submit_proposals: array of indexes (0-based) of proposals to submit
-- skip_proposals: array of {{index, reason}} for proposals to skip
-- budget_alerts: array of {{slo_id, severity, reason}} for budgets needing attention
+For example: {"submit_proposals": [0, 2]}
 
 Return ONLY the JSON object, no markdown fences or extra text.
 """
@@ -311,30 +291,6 @@ If the cause reflects a new normal, recommend adjusting the target.
 SLO_ANALYSIS_SYSTEM += SLO_CORRECTION_WINDOW_GUIDANCE
 
 # ---------------------------------------------------------------------------
-# Composite SLO Guidance (appended to SLO_DECISION_PROMPT contextually)
-# ---------------------------------------------------------------------------
-
-SLO_COMPOSITE_GUIDANCE = """\
-
-## Composite SLO Recommendations
-
-When to recommend composite SLOs:
-- A service has 3+ related operations that should be evaluated together
-- Business-critical user journeys span multiple operations
-- Teams want a single "service health" number
-
-Weight guidelines:
-- Availability weight: 0.6 to 0.8 (availability matters most)
-- Latency weight: 0.2 to 0.4 (latency complements availability)
-- Weights across all children must sum to 1.0
-
-The composite budget is: sum(weight_i * budget_remaining_i).
-The worst-child metric catches individual SLO failures that weighted average might mask.
-"""
-
-SLO_DECISION_PROMPT += SLO_COMPOSITE_GUIDANCE
-
-# ---------------------------------------------------------------------------
 # Target Adjustment Prompt
 # ---------------------------------------------------------------------------
 
@@ -364,6 +320,5 @@ __all__ = [
     "SLO_DECISION_PROMPT",
     "SLO_PROPOSAL_FEW_SHOT",
     "SLO_CORRECTION_WINDOW_GUIDANCE",
-    "SLO_COMPOSITE_GUIDANCE",
     "SLO_TARGET_ADJUSTMENT_PROMPT",
 ]

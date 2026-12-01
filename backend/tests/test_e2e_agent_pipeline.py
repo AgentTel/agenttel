@@ -150,8 +150,6 @@ async def test_slo_agent_e2e_full_cycle():
         # -- decide (mocked LLM) --
         llm_decision = {
             "submit_proposals": [0],
-            "skip_proposals": [],
-            "budget_alerts": [],
         }
         mock_llm2 = AsyncMock()
         mock_llm2.analyze = AsyncMock(return_value=_make_llm_response(llm_decision))
@@ -460,8 +458,6 @@ async def test_slo_run_cycle_e2e():
         ]
         llm_decision = {
             "submit_proposals": [0],
-            "skip_proposals": [],
-            "budget_alerts": [],
         }
 
         mock_llm = AsyncMock()

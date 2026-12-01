@@ -185,6 +185,18 @@ def _waiting_stamp(service: object, operation: object) -> str:
     return f"waiting_proposal_{service}_{operation}"
 
 
+def _answer_key(proposal: Mapping[str, object]) -> str:
+    """Where the LLM's last answer on submitting a proposal is kept: one per operation and type."""
+    return f"llm_submit_answer_{proposal.get('service')}_{proposal.get('operation')}_{_slo_type(proposal.get('type')).value}"
+
+
+def _answered_on(proposal: Mapping[str, object]) -> dict[str, object]:
+    """What an answer on submitting a proposal holds for: the target, whether it's provisional, and its
+    risk. Its reasoning's words and the hours behind it change from one look to the next and leave the
+    question the same; a new target, a first full day or a new risk make it a new one."""
+    return {"target": proposal.get("target"), "provisional": proposal.get("provisional"), "risk": proposal.get("risk")}
+
+
 async def _held_subjects(
     existing: Iterable[SloDefinition] | None = None, removed: set[tuple[str, str, str]] | None = None,
 ) -> set[tuple[str, str, str]]:
@@ -1125,7 +1137,8 @@ class SloAgent(BaseAgent):
             return None
 
     def _looked_at_before(self, entry: Mapping[str, object], slo_type: str) -> bool:
-        """It was skipped, or the LLM has been asked about this type and answered nothing for it."""
+        """It was skipped, or the LLM has been asked about this type and answered nothing for it, or
+        turned its proposal down when asked which to submit (``_proposals_to_submit``)."""
         return bool(
             self.cadence_stamp(_skip_stamp(entry["service"], entry["operation"]))
             or self.cadence_stamp(_unanswered_stamp(entry["service"], entry["operation"], slo_type))
@@ -1279,13 +1292,15 @@ class SloAgent(BaseAgent):
         return proposals
 
     # ------------------------------------------------------------------
-    # decide: LLM evaluates proposals + burn rate alerting
+    # decide: the LLM picks the proposals to submit; the rest is the budgets'
     # ------------------------------------------------------------------
 
     async def decide(self, analysis: dict[str, object]) -> list[AgentAction]:
-        """Use LLM to evaluate proposals and check budget alerts.
+        """Turn an analysis into actions, one sub-method per kind.
 
-        Dispatches to sub-methods for each action category.
+        The LLM is asked only which proposals to submit, and only when there are some
+        (``_proposals_to_submit``). Burn alerts, re-checks, target adjustments, incident
+        correlations and the report come from the analysis alone.
         """
         proposals = analysis.get("proposals", [])
         budgets = analysis.get("budgets", [])
@@ -1294,33 +1309,18 @@ class SloAgent(BaseAgent):
             proposals = []
         if not isinstance(budgets, list):
             budgets = []
+        existing: list[SloDefinition] = []
         if proposals:
             # An analysis can be a cached one: since it was made, a person may have turned one down, or
             # it may already have been proposed.
-            held = await _held_subjects()
+            existing = await storage.list_slos()
+            held = await _held_subjects(existing)
             proposals = [
                 p for p in proposals
                 if (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value) not in held
             ]
 
-        # --- LLM decision on proposals and budget alerts ---
-        # (Target adjustments and incident correlations below don't depend on
-        # either, so an SLO with no budget this run can still get them.)
-        submit_indexes: set[int] = set(range(len(proposals)))
-
-        if proposals or budgets:
-            try:
-                llm = get_provider_for_scope("background")
-                response = await llm.analyze(
-                    system_prompt=SLO_ANALYSIS_SYSTEM,
-                    data={"proposals": proposals, "budgets": budgets},
-                    question=SLO_DECISION_PROMPT,
-                )
-                validated = parse_and_validate(response.content, SloDecideResponse)
-                if validated:
-                    submit_indexes = set(validated.submit_proposals)
-            except Exception as e:
-                log_llm_fallback(logger, "LLM decision failed, submitting all proposals", e)
+        submit_indexes = await self._proposals_to_submit(proposals, existing)
 
         await self._end_proposal_episodes()
         actions: list[AgentAction] = []
@@ -1344,6 +1344,73 @@ class SloAgent(BaseAgent):
         )
         actions.extend(await self._decide_compliance_report(budgets))
         return actions
+
+    async def _proposals_to_submit(
+        self, proposals: list[dict[str, object]], existing: Iterable[SloDefinition],
+    ) -> set[int]:
+        """The indexes of the proposals to submit, as the LLM answers, beside the SLOs already set on
+        their services. With no proposals it isn't asked.
+
+        An answer is kept per operation and type with what it holds for (``_answered_on``): a proposal
+        shown again unchanged, from a cached analysis or the hourly look, gets the same answer without
+        asking. One the LLM turns down also counts, for reason(), as a type it answered nothing for
+        (``_note_unanswered``): it isn't asked to propose it again, and the heuristics look at it hourly.
+
+            proposals ──▶ kept answer for each, where it holds
+                      ──▶ the rest asked about, if any ──▶ answer kept ──▶ submit what it chose
+            no answer it can read ──▶ submit every one asked about, keep nothing
+        """
+        submit: set[int] = set()
+        asking: list[int] = []
+        for i, proposal in enumerate(proposals):
+            kept = self.memory.get(_answer_key(proposal))
+            if isinstance(kept, dict) and {k: kept.get(k) for k in _answered_on(proposal)} == _answered_on(proposal):
+                if kept.get("submit"):
+                    submit.add(i)
+            else:
+                asking.append(i)
+        if not asking:
+            return submit
+
+        asked = [proposals[i] for i in asking]
+        services = {p.get("service") for p in asked}
+        validated: SloDecideResponse | None = None
+        try:
+            llm = get_provider_for_scope("background")
+            response = await llm.analyze(
+                system_prompt=SLO_ANALYSIS_SYSTEM,
+                data={
+                    "proposals": asked,
+                    # For the prompt's duplicate and consistency checks: the SLOs on the same services.
+                    "existing_slos": [
+                        {
+                            "service": s.service_name,
+                            "operation": s.operation_name,
+                            "type": s.slo_type.value,
+                            "target": s.target,
+                            "objective": s.objective,
+                        }
+                        for s in existing if s.service_name in services
+                    ],
+                },
+                question=SLO_DECISION_PROMPT,
+            )
+            validated = parse_and_validate(response.content, SloDecideResponse)
+        except Exception as e:
+            log_llm_fallback(logger, "LLM decision failed, submitting all proposals", e)
+        if validated is None:
+            return submit | set(asking)
+
+        chosen = {asking[i] for i in validated.submit_proposals if i < len(asking)}
+        now = datetime.now(timezone.utc)
+        for i in asking:
+            proposal = proposals[i]
+            await self.memory.set(_answer_key(proposal), {**_answered_on(proposal), "submit": i in chosen})
+            if i not in chosen:
+                slo_type = _slo_type(proposal.get("type")).value
+                stamp = _unanswered_stamp(proposal.get("service"), proposal.get("operation"), slo_type)
+                await self.memory.set(self.cadence_key(stamp), now.isoformat())
+        return submit | chosen
 
     # -- decide sub-methods ------------------------------------------------
 

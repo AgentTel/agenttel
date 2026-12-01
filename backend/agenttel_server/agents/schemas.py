@@ -58,10 +58,12 @@ class SloDecideResponse(BaseModel):
 
     The LLM returns which proposal indexes to submit (auto-approve). An index is
     never negative: one that is fails validation, as any answer the agent can't
-    read does.
+    read does. ``submit_proposals`` is required, as ``SloReasonResponse.proposals``
+    is: an object without it holds no answer, so the agent submits every proposal
+    and keeps no answer, where a default would read as turning them all down.
     """
 
-    submit_proposals: list[NonNegativeInt] = Field(default_factory=list)
+    submit_proposals: list[NonNegativeInt]
 
 
 # ---------------------------------------------------------------------------
