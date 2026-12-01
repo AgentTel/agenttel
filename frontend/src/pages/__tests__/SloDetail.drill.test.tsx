@@ -1927,7 +1927,14 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      it.each(laterInputs.flatMap(([input, fire]) => closes.map(([how]) => [how, input, fire] as const)))(
+      // A pointer pressed in that gap is moving on too, on the chart itself as anywhere (UX, R9 answers 4a): focus stays
+      // where the press put it, falls to the page with the chart, and nothing moves it afterwards
+      const gapInputs: [string, () => void][] = [
+        ...laterInputs,
+        ['a pointer pressed on the chart', () => fireEvent.pointerDown(errorsChart(), { pointerType: 'mouse', button: 0 })],
+      ]
+
+      it.each(gapInputs.flatMap(([input, fire]) => closes.map(([how]) => [how, input, fire] as const)))(
         'the top bar’s range, then %s, docked, then %s before the chart gives way: the placeholder takes no focus, and nothing moves once the chart is in',
         async (how, _, fire) => {
           renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
@@ -2582,6 +2589,29 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           await waitFor(() => expect(scrolled).toHaveBeenCalled())
           expect(scrolled.mock.contexts.at(-1)).toBe(card)
+        },
+      )
+
+      // The sheet is a dialog: drawn again, it takes focus on its heading whatever the person did meanwhile, or focus would
+      // sit behind a page the dialog makes inert (UX, R9 answers 4c). Only Escape meanwhile changes anything for it
+      it.each([
+        ['the wheel', () => fireEvent.wheel(document.body, { deltaY: -120 })],
+        ['a pointer pressed on the page', () => fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 })],
+        ['a key', () => fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp' })],
+      ] as [string, () => void][])(
+        'the top bar’s range drawn with the sheet open, then %s before the figures are in: the sheet comes back with focus on its heading',
+        async (_, input) => {
+          viewport = 900
+          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          pickWithKeys(4)
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          seriesWire.held = 'now-12h'
+          act(() => setRange('now-12h', 'now'))
+          expect(drillPanel()).toBeNull()
+          act(() => input())
+          act(() => letSeriesIn())
+          await waitFor(() => expect(screen.getByRole('dialog', { name: /^Errors, / })).toBeInTheDocument())
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
         },
       )
 
