@@ -68,6 +68,7 @@ import {
   StatusPill,
   TimeChart,
   timeChartName,
+  useChartRead,
   type ChartPoint,
   type StatusBarSegment,
   type TimeChartDeploy,
@@ -633,8 +634,10 @@ function ChartsSection({
     deploys,
     height: 190,
   }
-  // error stays set after a failed refresh with the last figures still held: keep drawing those
-  const state = { loading: query.isLoading, error: query.data ? null : query.error, onRetry: () => void query.refetch() }
+  // What the four cards on this read show: a refresh nobody asked for keeps a failed state on screen, and the placeholder
+  // shows only on a first load and on the person's own Try again (useChartRead; UX, R9 answers 5). A failed refresh with
+  // the last figures still held keeps drawing those
+  const state = useChartRead(query)
 
   const slis = measured.flatMap(b => (b.sli == null ? [] : [b.sli]))
   // The SLI chart's tooltip reads a bucket's SLI from its counts, rounded once, as the drill-down's figure for the
@@ -987,6 +990,8 @@ function ChartsSection({
 /** The budget as of each step: always the SLO's own window, whatever the top bar says. */
 function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | null; warm: boolean }) {
   const query = useSloBudgetHistory(slo.id)
+  // As for the charts on the page's range (useChartRead): its own minute refetch keeps a failed state on screen
+  const read = useChartRead(query)
   const now = new Date()
   const points = query.data?.points ?? []
   const last = points[points.length - 1]
@@ -997,9 +1002,7 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
     <ChartCard
       title="Error budget left"
       description={`always the ${slo.window_days}-day SLO window${note ? ` · ${note}` : ''}`}
-      loading={query.isLoading}
-      error={query.data ? null : query.error}
-      onRetry={() => void query.refetch()}
+      {...read}
       label={timeChartName(label, false)}
     >
       <TimeChart

@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { modelFocusVisible } from '@/test/focusVisible'
-import { ChartCard } from '../ChartCard'
+import { ChartCard, useChartRead } from '../ChartCard'
 
 const chart = <div data-testid="chart" />
 
@@ -482,5 +483,168 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
   it('has the design system’s ring on Try again, never the browser’s own', () => {
     render(<Page holds="failed" />)
     expect(retry()).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+  })
+})
+
+// UX (R9 answers 5): a refresh nobody asked for (the page's 30 s refetch, a window-focus refetch, any background read)
+// keeps the failed state and Try again on screen; the placeholder shows only on a first load and on the person's own Try
+// again. If such a refresh succeeds, the chart takes Try again's place and its focus, in place, the ring as it was (R8
+// answers 3); if it fails again, nothing changes on screen and focus doesn't move. The card with its read as the pages
+// give it one (useChartRead), on a real query
+describe('ChartCard with its read: a refresh nobody asked for', () => {
+  const NAME = 'SLI of POST /checkout availability, Last 24 hours'
+  /** The card's query: each read waits on the wire until the test answers it. */
+  function setup() {
+    const reads: { resolve: (v: string) => void; reject: (e: Error) => void }[] = []
+    const fn = vi.fn(() => new Promise<string>((resolve, reject) => reads.push({ resolve, reject })))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    function Read({ range }: { range: string }) {
+      const query = useQuery({ queryKey: ['series', range], queryFn: fn })
+      const read = useChartRead(query)
+      return (
+        <>
+          <button type="button">Elsewhere</button>
+          <ChartCard title="Availability (SLI)" description="15 min buckets" label={NAME} {...read}>
+            <figure role="img" aria-label={NAME} tabIndex={-1} />
+          </ChartCard>
+        </>
+      )
+    }
+    const page = (range: string) => (
+      <QueryClientProvider client={client}>
+        <Read range={range} />
+      </QueryClientProvider>
+    )
+    const utils = render(page('24h'))
+    const answer = async (how: 'fails' | 'in') => {
+      await waitFor(() => expect(reads.length).toBeGreaterThan(0))
+      const read = reads.shift()!
+      await act(async () => {
+        if (how === 'fails') read.reject(new Error('Server error'))
+        else read.resolve('figures')
+        // The query tells its observers a moment later
+        await new Promise(resolve => setTimeout(resolve, 5))
+      })
+    }
+    /** A read nobody asked for: the page's own refetch, as its 30 s interval or a window's focus makes one. */
+    const refresh = () =>
+      act(async () => {
+        void client.refetchQueries({ queryKey: ['series'] })
+        await new Promise(resolve => setTimeout(resolve, 5))
+      })
+    return { ...utils, fn, reads, answer, refresh, range: (r: string) => utils.rerender(page(r)) }
+  }
+  const placeholder = () => document.querySelector<HTMLElement>('[aria-busy="true"]')
+  const retry = () => screen.getByRole('button', { name: 'Try again' })
+  const theChart = () => screen.getByRole('img', { name: NAME })
+  const told = (spy: { mock: { calls: unknown[][]; contexts: unknown[] } }) => spy.mock.calls.map((args, i) => [spy.mock.contexts[i], ...args])
+
+  it('a first load shows the placeholder; failed, the card says so with Try again', async () => {
+    const { answer } = setup()
+    expect(placeholder()).not.toBeNull()
+    await answer('fails')
+    expect(placeholder()).toBeNull()
+    expect(screen.getByText(/Couldn't load this chart\. Server error/)).toBeInTheDocument()
+    expect(retry()).toBeInTheDocument()
+  })
+
+  it('failed, focus on Try again: a refresh nobody asked for keeps the failed state and Try again on screen, and failing again moves nothing', async () => {
+    const { answer, refresh, fn } = setup()
+    await answer('fails')
+    const button = retry()
+    act(() => button.focus())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    for (let i = 0; i < 3; i++) {
+      await refresh()
+      expect(fn).toHaveBeenCalledTimes(2 + i)
+      // On its way: no placeholder, the same Try again, with focus
+      expect(placeholder()).toBeNull()
+      expect(retry()).toBe(button)
+      expect(button).toHaveFocus()
+      expect(screen.getByText(/Couldn't load this chart\. Server error/)).toBeInTheDocument()
+      await answer('fails')
+      expect(retry()).toBe(button)
+      expect(button).toHaveFocus()
+    }
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a key', true],
+    ['the mouse', false],
+  ] as const)('focus on Try again by %s, a refresh nobody asked for succeeding: the chart takes its place and its focus, in place, the ring as it was', async (by, ring) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const { answer, refresh } = setup()
+    await answer('fails')
+    if (by === 'a key') {
+      fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab' })
+      act(() => retry().focus())
+    } else {
+      // A press that gives the button focus and lets go off it, so nothing is clicked
+      await user.pointer({ keys: '[MouseLeft>]', target: retry() })
+      expect(retry()).toHaveFocus()
+    }
+    await refresh()
+    expect(placeholder()).toBeNull()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await answer('in')
+    expect(theChart()).toHaveFocus()
+    expect(theChart().matches(':focus-visible')).toBe(ring)
+    expect(told(focus)).toEqual([[theChart(), { preventScroll: true, focusVisible: ring }]])
+  })
+
+  it('focus elsewhere, a refresh nobody asked for succeeding: the chart comes in, and focus stays where it is', async () => {
+    const { answer, refresh } = setup()
+    await answer('fails')
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    act(() => elsewhere.focus())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await refresh()
+    await answer('in')
+    expect(theChart()).toBeInTheDocument()
+    expect(elsewhere).toHaveFocus()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['as it fails', false],
+    ['with a refresh nobody asked for on its way', true],
+  ] as const)('the person’s own Try again, %s: the placeholder, which holds focus, then the chart', async (_, refreshing) => {
+    const user = userEvent.setup()
+    const { answer, refresh } = setup()
+    await answer('fails')
+    if (refreshing) await refresh()
+    expect(placeholder()).toBeNull()
+    await user.click(retry())
+    const held = placeholder() as HTMLElement
+    expect(held).not.toBeNull()
+    expect(held).toHaveFocus()
+    await answer('in')
+    expect(theChart()).toHaveFocus()
+  })
+
+  it('the person’s own Try again failing again: Try again back from the placeholder, with focus', async () => {
+    const user = userEvent.setup()
+    const { answer } = setup()
+    await answer('fails')
+    await user.click(retry())
+    expect(placeholder()).toHaveFocus()
+    await answer('fails')
+    expect(placeholder()).toBeNull()
+    expect(retry()).toHaveFocus()
+  })
+
+  it('another range read after a failure is a first load: the placeholder; and a range read again once figures came in, too', async () => {
+    const { answer, range } = setup()
+    await answer('fails')
+    range('12h')
+    expect(placeholder()).not.toBeNull()
+    await answer('in')
+    expect(theChart()).toBeInTheDocument()
+    // Back to the range whose read failed: its query kept that failure, but the card has had figures since
+    range('24h')
+    expect(placeholder()).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 })

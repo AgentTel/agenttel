@@ -90,7 +90,8 @@ const seriesRefetch = vi.fn()
 // A test can hold back the series of a range, by its from, as a read still on the wire: the chart's card shows its
 // placeholder until the test lets it in. Or have the series come in again, the same figures: the page draws again.
 // Or have every read fail
-const seriesWire = { held: null as string | null, failing: false, empty: false, reads: 0, listeners: new Set<() => void>() }
+// Or, real, have the page read its series through the app's own query, from api.getSloSeries, with its 30 s refetch
+const seriesWire = { held: null as string | null, failing: false, empty: false, real: false, reads: 0, listeners: new Set<() => void>() }
 function seriesRead(held: string | null) {
   seriesWire.held = held
   seriesWire.reads++
@@ -107,7 +108,9 @@ function burnDownRead() {
 }
 let drillApi: ApiStub
 
-vi.mock('@/hooks/useSlos', () => ({
+vi.mock('@/hooks/useSlos', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/hooks/useSlos')>()
+  return {
   useSloBudget: (id: string) => {
     useSyncExternalStore(
       listener => {
@@ -120,8 +123,10 @@ vi.mock('@/hooks/useSlos', () => ({
   },
   useSloStatusHistory: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
   useSloStatusHistoryInRange: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
-  useSloSeries: (_id: string, range: { from: string }, options?: { frozen?: boolean }) => {
+  useSloSeries: (id: string, range: { from: string; to: string }, options?: { frozen?: boolean }) => {
     seriesAsked(options)
+    // The app's own query, its SLO's id left out (so it reads nothing) unless the test asks for the real read
+    const real = actual.useSloSeries(seriesWire.real ? id : '', range, options)
     useSyncExternalStore(
       listener => {
         seriesWire.listeners.add(listener)
@@ -129,6 +134,7 @@ vi.mock('@/hooks/useSlos', () => ({
       },
       () => seriesWire.reads,
     )
+    if (seriesWire.real) return real
     const { held } = seriesWire
     if (seriesWire.failing) return { data: undefined, isLoading: false, error: new Error('Server error'), refetch: seriesRefetch, dataUpdatedAt: 0 }
     if (held != null && held === range.from) return { data: undefined, isLoading: true, error: null, refetch: seriesRefetch, dataUpdatedAt: 0 }
@@ -162,7 +168,8 @@ vi.mock('@/hooks/useSlos', () => ({
       refetch: burnDownRefetch,
     }
   },
-}))
+  }
+})
 vi.mock('@/hooks/useSloAgent', () => ({
   useEditSloTarget: () => ({ mutate: vi.fn(), isPending: false }),
   useSloCorrectionWindows: () => ({ data: [] }),
@@ -322,6 +329,7 @@ beforeEach(() => {
   seriesWire.held = null
   seriesWire.failing = false
   seriesWire.empty = false
+  seriesWire.real = false
   burnDownWire.held = false
   burnDownWire.failing = false
   burnDownRefetch.mockReset()
@@ -4512,6 +4520,80 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         await landed()
         expect(services).toHaveFocus()
         expect(focus).not.toHaveBeenCalled()
+      })
+
+      // UX (R9 answers 5): a refresh nobody asked for keeps the failed state and Try again on screen, so a card whose read
+      // keeps failing doesn't blink to loading every 30 s, and focus on Try again stays there: the page's own refetch, with
+      // nobody touching anything, moves no focus. If it succeeds, the chart takes Try again's place and its focus, in place,
+      // the ring as it was. The page's real read of its series (useSloSeries, its 30 s refetch), from api.getSloSeries
+      describe('the page’s 30 s refetch, nobody touching anything', () => {
+        /** The page on its series' real read, each read waiting on the wire until the test answers it. */
+        async function failingPage() {
+          vi.useFakeTimers({ now: AS_OF, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+          seriesWire.real = true
+          const answers: { fail: () => void; ok: () => void }[] = []
+          const getSeries = vi.spyOn(api, 'getSloSeries').mockImplementation(
+            () => new Promise((resolve, reject) => answers.push({ fail: () => reject(new Error('Server error')), ok: () => resolve(series) })),
+          )
+          renderPage()
+          const answer = async (how: 'fail' | 'ok') => {
+            await act(() => vi.advanceTimersByTimeAsync(10))
+            const next = answers.shift()
+            expect(next).toBeDefined()
+            await act(async () => {
+              if (how === 'fail') next!.fail()
+              else next!.ok()
+              await vi.advanceTimersByTimeAsync(10)
+            })
+          }
+          await answer('fail')
+          return { getSeries, answer }
+        }
+        const cardOf = (title: string) => screen.getByRole('heading', { name: title }).closest('.rounded-token') as HTMLElement
+        // The placeholders in the cards on the series' read
+        const busy = () => ['Availability (SLI)', 'Burn rate', 'Errors'].filter(title => cardOf(title).querySelector('[aria-busy="true"]')).length
+
+        it.each([['Errors'], ['Availability (SLI)']])(
+          'its read failing, focus on the %s card’s Try again: each refetch keeps the failed state and Try again, and no focus() is called',
+          async title => {
+            const { getSeries, answer } = await failingPage()
+            const retry = within(cardOf(title)).getByRole('button', { name: 'Try again' })
+            act(() => retry.focus())
+            const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+            for (let i = 1; i <= 3; i++) {
+              // The refetch on its way: still failed, the same Try again, with focus
+              await act(() => vi.advanceTimersByTimeAsync(30_000))
+              expect(getSeries).toHaveBeenCalledTimes(1 + i)
+              expect(busy()).toBe(0)
+              expect(within(cardOf(title)).getByRole('button', { name: 'Try again' })).toBe(retry)
+              expect(retry).toHaveFocus()
+              // And failing again
+              await answer('fail')
+              expect(busy()).toBe(0)
+              expect(retry).toHaveFocus()
+            }
+            expect(focus).not.toHaveBeenCalled()
+          },
+        )
+
+        it.each([
+          ['Errors', /^Errors of /, 'application'],
+          ['Availability (SLI)', /^SLI of /, 'img'],
+        ] as const)('its read failing, focus on the %s card’s Try again by a key, then a refetch brings the chart in: it takes Try again’s focus, in place, with the ring', async (title, name, role) => {
+          const { answer } = await failingPage()
+          modelFocusVisible()
+          fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab' })
+          act(() => within(cardOf(title)).getByRole('button', { name: 'Try again' }).focus())
+          await act(() => vi.advanceTimersByTimeAsync(30_000))
+          expect(busy()).toBe(0)
+          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          await answer('ok')
+          const chart = within(cardOf(title)).getByRole(role, { name })
+          expect(chart).toHaveFocus()
+          expect(chart.matches(':focus-visible')).toBe(true)
+          expect(focus.mock.contexts).toEqual([chart])
+          expect(focus.mock.calls).toEqual([[{ preventScroll: true, focusVisible: true }]])
+        })
       })
 
       // UX (R9 answers 2): on the four cards whose chart nobody picks on (the SLI, Burn rate, p99 and Error budget left),

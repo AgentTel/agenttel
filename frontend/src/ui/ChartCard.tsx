@@ -1,4 +1,4 @@
-import { Component, createRef, forwardRef, useCallback, useRef, type ReactNode } from 'react'
+import { Component, createRef, forwardRef, useCallback, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { Card, SectionHeader } from './Card'
 
@@ -31,6 +31,60 @@ export interface ChartCardProps {
   focusLetGo?: () => boolean
   className?: string
   children: ReactNode
+}
+
+/** What a ChartCard shows of its chart's read: loading, error and onRetry, as its props have them. */
+export interface ChartRead {
+  loading: boolean
+  error: Error | null
+  onRetry: () => void
+}
+
+/**
+ * The parts of a chart's read (a TanStack query's result) that decide what its card shows. errorUpdatedAt says which
+ * failure the query last had: kept as a read on the same query starts again, never on another query's (another range).
+ */
+export interface ChartQuery {
+  data: unknown
+  error: Error | null
+  isLoading: boolean
+  errorUpdatedAt?: number
+  refetch: () => unknown
+}
+
+/**
+ * What a chart's card shows of its read. A refresh nobody asked for (the page's 30 s refetch, a window-focus refetch,
+ * any background read) keeps the failed state and Try again on screen, as they were, whatever it does: the placeholder
+ * shows only on a first load and on the person's own Try again (UX, R9 answers 5). So a card whose read keeps failing
+ * doesn't blink to loading every 30 s, and nothing it held moves: if such a refresh fails again, nothing changes on
+ * screen and focus stays where it is; if it succeeds, the chart takes Try again's place, and its focus, in place
+ * (ChartCard; UX, R8 answers 3). A read with no figures yet for the query in hand (the page's first, or another range's)
+ * is a first load. A failed refresh with the last figures still held keeps drawing those.
+ */
+export function useChartRead(read: ChartQuery): ChartRead {
+  // The person's own Try again, from its press until the read it asked for is done
+  const [asked, setAsked] = useState(false)
+  // The failed state on screen: its error, and which failure of the query that was
+  const [failed, setFailed] = useState<{ error: Error; at: number | undefined } | null>(null)
+  const error = read.data !== undefined ? null : read.error
+  // A failure not on screen yet: another one (errorUpdatedAt), or another message
+  if (error != null && (failed == null || failed.at !== read.errorUpdatedAt || failed.error.message !== error.message)) {
+    setFailed({ error, at: read.errorUpdatedAt })
+  }
+  // Figures in: done with that failure, so a range read again later, that query's failure kept, loads as a first load
+  if (read.data !== undefined && failed != null) setFailed(null)
+  if (asked && !read.isLoading) setAsked(false)
+  // A read on its way again for the query whose failure is on screen, nobody having asked: keep that on screen
+  const unasked = read.isLoading && error == null && !asked && failed != null && failed.at === read.errorUpdatedAt
+  const { refetch } = read
+  return {
+    loading: read.isLoading && !unasked,
+    error: error ?? (unasked ? failed.error : null),
+    onRetry: () => {
+      setAsked(true)
+      void refetch()
+    },
+  }
 }
 
 /** A titled card holding one chart: the chart once its data is in, a placeholder until then, or why it isn't there. */
