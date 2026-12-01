@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -377,7 +378,9 @@ function DockedPanel(props: FormProps) {
       style={{ width: DRILL_PANEL_WIDTH }}
     >
       <PanelHeader {...props} onClose={dismiss} heading={heading} />
-      <PanelBody focusable>{props.children}</PanelBody>
+      <PanelBody heading={heading}>
+        {props.children}
+      </PanelBody>
       <PanelFooter {...props} />
     </aside>
   )
@@ -455,7 +458,7 @@ function SheetPanel(props: FormProps) {
             <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 rounded-sm bg-line-strong" />
             <PanelHeader {...props} onClose={closeBy} heading={heading} sheet />
           </div>
-          <PanelBody>{props.children}</PanelBody>
+          <PanelBody heading={heading}>{props.children}</PanelBody>
           <SheetFooter {...props} />
         </RadixDialog.Content>
       </RadixDialog.Portal>
@@ -494,10 +497,14 @@ function PanelHeader({
   // hugs the heading, 3 px under the eyebrow's last line: its 2 px fall in that gap, never across the eyebrow's
   // words. 2 px of padding each side, which the margin takes back, keep it as far off the heading's words at the sides
   // as before; above and below them it's 2 px nearer. Without the ring (a pointer's open), Tailwind's focus:outline-none:
-  // forced colours outline it while it has focus, and nothing while it hasn't (UX, R9 answers 3)
+  // forced colours outline it while it has focus, and nothing while it hasn't (UX, R9 answers 3). Its id names the
+  // sections' scroller while that's a Tab stop (PanelBody); the sheet's is the dialog's own, for its title
+  const id = useId()
   const title = (
     <h2
       ref={heading}
+      // Not even undefined for the sheet: the dialog's title gives it its own
+      {...(sheet ? {} : { id })}
       tabIndex={-1}
       className={cn(
         '-mx-0.5 mt-[3px] break-words rounded-token-sm px-0.5 text-base font-semibold text-text focus:outline-none',
@@ -554,19 +561,86 @@ function useMoveAnnouncement(text: string): string {
   return moved ? text : ''
 }
 
+/** What a person can Tab to: a control, or anything with a tabindex, which counts once it's 0 or more. */
+const TAB_STOPS = 'a[href], area[href], button, input, select, textarea, iframe, summary, [tabindex], [contenteditable]'
+
+/** Whether `el` holds anything a person can Tab to: a control that isn't disabled, or a tabindex of 0 or more. */
+function holdsTabStop(el: HTMLElement): boolean {
+  return Array.from(el.querySelectorAll<HTMLElement>(TAB_STOPS)).some(
+    c => c.tabIndex >= 0 && !(c as HTMLElement & { disabled?: boolean }).disabled && !c.closest('[inert]'),
+  )
+}
+
 /**
- * The sections, which scroll. `focusable`, in the docked panel: a click on their plain text puts focus here, in the
- * panel, as a click on the rest of it puts focus on the panel itself, and the keys that scroll (Page Down, the arrows,
- * Space, End) then scroll the sections, not the page behind the panel, as they did before the panel took focus.
- * tabIndex -1, so never a Tab stop, and never the ring, as for the panel. As for the panel, the toasts give focus back
- * here as Escape leaves them, so it has Tailwind's focus:outline-none, which forced colours draw while it has focus, and
- * nothing while it hasn't (UX, R9 answers 3)
+ * Whether the sections' scroller is a Tab stop now, and the id of what names it then (the panel's heading): only while it
+ * scrolls, its sections taller than its box, with nothing in them a person can Tab to (long agents' and What changed
+ * rows, and no request links). Chromium applies that rule to a scroller itself; Firefox makes one with no tabindex a Tab
+ * stop whatever it holds, and WebKit never does. Made explicit, every engine gets it, and the tabIndex -1 the scroller
+ * has otherwise (PanelBody) doesn't take the stop away (UX, R9 answers 1). Never while it doesn't scroll, or while it holds a control, the way in that's there already (Principle 5). Read
+ * again as its size or its content changes, not only as it's drawn: the sections' reads coming in, a row wrapping as
+ * the window narrows.
  */
-function PanelBody({ focusable = false, children }: { focusable?: boolean; children?: ReactNode }) {
+function useScrollerTabStop(scroller: RefObject<HTMLElement>, heading: RefObject<HTMLElement>): string | null {
+  const [named, setNamed] = useState<string | null>(null)
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const read = () => setNamed(el.scrollHeight > el.clientHeight && !holdsTabStop(el) ? (heading.current?.id ?? '') : null)
+    read()
+    // Its own box, and each section's: a section's rows wrapping, or its height changing as nothing in the page moves
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
+    const watchSizes = () => {
+      if (!sizes) return
+      sizes.disconnect()
+      sizes.observe(el)
+      for (const child of Array.from(el.children)) sizes.observe(child)
+    }
+    watchSizes()
+    // What it holds: rows and links coming in or going, a control turned on or off. Not its own tabindex, which this sets
+    const content =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(records => {
+            if (records.every(r => r.type === 'attributes' && r.target === el)) return
+            watchSizes()
+            read()
+          })
+    content?.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'tabindex', 'disabled', 'contenteditable', 'inert'] })
+    return () => {
+      sizes?.disconnect()
+      content?.disconnect()
+    }
+  }, [scroller, heading])
+  return named
+}
+
+/**
+ * The scroller's ring while it's a Tab stop: the design system's, 2 px of the accent, drawn 2 px inside its edges, as
+ * the request rows in it have theirs: the scroller's edges are the panel's and, on the right, the window's, where a ring
+ * outside them would be cut off.
+ */
+const SCROLLER_RING = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent'
+
+/**
+ * The sections, which scroll. While they scroll with nothing in them a person can Tab to, the scroller is a Tab stop of
+ * its own, so the keys reach what's below: tabIndex 0, a group named by the panel's heading, with the design system's
+ * ring after a key (useScrollerTabStop). Otherwise tabIndex -1, docked and as a sheet alike: never a Tab stop and never
+ * the ring, as for the panel. With no tabindex, Firefox makes a scroller a Tab stop of its own even with links in it, a
+ * stop with no name before the first of them (UX, R9 answers 1: never while it holds a control). A click on their plain
+ * text puts focus here, in the panel, as a click on the rest of the docked panel puts focus on the panel itself, and the
+ * keys that scroll (Page Down, the arrows, Space, End) then scroll the sections, not the page behind the panel. As for
+ * the panel, the toasts give focus back here as Escape leaves them, so it has Tailwind's focus:outline-none, which forced
+ * colours draw while it has focus, and nothing while it hasn't (UX, R9 answers 3)
+ */
+function PanelBody({ heading, children }: { heading: RefObject<HTMLElement>; children?: ReactNode }) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const named = useScrollerTabStop(scroller, heading)
+  const stop = named != null
   return (
     <div
-      {...(focusable ? { tabIndex: -1 } : {})}
-      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', focusable && 'focus:outline-none')}
+      ref={scroller}
+      {...(stop ? { tabIndex: 0, role: 'group', 'aria-labelledby': named || undefined } : { tabIndex: -1 })}
+      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain focus:outline-none', stop && SCROLLER_RING)}
     >
       {children}
     </div>

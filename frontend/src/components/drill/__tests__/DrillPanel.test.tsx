@@ -471,6 +471,220 @@ describe('DrillPanel, a sheet under 1024 px', () => {
   })
 })
 
+// UX (R9 answers 1): the sections' scroller is a Tab stop only while it scrolls with nothing in it a person can Tab to
+// (long agents' and What changed rows, no request links), the rule Chromium and Firefox apply themselves, made explicit
+// so WebKit gets it too, docked and as a sheet: tabIndex 0, a group named by the panel's heading, the design system's
+// ring after a key. Never while it doesn't scroll or holds a control; then tabIndex -1, docked and as a sheet alike (a
+// click's target), since Firefox makes a scroller with no tabindex a Tab stop of its own whatever it holds. Read again as
+// its content or its size changes. jsdom lays nothing out: the scroller's heights are given, and its ResizeObserver's
+// calls made, by the test
+describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
+  const sizes = { tall: 0, box: 0 }
+  const isScroller = (el: Element) => el.classList.contains('overflow-y-auto')
+  /** ResizeObservers, called by the test as a browser would once a size has changed: each that observes anything. */
+  const observers = new Set<TestResizeObserver>()
+  class TestResizeObserver {
+    readonly targets = new Set<Element>()
+    constructor(readonly cb: () => void) {
+      observers.add(this)
+    }
+    observe(el: Element) {
+      this.targets.add(el)
+    }
+    unobserve(el: Element) {
+      this.targets.delete(el)
+    }
+    disconnect() {
+      this.targets.clear()
+    }
+  }
+  const resized = () => act(() => [...observers].filter(o => o.targets.size > 0).forEach(o => o.cb()))
+  beforeEach(() => {
+    sizes.tall = 0
+    sizes.box = 0
+    observers.clear()
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return isScroller(this) ? sizes.tall : 0
+    })
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return isScroller(this) ? sizes.box : 0
+    })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  type Holds = 'rows' | 'a link' | 'a button' | 'a disabled button'
+  /** The panel, docked or a sheet, its sections holding long rows (each with its section's heading) and maybe more. */
+  function Panel({ docked, holds }: { docked: boolean; holds: Holds }) {
+    return (
+      <>
+        <div role="application" tabIndex={0} aria-label="Errors of POST /payments availability" />
+        <DrillPanel
+          chart="Errors"
+          subject="POST /payments availability"
+          when="12 Nov 14:30 – 14:45"
+          docked={docked}
+          returnFocus={() => document.querySelector<HTMLElement>('[role="application"]')}
+          handedOff={{ current: false }}
+          heldBack={{ current: null }}
+          onClose={vi.fn()}
+          onZoom={vi.fn()}
+          onCopyLink={vi.fn()}
+        >
+          <section>
+            {/* A section's heading takes focus from a script only: not a Tab stop */}
+            <h3 tabIndex={-1}>What the agents did</h3>
+            <p>admin · Added a correction window: a long reason, row after row</p>
+            {holds === 'a link' && <a href="/traces">A request</a>}
+            {holds === 'a button' && <button type="button">Show more</button>}
+            {holds === 'a disabled button' && (
+              <button type="button" disabled>
+                Show more
+              </button>
+            )}
+          </section>
+        </DrillPanel>
+      </>
+    )
+  }
+  const scrollerOf = () => document.querySelector<HTMLElement>('.overflow-y-auto') as HTMLElement
+  const RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-[-2px]', 'focus-visible:outline-accent']
+  const forms = [
+    ['docked', true],
+    ['a sheet', false],
+  ] as [string, boolean][]
+  async function draw(docked: boolean, holds: Holds) {
+    const utils = render(<Panel docked={docked} holds={holds} />, { wrapper: MemoryRouter })
+    if (!docked) await screen.findByRole('dialog')
+    return utils
+  }
+  /** Not a Tab stop: a click's target (tabIndex -1), docked and as a sheet alike; no role, no name, no ring. */
+  function expectNoStop(scroller: HTMLElement) {
+    expect(scroller).toHaveAttribute('tabindex', '-1')
+    expect(scroller).not.toHaveAttribute('role')
+    expect(scroller).not.toHaveAttribute('aria-labelledby')
+    expect(scroller.className).not.toMatch(/focus-visible:outline/)
+  }
+
+  it.each(forms)('%s, scrolling with nothing in it to Tab to: a Tab stop, a group named by the panel’s heading, with the design system’s ring', async (_, docked) => {
+    sizes.tall = 1601
+    sizes.box = 741
+    await draw(docked, 'rows')
+    const scroller = scrollerOf()
+    expect(scroller).toHaveAttribute('tabindex', '0')
+    expect(scroller).toHaveAttribute('role', 'group')
+    const heading = screen.getByRole('heading', { level: 2 })
+    expect(scroller).toHaveAttribute('aria-labelledby', heading.id)
+    expect(heading.id).not.toBe('')
+    // Named by the heading, with no words of its own
+    expect(screen.getByRole('group', { name: '12 Nov 14:30 – 14:45' })).toBe(scroller)
+    expect(scroller).toHaveClass(...RING, 'focus:outline-none')
+    // The Tab walk reaches it, from the panel's heading where it opened, forward and back
+    const user = userEvent.setup()
+    const seen = new Set<Element | null>()
+    for (let i = 0; i < 8; i++) {
+      await user.tab()
+      seen.add(document.activeElement)
+    }
+    expect(seen.has(scroller)).toBe(true)
+    act(() => screen.getByRole('button', { name: 'Zoom page to this' }).focus())
+    await user.tab({ shift: true })
+    expect(scroller).toHaveFocus()
+    // The section's heading inside stays out of the Tab order
+    expect(seen.has(screen.getByRole('heading', { level: 3 }))).toBe(false)
+  })
+
+  it.each(forms.flatMap(([form, docked]) => (['a link', 'a button'] as Holds[]).map(holds => [form, holds, docked] as const)))(
+    '%s, scrolling with %s in it: not a Tab stop, the control is the way in',
+    async (_, holds, docked) => {
+      sizes.tall = 1601
+      sizes.box = 741
+      await draw(docked, holds)
+      expectNoStop(scrollerOf())
+      const user = userEvent.setup()
+      const seen = new Set<Element | null>()
+      for (let i = 0; i < 8; i++) {
+        await user.tab()
+        seen.add(document.activeElement)
+      }
+      expect(seen.has(scrollerOf())).toBe(false)
+    },
+  )
+
+  it.each(forms)('%s, scrolling with only a disabled control in it: a Tab stop, as nothing in it takes one', async (_, docked) => {
+    sizes.tall = 1601
+    sizes.box = 741
+    await draw(docked, 'a disabled button')
+    expect(scrollerOf()).toHaveAttribute('tabindex', '0')
+  })
+
+  it.each(forms)('%s, not scrolling: not a Tab stop', async (_, docked) => {
+    sizes.tall = 741
+    sizes.box = 741
+    await draw(docked, 'rows')
+    expectNoStop(scrollerOf())
+  })
+
+  it.each(forms)('%s: read again as its content or its size changes, not only as it’s drawn', async (_, docked) => {
+    sizes.tall = 1601
+    sizes.box = 741
+    const { rerender } = await draw(docked, 'rows')
+    const scroller = scrollerOf()
+    expect(scroller).toHaveAttribute('tabindex', '0')
+    // A link comes in with the requests' read: not a Tab stop
+    rerender(<Panel docked={docked} holds="a link" />)
+    await waitFor(() => expectNoStop(scroller))
+    // It goes again: a Tab stop
+    rerender(<Panel docked={docked} holds="rows" />)
+    await waitFor(() => expect(scroller).toHaveAttribute('tabindex', '0'))
+    // The window grows, so it no longer scrolls
+    sizes.box = 1700
+    resized()
+    expectNoStop(scroller)
+    // Its rows grow taller than its box again
+    sizes.tall = 1800
+    resized()
+    expect(scroller).toHaveAttribute('tabindex', '0')
+    expect(scroller).toHaveAttribute('role', 'group')
+  })
+
+  // Firefox makes a scroller with no tabindex a Tab stop of its own, whatever it holds: the sheet's, its sections loaded
+  // with request links, was a stop with no name before the first of them. tabIndex -1 there too, as docked, so no engine
+  // makes it one; a click on its plain text then puts focus on it, in the dialog, and the keys that scroll move the
+  // sections. Forced colours outline it while it has focus (focus:outline-none), and it has no ring
+  it('a sheet, scrolling with a link in it: tabIndex -1, as docked, so no engine makes it a Tab stop of its own; a click on its plain text puts focus on it, in the dialog', async () => {
+    sizes.tall = 1601
+    sizes.box = 741
+    await draw(false, 'a link')
+    const scroller = scrollerOf()
+    expect(scroller).toHaveAttribute('tabindex', '-1')
+    expect(scroller).toHaveClass('focus:outline-none')
+    expect(scroller.className).not.toMatch(/focus-visible:outline/)
+    const user = userEvent.setup()
+    await user.click(screen.getByText(/a long reason/))
+    expect(scroller).toHaveFocus()
+    expect(screen.getByRole('dialog').contains(scroller)).toBe(true)
+  })
+
+  it('docked, focus on it as a Tab stop, then Escape: focus back on the chart with the ring, as from anywhere in the panel', async () => {
+    sizes.tall = 1601
+    sizes.box = 741
+    const user = userEvent.setup()
+    await draw(true, 'rows')
+    const scroller = scrollerOf()
+    act(() => scroller.focus())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await user.keyboard('{Escape}')
+    const chart = screen.getByRole('application')
+    expect(chart).toHaveFocus()
+    expect(focus.mock.contexts).toEqual([chart])
+    expect(focus).toHaveBeenLastCalledWith({ focusVisible: true })
+  })
+})
+
 describe('DrillPanel, focus back on the chart as the close came', () => {
   // UX (Y2, and R4 answers 3): the ring with focus on the chart after a key's close (Escape, Enter or Space on the X),
   // none after a pointer's (a click or a tap on the X), in every engine: focus()'s focusVisible, from the close itself.
