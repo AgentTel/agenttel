@@ -2754,6 +2754,29 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
+      // The page listens for the person moving on only while it holds back a panel that went (SloDetail's holding guard,
+      // heldBack set as it went). A link to the panel loading is an open, not a panel held back: input from the person
+      // while it loads changes nothing, and it opens with focus on its heading and its card kept in view, as an open does
+      // (the R9 verifier's probe for the guard)
+      it.each([
+        ['the wheel', () => fireEvent.wheel(document.body, { deltaY: -120 })],
+        ['a key', () => fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp' })],
+      ] as [string, () => void][])(
+        'a link to the panel, its chart’s figures on their way as the page loads, then %s: it opens with focus on its heading and its card kept in view',
+        async (_, input) => {
+          seriesWire.held = 'now-30d'
+          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN, page: <DockProvider inset={0}><SloDetail /></DockProvider> })
+          expect(drillPanel()).toBeNull()
+          act(() => input())
+          const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+          act(() => letSeriesIn())
+          await waitFor(() => expect(drillPanel()).not.toBeNull())
+          await waitFor(() => expect(drillHeading()).toHaveFocus())
+          await waitFor(() => expect(scrolled).toHaveBeenCalled())
+          expect(scrolled.mock.contexts.at(-1)).toBe(errorsChart().closest('.rounded-token'))
+        },
+      )
+
       // As for the X, the page waits for the chart only while its figures are on their way: its read failed, before the
       // key or after it, the chart a later read brings in (the chart's own refresh, or Try again clicked) comes with no
       // close of its own, maybe long after, so focus stays on the page, with no ring and no scroll to the chart
