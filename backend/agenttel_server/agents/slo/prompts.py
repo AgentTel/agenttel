@@ -1,20 +1,11 @@
 """SLO Agent prompt templates — expert-level, few-shot prompts.
 
-Contains domain-specific prompts for SLO analysis, proposal generation,
-budget analysis, and decision-making. These override the generic prompts
-from the central prompt library with SRE-expert-level reasoning.
-
-Backward compatibility: re-exports remain available for any code that
-imports SLO_ANALYSIS_SYSTEM, SLO_BUDGET_ANALYSIS_PROMPT, or
-SLO_DECISION_PROMPT from this module.
+The prompts the SLO agent sends: SLO analysis and proposal generation
+(reason()), and which proposals to submit (decide()). Each agent keeps its
+own prompts in its package's ``prompts.py``; there is no shared copy.
 """
 
 from __future__ import annotations
-
-# Keep backward-compatible aliases from the central library.
-# Importing code can still do:
-#   from agenttel_server.agents.slo.prompts import SLO_ANALYSIS_SYSTEM
-# and get these enhanced versions.
 
 # ---------------------------------------------------------------------------
 # Enhanced System Prompt
