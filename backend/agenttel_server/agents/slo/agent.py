@@ -54,6 +54,7 @@ from agenttel_server.agents.slo.handlers import (
     suggestion_line,
 )
 from agenttel_server.agents.slo.learning import (
+    PROPOSED,
     summarize_slo_learning,
     track_proposal_outcome,
     track_slo_breach,
@@ -2100,7 +2101,8 @@ class SloAgent(BaseAgent):
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
 
-            # Track proposal outcomes for learning
+            # Track proposal outcomes for learning. Running propose_slo only saves the proposal for a
+            # person to decide on (handlers.execute_slo_proposal): it's proposed, not accepted.
             if action.action_type == "propose_slo" and action.status == "executed":
                 track_proposal_outcome(
                     self.memory,
@@ -2112,7 +2114,7 @@ class SloAgent(BaseAgent):
                         "target": action.params.get("target", 0),
                         "headroom_pct": action.params.get("headroom_pct", 0),
                     },
-                    outcome="approved",
+                    outcome=PROPOSED,
                 )
             elif action.action_type == "propose_slo" and action.status == "denied":
                 track_proposal_outcome(

@@ -388,6 +388,9 @@ async def test_learn_persists_actions():
         assert isinstance(learning_ctx, str)
         # With proposals executed, the summary should mention proposals
         assert len(learning_ctx) > 0, "Learning context should have content after learn()"
+        # Saved for a person to decide on, not accepted: nothing is said about acceptance yet.
+        assert "none decided by a person yet" in learning_ctx
+        assert "acceptance" not in learning_ctx
 
     finally:
         agent.stop()
