@@ -150,8 +150,12 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
               data-bar=""
               data-gap={gap ? '' : undefined}
               // At least 3:1 against the panel in both themes, as a bar must be; one with requests and nothing bad is a
-              // zero dash in the no-data grey
-              className={cn('min-h-px rounded-[1px]', gap ? null : bar.bad > 0 ? 'bg-text-3 opacity-80' : 'bg-nodata')}
+              // zero dash in the no-data grey. Forced colours would draw both in the panel's own colour, so there they
+              // take the system's: CanvasText, and GrayText for the zero dash (UX, retake10 rulings 3b)
+              className={cn(
+                'min-h-px rounded-[1px]',
+                gap ? null : bar.bad > 0 ? 'bg-text-3 opacity-80 forced-colors:bg-[CanvasText]' : 'bg-nodata forced-colors:bg-[GrayText]',
+              )}
               style={{ flexGrow: width > 0 ? width : 1, flexShrink: 1, flexBasis: '0%', height: `${Math.max(4, (bar.bad / max) * 100)}%` }}
             />
           )

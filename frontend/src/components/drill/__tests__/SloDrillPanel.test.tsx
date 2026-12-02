@@ -4539,6 +4539,61 @@ describe('the bars, against what they sit on', () => {
     expect(drawn[0]!.parentElement).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByText('By minute')).toBeInTheDocument()
   })
+
+  // UX (retake10 rulings 3b, R11 rulings iii): forced colours draw a background in the panel's own colour, so the bars
+  // would vanish. There, a bar with errors takes CanvasText and a zero dash GrayText, By status's bars CanvasText and its
+  // rest GrayText at full opacity, as the zero dash; a gap stays empty. In normal colours nothing changes
+  it('forced colours: By time’s bars CanvasText, its zero dashes GrayText, its gaps nothing; By status’s bars CanvasText, its rest GrayText at full opacity', async () => {
+    const gaps = [2, 3]
+    const counts = OUTAGE_MINUTES.map((n, i) => (gaps.includes(i) || i === 10 ? 0 : n))
+    const minutes = bars(from, 60, counts).map((bar, i) => (gaps.includes(i) ? { ...bar, total: 0, sli: null, burn_rate: null, p99_ms: null } : bar))
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ by_time: { bar_seconds: 60, anchored: 'epoch', bars: minutes } }),
+        requests: requestPage({
+          limited_by: ['not_kept'],
+          stored: { spans: 397, weight: 397, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 290, weight: 290 },
+              { scheme: 'http', code: 504, spans: 107, weight: 107 },
+            ],
+            unattributed: { weight: 5, reason: 'not_kept' },
+          },
+        }),
+      },
+    })
+    open({ from, to: from + Q })
+    await screen.findByText('most at 14:37: 30 errors')
+    await screen.findByText('No trace kept')
+    const forced = (el: Element) => Array.from(el.classList).filter(c => c.startsWith('forced-colors:'))
+    const drawn = Array.from(panel().querySelectorAll<HTMLElement>('[data-bar]'))
+    expect(drawn).toHaveLength(15)
+    drawn.forEach((bar, i) => {
+      if (gaps.includes(i)) expect(forced(bar)).toEqual([])
+      else if (i === 10) {
+        expect(forced(bar)).toEqual(['forced-colors:bg-[GrayText]'])
+        expect(bar).toHaveClass('bg-nodata')
+      } else {
+        expect(forced(bar)).toEqual(['forced-colors:bg-[CanvasText]'])
+        expect(bar).toHaveClass('bg-text-3', 'opacity-80')
+      }
+    })
+    // By status: the rows found CanvasText, the rest GrayText at full opacity, each its normal colour and opacity as before
+    const [found502, found504, rest] = within(region('By status'))
+      .getAllByRole('listitem')
+      .map(li => li.querySelector('i') as HTMLElement)
+    for (const bar of [found502, found504]) {
+      expect(forced(bar as HTMLElement)).toEqual(['forced-colors:bg-[CanvasText]'])
+      expect(bar).toHaveClass('block', 'h-full', 'bg-text-3', 'opacity-80')
+    }
+    expect(forced(rest as HTMLElement)).toEqual(['forced-colors:bg-[GrayText]', 'forced-colors:opacity-100'])
+    expect(rest).toHaveClass('block', 'h-full', 'bg-text-3', 'opacity-30')
+    // Their tracks are as before
+    expect(found502?.parentElement).toHaveClass('bg-surface-2')
+    expect(forced(found502?.parentElement as HTMLElement)).toEqual([])
+  })
 })
 
 describe('the phone: a sheet from the bottom', () => {

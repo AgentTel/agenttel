@@ -169,9 +169,17 @@ export function BreakdownRows({ rows, label }: { rows: BreakdownRow[]; label: st
             <span className={cn('truncate', r.rest ? 'text-text-3' : 'text-text')} title={r.label}>
               {r.label}
             </span>
-            {/* A found row's bar is at least 3:1 against its track in both themes; a rest's is lighter, its count beside it */}
+            {/* A found row's bar is at least 3:1 against its track in both themes; a rest's is lighter, its count beside it.
+                Forced colours would draw it in the panel's own colour, so there a found row's takes CanvasText, and a rest's
+                GrayText at full opacity, as By time's zero dash does (UX, retake10 rulings 3b and R11 rulings iii) */}
             <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-[3px] bg-surface-2">
-              <i className={cn('block h-full bg-text-3', r.rest ? 'opacity-30' : 'opacity-80')} style={{ width: `${share * 100}%` }} />
+              <i
+                className={cn(
+                  'block h-full bg-text-3',
+                  r.rest ? 'opacity-30 forced-colors:bg-[GrayText] forced-colors:opacity-100' : 'opacity-80 forced-colors:bg-[CanvasText]',
+                )}
+                style={{ width: `${share * 100}%` }}
+              />
             </span>
             {/* The space keeps the label apart from the count when the row is read out: "502 Bad Gateway 291". In a grid it takes no room */}{' '}
             <span className={cn('text-right tabular-nums', r.rest ? 'text-text-3' : 'text-text')}>{r.count}</span>
