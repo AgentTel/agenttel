@@ -125,16 +125,19 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const stops = unit === 'bucket' ? listStopsBucket(MAX_REQUESTS, drill.zoomsFiner) : listStops(MAX_REQUESTS)
   const list = useRef<HTMLUListElement>(null)
   const grow = useRef<number | null>(null)
-  const page = requests.query.data?.page
+  // What the list shows: on a bucket still filling up, a read that counts more than the figures waits as it loads until
+  // the figures are read again (useSloDrill), so "of N" is never below the rows shown
+  const shown = requests.list
+  const page = shown.data?.page
   const rows = page?.spans.length ?? 0
 
   // Show more moves focus to the first row it added, once the longer list is in
   useLayoutEffect(() => {
     const from = grow.current
-    if (from == null || requests.query.isPlaceholderData) return
+    if (from == null || shown.loadingMore) return
     grow.current = null
     if (rows > from) list.current?.querySelectorAll<HTMLAnchorElement>(':scope > li > a')[from]?.focus()
-  }, [rows, requests.query.isPlaceholderData])
+  }, [rows, shown.loadingMore])
 
   if (breakdown.isError) {
     return (
@@ -180,7 +183,7 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
       </DrillSection>
     )
   }
-  if (!page || !query.data) {
+  if (!page || !shown.data) {
     return (
       <DrillSection title={words.list} busy>
         <PendingLine />
@@ -188,8 +191,8 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
     )
   }
 
-  const loadingMore = query.isPlaceholderData
-  const more = query.data.hasMore && !loadingMore
+  const loadingMore = shown.loadingMore
+  const more = shown.data.hasMore && !loadingMore
   const dated = spansDays(drill.from, drill.to)
   // A service-wide SLO's requests come from many operations, whatever it counts: each row names its own
   const wide = drill.serviceWide

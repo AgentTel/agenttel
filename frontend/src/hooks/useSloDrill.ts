@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ResponseError, type SloInfo, type SloSeries } from '@/api/client'
-import { REQUEST_PAGE, MAX_REQUESTS, drillApi, type SloDrillGroupBy } from '@/api/drill'
+import { REQUEST_PAGE, MAX_REQUESTS, drillApi, type DrillRequestPage, type SloBreakdown, type SloDrillGroupBy } from '@/api/drill'
 import { chartPin, laterStartLists, pickedBars, pinKey, sameCount, selectionUnit, zoomGivesShorter } from '@/lib/drill'
 import { sloKind } from '@/components/slo/sloText'
 import { DRILL_READ, useDrillActivity, useDrillChanges, type PageDeploys } from './useDrillContext'
@@ -44,8 +44,10 @@ export interface SloDrillInput {
  * The chart is frozen while the panel is open. A closed bucket whose figures differ from its bar (spans
  * that came late) or from the request list's own count of them (`matched`), or an SLO edited after the chart
  * was read (on any bucket, the one still filling up included), reads the chart again once, and the panel
- * follows it. The reads of stored traces wait a moment after the selection moves, a bucket still filling up's
- * figures with them.
+ * follows it. On a bucket still filling up, a list that counts more than the figures (spans stored between the
+ * two reads) reads the figures again instead, at the same pin, once a list read, and the list waits as it loads
+ * until they're in. The reads of stored traces wait a moment after the selection moves, a bucket still filling
+ * up's figures with them.
  */
 export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }: SloDrillInput) {
   const latency = sloKind(slo) === 'latency'
@@ -53,12 +55,14 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
   const key = pinKey(pin)
   const unit = selectionUnit(from, to, series.step_seconds * 1000)
   const settled = useSettled(key, RAW_READ_WAIT_MS)
+  const queryClient = useQueryClient()
 
   // ── The figures, By time, By operation and By duration: one read of the chart's rollups, and on a bucket still
   // filling up, of the stored traces for its cell holding as_of too, so that one waits as the list does
   const live = to > Date.parse(series.as_of)
+  const breakdownKey = ['slo-drill', 'breakdown', slo.id, key] as const
   const breakdown = useQuery({
-    queryKey: ['slo-drill', 'breakdown', slo.id, key],
+    queryKey: breakdownKey,
     queryFn: () => drillApi.getSloBreakdown(slo.id, pin),
     enabled: settled || !live,
     ...DRILL_READ,
@@ -69,8 +73,9 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
   const [more, setMore] = useState({ key, limit: REQUEST_PAGE })
   const limit = more.key === key ? more.limit : REQUEST_PAGE
   const group = groupBy === 'status' ? ('status' as const) : undefined
+  const requestsKey = (length: number) => ['slo-drill', 'bad-requests', slo.id, key, length, group ?? null] as const
   const requests = useQuery({
-    queryKey: ['slo-drill', 'bad-requests', slo.id, key, limit, group ?? null],
+    queryKey: requestsKey(limit),
     queryFn: () => drillApi.getSloBadRequests(slo.id, pin, { limit, group }),
     enabled: settled,
     // A longer list keeps the shorter one in view while it loads; another selection's never shows
@@ -79,6 +84,17 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
   })
   const showMore = () => setMore({ key, limit: Math.min(limit + REQUEST_PAGE, MAX_REQUESTS) })
 
+  // ── On a bucket still filling up, the list is read a moment after the figures, and can count spans stored in
+  // between: more than its "of N". Each list read that does reads the figures again (below), and until they're in the
+  // list waits as it loads, so "Showing X of N" never shows more rows than N, even for a moment. `figuresIn` holds the
+  // list reads whose figures read again are in, or failed; a read still counting fewer is left as it is
+  const [figuresIn, setFiguresIn] = useState<ReadonlySet<BadRequests>>(() => new Set())
+  const listRead = requests.isPlaceholderData ? undefined : requests.data
+  const held = listRead != null && !breakdown.isError && listAhead(breakdown.data, listRead.page) && !figuresIn.has(listRead)
+  // While it waits, the list as it was before this read: Show more's shorter one, as Show more loads, or none (a first read)
+  const before = held && limit > REQUEST_PAGE ? queryClient.getQueryData<BadRequests>(requestsKey(limit - REQUEST_PAGE)) : undefined
+  const list = held ? { data: before, loadingMore: before != null } : { data: requests.data, loadingMore: requests.isPlaceholderData }
+
   // ── What the agents did and what changed: the chart's service and this SLO, around the selection
   const subject = { service: slo.service_name, sloId: slo.id, from, to }
   const activity = useDrillActivity(subject)
@@ -86,15 +102,29 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
 
   // ── Reading the chart again. Late spans in a closed bucket, or an SLO edited since the chart was read: once a
   // panel. A pin the server refuses as out of date (a panel left open past the hour): once for each chart read,
-  // however often that happens, since nothing pinned to it can be read until the chart is
+  // however often that happens, since nothing pinned to it can be read until the chart is. On a bucket still filling
+  // up, a list counting more than the figures reads the figures again instead, never the chart: once a list read
   const readAgain = useRef(false)
   const staleFor = useRef<string | null>(null)
+  const figuresFor = useRef(new Set<BadRequests>())
   useEffect(() => {
     if (outOfDate(breakdown.error, series.as_of) || outOfDate(requests.error, series.as_of)) {
       if (staleFor.current === series.as_of) return
       staleFor.current = series.as_of
       refetchChart()
       return
+    }
+    if (held && listRead != null && !figuresFor.current.has(listRead)) {
+      // At the same pin, its figures put in place where the panel shows them, with no placeholder. Whether they come in
+      // or the read fails, the list then shows; if they still count fewer, that's where it stops
+      figuresFor.current.add(listRead)
+      const read = listRead
+      const pinned = chartPin(series, from, to)
+      const done = () => setFiguresIn(was => new Set(was).add(read))
+      void drillApi.getSloBreakdown(slo.id, pinned).then(figures => {
+        queryClient.setQueryData<SloBreakdown>(['slo-drill', 'breakdown', slo.id, pinKey(pinned)], figures)
+        done()
+      }, done)
     }
     if (readAgain.current) return
     const b = breakdown.data
@@ -112,7 +142,7 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
       readAgain.current = true
       refetchChart()
     }
-  }, [breakdown.data, breakdown.error, requests.data, requests.error, series, from, to, refetchChart])
+  }, [breakdown.data, breakdown.error, requests.data, requests.error, series, from, to, refetchChart, held, listRead, slo.id, queryClient])
 
   return {
     pin,
@@ -135,13 +165,29 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
     }),
     groupBy,
     breakdown,
-    requests: { query: requests, limit, settled, showMore },
+    /**
+     * The list: `query`, its read, and `list`, what it shows: on a bucket still filling up, while a read that counts more
+     * than the figures waits for them, the list before it (loading more) or none (loading), else the read's own.
+     */
+    requests: { query: requests, list, limit, settled, showMore },
     activity,
     changes,
   }
 }
 
 export type SloDrill = ReturnType<typeof useSloDrill>
+
+/** One read of the request list: its page, and whether a longer list has more. */
+type BadRequests = Awaited<ReturnType<typeof drillApi.getSloBadRequests>>
+
+/**
+ * A bucket still filling up whose list counts more requests than its figures do (`matched` above `figures.bad`, by
+ * more than rounding): spans stored between the figures' read and the list's, both pinned to the same as_of. Figures
+ * that count more than the list are left as they are.
+ */
+function listAhead(b: SloBreakdown | undefined, page: DrillRequestPage): boolean {
+  return b != null && b.in_progress && page.matched > b.figures.bad && !sameCount(page.matched, b.figures.bad)
+}
 
 /** The server refuses a pin its chart planned longer ago than this. */
 const PIN_FRESH_MS = 3_600_000

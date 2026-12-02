@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import type { ReactNode } from 'react'
+import { Profiler, type ReactNode } from 'react'
 import dayjs from 'dayjs'
 import type { SloInfo, SloSeries } from '@/api/client'
 import type { DrillRequestPage, SloBreakdown } from '@/api/drill'
@@ -90,19 +90,16 @@ function panelFor({ slo = paymentsSlo, series = chartSeries(), from, to, pageDep
   )
 }
 
-function open(opened: Opened) {
+/** Opens the panel; `onCommit`, when given, runs on every commit of it, the page as it was just drawn. */
+function open(opened: Opened, onCommit?: () => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const view = render(
+  const tree = (panel: ReactNode) => (
     <QueryClientProvider client={client}>
-      <MemoryRouter>{panelFor(opened)}</MemoryRouter>
-    </QueryClientProvider>,
+      <MemoryRouter>{onCommit ? <Profiler id="panel" onRender={onCommit}>{panel}</Profiler> : panel}</MemoryRouter>
+    </QueryClientProvider>
   )
-  const show = (panel: ReactNode) =>
-    view.rerender(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>{panel}</MemoryRouter>
-      </QueryClientProvider>,
-    )
+  const view = render(tree(panelFor(opened)))
+  const show = (panel: ReactNode) => view.rerender(tree(panel))
   return {
     /** Moves the panel, or hands it the chart read again, as the page does. */
     move: (next: Opened) => show(panelFor(next)),
@@ -1517,8 +1514,11 @@ describe('when the stored traces can’t reach every request', () => {
       open({ from: last, to: last + Q })
       await screen.findByText('All 40 errors')
       await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 23', '504 Gateway Timeout 12', '500 Internal Server Error 5']))
-      // The list still names what it read; its count differing from the figure on a live bucket reads nothing again
-      expect(describedAs('The errors')).toBe('Showing 4 of 40 · newest first · each opens its trace')
+      // The list still names what it read. Its count above the figure on a live bucket reads the figures again, once, and
+      // never the chart (UX, R11 rulings 3a): these count 40 again, so that's where it stops
+      expect(await screen.findByText('Showing 4 of 40 · newest first · each opens its trace')).toBeInTheDocument()
+      await act(async () => {})
+      expect(api.callsTo('GET /api/slos/:id/breakdown')).toHaveLength(2)
       expect(refetchChart).not.toHaveBeenCalled()
     })
 
@@ -4199,6 +4199,15 @@ describe('the one reading of the chart again', () => {
             }),
           )
         },
+        // The list counts as the figures do, so they aren't read again for it
+        requests: requestPage({
+          from: iso(live),
+          to: iso(AS_OF),
+          matched: 4,
+          spans: newestErrors(AS_OF, 4),
+          stored: { spans: 4, weight: 4, capped: false },
+          groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 4, weight: 4 }], unattributed: null },
+        }),
       },
     })
     const { move } = open({ from: live, to: live + Q })
@@ -4930,5 +4939,146 @@ describe('a bucket past local midnight, by one helper', () => {
         `22:30 | ${until('00:00')}`,
       ])
     })
+  })
+})
+
+// UX (R11 rulings 3a, option (a)): on a bucket still filling up, the figures and the list read the same window at the
+// same as_of, a moment apart, and a span stored in between made the list count more than the figures: "Showing 7 of 6"
+// (F46). A list that counts more reads the figures again, once a list read, at the same pin, never the chart. Until
+// they're in, the list keeps its loading state, so "Showing X of N" is never drawn with X above N, not for one commit;
+// the figures change in place, with no placeholder, and focus stays where it was. If that read fails, the list shows as
+// it did before. A closed bucket keeps its own path (the one reading of the chart again, above)
+describe('a bucket still filling up whose list counts more than its figures', () => {
+  const live = at(12, 16)
+  const figuresOf = (bad: number) =>
+    breakdown({
+      from: iso(live),
+      to: iso(AS_OF),
+      in_progress: true,
+      figures: { total: 830, errors: bad, bad, sli: 1 - bad / 830, burn_rate: bad / 830 / 0.005, p99_ms: 300 },
+      by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(live, 60, [bad, 0, 0]) },
+    })
+  const listOf = (matched: number, rows = matched, hasMore = false) =>
+    ok(
+      requestPage({
+        from: iso(live),
+        to: iso(AS_OF),
+        matched,
+        spans: newestErrors(AS_OF, rows),
+        stored: { spans: matched, weight: matched, capped: false },
+        groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: matched, weight: matched }], unattributed: null },
+      }),
+      { limit: rows, has_more: hasMore },
+    )
+  /** The figures' reads answered in turn, the last answer again after; one can be given later. */
+  const inTurn =
+    (...answers: (ReturnType<typeof ok> | Promise<ReturnType<typeof ok>>)[]): StubHandler =>
+    () =>
+      answers[Math.min(api.callsTo('GET /api/slos/:id/breakdown').length, answers.length) - 1] as ReturnType<typeof ok>
+  function later() {
+    let give!: (answer: ReturnType<typeof ok>) => void
+    const answer = new Promise<ReturnType<typeof ok>>(resolve => (give = resolve))
+    return { answer, give: (a: ReturnType<typeof ok>) => act(async () => give(a)) }
+  }
+  /** The list's "Showing" line at each commit of the panel, as drawn then (null with none drawn). */
+  function watchShowing() {
+    const drawn: (string | null)[] = []
+    const onCommit = () => {
+      const heading = Array.from(document.querySelectorAll('h3')).find(h => h.textContent === 'The errors')
+      drawn.push(heading?.parentElement?.querySelector('h3 + p')?.textContent ?? null)
+    }
+    /** Every "Showing X of N" drawn, X never above N. */
+    const expectNeverAbove = () => {
+      for (const line of drawn) {
+        const [, x, n] = /^Showing ([\d,]+) of ([\d,]+)/.exec(line ?? '') ?? []
+        if (x != null && n != null) expect(Number(x.replace(/,/g, ''))).toBeLessThanOrEqual(Number(n.replace(/,/g, '')))
+      }
+    }
+    return { drawn, onCommit, expectNeverAbove }
+  }
+  const figureReads = () => api.callsTo('GET /api/slos/:id/breakdown').map(c => c.query.toString())
+
+  it('reads the figures again once at the same pin, the list loading until they’re in: "Showing 7 of 7", never "Showing 7 of 6"', async () => {
+    const again = later()
+    serveDrill(api, { [live]: { breakdown: inTurn(ok(figuresOf(6)), again.answer), requests: () => listOf(7) } })
+    const showing = watchShowing()
+    open({ from: live, to: live + Q }, showing.onCommit)
+    await waitFor(() => expect(figureReads()).toHaveLength(2))
+    expect(figureReads()[1]).toBe(figureReads()[0])
+    // While it's on its way: the figures as they were, in place; the list loading, with no "Showing" line
+    expect(cells()[0]).toBe('Errors · 6 · of 830 requests so far')
+    const list = region('The errors')
+    expect(list).toHaveAttribute('aria-busy', 'true')
+    expect(list.querySelector('h3 + p')).toBeNull()
+    expect(requestLinks('The errors')).toHaveLength(0)
+    // Focus where the person left it: here By status's heading, in a section the figures draw again ("All 6 errors" now)
+    expect(describedAs('By status')).toBe('All 6 errors')
+    const heading = within(panel()).getByRole('heading', { level: 3, name: 'By status' })
+    act(() => heading.focus())
+    await again.give(ok(figuresOf(7)))
+    expect(await screen.findByText('Showing 7 of 7 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(cells()[0]).toBe('Errors · 7 · of 830 requests so far')
+    expect(describedAs('By status')).toBe('All 7 errors')
+    expect(heading).toHaveFocus()
+    expect(heading.isConnected).toBe(true)
+    await act(async () => {})
+    expect(figureReads()).toHaveLength(2)
+    expect(refetchChart).not.toHaveBeenCalled()
+    // At every commit from the panel's open: never more shown than "of N"; only the one line once the list is in
+    showing.expectNeverAbove()
+    expect([...new Set(showing.drawn.filter(Boolean))]).toEqual(['Showing 7 of 7 · newest first · each opens its trace'])
+  })
+
+  it('Show 20 more: a longer list counting more reads the figures once more, the shorter list loading more until they’re in, then focus on its first new row', async () => {
+    const third = later()
+    serveDrill(api, {
+      [live]: {
+        breakdown: inTurn(ok(figuresOf(20)), ok(figuresOf(21)), third.answer),
+        requests: req => (req.query.get('limit') === '20' ? listOf(21, 20, true) : listOf(24)),
+      },
+    })
+    const user = userEvent.setup()
+    const showing = watchShowing()
+    open({ from: live, to: live + Q }, showing.onCommit)
+    const list = await findRegion('The errors')
+    await within(list).findByText('Showing 20 of 21 · newest first · each opens its trace')
+    expect(figureReads()).toHaveLength(2)
+    const more = within(list).getByRole('button', { name: 'Show 20 more' })
+    await user.click(more)
+    await waitFor(() => expect(figureReads()).toHaveLength(3))
+    // The longer list is in: the shorter one still shows, loading more, Show 20 more keeping focus
+    expect(describedAs('The errors')).toBe('Showing 20 of 21 · newest first · each opens its trace')
+    expect(list).toHaveAttribute('aria-busy', 'true')
+    expect(more).toHaveAttribute('aria-disabled', 'true')
+    expect(more).toHaveFocus()
+    await third.give(ok(figuresOf(24)))
+    expect(await within(list).findByText('Showing 24 of 24 · newest first · each opens its trace')).toBeInTheDocument()
+    await waitFor(() => expect(requestLinks('The errors')[20]).toHaveFocus())
+    await act(async () => {})
+    expect(figureReads()).toHaveLength(3)
+    expect(new Set(figureReads()).size).toBe(1)
+    expect(refetchChart).not.toHaveBeenCalled()
+    showing.expectNeverAbove()
+  })
+
+  it('the figures read again failing: the list shows as it did before, the figures as they were', async () => {
+    serveDrill(api, { [live]: { breakdown: inTurn(ok(figuresOf(6)), refused(400, 'Bad range')), requests: () => listOf(7) } })
+    open({ from: live, to: live + Q })
+    expect(await screen.findByText('Showing 7 of 6 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(cells()[0]).toBe('Errors · 6 · of 830 requests so far')
+    expect(within(panel()).queryByText("Couldn't load this.")).not.toBeInTheDocument()
+    await act(async () => {})
+    expect(figureReads()).toHaveLength(2)
+    expect(refetchChart).not.toHaveBeenCalled()
+  })
+
+  it('figures counting as many as the list: nothing read again, the list drawn as soon as it’s in', async () => {
+    serveDrill(api, { [live]: { breakdown: inTurn(ok(figuresOf(7))), requests: () => listOf(7) } })
+    const showing = watchShowing()
+    open({ from: live, to: live + Q }, showing.onCommit)
+    expect(await screen.findByText('Showing 7 of 7 · newest first · each opens its trace')).toBeInTheDocument()
+    await act(async () => {})
+    expect(figureReads()).toHaveLength(1)
+    showing.expectNeverAbove()
   })
 })
