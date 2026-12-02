@@ -161,6 +161,56 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     ])
   })
 
+  // UX (retake10 rulings 2a): the pulse is on an element inside the placeholder, so the element that holds focus, its
+  // name and the ring never fades with it: a solid 2 px of the accent at 2 px, the pulse running on while it shows. The
+  // placeholder keeps its height, radius, colour, name, role and focus as before
+  it('the placeholder holding focus never pulses itself: its ring is on an element whose opacity never moves, the pulse inside it', async () => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const { rerender } = render(<Page holds="chart" />)
+    await user.tab()
+    await user.tab()
+    expect(theChart()).toHaveFocus()
+    rerender(<Page holds="loading" />)
+    const held = placeholder() as HTMLElement
+    // What holds focus: the chart's name, role and focus, its ring after a key, its height and radius, and no animation
+    expect(held).toHaveFocus()
+    expect(held.matches(':focus-visible')).toBe(true)
+    expect(held).toHaveAttribute('role', 'img')
+    expect(held).toHaveAccessibleName(NAME)
+    expect(held).toHaveAttribute('tabindex', '-1')
+    expect(held).toHaveStyle({ height: '190px' })
+    expect(held).toHaveClass(
+      'rounded-token-sm',
+      'focus-visible:outline',
+      'focus-visible:outline-2',
+      'focus-visible:outline-offset-2',
+      'focus-visible:outline-accent',
+    )
+    expect(Array.from(held.classList).filter(c => /animate|opacity|transition/.test(c))).toEqual([])
+    expect(new Set(held.classList).size, 'each class once').toBe(held.classList.length)
+    expect(held.style.animation).toBe('')
+    expect(held.style.opacity).toBe('')
+    // The pulse, and the colour it pulses, on the one element inside, which fills it, its radius the same
+    expect(held.children).toHaveLength(1)
+    const pulse = held.firstElementChild as HTMLElement
+    expect(pulse).toHaveClass('animate-pulse', 'bg-surface-2', 'h-full', 'rounded-token-sm')
+    expect(pulse).not.toHaveAttribute('tabindex')
+    expect(pulse).not.toHaveAttribute('role')
+    expect(held).not.toHaveClass('bg-surface-2')
+    expect(held).toHaveTextContent('')
+  })
+
+  it('a placeholder nobody focused pulses inside too, outside the Tab order, with no name of its own', () => {
+    const { container } = render(<Page holds="loading" />)
+    const box = container.querySelector<HTMLElement>('[aria-busy="true"]') as HTMLElement
+    expect(box).not.toHaveAttribute('tabindex')
+    expect(box).not.toHaveAttribute('role')
+    expect(box).toHaveClass('rounded-token-sm')
+    expect(Array.from(box.classList).filter(c => /animate|focus-visible/.test(c))).toEqual([])
+    expect(box.firstElementChild).toHaveClass('animate-pulse', 'bg-surface-2', 'h-full', 'rounded-token-sm')
+  })
+
   // UX (R8 answers 1): the placeholder stands for the chart that's coming, so it carries the name the page gives it for
   // the new range, not the name the chart had, which named the range before. With no name from the page, the chart's own
   it('the placeholder carries the name the page gives the chart on its way, its new range, not the old chart’s', () => {

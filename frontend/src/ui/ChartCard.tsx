@@ -170,7 +170,10 @@ function focusAsBefore(el: HTMLElement, ring: boolean): void {
 /** What takes focus in the card's place for its chart: the chart (or the figure saying it has no data), or Try again. */
 const FOCUSABLE = '[tabindex], a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
 
-/** The ring the chart has, which its placeholder has while it holds the chart's focus. */
+/**
+ * The ring the chart has, which its placeholder has while it holds the chart's focus: on the placeholder's own element,
+ * which never pulses, so the ring is never faded by the pulse inside it.
+ */
 const RING = 'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 interface ChartPlaceProps {
@@ -246,14 +249,18 @@ class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
     const { shows, height, label, children } = this.props
     if (shows !== 'placeholder') return children
     const { standIn } = this.state
+    // The pulse is on an element of its own inside, so what holds focus and draws the ring never fades with it: the
+    // ring stays a solid 2 px of the accent while the pulse runs on (UX, retake10 rulings 2a)
     return (
       <div
         ref={this.box}
         aria-busy="true"
         {...(standIn ? { role: 'img', 'aria-label': label ?? standIn.name ?? undefined, tabIndex: -1 } : {})}
-        className={cn('animate-pulse rounded-token-sm bg-surface-2', standIn && RING)}
+        className={standIn ? RING : 'rounded-token-sm'}
         style={{ height }}
-      />
+      >
+        <div className="h-full animate-pulse rounded-token-sm bg-surface-2" />
+      </div>
     )
   }
 }
