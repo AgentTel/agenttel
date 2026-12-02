@@ -64,7 +64,12 @@ class StorageBackend(abc.ABC):
     # ------------------------------------------------------------------
 
     @abc.abstractmethod
-    async def save_tenant(self, tenant_id: str, name: str, slug: str, plan: str, created_at: str) -> None: ...
+    async def save_tenant(self, tenant_id: str, name: str, slug: str, created_at: str) -> None:
+        """Create a tenant, or rename one (name and slug only: its rate limit stays)."""
+
+    @abc.abstractmethod
+    async def set_tenant_rate_limit(self, tenant_id: str, rate_limit_rpm: int | None) -> bool:
+        """The tenant's own request rate limit (None: the install's). False when there's no such tenant."""
 
     @abc.abstractmethod
     async def get_tenant(self, tenant_id: str) -> dict | None: ...

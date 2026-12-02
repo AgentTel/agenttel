@@ -23,6 +23,7 @@ vi.mock('../components/layout', () => ({
   PageTitleProvider: ({ children }: { children: ReactNode }) => children,
   Sidebar: () => null,
   TopBar: () => null,
+  UnderDrawer: ({ children }: { children: ReactNode }) => children,
   useSidebar: () => ({ collapsed: false }),
 }))
 vi.mock('../components/CommandPalette', () => ({ CommandPalette: () => null }))

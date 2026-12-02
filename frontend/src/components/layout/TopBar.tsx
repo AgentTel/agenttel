@@ -2,7 +2,7 @@ import { useMemo, useCallback, useEffect, useRef } from 'react'
 import { Menu, Search, Sun, Moon, Monitor, PanelLeft, PanelLeftClose } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { useSidebar } from './SidebarContext'
+import { SIDEBAR_ID, useSidebar } from './SidebarContext'
 import { usePageLabel } from './PageTitleContext'
 import { useTheme } from '../../contexts/ThemeContext'
 import { useWebSocket } from '../../hooks/useWebSocket'
@@ -70,7 +70,7 @@ function usePageTitle(): { segments: Crumb[] } {
 }
 
 export function TopBar() {
-  const { collapsed, toggle, setMobileOpen } = useSidebar()
+  const { collapsed, toggle, mobileOpen, setMobileOpen, menuButtonRef } = useSidebar()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const { mode } = useLLMStatus()
@@ -180,11 +180,15 @@ export function TopBar() {
         )}
       </div>
 
-      {/* Mobile hamburger */}
+      {/* Mobile hamburger: a disclosure that opens and closes the drawer, named as the drawer is and saying whether
+          it's open. Focus comes back to it when the drawer closes with focus in it. */}
       <button
-        onClick={() => setMobileOpen(true)}
+        ref={menuButtonRef}
+        onClick={() => setMobileOpen(!mobileOpen)}
         className="md:hidden p-1.5 ml-2 rounded-md text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-secondary)] transition-colors"
-        aria-label="Open navigation"
+        aria-label="Main navigation"
+        aria-expanded={mobileOpen}
+        aria-controls={SIDEBAR_ID}
       >
         <Menu className="w-5 h-5" />
       </button>

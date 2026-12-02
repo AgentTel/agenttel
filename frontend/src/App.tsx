@@ -6,7 +6,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { ChatPanelWrapper } from './components/ChatPanelWrapper'
 import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
-import { SidebarProvider, Sidebar, TopBar, useSidebar, PageTitleProvider } from './components/layout'
+import { SidebarProvider, Sidebar, TopBar, UnderDrawer, useSidebar, PageTitleProvider } from './components/layout'
 import { DockProvider, useDockedWidth } from './components/layout/DockContext'
 import { PageScroll } from './components/layout/PageScroll'
 import { ThemeProvider } from './contexts/ThemeContext'
@@ -121,7 +121,8 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
           <FeedProvider>
             <div className="min-h-screen bg-[var(--color-bg-primary)]">
               <CommandPalette />
-              <div data-print="hide"><ChatPanelWrapper /></div>
+              {/* The chat panel and the page are under the phone drawer's overlay: inert while it's open */}
+              <UnderDrawer data-print="hide"><ChatPanelWrapper /></UnderDrawer>
               <TopBar />
               <Sidebar showLogout={showLogout} username={username} />
 
@@ -187,11 +188,11 @@ function ContentArea({ children }: { children: React.ReactNode }) {
 function DockedContent({ inset, children }: { inset: number; children: React.ReactNode }) {
   const docked = useDockedWidth()
   return (
-    <div
+    <UnderDrawer
       className="sidebar-content transition-[margin-left] duration-200 mt-10"
       style={docked ? { marginLeft: inset, marginRight: docked } : { marginLeft: inset }}
     >
       {children}
-    </div>
+    </UnderDrawer>
   )
 }

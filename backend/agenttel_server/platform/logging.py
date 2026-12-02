@@ -83,7 +83,7 @@ def setup_logging(level: str = "INFO") -> None:
 
     # Quieten noisy third-party loggers
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
-    # uvicorn logs each socket's and request's URL, and a query string can hold a secret (#407).
+    # uvicorn logs each socket's and request's URL, and a query string can hold a secret.
     for name in QUERY_STRING_LOGGERS:
         named = logging.getLogger(name)
         if not any(isinstance(f, DropQueryStrings) for f in named.filters):

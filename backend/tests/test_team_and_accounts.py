@@ -1,4 +1,4 @@
-"""Accounts on a self-hosted install: sign-up off, admins add teammates, users
+"""Accounts on an install with sign-up off: admins add teammates, users
 change their own password, and the operator can reset one.
 
 Tenant and role boundaries: test_tenant_boundaries.py."""
@@ -57,7 +57,7 @@ async def test_signup_works_when_turned_on(client, auth_on, monkeypatch):
     monkeypatch.setattr(settings, "signup_enabled", True)
     company = f"Co {uuid.uuid4().hex[:6]}"
     resp = await client.post("/api/auth/signup", json={
-        "name": "Hosted", "email": f"{uuid.uuid4().hex[:6]}@x.test",
+        "name": "Signed Up", "email": f"{uuid.uuid4().hex[:6]}@x.test",
         "password": "a-test-password-1", "company_name": company,
     })
     assert resp.status_code == 201, resp.text

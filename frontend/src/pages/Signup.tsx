@@ -1,8 +1,18 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { SIGNUP_FAILED } from '../auth/AuthContext'
 import { useAuth } from '../auth/useAuth'
 
-const PERSONAL_DOMAINS = ['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'icloud.com']
+// Full name and Team name: the server wants at least 2 of each, spaces included
+const MIN_NAME_LENGTH = 2
+
+/**
+ * Long enough for the server, which counts code points as Python's len does (a joined or
+ * skin-tone emoji is several) and trims nothing.
+ */
+function longEnough(value: string): boolean {
+  return Array.from(value).length >= MIN_NAME_LENGTH
+}
 
 function getPasswordStrength(pw: string): { label: string; level: number; color: string } {
   if (pw.length === 0) return { label: '', level: 0, color: '' }
@@ -20,11 +30,6 @@ function getPasswordStrength(pw: string): { label: string; level: number; color:
     return { label: 'Good', level: 3, color: 'bg-green-500' }
   }
   return { label: 'Fair', level: 2, color: 'bg-amber-500' }
-}
-
-function isPersonalEmail(email: string): boolean {
-  const domain = email.split('@')[1]?.toLowerCase()
-  return domain ? PERSONAL_DOMAINS.includes(domain) : false
 }
 
 function isValidEmail(email: string): boolean {
@@ -59,15 +64,13 @@ function SignupForm() {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [company, setCompany] = useState('')
-  const [termsAccepted, setTermsAccepted] = useState(false)
+  const [team, setTeam] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [emailTouched, setEmailTouched] = useState(false)
   const [passwordTouched, setPasswordTouched] = useState(false)
 
   const strength = getPasswordStrength(password)
-  const showEmailHint = emailTouched && email.includes('@') && isPersonalEmail(email)
   const emailError = emailTouched && email.length > 0 && !isValidEmail(email)
     ? 'Please enter a valid email address'
     : null
@@ -75,20 +78,21 @@ function SignupForm() {
     ? 'Password must be at least 8 characters'
     : null
 
-  const canSubmit = !loading && !!name && !!email && !!password && !!company
-    && termsAccepted && !emailError && password.length >= 8
+  // Held until the server would take it: a name it refuses would only come back as an error
+  const canSubmit = !loading && longEnough(name) && !!email && !!password && longEnough(team)
+    && !emailError && password.length >= 8
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!termsAccepted) return
+    if (!canSubmit) return
     setError('')
     setLoading(true)
     try {
-      await signup(name, email, password, company)
+      await signup(name, email, password, team)
       // Home's setup checklist takes a new account from here: its key, the snippet, the first span
       navigate('/', { replace: true })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Signup failed')
+      setError(err instanceof Error && err.message ? err.message : SIGNUP_FAILED)
     } finally {
       setLoading(false)
     }
@@ -134,7 +138,7 @@ function SignupForm() {
 
           <div>
             <label htmlFor="email" className="block text-sm font-medium text-[var(--color-text-secondary)] mb-1">
-              Work email
+              Email
             </label>
             <input
               id="email"
@@ -144,18 +148,15 @@ function SignupForm() {
               onBlur={() => setEmailTouched(true)}
               required
               autoComplete="email"
-              aria-label="Work email"
+              aria-label="Email"
               aria-invalid={!!emailError}
               className={`w-full px-3 py-2 text-sm text-[var(--color-text-primary)] bg-[var(--color-bg-primary)] border rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-[var(--color-text-tertiary)] ${
                 emailError ? 'border-red-400 dark:border-red-600' : 'border-[var(--color-border-primary)]'
               }`}
-              placeholder="jane@company.com"
+              placeholder="jane@example.com"
             />
             {emailError && (
               <p className="text-xs text-red-600 dark:text-red-400 mt-1">{emailError}</p>
-            )}
-            {showEmailHint && !emailError && (
-              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">Please use a work email</p>
             )}
           </div>
 
@@ -206,38 +207,19 @@ function SignupForm() {
           </div>
 
           <div>
-            <label htmlFor="company" className="block text-sm font-medium text-[var(--color-text-secondary)] mb-1">
-              Company name
+            <label htmlFor="team" className="block text-sm font-medium text-[var(--color-text-secondary)] mb-1">
+              Team name
             </label>
             <input
-              id="company"
+              id="team"
               type="text"
-              value={company}
-              onChange={e => setCompany(e.target.value)}
+              value={team}
+              onChange={e => setTeam(e.target.value)}
               required
-              autoComplete="organization"
-              aria-label="Company name"
+              aria-label="Team name"
               className="w-full px-3 py-2 text-sm text-[var(--color-text-primary)] bg-[var(--color-bg-primary)] border border-[var(--color-border-primary)] rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-[var(--color-text-tertiary)]"
-              placeholder="Acme Corp"
+              placeholder="Payments"
             />
-          </div>
-
-          {/* Terms & Conditions */}
-          <div className="flex items-start gap-2">
-            <input
-              id="terms"
-              type="checkbox"
-              checked={termsAccepted}
-              onChange={e => setTermsAccepted(e.target.checked)}
-              required
-              className="h-4 w-4 mt-0.5 rounded border-[var(--color-border-primary)] text-primary-600 focus:ring-primary-500"
-            />
-            <label htmlFor="terms" className="text-xs text-[var(--color-text-secondary)]">
-              I agree to the{' '}
-              <span className="text-primary-600 hover:text-primary-700 cursor-pointer">Terms of Service</span>
-              {' '}and{' '}
-              <span className="text-primary-600 hover:text-primary-700 cursor-pointer">Privacy Policy</span>
-            </label>
           </div>
 
           <button
@@ -252,7 +234,7 @@ function SignupForm() {
         <p className="text-center text-sm text-[var(--color-text-secondary)] mt-4">
           Already have an account?{' '}
           <Link to="/login" className="text-primary-600 hover:text-primary-700 font-medium">
-            Log in
+            Sign in
           </Link>
         </p>
       </div>

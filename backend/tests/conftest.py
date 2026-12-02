@@ -57,6 +57,7 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from agenttel_server.data.storage import storage  # noqa: E402
 from agenttel_server.main import app  # noqa: E402
 from agenttel_server.middleware.rate_limit import RateLimitMiddleware  # noqa: E402
+from agenttel_server.middleware.rate_limit_tenant import tenant_limits  # noqa: E402
 from agenttel_server.platform.context import set_tenant_id  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -396,7 +397,9 @@ def public_dns():
 
 @pytest.fixture(autouse=True)
 def reset_rate_limiter():
-    """Clear rate-limiter buckets between tests so state does not leak."""
+    """Clear rate-limiter buckets, the login tokens it saw refused and each tenant's cached limit between
+    tests so state does not leak."""
+    tenant_limits.clear()
     for middleware in app.user_middleware:
         if middleware.cls is RateLimitMiddleware:
             break
@@ -404,6 +407,7 @@ def reset_rate_limiter():
     while obj is not None:
         if isinstance(obj, RateLimitMiddleware):
             obj._buckets.clear()
+            getattr(obj, "_refused", {}).clear()
             break
         obj = getattr(obj, "app", None)
     yield

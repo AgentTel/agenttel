@@ -57,6 +57,23 @@ from agenttel_server.platform.storage.repositories import (
 
 logger = logging.getLogger(__name__)
 
+# One email per user, ignoring capitals: sign-in looks an email up that way (and the index serves
+# it). A database that already has two users with one email under different capitals can't take
+# the unique index; it gets a plain one, that email signs in neither, and every user made from
+# then on is checked (AuthStorage.create_user). Alembic 015 runs the same block.
+USERS_EMAIL_INDEX = """
+DO $$
+BEGIN
+    IF to_regclass('users') IS NOT NULL AND to_regclass('uq_users_email_lower') IS NULL THEN
+        IF EXISTS (SELECT 1 FROM users GROUP BY lower(email) HAVING count(*) > 1) THEN
+            CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (lower(email));
+        ELSE
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower ON users (lower(email));
+        END IF;
+    END IF;
+END $$;
+"""
+
 # PostgreSQL schema.
 # Uses SERIAL for autoincrement, TIMESTAMPTZ for timestamps,
 # DOUBLE PRECISION for floating-point values.
@@ -65,11 +82,12 @@ CREATE TABLE IF NOT EXISTS tenants (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     slug TEXT UNIQUE NOT NULL,
-    plan TEXT NOT NULL DEFAULT 'free',
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT
 );
+-- The tenant's own request rate limit (requests a minute, 0 = none); NULL: TENANT_RATE_LIMIT_RPM.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS rate_limit_rpm INTEGER;
 
 CREATE TABLE IF NOT EXISTS services (
     name        TEXT NOT NULL,
@@ -780,7 +798,7 @@ ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS latency_objective DOUBLE PREC
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share DOUBLE PRECISION;
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_from TIMESTAMPTZ;
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_days INTEGER;
-"""
+""" + USERS_EMAIL_INDEX
 
 
 # Postgres advisory locks, so workers starting together take turns.
@@ -793,6 +811,9 @@ AGENT_MEMORY_IMPORT_LOCK_KEY = 7264803
 # Creating a named ingest key once per tenant (the first-app key), with the
 # tenant and name hashed into the lock's second key.
 NAMED_INGEST_KEY_LOCK_KEY = 7264804
+# Creating a user, and a signed-up user's team (auth/storage.py), one at a time:
+# what was checked as free stays free until the insert. Held for the transaction.
+USERS_LOCK_KEY = 7264805
 
 
 @asynccontextmanager
@@ -916,10 +937,10 @@ class PostgresStorage(StorageBackend):
 
         now = datetime.now(timezone.utc).isoformat()
         await self.db.execute(
-            """INSERT INTO tenants (id, name, slug, plan, is_active, created_at)
-               VALUES (?, ?, ?, ?, 1, ?)
+            """INSERT INTO tenants (id, name, slug, is_active, created_at)
+               VALUES (?, ?, ?, 1, ?)
                ON CONFLICT (id) DO NOTHING""",
-            ("default", "Default", "default", "free", now),
+            ("default", "Default", "default", now),
         )
         await self.db.commit()
         logger.info("Default tenant ensured")
@@ -1369,29 +1390,38 @@ class PostgresStorage(StorageBackend):
         tenant_id: str,
         name: str,
         slug: str,
-        plan: str,
         created_at: str,
     ) -> None:
-        """Create or update a tenant."""
+        """Create a tenant, or rename one (name and slug only: its rate limit stays)."""
         from datetime import datetime, timezone
 
         now = datetime.now(timezone.utc).isoformat()
         await self.db.execute(
-            """INSERT INTO tenants (id, name, slug, plan, is_active, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 1, ?, ?)
+            """INSERT INTO tenants (id, name, slug, is_active, created_at, updated_at)
+               VALUES (?, ?, ?, 1, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name = EXCLUDED.name,
                  slug = EXCLUDED.slug,
-                 plan = EXCLUDED.plan,
                  updated_at = EXCLUDED.updated_at""",
-            (tenant_id, name, slug, plan, created_at, now),
+            (tenant_id, name, slug, created_at, now),
         )
         await self.db.commit()
+
+    async def set_tenant_rate_limit(self, tenant_id: str, rate_limit_rpm: int | None) -> bool:
+        """The tenant's own request rate limit (None: the install's). False when there's no such tenant."""
+        from datetime import datetime, timezone
+
+        result = await self.db.execute(
+            "UPDATE tenants SET rate_limit_rpm = ?, updated_at = ? WHERE id = ?",
+            (rate_limit_rpm, datetime.now(timezone.utc).isoformat(), tenant_id),
+        )
+        await self.db.commit()
+        return result.rowcount > 0
 
     async def get_tenant(self, tenant_id: str) -> dict | None:
         """Get a tenant by ID."""
         result = await self.db.execute(
-            "SELECT id, name, slug, plan, is_active, created_at, updated_at "
+            "SELECT id, name, slug, rate_limit_rpm, is_active, created_at, updated_at "
             "FROM tenants WHERE id = ?",
             (tenant_id,),
         )
@@ -1403,7 +1433,7 @@ class PostgresStorage(StorageBackend):
     async def list_tenants(self) -> list[dict]:
         """List all tenants."""
         result = await self.db.execute(
-            "SELECT id, name, slug, plan, is_active, created_at, updated_at "
+            "SELECT id, name, slug, rate_limit_rpm, is_active, created_at, updated_at "
             "FROM tenants ORDER BY created_at",
         )
         rows = await result.fetchall()

@@ -195,7 +195,7 @@ def test_current_minute_bucket_is_monotonic() -> None:
 
 
 def test_cardinality_warning_event_type_value() -> None:
-    """OVERRIDE #3 — exact enum value for the new event type."""
+    """The cardinality warning event type has its exact enum value."""
     assert EventType.CARDINALITY_WARNING.value == "telemetry.cardinality_warning"
 
 

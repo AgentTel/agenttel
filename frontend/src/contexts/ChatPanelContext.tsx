@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefCallback, type RefObject } from 'react'
 import { urlTakesRightEdge } from '@/lib/right-edge'
 
 export interface ChatPanelPageContext {
@@ -17,13 +17,27 @@ export interface ChatPanelContextValue {
   /** It opened in place of another panel on the right, which closed for it: focus goes straight to its question box. */
   handoff: boolean
   context: ChatPanelPageContext | null
-  open: (ctx?: ChatPanelPageContext) => void
+  /**
+   * Opens the panel, and its question box takes focus. Open already, the panel stays as it is, unless `refocus`
+   * asks for it again: then it's opened again, focus and all. The phone drawer's Ask Agent does, as it closes the
+   * drawer over the open panel.
+   */
+  open: (ctx?: ChatPanelPageContext, options?: { refocus?: boolean }) => void
+  /** Goes up by one each time an opener asks for the open panel again (`refocus`). */
+  focusRequest: number
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
   /** See useRightPanel: another panel on the right has opened, and this is how it closes. */
   rightPanelOpened: (close: () => boolean | void) => () => void
   /** See useLinkedRightPanel: how a panel the URL names closes while none is open on the right. */
   rightPanelLinked: (close: () => boolean) => () => void
+  /**
+   * The ref for the app's own chat button, the sidebar's Ask Agent (expanded or collapsed). When the panel closes
+   * with focus in it and what opened it isn't known or can't take focus, focus goes there, when it can take it.
+   */
+  registerChatButton: RefCallback<HTMLButtonElement>
+  /** The chat button registered last; it can have left the page since. */
+  chatButtonRef: RefObject<HTMLButtonElement>
 }
 
 const ChatPanelContext = createContext<ChatPanelContextValue | null>(null)
@@ -53,6 +67,8 @@ export function ChatPanelProvider({
     if (linked) localStorage.setItem(STORAGE_KEY, 'false')
   }, [linked])
   const [context, setContextRaw] = useState<ChatPanelPageContext | null>(null)
+  const [focusRequest, setFocusRequest] = useState(0)
+  const chatButtonRef = useRef<HTMLButtonElement | null>(null)
   // One panel on the right at a time: the chat, or the other one that opens there (a chart's drill-down), which the
   // chat would cover. While the other one is open, how it closes
   const other = useRef<(() => boolean | void) | null>(null)
@@ -61,7 +77,7 @@ export function ChatPanelProvider({
   const [slide, setSlide] = useState(true)
   const [handoff, setHandoff] = useState(false)
 
-  const open = useCallback((ctx?: ChatPanelPageContext) => {
+  const open = useCallback((ctx?: ChatPanelPageContext, options?: { refocus?: boolean }) => {
     // Taken first, so it closes once, even where closing takes a moment to make the panel go (Back landing): the chat
     // opened again meanwhile closes nothing more
     const closeOther = other.current
@@ -76,6 +92,7 @@ export function ChatPanelProvider({
     setIsOpen(true)
     localStorage.setItem(STORAGE_KEY, 'true')
     if (ctx) setContextRaw(ctx)
+    if (options?.refocus) setFocusRequest(n => n + 1)
   }, [])
 
   const close = useCallback(() => {
@@ -108,9 +125,19 @@ export function ChatPanelProvider({
     }
   }, [])
 
+  // Keeps the last button given, never null. The collapsed button is a Radix tooltip's trigger, which hands React
+  // a new ref each render: in the render that closes the panel, React passes null before the panel moves focus
+  // and the button again after. A button that has left the page since is skipped there as gone.
+  const registerChatButton = useCallback((el: HTMLButtonElement | null) => {
+    if (el) chatButtonRef.current = el
+  }, [])
+
   const value = useMemo<ChatPanelContextValue>(
-    () => ({ isOpen, slide, handoff, context, open, close, setContext, rightPanelOpened, rightPanelLinked }),
-    [isOpen, slide, handoff, context, open, close, setContext, rightPanelOpened, rightPanelLinked],
+    () => ({
+      isOpen, slide, handoff, context, open, focusRequest, close, setContext,
+      rightPanelOpened, rightPanelLinked, registerChatButton, chatButtonRef,
+    }),
+    [isOpen, slide, handoff, context, open, focusRequest, close, setContext, rightPanelOpened, rightPanelLinked, registerChatButton],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>

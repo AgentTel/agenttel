@@ -1,21 +1,26 @@
 import { afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 
-// jsdom has no matchMedia. The theme and reduced-motion hooks read it, so give
-// every test a quiet one: no query matches, listeners are accepted and ignored.
+// jsdom has no matchMedia. The theme and reduced-motion hooks and the sidebar
+// (useMediaQuery) read it, so give every test a quiet one: listeners are
+// accepted and ignored, a min-width query matches as jsdom's 1024 px window
+// would (so the sidebar is shown, as from md up), and no other query matches.
 if (!window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
-    value: (query: string): MediaQueryList => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    }),
+    value: (query: string): MediaQueryList => {
+      const minWidth = /^\(min-width: (\d+)px\)$/.exec(query);
+      return {
+        matches: minWidth != null && Number(minWidth[1]) <= window.innerWidth,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      };
+    },
   });
 }
 

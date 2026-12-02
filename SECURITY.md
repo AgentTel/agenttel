@@ -1,0 +1,141 @@
+# Security Policy
+
+## Reporting a vulnerability
+
+Please report vulnerabilities privately, not in a public issue or pull request.
+Use GitHub's private vulnerability reporting: open the **Security** tab of this
+repository and choose **Report a vulnerability**.
+
+Include what you found, how to reproduce it, and the version or commit you
+tested. We'll acknowledge your report and agree on a fix and a disclosure date
+with you. We credit reporters in the security advisory unless you ask us not
+to.
+
+## Supported versions
+
+AgentTel is pre-1.0. Security fixes land on `main` and in the next release;
+older releases are not patched. Until there is a release, run `main`.
+
+## Secrets
+
+AgentTel does not ship with shared default secrets. On first start:
+
+| Secret | If you set it | If you leave it unset |
+|--------|---------------|------------------------|
+| `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `CLICKHOUSE_PASSWORD` (the stores, with Docker Compose) | Used as is, each on its own. | A random password is generated for that store and kept in a file on a Docker volume. See [Store passwords](#store-passwords). |
+| `JWT_SECRET_KEY` (signs login tokens) | Used as is. Known placeholder values such as `change-me-in-production` are refused at startup. | A random secret is generated, stored in the `platform_secrets` table and reused on every restart and by every worker. |
+| `DEFAULT_ADMIN_PASSWORD` (first `admin` account) | Used for the `admin` account, which is created only when no users exist yet. `admin` is refused. | A random password is generated and printed once in the backend log. If it's lost, `docker compose exec backend agenttel reset-password admin` sets and prints a new one. |
+
+Authentication is on by default (`AUTH_ENABLED=true`). Turn it off only for
+local development.
+
+The LLM API key you save in Settings is encrypted at rest with a key derived
+from `JWT_SECRET_KEY`. If you change `JWT_SECRET_KEY` later, existing logins
+end and the saved LLM key can no longer be decrypted, so enter it again in
+Settings. Installs upgrading from a version that used a placeholder secret
+are migrated automatically: the key is decrypted with the old placeholder and
+re-encrypted with the new secret.
+
+Anyone who can read the database can read the generated JWT secret, so treat
+database access and backups as sensitive. To keep the secret outside the
+database, set `JWT_SECRET_KEY` yourself (for example `openssl rand -hex 32`).
+
+**AWS Secrets Manager.** `JWT_SECRET_KEY` and `LLM_API_KEY` can be a Secrets
+Manager ARN (`arn:aws:secretsmanager:…`), and so can `DATABASE_URL`,
+`REDIS_URL` and `CLICKHOUSE_ADMIN_PASSWORD` outside Docker Compose. The backend
+fetches each one with boto3 when it starts, so it needs AWS credentials, which
+Docker Compose doesn't pass it. An ARN that can't be fetched stops startup,
+with an error naming the setting and why.
+
+### Store passwords
+
+`docker compose up` runs a one-shot `secrets-init` service
+(`deploy/secrets/init.sh`) before Postgres, Redis and ClickHouse start. There is
+nothing to run yourself. For each password, separately, the first of these that
+applies:
+
+1. It's set in `.env` or the environment: that value.
+2. There's a password on file already: it's kept, through restarts and through
+   containers being removed and recreated.
+3. The store's volume has data but there's no password on file: the install is
+   from before passwords were generated, so it keeps the old shared default
+   rather than being locked out, and says so with a `WARNING` in
+   `docker compose logs secrets-init` on every start.
+4. Otherwise a new random password.
+
+Each password is a file on its own volume (`postgres-secret`, `redis-secret`,
+`clickhouse-secret`), mounted read-only only into the services that use it. The
+files are readable by root and one group: the backend and ingest run non-root in
+that group, and the stores read theirs as root before dropping to their own user.
+Ingest has no ClickHouse admin password. Generated passwords aren't in
+`docker inspect` or any log. To see one:
+
+```bash
+docker compose exec postgres cat /run/secrets/postgres/password    # likewise redis, clickhouse
+```
+
+**To change a password, or to move off an old default:** Postgres keeps its
+password in its data, so change it there first. Redis and ClickHouse need only
+the second step.
+
+```bash
+docker compose exec postgres psql -U agenttel -d agenttel -c "ALTER USER agenttel PASSWORD '<new>'"
+# In .env: POSTGRES_PASSWORD=<new>, REDIS_PASSWORD=<new>, CLICKHOUSE_PASSWORD=<new>
+docker compose up -d    # restarts what uses them
+```
+
+A value later taken out of `.env` stays on file, so the store keeps working.
+Changing `POSTGRES_PASSWORD` without the `ALTER USER` leaves the backend unable
+to log in.
+
+**Backups.** The `postgres-backup` service writes dumps to `./backups` on the
+host. `docker compose down -v` leaves them there, so delete them by hand when
+you want them gone. A `pg_dump` backup holds no store password, so it restores into any
+install through `docker compose exec -T postgres psql`, and that install keeps
+its own passwords. Anything connecting to Postgres over the network needs the
+password of the install it connects to. A dump does hold the JWT secret, and the
+passwords of the ClickHouse ingest and reader users, so keep it as carefully as
+the database. A copied Postgres volume is different: it keeps the password it was
+made with, and without its password file `secrets-init` falls back to the old
+default and the backend can't log in. Keep the password somewhere safe if you
+copy volumes, and set `POSTGRES_PASSWORD` to it on the new machine.
+
+**A lost password volume.** With nothing on file, a store that has data goes to
+its old default, and the `WARNING` above appears. Redis and ClickHouse keep
+working on it, so set a new password for each as above. Postgres still expects
+the password it had, so the backend can't log in. Set a new one over the local
+socket, which needs no password, then put it in `.env`:
+
+```bash
+docker compose exec postgres psql -U agenttel -d agenttel -c "ALTER USER agenttel PASSWORD '<new>'"
+# In .env: POSTGRES_PASSWORD=<new>
+docker compose up -d
+```
+
+`docker compose down -v` deletes these volumes with the data, and the next start
+generates new passwords.
+
+## Accounts
+
+- **Sign-up is off** (`SIGNUP_ENABLED=false`). An admin adds teammates in
+  **Settings → Team**, which shows each new account's generated password once.
+  Turn sign-up on only for multi-tenant hosting: every sign-up creates a new
+  tenant on your server.
+- **A read-only demo is off** (`READ_ONLY_DEMO=false`). Turned on, anyone who
+  can open the web app is a viewer of the install's own tenant, without
+  signing in. Every request that would change something is refused, except
+  signing in and telemetry ingest; the agents carry on. It needs
+  `AUTH_ENABLED=true`. Turn it on only for an install whose data you mean to
+  show.
+- Anyone signed in can change their own password (the key icon next to
+  **Sign out**). With shell access to the host,
+  `docker compose exec backend agenttel reset-password <username>` sets a new one.
+- Roles: **viewer** reads, **operator** also approves agent actions, **admin**
+  also manages the team and settings. An API key can't have a higher role than
+  its owner, and is capped by the owner's current role, so demoting a user also
+  demotes their keys.
+- An admin manages only their own tenant. Listing tenants, suspending them and
+  setting their request rate limits needs an admin of the install's own
+  (`default`) tenant, and so does changing or testing the LLM settings: one
+  provider, base URL and key for the whole install, and the base URL decides
+  where the key is sent.

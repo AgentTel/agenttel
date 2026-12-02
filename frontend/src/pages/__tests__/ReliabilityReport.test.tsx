@@ -78,7 +78,7 @@ describe('Reliability report', () => {
     expect(card).toHaveTextContent('1 not counted (warming up)');
     expect(screen.getByText('20 Oct – 27 Oct 2026')).toBeInTheDocument();
     expect(screen.getByText(/^Based on 5 d 13 h of data, since 22 Oct$/)).toHaveAttribute('title', expect.stringContaining('The store had no data before 22 Oct'));
-    expect(screen.queryByText(/Reliability score|grade/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/score|grade/i)).not.toBeInTheDocument();
   });
 
   it('lists what needs you, each with a link to where you act', async () => {
