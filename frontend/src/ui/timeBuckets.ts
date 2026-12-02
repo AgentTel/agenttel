@@ -171,25 +171,37 @@ interface ClockForm {
    * needs one.
    */
   clockOnly?: boolean
+  /**
+   * An end at the local midnight that closes the start's day takes its date too, where it would keep the short form: a
+   * span of 24 h or more, as a span with an en dash writes it (clockSpan). An end on the start's own date still doesn't.
+   */
+  midnightDated?: boolean
 }
 
 /**
  * A span's two ends by their times, the one helper every span with times is written by: the start with its date, and
  * the end with its own only when it's on a later local date than the start, "12 Nov 14:15" and "15:00", "12 Nov
  * 18:30" and "13 Nov 00:30". An end exactly at midnight closes the start's day, so it keeps the short form, "12 Nov
- * 23:45" and "00:00" (spansDays). Where the clock times alone say which day (`clockOnly`), the start has its date only
- * when the end does: "14:15" and "15:00", "23:45" and "00:00", "12 Nov 22:00" and "13 Nov 02:00". `fmt` is the
- * clock's format.
+ * 23:45" and "00:00" (spansDays), unless `midnightDated` is set and the end's local date differs from the start's
+ * (clockSpan). Where the clock times alone say which day (`clockOnly`), the start has its date only when the end does:
+ * "14:15" and "15:00", "23:45" and "00:00", "12 Nov 22:00" and "13 Nov 02:00". `fmt` is the clock's format.
  */
 export function clockEnds(from: number, to: number, fmt = 'HH:mm', form: ClockForm = {}): [string, string] {
-  const { dated = datedFormat(fmt), clockOnly = false } = form
-  const later = spansDays(from, to)
+  const { dated = datedFormat(fmt), clockOnly = false, midnightDated = false } = form
+  const later = spansDays(from, to) || (midnightDated && !dayjs(to).isSame(dayjs(from), 'day'))
   return [dayjs(from).format(later || !clockOnly ? dated : fmt), dayjs(to).format(later ? dated : fmt)]
 }
 
-/** A span by its times (clockEnds), with an en dash: "12 Nov 18:30 – 13 Nov 00:30", "12 Nov 23:45 – 00:00". */
+/**
+ * A span by its times (clockEnds), with an en dash: "12 Nov 18:30 – 13 Nov 00:30", and under 24 h ending at local
+ * midnight, the short form, "12 Nov 23:45 – 00:00". A span of 24 h or more dates its end only when the end's local date
+ * differs from the start's, at midnight too: "25 Oct 01:00 – 26 Oct 00:00", London's 24 h from 01:00 on the day the
+ * clocks go back, a day of 25 h (UX, retake10 rulings 4a), and readings from one local midnight to the next, "12 Nov
+ * 00:00 – 13 Nov 00:00"; 24 h from 00:00 that same day end on its own date, so "25 Oct 00:00 – 23:00" (UX, R11 rulings
+ * i). The ends of By time's strip, which aren't a span written with a dash, keep their clock times (clockEnds).
+ */
 function clockSpan(from: number, to: number, fmt: string, form: ClockForm = {}): string {
-  return clockEnds(from, to, fmt, form).join(' – ')
+  return clockEnds(from, to, fmt, { ...form, midnightDated: to - from >= DAY }).join(' – ')
 }
 
 /** Where a range of buckets ends in its words: a bucket's own end, or a reading's time. */

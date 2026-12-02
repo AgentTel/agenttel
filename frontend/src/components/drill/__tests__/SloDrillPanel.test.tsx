@@ -4835,6 +4835,14 @@ describe('a bucket past local midnight, by one helper', () => {
           'No deploys from 25\u00a0Oct\u00a000:00 to 26\u00a0Oct\u00a000:00.',
         ])
       })
+
+      // UX (retake10 rulings 4a): pass P's F03, a bucket of 24 h that ends at local midnight but isn't a whole local day
+      // (25 Oct is 25 h there), is headed by both its dates, as its sections date it, never "25 Oct 01:00 \u2013 00:00"
+      it('heads the day bucket of 25 Oct by both its dates and times: 24 h ending at local midnight', async () => {
+        await spans(86_400, Date.UTC(2026, 9, 25), Date.UTC(2026, 9, 26))
+        expect(panelHeading()).toBe('25\u00a0Oct\u00a001:00 \u2013 26\u00a0Oct\u00a000:00 \u00b7\u00a024\u00a0h')
+        expect(panel().getAttribute('aria-label')).toBe('Errors, 25\u00a0Oct\u00a001:00 \u2013 26\u00a0Oct\u00a000:00')
+      })
     })
 
     describe('in UTC', () => {

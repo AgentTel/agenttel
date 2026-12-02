@@ -18,7 +18,7 @@ import {
   type TimeChartProps,
   tickCount,
 } from '../TimeChart'
-import { bucketAt, bucketUnder, bucketsIn, chartBuckets, formatBucket, rangeLabel, selectionLength, selectionText, spanText } from '../timeBuckets'
+import { bucketAt, bucketUnder, bucketsIn, chartBuckets, clockEnds, formatBucket, rangeLabel, selectionLength, selectionText, spanText } from '../timeBuckets'
 
 // The chart itself draws on a canvas jsdom doesn't have: capture the option instead, and hand the
 // component a stand-in for the ECharts instance whose plot is 40 to 520 px across, 12 to 160 px down
@@ -2297,5 +2297,142 @@ describe.each<{ zone: string; when: string; past: Spanned[]; atMidnight: Spanned
       const tooltip = bucket[2]
       expect(words(bucket)).toEqual({ tooltip, formatted: tooltip, live: together(tooltip), header: together(tooltip) })
     }
+  })
+})
+
+/**
+ * A span of 24 h or more dates its end only when the end's local date differs from the start's, at local midnight too:
+ * London's 24 h from 01:00 on 25 Oct, the day the clocks go back (25 h long), reads "25 Oct 01:00 – 26 Oct 00:00 · 24 h",
+ * never "25 Oct 01:00 – 00:00" (UX, retake10 rulings 4a, settling ansE:165 against ansE:209), and a range of readings
+ * from one local midnight to the next "12 Nov 00:00 – 13 Nov 00:00 · 24 h". 24 h from 00:00 in that day of 25 h end on
+ * its own date, so the date isn't repeated: "25 Oct 00:00 – 23:00 · 24 h", as before 4a (UX, R11 rulings i). The short
+ * "– 00:00" form is only for a span under 24 h that ends at local midnight, and whole local days keep their days. In
+ * each zone: the tooltip's date line (one bucket), spaced as it always is, the chart's live region and the panel's
+ * header with its length; for readings, the live region and the band's label on a 30-day chart and on a chart of a day.
+ * By time's strip, whose two ends aren't a span written with a dash, keeps its clock times as before (clockEnds,
+ * clockOnly).
+ */
+type Long = { from: number; to: number; step: number; tooltip?: string; live: string; length: string; strip: [string, string] }
+const nb = (s: string) => s.replace(/ /g, '\u00a0')
+/** Readings every 6 h, picked from one local midnight [from] to the next [to]. */
+type Midnights = { from: number; to: number }
+describe.each<{ zone: string; dated: Long[]; oneDate: Long; readings: Midnights; ordinary: Long; under: Long; week: Long }>([
+  {
+    zone: 'Europe/London',
+    dated: [
+      // A day bucket of 25 Oct: 00:00 UTC is 01:00 in summer time, and 24 h on is midnight in winter time
+      {
+        from: Date.UTC(2026, 9, 25), to: Date.UTC(2026, 9, 26), step: DAY_MS, tooltip: '25 Oct 01:00 – 26 Oct 00:00',
+        live: `${nb('25 Oct 01:00')} – ${nb('26 Oct 00:00')}`, length: nb('24 h'), strip: ['01:00', '00:00'],
+      },
+      // The same 24 hours of a 7-day chart's hours
+      {
+        from: Date.UTC(2026, 9, 25), to: Date.UTC(2026, 9, 26), step: H,
+        live: `${nb('25 Oct 01:00')} – ${nb('26 Oct 00:00')}`, length: nb('24 h'), strip: ['01:00', '00:00'],
+      },
+    ],
+    // 24 hours of a chart's hours from 00:00 on 25 Oct, in summer time, end at 23:00 that day, in winter time: one date
+    oneDate: {
+      from: Date.UTC(2026, 9, 24, 23), to: Date.UTC(2026, 9, 25, 23), step: H,
+      live: `${nb('25 Oct 00:00')} – 23:00`, length: nb('24 h'), strip: ['00:00', '23:00'],
+    },
+    readings: { from: Date.UTC(2026, 10, 12), to: Date.UTC(2026, 10, 13) },
+    ordinary: { from: Date.UTC(2026, 10, 12), to: Date.UTC(2026, 10, 13), step: DAY_MS, tooltip: '12 Nov', live: nb('12 Nov'), length: nb('24 h'), strip: ['00:00', '00:00'] },
+    // From the second 01:00 that day, in winter time: 23 h by the clock, under 24 h, so the short form
+    under: { from: Date.UTC(2026, 9, 25, 1), to: Date.UTC(2026, 9, 26), step: H, live: `${nb('25 Oct 01:00')} – 00:00`, length: nb('23 h'), strip: ['01:00', '00:00'] },
+    week: { from: Date.UTC(2026, 10, 5), to: Date.UTC(2026, 10, 12), step: DAY_MS, live: `5 – ${nb('11 Nov')}`, length: nb('7 days'), strip: [nb('5 Nov 00:00'), nb('12 Nov 00:00')] },
+  },
+  {
+    zone: 'America/St_Johns',
+    // Summer time ends at 02:00 on 1 Nov, -02:30 to -03:30: 24 hours from the first 01:00 end at midnight
+    dated: [{
+      from: Date.UTC(2026, 10, 1, 3, 30), to: Date.UTC(2026, 10, 2, 3, 30), step: H,
+      live: `${nb('1 Nov 01:00')} – ${nb('2 Nov 00:00')}`, length: nb('24 h'), strip: ['01:00', '00:00'],
+    }],
+    // 24 hours from 00:00 on 1 Nov, in summer time, end at 23:00 that day, in winter time: one date
+    oneDate: {
+      from: Date.UTC(2026, 10, 1, 2, 30), to: Date.UTC(2026, 10, 2, 2, 30), step: H,
+      live: `${nb('1 Nov 00:00')} – 23:00`, length: nb('24 h'), strip: ['00:00', '23:00'],
+    },
+    readings: { from: Date.UTC(2026, 10, 12, 3, 30), to: Date.UTC(2026, 10, 13, 3, 30) },
+    ordinary: { from: Date.UTC(2026, 10, 12, 3, 30), to: Date.UTC(2026, 10, 13, 3, 30), step: DAY_MS, tooltip: '12 Nov', live: nb('12 Nov'), length: nb('24 h'), strip: ['00:00', '00:00'] },
+    under: { from: Date.UTC(2026, 10, 13, 1, 30), to: Date.UTC(2026, 10, 13, 3, 30), step: H, live: `${nb('12 Nov 22:00')} – 00:00`, length: nb('2 h'), strip: ['22:00', '00:00'] },
+    week: { from: Date.UTC(2026, 10, 5, 3, 30), to: Date.UTC(2026, 10, 12, 3, 30), step: DAY_MS, live: `5 – ${nb('11 Nov')}`, length: nb('7 days'), strip: [nb('5 Nov 00:00'), nb('12 Nov 00:00')] },
+  },
+  {
+    // No clock change: 24 h ending at local midnight is always a whole local day. London's day bucket of 25 Oct,
+    // 05:30 to 05:30 here, already named both dates
+    zone: 'Asia/Kolkata',
+    dated: [{
+      from: Date.UTC(2026, 9, 25), to: Date.UTC(2026, 9, 26), step: DAY_MS, tooltip: '25 Oct 05:30 – 26 Oct 05:30',
+      live: `${nb('25 Oct 05:30')} – ${nb('26 Oct 05:30')}`, length: nb('24 h'), strip: [nb('25 Oct 05:30'), nb('26 Oct 05:30')],
+    }],
+    // No day of 25 h, so 24 h never end on their start's date: London's 24 hours from 00:00 on 25 Oct, 04:30 to 04:30
+    // here, end on the next date and name it
+    oneDate: {
+      from: Date.UTC(2026, 9, 24, 23), to: Date.UTC(2026, 9, 25, 23), step: H,
+      live: `${nb('25 Oct 04:30')} – ${nb('26 Oct 04:30')}`, length: nb('24 h'), strip: [nb('25 Oct 04:30'), nb('26 Oct 04:30')],
+    },
+    readings: { from: Date.UTC(2026, 10, 11, 18, 30), to: Date.UTC(2026, 10, 12, 18, 30) },
+    ordinary: { from: Date.UTC(2026, 10, 11, 18, 30), to: Date.UTC(2026, 10, 12, 18, 30), step: DAY_MS, tooltip: '12 Nov', live: nb('12 Nov'), length: nb('24 h'), strip: ['00:00', '00:00'] },
+    under: { from: Date.UTC(2026, 10, 12, 16, 30), to: Date.UTC(2026, 10, 12, 18, 30), step: H, live: `${nb('12 Nov 22:00')} – 00:00`, length: nb('2 h'), strip: ['22:00', '00:00'] },
+    week: { from: Date.UTC(2026, 10, 4, 18, 30), to: Date.UTC(2026, 10, 11, 18, 30), step: DAY_MS, live: `5 – ${nb('11 Nov')}`, length: nb('7 days'), strip: [nb('5 Nov 00:00'), nb('12 Nov 00:00')] },
+  },
+])('a span of 24 h or more by its dates, read in $zone', ({ zone, dated, oneDate, readings, ordinary, under, week }) => {
+  inZone(zone)
+  /** The tooltip's date line (one bucket only), the live region, the panel's header and By time's strip's two ends. */
+  const words = ({ from, to, step }: Long) => {
+    const buckets = chartBuckets({ series: [], from, to, bucketMs: step })
+    let tooltip: string | undefined
+    if (to - from === step) {
+      const option = build({ series: [{ name: 'Errors', points: [[from, 5]] }], from, to, bucketMs: step, now: to + step })
+      const html: string = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'Errors', value: [from, 5], color: PALETTE.accent, axisValue: from }])
+      tooltip = /^<div[^>]*>([^<]*)<\/div>/.exec(html)?.[1]
+    }
+    return {
+      tooltip,
+      live: spanText(buckets[0]!, buckets[buckets.length - 1]!, step),
+      header: `${selectionText(from, to, step)} ·\u00a0${selectionLength(from, to, step)}`,
+      strip: clockEnds(from, to, 'HH:mm', { clockOnly: true }),
+    }
+  }
+  const expected = (s: Long) => ({ tooltip: s.tooltip, live: s.live, header: `${s.live} ·\u00a0${s.length}`, strip: s.strip })
+
+  it('names both dates of a span of 24 h or more ending on a later local date, its end at local midnight too, never the short form', () => {
+    for (const span of dated) {
+      expect(span.to - span.from).toBe(DAY_MS)
+      expect(words(span)).toEqual(expected(span))
+    }
+  })
+
+  it('dates the end of 24 h only when its local date differs from the start’s: "25 Oct 00:00 – 23:00 · 24 h" in a day of 25 h', () => {
+    expect(oneDate.to - oneDate.from).toBe(DAY_MS)
+    expect(words(oneDate)).toEqual(expected(oneDate))
+  })
+
+  it('names both dates of a range of readings from one local midnight to the next: "12 Nov 00:00 – 13 Nov 00:00 · 24 h"', () => {
+    const { from, to } = readings
+    const step = 6 * H
+    const points: [number, number][] = []
+    for (let t = from - 30 * DAY_MS; t <= to + step; t += step) points.push([t, 1])
+    const buckets = chartBuckets({ series: [{ name: 'Budget left', points }], from: from - 30 * DAY_MS, to: to + step, bucketMs: step, readings: true })
+    const first = buckets.find(b => b.to === from + step)
+    const last = buckets.find(b => b.to === to)
+    expect([first?.from, last?.to]).toEqual([from, to])
+    const live = `${nb('12 Nov 00:00')} – ${nb('13 Nov 00:00')}`
+    expect(spanText(first!, last!, step, true)).toBe(live)
+    // The band's label on a 30-day chart, and on a chart of a day, whose clock times alone would otherwise say the day
+    expect(rangeLabel(first!, last!, step, true, 30 * DAY_MS + step)).toBe(`${live} ·\u00a0${nb('24 h')}`)
+    expect(rangeLabel(first!, last!, step, true, DAY_MS)).toBe(`${live} ·\u00a0${nb('24 h')}`)
+  })
+
+  it('keeps the short form for a span under 24 h ending at local midnight', () => {
+    expect(under.to - under.from).toBeLessThan(DAY_MS)
+    expect(words(under)).toEqual(expected(under))
+  })
+
+  it('keeps whole local days by their days: a day, "12 Nov · 24 h", and a week, "5 – 11 Nov · 7 days"', () => {
+    expect(words(ordinary)).toEqual(expected(ordinary))
+    expect(words(week)).toEqual(expected(week))
   })
 })
