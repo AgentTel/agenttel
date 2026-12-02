@@ -312,6 +312,31 @@ describe('frame 1: one bucket open', () => {
     })
   })
 
+  // UX (retake10 rulings 2b): each row is 4 px wider each side than its words, by -mx-1 px-1, as a section's heading is
+  // by -mx-0.5 px-0.5: its words stay at the heading's x, and the ring, 2 px inside the row's edges, clears them
+  it('the errors: each row 4 px wider each side than its words, its ring 2 px inside its edges, as the heading is', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    const links = requestLinks('The errors')
+    expect(links).toHaveLength(20)
+    for (const link of links) {
+      expect(link).toHaveClass(
+        '-mx-1',
+        'px-1',
+        'block',
+        'py-[7px]',
+        'hover:bg-surface-2',
+        'focus-visible:outline',
+        'focus-visible:outline-2',
+        'focus-visible:outline-offset-[-2px]',
+        'focus-visible:outline-accent',
+      )
+      expect(link.parentElement?.tagName).toBe('LI')
+    }
+    // The heading the rows line up with keeps its own 2 px each side, taken back the same way
+    expect(within(region('The errors')).getByRole('heading', { level: 3, name: 'The errors' })).toHaveClass('-mx-0.5', 'px-0.5')
+  })
+
   it('holds still: nothing refreshes, and a bucket that matches its bar reads the chart no more', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     open({ from, to })
