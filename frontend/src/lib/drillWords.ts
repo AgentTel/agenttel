@@ -258,12 +258,16 @@ export const wordsAfterLabel = (words: string): string | null => words.trim() ||
 /**
  * "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.", the
  * reason's ends trimmed; with a reason empty after trimming, the label alone: " until 15:00. Left out of the budget and
- * burn-rate alerts."
+ * burn-rate alerts." Its "burn-rate" has a non-breaking hyphen (NBHY), so a line never ends at "burn-" and goes on
+ * with "rate": it moves to the next line whole, as "so far" does with NBSP (UX, retake10 rulings 6). Only this row's:
+ * the words elsewhere keep a plain hyphen.
  */
 export const CORRECTION = 'Correction'
+/** U+2011, the non-breaking hyphen: a hyphenated word kept whole on one line. */
+export const NBHY = '\u2011'
 export const correctionUntil = (to: string, reason: string) => {
   const words = wordsAfterLabel(reason)
-  return ` until ${to}${words == null ? '' : `: ${words}`}. Left out of the budget and burn-rate alerts.`
+  return ` until ${to}${words == null ? '' : `: ${words}`}. Left out of the budget and burn${NBHY}rate alerts.`
 }
 /** Above any correction rows, which aren't deploys: "No deploys from 13:30 to 14:45." */
 export const noDeploys = (from: string, to: string) => `No deploys from ${from} to ${to}.`

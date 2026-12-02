@@ -264,7 +264,7 @@ describe('frame 1: one bucket open', () => {
     expect(describedAs('What changed')).toBe('13:30 to 14:45 · the hour before and this bucket')
     expect(timedRows('What changed')).toEqual([
       '14:12 | Deployed v2.3.1 to checkout · 18\u00a0min before this bucket',
-      '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
+      '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn\u2011rate alerts.',
     ])
   })
 
@@ -2539,7 +2539,7 @@ describe('agents and changes, at their edges', () => {
     const list = within(changes).getByRole('list')
     expect(line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(timedRows('What changed')).toEqual([
-      '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
+      '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn\u2011rate alerts.',
     ])
   })
 
@@ -2661,7 +2661,8 @@ describe('agents and changes, at their edges', () => {
   })
 
   // The same rule in What changed, through the same helper (wordsAfterLabel): a correction there reads "Correction until
-  // {to}: {reason}. Left out of the budget and burn-rate alerts." With a reason empty after trimming, its label alone,
+  // {to}: {reason}. Left out of the budget and burn-rate alerts." (its "burn-rate" with U+2011, the non-breaking hyphen,
+  // UX retake10 rulings 6). With a reason empty after trimming, its label alone,
   // "Correction until 15:00.", then the rest, never "until 15:00:   ."; a padded reason with its ends trimmed, as the
   // agents line reads it (UX, R8 answers 7c; R8 read it as the API kept it, "until 15:00:   payment-gateway outage  .")
   it('What changed: a correction’s reason of only spaces reads its label alone, then the rest; a padded one trimmed', async () => {
@@ -2679,10 +2680,24 @@ describe('agents and changes, at their edges', () => {
     open({ from, to: from + Q })
     await within(await findRegion('What changed')).findByRole('list')
     expect(timedRows('What changed')).toEqual([
-      '14:15 | Correction until 15:00. Left out of the budget and burn-rate alerts.',
-      '14:20 | Correction until 15:00. Left out of the budget and burn-rate alerts.',
-      '14:25 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
+      '14:15 | Correction until 15:00. Left out of the budget and burn\u2011rate alerts.',
+      '14:20 | Correction until 15:00. Left out of the budget and burn\u2011rate alerts.',
+      '14:25 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn\u2011rate alerts.',
     ])
+  })
+
+  // UX (retake10 rulings 6): the correction row keeps "burn-rate" whole with U+2011, as the panel keeps "so far" with
+  // U+00A0, so it never breaks as "burn-" and "rate" (F86c at 1440). A plain hyphen there fails this
+  it('What changed: a correction keeps “burn‑rate” whole with a non-breaking hyphen, never a plain one', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { breakdown: breakdown(), corrections: [OUTAGE_CORRECTION] } })
+    open({ from, to: from + Q })
+    const changes = await findRegion('What changed')
+    const row = await within(changes).findByText(/Left out of the budget/)
+    const text = row.closest('li')?.textContent ?? ''
+    expect(text).toContain('burn\u2011rate alerts.')
+    expect(text).not.toContain('burn-rate')
+    expect(text.match(/burn.rate/g)).toEqual(['burn\u2011rate'])
   })
 
   it('a request closed, or a lift a person approved, reads as the agent page’s row does, not its label and then the same again', async () => {
@@ -4892,7 +4907,7 @@ describe('a bucket past local midnight, by one helper', () => {
       await within(changes).findByRole('list')
       return [within(changes).getByText(/^No deploys /).textContent, ...timedRows('What changed')]
     }
-    const until = (to: string) => `Correction until ${to}: payment-gateway outage. Left out of the budget and burn-rate alerts.`
+    const until = (to: string) => `Correction until ${to}: payment-gateway outage. Left out of the budget and burn\u2011rate alerts.`
 
     it('dates an end on a later day than its own start, and leaves one on its start’s day without', async () => {
       expect(await changedWith(at(12, 0), at(12, 0, 15), [at(11, 10), at(11, 23, 30)], [at(11, 23, 30), at(12, 0, 30)])).toEqual([
