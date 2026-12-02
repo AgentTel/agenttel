@@ -15,7 +15,7 @@ import * as RadixDialog from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { CLOSE, COPY_LINK, EARLIER, LATER, NBSP, OPEN_IN_TRACES, ZOOM_PAGE, afterEnds, panelTitle } from '@/lib/drillWords'
 import { cn } from '@/lib/utils'
-import { Button } from '@/ui/Button'
+import { Button, OFF_FACE } from '@/ui/Button'
 import { useToastRoom } from '@/ui/Toasts'
 import { IN_PROGRESS } from '@/ui/timeBuckets'
 
@@ -467,12 +467,14 @@ function SheetPanel(props: FormProps) {
 }
 
 // aria-disabled, not disabled, where the selection can't go further: a disabled button would drop keyboard focus
-// to the page as Later reached the last bucket
-const STEP_BUTTON =
-  'grid h-control w-control flex-none place-items-center rounded-lg border border-line bg-surface text-text-3 transition-colors ' +
-  'hover:bg-surface-2 hover:text-text aria-disabled:cursor-not-allowed aria-disabled:opacity-[.45] ' +
-  'aria-disabled:hover:bg-surface aria-disabled:hover:text-text-3 ' +
+// to the page as Later reached the last bucket. Off, its border, fill and chevron are on a face inside it, which is what
+// fades (OFF_FACE, as Button's): the ring on the button stays whole. The button keeps its border's and chevron's colours
+const STEP =
+  'grid h-control w-control flex-none place-items-center rounded-lg border-line text-text-3 ' +
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+const STEP_BUTTON = `${STEP} border bg-surface transition-colors hover:bg-surface-2 hover:text-text`
+const STEP_OFF = `${STEP} cursor-not-allowed`
+const STEP_FACE = `grid h-full w-full place-items-center border border-line bg-surface ${OFF_FACE}`
 
 /** What follows the heading's time, quieter than it: a range's length, "in progress". */
 const AFTER_WHEN = 'text-[13px] font-normal text-text-3'
@@ -544,8 +546,8 @@ function PanelHeader({
 /** Earlier or Later: off where the selection can't go, and still focusable there. */
 function StepButton({ label, onStep, children }: { label: string; onStep?: () => void; children: ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} aria-disabled={!onStep || undefined} onClick={onStep} className={STEP_BUTTON}>
-      {children}
+    <button type="button" aria-label={label} title={label} aria-disabled={!onStep || undefined} onClick={onStep} className={onStep ? STEP_BUTTON : STEP_OFF}>
+      {onStep ? children : <span className={STEP_FACE}>{children}</span>}
     </button>
   )
 }

@@ -437,7 +437,6 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
                 size="sm"
                 aria-disabled={audit.isFetchingNextPage}
                 onClick={() => void showMore()}
-                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-[.45] aria-disabled:hover:bg-surface"
               >
                 {audit.isFetchingNextPage ? 'Loading…' : `Show ${ACTIVITY_PAGE} more`}
               </Button>

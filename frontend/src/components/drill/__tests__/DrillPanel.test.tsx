@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { toastDone } from '@/ui/toast'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { Toasts } from '@/ui/Toasts'
+import { OFF_FACE } from '@/ui/Button'
 import { DrillPanel, createOwedFocus, focusBack, onMovingOn, type DrillPanelProps } from '../DrillPanel'
 
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
@@ -18,6 +19,8 @@ import { DrillPanel, createOwedFocus, focusBack, onMovingOn, type DrillPanelProp
  * e2e/slo-drill.spec.ts).
  */
 const FOCUS_RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-0', 'focus-visible:outline-accent']
+/** Earlier's and Later's: the app's ring, 2 px out. */
+const STEP_RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent']
 
 class TestPointerEvent extends MouseEvent {
   readonly pointerId: number
@@ -129,6 +132,29 @@ describe('DrillPanel, docked', () => {
     // Later is off on the last bucket
     expect(within(panel).getByRole('button', { name: 'Later' })).toHaveAttribute('aria-disabled', 'true')
     expect(within(panel).getByRole('button', { name: 'Earlier' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  // UX (retake11b 1): off on the last bucket, Later is still a Tab stop, and its ring is drawn whole. The fade
+  // (Button's OFF_FACE) is on a face inside the button that draws its border, fill and chevron
+  it('off, Later fades a face inside it that draws its border, fill and chevron, never the button with its ring; Earlier, on, is as it was', () => {
+    setup({ when: '12 Nov 15:45 – 16:00', inProgress: true, onLater: undefined })
+    const earlier = screen.getByRole('button', { name: 'Earlier' })
+    const later = screen.getByRole('button', { name: 'Later' })
+    expect(later).toHaveAttribute('aria-disabled', 'true')
+    expect(later.className).not.toMatch(/opacity/)
+    expect(later).toHaveClass(...STEP_RING, 'h-control', 'w-control', 'rounded-lg', 'place-items-center', 'cursor-not-allowed')
+    for (const drawn of ['border', 'bg-surface']) expect(later).not.toHaveClass(drawn)
+    expect(later.children).toHaveLength(1)
+    const face = later.firstElementChild as HTMLElement
+    expect(face.tagName).toBe('SPAN')
+    expect(face).toHaveClass(...OFF_FACE.split(' '), 'h-full', 'w-full', 'place-items-center', 'border', 'border-line', 'bg-surface')
+    expect(face.children[0]?.tagName.toLowerCase()).toBe('svg')
+    // Off, the pointer changes nothing
+    expect(`${later.className} ${face.className}`).not.toMatch(/hover:/)
+    // On: as it always was, the chevron in the button
+    expect(earlier.children[0]?.tagName.toLowerCase()).toBe('svg')
+    expect(earlier.className).not.toMatch(/opacity/)
+    expect(earlier).toHaveClass(...STEP_RING, 'h-control', 'w-control', 'rounded-lg', 'place-items-center', 'border', 'border-line', 'bg-surface', 'text-text-3', 'hover:bg-surface-2', 'hover:text-text')
   })
 
   it('Earlier and Later move it, focus stays where it was, and the move is read out', async () => {

@@ -220,7 +220,6 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
               grow.current = rows
               requests.showMore()
             }}
-            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-[.45] aria-disabled:hover:bg-surface"
           >
             {showMore(REQUEST_PAGE)}
           </Button>

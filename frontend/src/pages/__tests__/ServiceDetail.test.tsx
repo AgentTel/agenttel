@@ -120,6 +120,7 @@ vi.mock('echarts-for-react/lib/core', () => ({
 }))
 
 import { api } from '@/api/client'
+import { OFF_FACE } from '@/ui/Button'
 import { ServiceDetail } from '../ServiceDetail'
 import { ONE_ASK_THREE_WAYS, STORED_AS_THE_AGENTS } from './auditRows'
 
@@ -306,6 +307,9 @@ describe('Service page', () => {
     expect(await screen.findByRole('button', { name: 'Loading…' })).toBe(button)
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveFocus()
+    // Button's fade for a button that's off (retake11b 1): on its face, so the ring focus draws stays whole
+    expect(button.className).not.toMatch(/opacity/)
+    expect(button.firstElementChild).toHaveClass(OFF_FACE)
     expect(saidIn()).toHaveTextContent(/^$/) // nothing read out until the rows are in
     await userEvent.click(button) // a second press while it loads asks for nothing more
     expect(auditCalls()).toHaveLength(2)

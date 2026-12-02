@@ -12,6 +12,7 @@ import type { PageDeploys } from '@/hooks/useDrillContext'
 import { RAW_READ_WAIT_MS } from '@/hooks/useSloDrill'
 import { drillTime } from '@/lib/drill'
 import { selectionLength, selectionText } from '@/ui/timeBuckets'
+import { OFF_FACE } from '@/ui/Button'
 import { failed, ok, refused, stubApi, type ApiStub, type StubHandler } from '@/test/apiStub'
 import {
   AS_OF,
@@ -5051,6 +5052,9 @@ describe('a bucket still filling up whose list counts more than its figures', ()
     expect(list).toHaveAttribute('aria-busy', 'true')
     expect(more).toHaveAttribute('aria-disabled', 'true')
     expect(more).toHaveFocus()
+    // Button's fade for a button that's off (retake11b 1): on its face, so the ring focus draws stays whole
+    expect(more.className).not.toMatch(/opacity/)
+    expect(more.firstElementChild).toHaveClass(OFF_FACE)
     await third.give(ok(figuresOf(24)))
     expect(await within(list).findByText('Showing 24 of 24 · newest first · each opens its trace')).toBeInTheDocument()
     await waitFor(() => expect(requestLinks('The errors')[20]).toHaveFocus())
