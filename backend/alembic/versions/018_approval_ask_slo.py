@@ -1,7 +1,7 @@
 """Add the SLO an approval request's ask named, which places its rows, and the freeze it was about
 
-Revision ID: 016
-Revises: 015
+Revision ID: 018
+Revises: 017
 Create Date: 2026-11-16
 
 approvals gains ask_slo_id: the SLO the request's ask named that its params don't, as an ask to lift or
@@ -17,8 +17,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "016"
-down_revision: str | None = "015"
+revision: str = "018"
+down_revision: str | None = "017"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

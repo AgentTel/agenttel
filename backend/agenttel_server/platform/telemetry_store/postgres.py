@@ -178,7 +178,7 @@ _SLI_INDEX_COLUMNS = "ON spans (tenant_id, service_name, operation_name, recorde
 # _IS_DECIDING_SQL word for word, as the lookup has it, or the planner can't use it. The third holds
 # only failed spans, so an operation's newest failures are a walk back through failures alone, where the
 # first walked every request back from the end of the range; its condition is _IS_ERROR_SQL, as
-# find_spans has it. Alembic 015 builds the same one on a database that runs Alembic.
+# find_spans has it. Alembic 017 builds the same one on a database that runs Alembic.
 _SLI_INDEXES = {
     SLI_INDEX: _SLI_INDEX_COLUMNS,
     SLI_ENTRY_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_DECIDING_SQL}",

@@ -318,8 +318,8 @@ async def test_an_operations_newest_failures_walk_the_errors_index(_pg_storage):
 BACKEND = Path(postgres.__file__).parents[3]
 
 
-def _migration_015():
-    spec = importlib.util.spec_from_file_location("alembic_015", BACKEND / "alembic" / "versions" / "015_span_errors_index.py")
+def _migration_017():
+    spec = importlib.util.spec_from_file_location("alembic_017", BACKEND / "alembic" / "versions" / "017_span_errors_index.py")
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     return migration
@@ -328,7 +328,7 @@ def _migration_015():
 def test_alembic_builds_the_errors_index_the_store_builds():
     """Word for word, so on a database that runs Alembic the store finds it there, and the planner can use
     it for the lookup's condition; under the store's own lock on its index builds."""
-    migration = _migration_015()
+    migration = _migration_017()
 
     built = f"{SPAN_ERRORS_INDEX} {postgres._SLI_INDEXES[SPAN_ERRORS_INDEX]}"
     assert built == migration._INDEX
@@ -362,8 +362,8 @@ class _MigrationConnection:
         )
 
 
-async def _upgrade_015(monkeypatch, connection: _MigrationConnection) -> None:
-    migration = _migration_015()
+async def _upgrade_017(monkeypatch, connection: _MigrationConnection) -> None:
+    migration = _migration_017()
     monkeypatch.setattr(migration, "op", connection.as_op())
     monkeypatch.setattr(migration, "context", SimpleNamespace(is_offline_mode=lambda: False))
     monkeypatch.setattr(migration, "_LOCK_RETRY_SECONDS", 0.05)
@@ -377,7 +377,7 @@ async def _errors_index_valid(conn) -> bool | None:
     )
 
 
-async def test_alembic_015_builds_under_the_stores_lock(_pg_storage, monkeypatch):
+async def test_alembic_017_builds_under_the_stores_lock(_pg_storage, monkeypatch):
     """A process starting while the migration builds finds the lock taken, and looks again later, rather than
     find the index invalid mid-build and build it a second time. And the migration builds only once the
     store's own build has let go of the lock, tried each time, never waited on in a statement."""
@@ -394,7 +394,7 @@ async def test_alembic_015_builds_under_the_stores_lock(_pg_storage, monkeypatch
         connection = _MigrationConnection(conn, before=a_process_starts)
         assert await holder.fetchval("SELECT pg_try_advisory_lock($1)", SLI_INDEX_LOCK_KEY)  # the store, building
         try:
-            migrating = asyncio.create_task(_upgrade_015(monkeypatch, connection))
+            migrating = asyncio.create_task(_upgrade_017(monkeypatch, connection))
             await asyncio.sleep(0.5)
             assert not migrating.done()
             assert not any("INDEX" in sql for sql in connection.statements), connection.statements
@@ -408,7 +408,7 @@ async def test_alembic_015_builds_under_the_stores_lock(_pg_storage, monkeypatch
     assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {SPAN_ERRORS_INDEX} ON spans" in "\n".join(connection.statements)
 
 
-async def test_alembic_015_rebuilds_an_index_a_build_left_invalid(_pg_storage, monkeypatch):
+async def test_alembic_017_rebuilds_an_index_a_build_left_invalid(_pg_storage, monkeypatch):
     """A build cut short (a timeout, a Ctrl-C) leaves an invalid index. IF NOT EXISTS would keep it and the
     revision would be stamped, with the planner never using it: the migration rebuilds it."""
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
@@ -418,18 +418,18 @@ async def test_alembic_015_rebuilds_an_index_a_build_left_invalid(_pg_storage, m
         assert await _errors_index_valid(conn) is False
         connection = _MigrationConnection(conn)
         try:
-            await _upgrade_015(monkeypatch, connection)
+            await _upgrade_017(monkeypatch, connection)
             assert await _errors_index_valid(conn) is True
         finally:
             await store.ensure_sli_index()  # valid again, whatever happened
     assert f"REINDEX INDEX CONCURRENTLY {SPAN_ERRORS_INDEX}" in connection.statements
 
 
-def test_alembic_015_previews_its_sql_offline():
+def test_alembic_017_previews_its_sql_offline():
     """`alembic upgrade --sql`, which the migration guide runs first, can't look at the database: the
     migration prints its CREATE rather than fail on a bind that isn't there."""
     result = subprocess.run(
-        [sys.executable, "-c", "from alembic.config import main; main(argv=['upgrade', '014:015', '--sql'])"],
+        [sys.executable, "-c", "from alembic.config import main; main(argv=['upgrade', '016:017', '--sql'])"],
         cwd=BACKEND,
         env={
             **{k: v for k, v in os.environ.items() if k != "DATABASE_PASSWORD_FILE"},
@@ -440,7 +440,7 @@ def test_alembic_015_previews_its_sql_offline():
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {_migration_015()._INDEX}" in result.stdout, result.stdout
+    assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {_migration_017()._INDEX}" in result.stdout, result.stdout
 
 
 async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_storage):

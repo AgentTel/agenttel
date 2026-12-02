@@ -1,7 +1,7 @@
 """Add a partial index of the failed spans, for an operation's newest failures
 
-Revision ID: 015
-Revises: 014
+Revision ID: 017
+Revises: 016
 Create Date: 2026-11-14
 
 A chart's drill-down lists a bucket's failed requests newest first: one operation's errors over a range.
@@ -31,8 +31,8 @@ import sqlalchemy as sa
 
 from alembic import context, op
 
-revision: str = "015"
-down_revision: str | None = "014"
+revision: str = "017"
+down_revision: str | None = "016"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
