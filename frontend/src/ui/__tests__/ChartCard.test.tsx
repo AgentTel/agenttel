@@ -548,9 +548,19 @@ describe('ChartCard with its read: a refresh nobody asked for', () => {
     const reads: { resolve: (v: string) => void; reject: (e: Error) => void }[] = []
     const fn = vi.fn(() => new Promise<string>((resolve, reject) => reads.push({ resolve, reject })))
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    /**
+     * The query as the card last drew it, from what useChartRead already reads of it (so the query tells the card no
+     * more often than it does on a page): whether a read is on its way with no figures yet, and the figures.
+     */
+    let drawn: { loading: boolean; data: string | undefined } | null = null
     function Read({ range }: { range: string }) {
       const query = useQuery({ queryKey: ['series', range], queryFn: fn })
       const read = useChartRead(query)
+      const { isLoading, data } = query
+      // After the card's own work on the same commit (a child's runs first), so once it's here, so is the card
+      useLayoutEffect(() => {
+        drawn = { loading: isLoading, data }
+      })
       return (
         <>
           <button type="button">Elsewhere</button>
@@ -566,22 +576,32 @@ describe('ChartCard with its read: a refresh nobody asked for', () => {
       </QueryClientProvider>
     )
     const utils = render(page('24h'))
+    /**
+     * Answers the read on its way, then waits until the card has drawn its end: the query tells its observers a moment
+     * later, and how long that takes depends on the machine, so this waits for the card, not for a time. Every read
+     * answered here is on its way as the card draws it (a first load, a refresh, a Try again), so its end is the read no
+     * longer on its way: with the figures, or without them, failed.
+     */
     const answer = async (how: 'fails' | 'in') => {
       await waitFor(() => expect(reads.length).toBeGreaterThan(0))
       const read = reads.shift()!
+      expect(drawn?.loading).toBe(true)
       await act(async () => {
         if (how === 'fails') read.reject(new Error('Server error'))
         else read.resolve('figures')
-        // The query tells its observers a moment later
-        await new Promise(resolve => setTimeout(resolve, 5))
       })
+      await waitFor(() => expect(drawn).toEqual(how === 'in' ? { loading: false, data: 'figures' } : { loading: false, data: undefined }))
     }
-    /** A read nobody asked for: the page's own refetch, as its 30 s interval or a window's focus makes one. */
-    const refresh = () =>
-      act(async () => {
+    /**
+     * A read nobody asked for: the page's own refetch, as its 30 s interval or a window's focus makes one. It waits until
+     * the card has drawn the read on its way, which on a failed card changes nothing on screen.
+     */
+    const refresh = async () => {
+      await act(async () => {
         void client.refetchQueries({ queryKey: ['series'] })
-        await new Promise(resolve => setTimeout(resolve, 5))
       })
+      await waitFor(() => expect(drawn?.loading).toBe(true))
+    }
     return { ...utils, fn, reads, answer, refresh, range: (r: string) => utils.rerender(page(r)) }
   }
   const placeholder = () => document.querySelector<HTMLElement>('[aria-busy="true"]')
