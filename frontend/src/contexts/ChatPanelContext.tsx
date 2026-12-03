@@ -27,8 +27,18 @@ export interface ChatPanelContextValue {
   focusRequest: number
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
-  /** See useRightPanel: another panel on the right has opened, and this is how it closes. */
-  rightPanelOpened: (close: () => boolean | void) => () => void
+  /**
+   * See useRightPanel: another panel on the right has opened, and this is how it closes; `returnTarget`, where its own
+   * X sends focus back.
+   */
+  rightPanelOpened: (close: () => boolean | void, returnTarget?: () => HTMLElement | null) => () => void
+  /**
+   * Where the panel sends focus as it closes, when it opened in place of another panel on the right and what opened it
+   * was in that panel or isn't known (gone from the page, as the command palette is): that panel's own return target (a
+   * chart's drill-down's chart), so the person is back where that panel would have put them (UX, Run M answers 3). Null
+   * otherwise, and once another panel on the right has closed it: focus is that panel's then.
+   */
+  handoffReturn: RefObject<(() => HTMLElement | null) | null>
   /** See useLinkedRightPanel: how a panel the URL names closes while none is open on the right. */
   rightPanelLinked: (close: () => boolean) => () => void
   /**
@@ -45,6 +55,12 @@ const ChatPanelContext = createContext<ChatPanelContextValue | null>(null)
 const STORAGE_KEY = 'agenttel_chat_open'
 
 const NO_PAGES: readonly string[] = []
+
+/** Another panel open on the right: how it closes, and where its own X sends focus back (useRightPanel). */
+interface RightPanel {
+  close: () => boolean | void
+  returnTarget?: () => HTMLElement | null
+}
 
 export function ChatPanelProvider({
   children,
@@ -70,12 +86,17 @@ export function ChatPanelProvider({
   const [focusRequest, setFocusRequest] = useState(0)
   const chatButtonRef = useRef<HTMLButtonElement | null>(null)
   // One panel on the right at a time: the chat, or the other one that opens there (a chart's drill-down), which the
-  // chat would cover. While the other one is open, how it closes
-  const other = useRef<(() => boolean | void) | null>(null)
+  // chat would cover. While the other one is open, how it closes, and where its own X sends focus
+  const other = useRef<RightPanel | null>(null)
   // And how one the URL names closes, before the page that shows it has it open
   const named = useRef<(() => boolean) | null>(null)
   const [slide, setSlide] = useState(true)
   const [handoff, setHandoff] = useState(false)
+  // The return target of the panel the chat opened in place of: kept while the chat is open and as it closes, for
+  // its focus (ChatPanel). And whether the chat is open as open and close have left it, ahead of the render that
+  // shows it: opened again while open, it keeps the target; opened afresh with nothing to close, it has none
+  const handoffReturn = useRef<(() => HTMLElement | null) | null>(null)
+  const shown = useRef(isOpen)
 
   const open = useCallback((ctx?: ChatPanelPageContext, options?: { refocus?: boolean }) => {
     // Taken first, so it closes once, even where closing takes a moment to make the panel go (Back landing): the chat
@@ -85,9 +106,14 @@ export function ChatPanelProvider({
     // With none open, a panel the URL names holds the edge all the same (its page, or the page's data, still on its
     // way), and so it does where the open one's page is on its way out, the browser gone on to another page (a link,
     // Back or Forward), which the open one says as it closes
-    const closedOwn = closeOther != null && closeOther() !== false
+    const closedOwn = closeOther != null && closeOther.close() !== false
     const closedNamed = !closedOwn && named.current?.() === true
-    if (closeOther != null || closedNamed) setHandoff(true)
+    if (closeOther != null || closedNamed) {
+      setHandoff(true)
+      // One the URL names was never drawn, and has none
+      handoffReturn.current = closeOther?.returnTarget ?? null
+    } else if (!shown.current) handoffReturn.current = null
+    shown.current = true
     setSlide(true)
     setIsOpen(true)
     localStorage.setItem(STORAGE_KEY, 'true')
@@ -96,6 +122,7 @@ export function ChatPanelProvider({
   }, [])
 
   const close = useCallback(() => {
+    shown.current = false
     setIsOpen(false)
     setHandoff(false)
     localStorage.setItem(STORAGE_KEY, 'false')
@@ -106,13 +133,16 @@ export function ChatPanelProvider({
   }, [])
 
   const rightPanelOpened = useCallback(
-    (closeOther: () => boolean | void) => {
-      other.current = closeOther
+    (closeOther: () => boolean | void, returnTarget?: () => HTMLElement | null) => {
+      const panel: RightPanel = { close: closeOther, returnTarget }
+      other.current = panel
+      // Focus is that panel's as it opens: the chat sends none to the one it had opened in place of
+      handoffReturn.current = null
       // At once: sliding off, it would be drawn over the panel that has just opened under it
       setSlide(false)
       close()
       return () => {
-        if (other.current === closeOther) other.current = null
+        if (other.current === panel) other.current = null
       }
     },
     [close],
@@ -135,7 +165,7 @@ export function ChatPanelProvider({
   const value = useMemo<ChatPanelContextValue>(
     () => ({
       isOpen, slide, handoff, context, open, focusRequest, close, setContext,
-      rightPanelOpened, rightPanelLinked, registerChatButton, chatButtonRef,
+      rightPanelOpened, handoffReturn, rightPanelLinked, registerChatButton, chatButtonRef,
     }),
     [isOpen, slide, handoff, context, open, focusRequest, close, setContext, rightPanelOpened, rightPanelLinked, registerChatButton],
   )
@@ -158,24 +188,35 @@ export function useChatPanel(): ChatPanelContextValue {
  * chat puts that straight in its question box as the panel goes, so `close` leaves it be. A panel kept in the URL says
  * false there when the browser has gone on to another page's entry (a link, Back or Forward to it, still to be
  * drawn), whose own panel the URL's hold then closes. True once the chat has closed it, until it opens again, so the panel leaves focus
- * be too as it goes. Where there's no chat it does nothing.
+ * be too as it goes. `returnTarget` is where its own X sends focus back, still once it has closed (a drill-down's chart):
+ * the chat that opened in its place sends focus there as it closes, when what opened the chat was in this panel or isn't
+ * known (ChatPanelContext's handoffReturn). Where there's no chat it does nothing.
  */
-export function useRightPanel(close: () => boolean | void, open = true): { readonly current: boolean } {
+export function useRightPanel(
+  close: () => boolean | void,
+  open = true,
+  returnTarget?: () => HTMLElement | null,
+): { readonly current: boolean } {
   const rightPanelOpened = useContext(ChatPanelContext)?.rightPanelOpened
   const latest = useRef(close)
+  const latestTarget = useRef(returnTarget)
   const handedOff = useRef(false)
   // As the render is put in the page, not after the window draws it: a key pressed in between closes as that render does
   useLayoutEffect(() => {
     latest.current = close
+    latestTarget.current = returnTarget
   })
   // Before the panel is first drawn, so the window never shows the two together
   useLayoutEffect(() => {
     if (!open) return
     handedOff.current = false
-    return rightPanelOpened?.(() => {
-      handedOff.current = true
-      return latest.current()
-    })
+    return rightPanelOpened?.(
+      () => {
+        handedOff.current = true
+        return latest.current()
+      },
+      () => latestTarget.current?.() ?? null,
+    )
   }, [open, rightPanelOpened])
   return handedOff
 }

@@ -33,6 +33,12 @@ export interface ChatPanelProps {
   onClose: () => void
   context?: ChatPanelContext
   className?: string
+  /**
+   * Opened in place of another panel at the same edge: where that panel's own X sends focus (a drill-down's chart).
+   * Focus goes there as the panel closes when its opener isn't known or has gone, as one in that panel has
+   * (ChatPanelContext's).
+   */
+  handoffReturn?: RefObject<(() => HTMLElement | null) | null>
   /** The app's own chat button: focus goes there when the panel closes and its opener isn't known or can't take it. */
   chatButtonRef?: RefObject<HTMLElement>
   /**
@@ -58,7 +64,8 @@ function getContextLabel(context?: ChatPanelContext): string {
 }
 
 export function ChatPanel({
-  isOpen, slide = true, handoff = false, onClose, context, className = '', chatButtonRef, focusMenuButton, focusRequest,
+  isOpen, slide = true, handoff = false, onClose, context, className = '', handoffReturn, chatButtonRef, focusMenuButton,
+  focusRequest,
 }: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
@@ -78,9 +85,12 @@ export function ChatPanel({
   }, [messages])
 
   // Closed, the panel is inert, so focus can't stay in it: it goes back to the opener, when that's still on
-  // the page and takes it. When the opener isn't known (the command palette, open at load, the shortcut from
-  // the page body) or can't take it, it goes to the app's own chat button, when that takes it, and then, below md,
-  // where that button is in the closed drawer, to the menu button. Otherwise it goes to the page body.
+  // the page and takes it. When the opener isn't known (open at load, the shortcut from the page body) or has
+  // gone from the page (the command palette, or a control in the panel this one opened in place of, gone with
+  // that panel), it goes where that panel's own X would have sent it, when it opened in place of one (a
+  // drill-down's chart; UX, Run M answers 3). Then, or when the opener is there but can't take it, it goes to
+  // the app's own chat button, when that takes it, and then, below md, where that button is in the closed
+  // drawer, to the menu button. Otherwise it goes to the page body.
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) return
@@ -92,11 +102,13 @@ export function ChatPanel({
     const opener = openerRef.current
     openerRef.current = null
     const active = document.activeElement
-    if (!panel.contains(active) || takesFocus(opener) || takesFocus(chatButtonRef?.current) || focusMenuButton?.()) return
+    if (!panel.contains(active) || takesFocus(opener)) return
+    if (!opener?.isConnected && takesFocus(handoffReturn?.current?.())) return
+    if (takesFocus(chatButtonRef?.current) || focusMenuButton?.()) return
     // Nothing outside took it. A browser moves focus off an inert element only at its next paint, and WebKit
     // keeps the question box's caret even then, so typing still lands in the closed panel: the panel lets go now.
     if (active instanceof HTMLElement) active.blur()
-  }, [isOpen, focusRequest, chatButtonRef, focusMenuButton])
+  }, [isOpen, focusRequest, handoffReturn, chatButtonRef, focusMenuButton])
 
   // Opened, or asked for again, it puts focus in its question box. In place of another panel, at once: an effect, not
   // a layout effect, so a dialog's focus trap in that panel has let go of focus first. Otherwise 200 ms after it opens,

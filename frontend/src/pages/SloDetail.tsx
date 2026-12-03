@@ -599,7 +599,16 @@ function ChartsSection({
 }) {
   const latency = sloKind(slo) === 'latency'
   const panelChart = latency ? PANEL_CHART.latency : PANEL_CHART.availability
-  const drillState = useDrillState([panelChart])
+  // The cards of the charts that open a panel, by the chart's name in the URL: the open panel's card is
+  // outlined and kept in view, and focus goes back to its chart when the panel closes, or when the chat that
+  // opened in its place closes (useDrillState)
+  const panelCards = useRef(new Map<string, HTMLDivElement>())
+  // The chart a reader picks on, or, with no data in the range, the figure that says so in its place (it takes focus too)
+  const chartElement = useCallback(
+    (chart: string) => panelCards.current.get(chart)?.querySelector<HTMLElement>('[role="application"], [data-empty-range]') ?? null,
+    [],
+  )
+  const drillState = useDrillState([panelChart], chartElement)
   const { drill } = drillState
   const query = useSloSeries(slo.id, { from: range.from, to: range.to }, { frozen: drill != null })
   const deploysQuery = useDeployments(slo.service_name, range.from, range.to)
@@ -695,9 +704,6 @@ function ChartsSection({
   // charts that share the time axis too, over the picked one's, as on that chart (SharedBandChart)
   const picking = useRangeStore()
 
-  // The cards of the charts that open a panel, by the chart's name in the URL: the open panel's card is
-  // outlined and kept in view, and focus goes back to its chart when the panel closes
-  const panelCards = useRef(new Map<string, HTMLDivElement>())
   const cardRef = useCallback(
     (chart: string) => (el: HTMLDivElement | null) => {
       if (el) panelCards.current.set(chart, el)
@@ -706,11 +712,6 @@ function ChartsSection({
     [],
   )
   const panelCardRef = useMemo(() => cardRef(panelChart), [cardRef, panelChart])
-  // The chart a reader picks on, or, with no data in the range, the figure that says so in its place (it takes focus too)
-  const chartElement = useCallback(
-    (chart: string) => panelCards.current.get(chart)?.querySelector<HTMLElement>('[role="application"], [data-empty-range]') ?? null,
-    [],
-  )
   const openChart = panel?.chart
   // The panel is drawn once its chart's figures are in, so after the top bar's range has moved the page holds it back,
   // drill= still in the URL, and draws it again once they're in: whether it had focus as it went decides whether it

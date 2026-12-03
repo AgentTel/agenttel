@@ -225,6 +225,78 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
   })
 })
 
+describe('ChatPanelProvider, where the panel the chat opens in place of sends focus', () => {
+  // The chat that opens in place of another panel on the right keeps where that panel's own X sends focus (a
+  // drill-down's chart), for its focus as it closes (ChatPanel). The panel's page stays: only the panel closes
+  function setup() {
+    const target = document.createElement('button')
+    const seen = {} as { chat: ChatPanelContextValue; open: (open: boolean) => void }
+    function Page() {
+      const [open, setOpen] = useState(true)
+      seen.chat = useChatPanel()
+      seen.open = setOpen
+      useRightPanel(() => setOpen(false), open, () => target)
+      return null
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    return { seen, target }
+  }
+
+  it('keeps it while the chat is open, opened again included, and as it closes', () => {
+    const { seen, target } = setup()
+    expect(seen.chat.handoffReturn.current).toBeNull()
+    act(() => seen.chat.open())
+    expect(seen.chat.handoff).toBe(true)
+    expect(seen.chat.handoffReturn.current?.()).toBe(target)
+    act(() => seen.chat.open(undefined, { refocus: true }))
+    expect(seen.chat.handoffReturn.current?.()).toBe(target)
+    act(() => seen.chat.close())
+    expect(seen.chat.handoffReturn.current?.()).toBe(target)
+  })
+
+  it('has none once that panel opens again and closes the chat: focus is that panel’s then', () => {
+    const { seen } = setup()
+    act(() => seen.chat.open())
+    act(() => seen.open(true))
+    expect(seen.chat.isOpen).toBe(false)
+    expect(seen.chat.handoffReturn.current).toBeNull()
+  })
+
+  it('has none when the chat opens with no panel to close, after one it had', () => {
+    const { seen } = setup()
+    act(() => seen.chat.open())
+    act(() => seen.chat.close())
+    act(() => seen.chat.open())
+    expect(seen.chat.handoff).toBe(false)
+    expect(seen.chat.handoffReturn.current).toBeNull()
+  })
+
+  it('has none for a panel the URL names, never drawn', () => {
+    function Linked() {
+      useLinkedRightPanel(() => true)
+      return null
+    }
+    const seen = {} as { chat: ChatPanelContextValue }
+    function Chat() {
+      seen.chat = useChatPanel()
+      return null
+    }
+    render(
+      <ChatPanelProvider>
+        <Linked />
+        <Chat />
+      </ChatPanelProvider>,
+    )
+    act(() => seen.chat.open())
+    expect(seen.chat.handoff).toBe(true)
+    expect(seen.chat.handoffReturn.current).toBeNull()
+  })
+})
+
 describe('ChatPanelProvider, a panel the URL holds the edge for, before its page has it open', () => {
   /** The panel the URL names, held above the pages as the app holds it: `close` says whether there was one. */
   function Linked({ close }: { close: () => boolean }) {

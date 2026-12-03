@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useSearchParams, type Location } from 'react-router-dom'
 import { useRightPanel } from '@/contexts/ChatPanelContext'
 import { OPENED, closeOn, takeOut, useDrillShut } from '@/hooks/useDrillLink'
@@ -53,9 +53,14 @@ export interface DrillState {
  * holds the window's right edge, drawn or not yet (its chart's figures on their way): it closes the
  * chat, and the chat opening closes it. Until this has it, as the page and its SLO load, the app holds
  * the edge from the URL (useDrillLink), and a close of the hold's shuts the panel here as this one's
- * own close does (useDrillShut).
+ * own close does (useDrillShut). `chartElement` finds a chart by its name in the URL, as the panel's X sends
+ * focus back to it: the chat that opens in the panel's place sends focus there as it closes, when what
+ * opened the chat was in the panel or isn't known (useRightPanel's returnTarget).
  */
-export function useDrillState(charts: readonly string[]): DrillState {
+export function useDrillState(
+  charts: readonly string[],
+  chartElement?: (chart: string) => HTMLElement | null,
+): DrillState {
   const [params] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
@@ -137,10 +142,20 @@ export function useDrillState(charts: readonly string[]): DrillState {
     [location.pathname, params],
   )
 
+  // The chart of the panel open last, kept once it has closed: the chat that closed it is still to send focus back
+  const lastChart = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (drill != null) lastChart.current = drill.chart
+  }, [drill])
+  const returnTarget = useCallback(
+    () => (lastChart.current != null ? chartElement?.(lastChart.current) ?? null : null),
+    [chartElement],
+  )
+
   // The right edge is the panel's while the URL has it, not only while it's drawn: after the top bar's range has moved,
   // the page holds it back until the chart's new figures are in, and the chat opened meanwhile would be closed again
   // as it came back
-  const handedOff = useRightPanel(close, open)
+  const handedOff = useRightPanel(close, open, returnTarget)
 
   return useMemo(
     () => ({ drill, show, close, drop, zoom, link, handedOff }),

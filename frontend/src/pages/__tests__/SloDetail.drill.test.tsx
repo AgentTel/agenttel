@@ -1362,6 +1362,65 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     expect(moves.at(-1)).toBe(errorsChart())
   })
 
+  // The chat that takes the panel's place, opened from the panel or by a way that isn't a control on the page, closes
+  // back to where the panel's Close would have sent focus: the chart, so the person doesn't lose their place. Ask Agent
+  // stays its own opener (UX, Run M answers 3)
+  const closers: Record<string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>> = {
+    'Ctrl+Shift+C': user => user.keyboard('{Control>}{Shift>}C{/Shift}{/Control}'),
+    'its Close': user => user.click(screen.getByRole('button', { name: 'Close chat panel' })),
+  }
+  it.each([
+    ['Ctrl+Shift+C', 'Ctrl+Shift+C', 'docked beside the page', 1440],
+    ['Ctrl+Shift+C', 'its Close', 'a sheet', 900],
+    ['the command palette’s Open Chat', 'its Close', 'docked beside the page', 1440],
+    ['the command palette’s Open Chat', 'Ctrl+Shift+C', 'a sheet', 900],
+  ])('%s with focus in the panel, then the chat closed by %s, %s: focus goes back to the chart, as the panel’s Close sends it', async (opener, closer, _, width) => {
+    viewport = width
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    await openers[opener]!(user)
+    expect(drillPanel()).toBeNull()
+    expect(question()).toHaveFocus()
+    moves = []
+    await closers[closer]!(user)
+    expect(chatOpen()).toBe(false)
+    expect(errorsChart()).toHaveFocus()
+    // Straight there from the chat, with no stop on the sidebar's Ask Agent
+    expect(moves.filter(m => m.closest('[inert]') == null && m !== errorsChart())).toEqual([])
+    expect(moves.at(-1)).toBe(errorsChart())
+  })
+
+  it('the sidebar’s Ask Agent stays its own opener: the chat it opened in the panel’s place closes back to it', async () => {
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    await user.click(askAgent())
+    expect(drillPanel()).toBeNull()
+    expect(question()).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(askAgent()).toHaveFocus()
+    expect(errorsChart()).not.toHaveFocus()
+  })
+
+  it('Forward to the panel’s entry, the chat open in its place with focus in it: no stop on the chart on the way to the panel’s heading', async () => {
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    await openers['Ctrl+Shift+C']!(user)
+    expect(question()).toHaveFocus()
+    moves = []
+    await act(async () => goForward())
+    expect(drillPanel()).not.toBeNull()
+    expect(chatOpen()).toBe(false)
+    expect(drillHeading()).toHaveFocus()
+    // Found by its role and name, not as the element there now: the chart can be drawn anew as the panel opens
+    expect(moves.filter(m => m.getAttribute('role') === 'application' && /^Errors of /.test(m.getAttribute('aria-label') ?? ''))).toEqual([])
+  })
+
   it.each([
     ['Enter on a bucket', () => void pickWithKeys(4)],
     [
