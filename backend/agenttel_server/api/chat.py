@@ -8,7 +8,7 @@ question gets one sentence from built-in rules, read from what the pages read fo
       SLOs burning     "Which SLOs are burning?"   each SLO's last hour, measured as its page measures it
       waiting          "Any pending approvals?"    the Decisions page's two reads
       connect an app   "How do I connect my own app?"
-      deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for that service
+      deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for the services named
       anything else    what the rules answer, and where to add a key
 
 A key that's set, with a model call that fails, gets the same sentences, except for anything else: it
@@ -530,33 +530,60 @@ async def _waiting() -> str:
     return f"{_count(n, 'decision')} {'is' if n == 1 else 'are'} waiting: {' and '.join(kinds)}, in Decisions."
 
 
-def _named_service(message: str, services: Iterable[str]) -> str | None:
-    """The service a question names, as a whole name ("checkout's" names checkout, "checkout-api"
-    doesn't); the longest, when one name is part of another."""
+def _named_services(message: str, services: Iterable[str]) -> list[str]:
+    """The services a question names, as whole names ("checkout's" names checkout, "checkout-api"
+    doesn't), in the order it names them. A name inside a longer one it names is that one: "checkout.v2"
+    names checkout.v2, not checkout too."""
     msg = message.lower()
-    named = [s for s in services if re.search(rf"(?<![\w-]){re.escape(s.lower())}(?![\w-])", msg)]
-    return max(named, key=len) if named else None
+    found = [
+        (m.start(), m.end(), s)
+        for s in services
+        for m in re.finditer(rf"(?<![\w-]){re.escape(s.lower())}(?![\w-])", msg)
+    ]
+    named = [
+        (start, s) for start, end, s in found
+        if not any(st <= start and end <= en and en - st > end - start for st, en, _ in found)
+    ]
+    return list(dict.fromkeys(s for _, s in sorted(named)))
+
+
+# The zones, safest first, as the Error Budget agent's page ranks them (deployAdvice.ts, ZONE_RANK)
+_ZONE_RANK = {"green": 0, "yellow": 1, "orange": 2, "red": 3}
 
 
 async def _deploy(message: str) -> str | None:
-    """The Error Budget agent's answer to deploying the service the question names: its headline for it
-    (policy.deploy_headline, as its page and its card on Home give it), a frozen service's being to hold
-    deploys. With no budget to go by, what its card and page say then. None when the question names none
-    of the tenant's services while it has SLOs: there's no one answer to give."""
+    """The Error Budget agent's answer to deploying the services the question names, as its page gives
+    it (deployAdvice.ts, worstFirst): the headline of the one that needs care first (policy.deploy_headline),
+    by its zone, a frozen one's being to hold deploys, then by the least budget left; with every one safe,
+    that it's safe to deploy them all. Services it can't judge yet have no say there. With none it can judge,
+    what its card and page say then. None when the question names none of the tenant's services while it
+    has SLOs: there's no one answer to give."""
     slos = await storage.list_slos()
-    service = _named_service(message, [s.name for s in await storage.list_services()])
-    if service is None:
+    named = _named_services(message, [s.name for s in await storage.list_services()])
+    if not named:
         return None if slos else NO_BUDGETS
-    if await storage.get_active_deploy_freeze(service) is not None:
-        return deploy_headline(service, "red", frozen=True)
-    own = [slo for slo in slos if slo.service_name == service]
+    frozen = {f.service_name for f in await storage.list_active_deploy_freezes()}
+    own = [slo for slo in slos if slo.service_name in named]
+    budgets = await storage.get_all_slo_budgets()
+    by_service = summarize(own, budgets)
+    agent = agent_registry.get(ERROR_BUDGET_AGENT)
+    # (zone, budget left, service) for each named service the agent judges, or that's frozen
+    judged: list[tuple[str, float, str]] = []
+    for service in named:
+        sb = by_service.get(service)
+        left = sb.min_budget_remaining if sb is not None else -1.0  # frozen with no budget: nothing left to go by
+        if service in frozen:
+            judged.append(("red", left, service))
+        elif sb is not None:
+            judged.append((zone_of(agent, left, service), left, service))
+    if judged:
+        zone, _, worst = min(judged, key=lambda j: (-_ZONE_RANK[j[0]], j[1], j[2]))
+        if zone == "green" and len(judged) > 1:
+            return deploy_headline(_list_of([s for _, _, s in judged]), "green")
+        return deploy_headline(worst, zone, frozen=worst in frozen)
     if not own:
         return NO_BUDGETS
-    budgets = await storage.get_all_slo_budgets()
-    sb = summarize(own, budgets).get(service)
-    if sb is not None:
-        return deploy_headline(service, zone_of(agent_registry.get(ERROR_BUDGET_AGENT), sb.min_budget_remaining, service))
-    return BUDGETS_WARMING_UP if service in warming_up_services(own, budgets) else NO_BUDGETS_TO_JUDGE
+    return BUDGETS_WARMING_UP if warming_up_services(own, budgets) else NO_BUDGETS_TO_JUDGE
 
 
 def _fallback_response(message: str, context: str, sources: list[str]) -> str:

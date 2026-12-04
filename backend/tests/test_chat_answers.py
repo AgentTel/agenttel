@@ -5,7 +5,7 @@
       SLOs burning     each SLO's last hour, measured from the store as its page   "1 of 3 SLOs burns ..."
       waiting          GET /api/approvals (50) + pending SLO proposals (200)       "8 decisions are waiting: ..."
       connect an app                                                               "Point an OpenTelemetry ..."
-      deploy safety    the Error Budget agent's answer for the named service      "Safe to deploy checkout"
+      deploy safety    the Error Budget agent's answer for the services named     "Safe to deploy checkout"
       anything else                                                                "Without an LLM key I ..."
 
 It used to send back the whole context for every question: up to 250 lines, enums by name.
@@ -426,6 +426,44 @@ async def test_a_deploy_question_naming_no_service_gets_what_the_rules_answer(as
     await _budget("checkout-api", 0.05)
     assert await ask("Is it safe to deploy checkout-api?") == "Hold deploys to checkout-api"
     assert await ask("Is checkout's deploy safe?") == "Safe to deploy checkout"
+
+
+async def test_a_name_inside_a_longer_one_the_question_names_is_that_one(ask, all_agents):
+    await _budget("checkout", 0.05)  # held: the answer, were "checkout" in "checkout.v2" counted as named
+    await _budget("checkout.v2", 0.9)
+
+    assert await ask("Is it safe to deploy checkout.v2?") == "Safe to deploy checkout.v2"
+    assert await ask("Is it safe to deploy checkout?") == "Hold deploys to checkout"
+
+
+async def test_a_deploy_question_naming_several_services_gets_the_one_that_needs_care_first(ask, all_agents):
+    """The Error Budget agent's page answers "Can I deploy?" for several services with the one that needs
+    care first (deployAdvice.ts, worstFirst): worst zone, a frozen one's being to hold, then least budget left.
+    With every one safe, it names them all. Services it can't judge yet have no say, as on its page."""
+    await _budget("checkout", 0.05)  # red
+    await _budget("storefront", 0.9)  # green
+    await _budget("payments", 0.95)  # green
+    await _budget("search", 0.45)  # yellow
+    await _budget("cart", 0.3)  # yellow, less left
+    await _budget("orders", 0.2)  # orange
+
+    assert await ask("Is it safe to deploy checkout and storefront?") == "Hold deploys to checkout"
+    assert await ask("Can I deploy storefront, checkout?") == "Hold deploys to checkout"
+    assert await ask("Is it safe to deploy search, orders and payments?") == "Deploy fixes only to orders"
+    assert await ask("Is it safe to deploy search and cart?") == "Deploy cart with care"
+    assert await ask("Is it safe to deploy storefront and payments?") == "Safe to deploy storefront and payments"
+
+    # With no budget to go by: a service with no SLO has no say beside one the agent judges
+    await storage.save_service(Service(name="accounts", tier="standard"))
+    await storage.save_service(Service(name="inventory", tier="standard"))
+    assert await ask("Is it safe to deploy storefront and accounts?") == "Safe to deploy storefront"
+    assert await ask("Is it safe to deploy accounts and inventory?") == NO_BUDGETS
+    await _budget("ledger", 0.9, warming_up=True)
+    assert await ask("Is it safe to deploy accounts and ledger?") == "Budgets warming up"
+
+    # A frozen one holds, whatever its budget
+    await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
+    assert await ask("Is it safe to deploy search and payments?") == "Hold deploys to payments"
 
 
 # --- a key that's set, with a model call that fails -----------------------------------------------
