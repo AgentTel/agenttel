@@ -430,6 +430,34 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
     expect(moves).toEqual([box])
   })
 
+  it('closes first when the shortcut is pressed over the chat open under it, and the question box takes focus at once: the chat stays open', async () => {
+    const user = setupUser()
+    const { menu, aside, chatLayer, overlay } = renderApp()
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box).toHaveFocus()
+    // The drawer opens over the chat, which stays open under its overlay
+    await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    expect(isInert(chatLayer)).toBe(true)
+    act(() => within(aside).getByRole('link', { name: 'SLOs' }).focus())
+    const { moves, stop } = focusMoves()
+    await user.keyboard(SHORTCUT)
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(overlay()).toBeNull()
+    expect(isInert(chatLayer)).toBe(false)
+    expect(isInert(box)).toBe(false)
+    expect(box).toHaveFocus()
+    await later(2000)
+    stop()
+    expect(moves).toEqual([box])
+    // With nothing over it now, the next one closes the chat, as it always has
+    await user.keyboard(SHORTCUT)
+    expect(isInert(box)).toBe(true)
+    expect(menu).toHaveFocus()
+  })
+
   it("closes first when the chat opens from the command palette's Open Chat, and the question box takes focus", async () => {
     const user = setupUser()
     const { menu, aside, chatLayer, overlay } = renderApp()

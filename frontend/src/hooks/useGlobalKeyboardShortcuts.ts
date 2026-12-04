@@ -23,14 +23,12 @@ export function useGlobalKeyboardShortcuts() {
         return
       }
 
-      // Cmd+Shift+C (Mac) or Ctrl+Shift+C (Windows/Linux) — toggle chat panel
+      // Cmd+Shift+C (Mac) or Ctrl+Shift+C (Windows/Linux) — toggle chat panel. With the phone's drawer open over the
+      // chat, it opens the chat again rather than closing it under the drawer: the drawer closes and focus goes in the
+      // question box, as from the drawer's Ask Agent
       if (e.key === 'C' && e.shiftKey && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        if (chatPanel.isOpen) {
-          chatPanel.close()
-        } else {
-          chatPanel.open()
-        }
+        chatPanel.toggle()
         return
       }
     },

@@ -30,6 +30,12 @@ export interface ChatPanelContextValue {
   /** The control that opened it this time, when it said so (open's `opener`); otherwise null. */
   opener: HTMLElement | null
   close: () => void
+  /**
+   * The chat's shortcut (Ctrl+Shift+C): closes the panel when it's open with nothing open over it; otherwise opens it,
+   * as `open` does. So with a panel open that gives way to it (the phone's drawer, over the chat open under it), that
+   * panel closes and focus goes in the question box, as from the drawer's Ask Agent, and the chat stays open.
+   */
+  toggle: () => void
   setContext: (ctx: ChatPanelPageContext) => void
   /** See useGivesWayToChat: a panel that gives way to the chat is open, and this is how it closes. */
   givesWay: (close: () => void) => () => void
@@ -141,6 +147,12 @@ export function ChatPanelProvider({
     localStorage.setItem(STORAGE_KEY, 'false')
   }, [])
 
+  // Whether it's open as open and close have left it, and whether a panel that gives way to it is open over it now
+  const toggle = useCallback(() => {
+    if (shown.current && givingWay.current.size === 0) close()
+    else open()
+  }, [open, close])
+
   const setContext = useCallback((ctx: ChatPanelPageContext) => {
     setContextRaw(ctx)
   }, [])
@@ -184,10 +196,10 @@ export function ChatPanelProvider({
 
   const value = useMemo<ChatPanelContextValue>(
     () => ({
-      isOpen, slide, context, open, focusRequest, opener, close, setContext, givesWay,
+      isOpen, slide, context, open, focusRequest, opener, close, toggle, setContext, givesWay,
       rightPanelOpened, handoffReturn, rightPanelLinked, registerChatButton, chatButtonRef,
     }),
-    [isOpen, slide, context, open, focusRequest, opener, close, setContext, givesWay, rightPanelOpened, rightPanelLinked, registerChatButton],
+    [isOpen, slide, context, open, focusRequest, opener, close, toggle, setContext, givesWay, rightPanelOpened, rightPanelLinked, registerChatButton],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>

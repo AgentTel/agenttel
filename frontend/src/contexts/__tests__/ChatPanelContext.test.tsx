@@ -260,6 +260,43 @@ describe('ChatPanelProvider, a panel that gives way to the chat (the phone drawe
     expect(seen.chat.focusRequest).toBe(before + 1)
   })
 
+  // The chat's shortcut (Ctrl+Shift+C) toggles it: over the chat open under it, it closes this first and opens the
+  // chat again, focus and all, as the drawer's Ask Agent does, rather than closing the chat under it
+  it("the shortcut's toggle, open over the chat open under it, closes it first and opens the chat again in its place", () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const { seen, close } = setupGivesWay(true)
+    expect(seen.chat.isOpen).toBe(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.toggle())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+    // With nothing over it since, the next one closes the chat, as it always has
+    act(() => seen.chat.toggle())
+    expect(seen.chat.isOpen).toBe(false)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it("the shortcut's toggle, open over the chat closed, closes it first and opens the chat", () => {
+    const { seen, close } = setupGivesWay(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.toggle())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+  })
+
+  it("closed, the shortcut's toggle opens and closes the chat as it always has", () => {
+    const { seen, close } = setupGivesWay(false)
+    act(() => seen.chat.toggle())
+    expect(seen.chat.isOpen).toBe(true)
+    act(() => seen.chat.toggle())
+    expect(seen.chat.isOpen).toBe(false)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+    expect(close).not.toHaveBeenCalled()
+  })
+
   it('closed, it is closed no more: the chat opens as it always has', () => {
     const { seen, close } = setupGivesWay(true)
     act(() => seen.show(false))
