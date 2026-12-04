@@ -33,6 +33,19 @@ def register_admin_approved_actions(action_types: Iterable[str]) -> None:
     _plugin_admin_approved.update(action_types)
 
 
+class AskedAbout(BaseModel):
+    """What an agent's ask is about that its params don't name, read once as it's asked (BaseAgent.ask_slo), in one
+    read, so the two can't disagree: the request keeps both (ApprovalRequest.ask_slo_id, ask_freeze_id)."""
+
+    # The SLO it names, as an ask to lift or override a freeze names the one the freeze named.
+    slo_id: str | None = None
+    # The freeze it's about, for an ask to lift or override one: the one on its service as it's asked.
+    freeze_id: str | None = None
+    # The read failed, so neither is known (logged where it failed). A request saved on it keeps neither; the Error
+    # Budget agent asks nobody to lift or override a freeze it couldn't read, and runs nothing.
+    read_failed: bool = False
+
+
 class ApprovalRequest(BaseModel):
     """A request for human approval of an agent action.
 
@@ -57,6 +70,20 @@ class ApprovalRequest(BaseModel):
     executed_at: datetime | None = None
     # Why it closed without anyone deciding on it: status expired, "SLO removed".
     closed_reason: str | None = None
+    # The SLO its ask named that its params don't, read as it was asked (BaseAgent.ask_slo): an ask to lift or
+    # override a freeze names the one the freeze named. The row of each answer to it names it too, and its run's
+    # and its close's (platform/approval.py), so an SLO's drill-down lists them where it lists the ask. It only
+    # places those rows: an SLO's removal closes a request whose params name it (expire_for_removed_slo), not one
+    # this names, and the card in Decisions lists the params. None when the ask named none, or it was saved before
+    # requests kept it.
+    ask_slo_id: str | None = None
+    # The freeze its ask was about that its params don't name, read with ask_slo_id: a person's override, or a lift
+    # a person asked for through a tool, of the freeze on its service as it was asked. Approved, it lifts that freeze
+    # or nothing, never one that began since; it closes while it waits once that freeze ends (the Error Budget
+    # agent). Asked with no freeze on, or with a read that failed, there's no request: it's refused before policy. So
+    # None here, for such an ask, is one saved before requests kept it: it lifts whatever freeze is on when it's
+    # approved, as before. The agent's own ask names its freeze in its params (freeze_id), so it keeps none here.
+    ask_freeze_id: str | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property

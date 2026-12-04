@@ -17,6 +17,11 @@ const Notifications = lazy(() => import('./pages/Notifications').then(m => ({ de
 export interface AppRoute {
   path: string
   element: ReactNode
+  /**
+   * The page keeps a chart's drill-down in its URL (?drill=): a link to it holds the window's right edge from the first
+   * paint, before the page's code is in (useDrillLink), and the chat starts closed on it (ChatPanelProvider).
+   */
+  drill?: true
 }
 
 /**
@@ -31,7 +36,7 @@ export const CORE_ROUTES: AppRoute[] = [
   { path: '/services', element: <ServicesViews /> },
   { path: '/services/:serviceName', element: <ServiceDetail /> },
   { path: '/slos', element: <Slos /> },
-  { path: '/slos/:sloId', element: <SloDetail /> },
+  { path: '/slos/:sloId', element: <SloDetail />, drill: true },
   { path: '/decisions', element: <Decisions /> },
   { path: '/settings', element: <Navigate to="/settings/general" replace /> },
   { path: '/settings/:section', element: <SettingsPage /> },
@@ -47,3 +52,6 @@ export const CORE_ROUTES: AppRoute[] = [
   { path: '/data-sources', element: <Navigate to="/settings/connect" replace /> },
   { path: '/llm-usage', element: <Navigate to="/settings/usage" replace /> },
 ]
+
+/** The pages that keep a chart's drill-down in their URL, by their paths. */
+export const DRILL_PAGES = CORE_ROUTES.flatMap(route => (route.drill ? [route.path] : []))

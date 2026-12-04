@@ -497,6 +497,44 @@ describe('DecisionQueue: deciding', () => {
     for (const hidden of ['sli_sets', 'recorded_sli_sets', 'freeze_id', 'f-1', 'slo-1']) expect(card).not.toHaveTextContent(hidden)
   })
 
+  // A person's lift through the chat's tool keeps the reason they gave as their note too, for its rows on an SLO's
+  // drill-down: the card shows it once, as the reason
+  it('hides the note a person’s ask through the chat’s tool keeps of their reason, which the reason row shows', async () => {
+    const ask: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-tool-lift', action_type: 'lift_deploy_freeze', description: 'Lift deploy freeze on checkout: release is out',
+      params: { service: 'checkout', reason: 'release is out', note: 'release is out' },
+    }
+    setup({ proposals: [], approvals: [ask] })
+    renderQueue()
+    const card = await screen.findByRole('article', { name: 'Lift deploy freeze on checkout: release is out' })
+    await user().click(within(card).getByRole('button', { name: 'Evidence' }))
+    expect(within(card).getByText('reason')).toBeInTheDocument()
+    expect(within(card).queryByText('note')).not.toBeInTheDocument()
+    expect(within(card).getAllByText('release is out')).toHaveLength(1)
+  })
+
+  it('hides the SLO a freeze names for its rows, and shows the one a request about an SLO names', async () => {
+    const freeze: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-freeze', action_type: 'enforce_deployment_freeze', description: 'Record a deployment freeze on checkout?',
+      params: { service: 'checkout', budget_remaining: 0.05, slo_id: 'slo-tight' },
+    }
+    const target: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-target', agent_id: 'slo-agent', action_type: 'adjust_slo_target', description: 'Loosen the checkout target?',
+      params: { slo_id: 'slo-loose', new_target: 0.99 },
+    }
+    setup({ proposals: [], approvals: [freeze, target] })
+    renderQueue()
+    const u = user()
+    const frozen = await screen.findByRole('article', { name: 'Record a deployment freeze on checkout?' })
+    await u.click(within(frozen).getByRole('button', { name: 'Evidence' }))
+    expect(frozen).toHaveTextContent('budget_remaining')
+    for (const hidden of ['slo_id', 'slo-tight']) expect(frozen).not.toHaveTextContent(hidden)
+    const adjust = card('Loosen the checkout target?')
+    await u.click(within(adjust).getByRole('button', { name: 'Evidence' }))
+    expect(adjust).toHaveTextContent('slo_id')
+    expect(adjust).toHaveTextContent('slo-loose')
+  })
+
   it("says so when an approved action didn't run", async () => {
     const calls = setup({ proposals: [], approvals: [APPROVAL] })
     calls.resolve.mockResolvedValue({ ...APPROVAL, status: 'approved', execution_status: 'failed', execution_result: 'No pipeline configured' })

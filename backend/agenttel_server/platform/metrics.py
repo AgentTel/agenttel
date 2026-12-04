@@ -6,6 +6,10 @@
     any other metric name
         ──▶ metric_series (OTLP metric points and server-computed values)
 
+A chart's points come with the plan they were read with (``TimeseriesMeta``): the now, the
+first bucket's start, the step and the resolution, and ``source``, spans or metric points.
+A drill-down into a span chart sends that plan back, and counts what its buckets counted.
+
 Before the telemetry store, these read per-span rows from
 ``metrics_timeseries`` (the "p99" chart plotted raw span durations) and a
 ``metrics_rollups`` table built without a tenant. Rollups are now the
@@ -16,14 +20,18 @@ from __future__ import annotations
 
 import logging
 import math
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.metrics import TimeseriesMeta
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.drill import SETTLE
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
+from agenttel_server.platform.telemetry_store.series import plan_series, to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +80,16 @@ def _step(start: datetime, end: datetime, resolution: str | None) -> timedelta:
     return timedelta(seconds=seconds)
 
 
-def _sli_value(bucket: SliBucket, metric: str, step: timedelta) -> float | None:
+def chart_operation(operation: str | None) -> str | None:
+    """The operation a service chart reads: an empty or ``all`` one is the whole service (None), as the page
+    asks for its charts. A drill-down into one of them reads the same key (api/services.py)."""
+    return operation if operation and operation != "all" else None
+
+
+def sli_value(bucket: SliBucket, metric: str, step: timedelta) -> float | None:
+    """A span chart's value for one bucket ``step`` long: its requests a minute over the whole step (the
+    one still filling too), or its error rate, p50 or p99, None without requests. A drill-down's figures
+    read their selection with it (platform/service_drill.py), so they are the bar's."""
     if metric == "throughput_rpm":
         return bucket.total / (step.total_seconds() / 60.0)
     if bucket.total <= 0:
@@ -82,6 +99,14 @@ def _sli_value(bucket: SliBucket, metric: str, step: timedelta) -> float | None:
     if metric == "latency_p50_ms":
         return bucket.latency_p50_ms
     return bucket.latency_p99_ms
+
+
+@dataclass(frozen=True)
+class Timeseries:
+    """A chart's points, and the plan they were read with."""
+
+    points: list[dict]
+    meta: TimeseriesMeta
 
 
 class MetricsAggregator:
@@ -95,14 +120,20 @@ class MetricsAggregator:
         start: datetime,
         end: datetime,
         resolution: Resolution | None = None,
-    ) -> list[dict]:
+    ) -> Timeseries:
         """Points ``{timestamp, value}`` (plus ``bucket_start``/``avg``/``min``/``max``/``count``
-        for metric points). An empty or ``all`` operation means the whole service.
+        for metric points), and the plan they were read with. An empty or ``all`` operation means
+        the whole service.
         """
         tenant_id = get_tenant_id()
-        operation = operation_name if operation_name and operation_name != "all" else None
-        step = _step(start, end, resolution)
+        operation = chart_operation(operation_name)
         now = datetime.now(timezone.utc)  # both reads below plan against one clock
+        start, end = to_utc(start), to_utc(end)
+        if start < now < end:
+            # A browser clock ahead of the server's asks for an end still to come: the chart reads, and says
+            # it read, up to now, so a drill-down's pin, never past the chart's to, is never past its as_of.
+            end = now
+        step = _step(start, end, resolution)
 
         if metric_name in SLI_METRICS:
             key = OperationKey(service_name, operation)
@@ -113,15 +144,24 @@ class MetricsAggregator:
             if any(b.total > 0 for b in series.buckets):
                 points = []
                 for bucket in series.buckets:
-                    value = _sli_value(bucket, metric_name, series.step)
+                    value = sli_value(bucket, metric_name, series.step)
                     if value is not None:
                         points.append({"timestamp": bucket.start.isoformat(), "value": value})
-                return points
+                # The store's own plan: its buckets are dense, from the start it aligned.
+                return Timeseries(points, TimeseriesMeta(
+                    as_of=now, from_=series.buckets[0].start, to=to_utc(end), step_seconds=int(series.step.total_seconds()),
+                    resolution_seconds=int(series.resolution.total_seconds()),
+                    settle_seconds=int(SETTLE.total_seconds()), source="spans",
+                ))
 
         buckets = await telemetry_store.metric_series(
             tenant_id, service_name, operation, metric_name, start, end, step, now=now,
         )
-        return [
+        # Metric points come back only for buckets that have some, so the plan is the planner's rule for
+        # the range (a ClickHouse store keeping raw data under 7 days reads their hours sooner). Nothing
+        # drills into them: the source says so.
+        plan = plan_series(start, end, step, now=now)
+        return Timeseries([
             {
                 "timestamp": b.start.isoformat(),
                 "value": b.avg,
@@ -133,7 +173,11 @@ class MetricsAggregator:
                 "count": b.count,
             }
             for b in buckets
-        ]
+        ], TimeseriesMeta(
+            as_of=now, from_=plan.start, to=plan.end, step_seconds=int(plan.step.total_seconds()),
+            resolution_seconds=int(plan.resolution.total_seconds()),
+            settle_seconds=int(SETTLE.total_seconds()), source="metric_points",
+        ))
 
     async def query_dashboard_summary(self, service_name: str) -> dict:
         """Last-hour stats per operation: p50, p99, error rate and throughput.
@@ -156,7 +200,7 @@ class MetricsAggregator:
                 for metric in sorted(SLI_METRICS):
                     values = [
                         v for b in result.buckets if b.total > 0
-                        for v in [_sli_value(b, metric, result.step)] if v is not None
+                        for v in [sli_value(b, metric, result.step)] if v is not None
                     ]
                     if values:
                         stats[metric] = {

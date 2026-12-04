@@ -9,7 +9,8 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useHistoryEntry, withParams } from '@/hooks/useHistoryEntry'
 import {
   DEFAULT_FROM,
   NOW,
@@ -102,7 +103,9 @@ export function TimeRangeProvider({ children }: { children: ReactNode }) {
 }
 
 function useRange(defaultFrom: string, nowMs: number): TimeRangeValue {
-  const [params, setParams] = useSearchParams()
+  const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const { move } = useHistoryEntry()
   const urlFrom = params.get('from')
   const urlTo = params.get('to')
 
@@ -118,17 +121,19 @@ function useRange(defaultFrom: string, nowMs: number): TimeRangeValue {
     return { ...r, label: rangeLabel(from, to, now) }
   }, [from, to, nowMs])
 
+  // On the history entry the browser is on, not the page the router has drawn: a move on its way (a drill-down closed in
+  // place, a link) is kept, the range written after it, and a Back on its way (a drill-down closed) lands first
   const setRange = useCallback(
-    (nextFrom: string, nextTo: string) => {
-      // The same range again would only add a history entry
-      if (nextFrom === urlFrom && nextTo === urlTo) return
-      setParams(p => {
-        p.set('from', nextFrom)
-        p.set('to', nextTo)
-        return p
-      })
-    },
-    [setParams, urlFrom, urlTo],
+    (nextFrom: string, nextTo: string) =>
+      move(entry => {
+        const next = new URLSearchParams(entry.search)
+        // The same range again would only add a history entry
+        if (next.get('from') === nextFrom && next.get('to') === nextTo) return
+        next.set('from', nextFrom)
+        next.set('to', nextTo)
+        navigate(withParams(entry, next))
+      }),
+    [move, navigate],
   )
 
   const zoomTo = useCallback(

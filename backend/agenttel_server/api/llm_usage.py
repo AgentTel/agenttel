@@ -205,8 +205,8 @@ async def get_llm_recommendations():
 async def get_optimization_stats():
     """Get token optimization statistics for all agents.
 
-    Returns cache hit rates, cycle skip rates, heuristic fallback rates,
-    and token budget utilization per agent.
+    Returns cache hit rates, cycle skip rates, heuristic fallback rates
+    and tokens sent, per agent, counted in this process since it started.
     """
     from agenttel_server.platform.llm.usage_tracker import get_all_optimization_stats
 

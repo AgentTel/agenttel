@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode } from 'react'
+import { forwardRef, type HTMLAttributes, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 export interface CardProps extends HTMLAttributes<HTMLDivElement> {
@@ -6,13 +6,13 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
   padding?: 'none' | 'md'
 }
 
-export function Card({ padding = 'md', className, children, ...rest }: CardProps) {
+export const Card = forwardRef<HTMLDivElement, CardProps>(function Card({ padding = 'md', className, children, ...rest }, ref) {
   return (
-    <div className={cn('rounded-token border border-line bg-surface', padding === 'md' && 'p-4', className)} {...rest}>
+    <div ref={ref} className={cn('rounded-token border border-line bg-surface', padding === 'md' && 'p-4', className)} {...rest}>
       {children}
     </div>
   )
-}
+})
 
 export interface SectionHeaderProps {
   title: ReactNode

@@ -154,7 +154,7 @@ async def test_recovery_writes_its_row_and_leaves_the_asked_row(memory_telemetry
 
     [row] = await _rows()
     assert (row.status, row.agent_id, row.service) == ("executed", "error-budget-agent", SERVICE)
-    assert row.input_data == {"service": SERVICE, "approval_id": request.id}
+    assert row.input_data == {"service": SERVICE, "approval_id": request.id, "slo_id": slo.id}  # the request's SLO
     assert row.output_data == {"approval_id": request.id, "closed_reason": "budget recovered"}
     assert row.description == f"Closed the freeze request on {SERVICE}: budget recovered"
     assert action_label("close_freeze_request") == "Closed a freeze request"

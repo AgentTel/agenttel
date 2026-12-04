@@ -13,13 +13,16 @@ on a stack with no key.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 import pytest
 
 from agenttel_server.agents.error_budget import ErrorBudgetAgent
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.config import settings
+from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentConfig, AgentStatus
+from agenttel_server.models.service import Operation
 from agenttel_server.models.slo import SloType
 from agenttel_server.platform.llm import base
 from agenttel_server.platform.llm.base import (
@@ -103,11 +106,17 @@ def test_a_switched_off_llm_logs_at_debug(caplog):
 
 
 async def test_agents_run_on_rules_without_a_key(built, memory_telemetry_store, monkeypatch, caplog, client):
-    """A burning SLO: the SLO agent's decision and the Error Budget agent's analysis ask the LLM."""
+    """A burning SLO and an operation with none: the SLO agent's proposals and the Error Budget
+    agent's analysis ask the LLM. (A burning SLO alone asks the SLO agent's LLM nothing.)"""
     monkeypatch.setattr(reads, "_baseline_cache", {})
     await seed_operation()
     await save_slo(SloType.AVAILABILITY, 0.999)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=50)
+    await storage.save_operation(Operation(name="GET /cart", service_name=SERVICE, last_seen=datetime.now(timezone.utc)))
+    await storage.record_metrics(SERVICE, "GET /cart", {
+        "error_rate": 0.001, "baseline_error_rate": 0.001, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0,
+        "throughput_rpm": 600.0,
+    })
 
     with caplog.at_level(logging.DEBUG):
         slo_actions = await _running(SloAgent()).run_cycle()
@@ -119,6 +128,7 @@ async def test_agents_run_on_rules_without_a_key(built, memory_telemetry_store, 
     assert llm_warnings == []
     fell_back = {r.name for r in caplog.records if "no LLM API key configured" in r.getMessage()}
     assert fell_back == {"agenttel_server.agents.slo.agent", "agenttel_server.agents.error_budget.agent"}
-    # Rules still act; the first compliance report goes out at once (none was sent before).
-    assert [a.action_type for a in slo_actions] == ["burn_rate_alert", "generate_slo_report"]
+    # Rules still act: the heuristics' proposals, all submitted; the first compliance report goes out
+    # at once (none was sent before).
+    assert [a.action_type for a in slo_actions] == ["propose_slo", "propose_slo", "burn_rate_alert", "generate_slo_report"]
     assert (await client.get("/health")).json()["llm"] == "not_configured"

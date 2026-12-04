@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { SloInfo, SloPreview } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useEditSloTarget } from '@/hooks/useSloAgent'
-import { formatBudgetLeft, formatCoverage, formatHours, formatPercent, formatSloTarget, formatThreshold } from '@/lib/format'
+import { formatBudgetLeft, formatCoverage, formatHours, formatSli, formatSloTarget, formatThreshold } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, StatusPill } from '@/ui'
 import {
@@ -262,8 +262,8 @@ function LiveLine({
 function PreviewFacts({ slo, preview, threshold }: { slo: SloInfo; preview: SloPreview; threshold: string | null }) {
   if (!preview.has_data) return <> No requests in {slo.window_days} days, so there is nothing to compare.</>
   const share: ReactNode = threshold
-    ? `Over the window, ${formatPercent(preview.sli)} were under ${threshold}, so`
-    : `At the current SLI of ${formatPercent(preview.sli)},`
+    ? `Over the window, ${formatSli(preview)} were under ${threshold}, so`
+    : `At the current SLI of ${formatSli(preview)},`
   const firing = preview.firing_rows[0]
   const coverage = formatCoverage(preview.covered_from, slo.window_days)
   const measured = preview.warming_up ? `Budget measured over ${previewSpan(preview, slo.window_days)}.` : coverage ? `Budget ${coverage.text.charAt(0).toLowerCase()}${coverage.text.slice(1)}.` : null

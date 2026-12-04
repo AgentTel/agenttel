@@ -8,6 +8,8 @@
                                         ├─ approved (Approvals page or approve_and_execute)
                                         │    ──► the agent's executor ──► run_action ──► handler
                                         └─ rejected ──► nothing runs
+    agent tool, with nothing to act on or a read that failed, before policy
+               ──► refuse_action: one audit row, failed, as its run's would be; nothing runs, nobody asked
 
 Agents own their actions: each one registers a handler per action type with
 ``register_action_handler``, with the params the handler can't run without (``needs=``). The gate
@@ -29,6 +31,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.approval import AskedAbout
 from agenttel_server.models.capabilities import (
     ACTION_FAILED_MESSAGE,
     ToolCallContext,
@@ -38,7 +41,10 @@ from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
-# handler(params, context, service) -> {"success": bool, "message": str, "details"?: dict}
+# handler(params, context, service) -> {"success": bool, "message": str, "details"?: dict, "slo_id"?: str},
+# slo_id: the SLO it's about that its params don't name, which its rows name (_execute_action): one it
+# created (create_slo), or the one the freeze it lifted named, when no request gave it the one its ask named
+# (lift_deploy_freeze)
 ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 
 _HANDLERS: dict[str, ActionHandler] = {}
@@ -110,16 +116,23 @@ def _blank(value: object) -> bool:
     return False
 
 
-async def run_action(action: AgentAction) -> AgentAction:
-    """Run an approved gate action through its handler, in the current tenant."""
+async def run_action(action: AgentAction, *, handler: ActionHandler | None = None) -> AgentAction:
+    """Run an approved gate action through its handler, in the current tenant. Its params name the SLO its
+    ask named when its request kept one (approval.py), so its row names it. One that named an SLO its params
+    don't, one it created or the one the freeze it lifted named, names it in its params from then on, so the
+    person's row of its approval names it too (approval.py). ``handler``: the agent's own for this run, in
+    place of the one registered for its type, as when its executor has already done what the request was
+    asked about and the handler only records it; its row is the gate's all the same."""
     context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id=action.agent_id)
     result = await _execute_action(
         action.id, action.action_type, action.agent_id, action.params, context,
-        action.description, str(action.params.get("service", "")),
+        action.description, str(action.params.get("service", "")), handler=handler,
     )
     action.status = "executed" if result["success"] else "failed"
     action.result = result["message"]
     action.executed_at = datetime.now(timezone.utc)
+    if "slo_id" in result:
+        action.params = {**action.params, "slo_id": result["slo_id"]}
     return action
 
 
@@ -132,9 +145,13 @@ async def execute_or_propose(
     context: ToolCallContext,
     reversible: bool = True,
     service: str = "",
+    *,
+    asked: AskedAbout | None = None,
 ) -> dict:
     """Check PolicyEngine, with the agent's policy for the current tenant, and execute
-    the action, only record it, or create an approval proposal.
+    the action, only record it, or create an approval proposal. ``asked``: what its ask is about, read by the
+    agent before policy (approval.read_ask): its request keeps that read, and so does its row when it's only
+    recorded, rather than reading it again.
 
     Returns dict with:
     - executed=True, result={...} for auto-executed actions
@@ -191,6 +208,7 @@ async def execute_or_propose(
     if decision == PolicyDecision.RECORD_ONLY.value:
         await record_action_only(
             action_id, action_type, agent_id, params, description, service, person=context.person or None,
+            asked=asked,
         )
         return {
             "executed": False,
@@ -233,6 +251,7 @@ async def execute_or_propose(
             risk_level=risk_level,
             params={**params, "service": service} if service else params,
             person=context.person or None,
+            asked=asked,
         )
 
         return {
@@ -240,6 +259,26 @@ async def execute_or_propose(
             "proposal": proposal.model_dump(),
             "action_id": action_id,
         }
+
+
+async def refuse_action(
+    action_type: str,
+    agent_id: str,
+    params: dict,
+    description: str,
+    context: ToolCallContext,
+    message: str,
+    service: str = "",
+) -> None:
+    """An action its agent refuses before policy, as there's nothing for it to act on, or what it would act on
+    can't be read: nobody is asked and nothing runs, whatever the policy. Its one row is the row a run that did
+    nothing writes (_execute_action), failed, with ``message`` as why, the person's when a person asked for it,
+    and the tool answers an error with the same words (ToolFailedError), as for a run that failed."""
+
+    async def refused(_params: dict, _context: ToolCallContext, _service: str) -> dict:
+        return {"success": False, "message": message}
+
+    await _execute_action(str(uuid4()), action_type, agent_id, params, context, description, service, handler=refused)
 
 
 def action_message(outcome: dict, awaiting_approval: str) -> str:
@@ -260,18 +299,26 @@ async def record_action_only(
     action_id: str, action_type: str, agent_id: str, params: dict, description: str, service: str,
     *,
     person: str | None = None,
+    asked: AskedAbout | None = None,
 ) -> None:
     """The one audit row of an action the agent only recorded: the params a real run
-    records, outcome skipped. ``person`` when a person asked for it: the row is theirs, about the agent."""
+    records, outcome skipped. ``person`` when a person asked for it: the row is theirs, about the agent.
+    Nobody is asked, so no request keeps the SLO its ask would name: the row names it, read as it's written
+    through the agent's registered hook, the read its request's ask would go through (approval.asked_about),
+    or ``asked``, the read the agent made before policy, as a lift through the Error Budget agent's tool names
+    the SLO of the freeze on its service."""
     from agenttel_server.models.agent import RECORDED_ONLY_STATUS
+    from agenttel_server.platform.approval import asked_about
     from agenttel_server.platform.audit import audit_logger
     from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
 
+    if asked is None:
+        asked = await asked_about(agent_id, action_type, params)
     await audit_logger.log_action(
         agent_id=agent_id,
         action_type=action_type,
         description=description,
-        input_data=params,
+        input_data={**params, **({"slo_id": asked.slo_id} if asked.slo_id else {})},
         output_data={"action_id": action_id, "result": RECORDED_ONLY_RESULT},
         status=RECORDED_ONLY_STATUS,
         person=person,
@@ -328,18 +375,29 @@ async def _execute_action(
     context: ToolCallContext,
     description: str,
     service: str = "",
+    *,
+    handler: ActionHandler | None = None,
 ) -> dict:
-    """Execute an action and log it."""
+    """Execute an action and log it. A handler whose run is about an SLO its params don't name says which
+    (``slo_id``): one it created, which wasn't there yet, or the one the freeze it lifted named, when no
+    request gave it the one its ask named. The row names it where a row about an SLO does (input_data.slo_id,
+    which an SLO's drill-down reads), so it's listed on that SLO's chart and no other. The result carries it
+    too, for the person's row when a person approved it (``run_action``), which is listed on that chart as
+    well."""
     from agenttel_server.platform.audit import audit_logger
 
     result = {"action_id": action_id, "action_type": action_type, "success": True, "message": ""}
+    created: dict[str, object] = {}
 
     try:
         # Execute the actual action based on type
-        exec_result = await _do_execute(action_type, agent_id, params, context, service)
+        exec_result = await _do_execute(action_type, agent_id, params, context, service, handler=handler)
         result["success"] = exec_result.get("success", True)
         result["message"] = exec_result.get("message", f"Action {action_type} executed successfully")
         result["details"] = exec_result.get("details", {})
+        slo_id = exec_result.get("slo_id")
+        if result["success"] and isinstance(slo_id, str) and slo_id and not params.get("slo_id"):
+            created = {"slo_id": slo_id}
     except Exception as exc:
         result["success"] = False
         result["message"] = ACTION_FAILED_MESSAGE
@@ -351,7 +409,7 @@ async def _execute_action(
             agent_id=agent_id,
             action_type=action_type,
             description=description,
-            input_data=params,
+            input_data={**params, **created},
             output_data=result,
             status="executed" if result["success"] else "failed",
             person=context.person or None,
@@ -359,7 +417,7 @@ async def _execute_action(
     except Exception:
         logger.debug("Audit logging failed", exc_info=True)
 
-    return result
+    return {**result, **created}
 
 
 async def _do_execute(
@@ -368,9 +426,11 @@ async def _do_execute(
     params: dict,
     context: ToolCallContext,
     service: str,
+    *,
+    handler: ActionHandler | None = None,
 ) -> dict:
-    """Actually perform the action through the handler its agent registered."""
-    handler = _HANDLERS.get(action_type)
+    """Actually perform the action through the handler its agent registered, or the one it gave for this run."""
+    handler = handler or _HANDLERS.get(action_type)
     if handler is None:
         return {"success": False, "message": f"Unknown action type: {action_type}"}
     return await handler(params, context, service)
