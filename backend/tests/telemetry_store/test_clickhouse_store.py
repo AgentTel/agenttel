@@ -1,4 +1,4 @@
-"""ClickHouse-only checks: SQL matching Python, users and limits, migrations, startup, TTLs.
+"""ClickHouse-only checks: SQL matching Python, users and limits, migrations, startup, retention.
 
 The shared behavior is in test_contract.py, which runs against this store too.
 """
@@ -509,6 +509,26 @@ async def test_only_the_tables_the_retention_run_cannot_drop_by_day_keep_a_ttl(_
     assert await _ttl_days(_clickhouse) == {"op_latest": RetentionSettings().raw_days, "sli_entry_ops": 91}
 
 
+async def test_every_table_holding_telemetry_is_expired_by_the_run_or_by_its_own_ttl(_clickhouse, clickhouse_store):
+    """Every MergeTree table the migrations create but schema_migrations, 0005's included, is one the
+    retention run drops a day or a month at a time, or keeps a TTL of its own: none keeps data forever
+    by being left out. 0005 adds columns to spans, which go with its days."""
+    admin = await _admin(_clickhouse)
+    try:
+        rows = (await admin.query(
+            "SELECT name, partition_key, engine_full FROM system.tables WHERE database = {db:String} "
+            "AND engine LIKE '%MergeTree' AND name != 'schema_migrations'",
+            parameters={"db": TEST_DATABASE},
+        )).result_rows
+    finally:
+        await admin.close()
+    keys = {name: key for name, key, _ in rows if name in migrate.PARTITION_EXPIRY}
+    assert set(keys) == set(migrate.PARTITION_EXPIRY)
+    assert set(keys.values()) <= {"toDate(timestamp)", "toDate(bucket)", "toYYYYMM(bucket)"}, keys
+    own_ttl = {name for name, _, engine in rows if name not in keys and re.search(r"\sTTL\s", engine)}
+    assert {name for name, _, _ in rows} == set(keys) | own_ttl == set(keys) | {"op_latest", "sli_entry_ops"}
+
+
 async def _own_store(clickhouse, pg, name: str):
     """A store on a database of its own, so system.parts shows only what the test wrote."""
     url, password = clickhouse
@@ -750,7 +770,7 @@ async def test_after_a_switch_windows_start_when_the_store_did(_clickhouse, _pg_
         await admin.close()
 
 
-async def test_reads_hide_data_past_retention_that_its_day_still_keeps_on_disk(clickhouse_store):
+async def test_reads_hide_data_past_retention_that_its_day_still_keeps_on_disk(_clickhouse, clickhouse_store):
     """The run drops whole days: a span older than the setting, in the day the cutoff falls in, stays
     on disk until that day is past it, and no read returns it meanwhile."""
     tenant = _tenant()
@@ -759,10 +779,17 @@ async def test_reads_hide_data_past_retention_that_its_day_still_keeps_on_disk(c
     span = _span("svc", "op", day + (cutoff - day) / 2)
     await clickhouse_store.write_spans(tenant, [span])
     assert len(await clickhouse_store.get_trace(tenant, span.trace_id)) == 1
+    admin = await _admin(_clickhouse)
     try:
         await clickhouse_store.apply_retention(RetentionSettings(raw_days=3))
         assert await clickhouse_store.get_trace(tenant, span.trace_id) == []
+        [(rows, partition)] = (await admin.query(
+            "SELECT count(), any(_partition_id) FROM spans WHERE tenant_id = {t:String} AND trace_id = {id:String}",
+            parameters={"t": tenant, "id": span.trace_id},
+        )).result_rows
+        assert (rows, partition) == (1, day.strftime("%Y%m%d"))  # still on disk, in its day's partition
     finally:
+        await admin.close()
         await clickhouse_store.apply_retention(RetentionSettings())
 
 
