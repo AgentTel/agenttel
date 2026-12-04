@@ -227,3 +227,12 @@ def test_the_first_backup_waits_until_the_backend_has_made_the_tables(backup_ser
     """The backend applies the schema before it answers its health check (main.py lifespan)."""
     assert backup_service["depends_on"]["backend"] == {"condition": "service_healthy"}
     assert backup_service["depends_on"]["postgres"] == {"condition": "service_healthy"}
+
+
+def test_the_hourly_checks_and_their_failures_go_to_the_container_log(backup_service):
+    """`docker compose logs postgres-backup` shows them; a file in the container goes with it."""
+    script = "\n".join(backup_service["command"])
+    assert "/var/log" not in script
+    [cron_line] = [line for line in script.splitlines() if "/etc/crontabs/root" in line]
+    assert "backup.sh --if-due > /proc/1/fd/1 2> /proc/1/fd/2" in cron_line
+    assert script.rstrip().splitlines()[-1].strip() == "exec crond -f -d 8"
