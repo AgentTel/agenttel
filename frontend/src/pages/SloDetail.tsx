@@ -53,6 +53,7 @@ import {
   formatSloTarget,
   formatWhen,
 } from '@/lib/format'
+import { DAY, HOUR, PRESETS } from '@/lib/time-range'
 import { cn } from '@/lib/utils'
 import {
   AlignedTimeCharts,
@@ -91,10 +92,39 @@ const DOT: Record<SloStatusCode, string> = {
 
 const TONE: Partial<Record<SloStatusCode, 'ok' | 'warn' | 'bad'>> = { healthy: 'ok', at_risk: 'warn', breached: 'bad' }
 
+/** What an SLO with less than a day of history opens on, shortest first: Last 1 hour, Last 6 hours, Last 24 hours. */
+const FIRST_DAY_PRESETS = PRESETS.filter(p => p.ms >= HOUR && p.ms <= DAY)
+
+/**
+ * The shortest of FIRST_DAY_PRESETS that holds all of an SLO's history, while it has less than a day of it; null
+ * otherwise. Its history runs from its budget's covered_from, the later of its own first request and the store's
+ * start, to now: where its charts' data starts. None set: it has its whole window, or no budget yet.
+ */
+function firstDayRange(budget: Budget | null, now: number): string | null {
+  const start = budget?.covered_from ? Date.parse(budget.covered_from) : NaN
+  if (Number.isNaN(start)) return null
+  const held = Math.max(0, now - start)
+  return held < DAY ? FIRST_DAY_PRESETS.find(p => held <= p.ms)?.from ?? null : null
+}
+
+/**
+ * The range an SLO with less than a day of history opens on, chosen when its page first has its budget, and kept while
+ * the page stays on that SLO and its history is under a day: the page doesn't move under the person, or under an
+ * open drill-down, as its history grows past it. Chosen in the render that first draws the page, never in an effect, so
+ * the page is never drawn at another range first.
+ */
+function useFirstDayRange(sloId: string, budget: Budget | null): string | null {
+  const [kept, setKept] = useState<{ sloId: string; from: string } | null>(null)
+  const found = firstDayRange(budget, Date.now())
+  if (found != null && kept?.sloId !== sloId) setKept({ sloId, from: found })
+  return found != null && kept?.sloId === sloId ? kept.from : found
+}
+
 /**
  * The SLO page: the one detail view of an SLO. The answer row first,
- * then the status bar and charts over the top bar's range, which opens at the
- * SLO's own window, or the last 24 hours while it warms up.
+ * then the status bar and charts over the top bar's range. With none picked (none in the URL), it opens at the SLO's
+ * own window, or the last 24 hours while it warms up; with less than a day of history, the shortest of the last 1, 6
+ * and 24 hours that holds all of it.
  */
 export function SloDetail() {
   const { sloId = '' } = useParams<{ sloId: string }>()
@@ -102,8 +132,11 @@ export function SloDetail() {
   const slo = query.data?.slo
   const budget = query.data?.budget ?? null
   const status: SloStatusCode = slo ? sloStatus(slo, budget) : 'no_data'
+  const firstDay = useFirstDayRange(sloId, budget)
   // warming_up can hold while an alert fires and the status reads At risk
-  const range = useTimeRangeDefault(budget?.warming_up || status === 'warming_up' ? 'now-24h' : `now-${slo?.window_days ?? 30}d`)
+  const range = useTimeRangeDefault(
+    firstDay ?? (budget?.warming_up || status === 'warming_up' ? 'now-24h' : `now-${slo?.window_days ?? 30}d`),
+  )
   const removed = removedSlo(query.error)
   useSetPageLabel(removed ? removed.name : slo ? sloTitle(slo) : 'SLO')
   // Focus a close of a drill-down owes its chart (ChartsSection), kept here: the page stays as the route moves from one
