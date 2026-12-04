@@ -49,13 +49,15 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   // command palette, a notification, Back), closes it, in the render that draws the new page, so that page is never
   // drawn inert under its overlay. Focus in it goes to the menu button, as the drawer closes (focusMenuButton's
   // rule); focus elsewhere is the new page's to place. A page changing only its URL's query (its range) is the same
-  // page, and leaves the drawer as it is.
+  // page, and leaves the drawer as it is. Widening past md closes it too, in the render that draws the wider window:
+  // from md up the sidebar is always shown and there's no drawer, and none left open comes back open, overlay, inert
+  // page and all, as the window narrows again.
   const { pathname } = useLocation()
+  const mdUp = useMediaQuery(MD_UP)
   const [openOn, setOpenOn] = useState<string | null>(null)
-  if (openOn !== null && openOn !== pathname) setOpenOn(null)
+  if (openOn !== null && (openOn !== pathname || mdUp)) setOpenOn(null)
   const mobileOpen = openOn === pathname
   const setMobileOpen = useCallback((open: boolean) => setOpenOn(open ? pathname : null), [pathname])
-  const mdUp = useMediaQuery(MD_UP)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {

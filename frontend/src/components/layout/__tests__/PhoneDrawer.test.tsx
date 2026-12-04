@@ -33,20 +33,28 @@ vi.mock('../../../api/client', () => ({
 }))
 
 // jsdom has no layout, so the window's width is this fake's: wide is Tailwind's md and up (768px), and every other
-// query (the theme's, reduced motion) matches nothing.
-const width = { wide: false }
+// query (the theme's, reduced motion) matches nothing. A resize across md is each query's change event.
+const width = { wide: false, listeners: new Map<(e: MediaQueryListEvent) => void, string>() }
+const matching = (query: string) => query === '(min-width: 768px)' && width.wide
 
 function fakeMatchMedia(query: string): MediaQueryList {
   return {
-    get matches() { return query === '(min-width: 768px)' && width.wide },
+    get matches() { return matching(query) },
     media: query,
     onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (_: string, listener: (e: MediaQueryListEvent) => void) => { width.listeners.set(listener, query) },
+    removeEventListener: (_: string, listener: (e: MediaQueryListEvent) => void) => { width.listeners.delete(listener) },
     addListener: () => {},
     removeListener: () => {},
     dispatchEvent: () => false,
   } as unknown as MediaQueryList
+}
+
+function resize(wide: boolean) {
+  act(() => {
+    width.wide = wide
+    width.listeners.forEach((query, listener) => listener({ matches: matching(query), media: query } as MediaQueryListEvent))
+  })
 }
 
 // jsdom focuses what a browser won't: an element in an inert subtree. These tests give its focus() the browser's
@@ -167,6 +175,7 @@ function onWidth(wide: boolean) {
     vi.useRealTimers()
     vi.mocked(HTMLElement.prototype.focus).mockRestore()
     vi.mocked(window.matchMedia).mockRestore()
+    width.listeners.clear()
   })
 }
 
@@ -481,6 +490,33 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
     expect(menu).toHaveAttribute('aria-expanded', 'false')
   })
 
+  it('closes as the window widens past md, where nothing is inert, and is closed when it narrows again', async () => {
+    const user = setupUser()
+    const { menu, aside, page, chatLayer, overlay } = renderApp()
+    await user.click(menu)
+    const slos = within(aside).getByRole('link', { name: 'SLOs' })
+    act(() => slos.focus())
+    expect(page).toHaveAttribute('inert', '')
+    resize(true)
+    // From md up the sidebar is shown, and no drawer is left open: no overlay, and the page takes focus again
+    expect([aside, page, chatLayer].map(isInert)).toEqual([false, false, false])
+    expect(overlay()).toBeNull()
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    // Focus in the sidebar stays where it is, shown as it is
+    expect(slos).toHaveFocus()
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    expect(onPage).toHaveFocus()
+    act(() => slos.focus())
+    resize(false)
+    // Narrowed again, it's the closed drawer: inert, with no overlay, and focus in it goes to the menu button
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(overlay()).toBeNull()
+    expect([page, chatLayer].map(isInert)).toEqual([false, false])
+    expect(menu).toHaveFocus()
+  })
+
   it("stays open as the page changes only its URL's query (its range): the same page", async () => {
     const user = setupUser()
     const { menu, aside } = renderApp()
@@ -532,14 +568,23 @@ describe('The sidebar, md and up', () => {
     vi.unstubAllGlobals()
   })
 
-  it('makes no layer inert and leaves Escape alone, whatever the drawer state', async () => {
+  it('makes no layer inert and leaves Escape alone: there is no drawer to open', async () => {
     const user = setupUser()
-    const { menu, aside, page, chatLayer } = renderApp()
+    const { menu, aside, page, chatLayer, overlay } = renderApp()
     // The menu button isn't rendered from md up (md:hidden); jsdom draws no CSS, so it can still be clicked here
     await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(overlay()).toBeNull()
     expect([aside, page, chatLayer].map(isInert)).toEqual([false, false, false])
-    await user.keyboard('{Escape}')
-    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    const seen: boolean[] = []
+    const note = (e: KeyboardEvent) => { if (e.key === 'Escape') seen.push(e.defaultPrevented) }
+    window.addEventListener('keydown', note)
+    try {
+      await user.keyboard('{Escape}')
+    } finally {
+      window.removeEventListener('keydown', note)
+    }
+    expect(seen).toEqual([false])
     expect([aside, page, chatLayer].map(isInert)).toEqual([false, false, false])
   })
 
