@@ -439,14 +439,16 @@ describe('The sidebar, md and up', () => {
     expect([aside, page, chatLayer].map(isInert)).toEqual([false, false, false])
   })
 
-  it('leaves an open chat as it is on Ask Agent: focus stays on the button', async () => {
+  it("puts focus from Ask Agent in an open chat's question box, and becomes the chat's way back", async () => {
     localStorage.setItem('agenttel_chat_open', 'true')
     const user = setupUser()
     const { aside } = renderApp()
     await later(200)
     const ask = within(aside).getByRole('button', { name: 'Ask Agent' })
     await user.click(ask)
-    await later(400)
+    await later(200)
+    expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(ask).toHaveFocus()
   })
 })

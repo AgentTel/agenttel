@@ -48,8 +48,8 @@ export interface ChatPanelProps {
    */
   focusMenuButton?: () => boolean
   /**
-   * Goes up when it opens in place of panels that gave way to it (ChatPanelContext's `open`), open already or not:
-   * it's opened again, so what has focus then is its opener and its question box takes focus.
+   * Goes up each time it's opened (ChatPanelContext's `open`), open already or not: it's opened again, so what has
+   * focus then is its opener and its question box takes focus.
    */
   focusRequest?: number
 }

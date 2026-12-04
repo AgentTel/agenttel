@@ -66,7 +66,7 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
   }, [drawerOpen, setMobileOpen])
 
   // Ask Agent is one of the drawer's places: like its links, it closes the drawer as it goes (the chat opening closes
-  // it), and focus goes on into the chat's question box. From md up an open chat stays as it is.
+  // it), and focus goes on into the chat's question box, at every width, open already or not.
   const askAgent = () => openChat()
 
   return (

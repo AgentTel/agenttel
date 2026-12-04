@@ -20,11 +20,11 @@ export interface ChatPanelContextValue {
   /**
    * Opens the panel, and its question box takes focus. Every way of opening it comes here, and here, first, each
    * panel open beside it that gives way to it closes (a chart's drill-down, the phone's drawer: useRightPanel,
-   * useGivesWayToChat). Open already (under the drawer's overlay), the panel is opened again in their place, focus
-   * and all; with nothing to close, it stays as it is.
+   * useGivesWayToChat). Open already, the panel is opened again, focus and all: every way of opening it ends in its
+   * question box.
    */
   open: (ctx?: ChatPanelPageContext) => void
-  /** Goes up by one each time the panel opens in place of panels that gave way to it, open already or not. */
+  /** Goes up by one each time the panel is opened, open already or not. */
   focusRequest: number
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
@@ -121,15 +121,13 @@ export function ChatPanelProvider({
     // keeps the one it has
     if (closeOther != null || closedNamed) handoffReturn.current = closeOther?.returnTarget ?? null
     else if (!shown.current) handoffReturn.current = null
-    // In place of any of them, open already (under the drawer's overlay) or not, it's opened again: its question box
-    // takes focus at once
-    if (closeOther != null || closedNamed || givingWayNow.length > 0) {
-      setHandoff(true)
-      setFocusRequest(n => n + 1)
-    }
+    // In place of any of them, its question box takes focus at once
+    if (closeOther != null || closedNamed || givingWayNow.length > 0) setHandoff(true)
     shown.current = true
     setSlide(true)
     setIsOpen(true)
+    // Open already, it's opened again: its question box takes focus all the same
+    setFocusRequest(n => n + 1)
     localStorage.setItem(STORAGE_KEY, 'true')
     if (ctx) setContextRaw(ctx)
   }, [])

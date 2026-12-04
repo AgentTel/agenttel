@@ -280,12 +280,10 @@ describe('ChatPanelProvider, a panel that gives way to the chat (the phone drawe
   it('closed, it is closed no more: the chat opens as it always has', () => {
     const { seen, close } = setupGivesWay(true)
     act(() => seen.show(false))
-    const before = seen.chat.focusRequest
     act(() => seen.chat.open())
     expect(close).not.toHaveBeenCalled()
     expect(seen.chat.isOpen).toBe(true)
     expect(seen.chat.handoff).toBe(false)
-    expect(seen.chat.focusRequest).toBe(before)
   })
 
   it('the chat closes it and a panel on the right in the one opening', () => {
@@ -497,6 +495,20 @@ describe('ChatPanelProvider, a panel the URL holds the edge for, before its page
     act(() => seen.chat.open())
     expect(first).not.toHaveBeenCalled()
     expect(latest).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ChatPanelProvider, opened while open', () => {
+  it('asks for its question box again, whatever opened it, with nothing to close', () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const { seen } = setup()
+    expect(seen.chat.isOpen).toBe(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.open())
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(false)
+    expect(seen.chat.focusRequest).toBe(before + 2)
   })
 })
 

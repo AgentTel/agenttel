@@ -405,6 +405,34 @@ function focusAsBrowsersDo() {
   })
 }
 
+describe('ChatPanel, opened again while open', () => {
+  onFakeClock()
+  beforeEach(() => {
+    focusAsBrowsersDo()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ["the sidebar's Ask Agent", 'Ask Agent', 'Ask Agent'],
+    ["the command palette's Open Chat, which goes with the palette", 'Open Chat', 'Ask Agent'],
+    ["a page's own button", 'Ask about this page', 'Ask about this page'],
+  ])('puts focus in its question box from %s, and the way back is that opener', async (_, opener, back) => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp({ palette: true, page: 'shown' })
+    await questionBoxHasFocus()
+    await user.click(screen.getByRole('button', { name: 'Elsewhere' }))
+    await user.click(screen.getByRole('button', { name: opener }))
+    await questionBoxHasFocus()
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(screen.getByRole('button', { name: back })).toHaveFocus()
+  })
+})
+
 describe('ChatPanel, closed with focus in it and no opener to go back to', () => {
   onFakeClock()
   beforeEach(() => {
