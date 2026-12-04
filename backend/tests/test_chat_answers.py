@@ -466,6 +466,23 @@ async def test_a_deploy_question_naming_several_services_gets_the_one_that_needs
     assert await ask("Is it safe to deploy search and payments?") == "Hold deploys to payments"
 
 
+async def test_the_deploy_answer_reads_the_zone_with_the_agents_lines_for_the_service(ask, client: AsyncClient, all_agents):
+    """40% left is "with care" by the default lines; the agent keeps checkout's own lines, under which it's red."""
+    from agenttel_server.agents.registry import agent_registry
+
+    await _budget("checkout", 0.4)
+    await agent_registry.get("error-budget-agent").memory.set(
+        "zone_thresholds_checkout", {"green": 0.9, "yellow": 0.6, "orange": 0.45},
+    )
+
+    reply = await ask("Is it safe to deploy checkout?")
+
+    assert reply == "Hold deploys to checkout"
+    insights = (await client.get("/api/agents/error-budget-agent/insights")).json()["data"]
+    [row] = [s for s in insights["service_budgets"] if s["service"] == "checkout"]
+    assert (row["zone"], row["headline"]) == ("red", reply)
+
+
 # --- a key that's set, with a model call that fails -----------------------------------------------
 
 
