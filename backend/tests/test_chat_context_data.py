@@ -1,4 +1,4 @@
-"""What the chat reads for an answer: the context the model gets, and the reply without a key.
+"""What the chat reads for an answer: the context the model gets.
 
     the Decisions page ── GET /api/approvals (pending) ──────────────┐ one decision each
                       └── GET /api/slos/proposals?status=pending ───┘
@@ -6,7 +6,8 @@
 
 A fresh install has only SLO proposals waiting, so "Any pending approvals?" read nothing while the
 sidebar said 8 decisions. And Python 3.12 writes a str enum in an f-string by its name, so a
-proposal read "SloType.AVAILABILITY target=0.999".
+proposal read "SloType.AVAILABILITY target=0.999". Without a key the reply was this context too; it
+is one sentence now (test_chat_answers.py).
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from agenttel_server.models.incident import Incident, Severity
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
-from agenttel_server.platform.llm.base import LLMNotConfiguredError
 
 # Words from every part of the context: services, SLOs, incidents, operations, agents, approvals.
 EVERYTHING = "Any pending approvals? How are the SLO budgets, incidents, service latency and agents?"
@@ -50,24 +50,15 @@ class _Model:
         return SimpleNamespace(content="ok")
 
 
-@pytest.fixture(params=["no key", "model"])
-def ask(request, monkeypatch, client: AsyncClient):
-    """Sends a question and gives back what the chat read for it: the reply with no key (it holds the
-    context), or the prompt the model was sent."""
+@pytest.fixture
+def ask(monkeypatch, client: AsyncClient):
+    """Sends a question and gives back what the chat read for it: the prompt the model was sent."""
     model = _Model()
-
-    def provider():
-        if request.param == "no key":
-            raise LLMNotConfiguredError()
-        return model
-
-    monkeypatch.setattr(chat_module, "get_provider", provider)
+    monkeypatch.setattr(chat_module, "get_provider", lambda: model)
 
     async def send(message: str, headers: dict[str, str] | None = None) -> str:
         resp = await client.post("/api/chat", json={"message": message}, headers=headers or {})
         assert resp.status_code == 200, resp.text
-        if request.param == "no key":
-            return resp.json()["data"]["reply"]
         return model.prompts[-1]
 
     return send

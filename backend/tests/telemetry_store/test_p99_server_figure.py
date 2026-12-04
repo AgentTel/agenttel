@@ -73,7 +73,7 @@ def _clean_streaming_state():
 
 @pytest.fixture(autouse=True)
 def _no_llm(monkeypatch):
-    """The demo without an LLM key: the chat answers from its context."""
+    """A model call that fails: the chat answers a question of no kind its rules answer from its context."""
 
     def no_provider():
         raise RuntimeError("no LLM key")
