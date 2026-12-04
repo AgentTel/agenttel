@@ -4,7 +4,7 @@
             │
             ▼
     resolution = 1 minute if start is within 7 days of now (or the store's minute
-                 retention, if shorter), else 1 hour
+                 retention, if shorter), else 1 hour; or the one the caller pins
     step       = requested step rounded up to a multiple of the resolution
     start      = floored to a multiple of the step since the Unix epoch (UTC)
             │
@@ -15,6 +15,13 @@ A span belongs to the series when its time, floored to the resolution, is in
 [start, end); it lands in the bucket whose range holds that floored time.
 Flooring to the resolution first is what lets a store answer from minute or
 hourly rollups and still agree exactly with a store that reads raw spans.
+
+A pinned resolution reads one of a chart's buckets as the chart read it. Planned by its own
+start the bucket can read otherwise: the 7-day chart's first bucket starts up to an hour
+before 7 days back, so alone it reads whole hours, and on a store keeping 7 days those start
+at the next whole hour, past the minutes the chart counted. Over whole hours, minutes and
+hours count the same spans: floor(t, 1 min) and floor(t, 1 h) are in [a, b) together when a
+and b are on the hour.
 
 One read sees one clock: a store plans the resolution, its retention horizon and the
 entry lookback against the ``now`` the caller built its range from (``present``), never
@@ -39,6 +46,17 @@ no parent too. Whether a key has a deciding span doesn't depend on the range bei
 ``operation_name=None`` asks the same of its whole service. Spans whose kind a store can't tell
 (ClickHouse rollup rows from before migration 0004) count as entry spans, as an unknown kind does,
 and never decide.
+
+The lookback has a start and no end: a deciding span written after a read's now decides that read
+too. ClickHouse keeps only each operation's latest deciding span (sli_entry_ops), so whether one
+came before a given now can't be asked of it, and every store answers as it does. A read pinned to
+an earlier now (a chart's drill-down, at the chart's as_of) then counts SERVED for a key whose
+first deciding span came since, where the chart counted ALL; the drill-down's one refetch of the
+chart settles it.
+
+A breakdown (``sli_breakdown``) counts every operation of a key as the key counts it: in a served
+service, an operation that only calls out counts nothing, its spans uncounted, so the operations add
+up to the key's series.
 """
 
 from __future__ import annotations
@@ -48,19 +66,36 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries, SliSet
+from agenttel_server.models.telemetry_store import (
+    OperationKey,
+    OperationSeries,
+    SliBreakdown,
+    SliBucket,
+    SliRank,
+    SliSeries,
+    SliSet,
+)
 from agenttel_server.platform.telemetry_store import histogram
-from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, TelemetryRequestError
+from agenttel_server.platform.telemetry_store.base import (
+    MAX_BREAKDOWN_BUCKETS,
+    MAX_BREAKDOWN_OPERATIONS,
+    MAX_BUCKETS_PER_KEY,
+    TelemetryRequestError,
+)
 
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
+# What a series can be read at: every store keeps (or computes) minute and hourly buckets, no others.
+RESOLUTIONS = (MINUTE, HOUR)
 # How far back every store reads minutes; hours past it. A rule of resolution, sized with
 # MAX_BUCKETS_PER_KEY (7 days of minutes), not of what's kept: raw spans kept for longer don't move
 # it, and a store that keeps its minutes for less passes that instead (plan_series).
 MINUTE_HORIZON = timedelta(days=7)
 # How far back a key's deciding spans are looked for: the longest window an SLO can be created with.
 ENTRY_LOOKBACK = timedelta(days=90)
+# A breakdown compares ranks in thousandths of a request (rank_key).
+RANK_STEPS = 1000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -192,15 +227,23 @@ def resolution_for(start: datetime, now: datetime, minute_horizon: timedelta = M
     return MINUTE if to_utc(start) >= to_utc(now) - minute_horizon else HOUR
 
 
+def check_resolution(resolution: timedelta) -> None:
+    """Reject a resolution no store reads at: whole minutes or whole hours (``RESOLUTIONS``)."""
+    if resolution not in RESOLUTIONS:
+        raise TelemetryRequestError("a series is read in whole minutes or whole hours")
+
+
 def plan_series(
     start: datetime, end: datetime, step: timedelta, *, now: datetime | None = None,
-    minute_horizon: timedelta = MINUTE_HORIZON,
+    minute_horizon: timedelta = MINUTE_HORIZON, resolution: timedelta | None = None,
 ) -> SeriesPlan:
     """Apply the resolution rule. Raises ValueError for an empty or oversized series.
 
     ``now``: the caller's, which its range was built from (``present``).
     ``minute_horizon``: how far back minute data reaches (a store keeping minute rollups
     for less than 7 days passes its retention, so older ranges read the hourly ones).
+    ``resolution``: MINUTE or HOUR, used instead of the rule: a bucket of a chart read again
+    at the resolution the chart's plan chose (see the module's notes).
     """
     start, end = to_utc(start), to_utc(end)
     if end <= start:
@@ -208,7 +251,10 @@ def plan_series(
     if step <= timedelta(0):
         raise TelemetryRequestError("step must be positive")
     now = present(now)
-    resolution = resolution_for(start, now, minute_horizon)
+    if resolution is None:
+        resolution = resolution_for(start, now, minute_horizon)
+    else:
+        check_resolution(resolution)
     step = resolution * math.ceil(step / resolution)
     aligned = floor_to(start, step)
     if math.ceil((end - aligned) / step) > MAX_BUCKETS_PER_KEY:
@@ -244,7 +290,10 @@ class SliCell:
             latency[latency_bucket] = latency.get(latency_bucket, 0.0) + weight
 
 
-def _counted(parts: Sequence[SliCell], only_entries: bool) -> tuple[float, float, dict[int, float], float]:
+Counted = tuple[float, float, dict[int, float], float]  # total, errors, histogram, weight left uncounted
+
+
+def _counted(parts: Sequence[SliCell], only_entries: bool) -> Counted:
     """The total, errors and histogram of some cells, as a key counts them, and the weight it left out."""
     total = sum(p.total + (0.0 if only_entries else p.other_total) for p in parts)
     errors = sum(p.errors + (0.0 if only_entries else p.other_errors) for p in parts)
@@ -252,6 +301,25 @@ def _counted(parts: Sequence[SliCell], only_entries: bool) -> tuple[float, float
         m for p in parts for m in ((p.latency,) if only_entries else (p.latency, p.other_latency))
     )
     return total, errors, latency, sum(p.other_total for p in parts) if only_entries else 0.0
+
+
+def _as_bucket(
+    start: datetime, counted: Counted, key: OperationKey, rule: EntryRule, *,
+    with_p50: bool, with_latency: bool, with_p99: bool,
+) -> SliBucket:
+    """A key's bucket from what it counted there: percentiles and the histogram only as asked for."""
+    total, errors, latency, uncounted = counted
+    return SliBucket(
+        start=start,
+        total=total,
+        errors=errors,
+        uncounted=uncounted,
+        sli_set=rule.sli_set(key),
+        entry_lookback_days=rule.lookback_days,
+        latency_p99_ms=histogram.quantile(latency, 0.99) if with_p99 and total > 0 else None,
+        latency_p50_ms=histogram.quantile(latency, 0.5) if with_p50 and total > 0 else None,
+        latency=latency if with_latency else None,
+    )
 
 
 CellKey = tuple[str, str, datetime]  # (service, operation, bucket start)
@@ -282,24 +350,136 @@ def assemble_series(
         for service, operation, bucket in by_service.get(key.service_name, []):
             if key.operation_name is None or operation == key.operation_name:
                 per_bucket.setdefault(bucket, []).append(cells[(service, operation, bucket)])
-        buckets = []
-        for bucket_start in plan.bucket_starts():
-            total, errors, latency, uncounted = _counted(per_bucket.get(bucket_start, []), key in rule.keys)
-            buckets.append(SliBucket(
-                start=bucket_start,
-                total=total,
-                errors=errors,
-                uncounted=uncounted,
-                sli_set=rule.sli_set(key),
-                entry_lookback_days=rule.lookback_days,
-                latency_p99_ms=histogram.quantile(latency, 0.99) if with_p99 and total > 0 else None,
-                latency_p50_ms=(
-                    histogram.quantile(latency, 0.5) if with_p50 and total > 0 else None
-                ),
-                latency=latency if with_latency else None,
-            ))
+        buckets = [
+            _as_bucket(
+                bucket_start, _counted(per_bucket.get(bucket_start, []), key in rule.keys), key, rule,
+                with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            )
+            for bucket_start in plan.bucket_starts()
+        ]
         result[key] = SliSeries(key=key, step=plan.step, resolution=plan.resolution, buckets=buckets)
     return result
+
+
+def plan_breakdown(
+    start: datetime, end: datetime, step: timedelta, *, now: datetime, resolution: timedelta, max_operations: int,
+) -> SeriesPlan:
+    """``sli_breakdown``'s plan: ``plan_series`` pinned to ``resolution``, as a chart's bucket is read again.
+    Raises TelemetryRequestError over MAX_BREAKDOWN_BUCKETS buckets, or for naming fewer than one operation
+    or more than MAX_BREAKDOWN_OPERATIONS: a store returns a row a bucket for each it names, and one for the
+    others."""
+    if not 1 <= max_operations <= MAX_BREAKDOWN_OPERATIONS:
+        raise TelemetryRequestError(f"a breakdown names between 1 and {MAX_BREAKDOWN_OPERATIONS} operations")
+    plan = plan_series(start, end, step, now=now, resolution=resolution)
+    if math.ceil((plan.end - plan.start) / plan.step) > MAX_BREAKDOWN_BUCKETS:
+        raise TelemetryRequestError(
+            f"a breakdown has at most {MAX_BREAKDOWN_BUCKETS} buckets; use a larger step",
+        )
+    return plan
+
+
+def rank_value(rank: SliRank, total: float, errors: float, latency: Mapping[int, float]) -> float:
+    """Where an operation stands in a breakdown, from what the key counts of it over the whole read: its
+    errors, its requests, or its weight in histogram buckets above the rank's (queries.SLI_BREAKDOWN in SQL)."""
+    if rank.by == "errors":
+        return errors
+    if rank.by == "total":
+        return total
+    return histogram.weight_above_bucket(latency, rank.over_bucket)
+
+
+def rank_key(value: float) -> float:
+    """A rank as a breakdown compares it: to the nearest thousandth of a request (RANK_STEPS). A sum of
+    fractional weights differs in its last bits by the order it was added in, and ClickHouse adds in parallel,
+    so two ranks equal within that would otherwise split the 50th place differently by store. Equal here, they
+    go by name. floor(x × RANK_STEPS + 0.5), the same IEEE arithmetic queries.SLI_BREAKDOWN does in SQL."""
+    return math.floor(value * RANK_STEPS + 0.5)
+
+
+def _summed(start: datetime, parts: Sequence[SliBucket], key: OperationKey, rule: EntryRule) -> SliBucket:
+    """Some rows' buckets at one start added up, in order, as a breakdown's series has them."""
+    return _as_bucket(
+        start,
+        (
+            sum((b.total for b in parts), 0.0),
+            sum((b.errors for b in parts), 0.0),
+            histogram.merge(b.latency or {} for b in parts),
+            sum((b.uncounted for b in parts), 0.0),
+        ),
+        key, rule, with_p50=True, with_latency=True, with_p99=True,
+    )
+
+
+def assemble_breakdown(
+    plan: SeriesPlan,
+    key: OperationKey,
+    cells: Mapping[CellKey, SliCell],
+    *,
+    rule: EntryRule,
+    rank: SliRank,
+    max_operations: int,
+    folded: tuple[Mapping[datetime, SliCell], int] | None = None,
+) -> SliBreakdown:
+    """``sli_breakdown``'s answer from per-operation cells, every operation counted as the key counts it.
+
+        the key's operations ───────▶ ranked by ``rank`` over the whole read (``rank_value``), compared to a
+                                      thousandth of a request (``rank_key``), ties by name
+        the first max_operations ───▶ operations: a dense series each, histograms and no percentiles
+        the rest ───────────────────▶ others: their cells summed, a dense series, the same
+        series ─────────────────────▶ operations, then others, added up bucket by bucket, with percentiles
+
+    ``folded``: a store that ranked and folded in its query (ClickHouse) passes only the named operations'
+    cells, and the others' cells by bucket, with how many operations they sum.
+    """
+    only_entries = key in rule.keys
+    starts = plan.bucket_starts()
+    by_operation: dict[str, dict[datetime, SliCell]] = {}
+    for (service, operation, bucket), cell in cells.items():
+        if service == key.service_name and (key.operation_name is None or operation == key.operation_name):
+            by_operation.setdefault(operation, {})[bucket] = cell
+
+    def place(operation: str) -> tuple[float, str]:
+        total, errors, latency, _ = _counted(list(by_operation[operation].values()), only_entries)
+        return -rank_key(rank_value(rank, total, errors, latency)), operation
+
+    def dense(parts: Mapping[datetime, Sequence[SliCell]]) -> list[SliBucket]:
+        # Histograms and no percentiles: a caller adds a row's buckets up and reads one from what they merge
+        # to, and up to 51 rows of MAX_BREAKDOWN_BUCKETS would be two sorts of every histogram for nothing.
+        return [
+            _as_bucket(
+                start, _counted(parts.get(start, ()), only_entries), key, rule,
+                with_p50=False, with_latency=True, with_p99=False,
+            )
+            for start in starts
+        ]
+
+    ranked = sorted(by_operation, key=place)
+    named, rest = ranked[:max_operations], ranked[max_operations:]
+    left_over: dict[datetime, list[SliCell]] = {}
+    for operation in rest:
+        for bucket, cell in by_operation[operation].items():
+            left_over.setdefault(bucket, []).append(cell)
+    other_operations = len(rest)
+    if folded is not None:
+        for bucket, cell in folded[0].items():
+            left_over.setdefault(bucket, []).append(cell)
+        other_operations += folded[1]
+
+    operations = [
+        OperationSeries(operation=operation, buckets=dense({b: [c] for b, c in by_operation[operation].items()}))
+        for operation in named
+    ]
+    others = OperationSeries(operation="", buckets=dense(left_over)) if other_operations or left_over else None
+    rows = [*operations, *([others] if others else [])]
+    return SliBreakdown(
+        series=SliSeries(
+            key=key, step=plan.step, resolution=plan.resolution,
+            buckets=[_summed(start, [row.buckets[i] for row in rows], key, rule) for i, start in enumerate(starts)],
+        ),
+        operations=operations,
+        others=others,
+        other_operations=other_operations,
+    )
 
 
 def join_inside(
@@ -412,16 +592,8 @@ def assemble_window(
             cell for (service, operation), cell in cells.items()
             if service == key.service_name and (key.operation_name is None or operation == key.operation_name)
         ]
-        total, errors, latency, uncounted = _counted(parts, key in rule.keys)
-        result[key] = SliBucket(
-            start=plan.start,
-            total=total,
-            errors=errors,
-            uncounted=uncounted,
-            sli_set=rule.sli_set(key),
-            entry_lookback_days=rule.lookback_days,
-            latency_p99_ms=histogram.quantile(latency, 0.99) if with_p99 and total > 0 else None,
-            latency_p50_ms=histogram.quantile(latency, 0.5) if with_p50 and total > 0 else None,
-            latency=latency if with_latency else None,
+        result[key] = _as_bucket(
+            plan.start, _counted(parts, key in rule.keys), key, rule,
+            with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
         )
     return result

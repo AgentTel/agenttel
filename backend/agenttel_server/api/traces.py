@@ -7,7 +7,7 @@ import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -206,6 +206,21 @@ async def _lookup_range(time_range: TimeRange | None = Depends(optional_range)) 
     return time_range
 
 
+async def _span_key(
+    service_name: str | None = Query(None),
+    operation: str | None = Query(None, min_length=1, description="One operation of service_name"),
+    entry: Literal["served"] | None = Query(
+        None, description="served: only the requests the service served (its entry spans), as an SLO counts them",
+    ),
+) -> dict:
+    """Whose spans a span list holds: a service's, one of its operations', and with ``entry=served`` only
+    what a served key's SLI counts (``SpanQuery.entry_only``). Open in Traces sends an SLO's, as the
+    drill's ``traces_link`` names them, so the list holds the spans its bars count."""
+    if operation is not None and not service_name:
+        raise HTTPException(status_code=422, detail="give operation with its service_name")
+    return {"service_name": service_name, "operation_name": operation, "entry_only": entry == "served"}
+
+
 async def _spans(query: SpanQuery, time_range: TimeRange | None) -> list[dict]:
     if time_range is not None:
         query = query.model_copy(update={"start": time_range.start, "end": time_range.end})
@@ -257,32 +272,36 @@ async def list_traces(
 
 @router.get("/slow", response_model=TraceListResponse)
 async def list_slow_traces(
-    service_name: str | None = Query(None),
     min_duration_ms: float = Query(1000.0, ge=0),
     limit: int = Query(20, ge=1, le=100),
+    key: dict = Depends(_span_key),
     time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Spans at or over the duration threshold, slowest first.
+    """Spans at or over the duration threshold, slowest first: of ``service_name``, of one of its
+    ``operation``s, and with ``entry=served`` only the requests it served.
 
-    Over ``from`` and ``to`` when given, otherwise the recent ones (see ``_recent``).
+    Over ``from`` and ``to`` when given, otherwise the recent ones (see ``_recent``). Open in Traces
+    sends a latency SLO's own threshold, as its user set it, so this lists from there: it can also hold the
+    few spans just over it that the SLO's bars, counting above the top of that histogram bucket, count as
+    under. A service chart's link sends the top of its p99's bucket at full precision, so there this ``>=``
+    differs from its list's ``>`` only on a span of exactly that duration.
     """
-    query = SpanQuery(
-        service_name=service_name, min_duration_ms=min_duration_ms, order=SpanOrder.SLOWEST, limit=limit,
-    )
+    query = SpanQuery(**key, min_duration_ms=min_duration_ms, order=SpanOrder.SLOWEST, limit=limit)
     return {"data": await _spans(query, time_range), "error": None}
 
 
 @router.get("/errors", response_model=TraceListResponse)
 async def list_error_traces(
-    service_name: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
+    key: dict = Depends(_span_key),
     time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Error spans, newest first.
+    """Error spans, newest first: of ``service_name``, of one of its ``operation``s, and with
+    ``entry=served`` only the requests it served.
 
     Over ``from`` and ``to`` when given, otherwise the newest (see ``_recent``).
     """
-    query = SpanQuery(service_name=service_name, errors_only=True, order=SpanOrder.NEWEST, limit=limit)
+    query = SpanQuery(**key, errors_only=True, order=SpanOrder.NEWEST, limit=limit)
     return {"data": await _spans(query, time_range), "error": None}
 
 

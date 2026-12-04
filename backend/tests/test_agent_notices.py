@@ -487,6 +487,8 @@ async def test_a_freeze_the_agent_lifts_says_the_budget_it_recovered_to(client, 
 
 # The budget the agent's own lift is decided on, its notice's first sentence: a lift that didn't happen reads it
 LIFT_DECIDED_ON = "Its budget is back to 18.4% left."
+# Why a lift lifted nothing once the freeze it was decided or asked about had ended
+FREEZE_ENDED = budget_agent_module.LIFT_ASK_FREEZE_ENDED.format(service=SERVICE)
 
 
 async def test_a_lift_only_recorded_reads_the_budget_it_was_decided_on(client, budget_agent, memory_telemetry_store):
@@ -522,17 +524,18 @@ async def test_a_lift_its_policy_refused_reads_the_budget_it_was_decided_on(clie
 
 async def test_a_lift_that_found_no_freeze_reads_the_budget_and_why(client, budget_agent, memory_telemetry_store):
     """The freeze ended between the agent's decision and its run: nothing lifted, so its row gives the budget it
-    was decided on and why it lifted nothing, never that deploys can go ahead."""
+    was decided on and why it lifted nothing, the freeze it decided to lift having ended, never that deploys can go
+    ahead."""
     await _budget_at(0.184, 0.5)
-    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
-    lift = await budget_agent._lift(SERVICE, {}, {"service": SERVICE, "zone": "orange", "budget_remaining": 0.184, "burn_rate": 0.5})
+    freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
+    lift = await budget_agent._lift(freeze, {}, {"service": SERVICE, "zone": "orange", "budget_remaining": 0.184, "burn_rate": 0.5}, {})
     await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
 
     await budget_agent.act_on_decided([lift])
 
     rows = (await client.get(f"/api/audit?service={SERVICE}&limit=10")).json()["data"]
     assert [(row["action_label"], row["description"], row["outcome_detail"]) for row in rows] == [
-        ("Tried to lift a freeze", LIFT_DECIDED_ON, f"{SERVICE} wasn't frozen"),
+        ("Tried to lift a freeze", LIFT_DECIDED_ON, FREEZE_ENDED),
     ]
     assert await _notices(LIFT) == []
 
@@ -550,11 +553,11 @@ async def test_a_lift_it_makes_by_itself_approved_once_the_freeze_ended_reads_th
 
     resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
 
-    assert (resolved.execution_status, resolved.execution_result) == ("failed", f"{SERVICE} wasn't frozen")
+    assert (resolved.execution_status, resolved.execution_result) == ("failed", FREEZE_ENDED)
     home, page = await _home_and_service_page(client, "lift_deployment_freeze", why=True)
     assert sorted(home) == sorted(page) == sorted([
         ("Asked to lift a freeze", LIFT_ASKED, "Waiting for approval"),
-        ("Tried to lift a freeze", LIFT_DECIDED_ON, f"{SERVICE} wasn't frozen"),
+        ("Tried to lift a freeze", LIFT_DECIDED_ON, FREEZE_ENDED),
         ("Approved a request to lift a freeze", f"Approved by sam: {LIFT_ASKED}", None),
     ])
     assert await _notices(LIFT) == []
@@ -1310,7 +1313,10 @@ async def test_a_latency_warning_names_the_threshold_that_would_hold(client, heu
     (1000.0, 800.0, 1300.0, AT_RISK_LATENCY,
      "Suggested target: 99% under 1597 ms in place of 99% under 1000 ms. "
      "Its hourly p99 rose to an average of 1.3 s over the last 7 days, from 798 ms the 7 days before."),
-], ids=["tighter", "at risk"])
+    (30_000.0, 16_800.0, 12_400.0, TIGHTER_LATENCY,
+     "Suggested target: 99% under 16926 ms in place of 99% under 30000 ms. "
+     "Its hourly p99 fell to an average of 12.5 s over the last 7 days, from 16.9 s the 7 days before."),
+], ids=["tighter", "at risk", "tighter, over 10 s"])
 async def test_a_p99_over_a_second_reads_in_seconds_as_the_services_page_shows_it(
     target, before, after, title, body, heuristic_slo_agent, memory_telemetry_store,
 ):
@@ -1563,10 +1569,14 @@ async def test_a_recommendation_and_a_warning_stay_in_the_bell_and_their_events_
 @pytest.mark.parametrize(("ms", "shown"), [
     (658.6329136143916, "659 ms"), (2.345, "2.3 ms"), (0.33, "0.33 ms"), (0.05, "0.05 ms"), (0.29817034202517106, "0.3 ms"),
     (0.004, "<0.01 ms"), (0.0, "0 ms"), (12.5, "13 ms"), (2.0, "2 ms"), (1700.0, "1.7 s"), (999.7, "1 s"),
-    (9_949.0, "9.9 s"), (9_950.0, "10 s"), (12_400.0, "12 s"), (float("nan"), "—"),
+    (9_949.0, "9.9 s"), (9_950.0, "10 s"), (9_999.0, "10 s"), (12_400.0, "12.4 s"), (10_683.0, "10.7 s"),
+    (10_501.0, "10.5 s"), (59_949.0, "59.9 s"), (10_000.0, "10 s"), (21_000.0, "21 s"), (59_960.0, "60 s"),
+    (60_000.0, "60 s"), (75_400.0, "75 s"), (125_600.0, "126 s"), (float("nan"), "—"),
 ], ids=["whole ms", "0.1 ms", "0.01 ms", "0.01 ms, small", "0.01 ms, no trailing zero", "under 0.01", "none",
-        "a half rounds up", "no trailing zero", "seconds", "a second", "0.1 s to 9.95 s", "whole seconds from 9.95 s",
-        "whole seconds", "no figure"])
+        "a half rounds up", "no trailing zero", "seconds", "a second", "0.1 s to 9.95 s", "10 s from 9.95 s",
+        "10 s up to 10 s", "0.1 s from 10 s", "0.1 s, rounded up", "0.1 s, rounded down", "0.1 s up to 59.95 s",
+        "no trailing zero from 10 s", "a whole second from 10 s", "a minute from 59.95 s", "a minute",
+        "whole seconds from a minute", "whole seconds, rounded", "no figure"])
 def test_a_p99_reads_as_the_services_page_shows_it(ms, shown):
     """formatMs's figure, and its cases."""
     from agenttel_server.agents.slo.formatting import format_p99

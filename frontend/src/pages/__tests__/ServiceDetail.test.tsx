@@ -80,10 +80,17 @@ vi.mock('@/hooks/useSlos', () => ({
   useSloProposals: () => proposalsResult,
 }))
 vi.mock('@/hooks/useTopology', () => ({ useTopology: () => ({ data: topology, isLoading: false, isError: false, refetch: vi.fn() }) }))
-vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [{ id: 'd', service: 'checkout', version: 'v2.3.1', deployed_at: new Date(NOW - H).toISOString() }] }) }))
+// The service's deploys: by default one, an hour ago
+let deployments: { id: string; service: string; version: string; deployed_at: string }[]
+vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: deployments }) }))
+// Each chart's read, by its metric: its points and the plan the server read them with; none, by default
+const { metricsReads, drawnOptions } = vi.hoisted(() => ({
+  metricsReads: {} as Record<string, { points: { timestamp: string; value: number }[]; meta: Record<string, unknown> | null }>,
+  drawnOptions: [] as unknown[],
+}))
 vi.mock('@/hooks/useMetrics', async importOriginal => ({
   ...(await importOriginal<typeof import('@/hooks/useMetrics')>()),
-  useRangeTimeseries: () => ({ data: [], isLoading: false }),
+  useRangeTimeseries: (_service: string, _operation: string, metric: string) => ({ data: metricsReads[metric] ?? { points: [], meta: null }, isLoading: false }),
 }))
 vi.mock('@/api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('@/api/client')>()
@@ -106,9 +113,17 @@ vi.mock('@/components/decisions', () => ({
   ),
 }))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
-vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
+// The charts draw nothing in jsdom: each option a chart is handed is noted, as ECharts would draw it
+vi.mock('echarts-for-react/lib/core', () => ({
+  default: ({ option }: { option: unknown }) => {
+    drawnOptions.push(option)
+    return null
+  },
+}))
 
 import { api } from '@/api/client'
+import { OFF_FACE } from '@/ui/Button'
+import { formatBucket } from '@/ui/timeBuckets'
 import { ServiceDetail } from '../ServiceDetail'
 import { ONE_ASK_THREE_WAYS, STORED_AS_THE_AGENTS } from './auditRows'
 
@@ -186,6 +201,9 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+  for (const metric of Object.keys(metricsReads)) delete metricsReads[metric]
+  drawnOptions.length = 0
+  deployments = [{ id: 'd', service: 'checkout', version: 'v2.3.1', deployed_at: new Date(NOW - H).toISOString() }]
   serviceResult = { data: checkout, isLoading: false, isError: false, refetch: vi.fn() }
   slosResult = { data: SLOS, isLoading: false, isError: false, refetch: vi.fn() }
   proposalsResult = { data: [{ id: 'p', status: 'pending', service_name: 'checkout' }], isLoading: false, isError: false }
@@ -293,6 +311,9 @@ describe('Service page', () => {
     expect(await screen.findByRole('button', { name: 'Loading…' })).toBe(button)
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveFocus()
+    // Button's fade for a button that's off (retake11b 1): on its face, so the ring focus draws stays whole
+    expect(button.className).not.toMatch(/opacity/)
+    expect(button.firstElementChild).toHaveClass(OFF_FACE)
     expect(saidIn()).toHaveTextContent(/^$/) // nothing read out until the rows are in
     await userEvent.click(button) // a second press while it loads asks for nothing more
     expect(auditCalls()).toHaveLength(2)
@@ -629,5 +650,238 @@ describe('Service page', () => {
     renderAt('/services/nope')
     expect(screen.getByText('Service not found')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'All services' })).toHaveAttribute('href', '/services')
+  })
+})
+
+// UX (R8 answers 5): on the service page too, each chart's now is when the server read its series, the meta's as_of, so
+// the dashed last segment, the tooltip's "in progress" and the hatch judge "still filling" by that one clock, the
+// browser's ahead of it or behind it. R8 judged them all by the browser's clock
+describe('Service page charts, one clock: the series’ as_of', () => {
+  const MIN = 60_000
+  /** When the server read the series: half a minute into a minute. */
+  const AS_OF = NOW + 30_000
+  const iso = (t: number) => new Date(t).toISOString()
+  type Drawn = { series: { name?: string; id?: string }[]; markArea?: unknown; tooltip: { formatter: (params: unknown[]) => string } }
+  /** The option last drawn for the chart whose first series is `name`. */
+  const drawn = (name: string) => [...drawnOptions].reverse().find(o => (o as Drawn).series?.[0]?.name === name) as Drawn & { series: { id?: string; markArea?: { data: { xAxis: number }[][] } }[] }
+  const hatched = (name: string) => (drawn(name).series[0]?.markArea?.data ?? []).map(([a, b]) => [a?.xAxis, b?.xAxis])
+  const dashed = (name: string) => drawn(name).series.some(s => s.id === 's0:partial')
+  const tipAt = (name: string, t: number) => drawn(name).tooltip.formatter([{ seriesId: 's0', seriesName: name, value: [t, 1], axisValue: t, color: '#000' }])
+
+  /**
+   * Every chart's series as the server read it at AS_OF over the browser's last hour (the browser's clock `clock`): a
+   * point each minute from the range's first to the last the server had, but for `missing` minutes.
+   */
+  function serve(clock: number, lastWithData: number, missing: number[], asOf = AS_OF) {
+    const first = Math.floor((clock - 60 * MIN) / MIN) * MIN
+    const points = []
+    for (let t = first; t <= lastWithData; t += MIN) if (!missing.includes(t)) points.push({ timestamp: iso(t), value: 2 })
+    const meta = { as_of: iso(asOf), from: iso(first), to: iso(Math.min(clock, asOf)), step_seconds: 60, resolution_seconds: 60, settle_seconds: 300, source: 'spans' }
+    for (const metric of ['throughput_rpm', 'error_rate', 'latency_p99_ms', 'latency_p50_ms']) metricsReads[metric] = { points, meta }
+  }
+  const CHARTS = ['Requests/min', 'Errors', 'P99']
+
+  it('the browser’s clock 10 minutes ahead: the minute the server read in still filling, dashed and in progress, and none after it hatched', () => {
+    const clock = AS_OF + 10 * MIN
+    vi.setSystemTime(clock)
+    const live = Math.floor(AS_OF / MIN) * MIN
+    const gap = live - 30 * MIN
+    serve(clock, live, [gap])
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) {
+      expect(dashed(chart)).toBe(true)
+      expect(tipAt(chart, live)).toContain('in progress')
+      // Only the closed gap: none of the minutes after the one filling up, which hadn't begun as the server read them
+      expect(hatched(chart)).toEqual([[gap, gap + MIN]])
+    }
+  })
+
+  it('the browser’s clock 10 minutes ahead, the minute the server read in with no point yet: not hatched, nor any after it', () => {
+    const clock = AS_OF + 10 * MIN
+    vi.setSystemTime(clock)
+    const live = Math.floor(AS_OF / MIN) * MIN
+    const gap = live - 30 * MIN
+    serve(clock, live, [gap, live])
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) {
+      expect(hatched(chart)).toEqual([[gap, gap + MIN]])
+      expect(dashed(chart)).toBe(false)
+    }
+  })
+
+  it('the browser’s clock 10 minutes behind: its last minute closed as the server read it, drawn solid, never in progress, hatched with no point', () => {
+    const clock = AS_OF - 10 * MIN
+    vi.setSystemTime(clock)
+    const last = Math.floor(clock / MIN) * MIN
+    const gap = last - 30 * MIN
+    // With a point in its last minute: solid, not in progress
+    serve(clock, last, [gap])
+    const { unmount } = renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) {
+      expect(dashed(chart)).toBe(false)
+      expect(tipAt(chart, last)).not.toContain('in progress')
+      expect(hatched(chart)).toEqual([[gap, gap + MIN]])
+    }
+    unmount()
+    // With none: hatched to the range's end, as any closed minute with no data
+    drawnOptions.length = 0
+    serve(clock, last, [gap, last])
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) expect(hatched(chart)).toEqual([[gap, gap + MIN], [last, clock]])
+  })
+
+  // UX (R8 answers 6): the platform's settle rule on this page too, SETTLE from each read's meta (settle_seconds). A
+  // minute with no data that closed within 5 minutes of as_of is settling, and not hatched; past that it is. The
+  // boundary is platform/drill.py's: as_of - its end < SETTLE is settling
+  it.each([
+    ['4:59', 4 * MIN + 59_000, false],
+    ['5:00', 5 * MIN, true],
+    ['5:01', 5 * MIN + 1000, true],
+  ] as const)('a minute with no data that closed %s before as_of: hatched only once it has settled; none after it', (_, after, settled) => {
+    vi.setSystemTime(AS_OF)
+    // Read as the server had no point for a minute that closed `after` before, or any after it
+    const empty = Math.floor((AS_OF - after) / MIN) * MIN - MIN
+    const asOf = empty + MIN + after
+    serve(AS_OF, empty - MIN, [], asOf)
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) expect(hatched(chart)).toEqual(settled ? [[empty, empty + MIN]] : [])
+  })
+})
+
+// Issue 441: past the minute horizon (a range starting over 7 days ago) the store answers from its hourly rollup whatever
+// the ask, and each read's meta says so (step_seconds 3600). Each chart draws at the step its reads were answered at, as
+// the SLO page does. Drawn at the 15 minutes it asked for, every hour between two points was hatched as no data, with a
+// dot at each hour: a day of steady traffic read as an outage
+describe('Service page charts, drawn at the step the store answered at', () => {
+  const MIN = 60_000
+  const QUARTER = 15 * MIN
+  const iso = (t: number) => new Date(t).toISOString()
+  type Series = { id?: string; name?: string; data?: [number, number | null][]; markArea?: { data: { xAxis: number }[][] } }
+  type Drawn = { series: Series[]; tooltip: { formatter: (params: unknown[]) => string } }
+  /** The option last drawn for the chart whose first series is `name`. */
+  const drawn = (name: string) => [...drawnOptions].reverse().find(o => (o as Drawn).series?.[0]?.name === name) as Drawn
+  const hatched = (name: string) => (drawn(name).series[0]?.markArea?.data ?? []).map(([a, b]) => [a?.xAxis, b?.xAxis])
+  /** A series' line as the chart draws it: its points, with a null wherever it breaks. */
+  const line = (chart: string, i = 0) => drawn(chart).series.find(s => s.id === `s${i}`)?.data ?? []
+  const breaks = (chart: string, i = 0) => line(chart, i).filter(([, v]) => v == null).length
+  /** Its points drawn as lone dots, with no data on either side. */
+  const dots = (chart: string, i = 0) => drawn(chart).series.find(s => s.id === `s${i}:points`)?.data ?? []
+  const tipAt = (name: string, t: number) => drawn(name).tooltip.formatter([{ seriesId: 's0', seriesName: name, value: [t, 1], axisValue: t, color: '#000' }])
+
+  /** A day 10 days back, from this browser's midnight: the page asks for it in 15-minute buckets. */
+  const FROM = new Date(2026, 9, 19).getTime()
+  const TO = FROM + 24 * H
+  const PAST_DAY = `/services/checkout?from=${iso(FROM)}&to=${iso(TO)}`
+  const CHARTS = ['Requests/min', 'Errors', 'P99']
+  const METRICS = ['throughput_rpm', 'error_rate', 'latency_p99_ms', 'latency_p50_ms']
+
+  /** The meta a read was answered with, as of NOW: its step and resolution, in seconds. */
+  const answer = (from: number, to: number, step: number, resolution: number) =>
+    ({ as_of: iso(NOW), from: iso(Math.floor(from / (step * 1000)) * step * 1000), to: iso(to), step_seconds: step, resolution_seconds: resolution, settle_seconds: 300, source: 'spans' })
+  /** The reads of `metrics`, a point every `stepMs` on the store's epoch grid over [from, to) but at `missing`; how many. */
+  function serve(from: number, to: number, stepMs: number, meta: Record<string, unknown> | null, missing: number[] = [], metrics = METRICS) {
+    const points = []
+    for (let t = Math.floor(from / stepMs) * stepMs; t < to; t += stepMs) if (!missing.includes(t)) points.push({ timestamp: iso(t), value: 357 })
+    for (const metric of metrics) metricsReads[metric] = { points, meta }
+    return points.length
+  }
+  /** The hour `n` hours into the day's hourly grid (UTC's hours, so the first may start before this browser's midnight). */
+  const hour = (n: number) => Math.floor(FROM / H) * H + n * H
+
+  it('a 15-minute ask answered hourly (step_seconds 3600), a point every hour: nothing hatched, every line unbroken through the day', () => {
+    const served = serve(FROM, TO, H, answer(FROM, TO, 3600, 3600))
+    renderAt(PAST_DAY)
+    for (const chart of CHARTS) {
+      expect(hatched(chart)).toEqual([])
+      expect(line(chart)).toHaveLength(served)
+      expect(breaks(chart)).toBe(0)
+      expect(dots(chart)).toEqual([])
+    }
+    expect(line('P99', 1)).toHaveLength(served)
+    expect(breaks('P99', 1)).toBe(0)
+  })
+
+  it('answered hourly with three hours missing: just those hours hatched, each line broken there and nowhere else', () => {
+    serve(FROM, TO, H, answer(FROM, TO, 3600, 3600), [hour(10), hour(11), hour(12)])
+    renderAt(PAST_DAY)
+    for (const chart of CHARTS) {
+      expect(hatched(chart)).toEqual([[hour(10), hour(13)]])
+      expect(breaks(chart)).toBe(1)
+      expect(dots(chart)).toEqual([])
+    }
+  })
+
+  it('names the hour the store answered on hover, and a deploy 40 minutes into it', () => {
+    deployments = [{ id: 'd2', service: 'checkout', version: 'v2.4.0', deployed_at: iso(hour(14) + 40 * MIN) }]
+    serve(FROM, TO, H, answer(FROM, TO, 3600, 3600))
+    renderAt(PAST_DAY)
+    for (const chart of CHARTS) {
+      expect(tipAt(chart, hour(14))).toContain(formatBucket(hour(14), H))
+      expect(tipAt(chart, hour(14))).toContain('Deploy v2.4.0')
+    }
+  })
+
+  it('a short range answered at the step it asked for (an hour at 60 s) still hatches a real hole, and breaks each line there', () => {
+    const from = NOW - H
+    const hole = [from + 20 * MIN, from + 21 * MIN, from + 22 * MIN]
+    serve(from, NOW, MIN, answer(from, NOW, 60, 60), hole)
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) {
+      expect(hatched(chart)).toEqual([[from + 20 * MIN, from + 23 * MIN]])
+      expect(breaks(chart)).toBe(1)
+    }
+  })
+
+  it('a read whose meta has no step_seconds (a server that doesn’t say): drawn at the step it asked for, a real hole still hatched', () => {
+    // The envelope's own meta, and none of the read's
+    const hole = FROM + 40 * QUARTER
+    serve(FROM, TO, QUARTER, { timestamp: iso(NOW), request_id: 'r' }, [hole])
+    renderAt(PAST_DAY)
+    for (const chart of CHARTS) {
+      expect(hatched(chart)).toEqual([[hole, hole + QUARTER]])
+      expect(breaks(chart)).toBe(1)
+    }
+  })
+
+  it('the latency chart’s two reads answered at different steps: drawn at the coarser, no hour hatched, neither line broken', () => {
+    const p99 = serve(FROM, TO, H, answer(FROM, TO, 3600, 3600), [], ['latency_p99_ms'])
+    const p50 = serve(FROM, TO, QUARTER, answer(FROM, TO, 900, 60), [], ['latency_p50_ms'])
+    renderAt(PAST_DAY)
+    expect(hatched('P99')).toEqual([])
+    expect(line('P99', 0)).toHaveLength(p99)
+    expect(line('P99', 1)).toHaveLength(p50)
+    for (const i of [0, 1]) {
+      expect(breaks('P99', i)).toBe(0)
+      expect(dots('P99', i)).toEqual([])
+    }
+  })
+
+  it('the other way round, P50 answered hourly and P99 at the 15 minutes asked: still the coarser, no hour hatched, neither line broken', () => {
+    const p99 = serve(FROM, TO, QUARTER, answer(FROM, TO, 900, 60), [], ['latency_p99_ms'])
+    const p50 = serve(FROM, TO, H, answer(FROM, TO, 3600, 3600), [], ['latency_p50_ms'])
+    renderAt(PAST_DAY)
+    expect(hatched('P99')).toEqual([])
+    expect(line('P99', 0)).toHaveLength(p99)
+    expect(line('P99', 1)).toHaveLength(p50)
+    for (const i of [0, 1]) {
+      expect(breaks('P99', i)).toBe(0)
+      expect(dots('P99', i)).toEqual([])
+    }
+  })
+
+  it('each chart at its own reads’ step: Errors answered hourly hatches nothing, Requests and Latency answered at the 15 minutes asked still hatch their real hole', () => {
+    const hole = FROM + 40 * QUARTER
+    serve(FROM, TO, QUARTER, answer(FROM, TO, 900, 60), [hole], ['throughput_rpm', 'latency_p99_ms', 'latency_p50_ms'])
+    const errors = serve(FROM, TO, H, answer(FROM, TO, 3600, 3600), [], ['error_rate'])
+    renderAt(PAST_DAY)
+    for (const chart of ['Requests/min', 'P99']) {
+      expect(hatched(chart)).toEqual([[hole, hole + QUARTER]])
+      expect(breaks(chart)).toBe(1)
+    }
+    expect(breaks('P99', 1)).toBe(1)
+    expect(hatched('Errors')).toEqual([])
+    expect(line('Errors')).toHaveLength(errors)
+    expect(breaks('Errors')).toBe(0)
+    expect(dots('Errors')).toEqual([])
   })
 })

@@ -181,6 +181,19 @@ GATE_TOOLS: dict[tuple[str, str], dict] = {
     ("error-budget-agent", "lift_deploy_freeze"): {"service": "checkout", "reason": "Budget recovered"},
 }
 _TOOLS = {"slo-agent": slo_tools, "error-budget-agent": error_budget_tools}
+# A person's ask to lift a freeze reads the freeze on its service before policy and asks nobody with none on, whatever
+# the policy (nothing_to_lift): the override, which the API hands to act(), and the lift tool, through the gate. The
+# sweep freezes checkout for them first, as a person had, so they reach their policy. The agent's own ask to lift
+# (lift_deploy_freeze through act()) names its freeze in its params and reads none first.
+_A_PERSONS_LIFT = {("error-budget-agent", "override_deployment_freeze"), ("error-budget-agent", "lift_deploy_freeze")}
+
+
+async def _frozen_for(agent_id: str, asked: str) -> list:
+    """The active freezes, once checkout is frozen for ``asked``, a person's lift (_A_PERSONS_LIFT): an act()'s
+    action type, or a gate tool's name."""
+    if (agent_id, asked) in _A_PERSONS_LIFT:
+        await storage.start_deploy_freeze("checkout", reason="sweep", started_by="u-ops")
+    return await storage.list_active_deploy_freezes()
 
 # ---------------------------------------------------------------------------
 # Enumeration from the source
@@ -524,7 +537,7 @@ def spies(monkeypatch):
 
     async def ask(**kwargs):
         seen.approvals.append(kwargs)
-        return SimpleNamespace(id="approval-spy")
+        return SimpleNamespace(id="approval-spy", ask_slo_id=None)  # an ApprovalRequest's, as the row of asking reads
 
     async def notify(**kwargs):
         seen.notifications.append(kwargs)
@@ -642,6 +655,7 @@ async def test_record_only_runs_nothing(spies, monkeypatch, agent_id, action_typ
     if memory is not None:
         await memory.ensure_loaded()
     before = _memory(agent)
+    frozen = await _frozen_for(agent_id, action_type) if action_type == "override_deployment_freeze" else []
 
     if path == "loop":
         async def observe():
@@ -670,7 +684,7 @@ async def test_record_only_runs_nothing(spies, monkeypatch, agent_id, action_typ
     )
     assert agent.recent_actions_for_tenant() == []
     assert await approval_workflow.list_all() == []
-    assert await storage.list_active_deploy_freezes() == []
+    assert await storage.list_active_deploy_freezes() == frozen
     assert await storage.list_slo_proposals("pending") == []
     if isinstance(agent, CustomAgent):
         assert agent._fire_counts == {}
@@ -696,6 +710,7 @@ async def test_record_only_through_the_action_gate_runs_nothing(spies, agent_id,
     await storage.save_agent_settings(get_tenant_id(), agent_id, AgentConfig(policy="record-only"), "sweep")
     tool = next(t for t in _TOOLS[agent_id]() if t.name == tool_name)
     sample = GATE_TOOLS[(agent_id, tool_name)]
+    await _frozen_for(agent_id, tool_name)
 
     out = await tool.handler(tool.input_schema(**sample), ToolCallContext(tenant_id=get_tenant_id()))
 
@@ -721,6 +736,8 @@ async def test_the_spies_see_an_agent_that_acts(spies, monkeypatch, agent_id, ac
     _spy_execute(agent, spies, monkeypatch)
     action = AgentAction(id=f"a-{action_type}", agent_id=agent_id, action_type=action_type,
                          description=f"Sweep {action_type}", params=table[action_type], tenant_id=get_tenant_id())
+    if action_type == "override_deployment_freeze":
+        await _frozen_for(agent_id, action_type)
 
     await agent.act(action)
 
@@ -732,6 +749,7 @@ async def test_the_spies_see_an_agent_that_acts(spies, monkeypatch, agent_id, ac
 async def test_the_spies_see_the_gate_act(spies, agent_id, tool_name):
     await storage.save_agent_settings(get_tenant_id(), agent_id, AgentConfig(policy="require-approval"), "sweep")
     tool = next(t for t in _TOOLS[agent_id]() if t.name == tool_name)
+    await _frozen_for(agent_id, tool_name)
 
     out = await tool.handler(tool.input_schema(**GATE_TOOLS[(agent_id, tool_name)]),
                              ToolCallContext(tenant_id=get_tenant_id()))

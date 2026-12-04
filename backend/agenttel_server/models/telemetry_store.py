@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # An attribute value as it comes back from a store: strings and
 # bools as sent, numbers as int when integral else float, arrays and kvlists
@@ -108,6 +108,42 @@ class SliSeries(BaseModel):
     buckets: list[SliBucket]
 
 
+class SliRank(BaseModel):
+    """How ``sli_breakdown`` ranks a key's operations, each counted by the key's rule over the whole read:
+    by its errors, its requests, or its weight in histogram buckets above ``over_bucket``. Ties go by
+    operation name."""
+
+    by: Literal["errors", "total", "slow"]
+    # slow: weight in histogram buckets above this one; the stores keep a bucket in 16 bits, as SpanQuery's
+    over_bucket: int | None = Field(default=None, ge=-32768, le=32767)
+
+    @model_validator(mode="after")
+    def _a_slow_rank_has_its_bucket(self) -> SliRank:
+        if (self.by == "slow") != (self.over_bucket is not None):
+            raise ValueError("over_bucket goes with a slow rank, and only with one")
+        return self
+
+
+class OperationSeries(BaseModel):
+    """One operation of a key's breakdown: dense over the read, oldest first, counted by the key's rule
+    (a served key's calls out are its ``uncounted``), with histograms and no percentiles: a caller adds
+    buckets up and reads a percentile from the histogram they merge to."""
+
+    operation: str  # "" for a breakdown's others
+    buckets: list[SliBucket]
+
+
+class SliBreakdown(BaseModel):
+    """One key's series split by operation, each counted as the key counts it: the operations ``sli_breakdown``
+    ranked first, and every other summed in ``others``. Operations, then others, add up to ``series`` bucket
+    by bucket; ``series`` is what ``sli_series`` returns for the key over the same plan."""
+
+    series: SliSeries
+    operations: list[OperationSeries]  # by rank, highest first; ties by name
+    others: OperationSeries | None = None  # None when no operation was left over
+    other_operations: int = 0  # how many operations ``others`` sums
+
+
 class TraceQuery(BaseModel):
     """Find traces: recent ones, slow ones (``min_duration_ms``) or failed ones."""
 
@@ -127,15 +163,56 @@ class SpanOrder(str, Enum):
 
 
 class SpanQuery(BaseModel):
-    """Find spans by what they did themselves, whatever the rest of their trace did."""
+    """Find spans by what they did themselves, whatever the rest of their trace did.
+
+    The filters past the service are an SLI's own rules, so a bar's bad spans can be listed: an
+    operation of the service, what a served key counts (``entry_only``: models.service.is_entry_span),
+    what a latency SLO counts slow (``over_bucket``: a histogram bucket above the threshold's, as
+    ``histogram.weight_above_bucket`` counts it) and what weighs anything (``weighted_only``).
+    """
 
     service_name: str | None = None
+    operation_name: str | None = None  # one operation of ``service_name``
+    entry_only: bool = False  # only entry spans: what a key with a deciding span counts
     start: datetime | None = None  # default: one hour before ``end``
     end: datetime | None = None  # default: now
     min_duration_ms: float | None = None
+    over_bucket: int | None = Field(default=None, ge=-32768, le=32767)  # only spans in a higher histogram bucket
     errors_only: bool = False
+    weighted_only: bool = False  # only spans with a sampling weight above 0
     order: SpanOrder = SpanOrder.NEWEST
     limit: int = 50
+
+    @model_validator(mode="after")
+    def _an_operation_is_one_of_a_service(self) -> SpanQuery:
+        if self.operation_name is not None and not self.service_name:
+            raise ValueError("operation_name goes with a service_name")
+        return self
+
+
+class SpanGroupBy(str, Enum):
+    """What ``count_spans`` can split its count by."""
+
+    STATUS = "status"  # the span's status code (traces.status_key)
+
+
+class SpanGroup(BaseModel):
+    """The spans of one status code in a count: HTTP's, gRPC's, or neither (``scheme`` and ``code`` None)."""
+
+    scheme: Literal["http", "grpc"] | None
+    code: int | None
+    spans: int
+    weight: float
+
+
+class SpanCount(BaseModel):
+    """How many stored spans a lookup chooses from, at most ``cap`` of them (``count_spans``)."""
+
+    spans: int  # stored rows, a retried batch's duplicate included where a store keeps one
+    weight: float  # their sampling weights summed: the requests they stand for
+    heaviest: float  # the largest weight of one: above 1, some span stands for more than one request
+    capped: bool  # the count stopped at its cap: there are at least this many
+    groups: list[SpanGroup] | None = None  # by=STATUS: heaviest first, and spans and weight are their sums
 
 
 class TraceSummary(BaseModel):

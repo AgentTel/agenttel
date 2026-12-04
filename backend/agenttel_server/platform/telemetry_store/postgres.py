@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -42,8 +43,12 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanOrder,
     SpanQuery,
     SpanRecord,
@@ -55,9 +60,12 @@ from agenttel_server.platform.telemetry_store.attributes import read_back, read_
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
+    MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
+    MAX_SPAN_COUNT,
     MAX_SPANS,
     MAX_TRACES,
+    SPAN_COUNT_SECONDS,
     TelemetryQueryLimitError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
@@ -78,6 +86,7 @@ from agenttel_server.platform.telemetry_store.histogram import (
     BUCKETS_PER_DOUBLING,
     ZERO_BUCKET,
     ZERO_THRESHOLD_MS,
+    bucket_upper,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -87,15 +96,18 @@ from agenttel_server.platform.telemetry_store.series import (
     EntryRule,
     SeriesPlan,
     SliCell,
+    assemble_breakdown,
     assemble_series,
     assemble_window,
     ceil_to,
+    check_resolution,
     entry_cutoff,
     first_by_key,
     floor_to,
     join_inside,
     last_by_key,
     parse_time,
+    plan_breakdown,
     plan_inside,
     plan_series,
     plan_window,
@@ -103,12 +115,21 @@ from agenttel_server.platform.telemetry_store.series import (
     split_keys,
     to_utc,
 )
-from agenttel_server.platform.telemetry_store.traces import summarize_trace
+from agenttel_server.platform.telemetry_store.traces import (
+    GRPC_STATUS_CODES,
+    GRPC_STATUS_KEYS,
+    HTTP_STATUS_CODES,
+    HTTP_STATUS_KEYS,
+    STATUS_TEXT,
+    span_count,
+    summarize_trace,
+)
 
 logger = logging.getLogger(__name__)
 
 SLI_INDEX = "idx_spans_sli"
 SLI_ENTRY_INDEX = "idx_spans_sli_entry"
+SPAN_ERRORS_INDEX = "idx_spans_errors"
 # Held while one process builds the SLI indexes, so others skip it.
 SLI_INDEX_LOCK_KEY = 7264803
 # Waits between tries at the SLI indexes, the last repeating until they're built: a build that
@@ -149,13 +170,19 @@ _IS_ENTRY_SQL = (
     f"({_IS_DECIDING_SQL} OR (span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND COALESCE(parent_span_id, '') = ''))"
 )
 
+_IS_ERROR_SQL = "COALESCE(is_error, status_code = 2)"
+
 _SLI_INDEX_COLUMNS = "ON spans (tenant_id, service_name, operation_name, recorded_at)"
 # The second holds only deciding spans, so asking whether a key has one is a single probe, on every
 # SLI read, even for a key with a million calls out, or inner work, and none. Its condition must stay
-# _IS_DECIDING_SQL word for word, as the lookup has it, or the planner can't use it.
+# _IS_DECIDING_SQL word for word, as the lookup has it, or the planner can't use it. The third holds
+# only failed spans, so an operation's newest failures are a walk back through failures alone, where the
+# first walked every request back from the end of the range; its condition is _IS_ERROR_SQL, as
+# find_spans has it. Alembic 017 builds the same one on a database that runs Alembic.
 _SLI_INDEXES = {
     SLI_INDEX: _SLI_INDEX_COLUMNS,
     SLI_ENTRY_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_DECIDING_SQL}",
+    SPAN_ERRORS_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_ERROR_SQL}",
 }
 
 # Spans of some services in a time range, with the time floored to the
@@ -194,10 +221,16 @@ _ENTRY_KEYS_SQL = f"""
         ORDER BY operation_name, recorded_at LIMIT 1
     ) AS found"""
 
-_SPAN_COLUMNS = """id, trace_id, parent_span_id, service_name, operation_name, span_kind,
+_SPAN_COLUMNS = f"""id, trace_id, parent_span_id, service_name, operation_name, span_kind,
     status_code, start_time, end_time, duration_ms, attributes, events, recorded_at,
-    COALESCE(is_error, status_code = 2) AS is_error, COALESCE(sample_weight, 1) AS sample_weight,
+    {_IS_ERROR_SQL} AS is_error, COALESCE(sample_weight, 1) AS sample_weight,
     COALESCE(status_message, '') AS status_message, resource_attributes"""
+
+# A raw-span lookup's order, as the other stores': when a span ended, then its trace and span ids. By the
+# indexed text, not the parsed time, so an operation's newest are a walk back through an index: _iso writes
+# every row's text, and that text sorts as the times do. The ids in byte order, whatever the collation.
+_NEWEST_SQL = 'recorded_at DESC, trace_id COLLATE "C" DESC, id COLLATE "C" DESC'
+_SPAN_ORDERS = {SpanOrder.NEWEST: _NEWEST_SQL, SpanOrder.SLOWEST: f"duration_ms DESC, {_NEWEST_SQL}"}
 
 
 def _iso(value: datetime) -> str:
@@ -246,6 +279,93 @@ def _span_from_row(row: Any) -> SpanRecord:
         resource_attributes={k: str(v) for k, v in resource.items()},
         events=_loads(row["events"], []),
     )
+
+
+def _slow_floor(over_bucket: int) -> float:
+    """A duration every span in a bucket above ``over_bucket`` is over: a little under that bucket's top,
+    since a float and a numeric logarithm can each put a duration a last digit either side of an edge."""
+    try:
+        return bucket_upper(over_bucket) * (1 - 1e-12)
+    except OverflowError:  # the top bucket's top is past any float: no duration is over it
+        return math.inf
+
+
+def _span_filter(tenant_id: str, query: SpanQuery, start: datetime, end: datetime) -> tuple[list[str], list[Any]]:
+    """A raw-span lookup's conditions and their parameters: the text range for the indexes, the epoch range
+    for the exact window, then each span on itself, by the rules the SLI series count by."""
+    conditions = [
+        "tenant_id = $1", "recorded_at >= $2", "recorded_at < $3",
+        "extract(epoch FROM recorded_at::timestamptz)::float8 >= $4::float8",
+        "extract(epoch FROM recorded_at::timestamptz)::float8 < $5::float8",
+    ]
+    params: list[Any] = [
+        tenant_id, _iso(start - _TEXT_MARGIN), _iso(end + _TEXT_MARGIN), start.timestamp(), end.timestamp(),
+    ]
+
+    def param(value: Any) -> str:
+        params.append(value)
+        return f"${len(params)}"
+
+    if query.service_name:
+        conditions.append(f"service_name = {param(query.service_name)}")
+    if query.operation_name is not None:
+        conditions.append(f"operation_name = {param(query.operation_name)}")
+    if query.entry_only:
+        conditions.append(_IS_ENTRY_SQL)
+    if query.errors_only:
+        conditions.append(_IS_ERROR_SQL)  # as idx_spans_errors has it, so the planner can use it
+    if query.min_duration_ms is not None:
+        conditions.append(f"duration_ms >= {param(query.min_duration_ms)}::float8")
+    if query.over_bucket is not None:
+        # The bucket as the series count it, behind a plain comparison that leaves the logarithm to the few.
+        conditions.append(f"duration_ms > {param(_slow_floor(query.over_bucket))}::float8")
+        conditions.append(f"{_BUCKET_SQL} > {param(query.over_bucket)}")
+    if query.weighted_only:
+        conditions.append("COALESCE(sample_weight, 1) > 0")
+    return conditions, params
+
+
+def _find_spans_sql(tenant_id: str, query: SpanQuery, start: datetime, end: datetime) -> tuple[str, list[Any]]:
+    """find_spans' query over [start, end), and its parameters."""
+    conditions, params = _span_filter(tenant_id, query, start, end)
+    params.append(query.limit)
+    sql = f"""SELECT {_SPAN_COLUMNS} FROM spans WHERE {" AND ".join(conditions)}
+              ORDER BY {_SPAN_ORDERS[query.order]} LIMIT ${len(params)}"""
+    return sql, params
+
+
+def _number_sql(key: str) -> str:
+    """Attribute ``key`` of ``a``, a span's attributes as jsonb, as a number: a JSON number, or text written
+    as a whole one (traces.STATUS_TEXT). NULL for anything else, never a cast that fails on it."""
+    value = f"a -> '{key}'"
+    return (
+        f"CASE jsonb_typeof({value}) WHEN 'number' THEN ({value})::numeric "
+        f"WHEN 'string' THEN CASE WHEN a ->> '{key}' ~ '^{STATUS_TEXT}$' THEN (a ->> '{key}')::numeric END END"
+    )
+
+
+def _status_sql(keys: Sequence[str], codes: tuple[int, int]) -> str:
+    """The first of ``keys`` holding a whole number in ``codes``, as an int, else NULL: traces.status_codes."""
+    values = ", ".join(f"({i}, {_number_sql(key)})" for i, key in enumerate(keys))
+    return (
+        f"(SELECT n::int FROM (VALUES {values}) AS k(i, n) "
+        f"WHERE n = trunc(n) AND n BETWEEN {codes[0]} AND {codes[1]} ORDER BY i LIMIT 1)"
+    )
+
+
+# count_spans: at most {cap} of the spans find_spans chooses from ({where}), then counted, or counted by their
+# HTTP and gRPC status codes. Rows as traces.span_count takes them.
+_COUNT_SPANS_SQL = """SELECT NULL::int AS http, NULL::int AS grpc, count(*) AS spans,
+           COALESCE(sum(w), 0) AS weight, COALESCE(max(w), 0) AS heaviest
+    FROM (SELECT COALESCE(sample_weight, 1)::float8 AS w FROM spans WHERE {where} LIMIT {cap}) AS m"""
+_COUNT_SPANS_BY_STATUS_SQL = f"""SELECT http, grpc, count(*) AS spans, sum(w) AS weight, max(w) AS heaviest
+    FROM (
+        SELECT {_status_sql(HTTP_STATUS_KEYS, HTTP_STATUS_CODES)} AS http,
+               {_status_sql(GRPC_STATUS_KEYS, GRPC_STATUS_CODES)} AS grpc, w
+        FROM (SELECT NULLIF(attributes, '')::jsonb AS a, COALESCE(sample_weight, 1)::float8 AS w
+              FROM spans WHERE {{where}} LIMIT {{cap}}) AS m
+    ) AS s
+    GROUP BY http, grpc"""
 
 
 async def _check_the_client(conn: Any) -> bool:
@@ -305,6 +425,12 @@ class PostgresTelemetryStore(TelemetryStore):
             return None
         return now - timedelta(days=self._retention_days)
 
+    def _held_from(self, resolution: timedelta, now: datetime) -> datetime | None:
+        """The first whole bucket of ``resolution`` after the horizon as of ``now``, the read's: one the horizon
+        cuts through reads as empty, whatever it still holds. None while nothing deletes spans."""
+        horizon = self._horizon(now)
+        return ceil_to(horizon, resolution) if horizon is not None else None
+
     async def initialize(self) -> None:
         if self._build_index:
             self._index_task = asyncio.create_task(self._ensure_sli_index_logged())
@@ -314,14 +440,15 @@ class PostgresTelemetryStore(TelemetryStore):
             self._index_task.cancel()
 
     @asynccontextmanager
-    async def _lookup_conn(self) -> AsyncIterator[Any]:
+    async def _lookup_conn(self, timeout_ms: int | None = None) -> AsyncIterator[Any]:
         """A connection for a lookup someone may have stopped waiting for.
 
         A browser that gives up doesn't stop the query, so without a limit a heavy range
-        polled by one tab piles up until the pool that every route shares is full.
+        polled by one tab piles up until the pool that every route shares is full. A lookup
+        with a budget of its own passes ``timeout_ms``; the others get LOOKUP_TIMEOUT_MS.
         """
         async with self._conn() as conn, conn.transaction():
-            await conn.execute(f"SET LOCAL statement_timeout = {LOOKUP_TIMEOUT_MS}")
+            await conn.execute(f"SET LOCAL statement_timeout = {int(timeout_ms or LOOKUP_TIMEOUT_MS)}")
             yield conn
 
     @asynccontextmanager
@@ -375,7 +502,7 @@ class PostgresTelemetryStore(TelemetryStore):
 
     async def ensure_sli_index(self) -> bool:
         """Create the SLI indexes without blocking writes; rebuild one if a past build failed.
-        True once both are valid, False when another process holds the build.
+        True once all are valid, False when another process holds the build.
 
         Runs outside the schema lock and any transaction (CONCURRENTLY needs
         that). One process builds them at a time; others skip. Until the entry index is
@@ -506,16 +633,18 @@ class PostgresTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
+        lookup: bool = False,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
         now = present(now)
-        plan = plan_series(start, end, step, now=now)
+        plan = plan_series(start, end, step, now=now, resolution=resolution)
         if not keys:
             return {}
         return await self._series(
             tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            all_spans=all_spans,
+            all_spans=all_spans, lookup=lookup,
         )
 
     async def _entry_rule(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey], now: datetime) -> EntryRule:
@@ -538,42 +667,39 @@ class PostgresTelemetryStore(TelemetryStore):
         found = {OperationKey(row["service_name"], row["operation_name"]) for row in rows}
         return EntryRule(frozenset(found), round((now - cutoff) / DAY))
 
-    async def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
-        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
-    ) -> dict[OperationKey, SliSeries]:
-        resolution = plan.resolution.total_seconds()
-        step_seconds = plan.step.total_seconds()
+    async def _cells(
+        self, conn: Any, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
+        with_histograms: bool,
+    ) -> dict[CellKey, SliCell]:
+        """The series' cells of the operations ``keys`` read, from where retention holds whole buckets on."""
         services, whole_services, operations = split_keys(keys)
         # A bucket the horizon, as of the read's now, cuts through reads as empty, whatever it still holds.
         # (One a pass cut after the caller read its now can still be read, short what it took: _horizon.)
-        horizon = self._horizon(now)
-        held = min(max(plan.start, ceil_to(horizon, plan.resolution)), plan.end) if horizon else plan.start
-        async with self._conn() as conn:
-            rows = await conn.fetch(
-                f"""{_SLI_SPANS_CTE}
-                    SELECT service_name, operation_name,
-                           floor(t / $6::float8) * $6::float8 AS bucket,
-                           {_BUCKET_SQL} AS h,
-                           entry,
-                           sum(w) AS total,
-                           COALESCE(sum(w) FILTER (WHERE err), 0) AS errors
-                    FROM s
-                    WHERE t >= $7::float8 AND t < $8::float8
-                      AND (service_name = ANY($9::text[]) OR operation_name = ANY($10::text[]))
-                    GROUP BY 1, 2, 3, 4, 5""",
-                tenant_id,
-                services,
-                _iso(plan.start - _TEXT_MARGIN),
-                _iso(plan.end + plan.resolution + _TEXT_MARGIN),
-                resolution,
-                step_seconds,
-                held.timestamp(),
-                plan.end.timestamp(),
-                whole_services,
-                operations,
-            )
-            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys, now)
+        held_from = self._held_from(plan.resolution, now)
+        held = min(max(plan.start, held_from), plan.end) if held_from else plan.start
+        rows = await conn.fetch(
+            f"""{_SLI_SPANS_CTE}
+                SELECT service_name, operation_name,
+                       floor(t / $6::float8) * $6::float8 AS bucket,
+                       {_BUCKET_SQL} AS h,
+                       entry,
+                       sum(w) AS total,
+                       COALESCE(sum(w) FILTER (WHERE err), 0) AS errors
+                FROM s
+                WHERE t >= $7::float8 AND t < $8::float8
+                  AND (service_name = ANY($9::text[]) OR operation_name = ANY($10::text[]))
+                GROUP BY 1, 2, 3, 4, 5""",
+            tenant_id,
+            services,
+            _iso(plan.start - _TEXT_MARGIN),
+            _iso(plan.end + plan.resolution + _TEXT_MARGIN),
+            plan.resolution.total_seconds(),
+            plan.step.total_seconds(),
+            held.timestamp(),
+            plan.end.timestamp(),
+            whole_services,
+            operations,
+        )
         cells: dict[CellKey, SliCell] = {}
         for row in rows:
             bucket = datetime.fromtimestamp(float(row["bucket"]), tz=timezone.utc)
@@ -581,12 +707,48 @@ class PostgresTelemetryStore(TelemetryStore):
                 (row["service_name"], row["operation_name"], bucket), SliCell(),
             )
             cell.add(
-                float(row["total"]), float(row["errors"]),
-                int(row["h"]) if with_p50 or with_latency or with_p99 else None, entry=row["entry"],
+                float(row["total"]), float(row["errors"]), int(row["h"]) if with_histograms else None, entry=row["entry"],
             )
+        return cells
+
+    async def _series(
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+        lookup: bool = False,
+    ) -> dict[OperationKey, SliSeries]:
+        # A drill-down's read under the lookup limit, as sli_breakdown's: someone waiting on a panel can give
+        # up, and a read they moved past would otherwise run on, holding a connection every route shares.
+        async with self._lookup_conn() if lookup else self._conn() as conn:
+            cells = await self._cells(
+                conn, tenant_id, keys, plan, now, with_histograms=with_p50 or with_latency or with_p99,
+            )
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys, now)
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, rule=rule,
         )
+
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        now = present(now)
+        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        # A drill-down's read, under the lookup limit (someone waiting on a panel can give up), ranked here
+        # from every operation's cells.
+        async with self._lookup_conn() as conn:
+            cells = await self._cells(conn, tenant_id, [key], plan, now, with_histograms=True)
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, [key], now)
+        return assemble_breakdown(plan, key, cells, rule=rule, rank=rank, max_operations=max_operations)
 
     async def sli_window(
         self,
@@ -636,6 +798,14 @@ class PostgresTelemetryStore(TelemetryStore):
         )
 
     async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        return self._horizon(present(now))
+
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        check_resolution(resolution)
+        return self._held_from(resolution, present(now))
+
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        # The SLIs are read from the raw spans, so both start at the one horizon.
         return self._horizon(present(now))
 
     async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
@@ -698,8 +868,8 @@ class PostgresTelemetryStore(TelemetryStore):
         if not keys:
             return {}
         services, whole_services, operations = split_keys(keys)
-        horizon = self._horizon(now)
-        held = min(max(plan.start, ceil_to(horizon, plan.resolution)), plan.end) if horizon else plan.start
+        held_from = self._held_from(plan.resolution, now)
+        held = min(max(plan.start, held_from), plan.end) if held_from else plan.start
         async with self._conn() as conn:
             rows = await conn.fetch(
                 f"""{_SLI_SPANS_CTE}
@@ -805,37 +975,46 @@ class PostgresTelemetryStore(TelemetryStore):
         summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
         return summaries[: query.limit]
 
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
+    def _span_window(self, query: SpanQuery, now: datetime | None) -> tuple[datetime, datetime] | None:
+        """A raw-span lookup's [start, end) as of the caller's now, from the horizon on; None when nothing
+        of it is held."""
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        horizon = self._horizon(now)
+        if horizon is not None:
+            start = max(start, horizon)
+        return (start, end) if start < end else None
+
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
+    ) -> list[SpanRecord]:
         check_limit(query.limit, MAX_SPANS)
-        start, end = lookup_window(query.start, query.end)
-        # The text range uses the index; the epoch range is the exact window.
-        conditions = [
-            "tenant_id = $1", "recorded_at >= $2", "recorded_at < $3",
-            "extract(epoch FROM recorded_at::timestamptz)::float8 >= $4::float8",
-            "extract(epoch FROM recorded_at::timestamptz)::float8 < $5::float8",
-        ]
-        params: list[Any] = [
-            tenant_id, _iso(start - _TEXT_MARGIN), _iso(end + _TEXT_MARGIN),
-            start.timestamp(), end.timestamp(),
-        ]
-        if query.service_name:
-            params.append(query.service_name)
-            conditions.append(f"service_name = ${len(params)}")
-        if query.errors_only:
-            conditions.append("COALESCE(is_error, status_code = 2)")
-        if query.min_duration_ms is not None:
-            params.append(query.min_duration_ms)
-            conditions.append(f"duration_ms >= ${len(params)}::float8")
-        newest = "recorded_at::timestamptz DESC, id DESC"
-        params.append(query.limit)
-        async with self._lookup_conn() as conn:
-            rows = await conn.fetch(
-                f"""SELECT {_SPAN_COLUMNS} FROM spans WHERE {" AND ".join(conditions)}
-                    ORDER BY {"duration_ms DESC, " + newest if query.order == SpanOrder.SLOWEST else newest}
-                    LIMIT ${len(params)}""",
-                *params,
-            )
+        window = self._span_window(query, now)
+        if window is None:
+            return []
+        sql, params = _find_spans_sql(tenant_id, query, *window)
+        # One statement, on the caller's budget when it gives one: past it Postgres cancels it, a limit error.
+        async with self._lookup_conn(round(budget * 1000) if budget is not None else None) as conn:
+            rows = await conn.fetch(sql, *params)
         return [_span_from_row(row) for row in rows]
+
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        check_limit(cap, MAX_SPAN_COUNT)
+        window = self._span_window(query, now)
+        if window is None:
+            return span_count([], cap=cap, by=by)
+        conditions, params = _span_filter(tenant_id, query, *window)
+        params.append(cap)
+        template = _COUNT_SPANS_BY_STATUS_SQL if by == SpanGroupBy.STATUS else _COUNT_SPANS_SQL
+        # On its own budget: past it Postgres cancels the query, and that's a limit error, never part of a count.
+        async with self._lookup_conn(round(SPAN_COUNT_SECONDS * 1000)) as conn:
+            rows = await conn.fetch(template.format(where=" AND ".join(conditions), cap=f"${len(params)}"), *params)
+        return span_count(
+            ((row["http"], row["grpc"], row["spans"], row["weight"], row["heaviest"]) for row in rows), cap=cap, by=by,
+        )
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         check_limit(query.limit, MAX_LOGS)

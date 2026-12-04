@@ -48,8 +48,12 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanQuery,
     SpanRecord,
     StoreHealth,
@@ -59,9 +63,12 @@ from agenttel_server.models.telemetry_store import (
 from agenttel_server.platform.telemetry_store.attributes import join_typed, read_back, split_typed
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
+    MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
+    MAX_SPAN_COUNT,
     MAX_SPANS,
     MAX_TRACES,
+    SPAN_COUNT_SECONDS,
     TelemetryQueryLimitError,
     TelemetryRequestError,
     TelemetryStore,
@@ -93,18 +100,22 @@ from agenttel_server.platform.telemetry_store.series import (
     HOUR,
     MINUTE,
     MINUTE_HORIZON,
+    CellKey,
     EntryRule,
     SeriesPlan,
     SliCell,
     WindowPlan,
+    assemble_breakdown,
     assemble_series,
     assemble_window,
     ceil_to,
+    check_resolution,
     entry_cutoff,
     first_by_key,
     floor_to,
     join_inside,
     last_by_key,
+    plan_breakdown,
     plan_inside,
     plan_series,
     plan_window,
@@ -113,7 +124,7 @@ from agenttel_server.platform.telemetry_store.series import (
     split_keys,
     to_utc,
 )
-from agenttel_server.platform.telemetry_store.traces import summarize_trace
+from agenttel_server.platform.telemetry_store.traces import span_count, summarize_trace
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +135,13 @@ RECONNECT_BACKOFF_SEC = (1, 2, 5, 10, 30)
 # (migrate.py), so a store that has hung reads as unavailable, not as a read taking 300 s. Only the
 # reader's: a large insert or a migration can rightly take longer than any read.
 READER_SEND_RECEIVE_TIMEOUT_SEC = 35
+# Per-query settings, under the reader profile's caps. The SLI reads the built-in agents and the charts make
+# go first: ClickHouse pauses a query of a higher number while one of a lower is running. A drill-down's
+# raw-span read (count_spans, and find_spans on a budget) can scan days of spans on a click, so it runs behind
+# them, on less memory than the profile allows and on its own time, and many at once can't hold the agents'
+# reads up. A find_spans without a budget (the Traces pages') keeps the profile's settings, as it always has.
+SLI_SETTINGS: dict[str, Any] = {"priority": 1}
+RAW_SPAN_SETTINGS: dict[str, Any] = {"priority": 10, "max_memory_usage": 128 * 1024 * 1024}
 
 # A key's first request closer than this to the end of the read is read to the minute.
 _EXACT_FIRST_REQUEST = timedelta(hours=73)
@@ -224,6 +242,24 @@ def _log_from_row(row: Sequence[Any]) -> LogRecord:
 def _key_params(keys: Sequence[OperationKey]) -> dict[str, list[str]]:
     services, whole_services, operations = split_keys(keys)
     return {"services": services, "whole_services": whole_services, "operations": operations}
+
+
+def _span_key(query: SpanQuery) -> tuple[str, dict[str, str]]:
+    """Which raw-span template a lookup reads (the key it names: the tenant, a service or one operation),
+    and that key's parameters."""
+    if query.operation_name is not None:
+        return "operation", {"service": query.service_name or "", "operation": query.operation_name}
+    if query.service_name:
+        return "service", {"service": query.service_name}
+    return "tenant", {}
+
+
+def _span_filters(query: SpanQuery) -> dict[str, Any]:
+    """The parameters of the filters every raw-span lookup applies to each span (queries._SPAN_FILTERS)."""
+    return {
+        "entry_only": query.entry_only, "errors_only": query.errors_only, "min_duration_ms": query.min_duration_ms,
+        "over_bucket": query.over_bucket, "weighted_only": query.weighted_only,
+    }
 
 
 def _times(
@@ -408,10 +444,10 @@ class ClickHouseTelemetryStore(TelemetryStore):
             raise TelemetryStoreUnavailableError(f"ClickHouse {what} not connected")
         return client
 
-    async def _query(self, sql: str, params: dict[str, Any]) -> list[tuple]:
+    async def _query(self, sql: str, params: dict[str, Any], *, settings: dict[str, Any] | None = None) -> list[tuple]:
         reader = self._require(self._reader, "reader")
         try:
-            return list((await reader.query(sql, parameters=params)).result_rows)
+            return list((await reader.query(sql, parameters=params, settings=settings)).result_rows)
         except Exception as exc:
             raise _map_error(exc) from exc
 
@@ -453,6 +489,14 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return self._horizon(
             self._retention.minute_rollup_days if resolution == MINUTE else self._retention.hourly_rollup_days, now,
         )
+
+    def _sli_held_from(self, resolution: timedelta, now: datetime) -> datetime:
+        """The first whole bucket that rollup still keeps as of ``now``: where a series at it starts counting."""
+        return ceil_to(self._sli_horizon(resolution, now), resolution)
+
+    def _span_horizon(self, now: datetime) -> datetime:
+        """The oldest span time the raw spans' TTL keeps as of ``now``."""
+        return self._horizon(self._retention.raw_days, now)
 
     # -- writes ------------------------------------------------------------------------
 
@@ -511,11 +555,15 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
+        lookup: bool = False,  # the reader profile's time limit holds every read already, sli_breakdown's too
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
         now = present(now)
-        plan = plan_series(start, end, step, now=now, minute_horizon=self._sli_minute_horizon())
+        plan = plan_series(
+            start, end, step, now=now, minute_horizon=self._sli_minute_horizon(), resolution=resolution,
+        )
         if not keys:
             return {}
         return await self._series(
@@ -530,7 +578,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "tenant_id": tenant_id,
             **_key_params(keys),
             "since": _ts(cutoff),
-        })
+        }, settings=SLI_SETTINGS)
         return EntryRule.decided(keys, ((service, operation) for service, operation in rows), now, cutoff)
 
     async def _series(
@@ -539,7 +587,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while their partition is still on disk: the
         # retention run drops sli_minute a whole day and sli_hour a whole month at a time.
-        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution, now), plan.resolution)), plan.end)
+        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
         counts_only = not (with_p50 or with_latency or with_p99)
         rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
             "tenant_id": tenant_id,
@@ -547,7 +595,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "start": _ts(held),
             "end": _ts(plan.end),
             "step": int(plan.step.total_seconds()),
-        })
+        }, settings=SLI_SETTINGS)
         cells = {
             (row[0], row[1], to_utc(row[2])): _cell(row[3:7], None if counts_only else row[7:9])
             for row in rows
@@ -555,6 +603,55 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
             rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys, now),
+        )
+
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        now = present(now)
+        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        # The rule first: the query ranks and counts by it. Held as _series holds a series.
+        rule = ALL_SPANS if all_spans else await self._entry_rule(tenant_id, [key], now)
+        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
+        params: dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "service": key.service_name,
+            "start": _ts(held),
+            "end": _ts(plan.end),
+            "step": int(plan.step.total_seconds()),
+            "only_entries": key in rule.keys,
+            "max_operations": max_operations,
+        }
+        if key.operation_name is not None:
+            params["operation"] = key.operation_name
+        if rank.over_bucket is not None:
+            params["over_bucket"] = rank.over_bucket
+        shape = "service" if key.operation_name is None else "operation"
+        rows = await self._query(queries.SLI_BREAKDOWN[(plan.resolution, shape, rank.by)], params, settings=SLI_SETTINGS)
+        named: dict[CellKey, SliCell] = {}
+        others: dict[datetime, SliCell] = {}
+        operations = 0
+        for row in rows:
+            cell, bucket = _cell(row[3:7], row[7:9]), to_utc(row[2])
+            if row[0]:
+                named[(key.service_name, row[1], bucket)] = cell
+            else:
+                others[bucket] = cell
+            operations = int(row[9])
+        left_over = max(0, operations - len({operation for _, operation, _ in named}))
+        return assemble_breakdown(
+            plan, key, named, rule=rule, rank=rank, max_operations=max_operations, folded=(others, left_over),
         )
 
     async def sli_window(
@@ -581,7 +678,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             **_key_params(keys),
             "start": _ts(plan.start),
             "end": _ts(plan.end),
-        })
+        }, settings=SLI_SETTINGS)
         cells = {
             (row[0], row[1]): _cell(row[2:6], None if counts_only else row[6:8])
             for row in rows
@@ -600,6 +697,13 @@ class ClickHouseTelemetryStore(TelemetryStore):
 
     async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
         return self._sli_horizon(HOUR, present(now))
+
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        check_resolution(resolution)
+        return self._sli_held_from(resolution, present(now))
+
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        return self._span_horizon(present(now))
 
     async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
         return self._window_plan(start, end, present(now)).start
@@ -627,10 +731,10 @@ class ClickHouseTelemetryStore(TelemetryStore):
         plan = plan_series(start, end, step, now=now, minute_horizon=self._sli_minute_horizon())
         if not keys:
             return {}
-        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution, now), plan.resolution)), plan.end)
+        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
         rows = await self._query(queries.SLI_LAST[plan.resolution], {
             "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
-        })
+        }, settings=SLI_SETTINGS)
         lasts, others = _times(rows, lambda when: floor_to(when, plan.step))
         return last_by_key(keys, lasts, others, (await self._entry_rule(tenant_id, keys, now)).keys)
 
@@ -646,17 +750,19 @@ class ClickHouseTelemetryStore(TelemetryStore):
         start, end, now = to_utc(start), to_utc(end), present(now)
         params = {"tenant_id": tenant_id, **_key_params(keys), "end": _ts(end)}
         rows = await self._query(queries.SLI_FIRST[HOUR], {
-            **params, "start": _ts(max(floor_to(start, HOUR), ceil_to(self._sli_horizon(HOUR, now), HOUR))),
-        })
+            **params, "start": _ts(max(floor_to(start, HOUR), self._sli_held_from(HOUR, now))),
+        }, settings=SLI_SETTINGS)
         firsts, others = _times(rows)
         recent = [
             {pair: first for pair, first in part.items() if first >= end - _EXACT_FIRST_REQUEST}
             for part in (firsts, others)
         ]
         soonest = min((first for part in recent for first in part.values()), default=None)
-        minutes_held = ceil_to(self._sli_horizon(MINUTE, now), MINUTE)
+        minutes_held = self._sli_held_from(MINUTE, now)
         if soonest is not None and soonest >= minutes_held:
-            rows = await self._query(queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))})
+            rows = await self._query(
+                queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))}, settings=SLI_SETTINGS,
+            )
             for part, part_recent, exact in zip((firsts, others), recent, _times(rows)):
                 for pair in part_recent:
                     # An hourly bucket can hold requests only from before `start` or after `end`.
@@ -670,7 +776,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         rows = await self._query(queries.HISTORY_START, {
             "tenant_id": tenant_id,
             "horizon": _ts(self._sli_horizon(HOUR, present(now))),
-        })
+        }, settings=SLI_SETTINGS)
         oldest = rows[0][0] if rows else None
         if oldest is None:
             return None
@@ -683,7 +789,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
         rows = await self._query(queries.GET_TRACE, {
             "tenant_id": tenant_id, "trace_id": trace_id,
-            "horizon": _ts(self._horizon(self._retention.raw_days, present(None))),
+            "horizon": _ts(self._span_horizon(present(None))),
         })
         return [_span_from_row(row) for row in rows]
 
@@ -691,7 +797,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         check_limit(query.limit, MAX_TRACES)
         now = present(None)
         start, end = lookup_window(query.start, query.end, now=now)
-        start = max(start, self._horizon(self._retention.raw_days, now))
+        start = max(start, self._span_horizon(now))
         if start >= end:
             return []
         window = {"tenant_id": tenant_id, "start": _ts(start), "end": _ts(end)}
@@ -713,24 +819,81 @@ class ClickHouseTelemetryStore(TelemetryStore):
         summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
         return summaries[: query.limit]
 
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
-        check_limit(query.limit, MAX_SPANS)
-        now = present(None)
+    def _span_window(self, query: SpanQuery, now: datetime | None) -> tuple[datetime, datetime] | None:
+        """A raw-span lookup's [start, end) as of the caller's now, from the TTL's horizon on; None when
+        nothing of it is held."""
+        now = present(now)
         start, end = lookup_window(query.start, query.end, now=now)
-        start = max(start, self._horizon(self._retention.raw_days, now))
-        if start >= end:
+        start = max(start, self._span_horizon(now))
+        return (start, end) if start < end else None
+
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
+    ) -> list[SpanRecord]:
+        check_limit(query.limit, MAX_SPANS)
+        window = self._span_window(query, now)
+        if window is None:
             return []
-        rows = await self._query(queries.FIND_SPANS[query.order.value], {
-            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end),
-            "service": query.service_name, "errors_only": query.errors_only,
-            "min_duration_ms": query.min_duration_ms,
-            "limit": query.limit * 2,  # room for a retried batch's duplicates, dropped here
-        })
-        found: dict[tuple[str, str], SpanRecord] = {}
-        for row in rows:
-            span = _span_from_row(row)
-            found.setdefault((span.trace_id, span.span_id), span)
-        return list(found.values())[: query.limit]
+        shape, key = _span_key(query)
+        clock = asyncio.get_running_loop()
+        deadline = clock.time() + budget if budget is not None else None
+
+        def settings() -> dict[str, Any] | None:
+            """The next read's: the profile's without a budget; on one, behind the SLI reads, with what's left
+            of it, so both reads together keep to it."""
+            if deadline is None:
+                return None
+            left = deadline - clock.time()
+            if left < 0.001:
+                raise TelemetryQueryLimitError("the span lookup ran out of its time between its two reads")
+            return {**RAW_SPAN_SETTINGS, "max_execution_time": round(left, 3), "timeout_overflow_mode": "throw"}
+
+        # The keys first, newest or slowest, from narrow columns; twice the limit, for a retried batch's
+        # duplicates, dropped here. Each row ends with the span's service, operation, time, trace id and span id.
+        rows = await self._query(queries.FIND_SPAN_KEYS[(query.order.value, shape)], {
+            "tenant_id": tenant_id, **key, "start": _ts(window[0]), "end": _ts(window[1]), **_span_filters(query),
+            "limit": query.limit * 2,
+        }, settings=settings())
+        places: dict[tuple[str, str], tuple[str, str, datetime]] = {}
+        for *_, service, operation, when, trace_id, span_id in rows:
+            places.setdefault((trace_id, span_id), (service, operation, to_utc(when)))
+        chosen = list(places)[: query.limit]
+        if not chosen:
+            return []
+        times = [places[pair][2] for pair in chosen]
+        # Then their rows, by their places in the sorting key.
+        found = await self._query(queries.FIND_SPAN_ROWS[shape], {
+            "tenant_id": tenant_id, **key, "oldest": _ts(min(times)), "newest": _ts(max(times)),
+            "places": sorted({(service, operation, _ts(when)) for service, operation, when in (places[p] for p in chosen)}),
+            "spans": chosen,
+        }, settings=settings())
+        spans = {(span.trace_id, span.span_id): span for span in map(_span_from_row, found)}
+        return [spans[pair] for pair in chosen if pair in spans]
+
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        check_limit(cap, MAX_SPAN_COUNT)
+        window = self._span_window(query, now)
+        if window is None:
+            return span_count([], cap=cap, by=by)
+        shape, key = _span_key(query)
+        params = {
+            "tenant_id": tenant_id, **key, "start": _ts(window[0]), "end": _ts(window[1]), **_span_filters(query),
+            "cap": cap,
+        }
+        # On its own time, and past it the error, not 'break': a count cut short would look whole.
+        settings = {**RAW_SPAN_SETTINGS, "max_execution_time": SPAN_COUNT_SECONDS, "timeout_overflow_mode": "throw"}
+        if by == SpanGroupBy.STATUS:
+            rows = await self._query(queries.COUNT_SPANS_BY_STATUS[shape], params, settings=settings)
+            return span_count(
+                ((http or None, grpc if grpc >= 0 else None, spans, weight, heaviest)
+                 for http, grpc, spans, weight, heaviest in rows),
+                cap=cap, by=by,
+            )
+        rows = await self._query(queries.COUNT_SPANS[shape], params, settings=settings)
+        return span_count(((None, None, *row) for row in rows), cap=cap, by=by)
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         check_limit(query.limit, MAX_LOGS)

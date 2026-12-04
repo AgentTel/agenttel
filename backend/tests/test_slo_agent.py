@@ -301,8 +301,6 @@ async def test_decide_produces_proposal_actions():
 
     llm_decision = {
         "submit_proposals": [0],
-        "skip_proposals": [],
-        "budget_alerts": [],
     }
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(llm_decision))
@@ -331,7 +329,7 @@ async def test_decide_submits_each_proposal_once_when_an_index_is_negative():
     }
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(
-        {"submit_proposals": [-1, 1], "skip_proposals": [], "budget_alerts": []},
+        {"submit_proposals": [-1, 1]},
     ))
 
     with patch("agenttel_server.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
@@ -371,8 +369,6 @@ async def test_full_run_cycle():
     ]
     llm_decision = {
         "submit_proposals": [0],
-        "skip_proposals": [],
-        "budget_alerts": [],
     }
 
     mock_llm = AsyncMock()

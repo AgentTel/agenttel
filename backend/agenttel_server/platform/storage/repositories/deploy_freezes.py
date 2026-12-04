@@ -43,14 +43,15 @@ class DeployFreezeRepository:
         return active, False
 
     async def lift(
-        self, db: Any, tenant_id: str, service: str, lifted_by: str,
+        self, db: Any, tenant_id: str, service: str, lifted_by: str, *, freeze_id: str | None = None,
     ) -> DeployFreeze | None:
-        """Lift the active freeze on ``service``; None if there wasn't one."""
+        """Lift the active freeze on ``service``; None if there wasn't one. ``freeze_id``: only if it's that one."""
+        only = " AND id = ?" if freeze_id is not None else ""
         async with db.execute(
             f"""UPDATE deploy_freezes SET lifted_at = now(), lifted_by = ?
-                WHERE tenant_id = ? AND service_name = ? AND lifted_at IS NULL
+                WHERE tenant_id = ? AND service_name = ? AND lifted_at IS NULL{only}
                 RETURNING {_COLUMNS}""",
-            (lifted_by, tenant_id, service),
+            (lifted_by, tenant_id, service, *((freeze_id,) if freeze_id is not None else ())),
         ) as cur:
             row = await cur.fetchone()
         return None if row is None else _freeze(row)
