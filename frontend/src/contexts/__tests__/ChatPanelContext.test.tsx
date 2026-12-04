@@ -6,9 +6,12 @@ import { ChatPanelProvider, useChatPanel, useGivesWayToChat, useLinkedRightPanel
 // One panel on the right at a time: the chat, or another panel that opens at the same edge (a chart's drill-down).
 // Opening either closes the other, and closing never opens anything.
 
-/** A panel on the right, open while `shown`; `close` is what its own X does, and here it doesn't make it go. */
-function RightPanel({ close }: { close: () => boolean | void }) {
-  useRightPanel(close)
+/**
+ * A panel on the right, open while `shown`; `close` is what its own X does, and here it doesn't make it go;
+ * `returnTarget` is where its X sends focus back to.
+ */
+function RightPanel({ close, returnTarget }: { close: () => boolean | void; returnTarget?: () => HTMLElement | null }) {
+  useRightPanel(close, true, returnTarget)
   return <aside aria-label="The other panel" />
 }
 
@@ -509,6 +512,86 @@ describe('ChatPanelProvider, opened while open', () => {
     expect(seen.chat.isOpen).toBe(true)
     expect(seen.chat.handoff).toBe(false)
     expect(seen.chat.focusRequest).toBe(before + 2)
+  })
+})
+
+describe('ChatPanelProvider, the way back of a panel the chat opens in place of', () => {
+  it('is the panel’s own as it has it now, not as it had it when it opened; opened again in between, it keeps it', () => {
+    const chart = document.createElement('div')
+    const first = document.createElement('div')
+    let back: () => HTMLElement | null = () => first
+    const seen = {} as { chat: ChatPanelContextValue }
+    function Page() {
+      seen.chat = useChatPanel()
+      return <RightPanel close={vi.fn()} returnTarget={back} />
+    }
+    const { rerender } = render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    // The way back it has now, not the one it had as it opened
+    back = () => chart
+    rerender(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    expect(seen.chat.handoffReturn.current).toBeNull()
+    act(() => seen.chat.open())
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+  })
+
+  it('is none for the phone’s drawer, which has none of its own', () => {
+    const { seen } = setupGivesWay(true)
+    act(() => seen.chat.open())
+    expect(seen.chat.handoff).toBe(true)
+    expect(seen.chat.handoffReturn.current).toBeNull()
+  })
+
+  it('opened again in the drawer’s place alone, is the one it had', () => {
+    const chart = document.createElement('div')
+    const seen = {} as { chat: ChatPanelContextValue; showDrawer: (shown: boolean) => void }
+    function Page() {
+      const [right, showRight] = useState(true)
+      const [drawer, showDrawer] = useState(false)
+      seen.chat = useChatPanel()
+      seen.showDrawer = showDrawer
+      return (
+        <>
+          {right && <RightPanel close={() => showRight(false)} returnTarget={() => chart} />}
+          <GivesWay shown={drawer} close={() => showDrawer(false)} />
+        </>
+      )
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    act(() => seen.chat.open())
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+    // The drawer opens over the open chat, and the chat is opened again (the command palette): the drawer closes for
+    // it, and nothing else does
+    act(() => seen.showDrawer(true))
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+  })
+})
+
+describe('ChatPanelProvider, its opener', () => {
+  it('is the control an opening names, for that opening; an opening that names none has none', () => {
+    const { seen } = setup()
+    const askAgent = document.createElement('button')
+    expect(seen.chat.opener).toBeNull()
+    act(() => seen.chat.open(undefined, { opener: askAgent }))
+    expect(seen.chat.opener).toBe(askAgent)
+    // Opened again, by the command palette
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.opener).toBeNull()
   })
 })
 

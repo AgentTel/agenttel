@@ -1392,6 +1392,67 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     expect(moves.at(-1)).toBe(errorsChart())
   })
 
+  // The ways the chat closes: its X, Esc with focus in it, and Ctrl+Shift+C
+  const chatClosers: Record<string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>> = {
+    'its X': user => user.click(screen.getByRole('button', { name: 'Close chat panel' })),
+    Esc: user => user.keyboard('{Escape}'),
+    'Ctrl+Shift+C': user => user.keyboard('{Control>}{Shift>}C{/Shift}{/Control}'),
+  }
+
+  // Opened from inside the panel, which goes as the chat opens, or by the palette, its opener isn't there to go back to:
+  // the chat takes the panel's own way back, the chart on its bucket, so the reader is where they were
+  it.each(
+    [
+      ['Ctrl+Shift+C', 'docked beside the page', 1440],
+      ['the command palette’s Open Chat', 'docked beside the page', 1440],
+      ['Ctrl+Shift+C', 'a sheet', 900],
+      ['the command palette’s Open Chat', 'a sheet', 900],
+    ].flatMap(([opener, where, width]) => Object.keys(chatClosers).map(closer => [opener, where, closer, width] as [string, string, string, number])),
+  )('the chat %s opens from inside the panel %s, closed by %s, puts focus back on the chart, as the panel’s Close does', async (opener, _, closer, width) => {
+    viewport = width
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    await openers[opener]!(user)
+    expect(drillPanel()).toBeNull()
+    expect(question()).toHaveFocus()
+    const x = screen.getByRole('button', { name: 'Close chat panel' })
+    moves = []
+    await chatClosers[closer]!(user)
+    expect(chatOpen()).toBe(false)
+    expect(errorsChart()).toHaveFocus()
+    // Straight there: after the X itself for a click on it, and nowhere else on the way
+    expect(moves).toEqual(closer === 'its X' ? [x, errorsChart()] : [errorsChart()])
+  })
+
+  it.each(Object.keys(chatClosers))('the chat the sidebar’s Ask Agent opens over the panel, closed by %s, puts focus back on Ask Agent, its own opener', async closer => {
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    await openers['the sidebar’s Ask Agent']!(user)
+    expect(drillPanel()).toBeNull()
+    expect(question()).toHaveFocus()
+    await chatClosers[closer]!(user)
+    expect(chatOpen()).toBe(false)
+    expect(askAgent()).toHaveFocus()
+  })
+
+  // Safari's click, and Firefox's on macOS, doesn't focus the button: focus is still on the panel's heading as it goes
+  it.each(Object.keys(chatClosers))('the chat the sidebar’s Ask Agent opens over the panel with a click that leaves focus in the panel, closed by %s, puts focus back on Ask Agent', async closer => {
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    fireEvent.click(askAgent())
+    expect(drillPanel()).toBeNull()
+    expect(question()).toHaveFocus()
+    await chatClosers[closer]!(user)
+    expect(chatOpen()).toBe(false)
+    expect(askAgent()).toHaveFocus()
+  })
+
   it('the sidebar’s Ask Agent stays its own opener: the chat it opened in the panel’s place closes back to it', async () => {
     const user = userEvent.setup()
     renderWithChat()

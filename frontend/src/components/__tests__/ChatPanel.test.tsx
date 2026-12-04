@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -267,17 +267,21 @@ describe('ChatPanel, closed', () => {
 
 interface SidebarProps { inert?: boolean; hidden?: boolean; collapsed?: boolean }
 
-/** The sidebar's chat button, registered with the panel as the sidebar does; collapsed, it's a tooltip's trigger. */
+/**
+ * The sidebar's chat button, registered with the panel as the sidebar does, and naming itself the chat's opener as it
+ * opens it; collapsed, it's a tooltip's trigger.
+ */
 function SidebarButton({ inert, hidden, collapsed }: SidebarProps) {
   const { open, registerChatButton } = useChatPanel()
+  const askAgent = (e: React.MouseEvent<HTMLButtonElement>) => open(undefined, { opener: e.currentTarget })
   return (
     <div inert={inert ? '' : undefined} hidden={hidden}>
       {collapsed ? (
         <Tooltip content="Ask Agent" side="right">
-          <button ref={registerChatButton} onClick={() => open()} aria-label="Ask Agent" />
+          <button ref={registerChatButton} onClick={askAgent} aria-label="Ask Agent" />
         </Tooltip>
       ) : (
-        <button ref={registerChatButton} onClick={() => open()}>Ask Agent</button>
+        <button ref={registerChatButton} onClick={askAgent}>Ask Agent</button>
       )}
     </div>
   )
@@ -401,6 +405,37 @@ function renderApp(props: AppProps = {}) {
 }
 
 const openAtLoad = () => localStorage.setItem('agenttel_chat_open', 'true')
+
+/**
+ * A chart and its drill panel, docked, as a page has them: the panel's Close takes it away, and focus goes back to the
+ * chart from it; the chat opening closes it (useRightPanel, as the page's drill state does), and takes the chart for
+ * its way back. `chart` false is the chart gone since, as on another page.
+ */
+function DrillPage({ chart = true }: { chart?: boolean }) {
+  const [shown, show] = useState(true)
+  const theChart = () => document.querySelector<HTMLElement>('[role="application"]')
+  const handedOff = useRightPanel(() => show(false), shown, theChart)
+  const heldBack = useRef<boolean | null>(null)
+  return (
+    <>
+      {chart && <div role="application" tabIndex={0} aria-label="Errors of POST /payments availability" />}
+      {shown && (
+        <DrillPanel
+          chart="Errors"
+          subject="POST /payments availability"
+          when="12 Nov 14:30 – 14:45"
+          docked
+          returnFocus={theChart}
+          onClose={() => show(false)}
+          onZoom={() => {}}
+          onCopyLink={() => {}}
+          handedOff={handedOff}
+          heldBack={heldBack}
+        />
+      )}
+    </>
+  )
+}
 
 // jsdom focuses what a browser won't: an element in an inert subtree, or one that isn't rendered (here, under
 // the hidden attribute). These tests give its focus() the browser's rule, so they read what really took focus.
@@ -924,35 +959,6 @@ describe('ChatPanel and the toasts', () => {
     expect([offset(el, 'bottom'), phoneOffset(el, 'bottom')]).toEqual(['24px', '16px'])
   })
 
-  /**
-   * A chart and its drill panel, docked, as a page has them: the panel's Close takes it away, and the chat opening
-   * closes it (useRightPanel, as the page's drill state does).
-   */
-  function DrillPage() {
-    const [shown, show] = useState(true)
-    const handedOff = useRightPanel(() => show(false), shown)
-    const heldBack = useRef<boolean | null>(null)
-    return (
-      <>
-        <div role="application" tabIndex={0} aria-label="Errors of POST /payments availability" />
-        {shown && (
-          <DrillPanel
-            chart="Errors"
-            subject="POST /payments availability"
-            when="12 Nov 14:30 – 14:45"
-            docked
-            returnFocus={() => document.querySelector<HTMLElement>('[role="application"]')}
-            onClose={() => show(false)}
-            onZoom={() => {}}
-            onCopyLink={() => {}}
-            handedOff={handedOff}
-            heldBack={heldBack}
-          />
-        )}
-      </>
-    )
-  }
-
   it.each([
     ["the sidebar's Ask Agent", (user: ReturnType<typeof setupUser>) => user.click(screen.getByRole('button', { name: 'Ask Agent' }))],
     ['Ctrl+Shift+C', (user: ReturnType<typeof setupUser>) => user.keyboard(SHORTCUT)],
@@ -975,5 +981,114 @@ describe('ChatPanel and the toasts', () => {
     expect(offset(el, 'right')).toBe('408px')
     expect(seen[0]).toBe('444px')
     expect(seen).not.toContain('24px')
+  })
+})
+
+describe('ChatPanel, opened in place of the drill panel', () => {
+  onFakeClock()
+  beforeEach(() => {
+    focusAsBrowsersDo()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  type User = ReturnType<typeof setupUser>
+  const chart = () => screen.getByRole('application', { name: 'Errors of POST /payments availability' })
+  const drill = () => screen.queryByRole('complementary', { name: /^Errors, / })
+  const box = () => screen.getByRole('textbox', { name: 'Ask a question', hidden: true })
+
+  // The ways a chat that took over from the panel closes: its X, Escape (focus in it), and the shortcut
+  const closers: [string, (user: User) => Promise<void>][] = [
+    ['its X', user => user.click(screen.getByRole('button', { name: 'Close chat panel' }))],
+    ['Escape', user => user.keyboard('{Escape}')],
+    ['Ctrl+Shift+C', user => user.keyboard(SHORTCUT)],
+  ]
+  // The ways it opens with no opener of its own to go back to: from inside the panel, which goes, or not known
+  const openers: [string, (user: User) => Promise<void>][] = [
+    ['Ctrl+Shift+C pressed in the panel', async user => {
+      act(() => within(drill() as HTMLElement).getByRole('heading', { level: 2 }).focus())
+      await user.keyboard(SHORTCUT)
+    }],
+    ["the command palette's Open Chat, which goes with the palette", user => user.click(screen.getByRole('button', { name: 'Open Chat' }))],
+    ['Ctrl+Shift+C from the page body', async user => {
+      act(() => (document.activeElement as HTMLElement | null)?.blur())
+      await user.keyboard(SHORTCUT)
+    }],
+  ]
+
+  it.each(openers.flatMap(([opener, open]) => closers.map(([closer, close]) => [opener, closer, open, close] as const)))(
+    'opened by %s, then closed by %s, sends focus back to the chart, as the panel’s own Close would have',
+    async (_, __, open, close) => {
+      const user = setupUser()
+      renderApp({ palette: true, children: <DrillPage /> })
+      await open(user)
+      expect(drill()).toBeNull()
+      expect(box()).toHaveFocus()
+      await close(user)
+      expect(box().closest('[inert]')).not.toBeNull()
+      expect(chart()).toHaveFocus()
+    },
+  )
+
+  it.each(closers)("opened by the sidebar's Ask Agent, its own opener, then closed by %s, sends focus back to Ask Agent", async (_, close) => {
+    const user = setupUser()
+    renderApp({ children: <DrillPage /> })
+    const askAgent = screen.getByRole('button', { name: 'Ask Agent' })
+    await user.click(askAgent)
+    expect(drill()).toBeNull()
+    expect(box()).toHaveFocus()
+    await close(user)
+    expect(askAgent).toHaveFocus()
+  })
+
+  // Safari's click, and Firefox's on macOS, doesn't focus the button: focus is still in the panel as the panel goes
+  it.each(closers)("opened by the sidebar's Ask Agent with a click that leaves focus in the panel, then closed by %s, sends focus back to Ask Agent", async (_, close) => {
+    const user = setupUser()
+    renderApp({ children: <DrillPage /> })
+    act(() => within(drill() as HTMLElement).getByRole('heading', { level: 2 }).focus())
+    const askAgent = screen.getByRole('button', { name: 'Ask Agent' })
+    fireEvent.click(askAgent)
+    expect(drill()).toBeNull()
+    expect(box()).toHaveFocus()
+    await close(user)
+    expect(askAgent).toHaveFocus()
+  })
+
+  it("with Ask Agent its opener and in the closed drawer since, keeps that one's way back, the menu button", async () => {
+    const user = setupUser()
+    const { rerender } = renderApp({ menu: 'shown', children: <DrillPage /> })
+    await user.click(screen.getByRole('button', { name: 'Ask Agent' }))
+    expect(box()).toHaveFocus()
+    rerender({ sidebar: { inert: true }, menu: 'shown', children: <DrillPage /> })
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Main navigation' })).toHaveFocus()
+  })
+
+  it("with the chart gone since, as on another page, sends focus on to the sidebar's Ask Agent", async () => {
+    const user = setupUser()
+    const { rerender } = renderApp({ children: <DrillPage /> })
+    act(() => within(drill() as HTMLElement).getByRole('heading', { level: 2 }).focus())
+    await user.keyboard(SHORTCUT)
+    rerender({ children: <DrillPage chart={false} /> })
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
+  })
+
+  it('opened later in no panel’s place, goes back as it always has, to the sidebar button', async () => {
+    const user = setupUser()
+    renderApp({ children: <DrillPage /> })
+    act(() => within(drill() as HTMLElement).getByRole('heading', { level: 2 }).focus())
+    await user.keyboard(SHORTCUT)
+    await user.keyboard('{Escape}')
+    expect(chart()).toHaveFocus()
+    // The panel has gone: from the page body, the shortcut opens the chat in no panel's place
+    act(() => chart().blur())
+    await user.keyboard(SHORTCUT)
+    await questionBoxHasFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
   })
 })

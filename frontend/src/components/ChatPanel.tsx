@@ -55,6 +55,11 @@ export interface ChatPanelProps {
    * focus then is its opener and its question box takes focus.
    */
   focusRequest?: number
+  /**
+   * The control that opened it this time, when it said so (the sidebar's Ask Agent); ChatPanelContext's. Then that is
+   * its opener, wherever focus is as it opens: a click doesn't focus a button in Safari, or in Firefox on macOS.
+   */
+  opener?: HTMLElement | null
 }
 
 function getContextLabel(context?: ChatPanelContext): string {
@@ -69,7 +74,7 @@ function getContextLabel(context?: ChatPanelContext): string {
 
 export function ChatPanel({
   isOpen, slide = true, handoff = false, onClose, context, className = '', handoffReturn, chatButtonRef, focusMenuButton,
-  focusRequest,
+  focusRequest, opener: namedOpener,
 }: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
@@ -100,12 +105,15 @@ export function ChatPanel({
   // drill-down's chart; UX, Run M answers 3). Then, or when the opener is there but can't take it, it goes to
   // the app's own chat button, when that takes it, and then, below md, where that button is in the closed
   // drawer, to the menu button. Otherwise it goes to the page body.
+  // The opener is the control that opened it when that says so (the sidebar's Ask Agent), and otherwise what has focus
+  // as it opens
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) return
     if (isOpen) {
       const active = document.activeElement
-      openerRef.current = active instanceof HTMLElement && active !== document.body && !panel.contains(active) ? active : null
+      openerRef.current =
+        namedOpener ?? (active instanceof HTMLElement && active !== document.body && !panel.contains(active) ? active : null)
       return
     }
     const opener = openerRef.current
@@ -117,7 +125,7 @@ export function ChatPanel({
     // Nothing outside took it. A browser moves focus off an inert element only at its next paint, and WebKit
     // keeps the question box's caret even then, so typing still lands in the closed panel: the panel lets go now.
     if (active instanceof HTMLElement) active.blur()
-  }, [isOpen, focusRequest, handoffReturn, chatButtonRef, focusMenuButton])
+  }, [isOpen, focusRequest, namedOpener, handoffReturn, chatButtonRef, focusMenuButton])
 
   // Opened, or asked for again, it puts focus in its question box. In place of another panel, at once: an effect, not
   // a layout effect, so a dialog's focus trap in that panel has let go of focus first. Otherwise 200 ms after it opens,

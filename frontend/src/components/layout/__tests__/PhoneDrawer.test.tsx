@@ -1,10 +1,11 @@
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
-import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
+import { ChatPanelProvider, useChatPanel, useRightPanel } from '@/contexts/ChatPanelContext'
 import { ChatPanelWrapper } from '../../ChatPanelWrapper'
 import { CommandPalette } from '../../CommandPalette'
 import { TooltipProvider } from '../../Tooltip'
@@ -76,8 +77,28 @@ function PageChatButton() {
   return <button onClick={() => open()}>Ask about this page</button>
 }
 
-/** The app's layout, in App's order: the command palette, the chat panel's layer, the top bar, the sidebar, then the page's layer. */
-function renderApp(entries = ['/decisions']) {
+/**
+ * A panel on the window's right edge, as a chart's drill-down is, open from the start: the chat closes it as it opens,
+ * and its way back is the page's own first button, as the drill-down's is its chart.
+ */
+function PanelOnTheRight() {
+  const [shown, show] = useState(true)
+  return shown ? <RightPanel close={() => show(false)} /> : null
+}
+function RightPanel({ close }: { close: () => void }) {
+  useRightPanel(close, true, () => screen.getByRole('button', { name: 'On the page' }))
+  return (
+    <aside aria-label="Beside the page">
+      <button>In the panel</button>
+    </aside>
+  )
+}
+
+/**
+ * The app's layout, in App's order: the command palette, the chat panel's layer, the top bar, the sidebar, then the
+ * page's layer; `panel`, a panel open on the right beside the page.
+ */
+function renderApp(entries = ['/decisions'], { panel = false } = {}) {
   Element.prototype.scrollIntoView = () => {}
   const { container } = render(
     <QueryClientProvider client={new QueryClient()}>
@@ -98,6 +119,7 @@ function renderApp(entries = ['/decisions']) {
                       <PageChatButton />
                       <textarea aria-label="Notes" />
                       <Where />
+                      {panel && <PanelOnTheRight />}
                     </main>
                   </UnderDrawer>
                 </PageTitleProvider>
@@ -476,6 +498,27 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
     expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(menu).toHaveFocus()
+  })
+
+  it("leaves the open chat the way back of the panel it took over from, when the chat opens again in the drawer's place", async () => {
+    const user = setupUser()
+    const { menu } = renderApp(['/decisions'], { panel: true })
+    // The chat takes over from the panel on the right, opened from inside it: its way back is the panel's
+    act(() => screen.getByRole('button', { name: 'In the panel' }).focus())
+    await user.keyboard(SHORTCUT)
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(screen.queryByRole('complementary', { name: 'Beside the page' })).toBeNull()
+    expect(box).toHaveFocus()
+    // The drawer opens over the chat, and the command palette's Open Chat opens the chat again: only the drawer closes
+    await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByRole('option', { name: 'Open Chat' }))
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(box).toHaveFocus()
+    // Closed, it goes back where the panel's own way back goes, not to the menu button
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'On the page' })).toHaveFocus()
   })
 })
 

@@ -22,10 +22,15 @@ export interface ChatPanelContextValue {
    * panel open beside it that gives way to it closes (a chart's drill-down, the phone's drawer: useRightPanel,
    * useGivesWayToChat). Open already, the panel is opened again, focus and all: every way of opening it ends in its
    * question box.
+   * `opener` is the control that opened it, when that control says so (the sidebar's Ask Agent): focus goes back
+   * there as the panel closes, wherever focus was as it opened. A click doesn't focus a button in Safari, or in
+   * Firefox on macOS, so focus can still be in a panel that gave way to the chat, the drill-down's heading say.
    */
-  open: (ctx?: ChatPanelPageContext) => void
+  open: (ctx?: ChatPanelPageContext, how?: { opener?: HTMLElement }) => void
   /** Goes up by one each time the panel is opened, open already or not. */
   focusRequest: number
+  /** The control that opened it this time, when it said so (open's `opener`); otherwise null. */
+  opener: HTMLElement | null
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
   /** See useGivesWayToChat: a panel that gives way to the chat is open, and this is how it closes. */
@@ -87,6 +92,7 @@ export function ChatPanelProvider({
   }, [linked])
   const [context, setContextRaw] = useState<ChatPanelPageContext | null>(null)
   const [focusRequest, setFocusRequest] = useState(0)
+  const [opener, setOpener] = useState<HTMLElement | null>(null)
   const chatButtonRef = useRef<HTMLButtonElement | null>(null)
   // One panel on the right at a time: the chat, or the other one that opens there (a chart's drill-down), which the
   // chat would cover. While the other one is open, how it closes, and where its own X sends focus
@@ -104,7 +110,7 @@ export function ChatPanelProvider({
   const handoffReturn = useRef<(() => HTMLElement | null) | null>(null)
   const shown = useRef(isOpen)
 
-  const open = useCallback((ctx?: ChatPanelPageContext) => {
+  const open = useCallback((ctx?: ChatPanelPageContext, how?: { opener?: HTMLElement }) => {
     // Taken first, so each closes once, even where closing takes a moment to make the panel go (Back landing): the
     // chat opened again meanwhile closes nothing more
     const givingWayNow = [...givingWay.current]
@@ -128,6 +134,7 @@ export function ChatPanelProvider({
     setIsOpen(true)
     // Open already, it's opened again: its question box takes focus all the same
     setFocusRequest(n => n + 1)
+    setOpener(how?.opener ?? null)
     localStorage.setItem(STORAGE_KEY, 'true')
     if (ctx) setContextRaw(ctx)
   }, [])
@@ -182,10 +189,10 @@ export function ChatPanelProvider({
 
   const value = useMemo<ChatPanelContextValue>(
     () => ({
-      isOpen, slide, handoff, context, open, focusRequest, close, setContext, givesWay,
+      isOpen, slide, handoff, context, open, focusRequest, opener, close, setContext, givesWay,
       rightPanelOpened, handoffReturn, rightPanelLinked, registerChatButton, chatButtonRef,
     }),
-    [isOpen, slide, handoff, context, open, focusRequest, close, setContext, givesWay, rightPanelOpened, rightPanelLinked, registerChatButton],
+    [isOpen, slide, handoff, context, open, focusRequest, opener, close, setContext, givesWay, rightPanelOpened, rightPanelLinked, registerChatButton],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>

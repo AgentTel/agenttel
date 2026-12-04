@@ -66,8 +66,10 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
   }, [drawerOpen, setMobileOpen])
 
   // Ask Agent is one of the drawer's places: like its links, it closes the drawer as it goes (the chat opening closes
-  // it), and focus goes on into the chat's question box, at every width, open already or not.
-  const askAgent = () => openChat()
+  // it), and focus goes on into the chat's question box, at every width, open already or not. It names itself the
+  // chat's opener, for focus to come back to: a click doesn't focus a button in Safari, or in Firefox on macOS, so
+  // focus can still be in a panel the chat closes as it opens.
+  const askAgent = (e: React.MouseEvent<HTMLButtonElement>) => openChat(undefined, { opener: e.currentTarget })
 
   return (
     <>
