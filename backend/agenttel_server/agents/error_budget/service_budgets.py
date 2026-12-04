@@ -202,6 +202,14 @@ def default_zone(budget_remaining: float) -> str:
     return "red"
 
 
+def zone_of(agent: object, budget_remaining: float, service: str) -> str:
+    """A service's zone as the Error Budget agent ``agent`` classifies it, with its thresholds and any it
+    keeps for the service; the default thresholds when no such agent runs here. Its insights and Ask
+    Agent read zones through here, so they agree."""
+    classify = getattr(agent, "_classify_zone", None)
+    return classify(budget_remaining, service=service) if classify else default_zone(budget_remaining)
+
+
 async def load_service_budgets() -> dict[str, ServiceBudget]:
     """The current tenant's service budgets from the saved SLO budgets."""
     return summarize(await storage.list_slos(), await storage.get_all_slo_budgets())

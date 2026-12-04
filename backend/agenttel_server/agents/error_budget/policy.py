@@ -37,6 +37,25 @@ DEPLOYMENT_POLICIES: dict[str, dict[str, object]] = {
 }
 
 
+# The agent's answer to "Can I deploy?" for one service, by its zone: safe, with care, fixes only, hold, the
+# nuance in the verb. Its page and its card on Home headline the service that needs care first with it (the
+# insights' service_budgets carry it), and Ask Agent answers a question about deploying a service with it.
+DEPLOY_HEADLINES: dict[str, str] = {
+    "green": "Safe to deploy {service}",
+    "yellow": "Deploy {service} with care",
+    "orange": "Deploy fixes only to {service}",
+    "red": "Hold deploys to {service}",
+}
+
+
+def deploy_headline(service: str, zone: str, *, frozen: bool = False) -> str:
+    """The agent's answer to "Can I deploy?" for ``service``: "Safe to deploy checkout", "Hold deploys to
+    checkout". A frozen service's is to hold deploys, whatever its zone; a zone it doesn't know, too, as
+    ``get_deployment_policy`` reads one."""
+    template = DEPLOY_HEADLINES["red"] if frozen else DEPLOY_HEADLINES.get(zone, DEPLOY_HEADLINES["red"])
+    return template.replace("{service}", service)
+
+
 def get_deployment_policy(zone: str) -> dict[str, object]:
     """Get the deployment policy for a given budget zone.
 

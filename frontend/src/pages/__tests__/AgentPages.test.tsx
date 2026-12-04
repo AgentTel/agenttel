@@ -80,8 +80,17 @@ const HELD_EXPLAINED =
 const ASKS_EXPLAINED =
   "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. If what those SLOs count has changed since it froze, the agent asks in Decisions before lifting it. You can lift it sooner."
 
+// Each service's answer as the API words it (the server's policy.deploy_headline), a frozen one's to hold.
+const HEADLINE: Record<ErrorBudgetServiceStatus['zone'], (service: string) => string> = {
+  green: s => `Safe to deploy ${s}`,
+  yellow: s => `Deploy ${s} with care`,
+  orange: s => `Deploy fixes only to ${s}`,
+  red: s => `Hold deploys to ${s}`,
+}
+
 function budget(over: Partial<ErrorBudgetServiceStatus>): ErrorBudgetServiceStatus {
-  return { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green', is_frozen: false, ...over }
+  const b = { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green' as const, is_frozen: false, ...over }
+  return { headline: HEADLINE[b.is_frozen ? 'red' : b.zone](b.service), ...b }
 }
 
 function ebInsights(over: Partial<ErrorBudgetAgentInsights> = {}): ErrorBudgetAgentInsights {
@@ -585,6 +594,14 @@ describe('Error Budget agent page', () => {
     expect(screen.getByText(/^It lifts by itself once the budget is back above 25%\. You can lift it sooner\.$/)).toBeInTheDocument()
     await userEvent.click(within(verdict).getByRole('button', { name: 'Lift freeze' }))
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('checkout'))
+  })
+
+  it("takes the answer's words from the API, the ones Ask Agent gives, and only its tone from the zone", async () => {
+    setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'green', headline: 'Deploy checkout with care' })] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const heading = within(await answer()).getByRole('heading', { level: 2 })
+    expect(heading).toHaveTextContent(/^Deploy checkout with care$/)
+    expect(heading.className).toContain('text-ok-text')
   })
 
   it('gives no advice while budgets warm up', async () => {

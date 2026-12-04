@@ -159,6 +159,8 @@ class ServiceBudgetEntry(_Base):
     max_burn_rate: float | None = None  # None when none of its SLOs had requests in the last hour
     zone: str = "green"
     is_frozen: bool = False
+    # The agent's answer to "Can I deploy?" for this service (policy.deploy_headline): "Safe to deploy checkout"
+    headline: str = ""
     freeze_lifts_by_itself: bool | None = None  # None: not frozen. False: only a person lifts it
     covered_from: str | None = None  # the latest of its SLOs' covered_from: measured from here
 

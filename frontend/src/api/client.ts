@@ -1800,6 +1800,8 @@ export interface ErrorBudgetServiceStatus {
   max_burn_rate: number | null
   zone: 'green' | 'yellow' | 'orange' | 'red'
   is_frozen: boolean
+  /** The agent's answer to "Can I deploy?" for this service, a frozen one's being to hold deploys: "Safe to deploy checkout", "Hold deploys to checkout". */
+  headline: string
   /** Null when it isn't frozen. False: only a person lifts it (this agent didn't record it, an SLO of the service was removed, or what one counts changed since it froze). */
   freeze_lifts_by_itself?: boolean | null
   /** The shortest history of the service's SLOs: its budget covers this time to now. */
