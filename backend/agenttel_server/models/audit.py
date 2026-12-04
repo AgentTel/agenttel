@@ -80,6 +80,8 @@ class AuditActivityCount(BaseModel):
     outcome: AuditOutcome  # executed, failed, denied or skipped
     service: str | None = None
     operation: str | None = None
+    # Latency proposals waiting for hours with requests, recorded as skips (audit_facts.is_latency_wait)
+    latency_wait: bool = False
     count: int
 
 
@@ -121,6 +123,9 @@ class ActivityGroup(BaseModel):
     actor_label: str  # "SLO agent", "AgentTel", a username, "Someone"
     action_label: str  # "Proposed an SLO"; "Would have proposed an SLO" for skipped rows
     action_types: list[str]  # the action types merged under the label (the UI's stable key)
+    # The latency proposals waiting for hours with requests ("Waiting to propose a latency SLO"),
+    # grouped apart from the skips of the same type: the UI's key for their own sentence
+    latency_wait: bool = False
     routine: bool = False
     count: int  # executed + failed + denied (never skipped)
     outcomes: ActivityOutcomes

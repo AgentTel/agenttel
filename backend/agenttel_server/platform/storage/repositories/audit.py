@@ -22,9 +22,12 @@ from agenttel_server.models.audit import (
     AuditQuery,
 )
 from agenttel_server.platform.audit_facts import (
+    LATENCY_WAIT_ACTION,
+    LATENCY_WAIT_MARKER,
     NOT_RUNNING_SUFFIX,
     audit_facts,
     counts_as_action,
+    is_latency_wait,
     unfilled_row_status,
 )
 
@@ -49,6 +52,11 @@ _STANDS_IN_FOR_RUN = (
     "(output_data::jsonb ->> 'run_logged') = 'false'"
     " OR ((output_data::jsonb ->> 'run_logged') IS NULL"
     " AND (output_data::jsonb ->> 'execution_result') = agent_id || ?)))"
+)
+# audit_facts.is_latency_wait, in SQL: the marker's key is in input_data (only that type's is read).
+_LATENCY_WAIT = (
+    f"(CASE WHEN action_type = '{LATENCY_WAIT_ACTION}'"
+    f" THEN (input_data::jsonb -> '{LATENCY_WAIT_MARKER}') IS NOT NULL ELSE false END)"
 )
 # How a page reads in each order: the tenant column's order on the recorded-only read, the
 # (timestamp, id) direction, and how a page continues after the last key. Oldest first reads the
@@ -187,7 +195,8 @@ class AuditRepository:
         self, db: Any, tenant_id: str, start: datetime, end: datetime,
     ) -> list[AuditActivityCount]:
         """Rows in [start, end) that stand for an action carried out, refused or only recorded,
-        grouped by actor, action type, outcome, service and operation (audit_facts.counts_as_action).
+        grouped by actor, action type, outcome, service, operation and whether they're latency
+        waits (audit_facts.counts_as_action, audit_facts.is_latency_wait).
         A person's approval that stands in for its run counts as the run: the agent's.
 
         One grouped query over the rows with facts (idx_audit_tenant_time), and one read of
@@ -198,22 +207,26 @@ class AuditRepository:
         async with db.execute(
             f"""SELECT CASE WHEN decision AND run THEN 'agent' ELSE actor_kind END AS actor_kind,
                        CASE WHEN decision AND run THEN agent_id ELSE actor END AS actor,
-                       action_type, outcome, service, operation, COUNT(*) AS n
+                       action_type, outcome, service, operation, latency_wait, COUNT(*) AS n
                 FROM (
                     SELECT agent_id, actor_kind, actor, action_type, outcome, service, operation,
-                           {_DECISION} AS decision, {_STANDS_IN_FOR_RUN} AS run
+                           {_DECISION} AS decision, {_STANDS_IN_FOR_RUN} AS run,
+                           {_LATENCY_WAIT} AS latency_wait
                     FROM audit_entries
                     WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ?
                       AND actor_kind IS NOT NULL
                       AND outcome IN ('executed', 'failed', 'denied', 'skipped')
                 ) AS counted
                 WHERE NOT (decision AND NOT run)
-                GROUP BY 1, 2, action_type, outcome, service, operation""",
+                GROUP BY 1, 2, action_type, outcome, service, operation, latency_wait""",
             (NOT_RUNNING_SUFFIX, tenant_id, lo, hi),
         ) as cur:
             rows = await cur.fetchall()
         counts: dict[tuple, int] = {
-            (r["actor_kind"], r["actor"], r["action_type"], r["outcome"], r["service"], r["operation"]): r["n"]
+            (
+                r["actor_kind"], r["actor"], r["action_type"], r["outcome"], r["service"], r["operation"],
+                bool(r["latency_wait"]),
+            ): r["n"]
             for r in rows
         }
 
@@ -229,23 +242,27 @@ class AuditRepository:
             status = r["status"] or ""
             if not counts_as_action(r["agent_id"], status, output_data):
                 continue
+            input_data = _json_object(r["input_data"])
             facts = audit_facts(
                 agent_id=r["agent_id"],
                 action_type=r["action_type"],
                 description=r["description"] or "",
-                input_data=_json_object(r["input_data"]),
+                input_data=input_data,
                 output_data=output_data,
                 status=unfilled_row_status(status),
             )
-            key = (facts.actor_kind, facts.actor, r["action_type"], facts.outcome, facts.service, facts.operation)
+            key = (
+                facts.actor_kind, facts.actor, r["action_type"], facts.outcome, facts.service, facts.operation,
+                is_latency_wait(r["action_type"], input_data),
+            )
             counts[key] = counts.get(key, 0) + 1
 
         return [
             AuditActivityCount(
                 actor_kind=actor_kind, actor=actor, action_type=action_type, outcome=outcome,
-                service=service, operation=operation, count=n,
+                service=service, operation=operation, latency_wait=latency_wait, count=n,
             )
-            for (actor_kind, actor, action_type, outcome, service, operation), n in counts.items()
+            for (actor_kind, actor, action_type, outcome, service, operation, latency_wait), n in counts.items()
         ]
 
     async def backfill_facts(self, db: Any, *, batch_size: int = 500) -> int:

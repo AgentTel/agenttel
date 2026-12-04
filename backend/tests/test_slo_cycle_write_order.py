@@ -39,13 +39,17 @@ from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation
 from tests.test_slo_entry_rule_readers import _span
 from tests.test_slo_latency_first_hours import _CURRENT, WAIT, _first_hours
 
-PROPOSED, SKIPPED = "Proposed an SLO", "Skipped proposing an SLO"
+PROPOSED, SKIPPED, WAITING = "Proposed an SLO", "Skipped proposing an SLO", "Waiting to propose a latency SLO"
 _AVAILABILITY = f"Propose availability SLO for {OPERATION} on {SERVICE}"
 _LATENCY_SKIP = f"No latency SLO proposed for {OPERATION} on {SERVICE}"
 _WAIT_LINE = f"{_LATENCY_SKIP}: {WAIT}"  # the wait's whole line, as ruled
 _OTHER = "GET /cart"
-# Newest first, as each list reads after the cycle: (label, the description up to its colon).
-_NEWEST_FIRST = [(PROPOSED, _AVAILABILITY), (SKIPPED, _LATENCY_SKIP)]
+
+
+def _newest_first(skip: str) -> list[tuple[str, str]]:
+    """Newest first, as each list reads after the cycle: (label, the description up to its colon). The
+    latency row reads ``skip``: WAITING for a wait for a normal p99, SKIPPED for the cap's skip."""
+    return [(PROPOSED, _AVAILABILITY), (skip, _LATENCY_SKIP)]
 
 
 @pytest.fixture(params=["memory", "postgres"])
@@ -83,8 +87,8 @@ async def _after_one_cycle(agent, store, readings: int) -> list[str]:
     return [a.action_type for a in await agent.run_cycle()]
 
 
-async def _assert_proposal_reads_first(client, agent) -> None:
-    """Each newest-first reader, after the cycle: the proposal above the skip."""
+async def _assert_proposal_reads_first(client, agent, skip: str) -> None:
+    """Each newest-first reader, after the cycle: the proposal above the skip (its label ``skip``)."""
     # Home's SLO agent card, and the read behind it.
     assert [(e["action_label"], e["service"]) for e in await _card(client)] == [(PROPOSED, SERVICE)]
     page = await storage.query_audit_entries(
@@ -100,10 +104,10 @@ async def _assert_proposal_reads_first(client, agent) -> None:
         {"agent": "slo-agent", "from": "now-7d", "limit": 50},
         {},
     ):
-        assert _read((await client.get("/api/audit", params=params)).json()["data"]) == _NEWEST_FIRST, params
+        assert _read((await client.get("/api/audit", params=params)).json()["data"]) == _newest_first(skip), params
     # GET /api/feed, what was handled for you.
     feed = (await client.get("/api/feed")).json()["data"]["handledForYou"]
-    assert [item["headline"].split(":")[0] for item in feed] == [d for _, d in _NEWEST_FIRST]
+    assert [item["headline"].split(":")[0] for item in feed] == [d for _, d in _newest_first(skip)]
     # The agent's recent actions (GET /api/agents/slo-agent), oldest first: the proposal the last.
     recent = agent.info.recent_actions
     assert [a.action_type for a in recent] == ["skip_slo_proposal", "propose_slo"]
@@ -118,7 +122,7 @@ async def test_a_new_operations_first_cycle_writes_its_wait_before_its_proposal(
     list read the proposal first, as at origin/main, where the first look proposed both types."""
     done = await _after_one_cycle(heuristic_slo_agent, store, readings)
 
-    await _assert_proposal_reads_first(client, heuristic_slo_agent)
+    await _assert_proposal_reads_first(client, heuristic_slo_agent, WAITING)
     assert done == ["skip_slo_proposal", "propose_slo"]
     # The wait's whole line where it's shown in full: a service's page, and the feed's headline.
     page = (await client.get("/api/audit", params={"service": SERVICE, "from": "now-24h", "to": "now", "limit": 10})).json()
@@ -139,7 +143,7 @@ async def test_a_cycle_with_a_skip_and_no_proposal_shows_the_skip(client, heuris
 
     assert [t for t in done if t not in routine_action_types()] == ["skip_slo_proposal"]
     assert [(e["action_label"], e["service"], e["description"]) for e in await _card(client)] == [
-        (SKIPPED, SERVICE, _WAIT_LINE),
+        (WAITING, SERVICE, _WAIT_LINE),
     ]
 
 
@@ -174,7 +178,7 @@ async def test_the_caps_skip_is_written_before_the_proposal_beside_it(client, he
 
     rows = (await client.get("/api/audit", params={"agent": "slo-agent", "action": "skip_slo_proposal"})).json()["data"]
     assert "so 200 ms leaves 0% of the budget." in rows[0]["description"]  # the cap's, not the wait
-    await _assert_proposal_reads_first(client, heuristic_slo_agent)
+    await _assert_proposal_reads_first(client, heuristic_slo_agent, SKIPPED)
     assert done == ["skip_slo_proposal", "propose_slo"]
 
 

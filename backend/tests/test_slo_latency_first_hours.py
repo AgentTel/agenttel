@@ -260,9 +260,34 @@ async def test_with_a_baseline_a_slow_first_hour_is_held_to_its_cap(baseline, he
     assert "so 200 ms leaves 0% of the budget." in analysis["skipped_proposals"][0]["reason"]
 
 
+WAITING, SKIPPED = "Waiting to propose a latency SLO", "Skipped proposing an SLO"
+# The reads of GET /api/audit that show a row's label: Home's recent actions, a service's page (its
+# range), and the audit log filtered to the agent and the type.
+_ROW_READS = (
+    {"limit": 8},
+    {"service": SERVICE, "from": "now-24h", "to": "now", "limit": 20},
+    {"agent": "slo-agent", "action": "skip_slo_proposal"},
+)
+
+
+async def _skip_rows(client, params: dict) -> list[tuple[str, str]]:
+    """The skips' rows of one read, newest first: (label, description)."""
+    body = (await client.get("/api/audit", params=params)).json()
+    return [(e["action_label"], e["description"]) for e in body["data"] if e["action_type"] == "skip_slo_proposal"]
+
+
+async def _skip_groups(client) -> list[tuple[str, int, bool]]:
+    """What the Reliability Report counts of the skips (GET /api/audit/summary): (label, count, latency_wait)."""
+    groups = (await client.get("/api/audit/summary")).json()["data"]
+    return sorted(
+        (g["action_label"], g["count"], g["latency_wait"]) for g in groups if "skip_slo_proposal" in g["action_types"]
+    )
+
+
 async def test_the_wait_says_why_where_a_skip_does(client, heuristic_slo_agent, memory_telemetry_store, caplog):
-    """The agent's action and its audit row, which Home's activity, a service's page and the API show
-    under "Skipped proposing an SLO", and the server's log."""
+    """The agent's action and its audit row, which Home's activity, a service's page and the audit log
+    show under "Waiting to propose a latency SLO", the Reliability Report counts apart from the skips,
+    and the server's log."""
     await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
     await _first_hours(memory_telemetry_store, 2)
@@ -277,13 +302,28 @@ async def test_the_wait_says_why_where_a_skip_does(client, heuristic_slo_agent, 
     assert (row.description, row.input_data["reason"], row.input_data["hourly_readings"], row.service, row.operation) == (
         line, WAIT, 2, SERVICE, OPERATION,
     )
-    body = (await client.get("/api/audit", params={"agent": "slo-agent", "action": "skip_slo_proposal"})).json()
-    assert [(e["action_label"], e["description"]) for e in body["data"]] == [("Skipped proposing an SLO", line)]
-    # The Reliability Report counts it with the skips, by its label (pages/report/words.ts).
-    groups = (await client.get("/api/audit/summary")).json()["data"]
-    assert [(g["action_label"], g["count"]) for g in groups if "skip_slo_proposal" in g["action_types"]] == [
-        ("Skipped proposing an SLO", 1),
-    ]
+    for params in _ROW_READS:
+        assert await _skip_rows(client, params) == [(WAITING, line)], params
+    # The Reliability Report says it waits, by the group's latency_wait (pages/report/words.ts).
+    assert await _skip_groups(client) == [(WAITING, 1, True)]
+
+
+async def test_a_skip_that_isnt_a_wait_still_reads_skipped(client, heuristic_slo_agent):
+    """Looked at with 1 reading it waits; with 5 the cap leaves nothing, so it's skipped: a real skip,
+    which still reads "Skipped proposing an SLO" where the wait reads as one, and each is counted apart."""
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    for hours in (1, 5):
+        await _first_hours(_an_hour_later(heuristic_slo_agent), hours)
+        await _cycles(heuristic_slo_agent, 1)
+
+    said = f"No latency SLO proposed for {OPERATION} on {SERVICE}: "
+    for params in _ROW_READS:
+        assert await _skip_rows(client, params) == [
+            (SKIPPED, said + _leaves_nothing(5)),
+            (WAITING, said + WAIT),
+        ], params
+    assert await _skip_groups(client) == [(SKIPPED, 1, False), (WAITING, 1, True)]
 
 
 def _quiet_for_14_days(status: str = "pending") -> SloProposal:

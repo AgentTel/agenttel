@@ -316,6 +316,28 @@ describe('what the agents did', () => {
     expect(plain(line(3).find(l => l.key.includes('Skipped'))!.parts)).toMatch(/^Skipped proposing 3 SLOs/);
   });
 
+  it('says the latency SLOs that wait for hours with requests are waiting, apart from the skips', () => {
+    const subjects = [
+      { service: 'accounts', operation: 'GET /me' }, { service: 'accounts', operation: 'POST /login' },
+      { service: 'checkout', operation: 'GET /orders/{id}' }, { service: 'checkout', operation: 'POST /checkout' },
+      { service: 'checkout', operation: 'POST /payments' },
+    ];
+    const waits = (count: number) => group({
+      action_label: 'Waiting to propose a latency SLO', action_types: ['skip_slo_proposal'], latency_wait: true, count,
+      outcomes: { executed: count, failed: 0, denied: 0 }, subjects: subjects.slice(0, count), subjects_total: count,
+    });
+    const skips = group({
+      action_label: 'Skipped proposing an SLO', action_types: ['skip_slo_proposal'], latency_wait: false, count: 2,
+      outcomes: { executed: 2, failed: 0, denied: 0 }, subjects: [{ service: 'checkout', operation: 'POST /pay' }], subjects_total: 1,
+    });
+    const said = (count: number) => lines(report(), audit([waits(count), skips])).filter(l => /Waiting|Skipped/.test(l));
+    expect(said(8)).toEqual([
+      'SLO agent: Waiting to propose 8 latency SLOs until each has 5 hours with requests (accounts · GET /me, accounts · POST /login, checkout · GET /orders/{id}, checkout · POST /checkout, checkout · POST /payments and 3 more)',
+      'SLO agent: Skipped proposing 2 SLOs (checkout · POST /pay)',
+    ]);
+    expect(said(1)[0]).toBe('SLO agent: Waiting to propose 1 latency SLO until each has 5 hours with requests (accounts · GET /me)');
+  });
+
   it('says "Raised no …" for an agent with none, and "Paused now" when it is not running', () => {
     const a = audit([], { agents: [{ actor: 'slo-agent', actor_label: 'SLO agent', running: false }] });
     expect(lines(report({ summary: { ...report().summary, proposals: { made: 0, accepted: 0, waiting: 0, snoozed: 0, dismissed: 0 } } }), a, []))

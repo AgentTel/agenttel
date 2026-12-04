@@ -34,6 +34,11 @@ LEGACY_PERSON_AGENT_ID = "user"
 # the one case where the run never writes a row of its own, even before run_logged existed.
 NOT_RUNNING_SUFFIX = " isn't running, so the action wasn't carried out"
 
+# A latency proposal waiting for hours with requests (is_latency_wait): a skip whose input_data has
+# the SLO agent's marker (agents/slo/agent.py, _waiting_entry).
+LATENCY_WAIT_ACTION = "skip_slo_proposal"
+LATENCY_WAIT_MARKER = "hourly_readings"
+
 _SERVICE_KEYS = ("service", "service_name")
 _OPERATION_KEYS = ("operation", "operation_name")
 
@@ -177,6 +182,14 @@ def reads_done(agent_id: str, status: str, output_data: Mapping[str, object]) ->
     if not is_decision(status, output_data) or status.strip().lower() != "approved":
         return False
     return not stands_in_for_run(agent_id, status, output_data) or outcome_of(status, output_data) == "executed"
+
+
+def is_latency_wait(action_type: str, input_data: Mapping[str, object]) -> bool:
+    """A latency proposal the SLO agent waits to make until its operation has enough hours with
+    requests for a normal p99, rather than one it skipped (stopped serving, can't be met): recorded
+    as a skip, with the operation's ``hourly_readings`` so far. storage.audit_activity applies the same
+    rule in SQL."""
+    return action_type == LATENCY_WAIT_ACTION and LATENCY_WAIT_MARKER in input_data
 
 
 def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:

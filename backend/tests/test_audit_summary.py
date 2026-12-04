@@ -221,7 +221,7 @@ async def test_both_approval_paths_count_the_same(
 
     assert group == {
         "actor_kind": "agent", "actor": "slo-agent", "actor_label": "Slo agent", "action_label": "Recorded a freeze",
-        "action_types": [FREEZE], "routine": False, "count": count, "outcomes": outcomes, "approvals": approvals,
+        "action_types": [FREEZE], "latency_wait": False, "routine": False, "count": count, "outcomes": outcomes, "approvals": approvals,
         "subjects": subjects, "subjects_total": len(subjects),
     }
 
@@ -337,6 +337,36 @@ async def test_rows_still_missing_their_facts_are_counted(client: AsyncClient, a
     assert (group["count"], group["outcomes"]) == (3, {"executed": 2, "failed": 1, "denied": 0, "skipped": 0})
     assert group["subjects"] == [{"service": "search", "operation": None}]
     assert _group(body, "user", "Accepted an SLO proposal")["actor_label"] == "Someone"
+
+
+async def test_latency_waits_are_counted_apart_from_the_skips(client: AsyncClient, agents):
+    """A latency proposal waiting for hours with requests is a skip_slo_proposal row with the SLO agent's
+    hourly_readings marker: it groups under its own label, and says so (latency_wait), rows still missing
+    their facts too. A real skip (stopped serving, can't be met) keeps "Skipped proposing an SLO", and one
+    only recorded (record-only) keeps its "Would have …" group."""
+    async def skip(operation: str, status: str = "executed", **marker: object) -> None:
+        await audit_logger.log_action("slo-agent", "skip_slo_proposal", f"No latency SLO proposed for {operation}",
+                                      input_data={"service": "accounts", "operation": operation, **marker}, status=status)
+
+    await skip("GET /me", hourly_readings=0)
+    await skip("POST /login", hourly_readings=3)
+    await _row_without_facts("slo-agent", "skip_slo_proposal", "executed",
+                             input_data={"service": "accounts", "operation": "GET /me", "hourly_readings": 1})
+    await skip("POST /pay")  # stopped serving, or a target that can't be met
+    await skip("GET /x", status="skipped", hourly_readings=2)
+
+    body = await _summary(client)
+
+    assert sorted((g["action_label"], g["count"], g["outcomes"]["skipped"], g["latency_wait"]) for g in body["data"]) == [
+        ("Skipped proposing an SLO", 1, 0, False),
+        ("Waiting to propose a latency SLO", 3, 0, True),
+        ("Would have skipped proposing an SLO", 0, 1, False),
+    ]
+    waiting = _group(body, "slo-agent", "Waiting to propose a latency SLO")
+    assert waiting["action_types"] == ["skip_slo_proposal"]
+    assert waiting["subjects"] == [
+        {"service": "accounts", "operation": "GET /me"}, {"service": "accounts", "operation": "POST /login"},
+    ]
 
 
 # --- 23-24. agents, tenants -----------------------------------------------------------------------

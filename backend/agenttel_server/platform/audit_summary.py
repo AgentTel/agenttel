@@ -9,7 +9,8 @@
             │
             ▼
     one group per actor and action label (synonym types merge: "Recorded a freeze"; rows only
-    recorded under record-only read "Would have …", so they group apart from actions taken)
+    recorded under record-only read "Would have …", so they group apart from actions taken; latency
+    waits read "Waiting to propose a latency SLO", apart from the skips of their type)
         count = executed + failed + denied; outcomes.skipped counts the "would have" rows
         approvals.asked = approved + rejected + waiting_now + closed
         routine types left out and counted (by count), unless asked for
@@ -35,6 +36,7 @@ from agenttel_server.models.audit import (
 )
 from agenttel_server.platform.audit_facts import LEGACY_PERSON_AGENT_ID
 from agenttel_server.platform.audit_labels import (
+    LATENCY_WAIT_LABEL,
     SYSTEM_ACTOR_LABELS,
     action_label_for,
     is_routine,
@@ -82,14 +84,16 @@ def summarize_activity(
     """
     groups: dict[tuple[str, str, str], _Group] = {}
 
-    def group(actor_kind: str, actor: str, action_type: str, outcome: str | None = None) -> _Group:
-        label = action_label_for(action_type, outcome)
+    def group(
+        actor_kind: str, actor: str, action_type: str, outcome: str | None = None, latency_wait: bool = False,
+    ) -> _Group:
+        label = action_label_for(action_type, outcome, latency_wait=latency_wait)
         found = groups.setdefault((actor_kind, actor, label), _Group(actor_kind, actor, label))
         found.types.add(action_type)
         return found
 
     for row in activity:
-        found = group(row.actor_kind, row.actor, row.action_type, row.outcome)
+        found = group(row.actor_kind, row.actor, row.action_type, row.outcome, row.latency_wait)
         setattr(found.outcomes, row.outcome, getattr(found.outcomes, row.outcome) + row.count)
         if row.service:
             found.subjects[(row.service, row.operation)] += row.count
@@ -120,6 +124,7 @@ def summarize_activity(
             actor_label=actor_label,
             action_label=found.label,
             action_types=sorted(found.types),
+            latency_wait=found.label == LATENCY_WAIT_LABEL,
             routine=routine,
             count=found.count,
             outcomes=found.outcomes,
