@@ -29,6 +29,8 @@
   --accent: #2f5bea;
   --accent-hover: #2149cf;
   --accent-soft: #e8eefd;
+  /* A control's hover on --accent-soft: a step stronger, the × on a filter chip */
+  --accent-soft-hover: #c6d3fa;
   --accent-text: #2449c9;
   --on-accent: #ffffff;
   /* A fill that carries white text in both themes (old screens' primary buttons) */
@@ -117,6 +119,7 @@
   --accent: #7c9bff;
   --accent-hover: #9bb2ff;
   --accent-soft: #1d2640;
+  --accent-soft-hover: #26345c;
   --accent-text: #9bb2ff;
   --on-accent: #0f1115;
   --accent-solid: #3b5fdc;

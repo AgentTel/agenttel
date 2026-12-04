@@ -282,6 +282,10 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS execution_result TEXT;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS executed_at TEXT;
 -- Why it closed without anyone deciding on it (status expired): "SLO removed".
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS closed_reason TEXT;
+-- The SLO its ask named that its params don't, which only places its rows (ApprovalRequest.ask_slo_id).
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS ask_slo_id TEXT;
+-- The freeze its ask was about that its params don't name: approved, it lifts that or nothing (ask_freeze_id).
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS ask_freeze_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_approvals_tenant_action ON approvals(tenant_id, action_id);
 
 CREATE TABLE IF NOT EXISTS audit_entries (
@@ -1797,8 +1801,10 @@ class PostgresStorage(StorageBackend):
     ) -> tuple[DeployFreeze, bool]:
         return await self._deploy_freezes.start(self.db, get_tenant_id(), service, reason, started_by, sli_sets=sli_sets)
 
-    async def lift_deploy_freeze(self, service: str, lifted_by: str) -> DeployFreeze | None:
-        return await self._deploy_freezes.lift(self.db, get_tenant_id(), service, lifted_by)
+    async def lift_deploy_freeze(
+        self, service: str, lifted_by: str, *, freeze_id: str | None = None,
+    ) -> DeployFreeze | None:
+        return await self._deploy_freezes.lift(self.db, get_tenant_id(), service, lifted_by, freeze_id=freeze_id)
 
     async def get_active_deploy_freeze(self, service: str) -> DeployFreeze | None:
         return await self._deploy_freezes.get_active(self.db, get_tenant_id(), service)
@@ -1859,6 +1865,11 @@ class PostgresStorage(StorageBackend):
 
     async def list_correction_windows_ending_after(self, ending_after: datetime) -> list[CorrectionWindow]:
         return await self._correction_windows.list_ending_after(self.db, get_tenant_id(), ending_after)
+
+    async def list_correction_windows_overlapping(
+        self, slo_id: str, start: datetime, end: datetime,
+    ) -> list[CorrectionWindow]:
+        return await self._correction_windows.list_overlapping(self.db, get_tenant_id(), slo_id, start, end)
 
     async def correction_window_overlaps(self, slo_id: str, start: datetime, end: datetime) -> bool:
         return await self._correction_windows.overlaps(self.db, get_tenant_id(), slo_id, start, end)

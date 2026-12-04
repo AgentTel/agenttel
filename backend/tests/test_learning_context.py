@@ -46,17 +46,20 @@ class TestSummarizeSloLearning:
     def test_with_proposals(self):
         mem = _make_memory()
         mem._stores.setdefault("default", {})["proposal_outcomes"] = [
-            {"slo_type": "availability", "tier": "standard", "outcome": "approved",
+            {"slo_type": "availability", "tier": "standard", "outcome": "accepted",
              "service": "svc", "operation": "op", "target": 0.999,
              "headroom_pct": 10, "timestamp": "2026-03-01T00:00:00"},
             {"slo_type": "latency", "tier": "critical", "outcome": "rejected",
              "service": "svc2", "operation": "op2", "target": 200,
              "headroom_pct": 20, "timestamp": "2026-03-02T00:00:00"},
+            {"slo_type": "latency", "tier": "critical", "outcome": "proposed",
+             "service": "svc3", "operation": "op3", "target": 300,
+             "headroom_pct": 20, "timestamp": "2026-03-03T00:00:00"},
         ]
         result = summarize_slo_learning(mem)
         assert result != ""
-        assert "2 total" in result
-        assert "acceptance rate" in result
+        assert "3 total" in result
+        assert "50% acceptance rate" in result  # of the 2 a person decided on
 
     def test_with_breaches_only(self):
         mem = _make_memory()

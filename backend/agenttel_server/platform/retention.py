@@ -51,6 +51,25 @@ class RetentionPolicy:
         """Use a plugin's limits per tenant; None goes back to the install's settings."""
         self._tenant_retention = resolver
 
+    async def limits(self, tenant_id: str | None = None) -> ControlPlaneRetention:
+        """What the control-plane tables keep: the install's settings, or a plugin's limits for this
+        tenant if one set them."""
+        limits = ControlPlaneRetention(
+            health_scores_days=self.health_scores_days,
+            notification_history_days=self.notification_history_days,
+            audit_entries_days=self.audit_entries_days,
+        )
+        if tenant_id is not None and self._tenant_retention is not None:
+            limits = await self._tenant_retention(tenant_id, limits)
+        return limits
+
+    async def audit_kept_from(self, tenant_id: str, now: datetime) -> datetime | None:
+        """The oldest audit entry time this tenant keeps as of ``now``: a pass can have deleted any entry
+        before it. None while it keeps them forever. So a drill-down into an old bucket can say its
+        "What the agents did" is empty because the log no longer reaches it, not because they did nothing."""
+        days = (await self.limits(tenant_id)).audit_entries_days
+        return now - timedelta(days=days) if days > 0 else None
+
     @property
     def metrics_timeseries_days(self) -> int:
         return settings.retention_raw_days
@@ -92,13 +111,7 @@ class RetentionPolicy:
         now = datetime.now(timezone.utc)
         results: dict[str, int] = {}
 
-        limits = ControlPlaneRetention(
-            health_scores_days=self.health_scores_days,
-            notification_history_days=self.notification_history_days,
-            audit_entries_days=self.audit_entries_days,
-        )
-        if tenant_id is not None and self._tenant_retention is not None:
-            limits = await self._tenant_retention(tenant_id, limits)
+        limits = await self.limits(tenant_id)
 
         # Control-plane tables only: telemetry (spans, logs, metric points)
         # expires through the telemetry store (apply_retention in run_pass).

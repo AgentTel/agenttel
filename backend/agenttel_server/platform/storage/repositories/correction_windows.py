@@ -8,6 +8,9 @@ from typing import Any
 from agenttel_server.models.slo import CorrectionWindow
 
 _COLUMNS = "id, slo_id, start_at, end_at, reason, created_by, created_at"
+# An SLO's windows overlapping [start, end): starting before its end and ending after its start.
+# Parameters: tenant, SLO, end, start. The check before a save and the list over a range share it.
+_OVERLAPPING = "tenant_id = ? AND slo_id = ? AND start_at < ? AND end_at > ?"
 
 
 def _window(row: Any) -> CorrectionWindow:
@@ -76,12 +79,22 @@ class CorrectionWindowRepository:
             rows = await cur.fetchall()
         return [_window(r) for r in rows]
 
+    async def list_overlapping(
+        self, db: Any, tenant_id: str, slo_id: str, start: datetime, end: datetime,
+    ) -> list[CorrectionWindow]:
+        """An SLO's windows overlapping [start, end), however long ago they ended, oldest first."""
+        async with db.execute(
+            f"SELECT {_COLUMNS} FROM slo_correction_windows WHERE {_OVERLAPPING} ORDER BY start_at",
+            (tenant_id, slo_id, end, start),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_window(r) for r in rows]
+
     async def overlaps(
         self, db: Any, tenant_id: str, slo_id: str, start: datetime, end: datetime,
     ) -> bool:
         async with db.execute(
-            """SELECT 1 FROM slo_correction_windows
-               WHERE tenant_id = ? AND slo_id = ? AND start_at < ? AND end_at > ? LIMIT 1""",
+            f"SELECT 1 FROM slo_correction_windows WHERE {_OVERLAPPING} LIMIT 1",
             (tenant_id, slo_id, end, start),
         ) as cur:
             return await cur.fetchone() is not None

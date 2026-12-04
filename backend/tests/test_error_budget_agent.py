@@ -450,8 +450,9 @@ async def test_decide_warning_for_yellow_zone():
 
 
 async def test_decide_lift_freeze_when_green():
-    """Recovery from active freeze to GREEN lifts freeze."""
+    """Recovery from active freeze to GREEN lifts freeze: the one on the service, which the lift names."""
     agent = ErrorBudgetAgent()
+    freeze, _ = await storage.start_deploy_freeze("order-service", reason="r", started_by=agent.id)
 
     analysis = {
         "service_assessments": [
@@ -475,6 +476,7 @@ async def test_decide_lift_freeze_when_green():
     lift_actions = [a for a in actions if a.action_type == "lift_deployment_freeze"]
     assert len(lift_actions) == 1
     assert lift_actions[0].params["service"] == "order-service"
+    assert lift_actions[0].params["freeze_id"] == freeze.id
     # Decided as the question it would ask; lifted, its row reads its notice
     assert lift_actions[0].description == "Lift the deployment freeze on order-service?"
     assert float(lift_actions[0].params["budget_remaining"]) == 0.60
