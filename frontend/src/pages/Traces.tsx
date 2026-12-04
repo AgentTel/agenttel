@@ -386,10 +386,13 @@ function traceChain(trace: TraceSummary): string[] {
   return Array.isArray(trace.services) ? trace.services : []
 }
 
-/** The service an error trace's failure started in. */
-function RootCauseBadge({ service }: { service: string }) {
+/**
+ * The service an error trace's failure started in. In a stacked row it `wraps`: it may shrink below its name's width
+ * and wrap inside itself, so a name wider than the line stays beside its dot.
+ */
+function RootCauseBadge({ service, wraps = false }: { service: string; wraps?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1 text-xs font-medium text-bad-text bg-bad-soft px-2 py-0.5 rounded border border-[color-mix(in_srgb,var(--bad)_30%,transparent)]">
+    <span className={`inline-flex items-center gap-1 text-xs font-medium text-bad-text bg-bad-soft px-2 py-0.5 rounded border border-[color-mix(in_srgb,var(--bad)_30%,transparent)]${wraps ? ' min-w-0 whitespace-normal' : ''}`}>
       <AlertTriangle className="w-3 h-3" />
       {service}
     </span>
@@ -398,16 +401,19 @@ function RootCauseBadge({ service }: { service: string }) {
 
 /**
  * One of a stacked row's facts after the first, with the " · " before it. The dot is seen, not read out; the spaces
- * stay outside it, so the words either side are read apart. Dot and fact are one inline block: a line that wraps
- * breaks between facts, never inside one, and a fact wider than the whole line still wraps rather than running off
- * the row.
+ * stay outside it, so the words either side are read apart. Dot and fact are one flex row that never wraps, no wider
+ * than the line: a line that wraps breaks between facts, so it starts with its dot, and no dot is left alone at the
+ * end of a line. A fact wider than the whole line (a long root cause) shrinks and wraps inside itself instead. A flex
+ * row drops a bare space, so the space after the dot is an item of its own.
  */
 function Fact({ children }: { children: ReactNode }) {
   return (
     <>
       {' '}
-      <span className="inline-block max-w-full">
-        <span aria-hidden="true">·</span>{' '}{children}
+      <span className="inline-flex max-w-full items-baseline whitespace-nowrap">
+        <span aria-hidden="true">·</span>
+        <span className="whitespace-pre"> </span>
+        {children}
       </span>
     </>
   )
@@ -444,7 +450,7 @@ function TraceRows({ traces }: { traces: TraceSummary[] }) {
                   </div>
                   <div className="text-xs text-text-3">
                     <StatusBadge variant={hasError ? 'error' : 'success'} label={hasError ? 'ERROR' : 'OK'} />
-                    {hasError && rootCause && <Fact><RootCauseBadge service={rootCause} /></Fact>}
+                    {hasError && rootCause && <Fact><RootCauseBadge service={rootCause} wraps /></Fact>}
                     <Fact>{trace.span_count} span{trace.span_count !== 1 ? 's' : ''}</Fact>
                     {trace.start_time && <Fact>{timeAgo(trace.start_time)}</Fact>}
                   </div>

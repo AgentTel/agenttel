@@ -542,21 +542,34 @@ describe('Traces on a phone: under sm (640 px) each trace is a stacked row', () 
     expect(unread(lines(error!)[2]!)).toBe(`ERROR  accounts  4 spans  ${errorAgo}`)
   })
 
-  it('keeps each fact on line 3 whole, with its dot, so a wrapped line breaks between facts', async () => {
+  // UX (the approved design's screenshot review): at 320 px a root cause wider than the line left its dot alone at
+  // the end of the line above. Each dot and the part after it are one group that never wraps, and the badge shrinks
+  // and wraps inside that group, so a wrapped line starts with its dot and no dot stands alone.
+  it('keeps each dot on line 3 in a group with the part after it that never wraps, so a wrapped line starts with its dot', async () => {
     renderAt('/traces')
     const [ok, error] = await rowLinks()
-    // Each dot and the fact after it are one inline block, side by side in line 3
-    const facts = (line: HTMLElement) =>
+    const groups = (line: HTMLElement) =>
       Array.from(line.querySelectorAll('[aria-hidden="true"]'))
         .filter(el => el.textContent === '·')
         .map(dot => {
-          const fact = dot.parentElement!
-          expect(fact.parentElement).toBe(line)
-          expect(fact).toHaveClass('inline-block', 'max-w-full')
-          return fact.textContent
+          const group = dot.parentElement!
+          expect(group.parentElement).toBe(line)
+          // One flex row that doesn't wrap, no wider than the line: the dot first, then the part
+          expect(group).toHaveClass('inline-flex', 'max-w-full', 'whitespace-nowrap')
+          expect(group).not.toHaveClass('flex-wrap')
+          expect(group.firstElementChild).toBe(dot)
+          // A flex row drops a bare space, so the space after the dot is an item of its own that keeps it
+          const space = dot.nextElementSibling!
+          expect(space.textContent).toBe(' ')
+          expect(space).toHaveClass('whitespace-pre')
+          return group.textContent
         })
-    expect(facts(lines(ok!)[2]!)).toEqual(['· 2 spans', `· ${timeAgo(OK_TRACE.start_time)}`])
-    expect(facts(lines(error!)[2]!)).toEqual(['· accounts', '· 4 spans', `· ${timeAgo(ERROR_TRACE.start_time)}`])
+    expect(groups(lines(ok!)[2]!)).toEqual(['· 2 spans', `· ${timeAgo(OK_TRACE.start_time)}`])
+    expect(groups(lines(error!)[2]!)).toEqual(['· accounts', '· 4 spans', `· ${timeAgo(ERROR_TRACE.start_time)}`])
+    // The root cause badge may shrink below its words' width in its group, and wraps inside itself
+    const badge = within(lines(error!)[2]!).getByText('accounts')
+    expect(badge.parentElement!.firstElementChild!.textContent).toBe('·')
+    expect(badge).toHaveClass('min-w-0', 'whitespace-normal')
   })
 
   it('has no column headers, and no table', async () => {
@@ -633,6 +646,11 @@ describe('Traces from sm (640 px) up: the table, as it was', () => {
     ])
     expect(within(table).queryAllByRole('link')).toHaveLength(0)
     expect(screen.queryByRole('list')).toBeNull()
+    // The root cause badge in its own column, as it was: none of a stacked row's shrinking and wrapping
+    const rootCause = within(body[1]!).getAllByRole('cell')[5]!.firstElementChild!
+    expect(rootCause).toHaveTextContent(/^accounts$/)
+    expect(rootCause).not.toHaveClass('min-w-0')
+    expect(rootCause).not.toHaveClass('whitespace-normal')
   })
 
   it('still opens a row from the table with the arrows and Enter, or a click', async () => {
