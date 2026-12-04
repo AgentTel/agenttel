@@ -419,7 +419,8 @@ class TelemetryStore(ABC):
 
     @abstractmethod
     async def apply_retention(self, retention: RetentionSettings) -> None:
-        """Remove telemetry older than the retention settings."""
+        """Remove telemetry older than the retention settings, whenever it was written; a setting of 0
+        or less keeps what it covers forever (``kept_from``)."""
 
     @abstractmethod
     async def delete_tenant(self, tenant_id: str) -> None:

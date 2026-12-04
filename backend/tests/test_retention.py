@@ -286,6 +286,22 @@ async def test_telemetry_retention_stays_the_operators_whatever_a_plugin_says(se
     assert await store.get_trace(tenant_id, gone.trace_id) == []
 
 
+@pytest.mark.parametrize("value", [0, -1])
+async def test_zero_keeps_telemetry_forever_too(setup_storage, core_only, value):
+    """The same settings at 0 keep telemetry forever, as they keep the control-plane rows: a pass
+    removes no span, metric point or log, whatever its age."""
+    for setting in ("retention_raw_days", "retention_event_days", "retention_rollup_days"):
+        core_only.setattr(settings, setting, value)
+    store, tenant_id = MemoryTelemetryStore(), await _tenant()
+    span = _span(datetime.now(timezone.utc) - timedelta(days=4000))
+    await store.write_spans(tenant_id, [span])
+
+    await _full_pass(store)
+
+    assert len(await store.get_trace(tenant_id, span.trace_id)) == 1
+    assert await store.span_retention_horizon() is None
+
+
 async def test_a_plugin_sets_limits_per_tenant_and_a_failure_deletes_nothing(setup_storage, core_only):
     short, broken, other = await _tenant(), await _tenant(), await _tenant()
 

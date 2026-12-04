@@ -55,6 +55,7 @@ from agenttel_server.models.telemetry_store import (
     StoreHealth,
     TraceQuery,
     TraceSummary,
+    kept_from,
 )
 from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
 from agenttel_server.platform.telemetry_store.base import (
@@ -410,7 +411,7 @@ class PostgresTelemetryStore(TelemetryStore):
         # The PostgresStorage whose pool this store uses (set up and closed by it).
         self._storage = storage_backend
         self._build_index = build_index
-        # Raw spans older than this are deleted by retention; None while nothing deletes them.
+        # Raw spans older than this are deleted by retention; None, 0 or less while nothing deletes them.
         self._retention_days = retention_days
         self._index_task: asyncio.Task | None = None
 
@@ -423,7 +424,7 @@ class PostgresTelemetryStore(TelemetryStore):
         store, which keeps where its pass cut, starts at the next minute (docs/architecture/storage.md)."""
         if self._retention_days is None:
             return None
-        return now - timedelta(days=self._retention_days)
+        return kept_from(self._retention_days, now)
 
     def _held_from(self, resolution: timedelta, now: datetime) -> datetime | None:
         """The first whole bucket of ``resolution`` after the horizon as of ``now``, the read's: one the horizon
@@ -1225,12 +1226,14 @@ class PostgresTelemetryStore(TelemetryStore):
     async def apply_retention(self, retention: RetentionSettings) -> None:
         now = datetime.now(timezone.utc)
         self._retention_days = retention.raw_days
-        raw_cutoff = _iso(now - timedelta(days=retention.raw_days))
-        log_cutoff = _iso(now - timedelta(days=retention.log_days))
-        for table, cutoff in (
-            ("spans", raw_cutoff), ("metrics_timeseries", raw_cutoff), ("telemetry_events", log_cutoff),
+        for table, days in (
+            ("spans", retention.raw_days), ("metrics_timeseries", retention.raw_days),
+            ("telemetry_events", retention.log_days),
         ):
-            deleted = await self._delete_before(table, cutoff)
+            cutoff = kept_from(days, now)
+            if cutoff is None:
+                continue  # kept forever
+            deleted = await self._delete_before(table, _iso(cutoff))
             if deleted:
                 logger.info("Retention removed %d rows from %s", deleted, table)
 

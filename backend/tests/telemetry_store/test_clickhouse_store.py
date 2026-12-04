@@ -22,6 +22,7 @@ from agenttel_server.models.service import (
     is_entry_span,
 )
 from agenttel_server.models.telemetry_store import (
+    LogRecord,
     MetricPoint,
     OperationKey,
     RetentionSettings,
@@ -791,6 +792,31 @@ async def test_reads_hide_data_past_retention_that_its_day_still_keeps_on_disk(_
     finally:
         await admin.close()
         await clickhouse_store.apply_retention(RetentionSettings())
+
+
+@pytest.mark.parametrize("days", [0, 1])
+async def test_zero_days_keeps_every_day_on_disk_and_one_keeps_a_day(_clickhouse, _pg_storage, days):
+    """A setting of 0 keeps its tables forever, as it does the control-plane tables the same settings
+    cover: the run drops none of their days, and op_latest loses its TTL. 1 drops every day that ended
+    more than a day ago."""
+    store, database = await _own_store(_clickhouse, _pg_storage, f"days{days}")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, fresh = now - timedelta(days=20), now - timedelta(minutes=5)
+    tables = ("spans", "metric_points", "logs", "sli_minute")
+    try:
+        for when in (old, fresh):
+            await store.write_spans(tenant, [_span("svc", "op", when)])
+            await store.write_metric_points(tenant, [_point(when, 1.0)])
+            await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log")])
+        await store.apply_retention(RetentionSettings(raw_days=days, log_days=days, minute_rollup_days=days))
+
+        on_disk = await _days_on_disk(_clickhouse, database, tables)
+        old_day, fresh_day = old.strftime("%Y%m%d"), fresh.strftime("%Y%m%d")
+        assert {table: old_day in held for table, held in on_disk.items()} == dict.fromkeys(tables, days == 0)
+        assert all(fresh_day in held for held in on_disk.values()), on_disk
+        assert (await _ttl_days(_clickhouse, database)).get("op_latest") == (None if days == 0 else days)
+    finally:
+        await _drop_database(_clickhouse, store, database)
 
 
 # --- isolation: the mutation probe ------------------------------------------------

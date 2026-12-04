@@ -276,12 +276,24 @@ class OperationActivity(BaseModel):
 
 
 class RetentionSettings(BaseModel):
-    """How long each kind of telemetry is kept."""
+    """How long each kind of telemetry is kept, in days; 0 or less keeps it forever (``kept_from``)."""
 
     raw_days: int = 30  # spans and metric points
     log_days: int = 30
     minute_rollup_days: int = 90
     hourly_rollup_days: int = 395
+
+
+def kept_from(days: int, now: datetime) -> datetime | None:
+    """The oldest time a retention of ``days`` keeps as of ``now``: everything older goes. None keeps
+    everything: 0 or less, as for the control-plane tables the same settings cover, or a setting
+    reaching back before any date."""
+    if days <= 0:
+        return None
+    try:
+        return now - timedelta(days=days)
+    except OverflowError:
+        return None
 
 
 class StoreHealth(BaseModel):

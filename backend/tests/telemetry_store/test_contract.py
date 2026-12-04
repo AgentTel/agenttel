@@ -2166,6 +2166,41 @@ async def test_retention_removes_what_expired(store):
     assert [r.body for r in await store.search_logs(tenant, LogQuery())] == ["fresh"]
 
 
+@pytest.mark.parametrize("days", [0, 1])
+async def test_zero_days_keeps_telemetry_forever_and_one_keeps_a_day(store, days):
+    """A setting of 0 keeps what it covers forever, as it does for the control-plane tables the same
+    settings cover: nothing is removed, and every read reaches back to it. 1 keeps a day."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, fresh = now - timedelta(days=40), now - timedelta(minutes=10)  # fresh: inside the default last hour
+    spans = {when: _span("svc", "op", when) for when in (old, fresh)}
+    await store.write_spans(tenant, list(spans.values()))
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=1.0)
+        for when in (old, fresh)
+    ])
+    await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log") for when in (old, fresh)])
+    await store.apply_retention(RetentionSettings(
+        raw_days=days, log_days=days, minute_rollup_days=days, hourly_rollup_days=days,
+    ))
+
+    kept = 1 if days == 0 else 0  # of the 40-day-old span, point and log
+    around_old = {"service_name": "svc", "start": old - timedelta(days=1), "end": old + timedelta(days=1)}
+    assert len(await store.get_trace(tenant, spans[old].trace_id)) == kept
+    assert len(await store.get_trace(tenant, spans[fresh].trace_id)) == 1
+    assert len(await store.find_spans(tenant, SpanQuery(**around_old), now=now)) == kept
+    assert len(await store.search_logs(tenant, LogQuery(**around_old))) == kept
+    assert len(await store.search_logs(tenant, LogQuery(service_name="svc"))) == 1
+    points = await store.metric_series(tenant, "svc", "op", "m", old - HOUR, old + HOUR, HOUR, now=now)
+    assert sum(bucket.count for bucket in points) == kept
+    window = (await store.sli_window(tenant, [OperationKey("svc", "op")], old - HOUR, old + HOUR, now=now))
+    assert window[OperationKey("svc", "op")].total == kept
+    for horizon in (await store.span_retention_horizon(now=now), await store.sli_retention_horizon(now=now)):
+        if days == 0:
+            assert horizon is None
+        else:  # the memory store's is where its pass cut, a moment after the test's now
+            assert now - timedelta(days=1) <= horizon < now - timedelta(days=1) + MINUTE
+
+
 async def test_delete_tenant_removes_only_that_tenant(store):
     tenant_a, tenant_b, base = _tenant(), _tenant(), _base()
     span_a, span_b = _span("svc", "op", base), _span("svc", "op", base)

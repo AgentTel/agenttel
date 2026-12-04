@@ -27,7 +27,7 @@ every 24 hours after that, and removes what's older than these settings:
 | `RETENTION_EVENT_DAYS` | 30 days | Logs and notification history |
 | `RETENTION_AUDIT_DAYS` | 365 days | The audit log |
 
-For health scores, notification history and the audit log, 0 keeps rows forever. Two things have their
+A setting of 0 keeps what it covers forever, telemetry included. Two things have their
 own period: hourly rollups are kept for 395 days, and database dumps in `./backups` are deleted after
 7 days while the backup service runs, with the newest always kept.
 

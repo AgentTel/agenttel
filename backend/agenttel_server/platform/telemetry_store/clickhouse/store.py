@@ -59,6 +59,7 @@ from agenttel_server.models.telemetry_store import (
     StoreHealth,
     TraceQuery,
     TraceSummary,
+    kept_from,
 )
 from agenttel_server.platform.telemetry_store.attributes import join_typed, read_back, split_typed
 from agenttel_server.platform.telemetry_store.base import (
@@ -169,10 +170,13 @@ _UNAVAILABLE_CODES = {
     516,  # AUTHENTICATION_FAILED (users not created yet)
 }
 # TTLs by table: (expression template, which retention setting). Only tables the retention run
-# can't drop by partition; a change is applied to their existing rows too.
+# can't drop by partition; a change is applied to their existing rows too, and a setting of 0 or
+# less, which keeps rows forever, removes the TTL.
 _TTLS = {
     "op_latest": ("toDateTime(last_seen) + INTERVAL {days} DAY", "raw_days"),
 }
+# The oldest time a read of a table kept forever starts from.
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _partition_end(partition_id: str) -> datetime | None:
@@ -186,6 +190,17 @@ def _partition_end(partition_id: str) -> datetime | None:
     except ValueError:
         return None
     return (month + timedelta(days=32)).replace(day=1)
+
+
+def _minute_horizon(days: int) -> timedelta:
+    """How far back minutes are read from a table kept ``days``: MINUTE_HORIZON, or less where it keeps
+    less (0 or less keeps it forever)."""
+    return timedelta(days=days) if 0 < days < MINUTE_HORIZON.days else MINUTE_HORIZON
+
+
+def _held(start: datetime, held_from: datetime | None, end: datetime) -> datetime:
+    """Where a read of [start, end) starts counting: no earlier than ``held_from`` (None: all of it is held)."""
+    return min(max(start, held_from), end) if held_from is not None else min(start, end)
 
 
 def _ts(value: datetime) -> str:
@@ -478,24 +493,27 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return self._started_at
 
     @staticmethod
-    def _horizon(days: int, now: datetime) -> datetime:
-        return now - timedelta(days=days)
+    def _horizon(days: int, now: datetime) -> datetime | None:
+        """The oldest time a table kept ``days`` holds as of ``now``; None while it keeps everything."""
+        return kept_from(days, now)
 
     def _sli_minute_horizon(self) -> timedelta:
-        return min(MINUTE_HORIZON, timedelta(days=self._retention.minute_rollup_days))
+        return _minute_horizon(self._retention.minute_rollup_days)
 
-    def _sli_horizon(self, resolution: timedelta, now: datetime) -> datetime:
+    def _sli_horizon(self, resolution: timedelta, now: datetime) -> datetime | None:
         """The oldest time the rollup a resolution reads still keeps, as of the read's ``now``."""
         return self._horizon(
             self._retention.minute_rollup_days if resolution == MINUTE else self._retention.hourly_rollup_days, now,
         )
 
-    def _sli_held_from(self, resolution: timedelta, now: datetime) -> datetime:
+    def _sli_held_from(self, resolution: timedelta, now: datetime) -> datetime | None:
         """The first whole bucket that rollup still keeps as of ``now``: where a series at it starts counting."""
-        return ceil_to(self._sli_horizon(resolution, now), resolution)
+        horizon = self._sli_horizon(resolution, now)
+        return ceil_to(horizon, resolution) if horizon is not None else None
 
-    def _span_horizon(self, now: datetime) -> datetime:
-        """The oldest span time the raw spans' TTL keeps as of ``now``."""
+    def _span_horizon(self, now: datetime) -> datetime | None:
+        """The oldest span time raw retention keeps as of ``now``: the retention run drops the days before
+        it, and reads never return what's left of the day it falls in."""
         return self._horizon(self._retention.raw_days, now)
 
     # -- writes ------------------------------------------------------------------------
@@ -587,7 +605,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while their partition is still on disk: the
         # retention run drops sli_minute a whole day and sli_hour a whole month at a time.
-        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
+        held = _held(plan.start, self._sli_held_from(plan.resolution, now), plan.end)
         counts_only = not (with_p50 or with_latency or with_p99)
         rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
             "tenant_id": tenant_id,
@@ -623,7 +641,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
         # The rule first: the query ranks and counts by it. Held as _series holds a series.
         rule = ALL_SPANS if all_spans else await self._entry_rule(tenant_id, [key], now)
-        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
+        held = _held(plan.start, self._sli_held_from(plan.resolution, now), plan.end)
         params: dict[str, Any] = {
             "tenant_id": tenant_id,
             "service": key.service_name,
@@ -731,7 +749,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         plan = plan_series(start, end, step, now=now, minute_horizon=self._sli_minute_horizon())
         if not keys:
             return {}
-        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
+        held = _held(plan.start, self._sli_held_from(plan.resolution, now), plan.end)
         rows = await self._query(queries.SLI_LAST[plan.resolution], {
             "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
         }, settings=SLI_SETTINGS)
@@ -749,8 +767,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
             return {}
         start, end, now = to_utc(start), to_utc(end), present(now)
         params = {"tenant_id": tenant_id, **_key_params(keys), "end": _ts(end)}
+        hours_held = self._sli_held_from(HOUR, now)
         rows = await self._query(queries.SLI_FIRST[HOUR], {
-            **params, "start": _ts(max(floor_to(start, HOUR), self._sli_held_from(HOUR, now))),
+            **params, "start": _ts(max(floor_to(start, HOUR), hours_held) if hours_held else floor_to(start, HOUR)),
         }, settings=SLI_SETTINGS)
         firsts, others = _times(rows)
         recent = [
@@ -759,7 +778,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         ]
         soonest = min((first for part in recent for first in part.values()), default=None)
         minutes_held = self._sli_held_from(MINUTE, now)
-        if soonest is not None and soonest >= minutes_held:
+        if soonest is not None and (minutes_held is None or soonest >= minutes_held):
             rows = await self._query(
                 queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))}, settings=SLI_SETTINGS,
             )
@@ -775,7 +794,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def history_start(self, tenant_id: str, *, now: datetime | None = None) -> datetime | None:
         rows = await self._query(queries.HISTORY_START, {
             "tenant_id": tenant_id,
-            "horizon": _ts(self._sli_horizon(HOUR, present(now))),
+            "horizon": _ts(self._sli_horizon(HOUR, present(now)) or _EPOCH),
         }, settings=SLI_SETTINGS)
         oldest = rows[0][0] if rows else None
         if oldest is None:
@@ -789,7 +808,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
         rows = await self._query(queries.GET_TRACE, {
             "tenant_id": tenant_id, "trace_id": trace_id,
-            "horizon": _ts(self._span_horizon(present(None))),
+            "horizon": _ts(self._span_horizon(present(None)) or _EPOCH),
         })
         return [_span_from_row(row) for row in rows]
 
@@ -797,7 +816,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         check_limit(query.limit, MAX_TRACES)
         now = present(None)
         start, end = lookup_window(query.start, query.end, now=now)
-        start = max(start, self._span_horizon(now))
+        start = _held(start, self._span_horizon(now), end)
         if start >= end:
             return []
         window = {"tenant_id": tenant_id, "start": _ts(start), "end": _ts(end)}
@@ -820,11 +839,11 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return summaries[: query.limit]
 
     def _span_window(self, query: SpanQuery, now: datetime | None) -> tuple[datetime, datetime] | None:
-        """A raw-span lookup's [start, end) as of the caller's now, from the TTL's horizon on; None when
-        nothing of it is held."""
+        """A raw-span lookup's [start, end) as of the caller's now, from the raw retention's horizon on; None
+        when nothing of it is held."""
         now = present(now)
         start, end = lookup_window(query.start, query.end, now=now)
-        start = max(start, self._span_horizon(now))
+        start = _held(start, self._span_horizon(now), end)
         return (start, end) if start < end else None
 
     async def find_spans(
@@ -899,7 +918,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         check_limit(query.limit, MAX_LOGS)
         now = present(None)
         start, end = lookup_window(query.start, query.end, now=now)
-        start = max(start, self._horizon(self._retention.log_days, now))
+        start = _held(start, self._horizon(self._retention.log_days, now), end)
         if start >= end:
             return []
         rows = await self._query(queries.SEARCH_LOGS, {
@@ -925,11 +944,10 @@ class ClickHouseTelemetryStore(TelemetryStore):
     ) -> list[MetricBucket]:
         # Minute buckets read raw points, kept for raw_days; hourly ones the hourly rollup.
         now = present(now)
-        plan = plan_series(
-            start, end, step, now=now, minute_horizon=min(MINUTE_HORIZON, timedelta(days=self._retention.raw_days)),
-        )
+        plan = plan_series(start, end, step, now=now, minute_horizon=_minute_horizon(self._retention.raw_days))
         days = self._retention.raw_days if plan.resolution == MINUTE else self._retention.hourly_rollup_days
-        held = min(max(plan.start, ceil_to(self._horizon(days, now), plan.resolution)), plan.end)
+        horizon = self._horizon(days, now)
+        held = _held(plan.start, ceil_to(horizon, plan.resolution) if horizon else None, plan.end)
         rows = await self._query(queries.METRIC_SERIES[plan.resolution], {
             "tenant_id": tenant_id, "service": service_name, "metric": metric_name,
             "operation": operation_name, "start": _ts(held), "end": _ts(plan.end),
@@ -1005,24 +1023,36 @@ class ClickHouseTelemetryStore(TelemetryStore):
 
     async def apply_retention(self, retention: RetentionSettings) -> None:
         """Reads follow the new retention at once. On the worker, the run drops every partition
-        that ends before its table's cutoff, and op_latest's TTL follows raw_days."""
+        that ends before its table's cutoff, and op_latest's TTL follows raw_days; a setting of 0 or
+        less keeps its tables forever (kept_from)."""
         self._retention = retention
         if self._admin is None:
             return  # only the worker removes data; other roles just read with the new horizon
-        await self._drop_expired_partitions(retention, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        await self._drop_expired_partitions(retention, now)
+        await self._apply_ttls(retention, now)
+
+    async def _apply_ttls(self, retention: RetentionSettings, now: datetime) -> None:
+        """Each _TTLS table's TTL set from its setting, or removed where that keeps it forever."""
         if self._applied_ttls is None:
             self._applied_ttls = await self._current_ttls()
         for table, (expression, setting) in _TTLS.items():
             days = int(getattr(retention, setting))
-            if self._applied_ttls.get(table) == days:
+            kept = days if kept_from(days, now) is not None else None  # None: no TTL, kept forever
+            if self._applied_ttls.get(table) == kept:
                 continue
-            # Applied to the rows already there too (a rewrite of a table of one row per key).
-            await self._admin_command(
-                f"ALTER TABLE {self._database}.{table} MODIFY TTL {expression.format(days=days)} "
-                "SETTINGS materialize_ttl_after_modify = 1",
-            )
-            self._applied_ttls[table] = days
-            logger.info("ClickHouse %s TTL set to %d days", table, days)
+            if kept is None:
+                change = "REMOVE TTL"
+            else:
+                # Applied to the rows already there too (a rewrite of a table of one row per key).
+                change = f"MODIFY TTL {expression.format(days=kept)} SETTINGS materialize_ttl_after_modify = 1"
+            await self._admin_command(f"ALTER TABLE {self._database}.{table} {change}")
+            if kept is None:
+                self._applied_ttls.pop(table, None)
+                logger.info("ClickHouse %s TTL removed: kept forever", table)
+            else:
+                self._applied_ttls[table] = kept
+                logger.info("ClickHouse %s TTL set to %d days", table, kept)
 
     async def _drop_expired_partitions(self, retention: RetentionSettings, now: datetime) -> None:
         """Drop each partition that ends before now less its table's setting: every row in it is
@@ -1039,7 +1069,8 @@ class ClickHouseTelemetryStore(TelemetryStore):
             if end is None:
                 logger.warning("ClickHouse %s has a partition %r that isn't a day or a month; kept", table, partition_id)
                 continue
-            if end > now - timedelta(days=int(getattr(retention, PARTITION_EXPIRY[table]))):
+            cutoff = kept_from(int(getattr(retention, PARTITION_EXPIRY[table])), now)
+            if cutoff is None or end > cutoff:
                 continue
             await self._admin_command(
                 f"ALTER TABLE {self._database}.{identifier(table)} DROP PARTITION ID '{partition_id}' "

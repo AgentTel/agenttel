@@ -5,18 +5,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict
 
 from agenttel_server.config import settings
-from agenttel_server.models.telemetry_store import RetentionSettings
+from agenttel_server.models.telemetry_store import RetentionSettings, kept_from
 
 logger = logging.getLogger(__name__)
 
 
 class ControlPlaneRetention(BaseModel):
-    """Days each control-plane table keeps its rows. 0 or less keeps them forever."""
+    """Days each control-plane table keeps its rows. 0 or less keeps them forever, as for telemetry."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -42,6 +42,8 @@ class RetentionPolicy:
                   │   settings, unless a plugin sets a tenant's limits
                   └─▶ telemetry_store.apply_retention() once (spans, logs, points):
                       the install's settings, always
+
+    A setting of 0 or less keeps what it covers forever, in both.
     """
 
     def __init__(self) -> None:
@@ -68,7 +70,7 @@ class RetentionPolicy:
         before it. None while it keeps them forever. So a drill-down into an old bucket can say its
         "What the agents did" is empty because the log no longer reaches it, not because they did nothing."""
         days = (await self.limits(tenant_id)).audit_entries_days
-        return now - timedelta(days=days) if days > 0 else None
+        return kept_from(days, now)
 
     @property
     def metrics_timeseries_days(self) -> int:
@@ -122,11 +124,12 @@ class RetentionPolicy:
         ]
 
         for table, column, days in cleanup_rules:
-            if days <= 0:
+            kept = kept_from(days, now)
+            if kept is None:  # kept forever
                 results[table] = 0
                 continue
             try:
-                cutoff = (now - timedelta(days=days)).isoformat()
+                cutoff = kept.isoformat()
                 if tenant_id is not None:
                     cursor = await db.execute(
                         f"DELETE FROM {table} WHERE {column} < ? AND tenant_id = ?",
