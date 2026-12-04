@@ -17,7 +17,9 @@ export const FOCUS_VISIBLE = `:focus-visible, [${RING_ATTRIBUTE}]`
  * focusVisible. A browser that doesn't know that option never reads it (a WebIDL dictionary reads only the members it
  * defines), and there the element carries RING_ATTRIBUTE instead, from just before it takes focus (so its own focus
  * handlers see the ring, as a chart reading out its bucket does) until focus leaves it or a pointer next goes down.
- * Left out, the browser decides, as for any focus a script moves.
+ * Left out, the browser decides, as for any focus a script moves. So it does with `ring` false on a field a person types
+ * into, as focus there after a pointer shows the ring: browsers show such a field's ring however focus came to it
+ * (Selectors 4's heuristics for :focus-visible: an element that takes keyboard input always matches it when focused).
  *
  * `preventScroll` is focus()'s: true, nothing scrolls to bring the element into view, as a dialog gives focus back as
  * it closes (HTML's dialog close steps: "the viewport should not be scrolled").
@@ -28,7 +30,7 @@ export function takesFocus(
   { preventScroll = false }: { preventScroll?: boolean } = {},
 ): boolean {
   if (!el?.isConnected) return false
-  if (ring === undefined) {
+  if (ring === undefined || (!ring && takesTyping(el))) {
     el.focus({ preventScroll })
     return document.activeElement === el
   }
@@ -45,6 +47,14 @@ export function takesFocus(
   if (ring && (known || !took)) el.removeAttribute(RING_ATTRIBUTE)
   else if (ring) keepRingWhileFocused(el)
   return took
+}
+
+/** The input types that are text fields, a person typing into them. */
+const TYPED = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number'])
+
+/** A field a person types into: a text field, a textarea, or anything contenteditable. */
+function takesTyping(el: HTMLElement): boolean {
+  return el.isContentEditable || el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && TYPED.has(el.type))
 }
 
 /** The attribute stays until focus leaves the element, or until a pointer goes down anywhere: the input is a pointer's then. */

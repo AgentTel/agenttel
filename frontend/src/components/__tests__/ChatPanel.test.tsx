@@ -1316,6 +1316,21 @@ describe('ChatPanel, closed: the focus ring where focus goes back', () => {
     },
   )
 
+  // A field a person types into shows its ring however focus comes to it, as browsers always draw it there
+  it.each(closers)("by %s, focus goes back to a search field that opened it with its ring: asked for after a key, the browser's own after a pointer", async (_, key, close) => {
+    const user = setupUser()
+    renderApp({ children: <input type="search" aria-label="Search traces" /> })
+    const field = screen.getByRole('searchbox', { name: 'Search traces' })
+    await user.click(field)
+    await user.keyboard(SHORTCUT)
+    expect(box()).toHaveFocus()
+    asked.clear()
+    await close(user)
+    expect(field).toHaveFocus()
+    expect(asked.has(field)).toBe(true)
+    expect(asked.get(field)).toBe(key ? true : undefined)
+  })
+
   it("where the browser doesn't know focusVisible, draws the ring by the attribute its own ring rule matches, after a key only", async () => {
     vi.mocked(HTMLElement.prototype.focus).mockRestore()
     focusAsBrowsersDo()

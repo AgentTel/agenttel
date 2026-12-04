@@ -58,6 +58,33 @@ describe('takesFocus', () => {
     expect(el).not.toHaveAttribute(RING_ATTRIBUTE)
   })
 
+  // Browsers show the ring of a field a person types into however focus came, a pointer's way too
+  it.each([
+    ['a text field', () => Object.assign(document.createElement('input'), { type: 'search' })],
+    ['a textarea', () => document.createElement('textarea')],
+    // jsdom has no isContentEditable of its own: as a browser reports it
+    ['anything contenteditable', () => Object.defineProperty(Object.assign(document.createElement('div'), { tabIndex: 0 }), 'isContentEditable', { value: true })],
+  ])('leaves the ring of %s to the browser after a pointer, which shows it; after a key, asks for it', (_, make) => {
+    const seen = knowsFocusVisible()
+    const el = make()
+    document.body.append(el)
+    expect(takesFocus(el, false)).toBe(true)
+    expect(el).toHaveFocus()
+    expect(takesFocus(el, true)).toBe(true)
+    expect(seen).toEqual([undefined, true])
+  })
+
+  it.each([
+    ['a checkbox', () => Object.assign(document.createElement('input'), { type: 'checkbox' })],
+    ['a link', () => Object.assign(document.createElement('a'), { href: '#' })],
+  ])("asks for no ring on %s after a pointer: it isn't typed into", (_, make) => {
+    const seen = knowsFocusVisible()
+    const el = make()
+    document.body.append(el)
+    expect(takesFocus(el, false)).toBe(true)
+    expect(seen).toEqual([false])
+  })
+
   it.each([
     ["left to the browser's rule", undefined],
     ['shown', true],

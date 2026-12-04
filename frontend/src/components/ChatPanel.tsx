@@ -106,11 +106,12 @@ export function ChatPanel({
   // Otherwise it goes to the page body.
   // The opener is the control that opened it when that says so (the sidebar's Ask Agent), and otherwise what has focus
   // as it opens. Wherever it goes, it shows its focus ring when the close came from a key (Escape, Ctrl+Shift+C, Enter
-  // or Space on the X), and none when it came from a pointer (a click or a tap on the X), all through takesFocus. Left
-  // to the browser, the ring of focus a script moves is left out after some key closes: in Chromium and WebKit after
-  // Ctrl+Shift+C (a key pressed with Ctrl isn't keyboard use to them) when a pointer put focus on a control in the chat
-  // (the X) or a script did (a suggested question clicked), though not after a click in the box focused already; in
-  // Firefox after Ctrl+Shift+C, and after some Escapes that follow a pointer's use
+  // or Space on the X), and none when it came from a pointer (a click or a tap on the X), all through takesFocus; a
+  // field a person types into (a page's search field that opened it) shows its own all the same, as browsers always
+  // draw it there. Left to the browser, the ring of focus a script moves is left out after some key closes: in Chromium
+  // and WebKit after Ctrl+Shift+C (a key pressed with Ctrl isn't keyboard use to them) when a pointer put focus on a
+  // control in the chat (the X) or a script did (a suggested question clicked), though not after a click in the box
+  // focused already; in Firefox after Ctrl+Shift+C, and after some Escapes that follow a pointer's use
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) return
