@@ -20,7 +20,7 @@ import { LlmSection } from './settings/LlmSection'
 import { NotificationsSection } from './settings/NotificationsSection'
 import { PoliciesSection } from './settings/PoliciesSection'
 import { MAX_RECIPIENTS, recipientsFrom, refusalText, sendOutcome } from './settings/digestSend'
-import { Button, toastRefused } from '@/ui'
+import { Button, PageHeading, toastRefused } from '@/ui'
 
 // Their own chunks: Settings opens on General, not on the usage charts.
 const ConnectApp = lazy(() => import('./settings/ConnectApp').then(m => ({ default: m.ConnectApp })))
@@ -68,7 +68,7 @@ export function Settings() {
     <div className="flex flex-col gap-4 sm:flex-row sm:gap-8">
       <SettingsNav entries={settingsNav(sections, extensions.navItems)} current={current.id} />
       <div className="min-w-0 flex-1 space-y-4">
-        <h1 className="text-lg font-semibold text-text">{current.label}</h1>
+        <PageHeading text={current.label} className="text-lg font-semibold text-text" />
         <Suspense fallback={<SmallSpinner />}>{content()}</Suspense>
       </div>
     </div>

@@ -13,7 +13,7 @@ import { useFirstRun } from '../hooks/useFirstRun'
 import { useHealthScores } from '../hooks/useMetrics'
 import { useServices } from '../hooks/useServices'
 import { cn } from '../lib/utils'
-import { Banner, Button } from '../ui'
+import { Banner, Button, PageHeading } from '../ui'
 
 /** Agents in their registered order (SLO first), then any the registry doesn't know. */
 function byOrder(agents: AgentInfo[]): AgentInfo[] {
@@ -44,7 +44,7 @@ export function AgentHome() {
 
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="sr-only">Home</h1>
+      <PageHeading text="Home" className="sr-only" />
       {failed && (
         <Banner
           tone="warn"

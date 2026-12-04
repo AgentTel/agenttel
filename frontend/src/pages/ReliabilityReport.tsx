@@ -19,6 +19,7 @@ import {
   DataTable,
   DayStrip,
   EmptyState,
+  PageHeading,
   Pill,
   SectionHeader,
   StatusPill,
@@ -326,7 +327,7 @@ function Header({ title, utc, coverage, actions }: {
   return (
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h1 className="text-xl font-semibold tracking-[-0.01em] text-text">Reliability report</h1>
+        <PageHeading text="Reliability report" className="text-xl font-semibold tracking-[-0.01em] text-text" />
         <p className="mt-0.5 text-[13px] text-text-2">
           {title}
           {utc && <span className="text-text-3"> · UTC</span>}

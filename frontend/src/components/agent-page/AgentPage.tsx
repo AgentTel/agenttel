@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
 import { EmptyState } from '@/ui/EmptyState'
+import { PageHeading } from '@/ui/PageHeading'
 import { Tabs, type TabItem } from '@/ui/Tabs'
 import { DecisionQueue } from '../decisions/DecisionQueue'
 import { useDecisionCount } from '../decisions/useDecisionQueue'
@@ -75,7 +76,7 @@ export function AgentPage({ agentId, description, scope, overview, asksAbout, ho
           {abbr(agent)}
         </span>
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold text-text">{agent.name}</h1>
+          <PageHeading text={agent.name} className="text-xl font-semibold text-text" />
           <p className="mt-0.5 text-[13px] text-text-2">{description ?? agent.description}</p>
         </div>
       </header>
