@@ -1667,19 +1667,20 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     })
 
     it.each([
-      ['Esc, then Ctrl+Shift+C', async (user: ReturnType<typeof userEvent.setup>) => {
+      ['Esc, then Ctrl+Shift+C', true, async (user: ReturnType<typeof userEvent.setup>) => {
         await user.keyboard('{Escape}')
         await openers['Ctrl+Shift+C']!(user)
       }],
-      ['Ctrl+Shift+C, then Esc', async (user: ReturnType<typeof userEvent.setup>) => {
+      // Esc with focus in the chat's question box is the chat's: it closes, and the key is taken
+      ['Ctrl+Shift+C, then Esc', false, async (user: ReturnType<typeof userEvent.setup>) => {
         await openers['Ctrl+Shift+C']!(user)
         await user.keyboard('{Escape}')
       }],
-      ['Close, then the sidebar’s Ask Agent', async (user: ReturnType<typeof userEvent.setup>) => {
+      ['Close, then the sidebar’s Ask Agent', true, async (user: ReturnType<typeof userEvent.setup>) => {
         await user.click(within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' }))
         await user.click(askAgent())
       }],
-    ])('%s before Back lands go back the panel’s one entry, not two', async (_, steps) => {
+    ])('%s before Back lands go back the panel’s one entry, not two', async (_, chatStays, steps) => {
       const user = userEvent.setup()
       renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
       pickWithKeys(4)
@@ -1691,7 +1692,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       expect(drillPanel()).toBeNull()
       expect(search().get('drill')).toBeNull()
       expect(path()).toBe('/slos/slo-1')
-      expect(chatOpen()).toBe(true)
+      expect(chatOpen()).toBe(chatStays)
       await act(async () => goBack())
       await landed()
       expect(path()).toBe('/slos')

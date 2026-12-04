@@ -144,6 +144,21 @@ export function ChatPanel({
     [handleSend],
   )
 
+  // Escape with focus in it closes it, as its X does, and focus goes back as it does from there; the question stays in
+  // its box. The key is marked taken (defaultPrevented), so nothing on the page acts on it too. Not during an IME's
+  // composition, whose own key it is; and not when something in it that holds Escape (a menu, a popover, a list of
+  // suggestions) took it first and marked it taken: nearer the key's target, or in the capture phase as Radix's do.
+  // This is React's onKeyDown, as the key bubbles, so both come first; the toasts' own Escape rule, with focus in them,
+  // comes before anything on the page.
+  const handlePanelKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key !== 'Escape' || !isOpen || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return
+      e.preventDefault()
+      onClose()
+    },
+    [isOpen, onClose],
+  )
+
   const handleSuggestionClick = useCallback(
     (question: string) => {
       setInput(question)
@@ -169,6 +184,7 @@ export function ChatPanel({
     <div
       ref={panelRef}
       inert={isOpen ? undefined : ''}
+      onKeyDown={handlePanelKeyDown}
       className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-40 flex flex-col
         bg-[var(--color-card-bg,#ffffff)] border-l border-[var(--color-border-primary,#e5e7eb)]
         shadow-xl transform ${slide ? 'transition-transform duration-300 ease-out' : 'transition-none'}

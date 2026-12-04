@@ -1,8 +1,11 @@
 import { useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { toast } from 'sonner'
+import { toastDone } from '@/ui/toast'
+import { Toasts } from '@/ui/Toasts'
 
 // A registry with suggestions for its own pages, as an extension declares them
 vi.mock('@extensions', () => ({
@@ -714,5 +717,144 @@ describe('ChatPanel, closed after it opened in place of another panel on the rig
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
     expect(chart()).not.toHaveFocus()
+  })
+})
+
+describe('ChatPanel, Escape', () => {
+  onFakeClock()
+  // Whether each Escape that reaches the window, past the page's own listeners, was marked taken
+  let taken: boolean[] = []
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') taken.push(e.defaultPrevented)
+  }
+  beforeEach(() => {
+    focusAsBrowsersDo()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    taken = []
+    window.addEventListener('keydown', onKeyDown)
+  })
+  afterEach(() => {
+    window.removeEventListener('keydown', onKeyDown)
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  const box = () => screen.getByRole('textbox', { name: 'Ask a question', hidden: true })
+  const isClosed = () => box().closest('[inert]') != null
+
+  it.each([
+    ['its question box', box],
+    ['its X', () => screen.getByRole('button', { name: 'Close chat panel' })],
+    ['a suggested question', () => screen.getByRole('button', { name: 'What should I focus on?' })],
+  ])('with focus in %s closes it, focus back on the control that opened it, the key marked taken; the question stays', async (_, inPanel) => {
+    const user = setupUser()
+    renderApp({ page: 'shown' })
+    const opener = screen.getByRole('button', { name: 'Ask about this page' })
+    await user.click(opener)
+    await questionBoxHasFocus()
+    await user.type(box(), 'is checkout ok?')
+    act(() => inPanel().focus())
+    await user.keyboard('{Escape}')
+    expect(isClosed()).toBe(true)
+    expect(opener).toHaveFocus()
+    expect(taken).toEqual([true])
+    // Opened again, its question is where it was
+    await user.click(opener)
+    await questionBoxHasFocus()
+    expect(box()).toHaveValue('is checkout ok?')
+  })
+
+  it.each([
+    ["the sidebar's Ask Agent", {}, () => screen.getByRole('button', { name: 'Ask Agent' })],
+    ['the menu button, below md, the sidebar button being in the closed drawer', { sidebar: { inert: true }, menu: 'shown' as const }, () => screen.getByRole('button', { name: 'Main navigation' })],
+    ['the page body, when nothing else takes focus', { sidebar: { inert: true }, menu: 'hidden' as const }, () => document.body],
+  ])('open at load, with no opener to go back to, sends focus on to %s', async (_, props, back) => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp(props)
+    await questionBoxHasFocus()
+    await user.keyboard('{Escape}')
+    expect(isClosed()).toBe(true)
+    expect(document.activeElement).toBe(back())
+    expect(taken).toEqual([true])
+  })
+
+  it.each([
+    ['composing', { isComposing: true }],
+    ["sending the IME's key code", { keyCode: 229 }],
+  ])("leaves the key to an IME that's %s: it stays open, focus and question in its box", async (_, init) => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp()
+    await questionBoxHasFocus()
+    await user.type(box(), 'is checkout ok?')
+    fireEvent.keyDown(box(), { key: 'Escape', code: 'Escape', ...init })
+    expect(isClosed()).toBe(false)
+    expect(box()).toHaveFocus()
+    expect(box()).toHaveValue('is checkout ok?')
+    expect(taken).toEqual([false])
+  })
+
+  // What holds Escape and closes first marks it taken, as Radix's menus and popovers do in the capture phase
+  const holdsEscape = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') e.preventDefault()
+  }
+  it.each([
+    ['nearer its target, as a list of suggestions would', () => box().addEventListener('keydown', holdsEscape)],
+    ['in the capture phase, as a Radix menu or popover does', () => document.addEventListener('keydown', holdsEscape, true)],
+  ])('leaves an Escape something in it took first, %s: it stays open', async (_, hold) => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp()
+    await questionBoxHasFocus()
+    hold()
+    await user.keyboard('{Escape}')
+    document.removeEventListener('keydown', holdsEscape, true)
+    box().removeEventListener('keydown', holdsEscape)
+    expect(isClosed()).toBe(false)
+    expect(box()).toHaveFocus()
+    // The next one is its own
+    await user.keyboard('{Escape}')
+    expect(isClosed()).toBe(true)
+  })
+
+  it('leaves an Escape with focus elsewhere on the page to the page: it stays open', async () => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp()
+    await questionBoxHasFocus()
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    await user.click(elsewhere)
+    await user.keyboard('{Escape}')
+    expect(isClosed()).toBe(false)
+    expect(elsewhere).toHaveFocus()
+    expect(taken).toEqual([false])
+  })
+
+  it('leaves Escape with focus in the toasts to them, as their own rule says; the next one, back in its box, closes it', async () => {
+    openAtLoad()
+    const user = setupUser()
+    render(<Toasts />)
+    renderApp({ page: 'shown' })
+    await questionBoxHasFocus()
+    act(() => {
+      toastDone('Link copied')
+    })
+    const list = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-sonner-toaster]')
+      expect(found).not.toBeNull()
+      return found as HTMLElement
+    })
+    // sonner's Alt+T puts focus on the toasts
+    await user.keyboard('{Alt>}t{/Alt}')
+    expect(list).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(isClosed()).toBe(false)
+    expect(box()).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(isClosed()).toBe(true)
+    act(() => {
+      toast.dismiss()
+    })
   })
 })
