@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -7,6 +7,7 @@ import { TimeRangeProvider } from '@/contexts/TimeRangeContext'
 import { TimeControl } from '@/ui/TimeControl'
 import { tracePollMs } from '@/hooks/useTraces'
 import { DAY, HOUR } from '@/lib/time-range'
+import { timeAgo } from '@/utils'
 import { Traces } from '../Traces'
 import { tracesLink } from '../Services'
 
@@ -408,5 +409,219 @@ describe('Traces words and durations', () => {
     refuse = 'Traces can be listed over at most 7 days.'
     renderAt('/traces?from=now-30d&to=now')
     expect(await screen.findByText('Failed to load traces')).toBeInTheDocument()
+  })
+})
+
+// jsdom has no layout: a min-width query matches as a window this wide would (test/setup.ts's rule), so a test
+// picks the side of Tailwind's sm (640 px) it reads the page from.
+function atWidth(px: number) {
+  beforeEach(() => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
+      const minWidth = /^\(min-width: (\d+)px\)$/.exec(query)
+      return {
+        matches: minWidth != null && Number(minWidth[1]) <= px,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      } as unknown as MediaQueryList
+    })
+  })
+  afterEach(() => {
+    vi.mocked(window.matchMedia).mockRestore()
+  })
+}
+
+const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString()
+const OK_TRACE = {
+  trace_id: '65d348246d507665a1b2c3d4e5f60718',
+  start_time: minutesAgo(2),
+  end_time: minutesAgo(2),
+  span_count: 2,
+  root_duration_ms: 42,
+  services: ['storefront'],
+  has_error: 0,
+  call_chain: ['storefront'],
+  root_cause_service: null,
+}
+const ERROR_TRACE = {
+  trace_id: 'eac49aa925b58734f1e2d3c4b5a69788',
+  start_time: minutesAgo(3),
+  end_time: minutesAgo(3),
+  span_count: 4,
+  root_duration_ms: 1200,
+  services: ['storefront', 'accounts'],
+  has_error: 1,
+  call_chain: ['storefront', 'accounts'],
+  root_cause_service: 'accounts',
+}
+
+describe('Traces on a phone: under sm (640 px) each trace is a stacked row', () => {
+  atWidth(390)
+  beforeEach(() => {
+    traceRows = [OK_TRACE, ERROR_TRACE]
+  })
+
+  /** The rows, each a list item holding one link. */
+  const rowLinks = async () => {
+    const list = await screen.findByRole('list')
+    // Said outright too: Safari drops a list's semantics once its bullets are styled away
+    expect(list).toHaveAttribute('role', 'list')
+    const items = within(list).getAllByRole('listitem')
+    return items.map(item => {
+      const links = within(item).getAllByRole('link')
+      expect(links).toHaveLength(1)
+      return links[0]!
+    })
+  }
+  const lines = (link: HTMLElement) => Array.from(link.children) as HTMLElement[]
+
+  it('reads trace ID and duration, then the call chain, then status, root cause (errors only), spans and time', async () => {
+    renderAt('/traces')
+    const [ok, error] = await rowLinks()
+    expect(lines(ok!)).toHaveLength(3)
+    expect(lines(error!)).toHaveLength(3)
+
+    // Line 1: the trace ID as its column has it, the duration on the right
+    const [okId, okDuration] = Array.from(lines(ok!)[0]!.children)
+    expect(okId).toHaveTextContent(/^65d348246d507665\.\.\.$/)
+    expect(okDuration).toHaveTextContent(/^42 ms$/)
+    expect(lines(error!)[0]).toHaveTextContent(/^eac49aa925b58734\.\.\.\s*1\.2 s$/)
+
+    // Line 2: the call chain
+    expect(lines(ok!)[1]).toHaveTextContent(/^storefront$/)
+    expect(lines(error!)[1]).toHaveTextContent(/^storefront\s*accounts$/)
+
+    // Line 3: status · root cause (errors only) · N spans · time ago
+    const okAgo = timeAgo(OK_TRACE.start_time)
+    const errorAgo = timeAgo(ERROR_TRACE.start_time)
+    expect(okAgo).toMatch(/ago$/)
+    expect(lines(ok!)[2]!.textContent).toBe(`OK · 2 spans · ${okAgo}`)
+    expect(lines(error!)[2]!.textContent).toBe(`ERROR · accounts · 4 spans · ${errorAgo}`)
+    // The dots aren't read out, and the words either side of one stay apart
+    expect(ok).toHaveAccessibleName(new RegExp(`^65d348246d507665\\.\\.\\. 42 ms storefront .+ 2 spans ${okAgo}$`))
+    expect(error).toHaveAccessibleName(new RegExp(` accounts 4 spans ${errorAgo}$`))
+    // jsdom's name puts spaces between elements of its own, so look at the text itself: with the hidden dots taken
+    // out, a space is still left either side of each one (a browser's name doesn't add them)
+    const unread = (line: HTMLElement) => {
+      const copy = line.cloneNode(true) as HTMLElement
+      copy.querySelectorAll('[aria-hidden="true"]').forEach(el => el.remove())
+      return copy.textContent
+    }
+    expect(unread(lines(ok!)[2]!)).toBe(`OK  2 spans  ${okAgo}`)
+    expect(unread(lines(error!)[2]!)).toBe(`ERROR  accounts  4 spans  ${errorAgo}`)
+  })
+
+  it('keeps each fact on line 3 whole, with its dot, so a wrapped line breaks between facts', async () => {
+    renderAt('/traces')
+    const [ok, error] = await rowLinks()
+    // Each dot and the fact after it are one inline block, side by side in line 3
+    const facts = (line: HTMLElement) =>
+      Array.from(line.querySelectorAll('[aria-hidden="true"]'))
+        .filter(el => el.textContent === '·')
+        .map(dot => {
+          const fact = dot.parentElement!
+          expect(fact.parentElement).toBe(line)
+          expect(fact).toHaveClass('inline-block', 'max-w-full')
+          return fact.textContent
+        })
+    expect(facts(lines(ok!)[2]!)).toEqual(['· 2 spans', `· ${timeAgo(OK_TRACE.start_time)}`])
+    expect(facts(lines(error!)[2]!)).toEqual(['· accounts', '· 4 spans', `· ${timeAgo(ERROR_TRACE.start_time)}`])
+  })
+
+  it('has no column headers, and no table', async () => {
+    renderAt('/traces')
+    await rowLinks()
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryAllByRole('columnheader')).toHaveLength(0)
+    for (const header of ['Trace ID', 'Call Chain', 'Spans', 'Duration', 'Status', 'Root Cause', 'Time']) {
+      expect(screen.queryByText(header)).toBeNull()
+    }
+  })
+
+  it('opens the trace from anywhere on the row', async () => {
+    renderAt('/traces')
+    const [ok, error] = await rowLinks()
+    expect(ok).toHaveAttribute('href', `/traces/${OK_TRACE.trace_id}`)
+    expect(error).toHaveAttribute('href', `/traces/${ERROR_TRACE.trace_id}`)
+    await userEvent.click(within(ok!).getByText('storefront'))
+    expect(where()).toBe(`/traces/${OK_TRACE.trace_id}`)
+    await userEvent.click(within(error!).getByText(/4 spans/))
+    expect(where()).toBe(`/traces/${ERROR_TRACE.trace_id}`)
+  })
+
+  it('is one Tab stop a row, and Enter opens the trace', async () => {
+    renderAt('/traces')
+    const [ok, error] = await rowLinks()
+    // Nothing in a row takes focus of its own, and nothing around the rows does
+    for (const link of [ok!, error!]) {
+      expect(link.querySelectorAll('a, button, input, select, textarea, [tabindex]')).toHaveLength(0)
+    }
+    screen.getByRole('spinbutton').focus()
+    await userEvent.tab()
+    expect(ok).toHaveFocus()
+    await userEvent.tab()
+    expect(error).toHaveFocus()
+    await userEvent.keyboard('{Enter}')
+    expect(where()).toBe(`/traces/${ERROR_TRACE.trace_id}`)
+  })
+
+  it('keeps the search filter\'s words when nothing matches', async () => {
+    renderAt('/traces?trace_id=nomatch')
+    expect(await screen.findByText('No traces match the search filter.')).toBeInTheDocument()
+    expect(screen.queryByRole('table')).toBeNull()
+  })
+})
+
+describe('Traces just under sm (639 px)', () => {
+  atWidth(639)
+
+  it('stacks the rows', async () => {
+    traceRows = [OK_TRACE]
+    renderAt('/traces')
+    expect(await screen.findByRole('link', { name: /^65d348246d507665/ })).toBeInTheDocument()
+    expect(screen.queryByRole('table')).toBeNull()
+  })
+})
+
+describe('Traces from sm (640 px) up: the table, as it was', () => {
+  atWidth(640)
+  beforeEach(() => {
+    traceRows = [OK_TRACE, ERROR_TRACE]
+  })
+
+  it('keeps its seven column headers and its cells', async () => {
+    renderAt('/traces')
+    const table = await screen.findByRole('table')
+    expect(within(table).getAllByRole('columnheader').map(h => h.textContent)).toEqual([
+      'Trace ID', 'Call Chain', 'Spans', 'Duration', 'Status', 'Root Cause', 'Time',
+    ])
+    const [, ...body] = within(table).getAllByRole('row')
+    expect(body.map(row => within(row).getAllByRole('cell').map(cell => cell.textContent))).toEqual([
+      ['65d348246d507665...', 'storefront', '2', '42 ms', 'OK', '--', timeAgo(OK_TRACE.start_time)],
+      ['eac49aa925b58734...', 'storefrontaccounts', '4', '1.2 s', 'ERROR', 'accounts', timeAgo(ERROR_TRACE.start_time)],
+    ])
+    expect(within(table).queryAllByRole('link')).toHaveLength(0)
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('still opens a row from the table with the arrows and Enter, or a click', async () => {
+    // jsdom has no scrolling: the arrows scroll the row they move to into view
+    Element.prototype.scrollIntoView = vi.fn()
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    })
+    renderAt('/traces')
+    await screen.findByRole('table')
+    const grid = screen.getByRole('grid')
+    fireEvent.keyDown(grid, { key: 'ArrowDown' })
+    fireEvent.keyDown(grid, { key: 'ArrowDown' })
+    fireEvent.keyDown(grid, { key: 'Enter' })
+    expect(where()).toBe(`/traces/${ERROR_TRACE.trace_id}`)
+    await userEvent.click(screen.getByText('65d348246d507665...'))
+    expect(where()).toBe(`/traces/${OK_TRACE.trace_id}`)
   })
 })

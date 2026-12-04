@@ -1,7 +1,8 @@
-import { useState, useMemo, useEffect, useCallback } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useState, useMemo, useEffect, useCallback, type ReactNode } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { tracePollMs, useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
 import { useServices } from '../hooks/useServices'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState } from '../components/EmptyState'
 import { StatusBadge } from '../components/StatusBadge'
@@ -19,6 +20,9 @@ import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
 type TabKey = 'all' | 'slow' | 'errors'
 
 const ROWS_PER_PAGE = 30
+
+/** Tailwind's sm: from there up All Traces is a table; below it each trace is a stacked row. */
+const SM_UP = '(min-width: 640px)'
 
 /** Raw spans are kept 7 days and the server looks up no more than that, so no longer choices. */
 const TRACE_PRESETS: PagePreset[] = ['now-15m', 'now-1h', 'now-6h', 'now-24h', 'now-7d'].map(from => pagePreset(from))
@@ -297,6 +301,86 @@ function CallChain({ services, rootCauseService }: { services: string[]; rootCau
   )
 }
 
+/** The services a trace went through, in order: its call chain, else the services it lists. */
+function traceChain(trace: TraceSummary): string[] {
+  const callChain = trace.call_chain ?? []
+  if (callChain.length > 0) return callChain
+  if (typeof trace.services === 'string') return trace.services.split(',').map(s => s.trim()).filter(Boolean)
+  return Array.isArray(trace.services) ? trace.services : []
+}
+
+/** The service an error trace's failure started in. */
+function RootCauseBadge({ service }: { service: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 text-xs font-medium text-bad-text bg-bad-soft px-2 py-0.5 rounded border border-[color-mix(in_srgb,var(--bad)_30%,transparent)]">
+      <AlertTriangle className="w-3 h-3" />
+      {service}
+    </span>
+  )
+}
+
+/**
+ * One of a stacked row's facts after the first, with the " · " before it. The dot is seen, not read out; the spaces
+ * stay outside it, so the words either side are read apart. Dot and fact are one inline block: a line that wraps
+ * breaks between facts, never inside one, and a fact wider than the whole line still wraps rather than running off
+ * the row.
+ */
+function Fact({ children }: { children: ReactNode }) {
+  return (
+    <>
+      {' '}
+      <span className="inline-block max-w-full">
+        <span aria-hidden="true">·</span>{' '}{children}
+      </span>
+    </>
+  )
+}
+
+/**
+ * All Traces under sm: each trace a stacked row (trace ID and duration, then the call chain, then status, root cause
+ * on errors, spans and time ago), with no column headers. A list of links rather than restyled table cells, so a
+ * screen reader hears a list of rows in the order they're seen, and each row is one Tab stop that Enter opens.
+ */
+function TraceRows({ traces }: { traces: TraceSummary[] }) {
+  return (
+    <div className="bg-surface rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      {traces.length === 0 ? (
+        <p className="px-4 py-8 text-center text-sm text-surface-500">No traces match the search filter.</p>
+      ) : (
+        // role="list": Safari drops a list's semantics once its bullets are styled away
+        <ul role="list" className="divide-y divide-line">
+          {traces.map(trace => {
+            const hasError = (trace.has_error ?? 0) > 0  // 0 or 1 from the API
+            const rootCause = trace.root_cause_service
+            return (
+              <li key={trace.trace_id}>
+                <Link
+                  to={`/traces/${trace.trace_id}`}
+                  className="block px-3.5 py-2.5 hover:bg-surface-2 transition-colors focus-visible:rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                >
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="font-mono text-xs text-primary-600">{trace.trace_id.slice(0, 16)}...</span>
+                    <span className="ml-auto font-mono text-xs tabular-nums">{formatMs(trace.root_duration_ms)}</span>
+                  </div>
+                  <div className="mt-1 mb-[3px]">
+                    <CallChain services={traceChain(trace)} rootCauseService={rootCause} />
+                  </div>
+                  <div className="text-xs text-text-3">
+                    <StatusBadge variant={hasError ? 'error' : 'success'} label={hasError ? 'ERROR' : 'OK'} />
+                    {hasError && rootCause && <Fact><RootCauseBadge service={rootCause} /></Fact>}
+                    <Fact>{trace.span_count} span{trace.span_count !== 1 ? 's' : ''}</Fact>
+                    {trace.start_time && <Fact>{timeAgo(trace.start_time)}</Fact>}
+                  </div>
+                </Link>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** Shared pagination component — always shows count, nav buttons only when multi-page */
 function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
   page: number; totalPages: number; totalItems: number; label: string; onPageChange: (p: number) => void
@@ -355,6 +439,19 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
     rowCount: paginated.length,
     onEnter: handleEnter,
   })
+  const smUp = useMediaQuery(SM_UP)
+  const pagination = (
+    <Pagination page={page} totalPages={totalPages} totalItems={filtered.length} label="traces" onPageChange={onPageChange} />
+  )
+
+  if (!smUp) {
+    return (
+      <>
+        <TraceRows traces={paginated} />
+        {pagination}
+      </>
+    )
+  }
 
   return (
     <>
@@ -375,14 +472,8 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
             <tbody>
               {paginated.map((trace, idx) => {
                 const hasError = (trace.has_error ?? 0) > 0  // 0 or 1 from the API
-                const callChain = trace.call_chain ?? []
                 const rootCause = trace.root_cause_service
-
-                const displayChain = callChain.length > 0
-                  ? callChain
-                  : typeof trace.services === 'string'
-                    ? trace.services.split(',').map(s => s.trim()).filter(Boolean)
-                    : Array.isArray(trace.services) ? trace.services : []
+                const displayChain = traceChain(trace)
 
                 const rowProps = kbGetRowProps(idx)
                 return (
@@ -412,10 +503,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
                     </td>
                     <td className="px-4 py-3">
                       {hasError && rootCause ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-bad-text bg-bad-soft px-2 py-0.5 rounded border border-[color-mix(in_srgb,var(--bad)_30%,transparent)]">
-                          <AlertTriangle className="w-3 h-3" />
-                          {rootCause}
-                        </span>
+                        <RootCauseBadge service={rootCause} />
                       ) : (
                         <span className="text-xs text-surface-400">--</span>
                       )}
@@ -437,7 +525,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
           </table>
         </div>
       </div>
-      <Pagination page={page} totalPages={totalPages} totalItems={filtered.length} label="traces" onPageChange={onPageChange} />
+      {pagination}
     </>
   )
 }
