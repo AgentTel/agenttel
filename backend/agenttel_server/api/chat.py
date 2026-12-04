@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -13,6 +14,9 @@ from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider
 from agenttel_server.platform.slo.windows import burn_words
 from agenttel_server.platform.telemetry.server_values import operation_figure
+
+if TYPE_CHECKING:
+    from agenttel_server.models.slo import SloProposal
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +66,21 @@ _SERVICE_KEYWORDS = {"service", "health", "latency", "error rate", "throughput",
 _AGENT_KEYWORDS = {"agent", "running", "started", "stopped", "action", "cycle"}
 _APPROVAL_KEYWORDS = {"approval", "pending", "approve", "reject", "review"}
 
+# What the Decisions page lists, read as it reads them (useDecisionQueue.ts): the pending agent
+# requests GET /api/approvals gives it (its default page of 50) and up to 200 pending SLO
+# proposals. Each is one decision there, so each is one line here, and the counts agree.
+_DECISION_REQUESTS_READ = 50
+_DECISION_PROPOSALS_READ = 200
+
 
 def _ms(value: object, digits: int = 0) -> str:
     """A latency for the context: "—" without a figure, as the pages show it, never 0 ms."""
     return "—" if not isinstance(value, (int, float)) else f"{value:.{digits}f}ms"
+
+
+def _proposal_line(p: SloProposal) -> str:
+    # .value: on Python 3.12 an f-string writes a str enum as "SloType.AVAILABILITY".
+    return f"  {p.service_name}/{p.operation_name}: {p.slo_type.value} target={p.proposed_target} ({p.status})"
 
 
 async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
@@ -74,6 +89,11 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
     context_parts: list[str] = []
     sources: list[str] = []
     agent_id: str | None = None
+    wants_slos = any(kw in msg_lower for kw in _SLO_KEYWORDS)
+    wants_decisions = any(kw in msg_lower for kw in _APPROVAL_KEYWORDS)
+    pending: list[SloProposal] = []  # the Decisions page's: with the SLOs when asked about both
+    if wants_decisions:
+        pending = await storage.list_slo_proposals("pending", limit=_DECISION_PROPOSALS_READ)
 
     # Always include service health overview
     services = await storage.list_services()
@@ -91,7 +111,7 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
         sources.append("services")
 
     # SLO context
-    if any(kw in msg_lower for kw in _SLO_KEYWORDS):
+    if wants_slos:
         agent_id = "slo-agent"
         slos = await storage.list_slos()
         if slos:
@@ -103,10 +123,13 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
             context_parts.append("SLOs:\n" + "\n".join(slo_lines))
             sources.append("slos")
 
-        proposals = await storage.list_slo_proposals()
+        proposals = (await storage.list_slo_proposals())[:5]
+        if wants_decisions:
+            # Asked about decisions too: one list, every pending one, then the decided ones among
+            # the latest 5, so each pending proposal is one line, as on the Decisions page.
+            proposals = pending + [p for p in proposals if p.status != "pending"]
         if proposals:
-            prop_lines = [f"  {p.service_name}/{p.operation_name}: {p.slo_type} target={p.proposed_target} ({p.status})" for p in proposals[:5]]
-            context_parts.append("SLO PROPOSALS:\n" + "\n".join(prop_lines))
+            context_parts.append("SLO PROPOSALS:\n" + "\n".join(_proposal_line(p) for p in proposals))
             sources.append("slo_proposals")
 
     # Incident context
@@ -150,16 +173,20 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
             context_parts.append("AGENTS:\n" + "\n".join(agent_lines))
             sources.append("agents")
 
-    # Approval context
-    if any(kw in msg_lower for kw in _APPROVAL_KEYWORDS):
-        approvals = await storage.list_approvals(status="pending")
+    # Approval context: everything the Decisions page lists, agent requests and SLO proposals
+    if wants_decisions:
+        approvals = await storage.list_approvals(status="pending", limit=_DECISION_REQUESTS_READ)
         if approvals:
             appr_lines = [
                 f"  [{a.risk_level}] {a.action_type}: {a.description} (by {a.agent_id})"
-                for a in approvals[:5]
+                for a in approvals
             ]
             context_parts.append("PENDING APPROVALS:\n" + "\n".join(appr_lines))
             sources.append("approvals")
+
+        if pending and not wants_slos:  # asked about SLOs too: listed with them, above
+            context_parts.append("SLO PROPOSALS:\n" + "\n".join(_proposal_line(p) for p in pending))
+            sources.append("slo_proposals")
 
     return "\n\n".join(context_parts), sources, agent_id
 
