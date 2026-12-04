@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { useLayoutEffect, useState } from 'react'
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { ChatPanelProvider, useChatPanel, useLinkedRightPanel, useRightPanel, type ChatPanelContextValue } from '../ChatPanelContext'
+import { ChatPanelProvider, useChatPanel, useGivesWayToChat, useLinkedRightPanel, useRightPanel, type ChatPanelContextValue } from '../ChatPanelContext'
 
 // One panel on the right at a time: the chat, or another panel that opens at the same edge (a chart's drill-down).
 // Opening either closes the other, and closing never opens anything.
@@ -225,6 +225,94 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
   })
 })
 
+/** A panel beside the chat that gives way to it while `shown`, as the phone's drawer does; `close` is how it closes. */
+function GivesWay({ shown, close }: { shown: boolean; close: () => void }) {
+  useGivesWayToChat(shown, close)
+  return null
+}
+
+function setupGivesWay(shown: boolean) {
+  const close = vi.fn()
+  const seen = {} as { chat: ChatPanelContextValue; show: (shown: boolean) => void }
+  function Page() {
+    const [open, show] = useState(shown)
+    seen.chat = useChatPanel()
+    seen.show = show
+    return <GivesWay shown={open} close={close} />
+  }
+  render(
+    <ChatPanelProvider>
+      <Page />
+    </ChatPanelProvider>,
+  )
+  return { seen, close }
+}
+
+describe('ChatPanelProvider, a panel that gives way to the chat (the phone drawer)', () => {
+  it('opening the chat closes it first, once, and the chat opens in its place, focus and all', () => {
+    const { seen, close } = setupGivesWay(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+    // Opened again before it has gone: it closes no second time
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('open already under it, the chat is opened again in its place, focus and all', () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const { seen, close } = setupGivesWay(false)
+    expect(seen.chat.isOpen).toBe(true)
+    // Its opening leaves the chat as it is
+    act(() => seen.show(true))
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.slide).toBe(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.handoff).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+  })
+
+  it('closed, it is closed no more: the chat opens as it always has', () => {
+    const { seen, close } = setupGivesWay(true)
+    act(() => seen.show(false))
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.open())
+    expect(close).not.toHaveBeenCalled()
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoff).toBe(false)
+    expect(seen.chat.focusRequest).toBe(before)
+  })
+
+  it('the chat closes it and a panel on the right in the one opening', () => {
+    const drawer = vi.fn()
+    const right = vi.fn()
+    let chat = {} as ChatPanelContextValue
+    function Page() {
+      chat = useChatPanel()
+      return (
+        <>
+          <GivesWay shown close={drawer} />
+          <RightPanel close={right} />
+        </>
+      )
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    act(() => chat.open())
+    expect(drawer).toHaveBeenCalledTimes(1)
+    expect(right).toHaveBeenCalledTimes(1)
+    expect(chat.isOpen).toBe(true)
+  })
+})
+
 describe('ChatPanelProvider, where the panel the chat opens in place of sends focus', () => {
   // The chat that opens in place of another panel on the right keeps where that panel's own X sends focus (a
   // drill-down's chart), for its focus as it closes (ChatPanel). The panel's page stays: only the panel closes
@@ -252,7 +340,7 @@ describe('ChatPanelProvider, where the panel the chat opens in place of sends fo
     act(() => seen.chat.open())
     expect(seen.chat.handoff).toBe(true)
     expect(seen.chat.handoffReturn.current?.()).toBe(target)
-    act(() => seen.chat.open(undefined, { refocus: true }))
+    act(() => seen.chat.open())
     expect(seen.chat.handoffReturn.current?.()).toBe(target)
     act(() => seen.chat.close())
     expect(seen.chat.handoffReturn.current?.()).toBe(target)

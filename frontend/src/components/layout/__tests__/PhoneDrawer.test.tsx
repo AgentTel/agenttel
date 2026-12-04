@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
 import { ChatPanelWrapper } from '../../ChatPanelWrapper'
+import { CommandPalette } from '../../CommandPalette'
 import { TooltipProvider } from '../../Tooltip'
 import { SidebarProvider } from '../SidebarContext'
 import { PageTitleProvider } from '../PageTitleContext'
@@ -17,14 +18,17 @@ vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => 0 }
 vi.mock('../../../auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
 // The core build's places, and a chat with no extension's parts
-vi.mock('@extensions', () => ({ extensions: { navItems: [], agentMeta: [], chat: {}, chatSuggestions: [] } }))
+vi.mock('@extensions', () => ({ extensions: { navItems: [], agentMeta: [], chat: {}, chatSuggestions: [], searchGroups: [] } }))
 vi.mock('../../../hooks/useChat', () => ({
   useChat: () => ({ messages: [], isLoading: false, sendMessage: vi.fn(), addMessage: vi.fn() }),
 }))
 vi.mock('../../../contexts/LLMStatusContext', () => ({ useLLMStatus: () => ({ mode: null }) }))
 vi.mock('../../../hooks/useWebSocket', () => ({ useWebSocket: () => ({ connected: false, lastEvent: null }) }))
 vi.mock('../../../api/client', () => ({
-  api: { getNotificationInbox: async () => [], markNotificationRead: vi.fn(), markAllNotificationsRead: vi.fn() },
+  api: {
+    getNotificationInbox: async () => [], markNotificationRead: vi.fn(), markAllNotificationsRead: vi.fn(),
+    listServices: async () => [], listSlos: async () => [],
+  },
 }))
 
 // jsdom has no layout, so the window's width is this fake's: wide is Tailwind's md and up (768px), and every other
@@ -65,7 +69,7 @@ function PageChatButton() {
   return <button onClick={() => open()}>Ask about this page</button>
 }
 
-/** The app's layout, in App's order: the chat panel's layer, the top bar, the sidebar, then the page's layer. */
+/** The app's layout, in App's order: the command palette, the chat panel's layer, the top bar, the sidebar, then the page's layer. */
 function renderApp() {
   Element.prototype.scrollIntoView = () => {}
   const { container } = render(
@@ -76,6 +80,7 @@ function renderApp() {
             <TooltipProvider>
               <SidebarProvider>
                 <PageTitleProvider>
+                  <CommandPalette />
                   <UnderDrawer data-testid="chat-layer"><ChatPanelWrapper /></UnderDrawer>
                   <TopBar />
                   <Sidebar showLogout={false} />
@@ -109,6 +114,16 @@ function renderApp() {
 const setupUser = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
 const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 
+const SHORTCUT = '{Control>}{Shift>}C{/Shift}{/Control}'
+
+/** Each element focus moves to from now on, in order. */
+function focusMoves() {
+  const moves: Element[] = []
+  const onFocusIn = (e: FocusEvent) => moves.push(e.target as Element)
+  document.addEventListener('focusin', onFocusIn)
+  return { moves, stop: () => document.removeEventListener('focusin', onFocusIn) }
+}
+
 function onWidth(wide: boolean) {
   beforeEach(() => {
     width.wide = wide
@@ -127,6 +142,13 @@ function onWidth(wide: boolean) {
 
 describe('The phone drawer, below md: a disclosure the menu button opens and closes', () => {
   onWidth(false)
+  beforeEach(() => {
+    // The command palette's list measures itself with ResizeObserver, which jsdom hasn't
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
 
   it("toggles from the menu button, which is named as the drawer is, names the drawer's id, and says whether it's open", async () => {
     const user = setupUser()
@@ -316,6 +338,79 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
     expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
     // Now it's the drawer's Ask Agent, in the closed drawer again: so on to the menu button
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(menu).toHaveFocus()
+  })
+
+  it.each([
+    ['closed', false],
+    ['open already, under its overlay', true],
+  ])('puts focus from its Ask Agent straight in the question box of the chat %s: no stop on the menu button', async (_, openAtLoad) => {
+    if (openAtLoad) localStorage.setItem('agenttel_chat_open', 'true')
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await later(200)
+    await user.click(menu)
+    const ask = within(aside).getByRole('button', { name: 'Ask Agent' })
+    act(() => ask.focus())
+    const { moves, stop } = focusMoves()
+    await user.keyboard('{Enter}')
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    // At once, as the drawer goes: the drawer leaves focus to the chat, and the chat doesn't wait its 200 ms
+    expect(box).toHaveFocus()
+    await later(2000)
+    stop()
+    expect(moves).toEqual([box])
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('closes first when the chat opens by its shortcut, with focus in it, and the question box takes focus at once', async () => {
+    const user = setupUser()
+    const { menu, aside, chatLayer, overlay } = renderApp()
+    await user.click(menu)
+    act(() => within(aside).getByRole('link', { name: 'SLOs' }).focus())
+    const { moves, stop } = focusMoves()
+    await user.keyboard(SHORTCUT)
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(aside).toHaveAttribute('inert', '')
+    expect(overlay()).toBeNull()
+    expect(isInert(chatLayer)).toBe(false)
+    expect(box).toHaveFocus()
+    await later(2000)
+    stop()
+    expect(moves).toEqual([box])
+  })
+
+  it("closes first when the chat opens from the command palette's Open Chat, and the question box takes focus", async () => {
+    const user = setupUser()
+    const { menu, aside, chatLayer, overlay } = renderApp()
+    await user.click(menu)
+    act(() => within(aside).getByRole('link', { name: 'SLOs' }).focus())
+    await user.keyboard('{Control>}k{/Control}')
+    const { moves, stop } = focusMoves()
+    await user.click(await screen.findByRole('option', { name: 'Open Chat' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(aside).toHaveAttribute('inert', '')
+    expect(overlay()).toBeNull()
+    expect(isInert(chatLayer)).toBe(false)
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box).toHaveFocus()
+    await later(2000)
+    stop()
+    expect(box).toHaveFocus()
+    expect(moves).not.toContain(menu)
+  })
+
+  it('closes its own ways as before once it has given way to the chat: focus in it goes to the menu button', async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await user.click(menu)
+    await user.click(within(aside).getByRole('button', { name: 'Ask Agent' }))
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect(menu).toHaveFocus()
+    await user.click(menu)
+    act(() => within(aside).getByRole('link', { name: 'SLOs' }).focus())
+    await user.keyboard('{Escape}')
+    expect(aside).toHaveAttribute('inert', '')
     expect(menu).toHaveFocus()
   })
 

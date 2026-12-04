@@ -25,9 +25,10 @@ export interface ChatPanelProps {
    */
   slide?: boolean
   /**
-   * Opened in place of another panel at the same edge, which has just closed for it (a chart's drill-down): focus goes
-   * to the question box at once, as that panel goes, not 200 ms later. It can't wait in that panel, which is gone, or on
-   * the page's body, and the panel doesn't send it back to its chart on the way.
+   * Opened in place of a panel that gave way to it, which has just closed for it (a chart's drill-down, the phone's
+   * drawer): focus goes to the question box at once, as that panel goes, not 200 ms later. It can't wait in that panel,
+   * which is gone or inert, or on the page's body, and neither panel sends it anywhere on the way: not the drill-down
+   * to its chart, not the drawer to the menu button.
    */
   handoff?: boolean
   onClose: () => void
@@ -47,8 +48,8 @@ export interface ChatPanelProps {
    */
   focusMenuButton?: () => boolean
   /**
-   * Goes up when an opener asks for the open panel again (ChatPanelContext's `refocus`): it's opened again, so what
-   * has focus then is its opener and its question box takes focus.
+   * Goes up when it opens in place of panels that gave way to it (ChatPanelContext's `open`), open already or not:
+   * it's opened again, so what has focus then is its opener and its question box takes focus.
    */
   focusRequest?: number
 }

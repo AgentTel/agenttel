@@ -12,7 +12,10 @@ vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => dec
 vi.mock('../../../auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 // The chat panel's context, with the ref its chat button registers through
 const registerChatButton = vi.hoisted(() => vi.fn())
-vi.mock('../../../contexts/ChatPanelContext', () => ({ useChatPanel: () => ({ open: vi.fn(), registerChatButton }) }))
+vi.mock('../../../contexts/ChatPanelContext', () => ({
+  useChatPanel: () => ({ open: vi.fn(), registerChatButton }),
+  useGivesWayToChat: () => {},
+}))
 vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
 // The core build's places; an installed extension adds its own after SLOs
 vi.mock('@extensions', () => ({ extensions: { navItems: [] } }))

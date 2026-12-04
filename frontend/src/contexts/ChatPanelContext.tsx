@@ -14,19 +14,22 @@ export interface ChatPanelContextValue {
   isOpen: boolean
   /** It slides in and out at the window's edge; not as another panel opening there closes it, or it would cross that one. */
   slide: boolean
-  /** It opened in place of another panel on the right, which closed for it: focus goes straight to its question box. */
+  /** It opened in place of a panel that gave way to it, which closed for it: focus goes straight to its question box. */
   handoff: boolean
   context: ChatPanelPageContext | null
   /**
-   * Opens the panel, and its question box takes focus. Open already, the panel stays as it is, unless `refocus`
-   * asks for it again: then it's opened again, focus and all. The phone drawer's Ask Agent does, as it closes the
-   * drawer over the open panel.
+   * Opens the panel, and its question box takes focus. Every way of opening it comes here, and here, first, each
+   * panel open beside it that gives way to it closes (a chart's drill-down, the phone's drawer: useRightPanel,
+   * useGivesWayToChat). Open already (under the drawer's overlay), the panel is opened again in their place, focus
+   * and all; with nothing to close, it stays as it is.
    */
-  open: (ctx?: ChatPanelPageContext, options?: { refocus?: boolean }) => void
-  /** Goes up by one each time an opener asks for the open panel again (`refocus`). */
+  open: (ctx?: ChatPanelPageContext) => void
+  /** Goes up by one each time the panel opens in place of panels that gave way to it, open already or not. */
   focusRequest: number
   close: () => void
   setContext: (ctx: ChatPanelPageContext) => void
+  /** See useGivesWayToChat: a panel that gives way to the chat is open, and this is how it closes. */
+  givesWay: (close: () => void) => () => void
   /**
    * See useRightPanel: another panel on the right has opened, and this is how it closes; `returnTarget`, where its own
    * X sends focus back.
@@ -90,6 +93,9 @@ export function ChatPanelProvider({
   const other = useRef<RightPanel | null>(null)
   // And how one the URL names closes, before the page that shows it has it open
   const named = useRef<(() => boolean) | null>(null)
+  // One panel at a time beside it too: the panels that don't close it as they open but give way to it as it opens,
+  // each by how it closes (the phone's drawer, whose overlay covers the chat)
+  const givingWay = useRef(new Set<() => void>())
   const [slide, setSlide] = useState(true)
   const [handoff, setHandoff] = useState(false)
   // The return target of the panel the chat opened in place of: kept while the chat is open and as it closes, for
@@ -98,9 +104,12 @@ export function ChatPanelProvider({
   const handoffReturn = useRef<(() => HTMLElement | null) | null>(null)
   const shown = useRef(isOpen)
 
-  const open = useCallback((ctx?: ChatPanelPageContext, options?: { refocus?: boolean }) => {
-    // Taken first, so it closes once, even where closing takes a moment to make the panel go (Back landing): the chat
-    // opened again meanwhile closes nothing more
+  const open = useCallback((ctx?: ChatPanelPageContext) => {
+    // Taken first, so each closes once, even where closing takes a moment to make the panel go (Back landing): the
+    // chat opened again meanwhile closes nothing more
+    const givingWayNow = [...givingWay.current]
+    givingWay.current.clear()
+    givingWayNow.forEach(closeOne => closeOne())
     const closeOther = other.current
     other.current = null
     // With none open, a panel the URL names holds the edge all the same (its page, or the page's data, still on its
@@ -108,17 +117,21 @@ export function ChatPanelProvider({
     // Back or Forward), which the open one says as it closes
     const closedOwn = closeOther != null && closeOther.close() !== false
     const closedNamed = !closedOwn && named.current?.() === true
-    if (closeOther != null || closedNamed) {
+    // One the URL names was never drawn, and has none; the drawer has none either, so in its place alone the chat
+    // keeps the one it has
+    if (closeOther != null || closedNamed) handoffReturn.current = closeOther?.returnTarget ?? null
+    else if (!shown.current) handoffReturn.current = null
+    // In place of any of them, open already (under the drawer's overlay) or not, it's opened again: its question box
+    // takes focus at once
+    if (closeOther != null || closedNamed || givingWayNow.length > 0) {
       setHandoff(true)
-      // One the URL names was never drawn, and has none
-      handoffReturn.current = closeOther?.returnTarget ?? null
-    } else if (!shown.current) handoffReturn.current = null
+      setFocusRequest(n => n + 1)
+    }
     shown.current = true
     setSlide(true)
     setIsOpen(true)
     localStorage.setItem(STORAGE_KEY, 'true')
     if (ctx) setContextRaw(ctx)
-    if (options?.refocus) setFocusRequest(n => n + 1)
   }, [])
 
   const close = useCallback(() => {
@@ -148,6 +161,13 @@ export function ChatPanelProvider({
     [close],
   )
 
+  const givesWay = useCallback((closeOne: () => void) => {
+    givingWay.current.add(closeOne)
+    return () => {
+      givingWay.current.delete(closeOne)
+    }
+  }, [])
+
   const rightPanelLinked = useCallback((closeNamed: () => boolean) => {
     named.current = closeNamed
     return () => {
@@ -164,10 +184,10 @@ export function ChatPanelProvider({
 
   const value = useMemo<ChatPanelContextValue>(
     () => ({
-      isOpen, slide, handoff, context, open, focusRequest, close, setContext,
+      isOpen, slide, handoff, context, open, focusRequest, close, setContext, givesWay,
       rightPanelOpened, handoffReturn, rightPanelLinked, registerChatButton, chatButtonRef,
     }),
-    [isOpen, slide, handoff, context, open, focusRequest, close, setContext, rightPanelOpened, rightPanelLinked, registerChatButton],
+    [isOpen, slide, handoff, context, open, focusRequest, close, setContext, givesWay, rightPanelOpened, rightPanelLinked, registerChatButton],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>
@@ -237,4 +257,19 @@ export function useLinkedRightPanel(close: () => boolean): void {
   })
   // In the first render's own commit, before the window draws it: a key pressed after that finds it
   useLayoutEffect(() => rightPanelLinked?.(() => latest.current()), [rightPanelLinked])
+}
+
+/**
+ * For a panel beside the chat that gives way to it while `open`, and doesn't close it as it opens (the phone's drawer,
+ * whose overlay covers the chat, inert, until it closes): opening the chat, by any of its ways, closes it first with
+ * `close`, as it closes a panel on the right (useRightPanel). The chat then puts focus straight in its question box, so
+ * `close` leaves focus be. Where there's no chat it does nothing.
+ */
+export function useGivesWayToChat(open: boolean, close: () => void): void {
+  const givesWay = useContext(ChatPanelContext)?.givesWay
+  const latest = useRef(close)
+  useLayoutEffect(() => {
+    latest.current = close
+  })
+  useLayoutEffect(() => (open ? givesWay?.(() => latest.current()) : undefined), [open, givesWay])
 }
