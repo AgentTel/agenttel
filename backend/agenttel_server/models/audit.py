@@ -74,9 +74,10 @@ class AuditPage(BaseModel):
 
 class AuditActivityCount(BaseModel):
     """How many audit rows in a range stand for one kind of action carried out, refused or
-    only recorded (storage.audit_activity): by actor, action type, outcome and the service
-    and operation the action was about. Rows waiting for approval and approval decisions
-    aren't counted, except a decision that stands in for a run that wrote no row of its own."""
+    only recorded (storage.audit_activity): by actor, action type, outcome, the service and
+    operation the action was about, and the latency decision it is, if any. Rows waiting for
+    approval and approval decisions aren't counted, except a decision that stands in for a run
+    that wrote no row of its own."""
 
     actor_kind: ActorKind
     actor: str
@@ -86,7 +87,10 @@ class AuditActivityCount(BaseModel):
     operation: str | None = None
     # Latency proposals waiting for hours with requests, recorded as skips (audit_facts.is_latency_wait)
     latency_wait: bool = False
+    # Latency proposals and real skips of latency SLOs, which end a wait (audit_facts.ends_latency_wait)
+    ends_latency_wait: bool = False
     count: int
+    last_at: datetime  # the newest of these rows: which of an operation's latency decisions came last
 
 
 # --- GET /api/audit/summary ----------------------------------------------------------------------
@@ -127,8 +131,8 @@ class ActivityGroup(BaseModel):
     actor_label: str  # "SLO agent", "AgentTel", a username, "Someone"
     action_label: str  # "Proposed an SLO"; "Would have proposed an SLO" for skipped rows
     action_types: list[str]  # the action types merged under the label (the UI's stable key)
-    # The latency proposals waiting for hours with requests ("Waiting to propose a latency SLO"),
-    # grouped apart from the skips of the same type: the UI's key for their own sentence
+    # The latency proposals still waiting for hours with requests at the range's end ("Waiting to propose
+    # a latency SLO"), grouped apart from the skips of the same type: the UI's key for their own sentence
     latency_wait: bool = False
     routine: bool = False
     count: int  # executed + failed + denied (never skipped)

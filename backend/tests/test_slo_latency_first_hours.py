@@ -30,8 +30,11 @@ import pytest
 from ulid import ULID
 
 from agenttel_server.agents.slo import agent as slo_agent_module
+from agenttel_server.agents.slo.agent import _waiting_entry
+from agenttel_server.agents.slo.handlers import execute_skipped_proposal
 from agenttel_server.agents.slo.prompts import SLO_BUDGET_ANALYSIS_PROMPT
 from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloProposal, SloType
 from agenttel_server.models.telemetry_store import OperationKey
@@ -310,7 +313,8 @@ async def test_the_wait_says_why_where_a_skip_does(client, heuristic_slo_agent, 
 
 async def test_a_skip_that_isnt_a_wait_still_reads_skipped(client, heuristic_slo_agent):
     """Looked at with 1 reading it waits; with 5 the cap leaves nothing, so it's skipped: a real skip,
-    which still reads "Skipped proposing an SLO" where the wait reads as one, and each is counted apart."""
+    which still reads "Skipped proposing an SLO" where the wait reads as one. The rows are history, so
+    both stay; the Reliability Report counts the skip, and not the wait, which the skip ended."""
     await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
     for hours in (1, 5):
@@ -323,7 +327,59 @@ async def test_a_skip_that_isnt_a_wait_still_reads_skipped(client, heuristic_slo
             (SKIPPED, said + _leaves_nothing(5)),
             (WAITING, said + WAIT),
         ], params
-    assert await _skip_groups(client) == [(SKIPPED, 1, False), (WAITING, 1, True)]
+    assert await _skip_groups(client) == [(SKIPPED, 1, False)]
+
+
+async def test_a_wait_the_agents_latency_proposal_ends_isnt_counted(client, heuristic_slo_agent):
+    """A healthy operation waits at 1 reading; with 5 its latency is proposed (propose_slo with
+    input_data.slo_type latency), which ends the wait: the Report counts both proposals and no wait,
+    and the wait's row still reads as one."""
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    for hours in (1, 5):
+        await _first_hours(_an_hour_later(heuristic_slo_agent), hours, first_ms=100.0)
+        await _cycles(heuristic_slo_agent, 1)
+
+    assert await _pending_types() == {"availability", "latency"}
+    groups = (await client.get("/api/audit/summary")).json()["data"]
+    assert [(g["action_label"], g["count"], g["latency_wait"]) for g in groups] == [("Proposed an SLO", 2, False)]
+    assert await _skip_rows(client, _ROW_READS[0]) == [(WAITING, f"No latency SLO proposed for {OPERATION} on {SERVICE}: {WAIT}")]
+
+
+# The approved design's mixed Report: 7 operations still wait, and checkout · POST /pay, which waited at its
+# first hour, was skipped at 5 because the cap leaves nothing.
+_STILL_WAITING = [
+    ("accounts", "GET /me"), ("accounts", "POST /login"), ("checkout", "GET /orders/{id}"), ("checkout", "POST /checkout"),
+    ("storefront", "GET /products"), ("storefront", "GET /products/{id}"), ("storefront", "POST /cart"),
+]
+
+
+async def test_the_report_counts_the_7_still_waiting_and_not_the_one_skipped(client, heuristic_slo_agent):
+    """The wait group counts 7 and never names POST /pay, which the skip group names; Home's, a service's
+    and the audit log's rows still read the wait as one."""
+    for i, (service, operation) in enumerate(_STILL_WAITING):  # as the agent says each wait
+        entry = _waiting_entry(service, operation, i % 3)
+        await execute_skipped_proposal("slo-agent", AgentAction(
+            id=str(ULID()), agent_id="slo-agent", action_type="skip_slo_proposal",
+            description=f"No latency SLO proposed for {operation} on {service}: {entry['reason']}",
+            params=dict(entry), tenant_id=get_tenant_id(),
+        ))
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    for hours in (1, 5):
+        await _first_hours(_an_hour_later(heuristic_slo_agent), hours)
+        await _cycles(heuristic_slo_agent, 1)
+
+    groups = (await client.get("/api/audit/summary")).json()["data"]
+    [waiting] = [g for g in groups if g["latency_wait"]]
+    assert (waiting["action_label"], waiting["count"], waiting["subjects_total"]) == (WAITING, 7, 7)
+    assert [(s["service"], s["operation"]) for s in waiting["subjects"]] == _STILL_WAITING[:5]
+    [skipped] = [g for g in groups if g["action_label"] == SKIPPED]
+    assert (skipped["count"], skipped["subjects"]) == (1, [{"service": SERVICE, "operation": OPERATION}])
+    said = f"No latency SLO proposed for {OPERATION} on {SERVICE}: "
+    for params in _ROW_READS:
+        rows = [row for row in await _skip_rows(client, params) if row[1].startswith(said)]
+        assert rows == [(SKIPPED, said + _leaves_nothing(5)), (WAITING, said + WAIT)], params
 
 
 def _quiet_for_14_days(status: str = "pending") -> SloProposal:

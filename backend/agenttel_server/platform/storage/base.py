@@ -472,7 +472,8 @@ class StorageBackend(abc.ABC):
     @abc.abstractmethod
     async def audit_activity(self, start: datetime, end: datetime) -> list[AuditActivityCount]:
         """Rows in [start, end) that stand for an action carried out, refused or only recorded,
-        grouped by actor, action type, outcome, service and operation (audit_facts.counts_as_action)."""
+        grouped by actor, action type, outcome, service, operation and the latency decision they are,
+        each group with its newest row's time (audit_facts.counts_as_action)."""
 
     # ------------------------------------------------------------------
     # Notification channels

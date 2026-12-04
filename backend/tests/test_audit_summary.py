@@ -311,14 +311,15 @@ async def test_synonym_types_merge_under_one_label(client: AsyncClient, agents):
 
 
 async def _row_without_facts(agent_id: str, action_type: str, status: str, *, input_data: dict | None = None,
-                             output_data: dict | None = None, description: str = "old row") -> None:
-    """A row written before the fact columns existed, not yet filled by the backfill."""
+                             output_data: dict | None = None, description: str = "old row",
+                             ago: timedelta = timedelta()) -> None:
+    """A row written before the fact columns existed, not yet filled by the backfill, ``ago`` before now."""
     await storage.db.execute(
         """INSERT INTO audit_entries (id, tenant_id, agent_id, action_type, description,
                input_data, output_data, status, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (str(ULID()), get_tenant_id(), agent_id, action_type, description, json.dumps(input_data or {}),
-         json.dumps(output_data or {}), status, _now().isoformat()),
+         json.dumps(output_data or {}), status, (_now() - ago).isoformat()),
     )
 
 
@@ -386,6 +387,150 @@ async def test_an_operation_that_keeps_waiting_is_one_latency_slo(client: AsyncC
     waiting = _group(body, "slo-agent", "Waiting to propose a latency SLO")
     assert (waiting["count"], waiting["subjects_total"], waiting["latency_wait"]) == (2, 1, True)
     assert waiting["subjects"] == [{"service": "admin", "operation": "GET /export"}]
+
+
+# The Report's wait line says its operations still wait ("until each has 5 hours with requests"), so the wait
+# group counts an operation only while its last latency decision in the range is a wait. A latency proposal
+# (propose_slo, input_data.slo_type "latency") or a skip that isn't a wait, of its latency SLO (slo_type
+# "latency") or of an SLO of either type (slo_type null: it stopped serving with neither), ends the wait.
+
+HOUR = timedelta(hours=1)
+
+
+async def _decided(action_type: str, ago: timedelta, *, operation: str = "GET /export", status: str = "executed",
+                   **input_data: object) -> None:
+    """One of the SLO agent's decisions on an operation of admin, ``ago`` before now, as log_action writes it."""
+    entry = audit_logger.entry("slo-agent", action_type, f"{action_type} test",
+                               {"service": "admin", "operation": operation, **input_data}, status=status)
+    await storage.save_audit_entry(entry.model_copy(update={"timestamp": _now() - ago}))
+
+
+async def _wait(ago: timedelta, **kwargs: object) -> None:
+    await _decided("skip_slo_proposal", ago, slo_type="latency", hourly_readings=1, **kwargs)
+
+
+async def _still_waiting(client: AsyncClient, **params: str) -> tuple[int, int, list[str | None]] | None:
+    """The wait group's count, subjects_total and subjects' operations; None when there is none."""
+    group = next((g for g in (await _summary(client, **params))["data"] if g["latency_wait"]), None)
+    return None if group is None else (group["count"], group["subjects_total"], [s["operation"] for s in group["subjects"]])
+
+
+@pytest.mark.parametrize("facts", [True, False], ids=["with facts", "missing facts"])
+@pytest.mark.parametrize(("action_type", "input_data", "ends"), [
+    ("propose_slo", {"slo_type": "latency"}, True),
+    ("propose_slo", {"slo_type": "availability"}, False),
+    ("propose_slo", {}, False),  # the agent's default type: availability
+    ("skip_slo_proposal", {"slo_type": "latency"}, True),  # the cap leaves nothing, or it stopped serving
+    ("skip_slo_proposal", {"slo_type": None}, True),  # stopped serving with neither type: an SLO of any type
+    ("skip_slo_proposal", {}, True),  # names no type: as null
+    ("skip_slo_proposal", {"slo_type": "availability"}, False),
+    ("skip_slo_proposal", {"slo_type": "latency", "hourly_readings": 4}, False),  # a wait
+], ids=["latency proposal", "availability proposal", "untyped proposal", "latency skip", "null-typed skip",
+        "untyped skip", "availability skip", "wait"])
+async def test_how_a_row_says_it_ends_a_wait(client: AsyncClient, agents, facts, action_type, input_data, ends):
+    """The rule on input_data, the same in the SQL for rows with facts and in Python for rows still
+    missing them."""
+    await _wait(2 * HOUR)
+    if facts:
+        await _decided(action_type, HOUR, **input_data)
+    else:
+        await _row_without_facts("slo-agent", action_type, "executed", ago=HOUR,
+                                 input_data={"service": "admin", "operation": "GET /export", **input_data})
+
+    expected = None if ends else (2 if input_data.get("hourly_readings") else 1, 1, ["GET /export"])
+    assert await _still_waiting(client) == expected
+
+
+@pytest.mark.parametrize("slo_type", ["latency", None], ids=["latency", "of an SLO"])
+async def test_a_wait_then_a_real_skip_is_left_out(client: AsyncClient, agents, slo_type):
+    """A target that can't be met (slo_type latency) or an operation that stopped serving with neither type
+    (slo_type null): the skip ends the wait, so there's no wait group, and the skip counts as before."""
+    await _wait(2 * HOUR)
+    await _decided("skip_slo_proposal", HOUR, slo_type=slo_type)
+
+    body = await _summary(client)
+
+    assert [(g["action_label"], g["count"], g["latency_wait"]) for g in body["data"]] == [
+        ("Skipped proposing an SLO", 1, False),
+    ]
+
+
+async def test_a_wait_then_a_latency_proposal_is_left_out(client: AsyncClient, agents):
+    await _wait(2 * HOUR)
+    await _decided("propose_slo", HOUR, slo_type="latency")
+
+    assert _groups(await _summary(client)) == [("slo-agent", "Proposed an SLO", 1)]
+
+
+@pytest.mark.parametrize("status", ["failed", "denied", "skipped"])
+async def test_a_latency_proposal_ends_the_wait_however_it_ended(client: AsyncClient, agents, status):
+    """Failed (its SLO was removed), refused by policy or only recorded (record-only): the agent no longer
+    waits for hours with requests, it proposes."""
+    await _wait(2 * HOUR)
+    await _decided("propose_slo", HOUR, slo_type="latency", status=status)
+
+    assert await _still_waiting(client) is None
+
+
+async def test_an_availability_decision_after_a_wait_doesnt_end_it(client: AsyncClient, agents):
+    """Proposing availability, or skipping it alone (it stopped serving with only availability missing),
+    says nothing of the latency SLO: it still waits. A propose_slo row naming no type is availability's."""
+    await _wait(4 * HOUR)
+    await _decided("propose_slo", 3 * HOUR, slo_type="availability")
+    await _decided("propose_slo", 2 * HOUR)
+    await _decided("skip_slo_proposal", HOUR, slo_type="availability")
+
+    assert await _still_waiting(client) == (1, 1, ["GET /export"])
+
+
+async def test_weekly_repeat_waits_still_waiting_are_counted_once(client: AsyncClient, agents):
+    """The last decision counts: a wait said again a week on after a latency proposal (one a person
+    dismissed, its hours since gone from the 14 days) waits again, as one operation."""
+    await _wait(timedelta(days=14))
+    await _decided("propose_slo", timedelta(days=10), slo_type="latency")
+    await _wait(timedelta(days=7))
+    await _wait(HOUR)
+
+    assert await _still_waiting(client, **{"from": "now-30d"}) == (3, 1, ["GET /export"])
+
+
+async def test_each_operation_waits_on_its_own_decisions(client: AsyncClient, agents):
+    """A decision on another operation, of the same service or another, ends no wait."""
+    for operation in ("GET /a", "GET /b"):
+        await _wait(2 * HOUR, operation=operation)
+    await _decided("propose_slo", HOUR, operation="GET /b", slo_type="latency")
+    await _decided("propose_slo", HOUR, operation="GET /a", slo_type="latency", service="billing")
+
+    assert await _still_waiting(client) == (1, 1, ["GET /a"])
+
+
+async def test_still_waiting_at_the_end_of_the_range(client: AsyncClient, agents):
+    """Only the range's decisions count: a latency proposal after its end doesn't end a wait in it, and
+    one before its start doesn't stop a later wait in it counting."""
+    await _decided("propose_slo", 6 * HOUR, operation="GET /a", slo_type="latency")
+    for operation in ("GET /a", "GET /b"):
+        await _wait(3 * HOUR, operation=operation)
+    await _decided("propose_slo", HOUR, operation="GET /b", slo_type="latency")
+
+    assert await _still_waiting(client, **{"from": "now-4h", "to": "now-2h"}) == (2, 2, ["GET /a", "GET /b"])
+    assert await _still_waiting(client, **{"from": "now-4h"}) == (1, 1, ["GET /a"])
+
+
+async def test_rows_still_missing_their_facts_end_a_wait_and_wait(client: AsyncClient, agents):
+    """Before the start-up backfill reaches them: a skip without facts ends a wait with them, and a wait
+    without facts is ended by a proposal with them."""
+    await _wait(2 * HOUR, operation="GET /a")
+    await _row_without_facts("slo-agent", "skip_slo_proposal", "executed",
+                             input_data={"service": "admin", "operation": "GET /a", "slo_type": "latency"})
+    await _row_without_facts("slo-agent", "skip_slo_proposal", "executed", ago=2 * HOUR,
+                             input_data={"service": "admin", "operation": "GET /b", "slo_type": "latency",
+                                         "hourly_readings": 2})
+    await _decided("propose_slo", HOUR, operation="GET /b", slo_type="latency")
+    await _row_without_facts("slo-agent", "skip_slo_proposal", "executed",
+                             input_data={"service": "admin", "operation": "GET /c", "slo_type": "latency",
+                                         "hourly_readings": 3})
+
+    assert await _still_waiting(client) == (1, 1, ["GET /c"])
 
 
 # --- 23-24. agents, tenants -----------------------------------------------------------------------

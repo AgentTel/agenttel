@@ -17,6 +17,16 @@
 
 Asking is counted only from the approvals table, so the agent loop (which writes a pending
 row) and the action gate (which doesn't) count the same way.
+
+The wait group holds only the operations still waiting at the end of the range, as the Report
+says them ("until each has 5 hours with requests"):
+
+    an operation's latency decisions in the range, whoever made them and however they ended:
+        a wait (audit_facts.is_latency_wait)
+        a latency proposal, or a real skip of a latency SLO (audit_facts.ends_latency_wait)
+    the last is a wait ──▶ its waits count (the agent says a wait again a week on: one subject)
+    otherwise ───────────▶ its waits are left out; the proposal or skip counts in its own group
+    a wait and an end at the same instant: the end is taken as last
 """
 
 from __future__ import annotations
@@ -24,6 +34,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from agenttel_server.models.approval import ApprovalCount, ApprovalStatus
 from agenttel_server.models.audit import (
@@ -92,7 +103,11 @@ def summarize_activity(
         found.types.add(action_type)
         return found
 
+    waiting = _still_waiting(activity)
     for row in activity:
+        label = action_label_for(row.action_type, row.outcome, latency_wait=row.latency_wait)
+        if label == LATENCY_WAIT_LABEL and (row.service, row.operation) not in waiting:
+            continue
         found = group(row.actor_kind, row.actor, row.action_type, row.outcome, row.latency_wait)
         setattr(found.outcomes, row.outcome, getattr(found.outcomes, row.outcome) + row.count)
         if row.service:
@@ -135,6 +150,19 @@ def summarize_activity(
         result.append(((*_actor_rank(found, actor_label, order), found.actor, -found.count, found.label), view))
     result.sort(key=lambda item: item[0])
     return [view for _, view in result], routine_left_out
+
+
+def _still_waiting(activity: Sequence[AuditActivityCount]) -> set[tuple[str | None, str | None]]:
+    """The (service, operation) whose last latency decision in the range is a wait: one later than its
+    last latency proposal or real skip, if any."""
+    last_wait: dict[tuple[str | None, str | None], datetime] = {}
+    last_end: dict[tuple[str | None, str | None], datetime] = {}
+    for row in activity:
+        latest = last_wait if row.latency_wait else last_end if row.ends_latency_wait else None
+        if latest is not None:
+            subject = (row.service, row.operation)
+            latest[subject] = max(row.last_at, latest.get(subject, row.last_at))
+    return {subject for subject, at in last_wait.items() if subject not in last_end or at > last_end[subject]}
 
 
 def _actor_rank(found: _Group, actor_label: str, order: Mapping[str, int]) -> tuple:

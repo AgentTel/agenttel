@@ -356,6 +356,30 @@ describe('what the agents did', () => {
     );
   });
 
+  it('says only the operations still waiting, as GET /api/audit/summary counts them, and no line when none is', () => {
+    // The approved design's mixed Report: 7 still wait; checkout · POST /pay waited, then was skipped, so the API
+    // leaves it out of the wait group, and with nothing still waiting it returns no wait group at all.
+    const skip = group({
+      action_label: 'Skipped proposing an SLO', action_types: ['skip_slo_proposal'], latency_wait: false, count: 1,
+      outcomes: { executed: 1, failed: 0, denied: 0 }, subjects: [{ service: 'checkout', operation: 'POST /pay' }], subjects_total: 1,
+    });
+    const seven = group({
+      action_label: 'Waiting to propose a latency SLO', action_types: ['skip_slo_proposal'], latency_wait: true, count: 7,
+      outcomes: { executed: 7, failed: 0, denied: 0 }, subjects_total: 7,
+      subjects: [
+        { service: 'accounts', operation: 'GET /me' }, { service: 'accounts', operation: 'POST /login' },
+        { service: 'checkout', operation: 'GET /orders/{id}' }, { service: 'checkout', operation: 'POST /checkout' },
+        { service: 'storefront', operation: 'GET /products' },
+      ],
+    });
+    const said = (groups: ReturnType<typeof group>[]) => lines(report(), audit(groups)).filter(l => /Waiting|Skipped/.test(l));
+    expect(said([seven, skip])).toEqual([
+      'SLO agent: Waiting to propose 7 latency SLOs until each has 5 hours with requests (accounts · GET /me, accounts · POST /login, checkout · GET /orders/{id}, checkout · POST /checkout, storefront · GET /products and 2 more)',
+      'SLO agent: Skipped proposing an SLO (checkout · POST /pay)',
+    ]);
+    expect(said([skip])).toEqual(['SLO agent: Skipped proposing an SLO (checkout · POST /pay)']);
+  });
+
   it('says "Raised no …" for an agent with none, and "Paused now" when it is not running', () => {
     const a = audit([], { agents: [{ actor: 'slo-agent', actor_label: 'SLO agent', running: false }] });
     expect(lines(report({ summary: { ...report().summary, proposals: { made: 0, accepted: 0, waiting: 0, snoozed: 0, dismissed: 0 } } }), a, []))

@@ -2466,8 +2466,8 @@ export interface AuditSummaryGroup {
   /** The action types merged under the label. */
   action_types: string[]
   /**
-   * The SLO agent's latency proposals waiting for hours with requests ("Waiting to propose a latency SLO"),
-   * grouped apart from the skips of the same type: key their sentence on this.
+   * The SLO agent's latency proposals still waiting for hours with requests at the range's end ("Waiting to
+   * propose a latency SLO"), grouped apart from the skips of the same type: key their sentence on this.
    */
   latency_wait?: boolean
   routine: boolean
