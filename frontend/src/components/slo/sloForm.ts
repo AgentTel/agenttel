@@ -107,8 +107,8 @@ export function heldPhrase(from: string | null | undefined, windowDays: number, 
 
 /**
  * What a proposal's share counted, in its reason's words (`span_words` in platform/slo/proposals.py):
- * "the last 14 days", "the last 30 hours", "the last 1 hour". To when it was read, not to now, so
- * the figure and the sentence say the same span.
+ * "the last 14 days", "the last 30 hours", "the last 1 hour", "less than 1 hour". To when it was
+ * read, not to now, so the figure and the sentence say the same span.
  */
 export function shareSpan(from: string | null | undefined, readAt: string | null | undefined, days: number): string {
   const start = from ? Date.parse(from) : NaN
@@ -117,8 +117,10 @@ export function shareSpan(from: string | null | undefined, readAt: string | null
   // Seconds, then hours, as Python works it out
   const hours = Math.max(0, (end - start) / 1000 / 3600)
   if (hours >= 48) return `the last ${roundHalfEven(hours / 24)} days`
+  // Under an hour as the SLO page says it ("Measured over less than 1 h"): minutes aren't "the last 1 hour"
+  if (hours < 1) return 'less than 1 hour'
   // Under a day only the hours it has: 23.9 isn't "the last 24 hours"
-  const whole = Math.max(1, hours >= 24 ? roundHalfEven(hours) : Math.floor(hours))
+  const whole = hours >= 24 ? roundHalfEven(hours) : Math.floor(hours)
   return `the last ${whole} hour${whole === 1 ? '' : 's'}`
 }
 

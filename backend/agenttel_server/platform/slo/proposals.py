@@ -85,11 +85,14 @@ def history_start(
 
 
 def data_hours(start: datetime | None, now: datetime) -> float:
-    """Hours of data from ``start`` to ``now``, to 0.1 h; 0 without a start. Under a day never
-    rounds up to one: 24.0 is what makes a chip stop reading "under 24 h"."""
+    """Hours of data from ``start`` to ``now``, to 0.1 h from an hour on; 0 without a start. Under an
+    hour to 0.0001 h, so a card's first minutes are counted: 3 minutes is 0.05, never 0.1, and 70 s
+    isn't 0. Under a day never rounds up to one: 24.0 is what makes a chip stop reading "under 24 h"."""
     if start is None:
         return 0.0
     hours = max(0.0, (now - _utc(start)).total_seconds() / 3600)
+    if hours < 1:
+        return round(hours, 4)
     return round(hours, 1) if hours >= FULL_DAY_HOURS else min(round(hours, 1), FULL_DAY_HOURS - 0.1)
 
 
@@ -201,11 +204,14 @@ def slow_mode(window: SliBucket, threshold_ms: float) -> tuple[float, float | No
 
 def span_words(start: datetime, now: datetime) -> str:
     """A window in words, for a sentence: "the last 14 days", "the last 9 hours". Under a day it
-    says only the hours it has: 23.9 h on a card that reads "under 24 h" isn't "the last 24 hours"."""
+    says only the hours it has: 23.9 h on a card that reads "under 24 h" isn't "the last 24 hours".
+    Under an hour "less than 1 hour", as the SLO page says it: minutes aren't "the last 1 hour"."""
     hours = max(0.0, (_utc(now) - _utc(start)).total_seconds() / 3600)
     if hours >= 48:
         return f"the last {round(hours / 24)} days"
-    whole = max(1, round(hours) if hours >= FULL_DAY_HOURS else math.floor(hours))
+    if hours < 1:
+        return "less than 1 hour"
+    whole = round(hours) if hours >= FULL_DAY_HOURS else math.floor(hours)
     return f"the last {whole} hour{'' if whole == 1 else 's'}"
 
 
@@ -220,7 +226,7 @@ _FLOOR_NOTES = re.compile(
     r"|Only [\d,]+ requests over .*?That's too few to judge a budget by, so the threshold isn't raised\."
     r"|Raised from .*? to leave at least half the budget over .*?\."
     r"|[\d.]+% leaves \d+% of the budget at the normal .*?, so staying at that rate would turn the zone red\."
-    r"|[\d.]+% leaves \d+% of the budget over the last \d+ (?:days|hours?)(?:, so staying at that rate would turn the zone red|, but [\d,]+ requests are too few to judge a budget by)?\."
+    r"|[\d.]+% leaves \d+% of the budget over (?:the last \d+ (?:days|hours?)|less than 1 hour)(?:, so staying at that rate would turn the zone red|, but [\d,]+ requests are too few to judge a budget by)?\."
     r")",
 )
 

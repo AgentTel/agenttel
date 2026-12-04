@@ -851,6 +851,34 @@ def test_a_day_of_data_is_a_day():
     assert judged["reasoning"] == "r 99% leaves 100% of the budget over the last 24 hours."
 
 
+@pytest.mark.parametrize(("since", "hours"), [
+    # Under an hour, the minutes it has: 3 minutes was 0.1 h ("6 min"), and 70 s was 0, so no Data row.
+    (timedelta(seconds=70), 0.0194),
+    (timedelta(minutes=3), 0.05),
+    (timedelta(minutes=59), 0.9833),
+    # From an hour on, to 0.1 h as before.
+    (timedelta(hours=1), 1.0),
+    (timedelta(hours=1, minutes=2), 1.0),
+    (timedelta(hours=9, minutes=24), 9.4),
+])
+def test_minutes_of_data_are_counted_not_rounded_away(since, hours):
+    assert data_hours(NOW - since, NOW) == hours
+
+
+def test_a_proposal_in_its_first_minutes_says_less_than_1_hour_and_counts_them():
+    """The fresh install's first cards: made 3 minutes after the first request. The sentence names
+    the span as the card does, and the hours behind it are those 3 minutes."""
+    window = _window(230, 0, NOW - timedelta(minutes=3))
+    judged = SloAgent()._with_evidence(
+        {"service": SERVICE, "operation": OPERATION, "type": "availability", "target": 0.999, "baseline": 1.0, "reasoning": "r"},
+        {"history_start": NOW.replace(minute=0).isoformat()}, {}, {KEY: window}, NOW,
+    )
+    assert judged["reasoning"] == "r 99.9% leaves 100% of the budget over less than 1 hour, but 230 requests are too few to judge a budget by."
+    assert judged["data_hours"] == 0.05
+    assert judged["provisional"] and judged["risk"] == "risky"
+    assert strip_floor_note(judged["reasoning"]) == "r"
+
+
 def test_a_new_proposal_on_23_hours_isnt_roomy():
     """12:20 now, first request 12:59 yesterday: 23.35 h. observe()'s start is that hour's floor, 24.3 h.
     The card's sentence starts at the first request, and its chip does too."""

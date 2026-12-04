@@ -134,13 +134,16 @@ describe('shareSpan', () => {
     [24.5, 'the last 24 hours'],
     [25.5, 'the last 26 hours'],
     [24, 'the last 24 hours'],
-    // Under a day only the hours it has, and never under 1
+    // Under a day only the hours it has
     [23.9, 'the last 23 hours'],
     [2, 'the last 2 hours'],
     [1.99, 'the last 1 hour'],
     [1, 'the last 1 hour'],
-    [0.5, 'the last 1 hour'],
-    [0, 'the last 1 hour'],
+    // Under an hour, as the SLO page says it: never "the last 1 hour" about minutes
+    [0.99, 'less than 1 hour'],
+    [0.5, 'less than 1 hour'],
+    [0.05, 'less than 1 hour'],
+    [0, 'less than 1 hour'],
   ])('reads %f hours as %s', (hours, words) => {
     expect(shareSpan(before(hours), READ, 14)).toBe(words)
   })

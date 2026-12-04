@@ -192,6 +192,10 @@ def test_a_long_slowdown_doesnt_read_as_normal_with_a_baseline_known():
     "99% leaves 40% of the budget over the last 14 days.",
     "99.45% leaves 9% of the budget over the last 9 days, so staying at that rate would turn the zone red.",
     "99.5% leaves 100% of the budget over the last 1 hour.",
+    "99.5% leaves 100% of the budget over less than 1 hour.",
+    "Raised from 0.33 ms to 0.45 ms to leave at least half the budget over less than 1 hour.",
+    "99.9% leaves 100% of the budget over less than 1 hour, but 230 requests are too few to judge a budget by.",
+    "99.09% leaves 9% of the budget over less than 1 hour, so staying at that rate would turn the zone red.",
 ])
 def test_a_persons_edit_takes_the_note_away_whatever_its_decimals(note):
     assert strip_floor_note(f"Based on what it saw. {note}") == "Based on what it saw."
@@ -281,7 +285,7 @@ def test_span_words():
     assert span_words(NOW - timedelta(days=14), NOW) == "the last 14 days"
     assert span_words(NOW - timedelta(days=3), NOW) == "the last 3 days"
     assert span_words(NOW - timedelta(hours=9), NOW) == "the last 9 hours"
-    assert span_words(NOW - timedelta(minutes=20), NOW) == "the last 1 hour"
+    assert span_words(NOW - timedelta(minutes=20), NOW) == "less than 1 hour"
 
 
 @pytest.mark.parametrize(("since", "words"), [
@@ -290,7 +294,13 @@ def test_span_words():
     (timedelta(hours=23, minutes=40), "the last 23 hours"),
     (timedelta(hours=9, minutes=50), "the last 9 hours"),
     (timedelta(hours=1, minutes=50), "the last 1 hour"),
+    (timedelta(hours=1), "the last 1 hour"),
     (timedelta(hours=2), "the last 2 hours"),
+    # Under an hour, as the SLO page says it: minutes are never "the last 1 hour".
+    (timedelta(minutes=59, seconds=59), "less than 1 hour"),
+    (timedelta(minutes=3), "less than 1 hour"),
+    (timedelta(seconds=70), "less than 1 hour"),
+    (timedelta(0), "less than 1 hour"),
     # From a day on, as ever.
     (timedelta(hours=24), "the last 24 hours"),
     (timedelta(hours=30, minutes=40), "the last 31 hours"),

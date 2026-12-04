@@ -7,7 +7,7 @@ import { DecisionCard } from '@/ui/DecisionCard'
 import { Pill, type PillTone } from '@/ui/Pill'
 import { StatusPill } from '@/ui/Pill'
 import { useWriteAccess } from '@/ui/WriteAccess'
-import { parseObjective, shareSpan, useSloPreview, useSloRules } from '../slo/sloForm'
+import { parseObjective, previewSpan, shareSpan, useSloPreview, useSloRules } from '../slo/sloForm'
 import { alertName } from '../slo/sloText'
 import { opLabel, sloCount, useDecisionActions, type TargetChanges } from './useDecisionActions'
 import { useAgentNames, type ProposalItem } from './useDecisionQueue'
@@ -318,7 +318,10 @@ export function checkObjective(text: string, rules?: SloRules): Check {
   return { value, live: `Allows ${formatObjective(1 - value)} of requests to be slower.` }
 }
 
-/** What accepting at these figures would leave now: "99.9% under 8 ms would leave 0% of the budget: Breached". */
+/**
+ * What accepting at these figures would leave now, over what it was measured on, as the card names its
+ * share's span: "99.9% under 8 ms would leave 0% of the budget over less than 1 h: Breached".
+ */
 function EditorPreview({ p, target, objective }: { p: SloProposalInfo; target?: number; objective?: number }) {
   const latency = !isAvailability(p)
   const preview = useSloPreview(
@@ -341,7 +344,8 @@ function EditorPreview({ p, target, objective }: { p: SloProposalInfo; target?: 
     <p className="col-span-full m-0 rounded-lg bg-surface-2 px-2.5 py-2 text-[12.5px] text-text-2">
       {preview.has_data ? (
         <>
-          <b className="font-semibold text-text">{name}</b> would leave {formatBudgetLeft(preview.budget_remaining)} of the budget
+          <b className="font-semibold text-text">{name}</b> would leave {formatBudgetLeft(preview.budget_remaining)} of the budget over{' '}
+          {previewSpan(preview, ACCEPTED_WINDOW_DAYS)}
           {preview.status && (
             <>
               : <StatusPill status={preview.status} className="align-middle" />

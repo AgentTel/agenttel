@@ -54,6 +54,22 @@ const PROPOSALS: SloProposalInfo[] = [
   proposal({ id: 'qa-a', service_name: 'fastapi-qa', operation_name: 'POST /api/checkout', risk: 'risky', data_hours: 3, provisional: true }),
 ]
 
+/** A fresh install's first card: made 3 minutes after the first request, not re-checked yet. */
+const FIRST_MINUTES = proposal({
+  id: 'pay-first',
+  created_at: '2026-12-04T10:20:00Z',
+  rechecked_at: null,
+  observed_share: 1,
+  observed_share_from: '2026-12-04T10:17:00Z',
+  observed_share_days: 14,
+  observed_budget_left: 1,
+  data_hours: 0.05,
+  provisional: true,
+  risk: 'risky',
+  met_pct: null,
+  reasoning: '99.9% leaves 100% of the budget over less than 1 hour, but 230 requests are too few to judge a budget by.',
+})
+
 const APPROVAL: ApprovalInfo = {
   id: 'ap-1',
   agent_id: 'error-budget-agent',
@@ -251,6 +267,17 @@ describe('DecisionQueue: what it shows', () => {
     renderQueue()
     expect(await screen.findByRole('article', { name: PAY })).toHaveTextContent('99.9% of requests succeed (99.95% over the last 10 days)')
     expect(card(QA)).toHaveTextContent('99.9% of requests succeed (measured 99.98%)')
+  })
+
+  it('reads a card made in its first minutes over less than 1 hour, with its minutes of data, provisional', async () => {
+    setup({ proposals: [FIRST_MINUTES] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent('99.9% of requests succeed (100.00% over less than 1 hour)')
+    expect(pay).not.toHaveTextContent('the last 1 hour')
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(/Data\s*3 min of traffic · provisional: under 24 h, so the agent re-checks it daily/)
+    expect(pay).toHaveTextContent(/Availability budget left\s*100% over less than 1 hour/)
   })
 
   it('keeps the evidence one click away', async () => {
@@ -680,7 +707,8 @@ describe('DecisionQueue: Change target', () => {
     await u.type(objective, '99.9')
     expect(pay).toHaveTextContent('Allows 0.1% of requests to be slower.')
     expect(await within(pay).findByText('99.9% under 725 ms')).toBeInTheDocument()
-    expect(pay).toHaveTextContent('99.9% under 725 ms would leave 0% of the budget: Breached')
+    // What it's over: the whole window, as nothing says less is held
+    expect(pay).toHaveTextContent('99.9% under 725 ms would leave 0% of the budget over the last 30 days: Breached')
     expect(calls.preview).toHaveBeenCalledWith({
       service_name: 'checkout',
       operation_name: 'POST /payments',
@@ -695,6 +723,43 @@ describe('DecisionQueue: Change target', () => {
     await undoPasses()
     // What was previewed is what's accepted
     expect(calls.accept.mock.calls).toContainEqual(['pay-l', { objective: 0.999 }, { keepalive: true }])
+  })
+
+  it("names what its preview was measured over, as the card names its share's span", async () => {
+    const calls = setup({ proposals: [FIRST_MINUTES] })
+    // The operation's first minutes: warming up, 23.95 h to go
+    calls.preview.mockImplementation(async () => ({
+      statement_short: '99.9%',
+      has_data: true,
+      budget_remaining: 0.104,
+      status: null,
+      firing_rows: [],
+      warming_up: true,
+      warming_up_until: new Date(Date.now() + 23.95 * 3_600_000).toISOString(),
+      covered_from: null,
+    }) as unknown as SloPreview)
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    // The card's own figure says its span, and the editor's says its own
+    expect(pay).toHaveTextContent('(100.00% over less than 1 hour)')
+    await user().click(within(pay).getByRole('button', { name: 'Change target' }))
+    await waitFor(() => expect(pay).toHaveTextContent('99.9% would leave 10.4% of the budget over less than 1 h'))
+
+    // Nine hours in, the same sentence names them
+    calls.preview.mockImplementation(async () => ({
+      statement_short: '99.5%',
+      has_data: true,
+      budget_remaining: 0.6,
+      status: null,
+      firing_rows: [],
+      warming_up: true,
+      warming_up_until: new Date(Date.now() + 15 * 3_600_000).toISOString(),
+      covered_from: null,
+    }) as unknown as SloPreview)
+    const field = within(pay).getByLabelText('Availability')
+    await user().clear(field)
+    await user().type(field, '99.5')
+    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 60.0% of the budget over the last 9 h'))
   })
 
   it('still accepts when the preview has no answer, and Escape returns to Change target', async () => {
