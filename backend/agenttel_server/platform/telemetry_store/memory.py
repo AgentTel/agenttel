@@ -8,8 +8,9 @@ unit tests seed it with spans instead of mocking the store.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 
 from agenttel_server.models.service import is_deciding_span, is_entry_span
 from agenttel_server.models.telemetry_store import (
@@ -21,8 +22,12 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanOrder,
     SpanQuery,
     SpanRecord,
@@ -35,7 +40,9 @@ from agenttel_server.platform.telemetry_store.attributes import read_back, read_
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
+    MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
+    MAX_SPAN_COUNT,
     MAX_SPANS,
     MAX_TRACES,
     TelemetryStore,
@@ -60,20 +67,27 @@ from agenttel_server.platform.telemetry_store.series import (
     EntryRule,
     SeriesPlan,
     SliCell,
+    assemble_breakdown,
     assemble_series,
     assemble_window,
     ceil_to,
+    check_resolution,
     entry_cutoff,
     first_by_key,
     floor_to,
     join_inside,
     last_by_key,
+    plan_breakdown,
     plan_inside,
     plan_series,
     plan_window,
     to_utc,
 )
-from agenttel_server.platform.telemetry_store.traces import summarize_trace
+from agenttel_server.platform.telemetry_store.traces import (
+    span_count,
+    status_codes,
+    summarize_trace,
+)
 
 
 class MemoryTelemetryStore(TelemetryStore):
@@ -155,12 +169,14 @@ class MemoryTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
+        lookup: bool = False,  # no lookup limit: nothing here outlives its caller
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
         now = self._present(now)
-        plan = plan_series(start, end, step, now=now)
+        plan = plan_series(start, end, step, now=now, resolution=resolution)
         return self._series(
             tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
             all_spans=all_spans,
@@ -174,13 +190,11 @@ class MemoryTelemetryStore(TelemetryStore):
             if to_utc(span.end_time) >= cutoff and is_deciding_span(span.span_kind)
         ), now, cutoff)
 
-    def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
-        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
-    ) -> dict[OperationKey, SliSeries]:
-        services = {k.service_name for k in keys}
-        # A bucket its last retention pass cut through reads as empty, whatever it still holds.
-        held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
+    def _cells(
+        self, tenant_id: str, services: set[str], plan: SeriesPlan, *, with_histograms: bool,
+    ) -> dict[CellKey, SliCell]:
+        """The series' cells of some services' operations, from where retention holds whole buckets on."""
+        held = self._held_from(plan.resolution)
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
             if span.service_name not in services:
@@ -191,12 +205,44 @@ class MemoryTelemetryStore(TelemetryStore):
             cell = cells.setdefault((span.service_name, span.operation_name, bucket), SliCell())
             cell.add(
                 span.sample_weight, span.sample_weight if span.is_error else 0.0,
-                histogram.bucket_index(span.duration_ms) if with_p50 or with_latency or with_p99 else None,
+                histogram.bucket_index(span.duration_ms) if with_histograms else None,
                 entry=is_entry_span(span.span_kind, span.parent_span_id),
             )
+        return cells
+
+    def _series(
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+    ) -> dict[OperationKey, SliSeries]:
+        cells = self._cells(
+            tenant_id, {k.service_name for k in keys}, plan, with_histograms=with_p50 or with_latency or with_p99,
+        )
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
             rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys, now),
+        )
+
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        self._check()
+        now = self._present(now)
+        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        return assemble_breakdown(
+            plan, key, self._cells(tenant_id, {key.service_name}, plan, with_histograms=True),
+            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, [key], now),
+            rank=rank, max_operations=max_operations,
         )
 
     async def sli_window(
@@ -233,6 +279,21 @@ class MemoryTelemetryStore(TelemetryStore):
 
     async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
         # Where its last retention pass cut, whatever the time: it holds everything after that.
+        self._check()
+        return self._horizon
+
+    def _held_from(self, resolution: timedelta) -> datetime | None:
+        """The first whole bucket after where its last retention pass cut: one the pass cut through reads as
+        empty, whatever it still holds."""
+        return ceil_to(self._horizon, resolution) if self._horizon is not None else None
+
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        self._check()
+        check_resolution(resolution)
+        return self._held_from(resolution)
+
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        # Its series read the same spans, so raw spans start where they do.
         self._check()
         return self._horizon
 
@@ -281,7 +342,7 @@ class MemoryTelemetryStore(TelemetryStore):
         check_keys(keys)
         now = self._present(now)
         plan = plan_series(start, end, step, now=now)
-        held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
+        held = self._held_from(plan.resolution)
         lasts: dict[tuple[str, str], datetime] = {}
         others: dict[tuple[str, str], datetime] = {}
         for span in self._spans.get(tenant_id, []):
@@ -333,30 +394,72 @@ class MemoryTelemetryStore(TelemetryStore):
         summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
         return summaries[: query.limit]
 
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
-        self._check()
-        check_limit(query.limit, MAX_SPANS)
-        start, end = lookup_window(query.start, query.end, now=self._now())
-        found: dict[tuple[str, str], SpanRecord] = {}
+    def _span_window(self, query: SpanQuery, now: datetime | None) -> tuple[datetime, datetime] | None:
+        """A raw-span lookup's [start, end) as of the caller's now, from where retention last cut on;
+        None when nothing of it is held."""
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        if self._horizon is not None:
+            start = max(start, self._horizon)
+        return (start, end) if start < end else None
+
+    def _spans_matching(
+        self, tenant_id: str, query: SpanQuery, start: datetime, end: datetime,
+    ) -> Iterator[SpanRecord]:
+        """Every stored span a raw-span lookup chooses from, a retried batch's duplicate too."""
         for span in self._spans.get(tenant_id, []):
             if not start <= to_utc(span.end_time) < end:
                 continue
             if query.service_name and span.service_name != query.service_name:
                 continue
+            if query.operation_name is not None and span.operation_name != query.operation_name:
+                continue
+            if query.entry_only and not is_entry_span(span.span_kind, span.parent_span_id):
+                continue
             if query.errors_only and not span.is_error:
                 continue
             if query.min_duration_ms is not None and span.duration_ms < query.min_duration_ms:
                 continue
+            if query.over_bucket is not None and histogram.bucket_index(span.duration_ms) <= query.over_bucket:
+                continue
+            if query.weighted_only and span.sample_weight <= 0:
+                continue
+            yield span
+
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
+    ) -> list[SpanRecord]:
+        # In memory a lookup takes no time worth a budget.
+        self._check()
+        check_limit(query.limit, MAX_SPANS)
+        window = self._span_window(query, now)
+        if window is None:
+            return []
+        found: dict[tuple[str, str], SpanRecord] = {}
+        for span in self._spans_matching(tenant_id, query, *window):
             found.setdefault((span.trace_id, span.span_id), span)  # once, if a batch was retried
 
         def newest(span: SpanRecord) -> tuple:
-            return (to_utc(span.end_time), span.span_id)
+            return (to_utc(span.end_time), span.trace_id, span.span_id)
 
         def slowest(span: SpanRecord) -> tuple:
             return (span.duration_ms, *newest(span))
 
         ranked = sorted(found.values(), key=slowest if query.order == SpanOrder.SLOWEST else newest, reverse=True)
         return [_as_returned(span) for span in ranked[: query.limit]]
+
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        self._check()
+        check_limit(cap, MAX_SPAN_COUNT)
+        window = self._span_window(query, now)
+        matching = self._spans_matching(tenant_id, query, *window) if window else iter(())
+        rows = []
+        for span in islice(matching, cap):  # every row, as the rollups count them: a duplicate too
+            http, grpc = status_codes(span.attributes) if by is not None else (None, None)
+            rows.append((http, grpc, 1, span.sample_weight, span.sample_weight))
+        return span_count(rows, cap=cap, by=by)
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         self._check()

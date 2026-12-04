@@ -49,9 +49,9 @@ async def _seed(tenant: str, service: str, base: datetime) -> None:
 async def test_p99_chart_shows_a_percentile_not_raw_spans(isolated_test_tenant, service):
     base = _base()
     await _seed(isolated_test_tenant, service, base)
-    points = await metrics_aggregator.query_timeseries(
+    points = (await metrics_aggregator.query_timeseries(
         service, "POST /pay", "latency_p99_ms", base, base + timedelta(minutes=3), "1m",
-    )
+    )).points
     # One point per minute with traffic: the p99 of 100 requests, not 100 points.
     assert [p["timestamp"] for p in points] == [base.isoformat()]
     assert points[0]["value"] == pytest.approx(20.0, rel=0.025)
@@ -62,13 +62,13 @@ async def test_error_rate_p50_and_throughput_for_a_plain_otel_service(isolated_t
     await _seed(isolated_test_tenant, service, base)
     window = (base, base + timedelta(minutes=2), "1m")
 
-    errors = await metrics_aggregator.query_timeseries(service, "", "error_rate", *window)
+    errors = (await metrics_aggregator.query_timeseries(service, "", "error_rate", *window)).points
     assert [p["value"] for p in errors] == [pytest.approx(0.01), 0.0]  # whole service: 1/100, then 0/10
 
-    p50 = await metrics_aggregator.query_timeseries(service, "", "latency_p50_ms", *window)
+    p50 = (await metrics_aggregator.query_timeseries(service, "", "latency_p50_ms", *window)).points
     assert p50[0]["value"] == pytest.approx(20.0, rel=0.025)
 
-    rpm = await metrics_aggregator.query_timeseries(service, "all", "throughput_rpm", *window)
+    rpm = (await metrics_aggregator.query_timeseries(service, "all", "throughput_rpm", *window)).points
     assert [p["value"] for p in rpm] == [100.0, 10.0]
 
 
@@ -78,9 +78,9 @@ async def test_services_without_spans_fall_back_to_metric_points(isolated_test_t
         MetricPoint(service_name=service, operation_name="POST /pay", metric_name="latency_p99_ms",
                     timestamp=base + timedelta(seconds=10), value=250.0),
     ])
-    points = await metrics_aggregator.query_timeseries(
+    points = (await metrics_aggregator.query_timeseries(
         service, "POST /pay", "latency_p99_ms", base, base + timedelta(minutes=2), "1m",
-    )
+    )).points
     assert points == [{
         "timestamp": base.isoformat(), "value": 250.0, "bucket_start": base.isoformat(),
         "avg": 250.0, "min": 250.0, "max": 250.0, "sum": 250.0, "count": 1,

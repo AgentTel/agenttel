@@ -47,8 +47,8 @@ class ApprovalRepository:
         await db.execute(
             """INSERT INTO approvals
                  (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
-                  risk_level, status, created_at, resolved_at, resolved_by, params)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                  risk_level, status, created_at, resolved_at, resolved_by, params, ask_slo_id, ask_freeze_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
@@ -67,6 +67,8 @@ class ApprovalRepository:
                 _dt_str(approval.resolved_at),
                 approval.resolved_by,
                 json.dumps(approval.params, default=str),
+                approval.ask_slo_id,
+                approval.ask_freeze_id,
             ),
         )
         await db.commit()
@@ -162,17 +164,18 @@ class ApprovalRepository:
     async def expire_lift_requests(
         self, db: Any, tenant_id: str, approval_ids: Sequence[str], reason: str, at: datetime,
     ) -> list[ApprovalRequest]:
-        """Close these of the Error Budget agent's requests to lift a freeze, still waiting on a person:
-        those naming the freeze they're about (freeze_id), which rest on a budget that read recovered.
-        By request, as two can wait on one service, about a freeze that ended and the one after it.
-        Status expired, with ``reason``. One a person asked for through a tool names no freeze, rests on
-        their reason, and stays. Returns them."""
+        """Close these requests to lift a freeze, still waiting on a person, that name the freeze they're
+        about: the Error Budget agent's own ask, in its params (freeze_id), and a person's override or lift
+        through a tool, beside them (ask_freeze_id). By request, as two can wait on one service, about a
+        freeze that ended and the one after it. Status expired, with ``reason``. One that names none, saved
+        before requests kept their freeze, stays. Returns them."""
         if not approval_ids:
             return []
         async with db.execute(
             """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
-               WHERE tenant_id = ? AND status = 'pending' AND action_type = 'lift_deploy_freeze'
-                 AND id = ANY(?::text[]) AND params->>'freeze_id' IS NOT NULL
+               WHERE tenant_id = ? AND status = 'pending'
+                 AND action_type IN ('lift_deploy_freeze', 'override_deployment_freeze')
+                 AND id = ANY(?::text[]) AND (params->>'freeze_id' IS NOT NULL OR ask_freeze_id IS NOT NULL)
                RETURNING *""",
             (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(approval_ids)),
         ) as cur:
@@ -340,4 +343,6 @@ class ApprovalRepository:
             execution_result=r["execution_result"],
             executed_at=_dt(r["executed_at"]),
             closed_reason=r["closed_reason"],
+            ask_slo_id=r["ask_slo_id"],
+            ask_freeze_id=r["ask_freeze_id"],
         )

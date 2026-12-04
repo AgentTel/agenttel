@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterAll, beforeAll, describe, it, expect } from 'vitest'
 import {
   DAY,
   HOUR,
@@ -52,10 +52,49 @@ describe('parseTimeParam', () => {
     }
   })
 
-  it('writes instants as local ISO, to the second, that read back', () => {
-    const d = new Date(2026, 9, 20, 14, 5, 9, 870)
-    expect(toParam(d)).toMatch(/^2026-10-20T14:05:09[+-]\d{2}:\d{2}$/)
-    expect(parseTimeParam(toParam(d), NOW)).toEqual(new Date(2026, 9, 20, 14, 5, 9))
+  it('writes instants in UTC with Z, to the second, that read back', () => {
+    const d = new Date(Date.UTC(2026, 9, 20, 14, 5, 9, 870))
+    expect(toParam(d)).toBe('2026-10-20T14:05:09Z')
+    expect(parseTimeParam(toParam(d), NOW)).toEqual(new Date(Date.UTC(2026, 9, 20, 14, 5, 9)))
+  })
+})
+
+describe('in a time zone ahead of UTC (India, +05:30)', () => {
+  const zone = process.env.TZ
+  beforeAll(() => {
+    process.env.TZ = 'Asia/Kolkata'
+  })
+  afterAll(() => {
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+  })
+
+  it('writes params in UTC with Z, not this browser’s offset', () => {
+    // The zone is in force: local midnight is 18:30 UTC the day before
+    expect(new Date(2026, 9, 20).getTimezoneOffset()).toBe(-330)
+    expect(toParam(new Date(2026, 9, 20, 14, 5, 9))).toBe('2026-10-20T08:35:09Z')
+    // Typed days are whole local days, written in UTC, and read back as those days
+    const typed = parseTypedRange('Oct 20 - Oct 22', NOW)!
+    expect(typed).toEqual({ from: '2026-10-19T18:30:00Z', to: '2026-10-22T18:30:00Z' })
+    expect(rangeLabel(typed.from, typed.to, NOW)).toBe('Oct 20 – Oct 22')
+    // As Copy link pins a range ending now
+    expect(absoluteParams('now-7d', 'now', new Date(2026, 9, 29, 14, 23, 10))).toEqual({
+      from: '2026-10-22T08:53:10Z',
+      to: '2026-10-29T08:53:10Z',
+    })
+  })
+
+  it('still reads an old link’s offsets, as the same instants and range', () => {
+    const old = { from: '2026-10-20T00:00:00+05:30', to: '2026-10-23T00:00:00+05:30' }
+    const now = { from: '2026-10-19T18:30:00Z', to: '2026-10-22T18:30:00Z' }
+    expect(parseTimeParam(old.from, NOW)).toEqual(parseTimeParam(now.from, NOW))
+    expect(parseTimeParam(old.to, NOW)).toEqual(parseTimeParam(now.to, NOW))
+    expect(resolveRange(old.from, old.to, NOW)).toEqual(resolveRange(now.from, now.to, NOW))
+    expect(rangeLabel(old.from, old.to, NOW)).toBe('Oct 20 – Oct 22')
+    expect(effectiveRange(old.from, old.to, 'now-1h', NOW)).toEqual({ ...old, fromUrl: true })
+    // A link written in UTC with +00:00, and one without the colon
+    expect(parseTimeParam('2026-10-19T18:30:00+00:00', NOW)).toEqual(parseTimeParam(now.from, NOW))
+    expect(parseTimeParam('2026-10-20T00:00:00+0530', NOW)).toEqual(parseTimeParam(now.from, NOW))
   })
 })
 

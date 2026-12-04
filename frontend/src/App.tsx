@@ -1,6 +1,5 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
-import { Toaster } from 'sonner'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { TooltipProvider } from './components/Tooltip'
 import { CommandPalette } from './components/CommandPalette'
@@ -8,16 +7,20 @@ import { ChatPanelWrapper } from './components/ChatPanelWrapper'
 import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
 import { SidebarProvider, Sidebar, TopBar, UnderDrawer, useSidebar, PageTitleProvider } from './components/layout'
+import { DockProvider, useDockedWidth } from './components/layout/DockContext'
+import { PageScroll } from './components/layout/PageScroll'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
 import { ChatPanelProvider } from './contexts/ChatPanelContext'
 import { LLMStatusProvider } from './contexts/LLMStatusContext'
 import { FeedProvider } from './contexts/FeedContext'
+import { useDrillLink } from './hooks/useDrillLink'
 import { extensions } from '@extensions'
 import { Banner } from '@/ui/Banner'
+import { Toasts } from '@/ui/Toasts'
 import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
-import { CORE_ROUTES } from './routes'
+import { CORE_ROUTES, DRILL_PAGES } from './routes'
 
 const NotFound = lazy(() => import('./pages/NotFound').then(m => ({ default: m.NotFound })))
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })))
@@ -41,9 +44,11 @@ export function App() {
     <ThemeProvider>
       <PreferencesProvider>
         <TimeRangeProvider>
-          <ChatPanelProvider>
+          <ChatPanelProvider rightEdgePages={DRILL_PAGES}>
+            <DrillLink />
             <TooltipProvider>
-              <Toaster position="bottom-right" richColors closeButton />
+              <PageScroll />
+              <Toasts />
               <Routes>
                 {UiGallery && (
                   <Route path="/dev/ui" element={<Suspense fallback={<PageLoader />}><UiGallery /></Suspense>} />
@@ -62,6 +67,16 @@ export function App() {
       </PreferencesProvider>
     </ThemeProvider>
   )
+}
+
+/**
+ * A drill-down the URL names holds the window's right edge from the first paint, so it's held here, above the pages:
+ * until its page has the panel (the page's code or its SLO still on their way), the chat's ways and Escape close it as
+ * its X would (useDrillLink).
+ */
+function DrillLink() {
+  useDrillLink(DRILL_PAGES)
+  return null
 }
 
 function AppRoutes() {
@@ -161,10 +176,21 @@ function UnauthenticatedCatchAll() {
 
 function ContentArea({ children }: { children: React.ReactNode }) {
   const { collapsed } = useSidebar()
+  const inset = collapsed ? 56 : 240
+  return (
+    <DockProvider inset={inset}>
+      <DockedContent inset={inset}>{children}</DockedContent>
+    </DockProvider>
+  )
+}
+
+/** The page, between the sidebar and a panel docked on the right (a chart's drill-down). */
+function DockedContent({ inset, children }: { inset: number; children: React.ReactNode }) {
+  const docked = useDockedWidth()
   return (
     <UnderDrawer
       className="sidebar-content transition-[margin-left] duration-200 mt-10"
-      style={{ marginLeft: collapsed ? 56 : 240 }}
+      style={docked ? { marginLeft: inset, marginRight: docked } : { marginLeft: inset }}
     >
       {children}
     </UnderDrawer>

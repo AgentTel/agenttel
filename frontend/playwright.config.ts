@@ -1,7 +1,8 @@
 import { defineConfig } from '@playwright/test'
 
 // Screenshot tests for the dev-only component gallery (/dev/ui). The gallery exists only
-// in development builds, so the tests run against the Vite dev server.
+// in development builds, so the tests run against the Vite dev server. A page's layout
+// checks run there too, with its API answered in the test (e2e/slo-drill.spec.ts).
 //
 // Baselines are Linux renders from the official Playwright image: the system font stack
 // renders differently on macOS. Run them with `npm run screens` / `npm run screens:update`

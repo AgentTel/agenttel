@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Button, IconButton, buttonClassName } from '../Button'
+import { Button, IconButton, OFF_FACE, buttonClassName } from '../Button'
 import { ModeChip, Count } from '../Chip'
 import { StatusPill } from '../Pill'
 import { BudgetCell } from '../BudgetCell'
@@ -9,6 +9,12 @@ import { Coverage, Metric, MetricRow } from '../MetricRow'
 import { Banner } from '../Banner'
 import { SectionHeader } from '../Card'
 import { STATUS_LABEL, worstStatus } from '../status'
+
+/** The ring keyboard focus draws: 2 px of accent, 2 px out. */
+const RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent']
+
+/** A secondary button's classes, on (and disabled, by the disabled attribute): the look it has always had. */
+const ON = [...RING, 'inline-flex', 'border', 'border-line-strong', 'bg-surface', 'text-text', 'transition-colors', 'enabled:hover:bg-surface-2', 'h-control', 'rounded-lg', 'px-3', 'text-[13px]', 'disabled:cursor-not-allowed', 'disabled:opacity-[.45]']
 
 describe('Button', () => {
   it('is a plain button, not a form submit, unless asked', () => {
@@ -26,6 +32,46 @@ describe('Button', () => {
   it('names an icon button by its label', () => {
     render(<IconButton label="Settings" icon={<svg />} />)
     expect(screen.getByRole('button', { name: 'Settings' })).toHaveAttribute('title', 'Settings')
+  })
+
+  // UX (retake11b 1): a button that's off but keeps focus looks disabled, the disabled look's .45, on a face inside it
+  // that draws its border, fill and words; never on the button, where an opacity fades its focus ring too
+  it('aria-disabled, fades a face inside it that draws its border, fill and words, never the button, which keeps the ring', () => {
+    const { rerender } = render(<Button aria-disabled>Show 20 more</Button>)
+    const button = screen.getByRole('button', { name: 'Show 20 more' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button.className).not.toMatch(/opacity/)
+    expect(button).toHaveClass(...RING, 'h-control', 'rounded-lg', 'cursor-not-allowed')
+    for (const drawn of ['border', 'bg-surface', 'px-3']) expect(button).not.toHaveClass(drawn)
+    expect(button.children).toHaveLength(1)
+    const face = button.firstElementChild as HTMLElement
+    expect(face.tagName).toBe('SPAN')
+    expect(OFF_FACE).toBe('rounded-[inherit] opacity-[.45]')
+    expect(face).toHaveClass('opacity-[.45]', 'rounded-[inherit]', 'border', 'border-line-strong', 'bg-surface', 'text-text', 'px-3')
+    expect(face).toHaveTextContent('Show 20 more')
+    // Off, the pointer changes nothing
+    expect(`${button.className} ${face.className}`).not.toMatch(/hover:/)
+    // On again: the button as it always was, with no face
+    rerender(<Button aria-disabled={false}>Show 20 more</Button>)
+    expect(screen.getByRole('button', { name: 'Show 20 more' })).toBe(button)
+    expect(button).toHaveAttribute('aria-disabled', 'false')
+    expect(button.children).toHaveLength(0)
+    expect(button).toHaveClass(...ON)
+  })
+
+  it('on, or disabled, draws on the button itself as it always has, and disabled fades the button', () => {
+    render(
+      <>
+        <Button>Change target</Button>
+        <Button aria-disabled={false}>Show 20 more</Button>
+        <Button disabled>Accept</Button>
+      </>,
+    )
+    for (const name of ['Change target', 'Show 20 more', 'Accept']) {
+      const button = screen.getByRole('button', { name })
+      expect(button.children).toHaveLength(0)
+      expect(button).toHaveClass(...ON)
+    }
   })
 })
 

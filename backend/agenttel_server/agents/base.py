@@ -28,6 +28,7 @@ from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
 if TYPE_CHECKING:
     from agenttel_server.agents.runtime import AgentRuntime
+    from agenttel_server.models.approval import AskedAbout
     from agenttel_server.models.events import AgentEvent
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,16 @@ class BaseAgent(ABC):
     # params, isn't run (platform/approval.py). A type an action gate handler runs also needs what
     # the handler declares.
     action_needs: ClassVar[dict[str, tuple[str, ...]]] = {}
+
+    async def ask_slo(self, action_type: str, params: Mapping[str, object]) -> AskedAbout | None:
+        """What a request of this agent's is about that its params don't name, read once as it's asked, in one
+        read: the SLO it names and the freeze it's about (ApprovalRequest.ask_slo_id, ask_freeze_id). The row
+        saying it asked names the SLO, and so do the rows answering it and its run's, so an SLO's drill-down
+        lists them together; the run is handed the freeze beside its params (AgentAction.ask_freeze_id). None: what
+        its params name, or none. A read that fails names none, and so does one that raises (the approval
+        workflow logs it, and says read_failed), so the ask goes ahead, unless the agent read it before policy
+        and refuses an ask it couldn't read, as the Error Budget agent refuses a person's override."""
+        return None
 
     def __init__(
         self,
@@ -323,12 +334,13 @@ class BaseAgent(ABC):
         with, unless the agent gives others, as for words that ask a question nobody was asked."""
         return action.description
 
-    async def record_only(self, action: AgentAction) -> AgentAction:
+    async def record_only(self, action: AgentAction, *, asked: AskedAbout | None = None) -> AgentAction:
         """Record an action the agent would have taken, without taking it (record-only).
 
         Exactly one audit row, outcome ``skipped``, with the action's params (the same
-        service and operation a real run records). Nothing runs, nobody is asked, no
-        notification or action event goes out, and no state says it happened.
+        service and operation a real run records), and the SLO its ask would name
+        (unasked_names; ``asked``, the read an agent made before policy). Nothing runs, nobody
+        is asked, no notification or action event goes out, and no state says it happened.
         """
         from agenttel_server.platform.audit import audit_logger
 
@@ -338,11 +350,25 @@ class BaseAgent(ABC):
             agent_id=self.id,
             action_type=action.action_type,
             description=self.not_done_description(action),
-            input_data=action.params,
+            input_data={**action.params, **await self.unasked_names(action, asked)},
             output_data={"action_id": action.id, "result": action.result},
             status=RECORDED_ONLY_STATUS,
         )
         return action
+
+    async def unasked_names(self, action: AgentAction, asked: AskedAbout | None = None) -> dict[str, object]:
+        """What the row of an action that asks nobody names that its params don't: one only recorded
+        (record_only), or refused by policy where an agent's act() writes that row. The SLO its ask would
+        name (ask_slo), read as the row is written, through the read a request's ask goes through
+        (platform/approval.py, read_ask), so the two can't drift and an SLO's drill-down lists the row where
+        the request's rows would be: {"slo_id": ...}, or {} for none, as for one whose hook fails.
+        ``asked``: that read, made already before policy (as the Error Budget agent reads a person's
+        override), which the row names rather than reading it again."""
+        from agenttel_server.platform.approval import read_ask
+
+        if asked is None:
+            asked = await read_ask(self.ask_slo, self.id, action.action_type, action.params)
+        return {"slo_id": asked.slo_id} if asked.slo_id else {}
 
     def _repeat_key(self, action_type: str, params: Mapping[str, object]) -> str | None:
         """The memory key that spaces out a "would have" of ``action_type`` for the subject

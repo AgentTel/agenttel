@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from httpx import AsyncClient
+
+from agenttel_server.models.drill import Anchored
 
 
 @pytest.mark.asyncio
@@ -183,6 +186,30 @@ async def test_key_endpoints_have_descriptions(client: AsyncClient):
         assert len(operation["description"]) > 20, (
             f"{method.upper()} {path} has a trivially short description"
         )
+
+
+@pytest.mark.asyncio
+async def test_the_breakdowns_say_when_by_time_is_anchored_each_way(client: AsyncClient):
+    """By time's ``anchored`` is one of models.drill.Anchored: both breakdown routes name each of them."""
+    schema = (await client.get("/openapi.json")).json()
+    for path in ("/api/slos/{slo_id}/breakdown", "/api/services/{service_name}/breakdown"):
+        description = schema["paths"][path]["get"]["description"]
+        for value in get_args(Anchored):
+            assert f"`{value}`" in description, (path, value)
+
+
+@pytest.mark.asyncio
+async def test_the_override_says_its_result_is_there_on_every_status_and_null_without_words(client: AsyncClient):
+    """The override's answer has ``result`` on every approval_status, null where the action has no words yet: the
+    schema has it required and nullable, and its description and the route's say so."""
+    schema = (await client.get("/openapi.json")).json()
+    answer = schema["components"]["schemas"]["FreezeOverrideResponse"]
+    result = answer["properties"]["result"]
+    assert "result" in answer["required"]
+    assert {"type": "null"} in result["anyOf"]
+    assert "present on every approval_status, and null where the action has no words yet" in result["description"]
+    route = schema["paths"]["/api/error-budget/services/{service}/override"]["post"]["description"]
+    assert "Every answer has result, the action's result in its words, null where the action has no words yet" in route
 
 
 @pytest.mark.asyncio

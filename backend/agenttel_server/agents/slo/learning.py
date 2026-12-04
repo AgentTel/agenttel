@@ -10,6 +10,21 @@ from agenttel_server.agents.memory import AgentMemory
 # Proposal outcome tracking
 # ---------------------------------------------------------------------------
 
+# A proposal saved for a person to decide on, which nobody has decided on yet.
+PROPOSED = "proposed"
+# A person's decisions on a proposal. Only these say whether proposals are accepted.
+ACCEPTED, REJECTED, MODIFIED = "accepted", "rejected", "modified"
+DECIDED = frozenset({ACCEPTED, REJECTED, MODIFIED})
+# What learn() wrote for every proposal it saved before "proposed" existed. Saving one is policy
+# letting the agent put it in front of a person, not a person's decision, and nothing else ever
+# wrote this word: an entry with it is read as proposed.
+_SAVED_BEFORE = "approved"
+
+
+def _outcome(entry: dict) -> str:
+    outcome = str(entry.get("outcome", ""))
+    return PROPOSED if outcome == _SAVED_BEFORE else outcome
+
 
 def track_proposal_outcome(
     memory: AgentMemory,
@@ -18,13 +33,14 @@ def track_proposal_outcome(
 ) -> None:
     """Record SLO proposal outcome for learning.
 
-    Tracks acceptance rate per SLO type and service tier so the agent
-    can adjust future proposal parameters.
+    Tracks what became of the agent's proposals per SLO type and service tier,
+    so the agent can adjust future proposal parameters on a person's decisions.
 
     Args:
         memory: The agent's persistent memory.
         proposal: Dict with at least 'type' (slo_type) and 'tier' fields.
-        outcome: One of "approved", "rejected", "modified".
+        outcome: ``PROPOSED`` when the proposal is saved for a person, or a
+            person's decision: ``ACCEPTED``, ``REJECTED`` or ``MODIFIED``.
     """
     outcomes_store = memory.get("proposal_outcomes", [])
     if not isinstance(outcomes_store, list):
@@ -54,13 +70,16 @@ def get_proposal_stats(memory: AgentMemory) -> dict:
     """Get proposal acceptance statistics from memory.
 
     Returns a summary of proposal outcomes broken down by SLO type and
-    service tier, plus recommendations for headroom adjustments.
+    service tier, plus recommendations for headroom adjustments. Acceptance
+    and the headroom advice count only a person's decisions (``DECIDED``):
+    with none, there is no acceptance rate (None) and no advice.
     """
     outcomes = memory.get("proposal_outcomes", [])
     if not isinstance(outcomes, list) or not outcomes:
         return {
             "total_proposals": 0,
-            "acceptance_rate": 0.0,
+            "decided_proposals": 0,
+            "acceptance_rate": None,
             "by_type": {},
             "by_tier": {},
             "should_adjust_headroom": False,
@@ -68,58 +87,50 @@ def get_proposal_stats(memory: AgentMemory) -> dict:
         }
 
     total = len(outcomes)
-    accepted = sum(1 for o in outcomes if o.get("outcome") == "approved")
-    acceptance_rate = round(accepted / total, 4) if total > 0 else 0.0
+    decided_outcomes = [_outcome(o) for o in outcomes if _outcome(o) in DECIDED]
+    decided = len(decided_outcomes)
+    accepted = decided_outcomes.count(ACCEPTED)
+    acceptance_rate = round(accepted / decided, 4) if decided > 0 else None
 
-    # Break down by SLO type
-    by_type: dict[str, dict[str, int]] = {}
-    for o in outcomes:
-        slo_type = o.get("slo_type", "unknown")
-        if slo_type not in by_type:
-            by_type[slo_type] = {"total": 0, "accepted": 0}
-        by_type[slo_type]["total"] += 1
-        if o.get("outcome") == "approved":
-            by_type[slo_type]["accepted"] += 1
+    def breakdown(field: str, default: str) -> dict[str, dict[str, int]]:
+        counts: dict[str, dict[str, int]] = {}
+        for o in outcomes:
+            row = counts.setdefault(o.get(field, default), {"total": 0, "decided": 0, "accepted": 0})
+            row["total"] += 1
+            row["decided"] += int(_outcome(o) in DECIDED)
+            row["accepted"] += int(_outcome(o) == ACCEPTED)
+        return counts
 
-    # Break down by tier
-    by_tier: dict[str, dict[str, int]] = {}
-    for o in outcomes:
-        tier = o.get("tier", "standard")
-        if tier not in by_tier:
-            by_tier[tier] = {"total": 0, "accepted": 0}
-        by_tier[tier]["total"] += 1
-        if o.get("outcome") == "approved":
-            by_tier[tier]["accepted"] += 1
-
-    # Headroom adjustment recommendation
+    # Headroom adjustment recommendation, on a person's decisions only
     # If acceptance rate is low, targets may be too tight (increase headroom)
     # If acceptance rate is high and many are modified, headroom may be too loose
     should_adjust = False
     adjustment = 0.0
 
-    if total >= 5:  # Need enough data to make a recommendation
-        rejected = sum(1 for o in outcomes if o.get("outcome") == "rejected")
-        modified = sum(1 for o in outcomes if o.get("outcome") == "modified")
-        rejection_rate = rejected / total
+    if decided >= 5:  # Need enough decisions to make a recommendation
+        rejected = decided_outcomes.count(REJECTED)
+        modified = decided_outcomes.count(MODIFIED)
+        rejection_rate = rejected / decided
 
         if rejection_rate > 0.4:
             # Many rejections: targets too tight or too loose
             should_adjust = True
             adjustment = 0.10  # Suggest 10% more headroom
-        elif rejection_rate < 0.1 and modified / total > 0.3:
+        elif rejection_rate < 0.1 and modified / decided > 0.3:
             # Few rejections but many modifications: headroom slightly off
             should_adjust = True
             adjustment = -0.05  # Suggest 5% less headroom (tighter)
-        elif acceptance_rate > 0.9 and total >= 10:
+        elif acceptance_rate is not None and acceptance_rate > 0.9 and decided >= 10:
             # Very high acceptance: could potentially tighten
             should_adjust = True
             adjustment = -0.03  # Suggest 3% tighter
 
     return {
         "total_proposals": total,
+        "decided_proposals": decided,
         "acceptance_rate": acceptance_rate,
-        "by_type": by_type,
-        "by_tier": by_tier,
+        "by_type": breakdown("slo_type", "unknown"),
+        "by_tier": breakdown("tier", "standard"),
         "should_adjust_headroom": should_adjust,
         "recommended_headroom_adjustment": round(adjustment, 4),
     }
@@ -265,11 +276,16 @@ def summarize_slo_learning(memory: AgentMemory) -> str:
 
     parts: list[str] = []
     if total_proposals > 0:
-        acceptance = float(stats.get("acceptance_rate", 0))
-        parts.append(
-            f"Past SLO proposals: {total_proposals} total, "
-            f"{acceptance:.0%} acceptance rate."
-        )
+        decided = int(stats.get("decided_proposals", 0))
+        acceptance = stats.get("acceptance_rate")
+        if decided > 0 and acceptance is not None:
+            parts.append(
+                f"Past SLO proposals: {total_proposals} total, {decided} decided by a person, "
+                f"{float(acceptance):.0%} acceptance rate among those."
+            )
+        else:
+            # Nobody has decided on one: nothing to say about acceptance either way.
+            parts.append(f"Past SLO proposals: {total_proposals} total, none decided by a person yet.")
         if stats.get("should_adjust_headroom"):
             adj = float(stats.get("recommended_headroom_adjustment", 0))
             direction = "more" if adj > 0 else "less"

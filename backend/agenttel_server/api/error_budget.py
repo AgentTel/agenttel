@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from agenttel_server.agents.registry import agent_registry
+from agenttel_server.api.schemas import FreezeOverrideEnvelope
 from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
@@ -51,12 +52,19 @@ async def manual_freeze(service: str, by: str, note: str | None = None) -> dict:
 
 
 async def manual_unfreeze(service: str, by: str, note: str | None = None) -> dict:
-    """Lift a service's freeze by hand; idempotent and audited."""
+    """Lift a service's freeze by hand; idempotent and audited. Its row names the SLO the freeze named, as the
+    lift the agent makes by itself does (freeze_slo), so an SLO's drill-down lists it where the freeze is, not
+    on each SLO's of the service. A freeze that named none, as one made by hand, keeps a lift that names none,
+    and so does one whose SLO can't be read once it's lifted (lifted_freeze_slo): the lift still stands."""
+    from agenttel_server.agents.error_budget.service_budgets import lifted_freeze_slo
+
     lifted = await storage.lift_deploy_freeze(service, lifted_by=by)
     if lifted:
+        froze_on = await lifted_freeze_slo(lifted)
         await audit_logger.log_action(
             agent_id="error-budget-agent", action_type="lift_deployment_freeze",
-            description=f"Manual unfreeze: {service} by {by}", input_data={"note": note}, status="executed",
+            description=f"Manual unfreeze: {service} by {by}",
+            input_data={"note": note, **({"slo_id": froze_on} if froze_on else {})}, status="executed",
             person=by, service=service,
         )
     return {"data": {"service": service, "frozen": False, "was_frozen": lifted is not None}, "error": None}
@@ -72,11 +80,27 @@ async def unfreeze_service(service: str, body: UnfreezeRequest, user: UserRespon
     return await manual_unfreeze(service, user.username, body.note)
 
 
-@router.post("/services/{service}/override", dependencies=_operator)
+@router.post(
+    "/services/{service}/override",
+    dependencies=_operator,
+    response_model=FreezeOverrideEnvelope,
+    summary="Ask to override a service's freeze",
+    description="Ask the Error Budget agent to lift the service's freeze. It reads the freeze on the service first, "
+    "before its policy: with none on, or a read of it that fails, nobody is asked and nothing runs, whatever the "
+    "policy, and the answer is approval_status \"failed\" with result \"{service} wasn't frozen\" or \"The "
+    "action failed\", as the one audit row says (\"Tried to lift a freeze: Override freeze for {service}\", "
+    "naming no SLO). With one on, it follows the agent's saved policy: an override requires approval, so this "
+    "creates an approval request (pending_approval) that keeps that freeze, and approved, lifts it while it's "
+    "still on or nothing; under record-only it's only recorded (skipped), refused by a policy that denies it "
+    "(denied), or run at once by one that allows it (executed). Every answer has result, the action's result in its "
+    "words, null where the action has no words yet. Operator or admin.",
+)
 async def override_freeze(service: str) -> dict:
-    """Ask to override a freeze: the agent routes it through policy, decided with the
-    agent's saved settings. That requires approval, so this creates an approval request;
-    under record-only it's only recorded (approval_status "skipped")."""
+    """Ask to override a freeze: the agent reads the freeze on the service, then routes it through policy, decided
+    with the agent's saved settings (ErrorBudgetAgent.act). That requires approval, so this creates an approval
+    request; under record-only it's only recorded (approval_status "skipped"). With no freeze on, or a read of it
+    that fails, nobody is asked: "failed", and ``result`` says which. ``result`` is there on every status: the
+    action's result, or null where it has none."""
     from ulid import ULID
 
     from agenttel_server.models.agent import AgentAction
@@ -94,7 +118,9 @@ async def override_freeze(service: str) -> dict:
         tenant_id=get_tenant_id(),
     )
     result = await agent.act_for_person(action)
-    return {"data": {"service": service, "approval_status": result.status, "action_id": action.id}, "error": None}
+    return {"data": {
+        "service": service, "approval_status": result.status, "action_id": action.id, "result": result.result,
+    }, "error": None}
 
 
 class WhatIfRequest(BaseModel):
