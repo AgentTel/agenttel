@@ -47,7 +47,9 @@ export interface ChatPanelProps {
   focusMenuButton?: (ring?: boolean) => boolean
   /**
    * Goes up each time it's opened (ChatPanelContext's `open`), open already or not: it's opened again, so what has
-   * focus then is its opener, and its question box takes focus at once.
+   * focus then is its opener, and its question box takes focus at once. Only a new request does: the value it's drawn
+   * with isn't one, so drawn open (restored open at load, or drawn again with the layout it's in, as after signing out
+   * and in) the box takes no focus.
    */
   focusRequest?: number
   /**
@@ -138,17 +140,16 @@ export function ChatPanel({
   // on the opener, in a panel that gave way to it (the drill-down's chart, the drawer's menu button), or on the page's
   // body, where focus drops as the command palette goes; open already, focus goes straight there. An effect, not a
   // layout effect, so a dialog's focus trap (the drill's sheet, the palette) has let go of focus first. Open at load,
-  // with nothing asking for it, 200 ms after it's drawn, and not once it has closed again: a drill-down opening as the
-  // page loads closes it, and focus would go to a box off screen. Either way without scrolling: the box is still
-  // sliding in, and is in view once the slide ends, so nothing on the page or in the panel moves for it
+  // restored as it was left, with nothing asking for it, it takes no focus: focus stays where the page puts it, or where
+  // the person has put it since. A redraw isn't an open: only a request made since it was drawn moves focus, so drawn
+  // again still open (its context keeps the last request, and the layout it's in comes back after signing out and in),
+  // it takes none either. Without scrolling: the box is still sliding in, and is in view once the slide ends, so
+  // nothing on the page or in the panel moves for it
+  const seenRequest = useRef(focusRequest)
   useEffect(() => {
-    if (!isOpen) return
-    if (focusRequest) {
-      inputRef.current?.focus({ preventScroll: true })
-      return
-    }
-    const timer = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 200)
-    return () => clearTimeout(timer)
+    if (!isOpen || focusRequest === seenRequest.current) return
+    seenRequest.current = focusRequest
+    inputRef.current?.focus({ preventScroll: true })
   }, [isOpen, focusRequest])
 
   const handleSend = useCallback(() => {

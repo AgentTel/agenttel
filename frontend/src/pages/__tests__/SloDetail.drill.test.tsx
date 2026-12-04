@@ -1555,7 +1555,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     await waitFor(() => expect(drillPanel()).not.toBeNull())
     expect(chatOpen()).toBe(false)
     expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
-    // The chat's own focus, 200 ms after it opened at load, doesn't come: its box is off the window
+    // Nor does focus go to the chat's box later: it's off the window, and the chat takes none as it's drawn at load
     await moment(250)
     expect(drillHeading()).toHaveFocus()
     expect(question()).not.toHaveFocus()
@@ -1644,7 +1644,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       await waitFor(() => expect(drillPanel()).not.toBeNull())
       expect(chatOpen()).toBe(false)
       expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
-      // Never open, and never with focus, past the 200 ms the chat's own focus would come at
+      // Never open, and never with focus, a moment later either
       await moment(250)
       expect(seen).not.toContain(true)
       expect(moves).not.toContain(question())
@@ -1679,14 +1679,17 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       expect(chatOpen()).toBe(true)
     })
 
-    it('a page loaded without drill= opens the chat stored open, as it always has', async () => {
+    it('a page loaded without drill= opens the chat stored open, as it always has, and leaves focus to the page', async () => {
       loadOn('/slos/slo-1')
       localStorage.setItem('agenttel_chat_open', 'true')
       const seen: boolean[] = []
       renderWithChat('/slos/slo-1', { seen })
       expect(seen[0]).toBe(true)
       expect(chatOpen()).toBe(true)
-      await waitFor(() => expect(question()).toHaveFocus())
+      // Drawn as it was left, not opened: its question box takes no focus
+      await moment(250)
+      expect(question()).not.toHaveFocus()
+      expect(moves).not.toContain(question())
       expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
     })
   })

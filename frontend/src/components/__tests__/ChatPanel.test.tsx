@@ -119,15 +119,30 @@ describe('ChatPanel focus', () => {
     document.removeEventListener('focusin', onFocusIn)
   })
 
-  it('open at load, with nothing asking for it, puts focus in its question box 200 ms after it is drawn', () => {
+  // Open at load, restored as it was left, it's drawn, not opened: focus is the page's, or the person's
+  it.each([
+    ['left where the page puts it', false],
+    ['moved by the person before 200 ms', true],
+  ])('open at load, with nothing asking for it, takes no focus: it stays %s', (_, moved) => {
     vi.useFakeTimers()
     Element.prototype.scrollIntoView = () => {}
-    render(panel(true))
+    render(
+      <>
+        <button>On the page</button>
+        {panel(true)}
+      </>,
+    )
     const box = screen.getByRole('textbox', { name: 'Ask a question' })
-    act(() => vi.advanceTimersByTime(199))
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    // As it's drawn too, before the person moves focus
     expect(box).not.toHaveFocus()
-    act(() => vi.advanceTimersByTime(1))
-    expect(box).toHaveFocus()
+    if (moved) {
+      act(() => vi.advanceTimersByTime(100))
+      act(() => onPage.focus())
+    }
+    act(() => vi.advanceTimersByTime(1000))
+    expect(box).not.toHaveFocus()
+    expect(document.activeElement).toBe(moved ? onPage : document.body)
   })
 
   // The box takes focus while the panel is still sliding in: scrolling it into view then would move the page, or a
@@ -141,16 +156,6 @@ describe('ChatPanel focus', () => {
     expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
   })
 
-  it('puts focus in its question box without scrolling, 200 ms after it opens', () => {
-    vi.useFakeTimers()
-    Element.prototype.scrollIntoView = () => {}
-    const { rerender } = render(panel(false))
-    const focus = vi.spyOn(screen.getByRole('textbox', { name: 'Ask a question' }), 'focus')
-    rerender(panel(true))
-    act(() => vi.advanceTimersByTime(200))
-    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
-  })
-
   it('puts focus back in its question box without scrolling as a suggestion fills it', () => {
     Element.prototype.scrollIntoView = () => {}
     render(panel(true))
@@ -160,28 +165,24 @@ describe('ChatPanel focus', () => {
     expect(box).toHaveValue('Which SLOs are burning?')
     expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
   })
-
-  it('not once it has closed again before then: the box is off the window', () => {
-    // A drill-down opening as the page loads, with the chat stored open, closes it at once
-    vi.useFakeTimers()
-    Element.prototype.scrollIntoView = () => {}
-    const { rerender } = render(panel(true))
-    act(() => vi.advanceTimersByTime(100))
-    rerender(panel(false))
-    act(() => vi.advanceTimersByTime(200))
-    expect(screen.getByRole('textbox', { name: 'Ask a question' })).not.toHaveFocus()
-    expect(document.body).toHaveFocus()
-  })
 })
 
-/** A page with the panel: a control that opens it, and one elsewhere that closes it, as the shortcut can. */
+/**
+ * A page with the panel: a control that opens it, asking for its question box as its context does (focusRequest), and
+ * one elsewhere that closes it, as the shortcut can.
+ */
 function Page() {
   const [isOpen, setIsOpen] = useState(false)
+  const [focusRequest, setFocusRequest] = useState(0)
+  const open = () => {
+    setIsOpen(true)
+    setFocusRequest(n => n + 1)
+  }
   return (
     <MemoryRouter>
-      <button onClick={() => setIsOpen(true)}>Opener</button>
+      <button onClick={open}>Opener</button>
       <button onClick={() => setIsOpen(false)}>Elsewhere</button>
-      <ChatPanel isOpen={isOpen} onClose={() => setIsOpen(false)} />
+      <ChatPanel isOpen={isOpen} focusRequest={focusRequest} onClose={() => setIsOpen(false)} />
     </MemoryRouter>
   )
 }
@@ -198,9 +199,9 @@ const CONTROLS = 'a[href], button, input, select, textarea, [tabindex]'
 // the attribute, and an inert element takes no focus and isn't read. The browser check runs Chromium's.
 const isInert = (el: Element) => el.closest('[inert]') != null
 
-// Open at load, the panel puts focus in its question box 200 ms on (opened, at once). The tests that read focus move
-// a fake clock on those 200 ms themselves, so a busy machine can't make it late. The clock also follows real time, as
-// Testing Library's own waits need.
+// Opened, the panel puts focus in its question box at once. The tests that read focus move a fake clock on 200 ms
+// first all the same, so any focus that would come late, on a busy machine or not, has come. The clock also follows
+// real time, as Testing Library's own waits need.
 function onFakeClock() {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
   afterEach(() => vi.useRealTimers())
@@ -210,6 +211,26 @@ const setupUser = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime 
 async function questionBoxHasFocus() {
   await act(() => vi.advanceTimersByTimeAsync(200))
   const textarea = screen.getByRole('textbox', { name: 'Ask a question' })
+  expect(textarea).toHaveFocus()
+  return textarea
+}
+
+/**
+ * Open at load, the panel takes no focus: as it's drawn, focus is on the page's body, not in its question box; focus
+ * put on another control on the page then stays there, 200 ms on too, and the person then puts it in the question box,
+ * with a click. Called straight after the app is rendered, before anything else moves focus.
+ */
+async function clickIntoBox(user: ReturnType<typeof setupUser>) {
+  const textarea = screen.getByRole('textbox', { name: 'Ask a question' })
+  // As it's drawn, and not only 200 ms on: a box that took focus at once would have it here
+  expect(textarea).not.toHaveFocus()
+  expect(document.activeElement).toBe(document.body)
+  const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+  act(() => elsewhere.focus())
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(textarea).not.toHaveFocus()
+  expect(elsewhere).toHaveFocus()
+  await user.click(textarea)
   expect(textarea).toHaveFocus()
   return textarea
 }
@@ -472,7 +493,7 @@ describe('ChatPanel, opened again while open', () => {
     openAtLoad()
     const user = setupUser()
     renderApp({ palette: true, page: 'shown' })
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.click(screen.getByRole('button', { name: 'Elsewhere' }))
     await user.click(screen.getByRole('button', { name: opener }))
     await questionBoxHasFocus()
@@ -506,10 +527,8 @@ describe('ChatPanel, every way of opening it: focus straight in its question box
       if (already) openAtLoad()
       renderApp({ palette: true, page: 'shown' })
       const box = screen.getByRole('textbox', { name: 'Ask a question' })
-      if (already) {
-        act(() => vi.advanceTimersByTime(200))
-        expect(box).toHaveFocus()
-      }
+      // Open at load, it takes no focus: the person had put it in the box
+      if (already) act(() => box.focus())
       // A click: focus on the control, then its click
       const control = screen.getByRole('button', { name })
       act(() => control.focus())
@@ -529,6 +548,82 @@ describe('ChatPanel, every way of opening it: focus straight in its question box
     expect(document.activeElement).toBe(document.body)
     fireEvent.keyDown(document.body, { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true })
     expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
+  })
+})
+
+/** The app with its layout, the chat in it, gone while signed out: the chat's context stays, above it. */
+function SignsOutAndIn() {
+  const [signedIn, setSignedIn] = useState(true)
+  return (
+    <MemoryRouter>
+      <ChatPanelProvider>
+        <button onClick={() => setSignedIn(was => !was)}>Sign out or in</button>
+        {signedIn && (
+          <SidebarProvider>
+            <TooltipProvider>
+              <ChatPanelWrapper />
+              <PageButton />
+            </TooltipProvider>
+          </SidebarProvider>
+        )}
+      </ChatPanelProvider>
+    </MemoryRouter>
+  )
+}
+
+describe('ChatPanel, stored open and so open at load', () => {
+  onFakeClock()
+  beforeEach(() => {
+    focusAsBrowsersDo()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  // A redraw, not an open: only an opener's open moves focus
+  it.each([
+    ["left where the page puts it, on the page's body", false],
+    ['moved by the person before 200 ms', true],
+  ])('takes no focus: it stays %s, and an opener then puts it in the question box', async (_, moved) => {
+    openAtLoad()
+    const user = setupUser()
+    renderApp({ page: 'shown' })
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box.closest('[inert]')).toBeNull()
+    // As it's drawn too, before the person moves focus
+    expect(box).not.toHaveFocus()
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    if (moved) {
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      await user.click(elsewhere)
+    }
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    expect(box).not.toHaveFocus()
+    expect(document.activeElement).toBe(moved ? elsewhere : document.body)
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    expect(box).toHaveFocus()
+  })
+
+  // The chat's context is above the sign-in routes, as App has it, and the layout the chat is in below them: signing
+  // out and in again draws the chat again, still open, its context keeping the request of its last open
+  it('takes no focus drawn again still open, as its layout comes back after signing out and in; an opener then puts it in the question box', async () => {
+    const user = setupUser()
+    Element.prototype.scrollIntoView = () => {}
+    render(<SignsOutAndIn />)
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    await questionBoxHasFocus()
+    await user.click(screen.getByRole('button', { name: 'Sign out or in' }))
+    expect(screen.queryByRole('textbox', { name: 'Ask a question' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Sign out or in' }))
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box.closest('[inert]')).toBeNull()
+    expect(box).not.toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Sign out or in' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    expect(box).toHaveFocus()
   })
 })
 
@@ -558,7 +653,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     openAtLoad()
     const user = setupUser()
     renderApp()
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
   })
@@ -567,7 +662,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     openAtLoad()
     const user = setupUser()
     renderApp({ sidebar: { collapsed: true } })
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
   })
@@ -612,7 +707,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     openAtLoad()
     const user = setupUser()
     renderApp({ sidebar })
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(screen.getByRole('button', { name: 'Ask Agent', hidden: true })).not.toHaveFocus()
     expect(document.activeElement).toBe(document.body)
@@ -624,7 +719,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     openAtLoad()
     const user = setupUser()
     renderApp({ sidebar: { inert: true }, menu: 'shown' })
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(screen.getByRole('button', { name: 'Main navigation' })).toHaveFocus()
   })
@@ -646,7 +741,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     openAtLoad()
     const user = setupUser()
     renderApp({ sidebar: { inert: true }, menu: 'hidden' })
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(document.activeElement).toBe(document.body)
   })
@@ -657,7 +752,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     openAtLoad()
     const user = setupUser()
     renderApp({ sidebar: { inert: true } })
-    const textarea = await questionBoxHasFocus()
+    const textarea = await clickIntoBox(user)
     await user.keyboard(SHORTCUT)
     await user.keyboard('zq')
     expect(textarea).toHaveValue('')
@@ -678,7 +773,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
     openAtLoad()
     const user = setupUser()
     renderApp()
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
     await user.click(elsewhere)
     await user.keyboard(SHORTCUT)
@@ -868,7 +963,7 @@ describe('ChatPanel, Escape', () => {
     openAtLoad()
     const user = setupUser()
     renderApp(props)
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.keyboard('{Escape}')
     expect(isClosed()).toBe(true)
     expect(document.activeElement).toBe(back())
@@ -882,7 +977,7 @@ describe('ChatPanel, Escape', () => {
     openAtLoad()
     const user = setupUser()
     renderApp()
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     await user.type(box(), 'is checkout ok?')
     fireEvent.keyDown(box(), { key: 'Escape', code: 'Escape', ...init })
     expect(isClosed()).toBe(false)
@@ -902,7 +997,7 @@ describe('ChatPanel, Escape', () => {
     openAtLoad()
     const user = setupUser()
     renderApp()
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     hold()
     await user.keyboard('{Escape}')
     document.removeEventListener('keydown', holdsEscape, true)
@@ -918,7 +1013,7 @@ describe('ChatPanel, Escape', () => {
     openAtLoad()
     const user = setupUser()
     renderApp()
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
     await user.click(elsewhere)
     await user.keyboard('{Escape}')
@@ -932,7 +1027,7 @@ describe('ChatPanel, Escape', () => {
     const user = setupUser()
     render(<Toasts />)
     renderApp({ page: 'shown' })
-    await questionBoxHasFocus()
+    await clickIntoBox(user)
     act(() => {
       toastDone('Link copied')
     })

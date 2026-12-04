@@ -148,7 +148,7 @@ function renderApp(entries = ['/decisions'], { panel = false } = {}) {
   }
 }
 
-// Open at load, the chat puts focus in its question box 200 ms on: the tests move a fake clock on themselves
+// The tests move a fake clock on themselves, so any focus that would come late has come
 const setupUser = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
 const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 
@@ -348,8 +348,16 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
     localStorage.setItem('agenttel_chat_open', 'true')
     const user = setupUser()
     const { menu, aside } = renderApp()
-    await later(200)
+    // Open at load, it takes no focus: none as it's drawn (focus is on the page's body), and focus put on the page then
+    // stays there; the person then puts it in its question box
     const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box).not.toHaveFocus()
+    expect(document.activeElement).toBe(document.body)
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    await later(200)
+    expect(onPage).toHaveFocus()
+    await user.click(box)
     expect(box).toHaveFocus()
     await user.click(menu)
     expect(menu).toHaveFocus()
@@ -530,8 +538,17 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
     localStorage.setItem('agenttel_chat_open', 'true')
     const user = setupUser()
     const { menu } = renderApp()
+    // It takes no focus as it's drawn: none in its question box then (focus is on the page's body), and focus put on
+    // the page then stays there; the person then puts it in its question box
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(box).not.toHaveFocus()
+    expect(document.activeElement).toBe(document.body)
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
     await later(200)
-    expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
+    expect(box).not.toHaveFocus()
+    expect(onPage).toHaveFocus()
+    await user.click(box)
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(menu).toHaveFocus()
   })
