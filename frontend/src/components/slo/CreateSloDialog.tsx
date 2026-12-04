@@ -56,6 +56,14 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
         .sort(),
     [detail.data],
   )
+  // With nothing to choose, the hint says what was seen: no operations at all, or none that serve requests (UX, PR 452).
+  // Nothing while the service's detail loads or when it didn't load: then nobody knows what was seen.
+  const operationsHint =
+    !service || !detail.isSuccess || operations.length > 0
+      ? undefined
+      : (detail.data?.operations ?? []).length === 0
+        ? 'No operations seen for this service yet.'
+        : 'No operations that serve requests seen for this service yet.'
 
   useEffect(() => {
     if (!open) return
@@ -134,11 +142,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
             ))}
           </select>
         </Field>
-        <Field
-          label="Operation"
-          htmlFor={`${ids}-operation`}
-          hint={service && !detail.isLoading && operations.length === 0 ? 'No operations seen for this service yet.' : undefined}
-        >
+        <Field label="Operation" htmlFor={`${ids}-operation`} hint={operationsHint}>
           <select
             id={`${ids}-operation`}
             value={operation}

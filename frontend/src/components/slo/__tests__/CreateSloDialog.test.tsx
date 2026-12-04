@@ -18,23 +18,30 @@ const op = (name: string, is_entry: boolean): OperationInfo => ({
   is_entry,
 })
 
+// Each service's detail as useService answers it: checkout has entry operations among the rest, mailer has only calls
+// out and queries, fresh has no operations yet, and flaky's detail didn't load
+const OPERATIONS: Record<string, OperationInfo[]> = {
+  checkout: [
+    op('POST /checkout', true),
+    op('GET /me', false),
+    op('POST /v1/charges', false),
+    op('SELECT orders', false),
+    op('orders.created process', true),
+  ],
+  mailer: [op('POST /v1/send', false), op('SELECT outbox', false)],
+  fresh: [],
+}
+
 vi.mock('@/hooks/useServices', () => ({
-  useServices: () => ({ data: [{ name: 'checkout', tier: 'critical', first_seen: null, last_seen: null }] }),
-  useService: (name: string) => ({
-    data: name
-      ? {
-          name,
-          operations: [
-            op('POST /checkout', true),
-            op('GET /me', false),
-            op('POST /v1/charges', false),
-            op('SELECT orders', false),
-            op('orders.created process', true),
-          ],
-        }
-      : undefined,
-    isLoading: false,
+  useServices: () => ({
+    data: ['checkout', 'mailer', 'fresh', 'flaky'].map(name => ({ name, tier: 'critical', first_seen: null, last_seen: null })),
   }),
+  useService: (name: string) =>
+    !name
+      ? { data: undefined, isLoading: false, isSuccess: false, isError: false }
+      : name === 'flaky'
+        ? { data: undefined, isLoading: false, isSuccess: false, isError: true, error: new Error('API error: 503') }
+        : { data: { name, operations: OPERATIONS[name] }, isLoading: false, isSuccess: true, isError: false },
 }))
 vi.mock('@/hooks/useAgentInsights', () => ({ useBenchmarks: () => ({ data: undefined }) }))
 
@@ -51,14 +58,39 @@ function renderDialog() {
   )
 }
 
+const offered = () =>
+  within(screen.getByLabelText('Operation'))
+    .getAllByRole('option')
+    .map(o => o.textContent)
+
+const NONE_SEEN = 'No operations seen for this service yet.'
+const NONE_SERVING = 'No operations that serve requests seen for this service yet.'
+
 describe('CreateSloDialog', () => {
   it('offers only the operations requests come into', async () => {
     renderDialog()
     await userEvent.selectOptions(screen.getByLabelText('Service'), 'checkout')
 
-    const offered = within(screen.getByLabelText('Operation'))
-      .getAllByRole('option')
-      .map(o => o.textContent)
-    expect(offered).toEqual(['Choose an operation', 'POST /checkout', 'orders.created process'])
+    expect(offered()).toEqual(['Choose an operation', 'POST /checkout', 'orders.created process'])
+    expect(screen.getByLabelText('Operation')).toBeEnabled()
+    expect(screen.queryByText(/^No operations/)).not.toBeInTheDocument()
+  })
+
+  // UX's words (PR 452): one hint for a service with none at all, one for a service whose operations are all calls out
+  // or inner work, and none when its detail didn't load, as nothing can be said about what was seen
+  it.each([
+    ['has no operations at all', 'fresh', NONE_SEEN],
+    ['has operations, none of them where requests come in', 'mailer', NONE_SERVING],
+    ["didn't load", 'flaky', null],
+  ])('for a service that %s, says so in its hint, offering nothing to choose', async (_case, service, hint) => {
+    renderDialog()
+    await userEvent.selectOptions(screen.getByLabelText('Service'), service)
+
+    expect(offered()).toEqual(['Choose an operation'])
+    expect(screen.getByLabelText('Operation')).toBeDisabled()
+    for (const words of [NONE_SEEN, NONE_SERVING]) {
+      if (words === hint) expect(screen.getByText(words)).toBeInTheDocument()
+      else expect(screen.queryByText(words)).not.toBeInTheDocument()
+    }
   })
 })
