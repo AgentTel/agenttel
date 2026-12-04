@@ -5,6 +5,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { SIDEBAR_ID, useSidebar } from './SidebarContext'
 import { usePageLabel } from './PageTitleContext'
 import { useTheme } from '../../contexts/ThemeContext'
+import { useCommandPalette } from '../../contexts/CommandPaletteContext'
 import { useWebSocket } from '../../hooks/useWebSocket'
 import { TimeControl } from '@/ui/TimeControl'
 import { Kbd, ModeChip } from '@/ui/Chip'
@@ -80,6 +81,7 @@ export function TopBar() {
   const { connected: wsConnected, lastEvent } = useWebSocket()
   const prevEventRef = useRef(lastEvent)
   const { segments } = usePageTitle()
+  const { open: openCommandPalette } = useCommandPalette()
 
   // When WebSocket is connected, reduce polling to 120s; otherwise keep 30s
   const inboxQuery = useQuery({
@@ -125,10 +127,6 @@ export function TopBar() {
 
   const handleMarkRead = useCallback((id: string) => markReadMutation.mutate(id), [markReadMutation])
   const handleMarkAllRead = useCallback(() => markAllReadMutation.mutate(), [markAllReadMutation])
-
-  const openCommandPalette = () => {
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))
-  }
 
   const THEME_LABELS: Record<string, string> = {
     light: 'Light mode',
@@ -217,9 +215,11 @@ export function TopBar() {
         {/* One time range for the page, in the URL */}
         {showTime && <TimeControl />}
 
-        {/* Search */}
+        {/* Search. It names itself the command palette's opener, for focus to come back to as the palette closes, as
+            the sidebar's Ask Agent does for the chat: a click doesn't focus a button in Safari, or in Firefox on
+            macOS */}
         <button
-          onClick={openCommandPalette}
+          onClick={e => openCommandPalette({ opener: e.currentTarget })}
           className="hidden sm:flex items-center gap-1.5 h-[26px] px-2.5 rounded-md border border-line-strong bg-surface text-xs text-text-3 hover:text-text transition-colors"
           aria-label="Search (⌘K)"
         >

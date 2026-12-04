@@ -13,6 +13,7 @@ import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
 import { ChatPanelProvider } from './contexts/ChatPanelContext'
+import { CommandPaletteProvider } from './contexts/CommandPaletteContext'
 import { LLMStatusProvider } from './contexts/LLMStatusContext'
 import { FeedProvider } from './contexts/FeedContext'
 import { useDrillLink } from './hooks/useDrillLink'
@@ -116,6 +117,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
   return (
     <WriteAccessProvider readOnlyDemo={readOnlyDemo} role={user?.role ?? null} quickstartUrl={quickstartUrl}>
     <LLMStatusProvider>
+    <CommandPaletteProvider>
       <SidebarProvider>
         <PageTitleProvider>
           <FeedProvider>
@@ -148,6 +150,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
           </FeedProvider>
         </PageTitleProvider>
       </SidebarProvider>
+    </CommandPaletteProvider>
     </LLMStatusProvider>
     </WriteAccessProvider>
   )

@@ -231,6 +231,7 @@ import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
 import { OPENED, useDrillLink } from '@/hooks/useDrillLink'
 import { DRILL_PAGES } from '@/routes'
 import { useTimeRange } from '@/contexts/TimeRangeContext'
+import { CommandPaletteProvider } from '@/contexts/CommandPaletteContext'
 import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
 import { CommandPalette } from '@/components/CommandPalette'
 import { Sidebar } from '@/components/layout/Sidebar'
@@ -1206,7 +1207,9 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
               <SidebarProvider>
                 <TopBarRange />
                 {more}
-                <CommandPalette />
+                <CommandPaletteProvider>
+                  <CommandPalette />
+                </CommandPaletteProvider>
                 {chatEscape ? (
                   <ChatEscape>
                     <ChatPanelWrapper />

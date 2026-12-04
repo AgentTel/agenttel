@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
+import { CommandPaletteProvider } from '@/contexts/CommandPaletteContext'
 import { TooltipProvider } from '../../Tooltip'
 import { SIDEBAR_ID, SidebarProvider, useSidebar } from '../SidebarContext'
 import { PageTitleProvider } from '../PageTitleContext'
@@ -36,7 +37,9 @@ function tree(url: string, client: QueryClient) {
           <SidebarProvider>
             <PageTitleProvider>
               <TooltipProvider>
-                <TopBar />
+                <CommandPaletteProvider>
+                  <TopBar />
+                </CommandPaletteProvider>
                 <Where />
                 <SidebarProbe />
               </TooltipProvider>

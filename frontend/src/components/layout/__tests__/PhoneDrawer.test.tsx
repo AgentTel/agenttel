@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { ChatPanelProvider, useChatPanel, useRightPanel } from '@/contexts/ChatPanelContext'
+import { CommandPaletteProvider } from '@/contexts/CommandPaletteContext'
 import { ChatPanelWrapper } from '../../ChatPanelWrapper'
 import { CommandPalette } from '../../CommandPalette'
 import { TooltipProvider } from '../../Tooltip'
@@ -117,19 +118,21 @@ function renderApp(entries = ['/decisions'], { panel = false } = {}) {
             <TooltipProvider>
               <SidebarProvider>
                 <PageTitleProvider>
-                  <CommandPalette />
-                  <UnderDrawer data-testid="chat-layer"><ChatPanelWrapper /></UnderDrawer>
-                  <TopBar />
-                  <Sidebar showLogout={false} />
-                  <UnderDrawer data-testid="page">
-                    <main>
-                      <button>On the page</button>
-                      <PageChatButton />
-                      <textarea aria-label="Notes" />
-                      <Where />
-                      {panel && <PanelOnTheRight />}
-                    </main>
-                  </UnderDrawer>
+                  <CommandPaletteProvider>
+                    <CommandPalette />
+                    <UnderDrawer data-testid="chat-layer"><ChatPanelWrapper /></UnderDrawer>
+                    <TopBar />
+                    <Sidebar showLogout={false} />
+                    <UnderDrawer data-testid="page">
+                      <main>
+                        <button>On the page</button>
+                        <PageChatButton />
+                        <textarea aria-label="Notes" />
+                        <Where />
+                        {panel && <PanelOnTheRight />}
+                      </main>
+                    </UnderDrawer>
+                  </CommandPaletteProvider>
                 </PageTitleProvider>
               </SidebarProvider>
             </TooltipProvider>
@@ -651,10 +654,27 @@ describe('The command palette, closed without running an action', () => {
   })
   afterEach(() => {
     vi.unstubAllGlobals()
+    document.removeEventListener('mousedown', clickFocusesNoButton, true)
   })
 
   const PALETTE = '{Control>}k{/Control}'
   const palette = () => screen.queryByRole('dialog')
+  // A click as Safari's, and Firefox's on macOS: it focuses no button, so focus stays where it was (a click moves focus
+  // as its mousedown's default)
+  function clickFocusesNoButton(e: MouseEvent) {
+    if ((e.target as Element).closest('button')) e.preventDefault()
+  }
+  /** The top bar's Search, clicked where a click focuses no button: it opens the palette, and focus stays where it was. */
+  async function clickSearchFocusingNothing(user: ReturnType<typeof setupUser>) {
+    document.addEventListener('mousedown', clickFocusesNoButton, true)
+    const search = screen.getByRole('button', { name: 'Search (⌘K)' })
+    const { moves, stop } = focusMoves()
+    await user.click(search)
+    stop()
+    expect(palette()).not.toBeNull()
+    expect(moves).not.toContain(search)
+    return search
+  }
   // Radix gives focus back a moment after the palette goes
   const gone = async () => {
     await later(50)
@@ -704,7 +724,8 @@ describe('The command palette, closed without running an action', () => {
     expect(onPage).toHaveFocus()
   })
 
-  // user-event's click focuses the button, as a click does everywhere but in Safari and in Firefox on macOS
+  // Search names itself its opener: back there whether a click focuses it or not (user-event's does, as a click does
+  // everywhere but in Safari and in Firefox on macOS; see below for where it doesn't)
   it("gives focus back to the top bar's Search when that opened it", async () => {
     const user = setupUser()
     renderApp()
@@ -714,6 +735,55 @@ describe('The command palette, closed without running an action', () => {
     await user.keyboard('{Escape}')
     await gone()
     expect(search).toHaveFocus()
+  })
+
+  it("names the top bar's Search its opener for that opening alone: opened next by Ctrl+K from a control on the page, it gives focus back there", async () => {
+    const user = setupUser()
+    renderApp()
+    const search = await clickSearchFocusingNothing(user)
+    await user.keyboard('{Escape}')
+    await gone()
+    expect(search).toHaveFocus()
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    await user.keyboard(PALETTE)
+    await user.keyboard('{Escape}')
+    await gone()
+    expect(onPage).toHaveFocus()
+  })
+
+  // The way back is the opener Search named, which can't take focus now: focus stays where it falls, not on what had it
+  it.each([
+    ['gone from the page', (search: HTMLElement) => search.remove()],
+    ['inert', (search: HTMLElement) => search.setAttribute('inert', '')],
+  ])("leaves focus on the page body when the top bar's Search that opened it is %s as it closes, not on the control on the page focus stayed on", async (_, lose) => {
+    const user = setupUser()
+    renderApp()
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    const search = await clickSearchFocusingNothing(user)
+    lose(search)
+    await user.keyboard('{Escape}')
+    await gone()
+    expect(search).not.toHaveFocus()
+    expect(onPage).not.toHaveFocus()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it.each([
+    ['Open Chat: its question box', 'Open Chat'],
+    ['a page picked: the new page’s to place', 'SLOs'],
+  ])("opened from the top bar's Search, leaves focus to the action it runs, %s", async (_, pick) => {
+    const user = setupUser()
+    renderApp()
+    const search = await clickSearchFocusingNothing(user)
+    await user.keyboard(pick)
+    await user.click(await screen.findByRole('option', { name: new RegExp(`^${pick}`) }))
+    await gone()
+    await later(200)
+    expect(search).not.toHaveFocus()
+    if (pick === 'SLOs') expect(screen.getByTestId('where')).toHaveTextContent('/slos')
+    else expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
   })
 
   it('leaves focus on the page body when what had it went inert while it was open: the chat closed by its shortcut', async () => {
@@ -794,6 +864,12 @@ describe('The command palette, closed without running an action', () => {
         const search = screen.getByRole('button', { name: 'Search (⌘K)' })
         await user.click(search)
         return search
+      }],
+      // Safari's click, and Firefox's on macOS: focus on the page's body, or on a control on the page, as it opens
+      ["the top bar's Search, clicked where a click focuses no button", clickSearchFocusingNothing],
+      ["the top bar's Search, clicked where a click focuses no button, focus left on a control on the page", async user => {
+        act(() => screen.getByRole('button', { name: 'On the page' }).focus())
+        return clickSearchFocusingNothing(user)
       }],
     ]
 
