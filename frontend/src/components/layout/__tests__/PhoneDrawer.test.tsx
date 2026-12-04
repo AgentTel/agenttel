@@ -140,7 +140,7 @@ function renderApp(entries = ['/decisions'], { panel = false } = {}) {
   }
 }
 
-// Opening, the chat puts focus in its question box 200 ms on: the tests move a fake clock on themselves
+// Open at load, the chat puts focus in its question box 200 ms on: the tests move a fake clock on themselves
 const setupUser = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
 const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 
@@ -524,6 +524,13 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
 
 describe('The sidebar, md and up', () => {
   onWidth(true)
+  beforeEach(() => {
+    // The command palette's list measures itself with ResizeObserver, which jsdom hasn't
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
 
   it('makes no layer inert and leaves Escape alone, whatever the drawer state', async () => {
     const user = setupUser()
@@ -547,5 +554,30 @@ describe('The sidebar, md and up', () => {
     expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(ask).toHaveFocus()
+  })
+
+  it.each([
+    ['closed', false],
+    ['open already', true],
+  ])("puts focus from the command palette's Open Chat straight in the question box of the chat %s: no stop on the page body", async (_, openAtLoad) => {
+    if (openAtLoad) localStorage.setItem('agenttel_chat_open', 'true')
+    const user = setupUser()
+    renderApp()
+    await later(200)
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.keyboard('Open Chat')
+    expect(await screen.findByRole('option', { name: 'Open Chat' })).toHaveAttribute('aria-selected', 'true')
+    const { moves, stop } = focusMoves()
+    await user.keyboard('{Enter}')
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // As the palette goes, not 200 ms on, after focus has dropped to the page's body
+    expect(box).toHaveFocus()
+    await later(2000)
+    stop()
+    expect(box).toHaveFocus()
+    expect(moves).toEqual([box])
   })
 })

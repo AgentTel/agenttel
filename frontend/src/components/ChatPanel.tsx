@@ -27,13 +27,6 @@ export interface ChatPanelProps {
    * of where it was.
    */
   slide?: boolean
-  /**
-   * Opened in place of a panel that gave way to it, which has just closed for it (a chart's drill-down, the phone's
-   * drawer): focus goes to the question box at once, as that panel goes, not 200 ms later. It can't wait in that panel,
-   * which is gone or inert, or on the page's body, and neither panel sends it anywhere on the way: not the drill-down
-   * to its chart, not the drawer to the menu button.
-   */
-  handoff?: boolean
   onClose: () => void
   context?: ChatPanelContext
   className?: string
@@ -53,7 +46,7 @@ export interface ChatPanelProps {
   focusMenuButton?: () => boolean
   /**
    * Goes up each time it's opened (ChatPanelContext's `open`), open already or not: it's opened again, so what has
-   * focus then is its opener and its question box takes focus.
+   * focus then is its opener, and its question box takes focus at once.
    */
   focusRequest?: number
   /**
@@ -74,7 +67,7 @@ function getContextLabel(context?: ChatPanelContext): string {
 }
 
 export function ChatPanel({
-  isOpen, slide = true, handoff = false, onClose, context, className = '', handoffReturn, chatButtonRef, focusMenuButton,
+  isOpen, slide = true, onClose, context, className = '', handoffReturn, chatButtonRef, focusMenuButton,
   focusRequest, opener: namedOpener,
 }: ChatPanelProps) {
   const chatExt = extensions.chat
@@ -128,20 +121,22 @@ export function ChatPanel({
     if (active instanceof HTMLElement) active.blur()
   }, [isOpen, focusRequest, namedOpener, handoffReturn, chatButtonRef, focusMenuButton])
 
-  // Opened, or asked for again, it puts focus in its question box. In place of another panel, at once: an effect, not
-  // a layout effect, so a dialog's focus trap in that panel has let go of focus first. Otherwise 200 ms after it opens,
-  // and not once it has closed again: a drill-down opening as the page loads closes it, and focus would go to a box off
-  // screen. Either way without scrolling: the box is still sliding in, and is in view once the slide ends, so nothing on
-  // the page or in the panel moves for it
+  // Opened, or asked for again, it puts focus in its question box at once, whatever opened it: with no stop on the way,
+  // on the opener, in a panel that gave way to it (the drill-down's chart, the drawer's menu button), or on the page's
+  // body, where focus drops as the command palette goes; open already, focus goes straight there. An effect, not a
+  // layout effect, so a dialog's focus trap (the drill's sheet, the palette) has let go of focus first. Open at load,
+  // with nothing asking for it, 200 ms after it's drawn, and not once it has closed again: a drill-down opening as the
+  // page loads closes it, and focus would go to a box off screen. Either way without scrolling: the box is still
+  // sliding in, and is in view once the slide ends, so nothing on the page or in the panel moves for it
   useEffect(() => {
     if (!isOpen) return
-    if (handoff) {
+    if (focusRequest) {
       inputRef.current?.focus({ preventScroll: true })
       return
     }
     const timer = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 200)
     return () => clearTimeout(timer)
-  }, [isOpen, handoff, focusRequest])
+  }, [isOpen, focusRequest])
 
   const handleSend = useCallback(() => {
     const trimmed = input.trim()

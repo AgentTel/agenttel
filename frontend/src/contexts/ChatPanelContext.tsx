@@ -14,12 +14,10 @@ export interface ChatPanelContextValue {
   isOpen: boolean
   /** It slides in and out at the window's edge; not as another panel opening there closes it, or it would cross that one. */
   slide: boolean
-  /** It opened in place of a panel that gave way to it, which closed for it: focus goes straight to its question box. */
-  handoff: boolean
   context: ChatPanelPageContext | null
   /**
-   * Opens the panel, and its question box takes focus. Every way of opening it comes here, and here, first, each
-   * panel open beside it that gives way to it closes (a chart's drill-down, the phone's drawer: useRightPanel,
+   * Opens the panel, and its question box takes focus at once. Every way of opening it comes here, and here, first,
+   * each panel open beside it that gives way to it closes (a chart's drill-down, the phone's drawer: useRightPanel,
    * useGivesWayToChat). Open already, the panel is opened again, focus and all: every way of opening it ends in its
    * question box.
    * `opener` is the control that opened it, when that control says so (the sidebar's Ask Agent): focus goes back
@@ -104,7 +102,6 @@ export function ChatPanelProvider({
   // each by how it closes (the phone's drawer, whose overlay covers the chat)
   const givingWay = useRef(new Set<() => void>())
   const [slide, setSlide] = useState(true)
-  const [handoff, setHandoff] = useState(false)
   // The return target of the panel the chat opened in place of: kept while the chat is open and as it closes, for
   // its focus (ChatPanel). And whether the chat is open as open and close have left it, ahead of the render that
   // shows it: opened again while open, it keeps the target; opened afresh with nothing to close, it has none
@@ -128,8 +125,6 @@ export function ChatPanelProvider({
     // keeps the one it has
     if (closeOther != null || closedNamed) handoffReturn.current = closeOther?.returnTarget ?? null
     else if (!shown.current) handoffReturn.current = null
-    // In place of any of them, its question box takes focus at once
-    if (closeOther != null || closedNamed || givingWayNow.length > 0) setHandoff(true)
     shown.current = true
     setSlide(true)
     setIsOpen(true)
@@ -143,7 +138,6 @@ export function ChatPanelProvider({
   const close = useCallback(() => {
     shown.current = false
     setIsOpen(false)
-    setHandoff(false)
     localStorage.setItem(STORAGE_KEY, 'false')
   }, [])
 
@@ -190,10 +184,10 @@ export function ChatPanelProvider({
 
   const value = useMemo<ChatPanelContextValue>(
     () => ({
-      isOpen, slide, handoff, context, open, focusRequest, opener, close, setContext, givesWay,
+      isOpen, slide, context, open, focusRequest, opener, close, setContext, givesWay,
       rightPanelOpened, handoffReturn, rightPanelLinked, registerChatButton, chatButtonRef,
     }),
-    [isOpen, slide, handoff, context, open, focusRequest, opener, close, setContext, givesWay, rightPanelOpened, rightPanelLinked, registerChatButton],
+    [isOpen, slide, context, open, focusRequest, opener, close, setContext, givesWay, rightPanelOpened, rightPanelLinked, registerChatButton],
   )
 
   return <ChatPanelContext.Provider value={value}>{children}</ChatPanelContext.Provider>

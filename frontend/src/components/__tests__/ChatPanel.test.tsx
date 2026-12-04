@@ -93,20 +93,25 @@ describe('ChatPanel focus', () => {
     vi.useRealTimers()
   })
 
-  const panel = (isOpen: boolean, handoff?: boolean) => (
+  const panel = (isOpen: boolean, focusRequest?: number) => (
     <MemoryRouter>
-      <ChatPanel isOpen={isOpen} handoff={handoff} onClose={() => {}} />
+      <ChatPanel isOpen={isOpen} focusRequest={focusRequest} onClose={() => {}} />
     </MemoryRouter>
   )
 
-  it('opened in place of another panel at the edge, puts focus in its question box at once, and only once', () => {
+  it.each([
+    ['opened', false],
+    ['opened again while open', true],
+  ])('%s by its context (focusRequest), puts focus in its question box at once, and only once', (_, openAlready) => {
     vi.useFakeTimers()
     Element.prototype.scrollIntoView = () => {}
-    const { rerender } = render(panel(false))
+    const { rerender } = render(panel(openAlready, openAlready ? 1 : 0))
+    act(() => vi.advanceTimersByTime(250))
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
     const moves: Element[] = []
     const onFocusIn = (e: FocusEvent) => moves.push(e.target as Element)
     document.addEventListener('focusin', onFocusIn)
-    rerender(panel(true, true))
+    rerender(panel(true, openAlready ? 2 : 1))
     const box = screen.getByRole('textbox', { name: 'Ask a question' })
     expect(box).toHaveFocus()
     act(() => vi.advanceTimersByTime(250))
@@ -114,23 +119,25 @@ describe('ChatPanel focus', () => {
     document.removeEventListener('focusin', onFocusIn)
   })
 
-  it('puts focus in its question box 200 ms after it opens', () => {
+  it('open at load, with nothing asking for it, puts focus in its question box 200 ms after it is drawn', () => {
     vi.useFakeTimers()
     Element.prototype.scrollIntoView = () => {}
-    const { rerender } = render(panel(false))
-    rerender(panel(true))
-    act(() => vi.advanceTimersByTime(200))
-    expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
+    render(panel(true))
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    act(() => vi.advanceTimersByTime(199))
+    expect(box).not.toHaveFocus()
+    act(() => vi.advanceTimersByTime(1))
+    expect(box).toHaveFocus()
   })
 
   // The box takes focus while the panel is still sliding in: scrolling it into view then would move the page, or a
   // scrolling box under the panel, in the middle of the slide. In view once the slide ends, it needs no scroll
-  it('puts focus in its question box without scrolling, opened in place of another panel', () => {
+  it('puts focus in its question box without scrolling, opened by its context (focusRequest)', () => {
     vi.useFakeTimers()
     Element.prototype.scrollIntoView = () => {}
     const { rerender } = render(panel(false))
     const focus = vi.spyOn(screen.getByRole('textbox', { name: 'Ask a question' }), 'focus')
-    rerender(panel(true, true))
+    rerender(panel(true, 1))
     expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
   })
 
@@ -191,9 +198,9 @@ const CONTROLS = 'a[href], button, input, select, textarea, [tabindex]'
 // the attribute, and an inert element takes no focus and isn't read. The browser check runs Chromium's.
 const isInert = (el: Element) => el.closest('[inert]') != null
 
-// Opening, the panel puts focus in its question box 200 ms on. The tests that read focus move a fake clock on
-// those 200 ms themselves, so a busy machine can't make it late. The clock also follows real time, as Testing
-// Library's own waits need.
+// Open at load, the panel puts focus in its question box 200 ms on (opened, at once). The tests that read focus move
+// a fake clock on those 200 ms themselves, so a busy machine can't make it late. The clock also follows real time, as
+// Testing Library's own waits need.
 function onFakeClock() {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
   afterEach(() => vi.useRealTimers())
@@ -471,6 +478,57 @@ describe('ChatPanel, opened again while open', () => {
     await questionBoxHasFocus()
     await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
     expect(screen.getByRole('button', { name: back })).toHaveFocus()
+  })
+})
+
+describe('ChatPanel, every way of opening it: focus straight in its question box', () => {
+  // No clock moves on in these: whatever the panel does, it does as it opens
+  beforeEach(() => {
+    vi.useFakeTimers()
+    focusAsBrowsersDo()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  const openers = [
+    ["the sidebar's Ask Agent", 'Ask Agent'],
+    ["the command palette's Open Chat, which goes with the palette", 'Open Chat'],
+    ["a page's own button", 'Ask about this page'],
+  ] as const
+
+  it.each(openers.flatMap(([opener, name]) => [[opener, 'closed', false, name], [opener, 'open already', true, name]] as const))(
+    'from %s, with the chat %s, puts focus there at once: no stop on the page body or the opener on the way',
+    (_, __, already, name) => {
+      if (already) openAtLoad()
+      renderApp({ palette: true, page: 'shown' })
+      const box = screen.getByRole('textbox', { name: 'Ask a question' })
+      if (already) {
+        act(() => vi.advanceTimersByTime(200))
+        expect(box).toHaveFocus()
+      }
+      // A click: focus on the control, then its click
+      const control = screen.getByRole('button', { name })
+      act(() => control.focus())
+      const moves: Element[] = []
+      const onFocusIn = (e: FocusEvent) => moves.push(e.target as Element)
+      document.addEventListener('focusin', onFocusIn)
+      fireEvent.click(control)
+      expect(box).toHaveFocus()
+      act(() => vi.advanceTimersByTime(250))
+      document.removeEventListener('focusin', onFocusIn)
+      expect(moves).toEqual([box])
+    },
+  )
+
+  it('from Ctrl+Shift+C with focus on the page body, puts focus there at once', () => {
+    renderApp()
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.keyDown(document.body, { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true })
+    expect(screen.getByRole('textbox', { name: 'Ask a question' })).toHaveFocus()
   })
 })
 

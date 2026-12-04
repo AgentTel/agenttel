@@ -1331,7 +1331,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     // At once, with no stop on the chart (its tooltip, the bucket read out again) or the page on the way
     expect(question()).toHaveFocus()
     expect(moves).toEqual(straightToTheBox(opener))
-    // Nor after: not the chat's 200 ms, nor the sheet handing focus back to the chart once it has gone
+    // Nor after: not the sheet handing focus back to the chart once it has gone
     await moment(250)
     expect(question()).toHaveFocus()
     expect(moves).toEqual(straightToTheBox(opener))
@@ -1531,7 +1531,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     pickWithKeys(4)
     await user.click(askAgent())
     expect(drillPanel()).toBeNull()
-    // Within the chat's 200 ms: its focus mustn't come to the box once it has closed
+    // At once, the chat just opened: nothing brings focus to its box once it has closed
     await act(async () => goForward())
     expect(drillPanel()).not.toBeNull()
     expect(search().get('drill')).toBe('errors')
@@ -1691,7 +1691,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     })
   })
 
-  describe('with Back landing after the chat’s 200 ms, as on a slow machine', () => {
+  describe('with Back landing late, as on a slow machine', () => {
     // In a browser Back lands a moment after it's asked for, and the router draws the page in a transition after that
     const LANDS_IN = 300
     const landed = () => moment(LANDS_IN + 50)
