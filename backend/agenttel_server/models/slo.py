@@ -497,6 +497,18 @@ class SloSeries(BaseModel):
     from_: datetime = Field(alias="from")
     to: datetime
     step_seconds: int
+    # The plan the read made, which a drill-down sends back to count what these buckets counted:
+    # the resolution spans were floored to (60, or 3600 for a range starting over 7 days ago) and
+    # the now it planned against.
+    resolution_seconds: int
+    as_of: datetime
+    # How long a closed bucket can still take late spans (platform/drill.py's SETTLE): one that closed
+    # less than this before as_of is settling, as a drill-down on it says, and a chart reads one with no
+    # requests as not yet known, never as a gap.
+    settle_seconds: int
+    # When the SLO was last saved, as this read saw it: what's bad is today's definition, so a
+    # later one means the buckets were counted by another.
+    slo_updated_at: datetime | None
     # Set when the store's retention starts inside the range: it holds nothing before this
     # time, so older buckets are deleted history, not hours without requests.
     covered_from: datetime | None = None
@@ -520,10 +532,56 @@ class SloBudgetHistory(BaseModel):
     slo_id: str
     window_days: int
     step_seconds: int
+    # The plan the past points were read with, which a drill-down sends back: the store's
+    # resolution, and the now the read planned against, which is the last point's ``at``.
+    resolution_seconds: int
+    as_of: datetime
     # Set when the store holds less than some point needs: those points are ``partial``.
     # When today's window is cut short this is that budget's covered_from.
     covered_from: datetime | None = None
     points: list[BudgetHistoryPoint]
+
+
+class BudgetCounts(BaseModel):
+    """Requests and bad requests over part of an SLO's window (sums of span sampling weights)."""
+
+    total: float
+    bad: float
+
+
+class BudgetStepEntered(BudgetCounts):
+    """What a burndown step brought into the window, correction windows kept, and how much of it they
+    take out of the budget."""
+
+    corrected_out: BudgetCounts
+
+
+class BudgetStepPoint(BaseModel):
+    """A burndown point with the window behind it: its counts, correction windows removed, and the bad
+    requests they allow, total × (1 − objective)."""
+
+    at: datetime
+    budget_remaining: float | None  # as the budget history has it; None: no requests left to count
+    total: float
+    bad: float
+    allowed_bad: float
+    partial: bool  # the store doesn't hold all of the window: the counts are over what's held
+
+
+class SloBudgetStep(BaseModel):
+    """How the burndown came to its point at ``at`` (GET /api/slos/{id}/budget-step), from the budget
+    history's reads made again as of its ``as_of``. For a past point, total and bad alike:
+    after = before + (step − step.corrected_out) − leaving."""
+
+    at: datetime
+    as_of: datetime  # the budget history's
+    window_days: int
+    step_seconds: int
+    last: bool  # the point as of now, GET /budget's figure
+    before: BudgetStepPoint | None  # None for the first point
+    after: BudgetStepPoint
+    step: BudgetStepEntered  # over [at − step, at); the last point's from the point before it to as_of
+    leaving: BudgetCounts | None  # over [at − step − W, at − W), clipped to what's held; None for the last
 
 
 class StatusSegment(BaseModel):
@@ -549,6 +607,11 @@ class StatusHistoryResponse(BaseModel):
     slo_id: str
     period_start: datetime
     period_end: datetime
+    # The plan the slices were read with: the now it planned against, the step the store used
+    # and the resolution spans were floored to.
+    as_of: datetime
+    step_seconds: int
+    resolution_seconds: int
     # Set when the store holds only part of the range: older time is in no segment.
     covered_from: datetime | None = None
     segments: list[StatusSegment]

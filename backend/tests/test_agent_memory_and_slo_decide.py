@@ -233,8 +233,6 @@ async def test_slo_decide_dispatcher_calls_submethods():
 
     llm_decision = {
         "submit_proposals": [0],
-        "skip_proposals": [],
-        "budget_alerts": [],
     }
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(llm_decision))

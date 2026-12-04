@@ -14,6 +14,7 @@ import importlib.util
 import logging
 import socket
 from pathlib import Path
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -34,9 +35,18 @@ from agenttel_server.platform.logging import (
 )
 
 SECRET = "ticket=CANARYTICKET&x=1"
-SCOPE = {
-    "type": "websocket", "path": "/ws/events", "query_string": SECRET.encode(), "client": ("10.0.0.7", 51234),
-}
+
+
+def _scope(kind: str, raw_path: bytes, **more: object) -> dict[str, object]:
+    """A scope as uvicorn's protocols make one: raw_path is the path as the client sent it, cut at the
+    "?", and path is raw_path percent-decoded. uvicorn 0.55 logs raw_path; before, quote(path)."""
+    return {
+        "type": kind, "path": unquote(raw_path.decode("ascii")), "raw_path": raw_path,
+        "query_string": SECRET.encode(), "client": ("10.0.0.7", 51234), **more,
+    }
+
+
+SCOPE = _scope("websocket", b"/ws/events")
 
 
 def _record(name: str, msg: str, *args: object) -> logging.LogRecord:
@@ -67,7 +77,7 @@ def test_a_socket_line_keeps_its_path_and_loses_its_query(msg, extra):
 
 
 def test_an_access_line_keeps_its_path_and_loses_its_query():
-    scope = {**SCOPE, "type": "http", "path": "/api/slos", "method": "GET", "http_version": "1.1"}
+    scope = _scope("http", b"/api/slos", method="GET", http_version="1.1")
     record = _filtered(_record(
         "uvicorn.access", '%s - "%s %s HTTP/%s" %d',
         get_client_addr(scope), scope["method"], get_path_with_query_string(scope), scope["http_version"], 200,
@@ -87,6 +97,18 @@ def test_the_websockets_librarys_handshake_line_loses_its_query(msg, args):
 
     assert record.getMessage() == "< GET /ws/events HTTP/1.1"
     assert "CANARYTICKET" not in JSONFormatter().format(record)
+
+
+@pytest.mark.parametrize("raw_path", [b"/one%2Ftwo", b"/%41", b"/a%3Fb", b"/caf%C3%A9", b'/a"b'])
+def test_only_the_query_goes_whichever_way_uvicorn_writes_the_path(raw_path):
+    """An escaped "?" (%3F) is part of the path: the line keeps it, as uvicorn wrote it, and loses the query."""
+    scope = _scope("websocket", raw_path)
+    record = _filtered(_record(
+        "uvicorn.error", '%s - "WebSocket %s" [accepted]', get_client_addr(scope), get_path_with_query_string(scope),
+    ))
+
+    assert record.args[1] == get_path_with_query_string({**scope, "query_string": b""})
+    assert "CANARYTICKET" not in record.getMessage()
 
 
 def test_a_path_without_a_query_is_left_as_it_is():
@@ -209,6 +231,12 @@ WS_IMPLEMENTATIONS = _installed(WS_PROTOCOLS)
 HTTP_IMPLEMENTATIONS = _installed(HTTP_PROTOCOLS)
 
 
+def test_the_real_server_cases_run_on_what_uvicorn_standard_installs():
+    """An empty list would skip every case below without a word."""
+    assert {"h11", "httptools"} <= set(HTTP_IMPLEMENTATIONS)
+    assert "websockets" in WS_IMPLEMENTATIONS or "websockets-sansio" in WS_IMPLEMENTATIONS
+
+
 @pytest.fixture
 def uvicorn_lines():
     """What uvicorn's two loggers print, with the app's filter on them as setup_logging puts it there."""
@@ -251,6 +279,7 @@ async def test_real_uvicorn_logs_no_query_string(uvicorn_lines, ws, http, level)
                 pass
         async with httpx.AsyncClient() as client:
             assert (await client.get(f"http://127.0.0.1:{port}/plain?{SECRET}")).status_code == 200
+            assert (await client.get(f"http://127.0.0.1:{port}/a%2Fb%3Fc?{SECRET}")).status_code == 200
     finally:
         server.should_exit = True
         await asyncio.wait_for(task, 5)
@@ -259,6 +288,8 @@ async def test_real_uvicorn_logs_no_query_string(uvicorn_lines, ws, http, level)
     assert '"WebSocket /accepted" [accepted]' in printed
     assert '"WebSocket /refused" 403' in printed
     assert '"GET /plain HTTP/1.1" 200' in printed
+    escaped = get_path_with_query_string(_scope("http", b"/a%2Fb%3Fc", query_string=b""))
+    assert f'"GET {escaped} HTTP/1.1" 200' in printed  # uvicorn 0.55 writes "/a%2Fb%3Fc", as sent
     if level == "debug" and ws.startswith("websockets"):
         assert "< GET /accepted HTTP/1.1" in printed  # the websockets library's own line, logged and cut
     assert "CANARYTICKET" not in printed

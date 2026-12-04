@@ -21,12 +21,23 @@ function Probe() {
       <output data-testid="start">{r.start.getTime()}</output>
       <output data-testid="end">{r.end.getTime()}</output>
       <output data-testid="search">{useLocation().search}</output>
+      <output data-testid="hash">{useLocation().hash}</output>
       <button onClick={() => r.setRange('now-6h', 'now')}>six hours</button>
       <button onClick={() => r.zoomTo(PAST_START, PAST_END)}>zoom</button>
       <button onClick={() => r.zoomTo(new Date(Date.now() - HOUR), new Date(Date.now() + HOUR))}>zoom past now</button>
       <button onClick={() => r.setLive(false)}>pause</button>
       <button onClick={() => r.setLive(true)}>resume</button>
       <button onClick={() => nav(-1)}>back</button>
+      {/* A move the router draws in a transition, then the range before it's drawn: in one click, as a key or a click
+          the window takes before then would have it */}
+      <button
+        onClick={() => {
+          nav('/services?tab=deps#top', { replace: true })
+          r.setRange('now-6h', 'now')
+        }}
+      >
+        tab, then six hours
+      </button>
     </div>
   )
 }
@@ -101,11 +112,22 @@ describe('useTimeRange', () => {
     expect(text('label')).toBe('Last 1 hour')
   })
 
-  it('zooms to a fixed, paused range, never past now', async () => {
+  it('writes the range on the entry the browser is on, not the one the router has drawn: a move on its way keeps its place under it', async () => {
+    renderAt('/services?tab=slos')
+    await userEvent.click(screen.getByRole('button', { name: 'tab, then six hours' }))
+    expect(text('search')).toBe('?tab=deps&from=now-6h&to=now')
+    expect(text('hash')).toBe('#top')
+    expect(text('label')).toBe('Last 6 hours')
+    await userEvent.click(screen.getByRole('button', { name: 'back' }))
+    expect(text('search')).toBe('?tab=deps')
+  })
+
+  it('zooms to a fixed, paused range, in UTC, never past now', async () => {
     renderAt('/?tab=slos')
     await userEvent.click(screen.getByRole('button', { name: 'zoom' }))
-    expect(text('from')).toBe(toParam(PAST_START))
-    expect(text('to')).toBe(toParam(PAST_END))
+    // The URL's form, whatever this browser's time zone: "2026-10-20T14:00:00Z" in UTC
+    expect(text('from')).toBe(PAST_START.toISOString().replace('.000Z', 'Z'))
+    expect(text('to')).toBe(PAST_END.toISOString().replace('.000Z', 'Z'))
     expect(text('live')).toBe('false')
     expect(text('search')).toContain('tab=slos')
 

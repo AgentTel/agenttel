@@ -10,6 +10,12 @@ interface TraceFilters {
   to: string
 }
 
+/** The slow and errors tabs list spans, which they can also narrow to one operation and to entry spans. */
+interface SpanFilters extends TraceFilters {
+  operation?: string
+  entry?: 'served'
+}
+
 /**
  * How often the open tab's list reads again. Long ranges cost the store far more and
  * change little in 15 s; a paused range doesn't change at all.
@@ -57,7 +63,7 @@ export function useTrace(traceId: string) {
   })
 }
 
-export function useSlowTraces(minDurationMs: number, filters: TraceFilters, reads: TabReads) {
+export function useSlowTraces(minDurationMs: number, filters: SpanFilters, reads: TabReads) {
   return useQuery({
     queryKey: ['traces', 'slow', minDurationMs, filters],
     queryFn: () => api.listSlowTraces(minDurationMs, filters),
@@ -65,7 +71,7 @@ export function useSlowTraces(minDurationMs: number, filters: TraceFilters, read
   })
 }
 
-export function useErrorTraces(filters: TraceFilters, reads: TabReads) {
+export function useErrorTraces(filters: SpanFilters, reads: TabReads) {
   return useQuery({
     queryKey: ['traces', 'errors', filters],
     queryFn: () => api.listErrorTraces(filters),

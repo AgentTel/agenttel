@@ -38,6 +38,14 @@ def bucket_value(index: int) -> float:
     return 2 ** ((index + 0.5) / BUCKETS_PER_DOUBLING)
 
 
+def bucket_upper(index: int) -> float:
+    """A bucket's upper edge, which it holds: a duration over it is in a higher bucket, to float
+    precision. 304.437 ms for the bucket holding 300 ms."""
+    if index == ZERO_BUCKET:
+        return ZERO_THRESHOLD_MS
+    return 2 ** ((index + 1) / BUCKETS_PER_DOUBLING)
+
+
 def add(buckets: dict[int, float], duration_ms: float, weight: float = 1.0) -> None:
     """Count one duration with its sampling weight."""
     index = bucket_index(duration_ms)
@@ -53,8 +61,9 @@ def merge(parts: Iterable[Mapping[int, float]]) -> dict[int, float]:
     return merged
 
 
-def quantile(buckets: Mapping[int, float], q: float) -> float | None:
-    """The ``q`` quantile (0 < q ≤ 1) of a histogram, or None when it's empty."""
+def quantile_index(buckets: Mapping[int, float], q: float) -> int | None:
+    """The bucket the ``q`` quantile (0 < q ≤ 1) of a histogram is in, or None when it's empty.
+    Two quantiles are compared by this, not by their rounded values."""
     total = sum(buckets.values())
     if total <= 0:
         return None
@@ -65,13 +74,23 @@ def quantile(buckets: Mapping[int, float], q: float) -> float | None:
         cumulative += buckets[index]
         last = index
         if cumulative >= rank:
-            return bucket_value(index)
-    return bucket_value(last)  # float rounding left the rank just above the total
+            return index
+    return last  # float rounding left the rank just above the total
+
+
+def quantile(buckets: Mapping[int, float], q: float) -> float | None:
+    """The ``q`` quantile (0 < q ≤ 1) of a histogram, or None when it's empty."""
+    index = quantile_index(buckets, q)
+    return None if index is None else bucket_value(index)
+
+
+def weight_above_bucket(buckets: Mapping[int, float], limit: int) -> float:
+    """The weight in buckets above bucket ``limit``."""
+    return sum((weight for index, weight in buckets.items() if index > limit), 0.0)
 
 
 def weight_above(buckets: Mapping[int, float], threshold_ms: float) -> float:
     """The weight slower than ``threshold_ms``, as far as buckets can tell: the bucket holding
     the threshold counts as under it, so a slow share of at most 1 - q agrees with a
     ``quantile(q)`` in that bucket or below."""
-    limit = bucket_index(threshold_ms)
-    return sum((weight for index, weight in buckets.items() if index > limit), 0.0)
+    return weight_above_bucket(buckets, bucket_index(threshold_ms))

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.models.telemetry_store import OperationKey, SpanCount, SpanGroupBy
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
 from agenttel_server.platform.telemetry_store.base import lookup_window
@@ -22,6 +22,8 @@ from agenttel_server.platform.telemetry_store.series import (
     plan_series,
     plan_window,
 )
+from agenttel_server.platform.telemetry_store.traces import span_count, status_codes, status_key
+from tests.telemetry_store.status_cases import STATUS_CASES, codes
 
 NOW = datetime(2026, 10, 21, 12, 0, 30, tzinfo=timezone.utc)
 
@@ -58,6 +60,26 @@ def test_the_7_day_boundary():
     past = plan_series(NOW - timedelta(days=7, seconds=1), NOW, timedelta(hours=1), now=NOW)
     assert at.resolution == MINUTE
     assert past.resolution == HOUR
+
+
+def test_a_pinned_resolution_plans_instead_of_the_ranges_age():
+    """The 7-day chart's first bucket starts before 7 days back: by its own start it plans hours, pinned
+    to the chart's minutes it plans the bucket the chart did."""
+    chart = plan_series(NOW - timedelta(days=7), NOW, HOUR, now=NOW)
+    first = chart.bucket_starts()[0]
+    assert chart.resolution == MINUTE and first < NOW - timedelta(days=7)
+    assert plan_series(first, first + HOUR, HOUR, now=NOW).resolution == HOUR
+    pinned = plan_series(first, first + HOUR, HOUR, now=NOW, resolution=MINUTE)
+    assert (pinned.start, pinned.step, pinned.resolution) == (first, HOUR, MINUTE)
+    old = plan_series(NOW - timedelta(hours=3), NOW, timedelta(seconds=90), now=NOW, resolution=HOUR)
+    assert (old.resolution, old.step) == (HOUR, HOUR)  # the step still rounds up to it
+
+
+def test_a_series_is_read_only_in_minutes_or_hours():
+    for resolution in (timedelta(seconds=30), 5 * MINUTE, timedelta(days=1)):
+        with pytest.raises(ValueError):
+            plan_series(NOW - timedelta(hours=1), NOW, HOUR, now=NOW, resolution=resolution)
+    assert plan_series(NOW - timedelta(hours=1), NOW, HOUR, now=NOW, resolution=timedelta(seconds=60)).resolution == MINUTE
 
 
 def test_step_rounds_up_to_the_resolution():
@@ -201,6 +223,55 @@ def test_weight_above_counts_sampling_weights_and_an_empty_histogram_has_none():
     assert histogram.weight_above({}, 500.0) == 0.0
 
 
+def test_weight_above_a_bucket_is_weight_above_any_threshold_in_it():
+    index = histogram.bucket_index(300.0)
+    buckets = {histogram.ZERO_BUCKET: 16.0, index - 1: 1.0, index: 2.0, index + 1: 4.0, index + 2: 8.0}
+    assert histogram.weight_above_bucket(buckets, index) == 12.0
+    assert histogram.weight_above_bucket(buckets, index + 2) == 0.0
+    assert histogram.weight_above_bucket(buckets, histogram.ZERO_BUCKET) == 15.0
+    for threshold in (300.0, histogram.bucket_value(index), histogram.bucket_upper(index)):
+        assert histogram.weight_above(buckets, threshold) == histogram.weight_above_bucket(buckets, index)
+    assert histogram.weight_above_bucket({}, index) == 0.0
+
+
+@pytest.mark.parametrize("index", [*range(-319, 700, 7), histogram.bucket_index(300.0), histogram.bucket_index(1000.0)])
+def test_a_buckets_upper_edge_is_where_the_next_one_starts(index):
+    edge = histogram.bucket_upper(index)
+    assert histogram.bucket_index(edge * (1 - 1e-12)) == index
+    assert histogram.bucket_index(edge * (1 + 1e-12)) == index + 1
+
+
+def test_the_upper_edges_of_300_ms_a_power_of_two_and_the_zero_bucket():
+    index = histogram.bucket_index(300.0)
+    assert histogram.bucket_upper(index) == 304.4370214406966  # a 300 ms SLO's slow is slower than this
+    assert histogram.bucket_index(304.4370214406966) == index  # which its bucket holds
+    assert histogram.bucket_upper(histogram.bucket_index(4.0)) == 4.0  # exact powers of two stay exact
+    assert histogram.bucket_upper(histogram.ZERO_BUCKET) == histogram.ZERO_THRESHOLD_MS
+    assert histogram.bucket_index(histogram.ZERO_THRESHOLD_MS * 1.0001) > histogram.ZERO_BUCKET
+
+
+def test_a_quantiles_bucket_is_where_the_weight_reaches_it():
+    buckets = {10: 98.0, 20: 1.0, 30: 1.0}
+    assert histogram.quantile_index(buckets, 0.5) == 10
+    assert histogram.quantile_index(buckets, 0.99) == 20  # 99 of 100 reached in bucket 20
+    assert histogram.quantile_index(buckets, 1.0) == 30
+    assert histogram.quantile_index({}, 0.99) is None
+    assert histogram.quantile_index({10: 0.0}, 0.99) is None
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_quantile_is_reported_from_its_bucket(seed):
+    rng = random.Random(seed)
+    buckets: dict[int, float] = {}
+    for _ in range(2000):
+        histogram.add(buckets, rng.lognormvariate(math.log(80), 0.9), weight=rng.choice([1.0, 0.1, 2.5, 10.0]))
+    histogram.add(buckets, 0.0, weight=3.0)
+    for q in (0.001, 0.5, 0.9, 0.99, 0.999, 1.0):
+        index = histogram.quantile_index(buckets, q)
+        assert histogram.quantile(buckets, q) == histogram.bucket_value(index)
+        assert histogram.bucket_index(histogram.quantile(buckets, q)) == index
+
+
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_a_slow_share_within_the_budget_agrees_with_the_quantile(seed):
     """The verdict from counting and the verdict from the percentile can't disagree: at most
@@ -231,6 +302,35 @@ def test_read_back_keeps_types_the_way_every_store_returns_them():
     assert read_back(b"\x00\x01") == "AAE="
     assert read_back(None) is None
     assert read_back_all({"keep": 1, "drop": None}) == {"keep": 1}
+
+
+# --- a span's status code in a count ------------------------------------------------------
+
+
+@pytest.mark.parametrize(("attributes", "columns"), STATUS_CASES)
+def test_a_status_code_is_read_as_clickhouses_columns_hold_it(attributes, columns):
+    """What memory counts by, and Postgres's SQL reads the same: the first key holding a whole number in range."""
+    assert status_codes(attributes) == codes(columns)
+
+
+def test_a_span_is_counted_under_its_grpc_code_else_its_http_code():
+    """gRPC answers HTTP 200 whatever the call did: its own code says what happened."""
+    assert status_key({"http.status_code": 200, "rpc.grpc.status_code": 14}) == ("grpc", 14)
+    assert status_key({"http.response.status_code": "503.0"}) == ("http", 503)
+    assert status_key({"rpc.grpc.status_code": 0}) == ("grpc", 0)
+    assert status_key({"http.method": "GET"}) == (None, None)
+
+
+def test_a_count_by_status_sums_its_groups_heaviest_first():
+    rows = [(503, None, 2, 2.0, 1.0), (None, 14, 1, 4.0, 4.0), (None, None, 3, 3.0, 1.0), (503, None, 1, 1.0, 1.0),
+            (500, None, 0, 0.0, 0.0)]
+    count = span_count(rows, cap=10, by=SpanGroupBy.STATUS)
+    assert [(g.scheme, g.code, g.spans, g.weight) for g in count.groups] == [
+        ("grpc", 14, 1, 4.0), ("http", 503, 3, 3.0), (None, None, 3, 3.0),  # ties on weight: HTTP, gRPC, none
+    ]
+    assert (count.spans, count.weight, count.heaviest, count.capped) == (7, 10.0, 4.0, False)
+    assert span_count(rows, cap=7, by=None) == count.model_copy(update={"groups": None, "capped": True})
+    assert span_count([], cap=7, by=SpanGroupBy.STATUS) == SpanCount(spans=0, weight=0.0, heaviest=0.0, capped=False, groups=[])
 
 
 # --- which keys count only their entry spans ------------------------------------------

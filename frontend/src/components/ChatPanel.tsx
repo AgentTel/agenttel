@@ -18,9 +18,27 @@ export interface ChatPanelContext {
 
 export interface ChatPanelProps {
   isOpen: boolean
+  /**
+   * Slides in and out at the window's right edge, unless false: then it opens or closes at once, with no transition at
+   * all. Reduced motion cuts every transition to 0.01 ms rather than taking it away, and that still draws a frame or two
+   * of where it was.
+   */
+  slide?: boolean
+  /**
+   * Opened in place of another panel at the same edge, which has just closed for it (a chart's drill-down): focus goes
+   * to the question box at once, as that panel goes, not 200 ms later. It can't wait in that panel, which is gone, or on
+   * the page's body, and the panel doesn't send it back to its chart on the way.
+   */
+  handoff?: boolean
   onClose: () => void
   context?: ChatPanelContext
   className?: string
+  /**
+   * Opened in place of another panel at the same edge: where that panel's own X sends focus (a drill-down's chart).
+   * Focus goes there as the panel closes when its opener isn't known or has gone, as one in that panel has
+   * (ChatPanelContext's).
+   */
+  handoffReturn?: RefObject<(() => HTMLElement | null) | null>
   /** The app's own chat button: focus goes there when the panel closes and its opener isn't known or can't take it. */
   chatButtonRef?: RefObject<HTMLElement>
   /**
@@ -45,7 +63,10 @@ function getContextLabel(context?: ChatPanelContext): string {
   return 'General'
 }
 
-export function ChatPanel({ isOpen, onClose, context, className = '', chatButtonRef, focusMenuButton, focusRequest }: ChatPanelProps) {
+export function ChatPanel({
+  isOpen, slide = true, handoff = false, onClose, context, className = '', handoffReturn, chatButtonRef, focusMenuButton,
+  focusRequest,
+}: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
   const navigate = useNavigate()
@@ -64,9 +85,12 @@ export function ChatPanel({ isOpen, onClose, context, className = '', chatButton
   }, [messages])
 
   // Closed, the panel is inert, so focus can't stay in it: it goes back to the opener, when that's still on
-  // the page and takes it. When the opener isn't known (the command palette, open at load, the shortcut from
-  // the page body) or can't take it, it goes to the app's own chat button, when that takes it, and then, below md,
-  // where that button is in the closed drawer, to the menu button. Otherwise it goes to the page body.
+  // the page and takes it. When the opener isn't known (open at load, the shortcut from the page body) or has
+  // gone from the page (the command palette, or a control in the panel this one opened in place of, gone with
+  // that panel), it goes where that panel's own X would have sent it, when it opened in place of one (a
+  // drill-down's chart; UX, Run M answers 3). Then, or when the opener is there but can't take it, it goes to
+  // the app's own chat button, when that takes it, and then, below md, where that button is in the closed
+  // drawer, to the menu button. Otherwise it goes to the page body.
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) return
@@ -78,18 +102,28 @@ export function ChatPanel({ isOpen, onClose, context, className = '', chatButton
     const opener = openerRef.current
     openerRef.current = null
     const active = document.activeElement
-    if (!panel.contains(active) || takesFocus(opener) || takesFocus(chatButtonRef?.current) || focusMenuButton?.()) return
+    if (!panel.contains(active) || takesFocus(opener)) return
+    if (!opener?.isConnected && takesFocus(handoffReturn?.current?.())) return
+    if (takesFocus(chatButtonRef?.current) || focusMenuButton?.()) return
     // Nothing outside took it. A browser moves focus off an inert element only at its next paint, and WebKit
     // keeps the question box's caret even then, so typing still lands in the closed panel: the panel lets go now.
     if (active instanceof HTMLElement) active.blur()
-  }, [isOpen, focusRequest, chatButtonRef, focusMenuButton])
+  }, [isOpen, focusRequest, handoffReturn, chatButtonRef, focusMenuButton])
 
-  // Opened, or asked for again, it puts focus in its question box
+  // Opened, or asked for again, it puts focus in its question box. In place of another panel, at once: an effect, not
+  // a layout effect, so a dialog's focus trap in that panel has let go of focus first. Otherwise 200 ms after it opens,
+  // and not once it has closed again: a drill-down opening as the page loads closes it, and focus would go to a box off
+  // screen. Either way without scrolling: the box is still sliding in, and is in view once the slide ends, so nothing on
+  // the page or in the panel moves for it
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 200)
+    if (!isOpen) return
+    if (handoff) {
+      inputRef.current?.focus({ preventScroll: true })
+      return
     }
-  }, [isOpen, focusRequest])
+    const timer = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 200)
+    return () => clearTimeout(timer)
+  }, [isOpen, handoff, focusRequest])
 
   const handleSend = useCallback(() => {
     const trimmed = input.trim()
@@ -112,7 +146,7 @@ export function ChatPanel({ isOpen, onClose, context, className = '', chatButton
   const handleSuggestionClick = useCallback(
     (question: string) => {
       setInput(question)
-      inputRef.current?.focus()
+      inputRef.current?.focus({ preventScroll: true })
     },
     [],
   )
@@ -136,7 +170,7 @@ export function ChatPanel({ isOpen, onClose, context, className = '', chatButton
       inert={isOpen ? undefined : ''}
       className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-40 flex flex-col
         bg-[var(--color-card-bg,#ffffff)] border-l border-[var(--color-border-primary,#e5e7eb)]
-        shadow-xl transform transition-transform duration-300 ease-out
+        shadow-xl transform ${slide ? 'transition-transform duration-300 ease-out' : 'transition-none'}
         ${isOpen ? 'translate-x-0' : 'translate-x-full'}
         ${className}
       `}

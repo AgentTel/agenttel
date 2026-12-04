@@ -63,15 +63,21 @@ export function formatSloValue(sloType: string, value: number): string {
 }
 
 /**
- * A latency as people read it: "0.33 ms", "2.4 ms", "633 ms", "1.7 s"; a dash
- * when there's no value. The steps match the SLO agent's targets (whole ms from
- * 10 ms, 0.1 ms from 1 ms, 0.01 ms below), so a target and its baseline agree.
+ * A latency as people read it: "0.33 ms", "2.4 ms", "633 ms", "1.7 s", "10.7 s",
+ * "75 s"; a dash when there's no value. The steps match the SLO agent's targets
+ * (whole ms from 10 ms, 0.1 ms from 1 ms, 0.01 ms below), so a target and its
+ * baseline agree. Seconds take one decimal under a minute and none from there.
  */
 export function formatMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
   if (ms === 0) return '0 ms'
   if (ms < 0.01) return '<0.01 ms'
-  if (ms >= 999.5) return `${Number((ms / 1000).toFixed(ms >= 9_950 ? 0 : 1))} s`
+  if (ms >= 999.5) {
+    // Number drops a ".0": 10,000 reads "10 s", never "10.0 s". What rounds up to a minute reads as a minute
+    // does ("60 s", for 59,960), and 9,950 stays "10 s" (toFixed(1) would read 9.95 as 9.9)
+    const whole = ms >= 59_950 || (ms >= 9_950 && ms < 10_000)
+    return `${Number((ms / 1000).toFixed(whole ? 0 : 1))} s`
+  }
   const digits = ms >= 10 ? 0 : ms >= 1 ? 1 : 2
   return `${Number(ms.toFixed(digits))} ms`
 }
@@ -140,6 +146,54 @@ export function formatBudgetLeft(fraction: number | null | undefined): string {
   return `${(Math.min(fraction, 1) * 100).toFixed(1)}%`
 }
 
+/** A finite number as an exact fraction, [numerator, denominator]: a double is an integer over a power of 2. */
+function exactly(x: number): [bigint, bigint] {
+  let num = x
+  let den = 1n
+  // Doubling a double is exact, so this stops at the integer its binary fraction makes
+  while (!Number.isInteger(num)) {
+    num *= 2
+    den *= 2n
+  }
+  return [BigInt(num), den]
+}
+
+/** What an SLI is of: its bad requests and its requests, and the SLI the API gives with them. */
+export interface SliCounts {
+  bad?: number | null
+  total?: number | null
+  sli?: number | null
+}
+
+/**
+ * An SLI as the drill-down and the SLO page show it, the one helper for both, so the two never disagree for the same
+ * window: from the counts it's of, the share of `total` requests that aren't `bad`, rounded once, half up, with exact
+ * arithmetic on the counts themselves, a sampled count's fraction included, never from an SLI already rounded (UX, R6
+ * answers). 12,159 bad of 797,314 is 98.4750048...%, "98.48%", where the API's six-place 0.98475, rounded again in
+ * floating point, read "98.47%". Worded as formatPercent words a share: ">99.99%" and "<0.01%" where rounding would
+ * make some bad requests a perfect 100%, or some good ones 0%; a dash with no requests. With no counts (a budget
+ * measured before it kept them), the SLI the API gives, rounded once as formatPercent does.
+ */
+export function formatSli({ bad, total, sli }: SliCounts, digits = 2): string {
+  if (bad == null || total == null || !Number.isFinite(bad) || !Number.isFinite(total)) return formatPercent(sli, digits)
+  if (!(total > 0)) return '—'
+  const step = 10 ** -digits
+  if (bad <= 0) return `${(100).toFixed(digits)}%`
+  if (bad >= total) return `${(0).toFixed(digits)}%`
+  // (total − bad) ÷ total, times 100 and 10^digits, in whole numbers: bn/bd bad of tn/td
+  const [bn, bd] = exactly(bad)
+  const [tn, td] = exactly(total)
+  const scale = 100n * 10n ** BigInt(digits)
+  const num = (tn * bd - bn * td) * scale
+  const den = tn * bd
+  const units = num / den + (2n * (num % den) >= den ? 1n : 0n)
+  if (units >= scale) return `>${(100 - step).toFixed(digits)}%`
+  if (units <= 0n) return `<${step.toFixed(digits)}%`
+  const ten = 10n ** BigInt(digits)
+  const whole = (units / ten).toString()
+  return digits > 0 ? `${whole}.${(units % ten).toString().padStart(digits, '0')}%` : `${whole}%`
+}
+
 /**
  * A 0–1 fraction as a percentage: "99.47%". It never rounds to 100% or 0%
  * unless it is exactly that (">99.99%", "<0.01%"): an SLI of 99.999% is not
@@ -178,6 +232,12 @@ function compact(n: number): string {
 export function formatCount(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return '—'
   return compact(Math.round(n))
+}
+
+/** A count in full, for one a reader checks against another: "402", "1,812", "48,210"; a dash when there's no value. */
+export function formatWhole(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—'
+  return (Math.round(n) || 0).toLocaleString('en-GB')
 }
 
 /** A count and what it counts: "1 service", "3 SLOs", "12.4k spans". */

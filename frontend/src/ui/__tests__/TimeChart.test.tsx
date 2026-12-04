@@ -1,17 +1,76 @@
-import { afterEach, describe, it, expect, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
-import { TimeChart, buildTimeChartOption, clearLineLabels, gapRanges, hasChartData, yBounds, type ChartPalette, type ChartPoint, type TimeChartData, tickCount } from '../TimeChart'
+import { lengthWords } from '@/lib/drillWords'
+import {
+  AlignedTimeCharts,
+  TimeChart,
+  buildTimeChartOption,
+  clearLineLabels,
+  gapRanges,
+  hasChartData,
+  measurePlot,
+  yBounds,
+  type ChartPalette,
+  type ChartPoint,
+  type TimeChartData,
+  type TimeChartProps,
+  tickCount,
+} from '../TimeChart'
+import { bucketAt, bucketUnder, bucketsIn, chartBuckets, clockEnds, formatBucket, rangeLabel, selectionLength, selectionText, spanText } from '../timeBuckets'
 
-// The chart itself draws on a canvas jsdom doesn't have: capture the option instead
-const charts = vi.hoisted(() => ({ options: [] as unknown[] }))
-vi.mock('echarts-for-react/lib/core', () => ({
-  default: ({ option, style }: { option: unknown; style: CSSProperties }) => {
+// The chart itself draws on a canvas jsdom doesn't have: capture the option instead, and hand the
+// component a stand-in for the ECharts instance whose plot is 40 to 520 px across, 12 to 160 px down
+const charts = vi.hoisted(() => {
+  const state = {
+    options: [] as unknown[],
+    actions: [] as { type: string; x?: number; y?: number }[],
+    finished: [] as (() => void)[],
+    resizes: 0,
+    // What the chart was drawn with, beside its option
+    props: {} as Record<string, unknown>,
+    plot: { left: 40, right: 520, top: 12, bottom: 160 },
+    /** Where a chart's plot is from its own option, for charts that differ; state.plot without it. */
+    plotOf: null as null | ((option: any) => { left: number; right: number; top: number; bottom: number }),
+    width: 560,
+    // How often the plot was looked for
+    contains: 0,
+    fake(height: number, own: () => unknown = () => state.options[state.options.length - 1]) {
+      const axis = () => (own() as { xAxis: { min: number; max: number } }).xAxis
+      const plot = () => (state.plotOf ? state.plotOf(own()) : state.plot)
+      return {
+        isDisposed: () => false,
+        getWidth: () => state.width,
+        getHeight: () => height,
+        convertToPixel: (_: unknown, v: number) => plot().left + ((v - axis().min) / (axis().max - axis().min)) * (plot().right - plot().left),
+        containPixel: (_: unknown, [x, y]: number[]) => {
+          state.contains++
+          return x! >= plot().left && x! <= plot().right && y! >= plot().top && y! <= plot().bottom
+        },
+        dispatchAction: (action: { type: string }) => state.actions.push(action),
+        resize: () => state.resizes++,
+        on: (_: string, cb: () => void) => state.finished.push(cb),
+        off: (_: string, cb: () => void) => (state.finished = state.finished.filter(f => f !== cb)),
+      }
+    },
+  }
+  return state
+})
+vi.mock('echarts-for-react/lib/core', async () => {
+  const { useEffect, useRef } = await import('react')
+  function EChartsStandIn(props: { option: unknown; style: CSSProperties; onChartReady?: (chart: unknown) => void }) {
+    const { option, style, onChartReady } = props
     charts.options.push(option)
+    charts.props = props
+    // Each stand-in answers from the option it was last handed
+    const latest = useRef(option)
+    latest.current = option
+    useEffect(() => onChartReady?.(charts.fake(Number(style.height), () => latest.current)), [onChartReady, style.height])
     return <div data-testid="echarts" style={style} />
-  },
-}))
+  }
+  return { default: EChartsStandIn }
+})
 
 const H = 3_600_000
 const T0 = Date.UTC(2026, 9, 22, 0)
@@ -90,14 +149,372 @@ describe('buildTimeChartOption', () => {
       to: at(12),
       series: [{ name: 'p99', points: points([0, 1, 2, 3, 6, 7, 8]) }],
     })
+    // Each gap from where the bucket before it ends, its point plus a bucket, to the next point
     expect(areas(option)).toEqual([
       [at(-5), at(0)],
-      [at(3), at(6)],
-      [at(8), at(12)],
+      [at(4), at(6)],
+      [at(9), at(12)],
     ])
     expect(option.series[0].markArea.silent).toBe(true)
     expect(option.series[0].markArea.itemStyle.color).toMatchObject({ repeat: 'repeat' })
     expect(option.series[0].markArea.itemStyle.color.image).toMatch(/^data:image\/svg\+xml/)
+  })
+
+  // Gaps are gaps (run C S1): a bucket with data is never hatched. Pass P's F18 had the hatch run unbroken from 15:45
+  // to 16:45 over 16:15, which had data: each gap was drawn from the point before it, so over that point's own bucket
+  it('never hatches a lone bucket with data between two gaps, nor the bucket before a gap', () => {
+    const option = build({ series: [{ name: 'p99', points: points([...range(0, 3), 6, ...range(9, 23)]) }] })
+    expect(areas(option)).toEqual([
+      [at(4), at(6)],
+      [at(7), at(9)],
+    ])
+    // The lone point is a dot, between the two gaps, in neither
+    expect(byId(option, 's0:points').data).toEqual([[at(6), 99.5]])
+  })
+
+  it('pass P’s F18: quarter hours with data at 15:45, 16:15 and 16:45 hatch 16:00 and 16:30 alone', () => {
+    const Q = 15 * 60_000
+    const t = (h: number, m: number) => Date.UTC(2026, 10, 16, h, m)
+    const option = buildTimeChartOption(
+      {
+        from: t(15, 0),
+        to: t(17, 30),
+        bucketMs: Q,
+        now: t(18, 0),
+        series: [{ name: 'Errors', points: [t(15, 0), t(15, 15), t(15, 30), t(15, 45), t(16, 15), t(16, 45), t(17, 0), t(17, 15)].map(x => [x, 1] as ChartPoint) }],
+      },
+      PALETTE,
+    )
+    expect(areas(option)).toEqual([
+      [t(16, 0), t(16, 15)],
+      [t(16, 30), t(16, 45)],
+    ])
+  })
+
+  it('at the range’s edges: a gap runs to the first point and from the last bucket’s end', () => {
+    // Two buckets missing at each end: from the start to the first point, and from the end of the last bucket to the end
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(2, 21)) }] }))).toEqual([
+      [at(0), at(2)],
+      [at(22), at(24)],
+    ])
+    // One missing at each end: that bucket alone at each, across its full width (UX, R6 answers: every bucket with no
+    // data is hatched); at the start it went unhatched, at the end the hatch ran over the last bucket with data too
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(1, 22)) }] }))).toEqual([
+      [at(0), at(1)],
+      [at(23), at(24)],
+    ])
+    // The last bucket still filling up runs past the range's end: no gap after it
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.5), now: at(23.5) }))).toEqual([])
+  })
+
+  // UX (R6 answers): every bucket with no data is hatched across its full width, and no bucket with data is. The range's
+  // start was taken for a point, so a hatch there needed the first point more than 1.5 buckets after it, where between
+  // two points one bucket missing is enough: a lone missing first bucket went unhatched, as did a missing last bucket
+  // cut short at the range's end
+  it('one bucket with data between two missing ones: both hatched across their full width, the one with data not, at the start, in the middle and at the end', () => {
+    // Buckets 0 and 2 missing, 1 with data
+    expect(areas(build({ series: [{ name: 'p99', points: points([1, ...range(3, 23)]) }] }))).toEqual([
+      [at(0), at(1)],
+      [at(2), at(3)],
+    ])
+    // 11 and 13, around 12
+    expect(areas(build({ series: [{ name: 'p99', points: points([...range(0, 10), 12, ...range(14, 23)]) }] }))).toEqual([
+      [at(11), at(12)],
+      [at(13), at(14)],
+    ])
+    // 21 and 23, around 22
+    expect(areas(build({ series: [{ name: 'p99', points: points([...range(0, 20), 22]) }] }))).toEqual([
+      [at(21), at(22)],
+      [at(23), at(24)],
+    ])
+    // The bucket with data is a dot, between the two hatches, in neither
+    expect(byId(build({ series: [{ name: 'p99', points: points([1, ...range(3, 23)]) }] }), 's0:points').data).toEqual([[at(1), 99.5]])
+  })
+
+  it.each([1, 2, 5])('a run of %i missing buckets at the range’s start and at its end: hatched from the start to the first bucket with data, and from the last one’s end to the end', run => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(run, 23 - run)) }] }))).toEqual([
+      [at(0), at(run)],
+      [at(24 - run), at(24)],
+    ])
+  })
+
+  it.each([
+    ['still filling up: each closed missing one hatched, the lone one not, and the one filling up not', 7, false],
+    ['closed since, the range cut where it was: each missing one hatched, the lone one not, the last one too', 20, true],
+  ] as const)('quarter hours, a lone one with data first in the range, the last one cut at the range’s end with no data, %s', (_, nowAt, closed) => {
+    const Q = 15 * 60_000
+    const t = (h: number, m: number) => Date.UTC(2026, 10, 16, h, m)
+    const option = buildTimeChartOption(
+      {
+        from: t(15, 0),
+        to: t(16, 7),
+        bucketMs: Q,
+        now: t(16, nowAt),
+        series: [{ name: 'Errors', points: [t(15, 15), t(15, 45)].map(x => [x, 1] as ChartPoint) }],
+      },
+      PALETTE,
+    )
+    // 15:00, 15:30, and 16:00 to the range's end once it has closed
+    expect(areas(option)).toEqual([
+      [t(15, 0), t(15, 15)],
+      [t(15, 30), t(15, 45)],
+      ...(closed ? [[t(16, 0), t(16, 7)]] : []),
+    ])
+  })
+
+  // UX (R7 answers 6): the bucket still filling up is never hatched: ingestion lag would put a hatch on the right edge of
+  // every fine chart, and that reads as an outage. It draws no value either: no point, no line, no dot, nothing dashed.
+  // Once it closes with no data it's hatched like any other. The rule: every closed bucket with no data is hatched, and
+  // the bucket still filling never is. R7 hatched it
+  it('the last bucket cut at the range’s end, still filling up, with no data yet: not hatched, and no value drawn in it', () => {
+    const option = build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(23.4) })
+    expect(areas(option)).toEqual([])
+    // Nothing drawn in it: the line ends at 22's point, solid; no dot, no dashed part
+    const values = (id: string) => (byId(option, id)?.data ?? []).map((p: any) => (Array.isArray(p) ? p : p.value)).filter((p: any) => p[1] != null)
+    expect(values('s0').at(-1)).toEqual([at(22), 99.5])
+    for (const id of ['s0', 's0:points', 's0:partial']) expect(values(id).filter((p: any) => p[0] >= at(23))).toEqual([])
+    expect(byId(option, 's0:partial')).toBeUndefined()
+  })
+
+  it.each([
+    ['as it closes, now at its end', 24],
+    ['an hour after it closed', 25],
+  ])('the same bucket closed with no data, %s: hatched across what there is of it, like any other', (_, nowAt) => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(nowAt) }))).toEqual([[at(23), at(23.4)]])
+    // The whole of it, the range to its end
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(24), now: at(nowAt) }))).toEqual([[at(23), at(24)]])
+  })
+
+  it('the bucket still filling up, with data: drawn as before, dashed from the one before, never hatched', () => {
+    const option = build({ series: [{ name: 'p99', points: [...points(range(0, 22)), [at(23), 120]] }], to: at(23.4), now: at(23.4) })
+    expect(areas(option)).toEqual([])
+    expect(byId(option, 's0:partial').data).toEqual([
+      [at(22), 99.5],
+      [at(23), 120],
+    ])
+    expect(byId(option, 's0:partial').lineStyle.type).toBe('dashed')
+    // Alone after a gap, an open circle, the gap before it hatched up to its start
+    const lone = build({ series: [{ name: 'p99', points: [...points(range(0, 20)), [at(23), 120]] }], to: at(23.4), now: at(23.4) })
+    expect(areas(lone)).toEqual([[at(21), at(23)]])
+    expect(byId(lone, 's0:points').data).toEqual([{ value: [at(23), 120], symbol: 'emptyCircle' }])
+  })
+
+  it('a run of missing buckets up to the one still filling up: hatched to its start, and no further', () => {
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 19)) }], to: at(23.4), now: at(23.4) }))).toEqual([[at(20), at(23)]])
+    // Closed, the hatch runs on to the range's end
+    expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 19)) }], to: at(23.4), now: at(26) }))).toEqual([[at(20), at(23.4)]])
+  })
+
+  it('gapRanges with a bucket size and now: the bucket now is in left out, data or none, and any after it; closed ones as before', () => {
+    // Bucket 3 filling up (now 3.4), its part of the range missing: not hatched; 1 and 2 missing and closed: hatched
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(3.4))).toEqual([[at(1), at(3)]])
+    // Now at its end it has closed: hatched with the rest
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(4))).toEqual([[at(1), at(3.4)]])
+    // Now (the figures' as_of) in bucket 1, the range drawn to 3.4 by a browser's clock ahead of it: buckets 1 to 3
+    // haven't closed as of then, nor begun, and none is hatched
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(1.5))).toEqual([])
+    // Now before the range: nothing in it has begun as of then. R8 hatched it all, as closed with no data
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(-1))).toEqual([])
+  })
+
+  // The bucket still filling up is on the buckets' own grid, the one their points are on, not the range's start: the
+  // service page's range starts where the top bar's does, between its minutes' edges, and its buckets are the API's
+  describe('a range that starts between its buckets’ edges, as the service page’s does', () => {
+    const M = 60_000
+    const t = (h: number, m: number, s = 0) => Date.UTC(2026, 10, 16, h, m, s)
+    /** Minutes from 10:00 to `last`, with data, on a range from 10:00:30 to `to`. */
+    const service = (last: number, to: number, now: number) =>
+      buildTimeChartOption(
+        {
+          from: t(10, 0, 30),
+          to,
+          bucketMs: M,
+          now,
+          series: [{ name: 'Errors', points: Array.from({ length: last + 1 }, (_, i) => [t(10, i), 0.01] as ChartPoint) }],
+        },
+        PALETTE,
+      )
+
+    it('the minute still filling up, with no point yet, is not hatched at the right edge', () => {
+      // Data to 10:59; now 11:00:35, the range to 11:00:30: the minute from 11:00 is filling up
+      expect(areas(service(59, t(11, 0, 30), t(11, 0, 35)))).toEqual([])
+    })
+
+    it('a closed minute with no data is hatched to the edge of the one filling up, never into it, whatever the range’s length', () => {
+      // 10:59 closed with no data: hatched to 11:00, not to 11:00:30 (the range's start a whole number of minutes on)
+      expect(areas(service(58, t(11, 0, 30), t(11, 0, 35)))).toEqual([[t(10, 59), t(11, 0)]])
+      // The range not a whole number of minutes long: still to 11:00, and nothing of the minute filling up
+      expect(areas(service(58, t(11, 0, 50), t(11, 0, 55)))).toEqual([[t(10, 59), t(11, 0)]])
+    })
+
+    it('once that minute has closed with no data, it is hatched like any other', () => {
+      expect(areas(service(59, t(11, 0, 30), t(11, 1, 5)))).toEqual([[t(11, 0), t(11, 0, 30)]])
+    })
+
+    it('gapRanges takes the grid from the points, or with none, from the range’s start', () => {
+      expect(gapRanges([t(10, 0), t(10, 1)], t(10, 0, 30), t(10, 3, 30), 1.5 * M, M, t(10, 3, 40))).toEqual([[t(10, 2), t(10, 3)]])
+      expect(gapRanges([], t(10, 0, 30), t(10, 3, 30), 1.5 * M, M, t(10, 3))).toEqual([[t(10, 0, 30), t(10, 2, 30)]])
+    })
+  })
+
+  // UX (R8 answers 5): the page passes its figures' as_of as the chart's now, and that one clock decides which bucket is
+  // still filling up for everything that says so: the dashed last segment, the tooltip's "in progress" and the hatch (the
+  // live region's, below), never the browser's clock, ahead of the server's or behind it. With the panel open on that
+  // bucket its figures are held, and the clock goes on past its end
+  describe('one clock: the chart’s now, its figures’ as_of, whatever the browser’s clock says', () => {
+    afterEach(() => vi.useRealTimers())
+    const clocks = [
+      ['behind it', -2 * H],
+      ['at it', 0],
+      ['ahead of it', 2 * H],
+    ] as const
+    /** The tooltip's head on the bucket at `t`, as ECharts asks for it there. */
+    const tipAt = (option: any, t: number) => option.tooltip.formatter([{ seriesId: 's0', seriesName: 'p99', value: [t, 120], axisValue: t, color: '#000' }])
+
+    it.each(clocks)('the browser’s clock %s: read while bucket 23 filled up, it is dashed, in progress, and its empty part never hatched', (_, off) => {
+      vi.useFakeTimers({ now: at(23.4) + off, toFake: ['Date'] })
+      // With data in it: dashed from the point before, and in progress in its tooltip
+      const withData = build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.4), now: at(23.4) })
+      expect(byId(withData, 's0:partial')).toBeDefined()
+      expect(tipAt(withData, at(23))).toContain('in progress')
+      expect(tipAt(withData, at(22))).not.toContain('in progress')
+      // With none: no hatch in it
+      expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(23.4) }))).toEqual([])
+    })
+
+    it.each(clocks)('the browser’s clock %s: read after bucket 23 closed, it is drawn solid, not in progress, and hatched where it has no data', (_, off) => {
+      vi.useFakeTimers({ now: at(25) + off, toFake: ['Date'] })
+      const withData = build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.4), now: at(25) })
+      expect(byId(withData, 's0:partial')).toBeUndefined()
+      expect(tipAt(withData, at(23))).not.toContain('in progress')
+      expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(25) }))).toEqual([[at(23), at(23.4)]])
+    })
+  })
+
+  // UX (R8 answers 6): the platform's settle rule, not a grace period of the chart's own. Every bucket with no data that
+  // closed more than SETTLE (5 minutes, from the API) before the chart's now (its as_of) is hatched; newer ones never are.
+  // The boundary is platform/drill.py's: settling while as_of - its end < SETTLE, so one closed exactly 5 minutes before
+  // has settled. A settling bucket reads as closed: drawn solid where it has data, never "in progress"
+  describe('the settle rule: a closed bucket settling for 5 minutes after it closes', () => {
+    const MIN = 60_000
+    const SETTLE = 5 * MIN
+    /** Hours 0 to 22 with data, hour 23 with none, cut at 23.4 by the range; read at `now`. */
+    const lastEmpty = (now: number, settleMs = SETTLE) =>
+      areas(build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now, settleMs }))
+
+    it.each([
+      ['4:59', 4 * MIN + 59_000, []],
+      ['5:00', 5 * MIN, [[at(23), at(23.4)]]],
+      ['5:01', 5 * MIN + 1000, [[at(23), at(23.4)]]],
+    ] as const)('an empty bucket that closed %s before as_of: hatched only once it has settled', (_, after, hatched) => {
+      expect(lastEmpty(at(24) + after)).toEqual(hatched)
+    })
+
+    it('settling, it draws no value: no point, no dashed part', () => {
+      const option = build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(24) + 2 * MIN, settleMs: SETTLE })
+      const drawn = option.series.flatMap((s: any) => (s.data ?? []).map((p: any) => (Array.isArray(p) ? p : p.value)))
+      expect(drawn.filter((p: any[]) => p[0] >= at(23) && p[1] != null)).toEqual([])
+      expect(byId(option, 's0:partial')).toBeUndefined()
+    })
+
+    it('the bucket still filling up, as before: never hatched, data or none', () => {
+      expect(lastEmpty(at(23.4))).toEqual([])
+      expect(lastEmpty(at(23.9))).toEqual([])
+    })
+
+    it('a settling bucket with data is drawn as any closed one: solid, not in progress, not hatched', () => {
+      const option = build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.4), now: at(24) + 2 * MIN, settleMs: SETTLE })
+      expect(byId(option, 's0:partial')).toBeUndefined()
+      const tip = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'p99', value: [at(23), 120], axisValue: at(23), color: '#000' }])
+      expect(tip).not.toContain('in progress')
+      expect(areas(option)).toEqual([])
+    })
+
+    it('older gaps are hatched as ever, up to the first bucket still settling', () => {
+      // Hours 20 to 23 with no data, read 2 minutes after 23 closed: 20 to 22 hatched, 23 not
+      expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 19)) }], to: at(23.4), now: at(24) + 2 * MIN, settleMs: SETTLE }))).toEqual([[at(20), at(23)]])
+      expect(gapRanges([at(0)], at(0), at(4), 1.5 * H, H, at(4) + 2 * MIN, SETTLE)).toEqual([[at(1), at(3)]])
+      expect(gapRanges([at(0)], at(0), at(4), 1.5 * H, H, at(4) + SETTLE, SETTLE)).toEqual([[at(1), at(4)]])
+    })
+
+    it('the service page’s minutes, its range between their edges: the last minute closed 4:59 before as_of not hatched, at 5:00 hatched', () => {
+      const t = (h: number, m: number, s = 0) => Date.UTC(2026, 10, 16, h, m, s)
+      const service = (now: number) =>
+        areas(
+          buildTimeChartOption(
+            {
+              from: t(10, 0, 30),
+              to: t(11, 0, 30),
+              bucketMs: MIN,
+              now,
+              settleMs: SETTLE,
+              series: [{ name: 'Errors', points: Array.from({ length: 59 }, (_, i) => [t(10, i), 0.01] as ChartPoint) }],
+            },
+            PALETTE,
+          ),
+        )
+      // 10:59 has no data and closed at 11:00; 11:00, in the range to 11:00:30, none either, closed at 11:01
+      expect(service(t(11, 4, 59))).toEqual([])
+      expect(service(t(11, 5))).toEqual([[t(10, 59), t(11, 0)]])
+      expect(service(t(11, 6))).toEqual([[t(10, 59), t(11, 0, 30)]])
+    })
+
+    it('without the API’s settle_seconds, no settling: the bucket still filling up alone is left out', () => {
+      expect(lastEmpty(at(24) + MIN, 0)).toEqual([[at(23), at(23.4)]])
+      expect(lastEmpty(at(24) + MIN, Number.NaN)).toEqual([[at(23), at(23.4)]])
+    })
+  })
+
+  it('gapRanges without a bucket size: readings as instants, now leaving nothing out', () => {
+    expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, 0, at(3.4))).toEqual([[at(0), at(3.4)]])
+    expect(gapRanges([at(1), at(3)], at(0), at(4), 1.5 * H, 0, at(3.5))).toEqual([[at(1), at(3)]])
+  })
+
+  it('gapRanges with a bucket size: the range’s edges are bucket edges, a missing bucket there hatched however near', () => {
+    // A lone bucket between two missing ones, the first in the range among them
+    expect(gapRanges([at(1), at(3)], at(0), at(4), 1.5 * H, H)).toEqual([
+      [at(0), at(1)],
+      [at(2), at(3)],
+    ])
+    // Missing runs at both ends
+    expect(gapRanges([at(2), at(3)], at(0), at(6), 1.5 * H, H)).toEqual([
+      [at(0), at(2)],
+      [at(4), at(6)],
+    ])
+  })
+
+  it('gapRanges without a bucket size: readings as instants, as before', () => {
+    // From one reading to the next where they're more than 1.5 steps apart, the range's ends taken as readings too, so
+    // an hour from either end of the range to its nearest reading is no gap
+    expect(gapRanges([at(1), at(3)], at(0), at(4), 1.5 * H)).toEqual([[at(1), at(3)]])
+    expect(gapRanges([at(2), at(3)], at(0), at(6), 1.5 * H)).toEqual([
+      [at(0), at(2)],
+      [at(3), at(6)],
+    ])
+  })
+
+  it('day buckets across the end of summer time, a lone day with data between empty ones: the days with data never hatched', () => {
+    const D = (day: number) => Date.UTC(2026, 9, day)
+    const option = buildTimeChartOption(
+      {
+        from: D(20),
+        to: D(30),
+        bucketMs: DAY_MS,
+        now: D(31),
+        series: [{ name: 'Errors', points: [20, 21, 23, 25, 27, 28, 29].map(day => [D(day), 1] as ChartPoint) }],
+      },
+      PALETTE,
+    )
+    expect(areas(option)).toEqual([
+      [D(22), D(23)],
+      [D(24), D(25)],
+      [D(26), D(27)],
+    ])
+  })
+
+  it('a chart of readings keeps its readings as instants: a gap runs from one to the next', () => {
+    expect(gapRanges([at(0), at(3)], at(0), at(3), 1.5 * H)).toEqual([[at(0), at(3)]])
+    expect(gapRanges([at(0), at(3)], at(0), at(3), 1.5 * H, H)).toEqual([[at(1), at(3)]])
   })
 
   it('hatches nothing when the data covers the range', () => {
@@ -250,6 +667,28 @@ describe('buildTimeChartOption', () => {
     expect(unfinished).toContain('in progress')
   })
 
+  // An SLI's tooltip reads its bucket's counts, rounded once (formatSli), where its line is drawn from the API's SLI
+  it('reads a point in a series’ own words in the tooltip, by its time, where the series has them; the axis and other series keep formatValue', () => {
+    const fmt = (v: number) => `${v.toFixed(2)} v`
+    const own = vi.fn((t: number, v: number) => `own ${(t - T0) / H} ${v}`)
+    const option = build({
+      series: [
+        { name: 'SLI', points: points(range(0, 7), 0.98475), formatPoint: own },
+        { name: 'Other', points: points(range(0, 7), 2) },
+      ],
+      now: at(8),
+      formatValue: fmt,
+    })
+    const html: string = option.tooltip.formatter([
+      { seriesId: 's0', seriesName: 'SLI', value: [at(3), 0.98475], color: PALETTE.accent, axisValue: at(3) },
+      { seriesId: 's1', seriesName: 'Other', value: [at(3), 2], color: PALETTE.text3, axisValue: at(3) },
+    ])
+    expect(html).toContain('own 3 0.98475')
+    expect(html).toContain('2.00 v')
+    expect(own).toHaveBeenCalledWith(at(3), 0.98475)
+    expect(option.yAxis.axisLabel.formatter(0.5)).toBe('0.50 v')
+  })
+
   it('escapes series names in the tooltip', () => {
     const option = build({ series: [{ name: '<b>p99</b>', points: points([0, 1]) }] })
     const html: string = option.tooltip.formatter([
@@ -348,6 +787,50 @@ describe('TimeChart', () => {
     expect(option.xAxis).toMatchObject({ min: at(0), max: at(24) })
   })
 
+  it('draws at once, not lazily: ECharts says it has finished only after a draw with no update pending', () => {
+    render(
+      <ThemeProvider>
+        <TimeChart label="Checkout availability, last day" series={SERIES} from={at(0)} to={at(24)} bucketMs={H} now={at(30)} />
+      </ThemeProvider>,
+    )
+    expect(charts.props).toMatchObject({ notMerge: true })
+    expect(charts.props.lazyUpdate).toBeUndefined()
+  })
+
+  it('fits the chart to its width when it is handed over, and again when its width changes', () => {
+    const realObserver = window.ResizeObserver
+    const observers: ((width: number) => void)[] = []
+    window.ResizeObserver = class {
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      observe() {
+        observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    try {
+      charts.resizes = 0
+      render(
+        <ThemeProvider>
+          <TimeChart label="Checkout availability, last day" series={SERIES} from={at(0)} to={at(24)} bucketMs={H} now={at(30)} />
+        </ThemeProvider>,
+      )
+      const handedOver = charts.resizes
+      expect(handedOver).toBeGreaterThan(0)
+      // The card changes width, as when the page's charts go to one column
+      act(() => observers.forEach(o => o(716)))
+      expect(charts.resizes).toBe(handedOver + 1)
+      // Under 20 px of change is left to ECharts' own sensor
+      act(() => observers.forEach(o => o(712)))
+      expect(charts.resizes).toBe(handedOver + 1)
+    } finally {
+      window.ResizeObserver = realObserver
+    }
+  })
+
   it('shows "No data in this range" instead of an empty chart', () => {
     render(
       <ThemeProvider>
@@ -363,6 +846,25 @@ describe('TimeChart', () => {
     expect(screen.getByRole('img', { name: 'Search latency: no data in this range' })).toBeInTheDocument()
     expect(screen.queryByTestId('echarts')).not.toBeInTheDocument()
     expect(charts.options).toHaveLength(0)
+  })
+
+  // A chart a reader picks on keeps a figure to take focus back to with no data in its range: outside the Tab order,
+  // nothing on it to pick, its ring the chart's on a key's focus (UX, pass P retake rulings 5)
+  it('with no data, a chart a reader picks on is a figure that takes focus from a script, outside the Tab order; one that picks nothing takes none', () => {
+    const empty = (onSelect?: () => void) => (
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: [] }]} from={at(0)} to={at(24)} bucketMs={H} onSelect={onSelect} />
+      </ThemeProvider>
+    )
+    const { rerender } = render(empty(vi.fn()))
+    const figure = screen.getByRole('img', { name: 'Errors: no data in this range' })
+    expect(figure).toHaveAttribute('tabindex', '-1')
+    expect(figure).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+    expect(screen.queryByRole('application')).toBeNull()
+    act(() => figure.focus())
+    expect(figure).toHaveFocus()
+    rerender(empty())
+    expect(screen.getByRole('img', { name: 'Errors: no data in this range' })).not.toHaveAttribute('tabindex')
   })
 
   it('takes its colours from the tokens, and again when the theme flips', async () => {
@@ -459,5 +961,1478 @@ describe('line labels', () => {
     )
     const marks = option.series.flatMap((s: any) => s.markLine?.data ?? [])
     expect(marks.map((m: any) => m.label.show)).toEqual([true, true, true])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Picking a bucket or a range
+// ---------------------------------------------------------------------------
+
+// Local times, so the words read the same in any time zone
+const local = (h: number, m = 0) => new Date(2026, 10, 12, h, m).getTime()
+const MIN = 60_000
+const Q = 15 * MIN
+const FROM = local(14)
+const TO = local(16)
+// 15-minute buckets from 14:00: 8 of them, 60 px each on the stand-in's 480 px plot
+const ERRORS = [5, 118, 402, 377, 41, 3, 2, 4]
+const errorPoints = (values: (number | null)[] = ERRORS): ChartPoint[] => values.map((v, i) => [FROM + i * Q, v])
+/** What the page says of a pick, as the SLO page's Errors chart does: the errors in it, "No data" where it has none. */
+const errorsIn =
+  (values: (number | null)[] = ERRORS) =>
+  (from: Date, to: Date): string => {
+    const inside = values.filter((v, i) => v != null && FROM + i * Q >= from.getTime() && FROM + i * Q < to.getTime()) as number[]
+    return inside.length ? `${inside.reduce((n, v) => n + v, 0)} errors` : 'No data'
+  }
+const xAt = (t: number, to = TO) => 40 + ((t - FROM) / (to - FROM)) * 480
+const Y = 80
+const KEYS = 'Arrow keys move between buckets, Shift and an arrow picks a range, Enter shows details'
+
+// jsdom has no PointerEvent: a mouse event that carries a pointer's type and id
+class TestPointerEvent extends MouseEvent {
+  readonly pointerId: number
+  readonly pointerType: string
+  constructor(type: string, init: PointerEventInit = {}) {
+    super(type, init)
+    this.pointerId = init.pointerId ?? 1
+    this.pointerType = init.pointerType ?? 'mouse'
+  }
+}
+
+describe('picking a bucket or a range', () => {
+  const realPointerEvent = window.PointerEvent
+  beforeAll(() => {
+    window.PointerEvent = TestPointerEvent as unknown as typeof PointerEvent
+  })
+  afterAll(() => {
+    window.PointerEvent = realPointerEvent
+  })
+  afterEach(() => {
+    cleanup()
+    charts.options = []
+    charts.actions = []
+    charts.finished = []
+  })
+
+  function renderChart(props: Partial<TimeChartProps> = {}) {
+    const onSelect = vi.fn()
+    const utils = render(
+      <ThemeProvider>
+        <TimeChart
+          label="Errors of POST /payments availability, last 2 hours"
+          series={[{ name: 'Errors', points: errorPoints(), tone: 'text-3' }]}
+          from={FROM}
+          to={TO}
+          bucketMs={Q}
+          now={TO}
+          height={190}
+          onSelect={onSelect}
+          describeSelection={errorsIn()}
+          {...props}
+        />
+      </ThemeProvider>,
+    )
+    const chart = screen.queryByRole('application') ?? screen.getByRole('img')
+    const live = () => utils.container.querySelector('[aria-live="polite"]')
+    const band = (part: 'fill' | 'strip' | 'label') => utils.container.querySelector<HTMLElement>(`[data-band="${part}"]`)
+    return { ...utils, onSelect, chart, live, band }
+  }
+
+  const picked = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls.map(([a, b]) => [(a as Date).getTime(), (b as Date).getTime()])
+  const mouse = (t: number, init: Partial<PointerEventInit> = {}, to = TO) => ({
+    clientX: xAt(t, to),
+    clientY: Y,
+    button: 0,
+    pointerType: 'mouse',
+    ...init,
+  })
+  const click = (el: HTMLElement, t: number, init: Partial<PointerEventInit> = {}, to = TO) => {
+    fireEvent.pointerDown(el, mouse(t, init, to))
+    fireEvent.pointerUp(window, mouse(t, init, to))
+  }
+  const tap = (el: HTMLElement, t: number, end = t) => {
+    fireEvent.pointerDown(el, mouse(t, { pointerType: 'touch' }))
+    fireEvent.pointerUp(window, mouse(end, { pointerType: 'touch' }))
+  }
+  const press = (el: HTMLElement, key: string, shiftKey = false) => fireEvent.keyDown(el, { key, shiftKey })
+
+  it('is one tab stop, named by its label and how its keys work, with a pointer that says it picks', () => {
+    const { chart } = renderChart()
+    expect(chart).toHaveAttribute('role', 'application')
+    expect(chart).toHaveAccessibleName(`Errors of POST /payments availability, last 2 hours. ${KEYS}`)
+    expect(chart).toHaveAttribute('tabindex', '0')
+    // Over ECharts' own inline cursor too
+    expect(chart).toHaveClass('cursor-pointer', '[&_div]:!cursor-pointer')
+  })
+
+  it('stays a picture without onSelect: no tab stop, no live region, no band', () => {
+    const { chart, live, band } = renderChart({ onSelect: undefined })
+    expect(chart).toHaveAttribute('role', 'img')
+    expect(chart).toHaveAccessibleName('Errors of POST /payments availability, last 2 hours')
+    expect(chart).not.toHaveAttribute('tabindex')
+    expect(chart).not.toHaveClass('cursor-pointer')
+    expect(live()).toBeNull()
+    expect(band('fill')).toBeNull()
+  })
+
+  // UX (R9 answers 2): a chart nobody picks on, whose card hands focus to it after Try again or its placeholder, takes
+  // focus from a script: tabIndex -1, never a Tab stop, its own name, the ring the chart a reader picks on has, shown
+  // only as a script's focus asks. With no data in its range, its figure does the same, and is no panel's to go back to
+  it('takesFocus without onSelect: takes focus from a script, outside the Tab order, with its own name and the chart’s ring', () => {
+    const { chart, live, rerender } = renderChart({ onSelect: undefined, describeSelection: undefined, takesFocus: true })
+    expect(chart).toHaveAttribute('role', 'img')
+    expect(chart).toHaveAccessibleName('Errors of POST /payments availability, last 2 hours')
+    expect(chart).toHaveAttribute('tabindex', '-1')
+    expect(chart).toHaveClass('rounded-token-sm', 'focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+    expect(chart).not.toHaveClass('cursor-pointer')
+    expect(live()).toBeNull()
+    act(() => chart.focus())
+    expect(chart).toHaveFocus()
+    // With no data in its range
+    rerender(
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: [] }]} from={FROM} to={TO} bucketMs={Q} takesFocus />
+      </ThemeProvider>,
+    )
+    const empty = screen.getByRole('img', { name: 'Errors: no data in this range' })
+    expect(empty).toHaveAttribute('tabindex', '-1')
+    expect(empty).not.toHaveAttribute('data-empty-range')
+    expect(empty).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
+  })
+
+  it('takesFocus on a chart a reader picks on: still its one Tab stop', () => {
+    const { chart } = renderChart({ takesFocus: true })
+    expect(chart).toHaveAttribute('role', 'application')
+    expect(chart).toHaveAttribute('tabindex', '0')
+  })
+
+  it('a click picks the bucket whose band holds the pointer, though the next one’s point is nearer', () => {
+    const { chart, onSelect } = renderChart()
+    click(chart, local(14, 32))
+    // In the right half of 14:30's band, nearer the 14:45 point
+    click(chart, local(14, 44))
+    click(chart, local(14, 45))
+    // The last bucket runs to the plot's right edge
+    click(chart, TO)
+    expect(picked(onSelect)).toEqual([
+      [local(14, 30), local(14, 45)],
+      [local(14, 30), local(14, 45)],
+      [local(14, 45), local(15)],
+      [local(15, 45), TO],
+    ])
+  })
+
+  it('the tooltip under a mouse is on the bucket whose band holds it, the one a click there picks', () => {
+    const { chart } = renderChart()
+    // ECharts doesn't move it to the nearest point: the chart does
+    expect(last(charts.options).tooltip.triggerOn).toBe('none')
+    fireEvent.pointerMove(chart, mouse(local(14, 44)))
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(14, 30)), y: Y })
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { clientY: 120 }))
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(14, 45)), y: 120 })
+
+    // Off the plot, and off the chart, it's put away
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { clientY: 180 }))
+    expect(charts.actions.at(-1)).toEqual({ type: 'hideTip' })
+    fireEvent.pointerMove(chart, mouse(local(15, 10)))
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15)) })
+    fireEvent.pointerLeave(chart, mouse(local(15, 10)))
+    expect(charts.actions.at(-1)).toEqual({ type: 'hideTip' })
+
+    // The keys' tooltip stays while a mouse that showed none passes outside the plot; a finger shows none
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft')
+    const keys = charts.actions.length
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { clientY: 180 }))
+    fireEvent.pointerMove(chart, mouse(local(14, 46), { pointerType: 'touch' }))
+    expect(charts.actions.slice(keys)).toEqual([])
+  })
+
+  it('over a bucket with no point, the tooltip stays on that bucket and has no data', () => {
+    // Nothing at 14:30 or 14:45; 15:00's point is a little late, in its own bucket still
+    const values = [5, 118, null, null, 41, 3, 2, 4]
+    const late = errorPoints(values).map(([t, v]): ChartPoint => [t === local(15) ? local(15, 2) : t, v])
+    renderChart({ series: [{ name: 'Errors', points: late }], describeSelection: errorsIn(values) })
+    const option = last(charts.options)
+    // ECharts snaps the tooltip to the nearest point: each gap has its own, with no value, drawn nowhere
+    expect(byId(option, 'gaps')).toMatchObject({ type: 'line', showSymbol: false, silent: true })
+    expect(byId(option, 'gaps').data).toEqual([
+      [local(14, 30), null],
+      [local(14, 45), null],
+    ])
+    expect(option.tooltip.formatter([{ seriesId: 'gaps', value: [local(14, 45), null], axisValue: local(14, 45) }])).toContain('12 Nov 14:45 · No data')
+  })
+
+  it('a chart that only explains keeps ECharts’ own tooltip', () => {
+    const gappy = [{ name: 'Errors', points: errorPoints([5, 118, null, null, 41, 3, 2, 4]) }]
+    renderChart({ onSelect: undefined, describeSelection: undefined, series: gappy })
+    expect(last(charts.options).tooltip).not.toHaveProperty('triggerOn')
+    expect(byId(last(charts.options), 'gaps')).toBeUndefined()
+    cleanup()
+    // A band from another chart's pick, with nothing to pick here
+    renderChart({ onSelect: undefined, describeSelection: undefined, series: gappy, selection: { from: local(14, 15), to: local(14, 30) } })
+    expect(last(charts.options).tooltip).not.toHaveProperty('triggerOn')
+    expect(byId(last(charts.options), 'gaps')).toBeUndefined()
+  })
+
+  it('the last bucket ends where the chart does, while it is still filling up', () => {
+    const to = local(15, 52)
+    const { chart, onSelect } = renderChart({ to, now: to })
+    click(chart, local(15, 50), {}, to)
+    expect(picked(onSelect)).toEqual([[local(15, 45), to]])
+  })
+
+  it('a drag picks whole buckets, with a label above the band while the mouse is down', () => {
+    const { chart, onSelect, band } = renderChart()
+    // Each end in the right half of its bucket's band: the band holds it, not the nearer next point's
+    fireEvent.pointerDown(chart, mouse(local(14, 28)))
+    fireEvent.pointerMove(window, mouse(local(14, 58)))
+    expect(band('label')).toHaveTextContent('14:15 – 15:00 · 45 min')
+    expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 15))}px`, width: `${xAt(local(15)) - xAt(local(14, 15))}px` })
+    expect(band('strip')).toHaveStyle({ left: `${xAt(local(14, 15))}px`, height: '3px' })
+    expect(onSelect).not.toHaveBeenCalled()
+
+    fireEvent.pointerUp(window, mouse(local(14, 58)))
+    expect(picked(onSelect)).toEqual([[local(14, 15), local(15)]])
+    // Nothing is picked until the page says so
+    expect(band('label')).toBeNull()
+    expect(band('fill')).toBeNull()
+  })
+
+  it('a drag shorter than one bucket is a click where it started, with no label', () => {
+    const { chart, onSelect, band } = renderChart()
+    fireEvent.pointerDown(chart, mouse(local(14, 28)))
+    fireEvent.pointerMove(window, mouse(local(14, 40)))
+    expect(band('label')).toBeNull()
+    expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 15))}px` })
+    fireEvent.pointerUp(window, mouse(local(14, 40)))
+    expect(picked(onSelect)).toEqual([[local(14, 15), local(14, 30)]])
+  })
+
+  it('a drag goes either way, and past the plot it holds to the end', () => {
+    const { chart, onSelect } = renderChart()
+    fireEvent.pointerDown(chart, mouse(local(14, 52)))
+    fireEvent.pointerUp(window, mouse(local(14, 17)))
+    fireEvent.pointerDown(chart, mouse(local(15, 20)))
+    fireEvent.pointerUp(window, { ...mouse(local(15, 20)), clientX: 700 })
+    expect(picked(onSelect)).toEqual([
+      [local(14, 15), local(15)],
+      [local(15, 15), local(16)],
+    ])
+  })
+
+  it('keeps the label inside the plot at its right end', () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.band === 'label' ? 150 : 0
+    })
+    try {
+      const { chart, band } = renderChart()
+      fireEvent.pointerDown(chart, mouse(local(15, 32)))
+      fireEvent.pointerMove(window, mouse(local(15, 58)))
+      expect(band('label')).toHaveTextContent('15:30 – 16:00 · 30 min')
+      // Centred on the band it would end at 535 px, past the plot's 520
+      expect(band('label')).toHaveStyle({ left: `${520 - 150}px`, top: `${12 + 6}px` })
+      fireEvent.pointerUp(window, mouse(local(15, 58)))
+    } finally {
+      width.mockRestore()
+    }
+  })
+
+  it('Shift-click on a second bucket picks the range from the first', () => {
+    const { chart, onSelect } = renderChart()
+    click(chart, local(14, 15))
+    click(chart, local(14, 45), { shiftKey: true })
+    // The range grows from the bucket it started on, either way
+    click(chart, local(14), { shiftKey: true })
+    expect(picked(onSelect)).toEqual([
+      [local(14, 15), local(14, 30)],
+      [local(14, 15), local(15)],
+      [local(14), local(14, 30)],
+    ])
+  })
+
+  it('Shift-click grows the picked bucket the page shows, and is a click when nothing is picked', () => {
+    const { chart, onSelect, rerender } = renderChart({ selection: { from: local(14, 30), to: local(14, 45) } })
+    click(chart, local(15, 15), { shiftKey: true })
+    expect(picked(onSelect)).toEqual([[local(14, 30), local(15, 30)]])
+
+    rerender(
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={onSelect} describeSelection={errorsIn()} selection={null} />
+      </ThemeProvider>,
+    )
+    click(chart, local(15, 15), { shiftKey: true })
+    expect(picked(onSelect)[1]).toEqual([local(15, 15), local(15, 30)])
+  })
+
+  it('a right click, or a press outside the plot, picks nothing', () => {
+    const { chart, onSelect, band } = renderChart()
+    click(chart, local(14, 30), { button: 2 })
+    click(chart, local(14, 30), { clientY: 180 })
+    click(chart, local(14, 30), { clientX: 20 })
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(band('fill')).toBeNull()
+  })
+
+  it('the arrow keys move the tooltip a bucket at a time, and a live region reads each one', async () => {
+    const { chart, live } = renderChart()
+    act(() => chart.focus())
+    // The newest bucket first, as the status bar does
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(15, 45)), y: expect.closeTo(86, 0) })
+    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
+
+    press(chart, 'ArrowLeft')
+    expect(live()).toHaveTextContent('12 Nov 15:30 – 15:45, 2 errors')
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15, 30)) })
+    press(chart, 'Home')
+    expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, 5 errors')
+    // At the start already: the same words, cleared and said again so they're read again
+    press(chart, 'ArrowLeft')
+    expect(live()?.textContent).toBe('')
+    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, 5 errors'))
+    press(chart, 'End')
+    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
+
+    // Leaving the chart puts the tooltip away
+    act(() => chart.blur())
+    expect(charts.actions.at(-1)).toEqual({ type: 'hideTip' })
+  })
+
+  it('focus comes back on the picked bucket, and Shift grows the range from it', () => {
+    const { chart, live } = renderChart({ selection: { from: local(14, 30), to: local(14, 45) } })
+    act(() => chart.focus())
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(14, 30)) })
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors')
+    press(chart, 'ArrowRight', true)
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 15:00, 2 buckets')
+  })
+
+  it('focus comes back on a pick the page moved, after the page drops it', () => {
+    const chartAt = (selection: TimeChartProps['selection']) => (
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} describeSelection={errorsIn()} selection={selection} />
+      </ThemeProvider>
+    )
+    const { chart, live, rerender } = renderChart({ selection: null })
+    click(chart, local(14, 30))
+    act(() => chart.blur())
+    // A panel's Earlier and Later move the pick; closing the panel drops it
+    rerender(chartAt({ from: local(14, 45), to: local(15) }))
+    rerender(chartAt({ from: local(15), to: local(15, 15) }))
+    rerender(chartAt(null))
+    act(() => chart.focus())
+    expect(live()).toHaveTextContent('12 Nov 15:00 – 15:15, 41 errors')
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15)) })
+    press(chart, 'ArrowRight', true)
+    expect(live()).toHaveTextContent('12 Nov 15:00 – 15:30, 2 buckets')
+  })
+
+  it('after a click the keys carry on from the clicked bucket', () => {
+    const { chart, live } = renderChart()
+    click(chart, local(14, 15))
+    press(chart, 'ArrowRight')
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors')
+  })
+
+  it('Enter picks the focused bucket', () => {
+    const { chart, onSelect } = renderChart()
+    act(() => chart.focus())
+    for (let i = 0; i < 5; i++) press(chart, 'ArrowLeft')
+    press(chart, 'Enter')
+    expect(picked(onSelect)).toEqual([[local(14, 30), local(14, 45)]])
+  })
+
+  it('Shift and an arrow pick a range from the bucket they start on, and Enter takes it', () => {
+    const { chart, onSelect, live, band } = renderChart()
+    act(() => chart.focus())
+    press(chart, 'Home')
+    press(chart, 'ArrowRight')
+    press(chart, 'ArrowRight', true)
+    press(chart, 'ArrowRight', true)
+    expect(live()).toHaveTextContent('12 Nov 14:15 – 15:00, 3 buckets')
+    expect(band('label')).toHaveTextContent('14:15 – 15:00 · 45 min')
+    // Shrinks it again, from the same start
+    press(chart, 'ArrowLeft', true)
+    expect(live()).toHaveTextContent('12 Nov 14:15 – 14:45, 2 buckets')
+    press(chart, 'Enter')
+    expect(picked(onSelect)).toEqual([[local(14, 15), local(14, 45)]])
+    expect(band('label')).toBeNull()
+
+    // An arrow without Shift starts again from where it lands
+    press(chart, 'ArrowRight')
+    press(chart, 'ArrowRight', true)
+    press(chart, 'Enter')
+    expect(picked(onSelect)[1]).toEqual([local(14, 45), local(15, 15)])
+  })
+
+  // Only the press picks: Enter held down on a panel's Close, or on Zoom page to this, repeats onto the chart once focus
+  // is back on it, and a close never ends with a drill-down opening (UX, R4 and R5 answers)
+  it('Enter held down picks once: its repeats pick nothing, on a bucket or over the range it picked', () => {
+    const { chart, onSelect } = renderChart()
+    act(() => chart.focus())
+    // Repeats with no press before them, as when the key went down on a Close that sent focus here
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(chart, { key: 'Enter', repeat: true })
+    expect(onSelect).not.toHaveBeenCalled()
+    for (let i = 0; i < 5; i++) press(chart, 'ArrowLeft')
+    press(chart, 'Enter')
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(chart, { key: 'Enter', repeat: true })
+    expect(picked(onSelect)).toEqual([[local(14, 30), local(14, 45)]])
+    // A range picked with Shift and an arrow stays picked: a repeat doesn't pick the cursor's bucket alone in its place
+    press(chart, 'ArrowRight')
+    press(chart, 'ArrowRight', true)
+    press(chart, 'Enter')
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(chart, { key: 'Enter', repeat: true })
+    expect(picked(onSelect)).toEqual([
+      [local(14, 30), local(14, 45)],
+      [local(14, 45), local(15, 15)],
+    ])
+  })
+
+  it('labels the band while Shift and an arrow build a range, as a drag does, step by step', () => {
+    const { chart, band } = renderChart()
+    act(() => chart.focus())
+    press(chart, 'Home')
+    press(chart, 'ArrowRight')
+    // One bucket isn't a range yet
+    expect(band('label')).toBeNull()
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toHaveTextContent('14:15 – 14:45 · 30 min')
+    // The live region reads the range out; the label is for the eye
+    expect(band('label')).toHaveAttribute('aria-hidden', 'true')
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toHaveTextContent('14:15 – 15:00 · 45 min')
+    press(chart, 'End', true)
+    expect(band('label')).toHaveTextContent('14:15 – 16:00 · 1 h 45 min')
+    // Past its start the other way, and back onto it: one bucket again
+    press(chart, 'Home', true)
+    expect(band('label')).toHaveTextContent('14:00 – 14:30 · 30 min')
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toBeNull()
+  })
+
+  it('dates the label on a chart longer than a day, for a drag and for Shift and the arrows', () => {
+    const H = 60 * MIN
+    const from = local(0)
+    const to = from + 7 * 24 * H
+    const hours: ChartPoint[] = Array.from({ length: 7 * 24 }, (_, i) => [from + i * H, 1])
+    const { chart, band } = renderChart({ from, to, now: to, bucketMs: H, series: [{ name: 'Errors', points: hours }], describeSelection: () => '4 errors' })
+    const x = (t: number) => 40 + ((t - from) / (to - from)) * 480
+    fireEvent.pointerDown(chart, { clientX: x(local(16, 30)), clientY: Y, button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(window, { clientX: x(local(19, 30)), clientY: Y, button: 0, pointerType: 'mouse' })
+    expect(band('label')).toHaveTextContent('12 Nov 16:00 – 20:00 · 4 h')
+    press(chart, 'Escape')
+    fireEvent.pointerUp(window, { clientX: x(local(19, 30)), clientY: Y, button: 0, pointerType: 'mouse' })
+
+    act(() => chart.focus())
+    press(chart, 'Home')
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toHaveTextContent('12 Nov 00:00 – 02:00 · 2 h')
+  })
+
+  it('keeps the clock times on a Last 24 hours chart, which starts at its first bucket, before the range', () => {
+    // Asked for the day to 14:07, the series starts at the quarter hour before: a day and 7 minutes
+    const to = local(14, 7)
+    const from = local(14) - 24 * 60 * MIN
+    const { chart, band } = renderChart({ from, to, now: to, series: [{ name: 'Errors', points: [[from, 1]] }], describeSelection: () => '1 error' })
+    const x = (t: number) => 40 + ((t - from) / (to - from)) * 480
+    fireEvent.pointerDown(chart, { clientX: x(local(11, 20)), clientY: Y, button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(window, { clientX: x(local(13, 50)), clientY: Y, button: 0, pointerType: 'mouse' })
+    expect(band('label')).toHaveTextContent(/^11:15 – 14:00 · 2 h 45 min$/)
+  })
+
+  it('reads the figures the page gives for a bucket or a range', () => {
+    const sum = (from: Date, to: Date) =>
+      ERRORS.reduce((n, v, i) => (FROM + i * Q >= from.getTime() && FROM + i * Q < to.getTime() ? n + v : n), 0)
+    const { chart, live } = renderChart({ describeSelection: (from, to) => `${sum(from, to)} errors` })
+    act(() => chart.focus())
+    press(chart, 'Home')
+    press(chart, 'ArrowRight')
+    expect(live()).toHaveTextContent('12 Nov 14:15 – 14:30, 118 errors')
+    press(chart, 'ArrowRight', true)
+    press(chart, 'ArrowRight', true)
+    expect(live()).toHaveTextContent('12 Nov 14:15 – 15:00, 3 buckets, 897 errors')
+  })
+
+  it('says a bucket is still filling up, and a gap has no data', () => {
+    const to = local(15, 52)
+    const values = [5, 118, null, 377, 41, 3, 2, 4]
+    const { chart, live } = renderChart({ to, now: to, series: [{ name: 'Errors', points: errorPoints(values) }], describeSelection: errorsIn(values) })
+    act(() => chart.focus())
+    expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00 · in progress, 4 errors')
+    press(chart, 'Home')
+    press(chart, 'ArrowRight')
+    press(chart, 'ArrowRight')
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, No data')
+  })
+
+  // UX (R8 answers 5): the live region judges "still filling" by the chart's now, the page's as_of, as the dashed
+  // segment, the hatch and the panel do, never the browser's clock
+  it.each([
+    ['behind it', -2 * 3_600_000],
+    ['ahead of it', 2 * 3_600_000],
+  ] as const)('the live region by the chart’s now, the browser’s clock %s', (_, off) => {
+    const to = local(15, 52)
+    const values = [5, 118, null, 377, 41, 3, 2, 4]
+    vi.useFakeTimers({ now: to + off, toFake: ['Date'] })
+    try {
+      // Read at 15:52: the last bucket filling up then
+      const filling = renderChart({ to, now: to, series: [{ name: 'Errors', points: errorPoints(values) }], describeSelection: errorsIn(values) })
+      act(() => filling.chart.focus())
+      expect(filling.live()).toHaveTextContent('12 Nov 15:45 – 16:00 · in progress, 4 errors')
+      filling.unmount()
+      // Read at 16:05: it had closed
+      const closed = renderChart({ to, now: local(16, 5), series: [{ name: 'Errors', points: errorPoints(values) }], describeSelection: errorsIn(values) })
+      act(() => closed.chart.focus())
+      expect(closed.live()).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
+      expect(closed.live()).not.toHaveTextContent('in progress')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Esc drops a range being picked, and is left to the page otherwise', () => {
+    const onPageKey = vi.fn()
+    const onSelect = vi.fn()
+    const { container } = render(
+      <ThemeProvider>
+        <div onKeyDown={e => onPageKey(e.key)}>
+          <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={onSelect} describeSelection={errorsIn()} />
+        </div>
+      </ThemeProvider>,
+    )
+    const chart = screen.getByRole('application')
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft', true)
+    expect(container.querySelector('[data-band="label"]')).not.toBeNull()
+    press(chart, 'Escape')
+    expect(container.querySelector('[data-band]')).toBeNull()
+    expect(onPageKey).not.toHaveBeenCalledWith('Escape')
+    press(chart, 'Escape')
+    expect(onPageKey).toHaveBeenLastCalledWith('Escape')
+
+    // And a drag
+    fireEvent.pointerDown(chart, mouse(local(14, 17)))
+    fireEvent.pointerMove(window, mouse(local(14, 52)))
+    press(chart, 'Escape')
+    fireEvent.pointerUp(window, mouse(local(14, 52)))
+    expect(container.querySelector('[data-band]')).toBeNull()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('says what range is being picked as it changes, for the other charts to band, and then that none is', () => {
+    const onPending = vi.fn()
+    const { chart, onSelect, unmount } = renderChart({ onPending })
+    const told = () => onPending.mock.calls.map(([r]) => (r ? [(r.from as Date).getTime(), (r.to as Date).getTime()] : null))
+    act(() => chart.focus())
+    // Shift and the arrows, from 15:45: as onSelect would have it, each time it changes
+    press(chart, 'ArrowLeft', true)
+    press(chart, 'ArrowLeft', true)
+    expect(told().filter(Boolean)).toEqual([
+      [local(15, 30), TO],
+      [local(15, 15), TO],
+    ])
+    // Dropped with Esc: none
+    press(chart, 'Escape')
+    expect(told().at(-1)).toBeNull()
+    // A drag says so too, and once it's picked there's none
+    onPending.mockClear()
+    fireEvent.pointerDown(chart, mouse(local(14, 17)))
+    fireEvent.pointerMove(window, mouse(local(14, 52)))
+    expect(told().at(-1)).toEqual([local(14, 15), local(15)])
+    fireEvent.pointerUp(window, mouse(local(14, 52)))
+    expect(picked(onSelect).at(-1)).toEqual([local(14, 15), local(15)])
+    expect(told().at(-1)).toBeNull()
+    // A chart that goes while a range is being picked leaves none
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft', true)
+    expect(told().at(-1)).not.toBeNull()
+    unmount()
+    expect(told().at(-1)).toBeNull()
+  })
+
+  it('a range being picked as the buckets holding it go (the readings emptied) leaves none, and the chart stays', () => {
+    const onPending = vi.fn()
+    const now = local(15, 23)
+    const chartOf = (points: [number, number][]) => (
+      <ThemeProvider>
+        <TimeChart
+          readings
+          label="Error budget left"
+          series={[{ name: 'Budget left', points }]}
+          from={local(12, 23)}
+          to={now}
+          bucketMs={60 * MIN}
+          height={190}
+          onSelect={vi.fn()}
+          describeSelection={() => 'No data'}
+          onPending={onPending}
+        />
+      </ThemeProvider>
+    )
+    const { rerender } = render(chartOf([[local(13), 0.9], [local(14), 0.8], [now, 0.65]]))
+    const chart = screen.getByRole('application')
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft', true)
+    expect(onPending.mock.calls.at(-1)?.[0]).not.toBeNull()
+    rerender(chartOf([]))
+    expect(screen.getByRole('img', { name: 'Error budget left: no data in this range' })).toBeInTheDocument()
+    expect(onPending.mock.calls.at(-1)?.[0]).toBeNull()
+  })
+
+  it('on a touch screen a tap shows the tooltip, and a second tap on the same bucket picks it', () => {
+    const { chart, onSelect, band } = renderChart()
+    tap(chart, local(14, 44))
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: xAt(local(14, 30)), y: Y })
+    expect(onSelect).not.toHaveBeenCalled()
+    tap(chart, local(14, 31))
+    expect(picked(onSelect)).toEqual([[local(14, 30), local(14, 45)]])
+
+    // Another bucket's first tap is its tooltip again
+    tap(chart, local(15))
+    tap(chart, local(15, 15))
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    tap(chart, local(15, 15))
+    expect(picked(onSelect)[1]).toEqual([local(15, 15), local(15, 30)])
+    expect(band('fill')).toBeNull()
+  })
+
+  it('on a touch screen a drag is a scroll: it picks nothing and draws no band', () => {
+    const { chart, onSelect, band } = renderChart()
+    fireEvent.pointerDown(chart, mouse(local(14, 17), { pointerType: 'touch' }))
+    fireEvent.pointerMove(window, mouse(local(14, 52), { pointerType: 'touch' }))
+    expect(band('fill')).toBeNull()
+    fireEvent.pointerUp(window, mouse(local(14, 52), { pointerType: 'touch' }))
+    tap(chart, local(14, 17), local(14, 52))
+    // The browser takes a touch over to scroll
+    fireEvent.pointerDown(chart, mouse(local(14, 17), { pointerType: 'touch' }))
+    fireEvent.pointerCancel(window, mouse(local(14, 17), { pointerType: 'touch' }))
+    tap(chart, local(14, 17))
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('draws the picked bucket or range as a band with a strip on the time axis, and no label', () => {
+    const { band, rerender } = renderChart({ selection: { from: local(14, 15), to: local(15) } })
+    expect(band('fill')).toHaveStyle({
+      left: `${xAt(local(14, 15))}px`,
+      width: `${xAt(local(15)) - xAt(local(14, 15))}px`,
+      top: `${charts.plot.top}px`,
+      height: `${charts.plot.bottom - charts.plot.top}px`,
+    })
+    expect(band('strip')).toHaveStyle({ width: `${xAt(local(15)) - xAt(local(14, 15))}px`, height: '3px' })
+    expect(band('label')).toBeNull()
+
+    // A chart that shares the axis but has no panel still shows it
+    rerender(
+      <ThemeProvider>
+        <TimeChart label="SLI" series={[{ name: 'SLI', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} selection={{ from: local(14, 15), to: local(15) }} />
+      </ThemeProvider>,
+    )
+    expect(screen.getByRole('img', { name: 'SLI' })).toBeInTheDocument()
+    expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 15))}px` })
+  })
+
+  describe('a narrow bucket', () => {
+    // Two days of quarter hours: 192 buckets, 2.5 px each on the stand-in's 480 px plot
+    const DAYS_TO = FROM + 192 * Q
+    const nth = (i: number) => ({ from: FROM + i * Q, to: FROM + (i + 1) * Q })
+    const narrow = (props: Partial<TimeChartProps> = {}) => renderChart({ to: DAYS_TO, now: DAYS_TO, ...props })
+    const press = (el: HTMLElement, x: number) => fireEvent.pointerDown(el, { clientX: x, clientY: Y, button: 0, pointerType: 'mouse' })
+    const release = (x: number) => fireEvent.pointerUp(window, { clientX: x, clientY: Y, button: 0, pointerType: 'mouse' })
+
+    it('is drawn 6 px wide, centred on its own 2.5 px, strip and all, and kept in the plot', () => {
+      const { band, rerender } = narrow({ selection: nth(8) })
+      // 60 to 62.5 px
+      expect(band('fill')).toHaveStyle({ left: '58.25px', width: '6px', top: `${charts.plot.top}px` })
+      expect(band('strip')).toHaveStyle({ left: '58.25px', width: '6px' })
+      rerender(
+        <ThemeProvider>
+          <TimeChart label="SLI" series={[{ name: 'SLI', points: errorPoints() }]} from={FROM} to={DAYS_TO} bucketMs={Q} now={DAYS_TO} height={190} selection={nth(0)} />
+        </ThemeProvider>,
+      )
+      // The first bucket's, at the plot's left edge, starts there
+      expect(band('fill')).toHaveStyle({ left: '40px', width: '6px' })
+    })
+
+    it('the live bucket’s is 6 px ending at the plot’s right edge, however little of it has run', () => {
+      // The last quarter hour has run 5 minutes: 0.84 px
+      const to = FROM + 191 * Q + 5 * MIN
+      const { band } = narrow({ to, now: to, selection: { from: FROM + 191 * Q, to } })
+      expect(band('fill')).toHaveStyle({ left: `${520 - 6}px`, width: '6px' })
+      expect(band('strip')).toHaveStyle({ left: `${520 - 6}px`, width: '6px' })
+    })
+
+    it('a press draws it so too, and picking stays on each bucket’s own span', () => {
+      const { chart, band, onSelect } = narrow({ selection: null })
+      press(chart, 61)
+      expect(band('fill')).toHaveStyle({ left: '58.25px', width: '6px' })
+      release(61)
+      // Inside the 6 px drawn for bucket 8, but in bucket 9's span, and bucket 7's
+      press(chart, 63.5)
+      release(63.5)
+      press(chart, 59)
+      release(59)
+      expect(picked(onSelect)).toEqual([nth(8), nth(9), nth(7)].map(b => [b.from, b.to]))
+    })
+  })
+
+  it('measures the plot again after a draw at a new size, so the band follows it; a hover’s draw measures nothing', () => {
+    const { band } = renderChart({ selection: { from: local(14, 15), to: local(14, 30) } })
+    expect(band('fill')).toHaveStyle({ left: '100px' })
+    charts.plot = { ...charts.plot, left: 60 }
+    try {
+      // The same size: a repaint, such as the axis pointer following the mouse
+      charts.contains = 0
+      act(() => charts.finished.forEach(f => f()))
+      expect(charts.contains).toBe(0)
+      expect(band('fill')).toHaveStyle({ left: '100px' })
+      charts.width = 600
+      act(() => charts.finished.forEach(f => f()))
+      expect(band('fill')).toHaveStyle({ left: `${60 + (15 / 120) * 460}px` })
+    } finally {
+      charts.plot = { ...charts.plot, left: 40 }
+      charts.width = 560
+    }
+  })
+
+  it('measures the plot again with a new option, which can move it', () => {
+    const chartWith = (points: ChartPoint[]) => (
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} describeSelection={errorsIn()} selection={{ from: local(14, 15), to: local(14, 30) }} />
+      </ThemeProvider>
+    )
+    const { band, rerender } = renderChart({ selection: { from: local(14, 15), to: local(14, 30) } })
+    expect(band('fill')).toHaveStyle({ left: '100px' })
+    // Wider axis labels for bigger numbers: the plot starts further in
+    charts.plot = { ...charts.plot, left: 60 }
+    try {
+      rerender(chartWith(errorPoints([5, 1180, 4020, 3770, 41, 3, 2, 4])))
+      expect(band('fill')).toHaveStyle({ left: `${60 + (15 / 120) * 460}px` })
+    } finally {
+      charts.plot = { ...charts.plot, left: 40 }
+    }
+  })
+
+  it('the keys’ tooltip goes back on its bucket when the chart is laid out again under it, while it has focus', () => {
+    const { chart } = renderChart()
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft')
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15, 30)) })
+    // The page widens as a panel closes: the chart is drawn wider, and its plot with it
+    const wider = { left: 40, right: 760, top: 12, bottom: 160 }
+    charts.plot = wider
+    charts.width = 800
+    try {
+      act(() => charts.finished.forEach(f => f()))
+      expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: 40 + (90 / 120) * 720, y: 86 })
+      // Without focus there's no tooltip to put back
+      act(() => chart.blur())
+      const before = charts.actions.length
+      charts.plot = { ...wider, right: 700 }
+      charts.width = 740
+      act(() => charts.finished.forEach(f => f()))
+      expect(charts.actions.slice(before).filter(a => a.type === 'showTip')).toEqual([])
+    } finally {
+      charts.plot = { left: 40, right: 520, top: 12, bottom: 160 }
+      charts.width = 560
+    }
+  })
+
+  it('focus back on the bucket the live region last read reads it again', async () => {
+    const { chart, live } = renderChart({ selection: { from: local(14, 30), to: local(14, 45) } })
+    act(() => chart.focus())
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors')
+    // A panel took focus, and gives it back
+    act(() => chart.blur())
+    act(() => chart.focus())
+    expect(live()?.textContent).toBe('')
+    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, 402 errors'))
+  })
+
+  it('a reading stands for the step up to it, the last one from the reading before', () => {
+    const H = 60 * MIN
+    const now = local(15, 23)
+    const onSelect = vi.fn()
+    render(
+      <ThemeProvider>
+        <TimeChart
+          readings
+          label="Error budget left"
+          series={[{ name: 'Budget left', points: [[local(13), 0.9], [local(14), 0.8], [local(15), 0.7], [now, 0.65]] }]}
+          from={local(12, 23)}
+          to={now}
+          bucketMs={H}
+          height={190}
+          onSelect={onSelect}
+          describeSelection={() => 'No data'}
+        />
+      </ThemeProvider>,
+    )
+    const chart = screen.getByRole('application')
+    const x = (t: number) => 40 + ((t - local(12, 23)) / (now - local(12, 23))) * 480
+    const clickAt = (t: number) => {
+      fireEvent.pointerDown(chart, { clientX: x(t), clientY: Y, button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(window, { clientX: x(t), clientY: Y, button: 0, pointerType: 'mouse' })
+    }
+    // Its band runs from the reading before it: 13:55 is the 14:00 reading's, 14:05 the 15:00 one's
+    clickAt(local(13, 55))
+    clickAt(local(14, 5))
+    clickAt(now)
+    expect(picked(onSelect)).toEqual([
+      [local(13), local(14)],
+      [local(14), local(15)],
+      [local(15), now],
+    ])
+    // And the tooltip there is on that reading, at its point
+    fireEvent.pointerMove(chart, { clientX: x(local(14, 5)), clientY: Y, pointerType: 'mouse' })
+    expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: x(local(15)), y: Y })
+  })
+})
+
+describe('chart buckets', () => {
+  const base = { series: [{ name: 'Errors', points: errorPoints() }], from: FROM, to: TO, bucketMs: Q }
+
+  it('start at the range start, one a step, the last cut at the range end', () => {
+    const buckets = chartBuckets({ ...base, to: local(15, 52) })
+    expect(buckets).toHaveLength(8)
+    expect(buckets[0]).toEqual({ from: FROM, to: local(14, 15), at: FROM, end: local(14, 15) })
+    expect(buckets[7]).toEqual({ from: local(15, 45), to: local(15, 52), at: local(15, 45), end: local(16) })
+  })
+
+  it('a reading reaches back a step, never past the reading before it', () => {
+    const now = local(15, 23)
+    const buckets = chartBuckets({ ...base, readings: true, from: local(12), to: now, bucketMs: 60 * MIN, series: [{ name: 'b', points: [[local(13), 1], [local(14), null], [now, 1]] }] })
+    expect(buckets.map(b => [b.from, b.to])).toEqual([
+      [local(12), local(13)],
+      [local(13), local(14)],
+      [local(14), now],
+    ])
+  })
+
+  it('nothing to pick without a step or a range, or with too many buckets', () => {
+    expect(chartBuckets({ ...base, bucketMs: 0 })).toEqual([])
+    expect(chartBuckets({ ...base, to: FROM })).toEqual([])
+    expect(chartBuckets({ ...base, bucketMs: 1 })).toEqual([])
+  })
+
+  it('finds the bucket whose span holds a time, holding to the ends', () => {
+    const buckets = chartBuckets(base)
+    expect(bucketUnder(buckets, local(14, 22))).toBe(1)
+    expect(bucketUnder(buckets, local(14, 30) - 1)).toBe(1)
+    expect(bucketUnder(buckets, local(14, 30))).toBe(2)
+    expect(bucketUnder(buckets, local(13))).toBe(0)
+    expect(bucketUnder(buckets, TO)).toBe(7)
+    expect(bucketUnder(buckets, local(17))).toBe(7)
+    expect(bucketUnder([], FROM)).toBe(-1)
+    // A reading's span runs from the reading before it
+    const readings = chartBuckets({ ...base, readings: true, from: local(12), to: local(15), bucketMs: 60 * MIN, series: [{ name: 'b', points: [[local(13), 1], [local(14), 1], [local(15), 1]] }] })
+    expect(bucketUnder(readings, local(13, 30))).toBe(1)
+    expect(bucketUnder(readings, local(12, 30))).toBe(0)
+  })
+
+  it('finds the bucket whose point is nearest, holding to the ends', () => {
+    const buckets = chartBuckets(base)
+    expect(bucketAt(buckets, local(14, 22))).toBe(1)
+    expect(bucketAt(buckets, local(14, 23))).toBe(2)
+    // Halfway goes to the earlier one
+    expect(bucketAt(buckets, local(14, 22) + 30_000)).toBe(1)
+    expect(bucketAt(buckets, local(13))).toBe(0)
+    expect(bucketAt(buckets, local(17))).toBe(7)
+    expect(bucketAt([], FROM)).toBe(-1)
+  })
+
+  it('finds the buckets a picked range covers', () => {
+    const buckets = chartBuckets(base)
+    expect(bucketsIn(buckets, local(14, 15), local(15))).toEqual([1, 3])
+    expect(bucketsIn(buckets, local(15, 45), local(16))).toEqual([7, 7])
+    expect(bucketsIn(buckets, local(17), local(18))).toBeNull()
+  })
+})
+
+describe('bucket and range words', () => {
+  const buckets = chartBuckets({ series: [], from: FROM, to: TO, bucketMs: Q })
+  const b = (i: number) => buckets[i]!
+
+  it('give a bucket as the tooltip does, its date and time kept on one line', () => {
+    expect(spanText(b(2), b(2), Q)).toBe(formatBucket(local(14, 30), Q, { together: true }))
+    expect(spanText(b(2), b(2), Q)).toBe('12\u00a0Nov\u00a014:30 – 14:45')
+    // The tooltip's own words, which every chart shows, are spaced as they always were
+    expect(formatBucket(local(14, 30), Q)).toBe('12 Nov 14:30 – 14:45')
+    expect(formatBucket(local(0), 24 * 60 * MIN)).toBe('12 Nov')
+  })
+
+  it('give a range with its end, dated only on another day', () => {
+    expect(spanText(b(1), b(3), Q)).toBe('12\u00a0Nov\u00a014:15 – 15:00')
+    const late = chartBuckets({ series: [], from: local(22), to: local(26), bucketMs: 60 * MIN })
+    expect(spanText(late[0]!, late[1]!, 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 00:00')
+    expect(spanText(late[0]!, late[3]!, 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00')
+    expect(rangeLabel(late[0]!, late[3]!, 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 ·\u00a04\u00a0h')
+  })
+
+  it('label a range being picked with its clock times and its length', () => {
+    expect(rangeLabel(b(1), b(3), Q)).toBe('14:15 – 15:00 ·\u00a045\u00a0min')
+    expect(rangeLabel(b(0), b(5), Q)).toBe('14:00 – 15:30 ·\u00a01\u00a0h\u00a030\u00a0min')
+    expect(rangeLabel(b(0), b(7), Q)).toBe('14:00 – 16:00 ·\u00a02\u00a0h')
+  })
+
+  it('label a range on a chart longer than a day as the panel’s header gives it, with its date', () => {
+    const H = 60 * MIN
+    const WEEK = 7 * 24 * H
+    const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + WEEK, bucketMs: H })
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a016:00 – 20:00 ·\u00a04\u00a0h')
+    // Across midnight, and to it
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 ·\u00a04\u00a0h')
+    expect(rangeLabel(hourly[20]!, hourly[23]!, H, false, WEEK)).toBe('12\u00a0Nov\u00a020:00 – 00:00 ·\u00a04\u00a0h')
+    // The header's own helpers, so its words and the label's stay one
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, WEEK)).toBe(`${selectionText(local(22), local(26), H)} ·\u00a0${selectionLength(local(22), local(26), H)}`)
+    // A day's chart, or a shorter one, keeps its clock times
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, 24 * H)).toBe('16:00 – 20:00 ·\u00a04\u00a0h')
+    expect(rangeLabel(hourly[22]!, hourly[25]!, H, false, 24 * H)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00 ·\u00a04\u00a0h')
+    // So does a Last 24 hours chart, whose first bucket starts up to a step before the range: a day and part of a bucket
+    const quarters = chartBuckets({ series: [], from: local(0), to: local(24, 14), bucketMs: Q })
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + 14 * MIN)).toBe(`11:15 – 14:00 ·\u00a0${lengthWords(165 * MIN)}`)
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 24 * H + Q)).toBe(`11:15 – 14:00 ·\u00a0${lengthWords(165 * MIN)}`)
+    // More than a day and its first bucket is a longer chart: a zoom on 25 hours of a week's chart, or a week
+    expect(rangeLabel(quarters[45]!, quarters[55]!, Q, false, 25 * H)).toBe(`12\u00a0Nov\u00a011:15 – 14:00 ·\u00a0${lengthWords(165 * MIN)}`)
+    expect(rangeLabel(hourly[16]!, hourly[19]!, H, false, WEEK + 37 * MIN)).toBe('12\u00a0Nov\u00a016:00 – 20:00 ·\u00a04\u00a0h')
+  })
+
+  it('give whole local days by their first and last day, what they share once, a long range with its length in days', () => {
+    const DAY = 24 * 60 * MIN
+    const days = chartBuckets({ series: [], from: local(0), to: local(0) + 3 * DAY, bucketMs: DAY })
+    expect(spanText(days[0]!, days[0]!, DAY)).toBe('12\u00a0Nov')
+    // The range ends at 15 Nov 00:00, so its last day is 14 Nov: never "12 Nov – 15 Nov", which reads as four
+    expect(spanText(days[0]!, days[2]!, DAY)).toBe('12 – 14\u00a0Nov')
+    expect(rangeLabel(days[0]!, days[2]!, DAY)).toBe('12 – 14\u00a0Nov ·\u00a03\u00a0days')
+    // On the 90-day chart, its band's label as the header gives it
+    expect(rangeLabel(days[0]!, days[1]!, DAY, false, 90 * DAY)).toBe('12 – 13\u00a0Nov ·\u00a02\u00a0days')
+    // Buckets under a day too: from midnight to midnight they're whole days, named by their days, never by the
+    // midnight after them
+    const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + 2 * DAY, bucketMs: 60 * MIN })
+    expect(spanText(hourly[0]!, hourly[47]!, 60 * MIN)).toBe('12 – 13\u00a0Nov')
+  })
+
+  it('give a panel’s selection as the tooltip gives a bucket, and a range by its ends with its length beside', () => {
+    expect(selectionText(local(14, 30), local(14, 45), Q)).toBe('12\u00a0Nov\u00a014:30 – 14:45')
+    expect(selectionLength(local(14, 30), local(14, 45), Q)).toBeNull()
+    expect(selectionText(local(14, 15), local(15), Q)).toBe('12\u00a0Nov\u00a014:15 – 15:00')
+    expect(selectionLength(local(14, 15), local(15), Q)).toBe('45\u00a0min')
+    expect(selectionText(local(22), local(26), 60 * MIN)).toBe('12\u00a0Nov\u00a022:00 – 13\u00a0Nov\u00a002:00')
+    expect(selectionLength(local(22), local(26), 60 * MIN)).toBe('4\u00a0h')
+    const DAY = 24 * 60 * MIN
+    expect(selectionText(local(0), local(0) + DAY, DAY)).toBe('12\u00a0Nov')
+    // A bucket of a day has its length beside it, as one that isn't a whole local day gives both its ends
+    expect(selectionLength(local(0), local(0) + DAY, DAY)).toBe('24\u00a0h')
+    expect(selectionText(local(0), local(0) + 3 * DAY, DAY)).toBe('12 – 14\u00a0Nov')
+    expect(selectionLength(local(0), local(0) + 3 * DAY, DAY)).toBe('3\u00a0days')
+    const nov6 = new Date(2026, 10, 6).getTime()
+    expect(selectionText(nov6, new Date(2026, 10, 8).getTime(), DAY)).toBe('6 – 7\u00a0Nov')
+  })
+
+  it('give the band and the panel’s heading one length: minutes under an hour, whole hours, hours and minutes, whole days from 2', () => {
+    const HOUR = 60 * MIN
+    const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + 7 * 24 * HOUR, bucketMs: HOUR })
+    const ends = (n: number) => [hourly[0]!, hourly[n - 1]!] as const
+    // The 7-day page's hour buckets: 36 of them, 48, and 49. The 48 run from midnight to midnight, two whole days
+    expect(rangeLabel(...ends(36), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 13\u00a0Nov\u00a012:00 ·\u00a036\u00a0h')
+    expect(selectionLength(local(0), local(0) + 36 * HOUR, HOUR)).toBe('36\u00a0h')
+    expect(rangeLabel(...ends(48), HOUR)).toBe('12 – 13\u00a0Nov ·\u00a02\u00a0days')
+    expect(selectionLength(local(0), local(0) + 48 * HOUR, HOUR)).toBe('2\u00a0days')
+    expect(rangeLabel(...ends(49), HOUR)).toBe('12\u00a0Nov\u00a000:00 – 14\u00a0Nov\u00a001:00 ·\u00a049\u00a0h')
+    expect(selectionLength(local(0), local(0) + 49 * HOUR, HOUR)).toBe('49\u00a0h')
+    // Six quarter hours are 1 h 30 min, never rounded to hours
+    expect(selectionLength(local(14), local(15, 30), Q)).toBe('1\u00a0h\u00a030\u00a0min')
+    // A custom range's quarter hours past 2 days, never rounded to days
+    expect(selectionLength(local(0), local(0) + 48 * HOUR + Q, Q)).toBe('48\u00a0h\u00a015\u00a0min')
+  })
+})
+
+/** A describe's tests with the clock in `zone`, as a reader there has it: the series' days are UTC's wherever they are. */
+function inZone(zone: string) {
+  const was = process.env.TZ
+  beforeAll(() => {
+    process.env.TZ = zone
+  })
+  afterAll(() => {
+    if (was === undefined) delete process.env.TZ
+    else process.env.TZ = was
+  })
+}
+
+describe('a 90-day chart’s days, read in UTC', () => {
+  inZone('UTC')
+  const DAY = 24 * 60 * MIN
+  const from = Date.UTC(2026, 7, 14)
+  const to = Date.UTC(2026, 10, 12)
+  const days = chartBuckets({ series: [], from, to, bucketMs: DAY })
+
+  it('heads the whole range by its first and last day, as the approved design’s frame M has it with its last day', () => {
+    expect(days).toHaveLength(90)
+    // It ends at 12 Nov 00:00: 11 Nov is its last day
+    expect(`${selectionText(from, to, DAY)} ·\u00a0${selectionLength(from, to, DAY)}`).toBe('14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days')
+    expect(rangeLabel(days[0]!, days[89]!, DAY, false, to - from)).toBe('14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days')
+    // Two of its days, and across a month both months, as the chart's live region names them too. In UTC, as the
+    // series' days are: from one local midnight to another, 31 Oct to 2 Nov is 49 hours where summer time ends 1 Nov
+    expect(rangeLabel(days[84]!, days[85]!, DAY, false, to - from)).toBe('6 – 7\u00a0Nov ·\u00a02\u00a0days')
+    expect(spanText(days[78]!, days[79]!, DAY)).toBe('31\u00a0Oct – 1\u00a0Nov')
+  })
+})
+
+/**
+ * A 90-day chart's day buckets are UTC's (the series' steps are), so a bucket is a whole local day only where UTC's
+ * midnight is a local one: in UTC, and in London in winter. Anywhere else, or in London's summer, each is named by its
+ * times. A day of it, two, and the whole chart, as the tooltip, the chart's live region, the band's label and the
+ * panel's header name them, in each zone.
+ */
+const FROM_90 = Date.UTC(2026, 7, 14)
+const TO_90 = Date.UTC(2026, 10, 12)
+describe.each([
+  {
+    zone: 'UTC', when: 'any day', day: Date.UTC(2026, 10, 6),
+    tip: '6 Nov', live: '6\u00a0Nov', one: '6\u00a0Nov ·\u00a024\u00a0h', two: '6 – 7\u00a0Nov ·\u00a02\u00a0days',
+    all: '14\u00a0Aug – 11\u00a0Nov ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'Europe/London', when: 'a summer day, before 25 Oct', day: Date.UTC(2026, 7, 20),
+    tip: '20 Aug 01:00 – 21 Aug 01:00', live: '20\u00a0Aug\u00a001:00 – 21\u00a0Aug\u00a001:00',
+    one: '20\u00a0Aug\u00a001:00 – 21\u00a0Aug\u00a001:00 ·\u00a024\u00a0h', two: '20\u00a0Aug\u00a001:00 – 22\u00a0Aug\u00a001:00 ·\u00a02\u00a0days',
+    all: '14\u00a0Aug\u00a001:00 – 12\u00a0Nov\u00a000:00 ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'Europe/London', when: 'a winter day', day: Date.UTC(2026, 10, 6),
+    tip: '6 Nov', live: '6\u00a0Nov', one: '6\u00a0Nov ·\u00a024\u00a0h', two: '6 – 7\u00a0Nov ·\u00a02\u00a0days',
+    all: '14\u00a0Aug\u00a001:00 – 12\u00a0Nov\u00a000:00 ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'Asia/Kolkata', when: '+05:30', day: Date.UTC(2026, 10, 6),
+    tip: '6 Nov 05:30 – 7 Nov 05:30', live: '6\u00a0Nov\u00a005:30 – 7\u00a0Nov\u00a005:30',
+    one: '6\u00a0Nov\u00a005:30 – 7\u00a0Nov\u00a005:30 ·\u00a024\u00a0h', two: '6\u00a0Nov\u00a005:30 – 8\u00a0Nov\u00a005:30 ·\u00a02\u00a0days',
+    all: '14\u00a0Aug\u00a005:30 – 12\u00a0Nov\u00a005:30 ·\u00a090\u00a0days',
+  },
+  {
+    zone: 'America/St_Johns', when: '-03:30', day: Date.UTC(2026, 10, 6),
+    tip: '5 Nov 20:30 – 6 Nov 20:30', live: '5\u00a0Nov\u00a020:30 – 6\u00a0Nov\u00a020:30',
+    one: '5\u00a0Nov\u00a020:30 – 6\u00a0Nov\u00a020:30 ·\u00a024\u00a0h', two: '5\u00a0Nov\u00a020:30 – 7\u00a0Nov\u00a020:30 ·\u00a02\u00a0days',
+    // Its summer's -02:30 at the start
+    all: '13\u00a0Aug\u00a021:30 – 11\u00a0Nov\u00a020:30 ·\u00a090\u00a0days',
+  },
+])('a 90-day chart read in $zone, $when', ({ zone, day, tip, live, one, two, all }) => {
+  inZone(zone)
+  const DAY = 24 * 60 * MIN
+  const header = (from: number, to: number) => `${selectionText(from, to, DAY)} ·\u00a0${selectionLength(from, to, DAY)}`
+
+  it('names a bucket of a day as whole days only from a local midnight to one, and by both its times otherwise', () => {
+    const days = chartBuckets({ series: [], from: FROM_90, to: TO_90, bucketMs: DAY })
+    const i = days.findIndex(b => b.from === day)
+    const bucket = days[i]!
+    // The tooltip's date line, spaced as it always is
+    const option = build({ series: [{ name: 'Errors', points: [[day, 5]] }], from: FROM_90, to: TO_90, bucketMs: DAY, now: TO_90 + DAY })
+    const html: string = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'Errors', value: [day, 5], color: PALETTE.accent, axisValue: day }])
+    expect(/^<div[^>]*>([^<]*)<\/div>/.exec(html)?.[1]).toBe(tip)
+    expect(formatBucket(day, DAY)).toBe(tip)
+    // The chart's live region on it, and the panel's header with its length
+    expect(spanText(bucket, bucket, DAY)).toBe(live)
+    expect(header(bucket.from, bucket.end)).toBe(one)
+    // Two of them: the band's label and the header
+    expect(rangeLabel(bucket, days[i + 1]!, DAY, false, TO_90 - FROM_90)).toBe(two)
+    expect(header(bucket.from, days[i + 1]!.end)).toBe(two)
+    // The whole chart
+    expect(rangeLabel(days[0]!, days[89]!, DAY, false, TO_90 - FROM_90)).toBe(all)
+    expect(header(FROM_90, TO_90)).toBe(all)
+  })
+})
+
+describe('measurePlot', () => {
+  const fake = (plot: { left: number; right: number; top: number; bottom: number }, height = 190) => ({
+    getHeight: () => height,
+    convertToPixel: (_: unknown, v: number) => plot.left + (v / 100) * (plot.right - plot.left),
+    containPixel: (_: unknown, [x, y]: number[]) => x! >= plot.left && x! <= plot.right && y! >= plot.top && y! <= plot.bottom,
+  })
+
+  it('finds the plot ECharts laid out', () => {
+    const box = measurePlot(fake({ left: 44, right: 524, top: 12, bottom: 164 }) as any, 0, 100)!
+    expect(box.left).toBe(44)
+    expect(box.right).toBe(524)
+    expect(box.top).toBeCloseTo(12, 0)
+    expect(box.bottom).toBeCloseTo(164, 0)
+  })
+
+  it('is null before the chart is laid out', () => {
+    expect(measurePlot(fake({ left: 44, right: 524, top: 0, bottom: 0 }) as any, 0, 100)).toBeNull()
+    expect(measurePlot({ ...fake({ left: 44, right: 524, top: 12, bottom: 164 }), convertToPixel: () => { throw new Error('no grid') } } as any, 0, 100)).toBeNull()
+  })
+})
+
+describe('AlignedTimeCharts', () => {
+  afterEach(() => {
+    cleanup()
+    charts.options = []
+    charts.plotOf = null
+  })
+
+  // A plot starts after its y axis's labels: 50 px of them for a percentage axis, 20 px for a count's
+  const LABELS: Record<number, number> = { 1: 50, 500: 20 }
+  const plotOf = (option: any) => ({ left: option.grid.left + (LABELS[option.yAxis.max] ?? 0), right: 520, top: 12, bottom: 160 })
+  const selection = { from: local(14, 15), to: local(14, 30) }
+  const chart = (name: string, yMax: number) => (
+    <TimeChart key={name} label={name} series={[{ name, points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} yMax={yMax} selection={selection} />
+  )
+  const lastOf = (yMax: number): any => [...charts.options].reverse().find((o: any) => o.yAxis.max === yMax)
+
+  it('give each chart the room the widest y axis takes, so their plots and bands start at one x', () => {
+    charts.plotOf = plotOf
+    const { container, rerender } = render(
+      <ThemeProvider>
+        <AlignedTimeCharts>
+          {chart('SLI', 1)}
+          {chart('Errors', 500)}
+        </AlignedTimeCharts>
+      </ThemeProvider>,
+    )
+    // The count's labels are 30 px narrower: its plot starts 30 px further in, where the percentage's does
+    expect(lastOf(1).grid.left).toBe(4)
+    expect(lastOf(500).grid.left).toBe(4 + 30)
+    const bands = [...container.querySelectorAll<HTMLElement>('[data-band="fill"]')].map(b => b.style.left)
+    expect(bands).toEqual([`${54 + (15 / 120) * 466}px`, `${54 + (15 / 120) * 466}px`])
+
+    // Without the widest, the others draw on their own again
+    rerender(
+      <ThemeProvider>
+        <AlignedTimeCharts>{chart('Errors', 500)}</AlignedTimeCharts>
+      </ThemeProvider>,
+    )
+    expect(lastOf(500).grid.left).toBe(4)
+  })
+
+  it('leave a chart outside one with its own y axis', () => {
+    charts.plotOf = plotOf
+    render(
+      <ThemeProvider>
+        {chart('SLI', 1)}
+        {chart('Errors', 500)}
+      </ThemeProvider>,
+    )
+    expect(lastOf(1).grid.left).toBe(4)
+    expect(lastOf(500).grid.left).toBe(4)
+  })
+})
+
+/**
+ * One rule for every end: a date on its own names a whole day, so a range's last end is its last day; an end with a
+ * time names that instant. So a range from a local midnight to a local midnight is named by its days whatever its
+ * buckets, its length as true as ever across a change of the clocks, and one whose ends aren't both local midnights
+ * keeps its times. The series' hours, quarter hours and 6 hours are UTC's: the chart's live region, the band's label
+ * and the panel's header, in each zone.
+ */
+interface Picked {
+  from: number
+  to: number
+  step: number
+  chart: number
+  span: string
+  length: string
+}
+const DAY_MS = 24 * H
+describe.each<{ zone: string; when: string; whole: Picked; timed: Picked }>([
+  {
+    zone: 'UTC', when: 'a 7-day chart’s hours',
+    whole: { from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 13), step: H, chart: 7 * DAY_MS, span: '11 – 12\u00a0Nov', length: '2\u00a0days' },
+    timed: {
+      from: Date.UTC(2026, 10, 11, 6), to: Date.UTC(2026, 10, 13, 6), step: H, chart: 7 * DAY_MS,
+      span: '11\u00a0Nov\u00a006:00 – 13\u00a0Nov\u00a006:00', length: '2\u00a0days',
+    },
+  },
+  {
+    // Summer time ends at 02:00 on 25 Oct: 24 Oct 00:00 to 26 Oct 00:00 is 49 hours
+    zone: 'Europe/London', when: 'across 25 Oct',
+    whole: { from: Date.UTC(2026, 9, 23, 23), to: Date.UTC(2026, 9, 26), step: H, chart: 7 * DAY_MS, span: '24 – 25\u00a0Oct', length: '49\u00a0h' },
+    // UTC's days there: from 01:00 in summer time to midnight in winter time, one end with a time
+    timed: {
+      from: Date.UTC(2026, 9, 24), to: Date.UTC(2026, 9, 26), step: H, chart: 7 * DAY_MS,
+      span: '24\u00a0Oct\u00a001:00 – 26\u00a0Oct\u00a000:00', length: '2\u00a0days',
+    },
+  },
+  {
+    zone: 'Europe/London', when: 'in winter',
+    whole: { from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 13), step: H, chart: 7 * DAY_MS, span: '11 – 12\u00a0Nov', length: '2\u00a0days' },
+    timed: {
+      from: Date.UTC(2026, 10, 11, 6), to: Date.UTC(2026, 10, 13, 6), step: H, chart: 7 * DAY_MS,
+      span: '11\u00a0Nov\u00a006:00 – 13\u00a0Nov\u00a006:00', length: '2\u00a0days',
+    },
+  },
+  {
+    // A day's chart of quarter hours, whose clock times would say which day: its whole day still by its date
+    zone: 'Asia/Kolkata', when: '+05:30, a day’s quarter hours',
+    whole: { from: Date.UTC(2026, 10, 10, 18, 30), to: Date.UTC(2026, 10, 11, 18, 30), step: Q, chart: DAY_MS, span: '11\u00a0Nov', length: '24\u00a0h' },
+    // UTC's day, 05:30 to 05:30
+    timed: {
+      from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 12), step: Q, chart: DAY_MS,
+      span: '11\u00a0Nov\u00a005:30 – 12\u00a0Nov\u00a005:30', length: '24\u00a0h',
+    },
+  },
+  {
+    // Summer time ends at 02:00 on 1 Nov, -02:30 to -03:30: its day is 25 hours
+    zone: 'America/St_Johns', when: 'across 1 Nov',
+    whole: { from: Date.UTC(2026, 10, 1, 2, 30), to: Date.UTC(2026, 10, 2, 3, 30), step: Q, chart: 2 * DAY_MS, span: '1\u00a0Nov', length: '25\u00a0h' },
+    // The 30-day chart's 6 hours from 06:00 UTC, 20 days across the change
+    timed: {
+      from: Date.UTC(2026, 9, 20, 6), to: Date.UTC(2026, 10, 9, 6), step: 6 * H, chart: 30 * DAY_MS,
+      span: '20\u00a0Oct\u00a003:30 – 9\u00a0Nov\u00a002:30', length: '20\u00a0days',
+    },
+  },
+  {
+    // Summer time ends at 02:00 on 1 Nov: 31 Oct 00:00 to 2 Nov 00:00 is 49 hours
+    zone: 'America/New_York', when: 'across 1 Nov',
+    whole: { from: Date.UTC(2026, 9, 31, 4), to: Date.UTC(2026, 10, 2, 5), step: H, chart: 7 * DAY_MS, span: '31\u00a0Oct – 1\u00a0Nov', length: '49\u00a0h' },
+    timed: {
+      from: Date.UTC(2026, 9, 31), to: Date.UTC(2026, 10, 2), step: H, chart: 7 * DAY_MS,
+      span: '30\u00a0Oct\u00a020:00 – 1\u00a0Nov\u00a019:00', length: '2\u00a0days',
+    },
+  },
+  {
+    zone: 'America/New_York', when: 'in winter',
+    whole: { from: Date.UTC(2026, 10, 11, 5), to: Date.UTC(2026, 10, 13, 5), step: H, chart: 7 * DAY_MS, span: '11 – 12\u00a0Nov', length: '2\u00a0days' },
+    timed: {
+      from: Date.UTC(2026, 10, 11), to: Date.UTC(2026, 10, 13), step: H, chart: 7 * DAY_MS,
+      span: '10\u00a0Nov\u00a019:00 – 12\u00a0Nov\u00a019:00', length: '2\u00a0days',
+    },
+  },
+])('a range of buckets under a day, read in $zone, $when', ({ zone, whole, timed }) => {
+  inZone(zone)
+  /** The range's buckets on a chart reaching a day either side, and its words where each place gives them. */
+  const words = ({ from, to, step, chart }: Picked) => {
+    const buckets = chartBuckets({ series: [], from: from - DAY_MS, to: to + DAY_MS, bucketMs: step })
+    const first = buckets.find(b => b.from === from)!
+    const last = buckets.find(b => b.end === to)!
+    return {
+      live: spanText(first, last, step),
+      band: rangeLabel(first, last, step, false, chart),
+      header: `${selectionText(from, to, step)} ·\u00a0${selectionLength(from, to, step)}`,
+    }
+  }
+
+  it('names a range from a local midnight to one by its days, with its length, wherever it’s written', () => {
+    const { span, length } = whole
+    expect(words(whole)).toEqual({ live: span, band: `${span} ·\u00a0${length}`, header: `${span} ·\u00a0${length}` })
+  })
+
+  it('keeps the times of a range whose ends aren’t both local midnights', () => {
+    const { span, length } = timed
+    expect(words(timed)).toEqual({ live: span, band: `${span} ·\u00a0${length}`, header: `${span} ·\u00a0${length}` })
+  })
+})
+
+/**
+ * One helper for every span with times (clockEnds): an end on a later local date than its start carries its date, and
+ * an end exactly at midnight keeps the short form. A bucket under a day running past local midnight, or ending at it,
+ * from the series' UTC steps or from the time a chart asked for, in each zone: the tooltip's date line, spaced as it
+ * always is, and the chart's live region on it and the panel's header, kept together.
+ */
+type Spanned = [start: number, step: number, tooltip: string]
+describe.each<{ zone: string; when: string; past: Spanned[]; atMidnight: Spanned[] }>([
+  {
+    zone: 'UTC', when: 'a chart from the time it asked for',
+    past: [[Date.UTC(2026, 10, 12, 23, 50), Q, '12 Nov 23:50 – 13 Nov 00:05']],
+    atMidnight: [[Date.UTC(2026, 10, 12, 23, 45), Q, '12 Nov 23:45 – 00:00']],
+  },
+  {
+    zone: 'Europe/London', when: 'across 25 Oct, and in winter',
+    // 6 hours from 18:00 UTC: 19:00 to 01:00 in summer time, 18:00 to midnight in winter
+    past: [[Date.UTC(2026, 9, 24, 18), 6 * H, '24 Oct 19:00 – 25 Oct 01:00']],
+    atMidnight: [[Date.UTC(2026, 10, 12, 18), 6 * H, '12 Nov 18:00 – 00:00']],
+  },
+  {
+    zone: 'Asia/Kolkata', when: '+05:30',
+    past: [
+      [Date.UTC(2026, 10, 12, 18), H, '12 Nov 23:30 – 13 Nov 00:30'],
+      [Date.UTC(2026, 10, 12, 18), 6 * H, '12 Nov 23:30 – 13 Nov 05:30'],
+      // 6 hours from the time a chart asked for
+      [Date.UTC(2026, 10, 12, 13), 6 * H, '12 Nov 18:30 – 13 Nov 00:30'],
+    ],
+    atMidnight: [[Date.UTC(2026, 10, 12, 18, 15), Q, '12 Nov 23:45 – 00:00']],
+  },
+  {
+    zone: 'America/St_Johns', when: 'either side of 1 Nov',
+    // An hour from 02:00 UTC is 23:30 to 00:30 at -02:30, and from 03:00 UTC at -03:30
+    past: [
+      [Date.UTC(2026, 10, 1, 2), H, '31 Oct 23:30 – 1 Nov 00:30'],
+      [Date.UTC(2026, 10, 2, 3), H, '1 Nov 23:30 – 2 Nov 00:30'],
+    ],
+    atMidnight: [[Date.UTC(2026, 10, 2, 3, 15), Q, '1 Nov 23:45 – 00:00']],
+  },
+  {
+    zone: 'America/New_York', when: 'across 1 Nov, and in winter',
+    // 6 hours from midnight UTC: 20:00 in summer time to 01:00 in winter time, then 19:00 to 01:00
+    past: [
+      [Date.UTC(2026, 10, 1), 6 * H, '31 Oct 20:00 – 1 Nov 01:00'],
+      [Date.UTC(2026, 10, 12), 6 * H, '11 Nov 19:00 – 12 Nov 01:00'],
+    ],
+    atMidnight: [[Date.UTC(2026, 10, 12, 4), H, '11 Nov 23:00 – 00:00']],
+  },
+])('a bucket under a day past local midnight, read in $zone, $when', ({ zone, past, atMidnight }) => {
+  inZone(zone)
+  /** A bucket's words: the tooltip's date line on its chart, the chart's live region on it, and the panel's header. */
+  const words = ([start, step]: Spanned) => {
+    const option = build({ series: [{ name: 'Errors', points: [[start, 5]] }], from: start, to: start + step, bucketMs: step, now: start + 2 * step })
+    const html: string = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'Errors', value: [start, 5], color: PALETTE.accent, axisValue: start }])
+    const [bucket] = chartBuckets({ series: [], from: start, to: start + step, bucketMs: step })
+    return {
+      tooltip: /^<div[^>]*>([^<]*)<\/div>/.exec(html)?.[1],
+      formatted: formatBucket(start, step),
+      live: spanText(bucket!, bucket!, step),
+      header: selectionText(start, start + step, step),
+    }
+  }
+  /** The drill's words keep each date and time together, the en dash's spaces left to break. */
+  const together = (tooltip: string) => tooltip.split(' – ').map(end => end.replace(/ /g, '\u00a0')).join(' – ')
+
+  it('gives the end its date when it runs past midnight', () => {
+    for (const bucket of past) {
+      const tooltip = bucket[2]
+      expect(words(bucket)).toEqual({ tooltip, formatted: tooltip, live: together(tooltip), header: together(tooltip) })
+    }
+  })
+
+  it('keeps the short form for an end exactly at midnight', () => {
+    for (const bucket of atMidnight) {
+      const tooltip = bucket[2]
+      expect(words(bucket)).toEqual({ tooltip, formatted: tooltip, live: together(tooltip), header: together(tooltip) })
+    }
+  })
+})
+
+/**
+ * A span of 24 h or more dates its end only when the end's local date differs from the start's, at local midnight too:
+ * London's 24 h from 01:00 on 25 Oct, the day the clocks go back (25 h long), reads "25 Oct 01:00 – 26 Oct 00:00 · 24 h",
+ * never "25 Oct 01:00 – 00:00" (UX, retake10 rulings 4a, settling ansE:165 against ansE:209), and a range of readings
+ * from one local midnight to the next "12 Nov 00:00 – 13 Nov 00:00 · 24 h". 24 h from 00:00 in that day of 25 h end on
+ * its own date, so the date isn't repeated: "25 Oct 00:00 – 23:00 · 24 h", as before 4a (UX, R11 rulings i). The short
+ * "– 00:00" form is only for a span under 24 h that ends at local midnight, and whole local days keep their days. In
+ * each zone: the tooltip's date line (one bucket), spaced as it always is, the chart's live region and the panel's
+ * header with its length; for readings, the live region and the band's label on a 30-day chart and on a chart of a day.
+ * By time's strip, whose two ends aren't a span written with a dash, keeps its clock times as before (clockEnds,
+ * clockOnly).
+ */
+type Long = { from: number; to: number; step: number; tooltip?: string; live: string; length: string; strip: [string, string] }
+const nb = (s: string) => s.replace(/ /g, '\u00a0')
+/** Readings every 6 h, picked from one local midnight [from] to the next [to]. */
+type Midnights = { from: number; to: number }
+describe.each<{ zone: string; dated: Long[]; oneDate: Long; readings: Midnights; ordinary: Long; under: Long; week: Long }>([
+  {
+    zone: 'Europe/London',
+    dated: [
+      // A day bucket of 25 Oct: 00:00 UTC is 01:00 in summer time, and 24 h on is midnight in winter time
+      {
+        from: Date.UTC(2026, 9, 25), to: Date.UTC(2026, 9, 26), step: DAY_MS, tooltip: '25 Oct 01:00 – 26 Oct 00:00',
+        live: `${nb('25 Oct 01:00')} – ${nb('26 Oct 00:00')}`, length: nb('24 h'), strip: ['01:00', '00:00'],
+      },
+      // The same 24 hours of a 7-day chart's hours
+      {
+        from: Date.UTC(2026, 9, 25), to: Date.UTC(2026, 9, 26), step: H,
+        live: `${nb('25 Oct 01:00')} – ${nb('26 Oct 00:00')}`, length: nb('24 h'), strip: ['01:00', '00:00'],
+      },
+    ],
+    // 24 hours of a chart's hours from 00:00 on 25 Oct, in summer time, end at 23:00 that day, in winter time: one date
+    oneDate: {
+      from: Date.UTC(2026, 9, 24, 23), to: Date.UTC(2026, 9, 25, 23), step: H,
+      live: `${nb('25 Oct 00:00')} – 23:00`, length: nb('24 h'), strip: ['00:00', '23:00'],
+    },
+    readings: { from: Date.UTC(2026, 10, 12), to: Date.UTC(2026, 10, 13) },
+    ordinary: { from: Date.UTC(2026, 10, 12), to: Date.UTC(2026, 10, 13), step: DAY_MS, tooltip: '12 Nov', live: nb('12 Nov'), length: nb('24 h'), strip: ['00:00', '00:00'] },
+    // From the second 01:00 that day, in winter time: 23 h by the clock, under 24 h, so the short form
+    under: { from: Date.UTC(2026, 9, 25, 1), to: Date.UTC(2026, 9, 26), step: H, live: `${nb('25 Oct 01:00')} – 00:00`, length: nb('23 h'), strip: ['01:00', '00:00'] },
+    week: { from: Date.UTC(2026, 10, 5), to: Date.UTC(2026, 10, 12), step: DAY_MS, live: `5 – ${nb('11 Nov')}`, length: nb('7 days'), strip: [nb('5 Nov 00:00'), nb('12 Nov 00:00')] },
+  },
+  {
+    zone: 'America/St_Johns',
+    // Summer time ends at 02:00 on 1 Nov, -02:30 to -03:30: 24 hours from the first 01:00 end at midnight
+    dated: [{
+      from: Date.UTC(2026, 10, 1, 3, 30), to: Date.UTC(2026, 10, 2, 3, 30), step: H,
+      live: `${nb('1 Nov 01:00')} – ${nb('2 Nov 00:00')}`, length: nb('24 h'), strip: ['01:00', '00:00'],
+    }],
+    // 24 hours from 00:00 on 1 Nov, in summer time, end at 23:00 that day, in winter time: one date
+    oneDate: {
+      from: Date.UTC(2026, 10, 1, 2, 30), to: Date.UTC(2026, 10, 2, 2, 30), step: H,
+      live: `${nb('1 Nov 00:00')} – 23:00`, length: nb('24 h'), strip: ['00:00', '23:00'],
+    },
+    readings: { from: Date.UTC(2026, 10, 12, 3, 30), to: Date.UTC(2026, 10, 13, 3, 30) },
+    ordinary: { from: Date.UTC(2026, 10, 12, 3, 30), to: Date.UTC(2026, 10, 13, 3, 30), step: DAY_MS, tooltip: '12 Nov', live: nb('12 Nov'), length: nb('24 h'), strip: ['00:00', '00:00'] },
+    under: { from: Date.UTC(2026, 10, 13, 1, 30), to: Date.UTC(2026, 10, 13, 3, 30), step: H, live: `${nb('12 Nov 22:00')} – 00:00`, length: nb('2 h'), strip: ['22:00', '00:00'] },
+    week: { from: Date.UTC(2026, 10, 5, 3, 30), to: Date.UTC(2026, 10, 12, 3, 30), step: DAY_MS, live: `5 – ${nb('11 Nov')}`, length: nb('7 days'), strip: [nb('5 Nov 00:00'), nb('12 Nov 00:00')] },
+  },
+  {
+    // No clock change: 24 h ending at local midnight is always a whole local day. London's day bucket of 25 Oct,
+    // 05:30 to 05:30 here, already named both dates
+    zone: 'Asia/Kolkata',
+    dated: [{
+      from: Date.UTC(2026, 9, 25), to: Date.UTC(2026, 9, 26), step: DAY_MS, tooltip: '25 Oct 05:30 – 26 Oct 05:30',
+      live: `${nb('25 Oct 05:30')} – ${nb('26 Oct 05:30')}`, length: nb('24 h'), strip: [nb('25 Oct 05:30'), nb('26 Oct 05:30')],
+    }],
+    // No day of 25 h, so 24 h never end on their start's date: London's 24 hours from 00:00 on 25 Oct, 04:30 to 04:30
+    // here, end on the next date and name it
+    oneDate: {
+      from: Date.UTC(2026, 9, 24, 23), to: Date.UTC(2026, 9, 25, 23), step: H,
+      live: `${nb('25 Oct 04:30')} – ${nb('26 Oct 04:30')}`, length: nb('24 h'), strip: [nb('25 Oct 04:30'), nb('26 Oct 04:30')],
+    },
+    readings: { from: Date.UTC(2026, 10, 11, 18, 30), to: Date.UTC(2026, 10, 12, 18, 30) },
+    ordinary: { from: Date.UTC(2026, 10, 11, 18, 30), to: Date.UTC(2026, 10, 12, 18, 30), step: DAY_MS, tooltip: '12 Nov', live: nb('12 Nov'), length: nb('24 h'), strip: ['00:00', '00:00'] },
+    under: { from: Date.UTC(2026, 10, 12, 16, 30), to: Date.UTC(2026, 10, 12, 18, 30), step: H, live: `${nb('12 Nov 22:00')} – 00:00`, length: nb('2 h'), strip: ['22:00', '00:00'] },
+    week: { from: Date.UTC(2026, 10, 4, 18, 30), to: Date.UTC(2026, 10, 11, 18, 30), step: DAY_MS, live: `5 – ${nb('11 Nov')}`, length: nb('7 days'), strip: [nb('5 Nov 00:00'), nb('12 Nov 00:00')] },
+  },
+])('a span of 24 h or more by its dates, read in $zone', ({ zone, dated, oneDate, readings, ordinary, under, week }) => {
+  inZone(zone)
+  /** The tooltip's date line (one bucket only), the live region, the panel's header and By time's strip's two ends. */
+  const words = ({ from, to, step }: Long) => {
+    const buckets = chartBuckets({ series: [], from, to, bucketMs: step })
+    let tooltip: string | undefined
+    if (to - from === step) {
+      const option = build({ series: [{ name: 'Errors', points: [[from, 5]] }], from, to, bucketMs: step, now: to + step })
+      const html: string = option.tooltip.formatter([{ seriesId: 's0', seriesName: 'Errors', value: [from, 5], color: PALETTE.accent, axisValue: from }])
+      tooltip = /^<div[^>]*>([^<]*)<\/div>/.exec(html)?.[1]
+    }
+    return {
+      tooltip,
+      live: spanText(buckets[0]!, buckets[buckets.length - 1]!, step),
+      header: `${selectionText(from, to, step)} ·\u00a0${selectionLength(from, to, step)}`,
+      strip: clockEnds(from, to, 'HH:mm', { clockOnly: true }),
+    }
+  }
+  const expected = (s: Long) => ({ tooltip: s.tooltip, live: s.live, header: `${s.live} ·\u00a0${s.length}`, strip: s.strip })
+
+  it('names both dates of a span of 24 h or more ending on a later local date, its end at local midnight too, never the short form', () => {
+    for (const span of dated) {
+      expect(span.to - span.from).toBe(DAY_MS)
+      expect(words(span)).toEqual(expected(span))
+    }
+  })
+
+  it('dates the end of 24 h only when its local date differs from the start’s: "25 Oct 00:00 – 23:00 · 24 h" in a day of 25 h', () => {
+    expect(oneDate.to - oneDate.from).toBe(DAY_MS)
+    expect(words(oneDate)).toEqual(expected(oneDate))
+  })
+
+  it('names both dates of a range of readings from one local midnight to the next: "12 Nov 00:00 – 13 Nov 00:00 · 24 h"', () => {
+    const { from, to } = readings
+    const step = 6 * H
+    const points: [number, number][] = []
+    for (let t = from - 30 * DAY_MS; t <= to + step; t += step) points.push([t, 1])
+    const buckets = chartBuckets({ series: [{ name: 'Budget left', points }], from: from - 30 * DAY_MS, to: to + step, bucketMs: step, readings: true })
+    const first = buckets.find(b => b.to === from + step)
+    const last = buckets.find(b => b.to === to)
+    expect([first?.from, last?.to]).toEqual([from, to])
+    const live = `${nb('12 Nov 00:00')} – ${nb('13 Nov 00:00')}`
+    expect(spanText(first!, last!, step, true)).toBe(live)
+    // The band's label on a 30-day chart, and on a chart of a day, whose clock times alone would otherwise say the day
+    expect(rangeLabel(first!, last!, step, true, 30 * DAY_MS + step)).toBe(`${live} ·\u00a0${nb('24 h')}`)
+    expect(rangeLabel(first!, last!, step, true, DAY_MS)).toBe(`${live} ·\u00a0${nb('24 h')}`)
+  })
+
+  it('keeps the short form for a span under 24 h ending at local midnight', () => {
+    expect(under.to - under.from).toBeLessThan(DAY_MS)
+    expect(words(under)).toEqual(expected(under))
+  })
+
+  it('keeps whole local days by their days: a day, "12 Nov · 24 h", and a week, "5 – 11 Nov · 7 days"', () => {
+    expect(words(ordinary)).toEqual(expected(ordinary))
+    expect(words(week)).toEqual(expected(week))
   })
 })
