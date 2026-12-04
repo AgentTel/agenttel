@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, type ReactNode } from 'react'
+import { useState, useMemo, useEffect, useCallback, useId, useRef, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { tracePollMs, useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
 import { useServices } from '../hooks/useServices'
@@ -15,9 +15,15 @@ import type { TraceSummary, SpanInfo } from '../api/client'
 import { spanIsError } from '../lib/spans'
 import { formatMs } from '../lib/format'
 import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
-import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
-
-type TabKey = 'all' | 'slow' | 'errors'
+import { filtersSpans, readTracesView, writeTracesView, type TracesEntry, type TracesTab } from '../lib/traces-url'
+import {
+  TRACES_CLEAR_OPERATION,
+  TRACES_CLEAR_SERVED_ONLY,
+  TRACES_OPERATION,
+  TRACES_SERVED_ONLY,
+  tracesFromOperation,
+} from '../lib/drillWords'
+import { ArrowRight, AlertTriangle, Search, X } from 'lucide-react'
 
 const ROWS_PER_PAGE = 30
 
@@ -30,13 +36,19 @@ const TRACE_PRESETS: PagePreset[] = ['now-15m', 'now-1h', 'now-6h', 'now-24h', '
 export function Traces() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [activeTab, setActiveTab] = useState<TabKey>(searchParams.get('tab') as TabKey || 'all')
+  // The tab and filters the URL opened the page on; from then on they're the page's, and it writes them back
+  const [opened] = useState(() => readTracesView(searchParams))
+  const [activeTab, setActiveTab] = useState<TracesTab>(opened.tab)
 
   // Filter state
-  const [serviceName, setServiceName] = useState<string>(searchParams.get('service') || '')
-  const [traceIdSearch, setTraceIdSearch] = useState<string>(searchParams.get('trace_id') || '')
-  const [minDuration, setMinDuration] = useState<number>(Number(searchParams.get('min_duration')) || 1000)
+  const [serviceName, setServiceName] = useState<string>(opened.service)
+  // Open in Traces narrows the slow and errors tabs to what an SLO counts: one operation, and the requests it served
+  const [operation, setOperation] = useState<string>(opened.operation)
+  const [entry, setEntry] = useState<TracesEntry | null>(opened.entry)
+  const [traceIdSearch, setTraceIdSearch] = useState<string>(opened.traceId)
+  const [minDuration, setMinDuration] = useState<number>(opened.minDuration)
   const [limit, setLimit] = useState<number>(50)
+  const serviceSelect = useRef<HTMLSelectElement>(null)
 
   // Pagination
   const [page, setPage] = useState(0)
@@ -47,6 +59,8 @@ export function Traces() {
     maxRangeMs: MAX_TRACE_RANGE_MS,
   })
   const filters = { service_name: serviceName || undefined, from, to }
+  // Only the span tabs filter by operation and entry span: All Traces lists whole traces
+  const spanFilters = { ...filters, operation: operation || undefined, entry: entry ?? undefined }
   const pollMs = tracePollMs(end.getTime() - start.getTime(), live)
 
   // Fetch services for the dropdown
@@ -58,14 +72,14 @@ export function Traces() {
 
   // Data hooks
   const allTraces = useTraces({ ...filters, limit }, { active: activeTab === 'all', pollMs })
-  const slowTraces = useSlowTraces(minDuration, filters, { active: activeTab === 'slow', pollMs })
-  const errorTraces = useErrorTraces(filters, { active: activeTab === 'errors', pollMs })
+  const slowTraces = useSlowTraces(minDuration, spanFilters, { active: activeTab === 'slow', pollMs })
+  const errorTraces = useErrorTraces(spanFilters, { active: activeTab === 'errors', pollMs })
 
   // Select data based on active tab
   const activeQuery = activeTab === 'all' ? allTraces : activeTab === 'slow' ? slowTraces : errorTraces
 
   // Reset page on tab/filter change
-  useEffect(() => { setPage(0) }, [activeTab, serviceName, traceIdSearch, minDuration, from, to])
+  useEffect(() => { setPage(0) }, [activeTab, serviceName, operation, entry, traceIdSearch, minDuration, from, to])
 
   // Sync state to URL params. The range isn't this page's state: it stays as the URL has it.
   useEffect(() => {
@@ -75,22 +89,38 @@ export function Traces() {
         const value = current.get(key)
         if (value) params.set(key, value)
       }
-      if (activeTab !== 'all') params.set('tab', activeTab)
-      if (serviceName) params.set('service', serviceName)
-      if (traceIdSearch) params.set('trace_id', traceIdSearch)
-      if (activeTab === 'slow' && minDuration !== 1000) params.set('min_duration', String(minDuration))
-      return params
+      return writeTracesView(params, {
+        tab: activeTab,
+        service: serviceName,
+        operation,
+        entry,
+        traceId: traceIdSearch,
+        minDuration,
+      })
     }, { replace: true })
-  }, [activeTab, serviceName, traceIdSearch, minDuration, setSearchParams])
+  }, [activeTab, serviceName, operation, entry, traceIdSearch, minDuration, setSearchParams])
+
+  // A filter taken off leaves focus on the field before it, rather than on the page
+  const clearOperation = () => {
+    setOperation('')
+    serviceSelect.current?.focus()
+  }
+  const clearEntry = () => {
+    setEntry(null)
+    serviceSelect.current?.focus()
+  }
 
   // A poll that fails keeps what the list last answered, and says so
   const failed = activeQuery.isError && activeQuery.data === undefined
   const couldntRefresh = activeQuery.isError && activeQuery.data !== undefined
   const errorText = activeQuery.error instanceof Error ? activeQuery.error.message : 'Unknown error'
 
-  const inScope = `${serviceName ? `from ${serviceName} ` : ''}in this range: ${rangeLabel}.`
+  // While the operation filter is on, nothing found is the operation's, not the whole service's: the lines name it
+  const operationOn = filtersSpans(activeTab) && operation !== ''
+  const scope = serviceName ? (operationOn ? tracesFromOperation(operation, serviceName) : `from ${serviceName}`) : ''
+  const inScope = `${scope ? `${scope} ` : ''}in this range: ${rangeLabel}.`
 
-  const tabs: { key: TabKey; label: string; count?: number }[] = [
+  const tabs: { key: TracesTab; label: string; count?: number }[] = [
     { key: 'all', label: 'All Traces', count: allTraces.data?.length },
     { key: 'slow', label: 'Slow Traces', count: slowTraces.data?.length },
     { key: 'errors', label: 'Error Traces', count: errorTraces.data?.length },
@@ -152,8 +182,13 @@ export function Traces() {
         <div className="flex flex-col gap-1">
           <label className="text-xs text-surface-500 font-medium">Service</label>
           <select
+            ref={serviceSelect}
             value={serviceName}
-            onChange={e => setServiceName(e.target.value)}
+            onChange={e => {
+              setServiceName(e.target.value)
+              // An operation is one service's: another service's list doesn't keep it
+              setOperation('')
+            }}
             className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 min-w-[180px]"
           >
             <option value="">All services</option>
@@ -162,6 +197,18 @@ export function Traces() {
             ))}
           </select>
         </div>
+
+        {operationOn && (
+          <RemovableFilter label={TRACES_OPERATION} removeLabel={TRACES_CLEAR_OPERATION} onRemove={clearOperation}>
+            {operation}
+          </RemovableFilter>
+        )}
+
+        {filtersSpans(activeTab) && entry && (
+          <RemovableFilter removeLabel={TRACES_CLEAR_SERVED_ONLY} onRemove={clearEntry}>
+            {TRACES_SERVED_ONLY}
+          </RemovableFilter>
+        )}
 
         {activeTab === 'slow' && (
           <div className="flex flex-col gap-1">
@@ -256,6 +303,36 @@ export function Traces() {
               onSelect={span => navigate(`/traces/${span.trace_id}`)}
             />
       )}
+    </div>
+  )
+}
+
+/**
+ * A filter the page was opened with and has no control for, as it applies, with a button that takes it off,
+ * named for screen readers and on hover by the same words: Open in Traces brings an SLO's operation, and its
+ * served requests. A chip in the accent's soft fill, as tall as the controls beside it. Its × answers a hover as
+ * every control does: at full opacity, on a fill a step stronger than the chip's (--accent-soft-hover). With keyboard
+ * focus it's at full opacity too, its ring the design system's, 2 px of accent 2 px off it, never faded with it.
+ */
+function RemovableFilter({ label, removeLabel, onRemove, children }: {
+  label?: string; removeLabel: string; onRemove: () => void; children: string
+}) {
+  const labelId = useId()
+  return (
+    <div className="flex flex-col gap-1" role={label ? 'group' : undefined} aria-labelledby={label ? labelId : undefined}>
+      {label && <span id={labelId} className="text-xs text-surface-500 font-medium">{label}</span>}
+      <div className="flex max-w-[320px] items-center gap-2 rounded-[7px] border border-transparent bg-accent-soft py-1.5 pl-[11px] pr-1.5 text-[13px] font-medium leading-5 text-accent-text">
+        <span className="truncate" title={children}>{children}</span>
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={removeLabel}
+          title={removeLabel}
+          className="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-[.85] transition-colors hover:bg-accent-soft-hover hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </div>
     </div>
   )
 }

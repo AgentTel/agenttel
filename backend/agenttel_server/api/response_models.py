@@ -11,6 +11,8 @@ from typing import Any, Literal, Union
 
 from pydantic import BaseModel, Field
 
+from agenttel_server.models.metrics import TimeseriesMeta
+
 # ---------------------------------------------------------------------------
 # Shared timestamp aliases
 # ---------------------------------------------------------------------------
@@ -350,6 +352,7 @@ class MetricsSummaryResponse(BaseModel):
 class TimeseriesResponse(BaseModel):
     data: list[dict] = Field(default_factory=list)
     error: str | None = None
+    meta: TimeseriesMeta  # the plan the points were read with
 
 
 class MetricsRollupResponse(BaseModel):

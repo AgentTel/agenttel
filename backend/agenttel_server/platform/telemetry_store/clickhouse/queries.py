@@ -9,8 +9,10 @@ filled in once here, so the templates are fixed strings.
 from __future__ import annotations
 
 from agenttel_server.platform.telemetry_store.edges import LEAF_NAME_KEYS
-from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE
+from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, RANK_STEPS
 
+# What an insert sends, and a span read selects after tenant_id. The columns migration 0005 materializes
+# are computed by ClickHouse, so they're never sent.
 SPAN_COLUMNS = (
     "tenant_id", "timestamp", "start_time", "trace_id", "span_id", "parent_span_id",
     "service_name", "operation_name", "span_kind", "status_code", "is_error", "status_message",
@@ -120,6 +122,53 @@ SLI_LAST = {
     for resolution, table in _SLI_TABLES.items()
 }
 
+# One key's cells by operation (sli_breakdown): its operations ranked over the whole read, each counted by
+# the key's rule (only_entries, from store._entry_rule), as series.rank_value ranks them, ties by name. The
+# first max_operations keep their name and every other is summed under named = 0, so a service with
+# thousands of operations is still at most max_operations + 1 rows a bucket. Ranks compare to a thousandth of
+# a request, as series.rank_key does, so a sum added in another order ties as it does there. How many
+# operations the read holds is one more scan of the same rows. Plain equality on the key, so each scan stays
+# on its sorting key.
+_BREAKDOWN_COUNTED = "NOT {only_entries:Bool} OR entry_class != 2"
+_BREAKDOWN_RANKS = {
+    "errors": f"sumIf(errors, {_BREAKDOWN_COUNTED})",
+    "total": f"sumIf(total, {_BREAKDOWN_COUNTED})",
+    "slow": "arraySum(mapValues(mapFilter((k, v) -> k > {over_bucket:Int16}, "
+            f"sumMapIf(latency_buckets, {_BREAKDOWN_COUNTED}))))",
+}
+_BREAKDOWN_KEYS = {
+    "service": "service_name = {service:String}",
+    "operation": "service_name = {service:String} AND operation_name = {operation:String}",
+}
+
+
+def _breakdown(table: str, key: str, rank: str) -> str:
+    where = f"""tenant_id = {{tenant_id:String}} AND {key}
+              AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}"""
+    return f"""
+        WITH ranked AS (
+            SELECT operation_name
+            FROM {table}
+            WHERE {where}
+            GROUP BY operation_name
+            ORDER BY floor({rank} * {RANK_STEPS} + 0.5) DESC, operation_name
+            LIMIT {{max_operations:UInt32}})
+        SELECT operation_name IN (SELECT operation_name FROM ranked) AS named, if(named, operation_name, '') AS op,
+               {_STEP_BUCKET} AS step_bucket, {_COUNTS}, {_HISTOGRAMS},
+               (SELECT uniqExact(operation_name) FROM {table} WHERE {where}) AS operations
+        FROM {table}
+        WHERE {where}
+        GROUP BY named, op, step_bucket"""
+
+
+# By (resolution, key shape, rank).
+SLI_BREAKDOWN = {
+    (resolution, shape, by): _breakdown(table, key, rank)
+    for resolution, table in _SLI_TABLES.items()
+    for shape, key in _BREAKDOWN_KEYS.items()
+    for by, rank in _BREAKDOWN_RANKS.items()
+}
+
 # Which operations have had a deciding span lately: what decides what a key counts, whatever range
 # is read. Only spans written since migration 0004 are in it. A service read whole is one row, as above.
 SLI_ENTRY_OPS = f"""
@@ -168,22 +217,81 @@ TRACE_SPANS = f"""
       AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
     LIMIT 1 BY trace_id, span_id"""
 
-# A span filtered on itself. The newest or slowest of them, without reading their traces.
-# Sorted without LIMIT BY, which would sort every match; the store drops a retried batch's
-# duplicates from what comes back.
-_FIND_SPANS = f"""
-    SELECT {_SPAN_SELECT}
-    FROM spans
-    WHERE tenant_id = {{tenant_id:String}}
-      AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
-      AND ({{service:Nullable(String)}} IS NULL OR service_name = {{service:Nullable(String)}})
-      AND (NOT {{errors_only:Bool}} OR is_error = 1)
-      AND ({{min_duration_ms:Nullable(Float64)}} IS NULL OR duration_ms >= {{min_duration_ms:Nullable(Float64)}})
-    ORDER BY %s
-    LIMIT {{limit:UInt32}}"""
-FIND_SPANS = {
-    "newest": _FIND_SPANS % "timestamp DESC, span_id DESC",
-    "slowest": _FIND_SPANS % "duration_ms DESC, timestamp DESC, span_id DESC",
+# A span filtered on itself, without reading its trace (find_spans). The key the query names, the whole
+# tenant, a service or one operation, is in plain equality, a template each: one operation's spans are then
+# a run of the sorting key, and its newest are read from the run's end backwards, stopping once the LIMIT
+# is met (EXPLAIN's "Read type: InReverseOrder", tested). The other filters are the rollups' own rules, in
+# the columns migration 0005 keeps: an entry span by its class (0004), a slow one by its histogram bucket.
+_SPAN_KEYS = {
+    "tenant": "",
+    "service": "\n          AND service_name = {service:String}",
+    "operation": "\n          AND service_name = {service:String} AND operation_name = {operation:String}",
+}
+_SPAN_FILTERS = """
+          AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+          AND (NOT {entry_only:Bool} OR entry_class IN (1, 3))
+          AND (NOT {errors_only:Bool} OR is_error = 1)
+          AND ({min_duration_ms:Nullable(Float64)} IS NULL OR duration_ms >= {min_duration_ms:Nullable(Float64)})
+          AND ({over_bucket:Nullable(Int16)} IS NULL OR latency_bucket > {over_bucket:Nullable(Int16)})
+          AND (NOT {weighted_only:Bool} OR sample_weight > 0)"""
+
+# Two reads. First the newest or slowest spans' keys, from narrow columns: a scan over many matches never
+# reads their attribute maps and events. Each key is the span's place in the sorting key (service, operation,
+# time) and its ids. Sorted without LIMIT BY, which would sort every match; the store drops a retried batch's
+# duplicates from what comes back. Ties on time by trace, then span.
+_SPAN_PLACE = "service_name, operation_name, timestamp, trace_id, span_id"
+_SPAN_ORDERS = {
+    "newest": (_SPAN_PLACE, "timestamp DESC, trace_id DESC, span_id DESC"),
+    "slowest": (f"duration_ms, {_SPAN_PLACE}", "duration_ms DESC, timestamp DESC, trace_id DESC, span_id DESC"),
+}
+FIND_SPAN_KEYS = {
+    (order, shape): f"""
+        SELECT {columns}
+        FROM spans
+        WHERE tenant_id = {{tenant_id:String}}{key}{_SPAN_FILTERS}
+        ORDER BY {sort}
+        LIMIT {{limit:UInt32}}"""
+    for order, (columns, sort) in _SPAN_ORDERS.items()
+    for shape, key in _SPAN_KEYS.items()
+}
+# Then those spans' rows, looked up by their places in the sorting key: at most a granule each, wherever in
+# the range they are. Slowest first finds spans spread over the range, and a read of the range by trace id
+# would read the trace id index for all of it, and every granule its false positives let through. Between the
+# oldest and the newest of them, which leaves partitions out for sure; a duplicate once.
+FIND_SPAN_ROWS = {
+    shape: f"""
+        SELECT {_SPAN_SELECT}
+        FROM spans
+        WHERE tenant_id = {{tenant_id:String}}{key}
+          AND timestamp >= {{oldest:DateTime64(6, 'UTC')}} AND timestamp <= {{newest:DateTime64(6, 'UTC')}}
+          AND (service_name, operation_name, timestamp) IN {{places:Array(Tuple(String, String, DateTime64(6, 'UTC')))}}
+          AND (trace_id, span_id) IN {{spans:Array(Tuple(String, String))}}
+        LIMIT 1 BY trace_id, span_id"""
+    for shape, key in _SPAN_KEYS.items()
+}
+
+# count_spans: the same spans, every row as the rollups counted it, the scan stopping at {cap} rows. Counted,
+# or counted by the status columns migration 0005 keeps (0 is no HTTP code, -1 no gRPC code).
+COUNT_SPANS = {
+    shape: f"""
+        SELECT count(), sum(sample_weight), max(sample_weight)
+        FROM (
+            SELECT sample_weight
+            FROM spans
+            WHERE tenant_id = {{tenant_id:String}}{key}{_SPAN_FILTERS}
+            LIMIT {{cap:UInt32}})"""
+    for shape, key in _SPAN_KEYS.items()
+}
+COUNT_SPANS_BY_STATUS = {
+    shape: f"""
+        SELECT http_status, grpc_status, count(), sum(sample_weight), max(sample_weight)
+        FROM (
+            SELECT http_status, grpc_status, sample_weight
+            FROM spans
+            WHERE tenant_id = {{tenant_id:String}}{key}{_SPAN_FILTERS}
+            LIMIT {{cap:UInt32}})
+        GROUP BY http_status, grpc_status"""
+    for shape, key in _SPAN_KEYS.items()
 }
 
 SEARCH_LOGS = f"""
@@ -306,12 +414,24 @@ def all_templates() -> dict[str, str]:
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
-    for order, sql in FIND_SPANS.items():
-        templates[f"FIND_SPANS[{order}]"] = sql
+    for (order, shape), sql in FIND_SPAN_KEYS.items():
+        templates[f"FIND_SPAN_KEYS[{order}, {shape}]"] = sql
+    for shape, sql in FIND_SPAN_ROWS.items():
+        templates[f"FIND_SPAN_ROWS[{shape}]"] = sql
+    for shape, sql in COUNT_SPANS.items():
+        templates[f"COUNT_SPANS[{shape}]"] = sql
+    for shape, sql in COUNT_SPANS_BY_STATUS.items():
+        templates[f"COUNT_SPANS_BY_STATUS[{shape}]"] = sql
     for resolution, sql in SLI_SERIES.items():
         templates[f"SLI_SERIES[{resolution}]"] = sql
+    for resolution, sql in SLI_SERIES_COUNTS.items():
+        templates[f"SLI_SERIES_COUNTS[{resolution}]"] = sql
+    for (resolution, shape, by), sql in SLI_BREAKDOWN.items():
+        templates[f"SLI_BREAKDOWN[{resolution}, {shape}, {by}]"] = sql
     for resolution, sql in SLI_WINDOW.items():
         templates[f"SLI_WINDOW[{resolution}]"] = sql
+    for resolution, sql in SLI_WINDOW_COUNTS.items():
+        templates[f"SLI_WINDOW_COUNTS[{resolution}]"] = sql
     for resolution, sql in SLI_FIRST.items():
         templates[f"SLI_FIRST[{resolution}]"] = sql
     for resolution, sql in SLI_LAST.items():
