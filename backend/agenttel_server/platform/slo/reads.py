@@ -18,7 +18,8 @@ SLOs in it need them (``needs_latency``).
     budget_series(tenant, slos, now)            ──▶ hourly burn + rolling budget, last day
                                                     (both have correction windows removed)
     sli_points(tenant, slo, start, end, step, now) ──▶ an SLO's status history, per step,
-                                                       and the range the store counted
+                                                       the store's step and resolution, and
+                                                       the range it counted
     hourly_counts(tenant, slos, now)            ──▶ each SLO's window by the hour, from the part of
                                                     an hour it starts in, adding up to the budget's
                                                     counts: what a forecast walks forward (windows.WindowWalk)
@@ -58,7 +59,7 @@ from agenttel_server.platform.slo.windows import (
 from agenttel_server.platform.telemetry.baselines import hourly_baselines, in_baseline_week
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
-from agenttel_server.platform.telemetry_store.series import MINUTE, ceil_to, floor_to
+from agenttel_server.platform.telemetry_store.series import MINUTE, ceil_to, floor_to, plan_series
 
 logger = logging.getLogger(__name__)
 
@@ -244,20 +245,22 @@ async def burn_series(
 
 async def sli_points(
     tenant_id: str, slo: SloDefinition, start: datetime, end: datetime, step: timedelta, now: datetime,
-) -> tuple[list[dict[str, object]], timedelta, tuple[datetime, datetime]]:
+) -> tuple[list[dict[str, object]], timedelta, timedelta, tuple[datetime, datetime]]:
     """An SLO's requests and bad requests per step, oldest first, for its status history; the
-    step the store used (it may round up) and the range it counted (``counted_range``). Steps
-    without requests are left out."""
+    step the store used (it may round up), the resolution it floored spans to, and the range it
+    counted (``counted_range``). Steps without requests are left out."""
+    read_from = floor_to(start, step)
     series = (await _series(
-        tenant_id, [slo_key(slo)], floor_to(start, step), end, step, now=now, with_latency=needs_latency([slo]),
+        tenant_id, [slo_key(slo)], read_from, end, step, now=now, with_latency=needs_latency([slo]),
         with_p99=False,
     )).get(slo_key(slo))
+    plan = series if series is not None else plan_series(read_from, end, step, now=now)
     points: list[dict[str, object]] = []
     for b in series.buckets if series else []:
         counts = sli_counts(slo, b)
         if counts.total > 0:
             points.append({"total": counts.total, "bad": counts.bad, "timestamp": b.start.isoformat()})
-    return points, series.step if series else step, counted_range(series, start, end, now)
+    return points, plan.step, plan.resolution, counted_range(series, start, end, now)
 
 
 async def budget_series(

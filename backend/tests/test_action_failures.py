@@ -5,7 +5,8 @@
     a freeze already on ────────────▶ the same: it ran and did nothing ("pay was already frozen")
     a service too long for a key ───▶ refused before anything runs
     an approved action that raises ─▶ the same fixed sentence on the approval record
-    a person calls a tool over MCP ─▶ their name on the audit row and the freeze
+    a person calls a tool over MCP ─▶ their name on the audit row and the freeze, and the reason they
+                                      gave on its input as their note, as a freeze by hand keeps it
 """
 
 from __future__ import annotations
@@ -70,6 +71,12 @@ async def _operator() -> tuple[str, str, dict[str, str]]:
     await storage.save_agent_settings(tenant, "error-budget-agent", AgentConfig(policy="auto-approve"), "test")
     token = JWTManager(settings.jwt_secret_key).create_access_token(user.id, name, Role.OPERATOR.value, tenant)
     return name, tenant, {"Authorization": f"Bearer {token}"}
+
+
+async def _frozen(tenant: str, service: str) -> None:
+    """A freeze a person started on ``service`` in ``tenant``: the lift tool asks only while one is on."""
+    set_tenant_id(tenant)
+    await storage.start_deploy_freeze(service, reason="r", started_by="u-ops")
 
 
 def _call(tool: str, **arguments: object) -> dict:
@@ -151,7 +158,8 @@ async def test_a_freeze_on_a_service_already_frozen_is_an_error_with_its_sentenc
 
 
 async def test_an_action_waiting_for_approval_still_says_it_didnt_execute(mcp, freeze_tools):
-    _, _, operator = await _operator()
+    _, tenant, operator = await _operator()
+    await _frozen(tenant, "pay")
 
     resp = await mcp.post("/mcp", json=_call(LIFT, service="pay"), headers=operator)
 
@@ -225,6 +233,7 @@ async def test_a_freeze_over_mcp_names_the_person(mcp, freeze_tools):
 
 async def test_an_action_over_mcp_that_needs_approval_says_who_asked(mcp, freeze_tools):
     name, tenant, operator = await _operator()
+    await _frozen(tenant, "pay")
 
     resp = await mcp.post("/mcp", json=_call(LIFT, service="pay"), headers=operator)
     assert "error" not in resp.json(), resp.text
@@ -246,3 +255,88 @@ async def test_an_agents_own_action_stays_the_agents(freeze_tools, isolated_test
     assert result["executed"] is True
     [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deployment_freeze"]
     assert (row.actor_kind, row.actor) == ("agent", "error-budget-agent")
+
+
+# --- their words ------------------------------------------------------------------------------
+# A person's freeze or lift through the tool keeps the reason they gave on its rows' input as their note, the key a
+# freeze by hand keeps theirs under (api/error_budget.py): an SLO's drill-down reads it there, never from the
+# description. The tool's own reason, standing in when they gave none, isn't theirs, and the agent has none.
+
+
+async def _freeze_row(tenant: str):
+    set_tenant_id(tenant)
+    [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deployment_freeze"]
+    return row
+
+
+async def test_a_persons_freeze_over_mcp_keeps_the_reason_they_gave_as_their_note(mcp, freeze_tools):
+    name, tenant, operator = await _operator()
+
+    resp = await mcp.post("/mcp", json=_call(FREEZE, service="pay", reason="holding for the release"), headers=operator)
+    assert "error" not in resp.json(), resp.text
+
+    row = await _freeze_row(tenant)
+    assert (row.status, row.actor_kind, row.actor) == ("executed", "person", name)
+    assert row.input_data["note"] == "holding for the release"
+    # The action's own reason and description, unchanged
+    assert row.input_data["reason"] == "holding for the release"
+    assert row.description == "Enforce deploy freeze on pay: holding for the release"
+
+
+@pytest.mark.parametrize("reason", [None, "", "   "], ids=["none", "empty", "spaces"])
+async def test_a_persons_freeze_over_mcp_with_no_reason_has_no_note(mcp, freeze_tools, reason):
+    _, tenant, operator = await _operator()
+    arguments = {"service": "pay"} if reason is None else {"service": "pay", "reason": reason}
+
+    resp = await mcp.post("/mcp", json=_call(FREEZE, **arguments), headers=operator)
+    assert "error" not in resp.json(), resp.text
+
+    row = await _freeze_row(tenant)
+    assert row.status == "executed"
+    assert "note" not in row.input_data
+    # The tool's own reason stands in where none was given, as before
+    assert row.input_data["reason"] == (reason or "Budget critical")
+
+
+async def test_a_persons_lift_over_mcp_asks_with_the_reason_they_gave_as_their_note(mcp, freeze_tools):
+    _, tenant, operator = await _operator()
+    await _frozen(tenant, "pay")
+
+    resp = await mcp.post("/mcp", json=_call(LIFT, service="pay", reason="release is out"), headers=operator)
+    assert "error" not in resp.json(), resp.text
+
+    set_tenant_id(tenant)
+    [request] = await storage.list_approvals(status="pending")
+    assert (request.params["note"], request.params["reason"]) == ("release is out", "release is out")
+
+
+async def test_a_persons_lift_over_mcp_with_no_reason_asks_with_no_note(mcp, freeze_tools):
+    _, tenant, operator = await _operator()
+    await _frozen(tenant, "pay")
+
+    resp = await mcp.post("/mcp", json=_call(LIFT, service="pay"), headers=operator)
+    assert "error" not in resp.json(), resp.text
+
+    set_tenant_id(tenant)
+    [request] = await storage.list_approvals(status="pending")
+    assert "note" not in request.params
+    assert request.params["reason"] == "Budget recovered"
+
+
+async def test_the_agent_calling_the_freeze_tool_writes_no_note(freeze_tools, isolated_test_tenant):
+    from agenttel_server.agents.error_budget.tools import (
+        DeployFreezeInput,
+        _tool_enforce_deploy_freeze,
+    )
+
+    await storage.save_agent_settings(isolated_test_tenant, "error-budget-agent", AgentConfig(policy="auto-approve"), "test")
+    out = await _tool_enforce_deploy_freeze(
+        DeployFreezeInput(service="agents-own", reason="budget at 4%"),
+        ToolCallContext(tenant_id=isolated_test_tenant, caller_agent_id="error-budget-agent"),
+    )
+
+    assert out.executed is True
+    row = await _freeze_row(isolated_test_tenant)
+    assert row.actor_kind == "agent"
+    assert "note" not in row.input_data
+    assert row.input_data["reason"] == "budget at 4%"

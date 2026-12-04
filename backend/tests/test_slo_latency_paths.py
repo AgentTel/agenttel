@@ -147,9 +147,9 @@ async def test_status_history_through_sli_points(traffic):
     slo = await _slo()
     now = _now()
     start, end = now - timedelta(hours=40), now
-    points, step, (counted_from, counted_to) = await sli_points(get_tenant_id(), slo, start, end, HOUR, now)
+    points, step, resolution, (counted_from, counted_to) = await sli_points(get_tenant_id(), slo, start, end, HOUR, now)
     assert {(point["total"], point["bad"]) for point in points if point["total"] > 1} == {(TOTAL, SLOW)}
-    history = compute_status_history(slo, points, counted_from, counted_to, step)
+    history = compute_status_history(slo, points, counted_from, counted_to, step, as_of=now, resolution=resolution)
     assert {segment.status for segment in history.segments} == {"healthy"}
     assert {segment.avg_sli for segment in history.segments if segment.avg_sli and segment.avg_sli < 1} == {0.995}
 
@@ -161,8 +161,9 @@ async def test_status_history_tells_a_burning_slice_by_its_slow_requests(memory_
     at = floor_to(now, HOUR) - 3 * HOUR
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=980, latency_ms=50.0, at=at)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=20, latency_ms=900.0, at=at)
-    points, step, (start, end) = await sli_points(get_tenant_id(), slo, now - timedelta(hours=5), now, HOUR, now)
-    [segment] = [s for s in compute_status_history(slo, points, start, end, step).segments if s.status != "no_data"]
+    points, step, resolution, (start, end) = await sli_points(get_tenant_id(), slo, now - timedelta(hours=5), now, HOUR, now)
+    history = compute_status_history(slo, points, start, end, step, as_of=now, resolution=resolution)
+    [segment] = [s for s in history.segments if s.status != "no_data"]
     assert (segment.status, segment.avg_sli) == ("at_risk", 0.98)  # 2x
 
 
