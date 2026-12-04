@@ -14,7 +14,9 @@
 # A backup counts only when it is complete: pg_dump must succeed (pipefail),
 # the gzip must be intact, and the dump must end with pg_dump's
 # "dump complete" marker. Anything less is deleted and the script exits 1,
-# so a failed backup is never mistaken for a good one.
+# so a failed backup is never mistaken for a good one. A dump with no tables
+# isn't kept either (the backend creates them on its first start), and
+# --if-due doesn't count one that an older release kept.
 #
 # Restore (from host):
 #   gunzip -c ./backups/agenttel-YYYYMMDD-HHMMSS.sql.gz | \
@@ -44,21 +46,37 @@ fi
 
 log() { echo "[$(date -Iseconds)] $*"; }
 
+backups() {
+    find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz'
+}
+
 mkdir -p "$BACKUP_DIR"
 
-newest_backup() {
-    find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' | sort | tail -n 1
+# pg_dump writes a CREATE TABLE for each table, so a dump with none is of a
+# database the backend hasn't set up yet. grep stops at the first match, and
+# gunzip may then end on a broken pipe: that isn't a failure here.
+has_tables() { # file
+    { gunzip -c "$1" 2>/dev/null || true; } | grep -qE '^CREATE (UNLOGGED )?TABLE '
+}
+
+newest_with_tables() {
+    backups | sort -r | while IFS= read -r f; do
+        if has_tables "$f"; then
+            echo "$f"
+            break
+        fi
+    done
 }
 
 if [ "${1:-}" = "--if-due" ]; then
-    NEWEST="$(newest_backup)"
+    NEWEST="$(newest_with_tables)"
     if [ -n "$NEWEST" ]; then
         # find prints the file only if it was modified within the max age.
         if [ -n "$(find "$NEWEST" -mmin "-$((BACKUP_MAX_AGE_HOURS * 60))")" ]; then
             exit 0  # a recent backup exists; nothing to do
         fi
     fi
-    log "Newest backup is older than ${BACKUP_MAX_AGE_HOURS}h (or there is none): backing up"
+    log "Newest backup with tables is older than ${BACKUP_MAX_AGE_HOURS}h (or there is none): backing up"
 fi
 
 # Wait for postgres to accept connections (startup, or a database restart).
@@ -97,6 +115,10 @@ if ! gunzip -c "$TMP" | tail -n 5 | grep -q 'PostgreSQL database dump complete';
     log "ERROR: dump is incomplete (no 'dump complete' marker); discarded"
     exit 1
 fi
+if ! has_tables "$TMP"; then
+    log "No backup taken: the database has no tables yet (the backend creates them on its first start)"
+    exit 1
+fi
 
 # Atomic move to the final name only after it has been verified.
 mv "$TMP" "$OUTPUT"
@@ -106,5 +128,5 @@ log "Backup complete and verified: $OUTPUT (${SIZE_KB} KB)"
 # Retention: remove backups older than $RETENTION_DAYS, but never the newest one.
 log "Pruning backups older than $RETENTION_DAYS days"
 find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' -mtime "+$RETENTION_DAYS" ! -path "$OUTPUT" -delete
-REMAINING=$(find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' | wc -l)
+REMAINING=$(backups | wc -l)
 log "$REMAINING backup file(s) retained"

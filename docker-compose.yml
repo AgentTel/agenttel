@@ -67,6 +67,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # The backend creates the tables before it answers its health check, so the
+      # first dump has them; a dump of the empty database isn't a backup.
+      backend:
+        condition: service_healthy
     environment:
       PGHOST: postgres
       PGUSER: agenttel
