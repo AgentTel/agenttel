@@ -763,41 +763,71 @@ describe('DecisionQueue: Change target', () => {
     expect(calls.accept.mock.calls).toContainEqual(['pay-l', { objective: 0.999 }, { keepalive: true }])
   })
 
-  it("names what its preview was measured over, as the card names its share's span", async () => {
+  /** A preview as the API answers it: measured from `covered_from` (the first request, or what's held) to now. */
+  const measured = (over: Partial<SloPreview>) =>
+    ({ statement_short: '99.9%', has_data: true, budget_remaining: 1, status: null, firing_rows: [], warming_up: false, warming_up_until: null, covered_from: null, ...over }) as SloPreview
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+
+  // UX (PR 454, Q2): every number names its window, the one it was measured over, in the card's words
+  it("names the span its preview was measured over, in the card's words", async () => {
     const calls = setup({ proposals: [FIRST_MINUTES] })
-    // The operation's first minutes: warming up, 23.95 h to go
-    calls.preview.mockImplementation(async () => ({
-      statement_short: '99.9%',
-      has_data: true,
-      budget_remaining: 0.104,
-      status: null,
-      firing_rows: [],
-      warming_up: true,
-      warming_up_until: new Date(Date.now() + 23.95 * 3_600_000).toISOString(),
-      covered_from: null,
-    }) as unknown as SloPreview)
+    // The operation's first minutes: measured from its first request 5 minutes ago, warming up for 23.9 h more
+    calls.preview.mockImplementation(async () => measured({ covered_from: ago(5 / 60), warming_up: true, warming_up_until: new Date(Date.now() + 23.9 * 3_600_000).toISOString() }))
     renderQueue()
     const pay = await screen.findByRole('article', { name: PAY })
-    // The card's own figure says its span, and the editor's says its own
+    // The card's own figure says its span, and the editor's says its own, in the same words
     expect(pay).toHaveTextContent('(100.00% over less than 1 hour)')
     await user().click(within(pay).getByRole('button', { name: 'Change target' }))
-    await waitFor(() => expect(pay).toHaveTextContent('99.9% would leave 10.4% of the budget over less than 1 h'))
+    await waitFor(() => expect(pay).toHaveTextContent('99.9% would leave 100.0% of the budget over less than 1 hour'))
+    expect(pay).not.toHaveTextContent(/over less than 1 h(?!our)/)
 
-    // Nine hours in, the same sentence names them
-    calls.preview.mockImplementation(async () => ({
-      statement_short: '99.5%',
-      has_data: true,
-      budget_remaining: 0.6,
-      status: null,
-      firing_rows: [],
-      warming_up: true,
-      warming_up_until: new Date(Date.now() + 15 * 3_600_000).toISOString(),
-      covered_from: null,
-    }) as unknown as SloPreview)
+    // The span is the figure's, from its first request, not the warm-up's: a store that began 9 hours ago is
+    // warming up from then, while this operation's requests began 20 minutes ago
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.8%', covered_from: ago(20 / 60), warming_up: true, warming_up_until: new Date(Date.now() + 15 * 3_600_000).toISOString() }))
+    const field = within(pay).getByLabelText('Availability')
+    await user().clear(field)
+    await user().type(field, '99.8')
+    await waitFor(() => expect(pay).toHaveTextContent('99.8% would leave 100.0% of the budget over less than 1 hour'))
+    expect(pay).not.toHaveTextContent('the last 9 h')
+
+    // Nine and a half hours in, the hours it has, as the card says them
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.5%', budget_remaining: 0.6, covered_from: ago(9.5), warming_up: true, warming_up_until: new Date(Date.now() + 14.5 * 3_600_000).toISOString() }))
+    await user().clear(field)
+    await user().type(field, '99.5')
+    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 60.0% of the budget over the last 9 hours'))
+  })
+
+  it('names the days a young operation has, as its card does, and the whole window once it holds it', async () => {
+    const [availability] = PROPOSALS
+    // Read at the re-check, 29 Oct 06:00: 9.4 days of requests, which the card calls 9
+    const young = {
+      ...availability!,
+      proposed_target: 0.99,
+      objective: 0.99,
+      statement: '99% availability',
+      statement_short: '99%',
+      observed_baseline: 0.999,
+      observed_share: 0.994,
+      observed_share_from: '2026-10-19T20:24:00Z',
+      observed_share_days: 14,
+      observed_budget_left: 0.4,
+      risk: 'tight' as const,
+    }
+    const calls = setup({ proposals: [young] })
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99%', budget_remaining: 0.4, covered_from: ago(9.4 * 24) }))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent('99% of requests succeed (99.40% over the last 9 days)')
+    await user().click(within(pay).getByRole('button', { name: 'Change target' }))
+    await waitFor(() => expect(pay).toHaveTextContent('99% would leave 40.0% of the budget over the last 9 days'))
+    expect(pay).not.toHaveTextContent('the last 30 days')
+
+    // Nothing says less than the window is held: it's over all 30 days
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.5%', budget_remaining: 0.2, covered_from: null }))
     const field = within(pay).getByLabelText('Availability')
     await user().clear(field)
     await user().type(field, '99.5')
-    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 60.0% of the budget over the last 9 h'))
+    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 20.0% of the budget over the last 30 days'))
   })
 
   it('still accepts when the preview has no answer, and Escape returns to Change target', async () => {

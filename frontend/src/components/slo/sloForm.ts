@@ -108,7 +108,8 @@ export function heldPhrase(from: string | null | undefined, windowDays: number, 
 /**
  * What a proposal's share counted, in its reason's words (`span_words` in platform/slo/proposals.py):
  * "the last 14 days", "the last 30 hours", "the last 1 hour", "less than 1 hour". To when it was
- * read, not to now, so the figure and the sentence say the same span.
+ * read, not to now, so the figure and the sentence say the same span. Change target's preview names its own span in
+ * the same words: from its `covered_from` to now, the whole window (`days`) without one.
  */
 export function shareSpan(from: string | null | undefined, readAt: string | null | undefined, days: number): string {
   const start = from ? Date.parse(from) : NaN
