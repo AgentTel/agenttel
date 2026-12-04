@@ -181,6 +181,17 @@ describe('Sidebar', () => {
     expect(within(footer).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Change password', 'Sign out'])
     expect(emptyRows(nav)).toEqual([])
   })
+
+  it('puts focus back on Change password when its dialog closes with Escape', async () => {
+    const user = userEvent.setup()
+    const nav = renderSidebar({ showLogout: true, username: 'admin' })
+    const opener = within(nav).getByRole('button', { name: 'Change password' })
+    await user.click(opener)
+    expect(screen.getByRole('dialog', { name: 'Change password' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
 })
 
 // jsdom has no layout, so the window's width is this fake's: wide is Tailwind's md and up (768px), where the

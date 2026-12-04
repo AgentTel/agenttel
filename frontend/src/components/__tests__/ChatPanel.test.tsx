@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -303,6 +303,32 @@ describe('ChatPanel, closed with the shortcut', () => {
     await user.keyboard(SHORTCUT)
     expect(textarea.closest('[inert]')).not.toBeNull()
     expect(opener).toHaveFocus()
+  })
+})
+
+// The shortcuts dialog opens from wherever focus is when ? is pressed: that is where focus goes back to
+describe('Keyboard shortcuts, opened with ?', () => {
+  it('puts focus back where it was when it closes with Escape', async () => {
+    Element.prototype.scrollIntoView = () => {}
+    const user = userEvent.setup()
+    render(
+      <ChatPanelProvider>
+        <SidebarProvider>
+          <MemoryRouter>
+            <SidebarButton />
+            <ChatPanelWrapper />
+            <button>On the page</button>
+          </MemoryRouter>
+        </SidebarProvider>
+      </ChatPanelProvider>,
+    )
+    const opener = screen.getByRole('button', { name: 'On the page' })
+    opener.focus()
+    await user.keyboard('?')
+    expect(screen.getByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
   })
 })
 
