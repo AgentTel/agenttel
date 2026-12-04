@@ -202,6 +202,22 @@ def test_each_dump_belongs_to_whoever_owns_the_backups_folder(backups):
     assert {(owner, str(dump)) for dump in backups.files()} <= given
 
 
+@pytest.mark.parametrize(("days_old", "kept"), [
+    (8, False),
+    (7 + 1 / 24, False),
+    (6 + 23 / 24, True),
+    (6, True),
+    (1, True),
+])
+def test_it_keeps_seven_days_of_dumps(backups, days_old, kept):
+    """README: it deletes dumps older than 7 days."""
+    earlier = backups.made_earlier(days_old * DAY)
+    done = backups.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert earlier.exists() is kept
+    assert len(backups.files()) == (2 if kept else 1)
+
+
 @pytest.fixture
 def backup_service() -> dict:
     return yaml.safe_load(COMPOSE.read_text())["services"]["postgres-backup"]

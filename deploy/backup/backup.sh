@@ -148,7 +148,8 @@ SIZE_KB=$(du -k "$OUTPUT" | awk '{print $1}')
 log "Backup complete and verified: $OUTPUT (${SIZE_KB} KB)"
 
 # Retention: remove backups older than $RETENTION_DAYS, but never the newest one.
+# Counted in minutes: find's -mtime +7 matches only from 8 days old.
 log "Pruning backups older than $RETENTION_DAYS days"
-find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' -mtime "+$RETENTION_DAYS" ! -path "$OUTPUT" -delete
+find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' -mmin "+$((RETENTION_DAYS * 24 * 60))" ! -path "$OUTPUT" -delete
 REMAINING=$(backups | wc -l)
 log "$REMAINING backup file(s) retained"
