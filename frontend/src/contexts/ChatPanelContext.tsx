@@ -94,8 +94,9 @@ export function ChatPanelProvider({
   const [focusRequest, setFocusRequest] = useState(0)
   const [opener, setOpener] = useState<HTMLElement | null>(null)
   const chatButtonRef = useRef<HTMLButtonElement | null>(null)
-  // One panel on the right at a time: the chat, or the other one that opens there (a chart's drill-down), which the
-  // chat would cover. While the other one is open, how it closes, and where its own X sends focus
+  // One panel on the right at a time: the chat, or the other one that opens there (a chart's drill-down, the trace
+  // page's span panel), which the chat would cover. While the other one is open, how it closes, and where its own X
+  // sends focus
   const other = useRef<RightPanel | null>(null)
   // And how one the URL names closes, before the page that shows it has it open
   const named = useRef<(() => boolean) | null>(null)
@@ -205,17 +206,18 @@ export function useChatPanel(): ChatPanelContextValue {
 }
 
 /**
- * For a panel that opens on the window's right edge, as the chat does (a chart's drill-down): the two are never open
- * together. It's open while `open`, by default while it's in the page; a panel kept in the URL is open while the URL
- * has it and its page is in, drawn or not yet (its chart's figures still on their way), and before its page is in the
- * URL holds the edge for it (useLinkedRightPanel). Opening it closes the chat (its conversation and question kept), and
- * opening the chat, by any of its ways, closes it with `close`, which should be what its own X does but for focus: the
- * chat puts that straight in its question box as the panel goes, so `close` leaves it be. A panel kept in the URL says
- * false there when the browser has gone on to another page's entry (a link, Back or Forward to it, still to be
- * drawn), whose own panel the URL's hold then closes. True once the chat has closed it, until it opens again, so the panel leaves focus
- * be too as it goes. `returnTarget` is where its own X sends focus back, still once it has closed (a drill-down's chart):
- * the chat that opened in its place sends focus there as it closes, when what opened the chat was in this panel or isn't
- * known (ChatPanelContext's handoffReturn). Where there's no chat it does nothing.
+ * For a panel that opens on the window's right edge, as the chat does (a chart's drill-down, the trace page's span
+ * panel): the two are never open together. It's open while `open`, by default while it's in the page; a panel kept in
+ * the URL is open while the URL has it and its page is in, drawn or not yet (its chart's figures still on their way),
+ * and before its page is in the URL holds the edge for it (useLinkedRightPanel). Opening it closes the chat (its
+ * conversation and question kept), and opening the chat, by any of its ways, closes it with `close`, which should be
+ * what its own X does but for focus: the chat puts that straight in its question box as the panel goes, so `close`
+ * leaves it be. A panel kept in the URL says false there when the browser has gone on to another page's entry (a link,
+ * Back or Forward to it, still to be drawn), whose own panel the URL's hold then closes. True once the chat has closed
+ * it, until it opens again, so the panel leaves focus be too as it goes. `returnTarget` is where its own X sends focus
+ * back, still once it has closed (a drill-down's chart): the chat that opened in its place sends focus there as it
+ * closes, when what opened the chat was in this panel or isn't known (ChatPanelContext's handoffReturn). Where there's
+ * no chat it does nothing.
  */
 export function useRightPanel(
   close: () => boolean | void,

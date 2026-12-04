@@ -38,7 +38,8 @@ export interface ChatPanelProps {
   context?: ChatPanelContext
   className?: string
   /**
-   * Opened in place of another panel at the same edge: where that panel's own X sends focus (a drill-down's chart).
+   * Opened in place of another panel at the same edge: where that panel's own X sends focus (a drill-down's chart; the
+   * trace page's span panel: the selected span's row).
    * Focus goes there as the panel closes when its opener isn't known or has gone, as one in that panel has
    * (ChatPanelContext's).
    */
@@ -98,13 +99,13 @@ export function ChatPanel({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  // Closed, the panel is inert, so focus can't stay in it: it goes back to the opener, when that's still on
-  // the page and takes it. When the opener isn't known (open at load, the shortcut from the page body) or has
-  // gone from the page (the command palette, or a control in the panel this one opened in place of, gone with
-  // that panel), it goes where that panel's own X would have sent it, when it opened in place of one (a
-  // drill-down's chart; UX, Run M answers 3). Then, or when the opener is there but can't take it, it goes to
-  // the app's own chat button, when that takes it, and then, below md, where that button is in the closed
-  // drawer, to the menu button. Otherwise it goes to the page body.
+  // Closed, the panel is inert, so focus can't stay in it: it goes back to the opener, when that's still on the page
+  // and takes it. When the opener isn't known (open at load, the shortcut from the page body) or has gone from the page
+  // (the command palette, or a control in the panel this one opened in place of, gone with that panel), it goes where
+  // that panel's own X would have sent it, when it opened in place of one (a drill-down's chart; the trace page's span
+  // panel: the selected span's row). Then, or when the opener is there but can't take it, it goes to the app's own chat
+  // button, when that takes it, and then, below md, where that button is in the closed drawer, to the menu button.
+  // Otherwise it goes to the page body.
   // The opener is the control that opened it when that says so (the sidebar's Ask Agent), and otherwise what has focus
   // as it opens
   useLayoutEffect(() => {
