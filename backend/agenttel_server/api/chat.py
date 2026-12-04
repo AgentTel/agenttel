@@ -451,7 +451,8 @@ async def _burning() -> tuple[list[tuple[SloDefinition, float]], int]:
     Each one's burn is the one its page shows, measured from the telemetry store as the SLO pages
     measure it (``measure_slos``): its bad ratio over the last hour ÷ (1 − objective), the Google SRE
     workbook's burn rate ("Alerting on SLOs"). An hour with no requests has no rate, and an SLO with
-    no data has none either: neither is burning. The store not answering is the API's 503.
+    no data has none either: neither is burning. Above 1× is as the rate is shown: 1.003 shows as "1×",
+    which isn't above it. The store not answering is the API's 503.
     """
     slos = await storage.list_slos()
     if not slos:
@@ -461,7 +462,7 @@ async def _burning() -> tuple[list[tuple[SloDefinition, float]], int]:
     for slo in slos:
         status = measured.get(slo.id)
         rate = status.budget.burn_rate if status is not None else None
-        if rate is not None and rate > 1.0:
+        if rate is not None and rate > 1.0 and format_burn(rate) != "1×":
             burning.append((slo, rate))
     burning.sort(key=lambda b: (-b[1], _slo_name(b[0].service_name, b[0].operation_name), b[0].slo_type.value))
     return burning, len(slos)

@@ -298,6 +298,21 @@ async def test_none_burning_says_so(ask, store):
     assert await ask(FOCUS) == "Nothing needs you right now."
 
 
+async def test_a_burn_that_shows_as_1x_is_not_above_it(ask, store):
+    """1.003× shows as "1×", so it isn't said to burn above 1×; 1.006× shows as "1.01×", and is."""
+    await seed_operation("checkout", "POST /pay")
+    await save_slo(SloType.AVAILABILITY, 0.999, "checkout", "POST /pay")
+    await write_traffic(store, "checkout", "POST /pay", requests=100_000, errors=100.3)  # 1.003×
+
+    assert await ask(BURNING) == NONE_BURNING
+    assert await ask(FOCUS) == "Nothing needs you right now."
+
+    await write_traffic(store, "checkout", "POST /pay", requests=100_000, errors=100.9)  # 201.2 of 200,000: 1.006×
+    assert await ask(BURNING) == (
+        "1 of 1 SLO burns above 1×, the sustainable rate, over the last 1 h: checkout · POST /pay availability at 1.01×."
+    )
+
+
 async def test_an_hour_with_no_requests_is_not_burning(ask, store):
     """Every request failed three hours ago, and none came since: its last hour has no rate, so it
     isn't burning, however low its budget is. An SLO with no data at all isn't either."""
