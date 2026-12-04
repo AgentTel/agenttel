@@ -89,6 +89,10 @@ included: compare those with each other, and base an availability target on \
 baseline_error_rate and a latency target on baseline_latency_p99_ms. With no \
 baseline yet, sli_error_rate and sli_latency_p99_ms are the same requests' \
 figures so far: base a target on those instead.
+- "sample" → no baseline_error_rate, so an availability target rests on these \
+requests: sample.max_availability is the highest target that sample.failed of \
+sample.requests support at 95% confidence. Never propose an availability target \
+above it; the agent lowers one that is.
 - If current metrics differ significantly from the baseline values:
   - Anchor target on baseline values, not current.
   - Flag current state as anomalous.

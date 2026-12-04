@@ -139,6 +139,9 @@ def heuristic_availability_target(
     Targets come from the operation's *normal* behaviour: when a baseline
     error rate is known it wins over the latest reading, so an operation in
     the middle of an incident is not given its degraded level as a goal.
+    With no baseline, the SLO agent passes as ``error_rate`` the rate its
+    sample supports at 95% (``sample.error_rate_upper_bound``), not the
+    sample's own rate: 0 failures in 182 requests reads as 2.44%, not 0%.
 
     The target is never above what the operation normally achieves (it would
     burn budget from day one) and never above the tier's ceiling (99.99%

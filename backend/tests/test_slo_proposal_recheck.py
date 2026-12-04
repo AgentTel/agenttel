@@ -45,22 +45,26 @@ def _ago(**delta) -> datetime:
     return datetime.now(timezone.utc) - timedelta(**delta)
 
 
-async def _hourly_traffic(store, hours: int, error_ratio: float = 0.001, latency_ms: float = 100.0) -> None:
-    """``hours`` hours of steady traffic up to now, one write an hour."""
+async def _hourly_traffic(
+    store, hours: int, error_ratio: float = 0.001, latency_ms: float = 100.0, requests: float = 600,
+) -> None:
+    """``hours`` hours of steady traffic up to now (``requests`` an hour), one write an hour."""
     for h in range(hours):
         await write_traffic(
-            store, SERVICE, OPERATION, requests=600, errors=600 * error_ratio, latency_ms=latency_ms,
+            store, SERVICE, OPERATION, requests=requests, errors=requests * error_ratio, latency_ms=latency_ms,
             at=_ago(hours=h, minutes=1),
         )
 
 
-async def _stale_proposal(slo_type: SloType, target: float, made: timedelta = timedelta(days=4), **fields) -> SloProposal:
-    """A proposal made ``made`` ago (4 days) from 3 hours of data, never re-checked."""
+async def _stale_proposal(
+    slo_type: SloType, target: float, made: timedelta = timedelta(days=4), data_hours: float = 3.0, **fields,
+) -> SloProposal:
+    """A proposal made ``made`` ago (4 days) from ``data_hours`` (3) hours of data, never re-checked."""
     proposal = SloProposal(
         id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
         slo_type=slo_type, proposed_target=target, reasoning=STALE_REASONING,
         observed_baseline=0.999 if slo_type == SloType.AVAILABILITY else 100.0, headroom_pct=0.1,
-        created_at=datetime.now(timezone.utc) - made, provisional=True, data_hours=3.0, **fields,
+        created_at=datetime.now(timezone.utc) - made, provisional=True, data_hours=data_hours, **fields,
     )
     await storage.save_slo_proposal(proposal)
     return proposal
@@ -115,7 +119,10 @@ async def test_a_recent_proposal_isnt_rechecked_yet(heuristic_slo_agent, memory_
     await seed_operation(history=False)
     await _hourly_traffic(memory_telemetry_store, hours=3)
     # Already has its share: without one it's checked at once (test_slo_proposal_availability_share.py).
-    proposal = await _stale_proposal(SloType.AVAILABILITY, 0.95, made=timedelta(hours=5), observed_share=0.999)
+    # On a day of data: on less, an availability card is checked hourly (test_slo_proposal_sample_bound.py).
+    proposal = await _stale_proposal(
+        SloType.AVAILABILITY, 0.95, made=timedelta(hours=5), data_hours=30.0, observed_share=0.999,
+    )
 
     await heuristic_slo_agent.run_cycle()
 
@@ -146,8 +153,10 @@ async def test_a_new_proposal_carries_its_evidence(heuristic_slo_agent, memory_t
     await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, {"computed_span_count": 600.0})  # enough to propose
     # 5 hours and the one going on: with no baseline, latency waits for 5 hourly readings
-    # (test_slo_latency_first_hours).
-    await _hourly_traffic(memory_telemetry_store, hours=6)
+    # (test_slo_latency_first_hours). No failures, and 6,000 requests: at 0.1%, or fewer than 4,512,
+    # the sample can't say whether this critical-tier operation is at 99.9%, and its availability
+    # waits (test_slo_proposal_sample_bound).
+    await _hourly_traffic(memory_telemetry_store, hours=6, error_ratio=0.0, requests=1_000)
 
     await heuristic_slo_agent.run_cycle()
 
@@ -194,11 +203,15 @@ def test_availability_moves_are_measured_on_the_error_budget(old, new, moved):
 
 
 def test_recheck_due():
+    """A card on a day of data or more waits its day (one on less: test_slo_proposal_sample_bound)."""
     now = datetime.now(timezone.utc)
     assert recheck_due(_proposal(SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=25)), now)
-    assert not recheck_due(_proposal(SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=23), observed_share=0.999), now)
     assert not recheck_due(_proposal(
-        SloType.AVAILABILITY, 0.99, created_at=now - timedelta(days=9), rechecked_at=now - timedelta(hours=2), observed_share=0.999,
+        SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=23), observed_share=0.999, data_hours=48.0,
+    ), now)
+    assert not recheck_due(_proposal(
+        SloType.AVAILABILITY, 0.99, created_at=now - timedelta(days=9), rechecked_at=now - timedelta(hours=2),
+        observed_share=0.999, data_hours=48.0,
     ), now)
     assert recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now - timedelta(minutes=1)), now)
     assert not recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now + timedelta(days=1)), now)
@@ -290,7 +303,11 @@ def test_low_availability_targets_sit_below_the_baseline_on_a_readable_step(base
 
 
 def test_the_low_availability_proposal_says_so():
-    entry = {"service": "svc", "operation": "GET /x", "tier": "standard", "error_rate": 0.0211, "latency_p99_ms": 0}
+    # On a baseline: with none, the target rests on a sample, and says so (test_slo_proposal_sample_bound).
+    entry = {
+        "service": "svc", "operation": "GET /x", "tier": "standard", "error_rate": 0.0211, "baseline_error_rate": 0.0211,
+        "latency_p99_ms": 0,
+    }
     [availability] = SloAgent()._heuristic_proposals([entry])
     assert availability["target"] == 0.975
     assert availability["baseline"] == pytest.approx(0.9789)

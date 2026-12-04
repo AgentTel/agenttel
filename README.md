@@ -47,9 +47,14 @@ Open http://localhost:3000 and sign in as `admin`. Lost the password?
 set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to `docker-compose.yml` before the first start.
 Sign-up is off: add teammates under **Settings → Team**.
 
-**3. Review the proposals.** Within a few minutes the SLO agent proposes availability SLOs for the
-demo operations where the data supports them, and latency SLOs once an operation has 5 hours with
-requests, about 5 hours in. They wait for you under **Decisions**.
+**3. Review the proposals.** The SLO agent proposes an availability SLO for a demo operation once its
+requests show what target they support: the first after about 5 minutes, half of the eight within the
+hour, and `POST /login` (which fails 1% of its requests) and `POST /payments` (which fails in bursts,
+below) within about two and a half hours. `POST /cart` and `POST /checkout` fail about 0.5% of theirs,
+right at the 99.5% line for their tier, so theirs usually wait for a day of data. Latency SLOs come
+once an operation has 5 hours with requests, about 5 hours in. They wait for you under **Decisions**,
+and on its first day an availability proposal is re-checked every hour, so its target rises as
+requests come in.
 Accept a few, then open **SLOs** to see their budgets and burn rates. Starting 15 minutes in, and every
 20 minutes after that, `POST /payments` fails a quarter of its requests for 3 minutes, so an SLO you
 accepted on it burns budget. The Error Budget agent stays quiet at first: budget zones, warnings and
