@@ -216,6 +216,34 @@ describe('each signed-in page’s tab title is its heading, then AgentTel', () =
     await titled('payments · AgentTel')
   })
 
+  it('a heading that changes in place retitles the tab: Settings moving from one section to the next', async () => {
+    renderApp('/settings/general')
+    await titled('General · AgentTel')
+    const h1 = screen.getByRole('heading', { level: 1 })
+
+    act(() => void navigate('/settings/team'))
+    await titled('Team · AgentTel')
+    // The same h1, its words changed: no page of its own came and went
+    expect(screen.getByRole('heading', { level: 1 })).toBe(h1)
+
+    act(() => void navigate('/settings/audit'))
+    await titled('Audit log · AgentTel')
+    expect(screen.getByRole('heading', { level: 1 })).toBe(h1)
+  })
+
+  it('an SLO’s page retitles the tab in place, Back to an SLO it has already loaded', async () => {
+    renderApp('/slos/slo-1')
+    await titled('GET /products availability · AgentTel')
+    act(() => void navigate('/slos/slo-2'))
+    await titled('POST /checkout latency · AgentTel')
+    const h1 = screen.getByRole('heading', { level: 1 })
+
+    // slo-1 is still in the query cache, so its heading comes straight in, with no loading between
+    act(() => void navigate(-1))
+    await titled('GET /products availability · AgentTel')
+    expect(screen.getByRole('heading', { level: 1 })).toBe(h1)
+  })
+
   it('a page still loading, with no heading yet, keeps no other page’s title', async () => {
     renderApp('/slos')
     await titled('SLOs · AgentTel')

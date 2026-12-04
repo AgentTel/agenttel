@@ -131,9 +131,30 @@ describe('Skip to content', () => {
     await user.keyboard('{Enter}')
 
     expect(document.activeElement).toBe(h1)
-    // Focus from a script only: never a Tab stop of its own
+    // Focus from a script only: never a Tab stop of its own, and focusable only while it has focus
     expect(h1).toHaveAttribute('tabindex', '-1')
     expect(screen.getByTestId('where').textContent).toBe(path)
+    act(() => h1.blur())
+    expect(h1).not.toHaveAttribute('tabindex')
+  })
+
+  it('a click on the page’s heading leaves focus where it was: the heading takes focus from Skip to content only', async () => {
+    const user = userEvent.setup()
+    renderApp('/decisions')
+    const h1 = await screen.findByRole('heading', { level: 1, name: 'Decisions' }, LOADS)
+    expect(h1).not.toHaveAttribute('tabindex')
+
+    await user.click(h1)
+    expect(document.activeElement).toBe(document.body)
+
+    // After Skip to content and away again, the same
+    await user.tab()
+    await user.keyboard('{Enter}')
+    expect(document.activeElement).toBe(h1)
+    await user.tab()
+    expect(h1).not.toHaveAttribute('tabindex')
+    await user.click(h1)
+    expect(document.activeElement).not.toBe(h1)
   })
 
   it('on a phone with the menu open, is out of reach with the page it goes to (inert under the drawer)', async () => {

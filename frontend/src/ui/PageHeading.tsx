@@ -4,10 +4,13 @@ import { useDocumentTitle } from '@/lib/pageTitle'
 
 /**
  * Focus from Skip to content: the design system's ring after a key (2 px of accent, 2 px out), none after a pointer.
- * Tailwind's focus:outline-none otherwise, which forced colours still draw while it has focus.
+ * Tailwind's focus:outline-none otherwise, which forced colours still draw while it has focus. No transition, so the
+ * ring is drawn whole at once: with reduced motion every property eases over 0.01 ms (styles/index.css), and WebKit (as
+ * Playwright runs it) can hold the first focus ring a page moves by script at the outline's starting values, 3 px of
+ * the text's colour, for seconds.
  */
 const FOCUS =
-  'rounded-token-sm focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+  'rounded-token-sm transition-none focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 export interface PageHeadingProps extends Omit<HTMLAttributes<HTMLHeadingElement>, 'children'> {
   /** The heading's words, which title the tab too: "Decisions · AgentTel". */
@@ -18,12 +21,13 @@ export interface PageHeadingProps extends Omit<HTMLAttributes<HTMLHeadingElement
 
 /**
  * A page's own heading, its one h1: the tab's title is its words (WCAG 2.4.2 Page Titled), and Skip to content puts
- * focus here (WCAG 2.4.1 Bypass Blocks). Never a Tab stop (tabIndex -1): it takes focus from a script only.
+ * focus here (WCAG 2.4.1 Bypass Blocks). It has no tabindex of its own, so a click on it leaves focus where it was:
+ * Skip to content makes it focusable (tabindex -1) only while it has focus, never a Tab stop.
  */
 export function PageHeading({ text, children, className, ...rest }: PageHeadingProps) {
   useDocumentTitle(text)
   return (
-    <h1 tabIndex={-1} className={cn(FOCUS, className)} {...rest}>
+    <h1 className={cn(FOCUS, className)} {...rest}>
       {children ?? text}
     </h1>
   )

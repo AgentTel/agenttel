@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
 // Skip to content (WCAG 2.4.1 Bypass Blocks) and each tab's title (WCAG 2.4.2 Page Titled) in a real browser, which
 // draws the link and moves focus as jsdom can't. The API is answered here (page.route), so no backend runs: sign-in
@@ -21,6 +21,26 @@ const slo = {
 }
 
 const ok = (data: unknown) => ({ data, error: null, meta: { timestamp: new Date().toISOString() } })
+
+/** The design system's accent as the browser computes it (rgb), in the theme the page is in. */
+function accentColour(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const probe = document.createElement('i')
+    probe.style.color = 'var(--accent)'
+    document.body.append(probe)
+    const colour = getComputedStyle(probe).color
+    probe.remove()
+    return colour
+  })
+}
+
+/** The design system's focus ring: 2 px of accent, 2 px out. */
+async function expectRing(el: Locator, accent: string, options?: { timeout: number }) {
+  await expect(el).toHaveCSS('outline-style', 'solid', options)
+  await expect(el).toHaveCSS('outline-width', '2px', options)
+  await expect(el).toHaveCSS('outline-color', accent, options)
+  await expect(el).toHaveCSS('outline-offset', '2px', options)
+}
 
 /** The routes these pages need answered; any other is a 404, as for a route this install doesn't have. */
 async function answerApi(page: Page, { signIn = false } = {}) {
@@ -60,24 +80,39 @@ test.describe('Skip to content', () => {
     expect(Math.round(shown!.x)).toBe(8)
     expect(Math.round(shown!.y)).toBe(4)
     expect(Math.round(shown!.height)).toBe(32)
-    await expect(link).toHaveCSS('outline-style', 'solid')
-    await expect(link).toHaveCSS('outline-width', '2px')
-    await expect(link).toHaveCSS('outline-offset', '2px')
+    const accent = await accentColour(page)
+    await expectRing(link, accent)
 
     await page.keyboard.press('Enter')
     await expect(heading).toBeFocused()
     await expect(link).not.toBeFocused()
     expect(new URL(page.url()).hash).toBe('')
-    // The ring after a key, as the design system draws it
-    await expect(heading).toHaveCSS('outline-style', 'solid')
+    // The ring after a key, as the design system draws it, whole as soon as the heading has focus
+    await expectRing(heading, accent, { timeout: 1_000 })
     // The next Tab goes on from the heading, into the page
     await page.keyboard.press('Tab')
     expect(await page.evaluate(() => document.querySelector('main')?.contains(document.activeElement) ?? false)).toBe(true)
+  })
+
+  test('a click on the page’s heading leaves focus where it was: the heading takes focus from Skip to content only', async ({ page }) => {
+    await answerApi(page)
+    await page.goto('/decisions')
+    const heading = page.getByRole('heading', { level: 1, name: 'Decisions' })
+    await expect(heading).toBeVisible({ timeout: 15_000 })
+
+    await heading.click()
+    await expect(heading).not.toBeFocused()
+    await expect(heading).not.toHaveAttribute('tabindex')
+    // Nor does a key after the click draw a ring on it
+    await page.keyboard.press('ArrowDown')
+    await expect(heading).not.toBeFocused()
   })
 })
 
 test.describe('each tab’s title', () => {
   test('is the page’s heading, then AgentTel, and follows the heading as it changes', async ({ page }) => {
+    // Four pages, each built on its first visit by a dev server
+    test.slow()
     await answerApi(page)
     await page.goto('/decisions')
     await expect(page).toHaveTitle('Decisions · AgentTel', { timeout: 15_000 })
@@ -88,6 +123,18 @@ test.describe('each tab’s title', () => {
 
     await page.goto('/report')
     await expect(page).toHaveTitle('Reliability report · AgentTel', { timeout: 15_000 })
+
+    // In place: Settings keeps its page and its h1 from one section to the next, and changes the h1's words
+    await page.goto('/settings/general')
+    const heading = page.getByRole('heading', { level: 1 })
+    await expect(heading).toHaveText('General', { timeout: 15_000 })
+    await expect(page).toHaveTitle('General · AgentTel')
+    await heading.evaluate(el => el.setAttribute('data-was-general', ''))
+    if ((page.viewportSize()?.width ?? 1280) < 640) await page.getByLabel('Settings section').selectOption('/settings/policies')
+    else await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Agent policies' }).click()
+    await expect(heading).toHaveText('Agent policies')
+    await expect(page).toHaveTitle('Agent policies · AgentTel')
+    await expect(heading).toHaveAttribute('data-was-general', '')
   })
 
   test('is "Sign in · AgentTel" on the sign-in page', async ({ page }) => {
