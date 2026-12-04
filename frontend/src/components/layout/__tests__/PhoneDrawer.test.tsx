@@ -759,4 +759,74 @@ describe('The command palette, closed without running an action', () => {
     await gone()
     expect(onPage).toHaveFocus()
   })
+
+  describe('the focus ring where it gives focus back', () => {
+    // What each element's focus() was last asked for its ring, as a browser that knows focusVisible reads it; and, as
+    // focusAsBrowsersDo does, no focus for what a browser won't focus
+    let asked: Map<Element, boolean | undefined>
+    beforeEach(() => {
+      asked = new Map()
+      vi.mocked(HTMLElement.prototype.focus).mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+        if (this.closest('[inert], [hidden]')) return
+        asked.set(this, (options as { focusVisible?: boolean } | undefined)?.focusVisible)
+        realFocus.call(this, options)
+      })
+    })
+
+    type User = ReturnType<typeof setupUser>
+    const outside = () => document.querySelector<HTMLElement>('.z-\\[400\\]')!
+    // Each way it closes without an action, and whether that's from a key
+    const kinds: [string, boolean, (user: User) => Promise<void>][] = [
+      ['Escape', true, user => user.keyboard('{Escape}')],
+      ['Ctrl+K again', true, user => user.keyboard(PALETTE)],
+      ['a click outside it', false, user => user.click(outside())],
+      ['a tap outside it', false, user => user.pointer([{ keys: '[TouchA]', target: outside() }])],
+    ]
+    // Each place it gives focus back to, and how it's opened from there
+    const openers: [string, (user: User) => Promise<HTMLElement>][] = [
+      ['a control on the page with focus', async user => {
+        const onPage = screen.getByRole('button', { name: 'On the page' })
+        act(() => onPage.focus())
+        await user.keyboard(PALETTE)
+        return onPage
+      }],
+      ["the top bar's Search, clicked", async user => {
+        const search = screen.getByRole('button', { name: 'Search (⌘K)' })
+        await user.click(search)
+        return search
+      }],
+    ]
+
+    it.each(openers.flatMap(([opener, open]) => kinds.map(([kind, key, close]) => [kind, opener, key, open, close] as const)))(
+      'by %s, gives focus back to %s with its ring shown only after a key',
+      async (_, __, key, open, close) => {
+        const user = setupUser()
+        renderApp()
+        const back = await open(user)
+        expect(palette()).not.toBeNull()
+        asked.clear()
+        await close(user)
+        await gone()
+        expect(back).toHaveFocus()
+        expect(asked.has(back)).toBe(true)
+        expect(asked.get(back)).toBe(key)
+      },
+    )
+
+    // A field a person types into shows its ring however focus comes to it, as browsers always draw it there
+    it.each(kinds)("by %s, gives focus back to the chat's question box with its ring: asked for after a key, the browser's own after a pointer", async (_, key, close) => {
+      const user = setupUser()
+      renderApp()
+      await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+      const box = screen.getByRole('textbox', { name: 'Ask a question' })
+      await user.type(box, 'is checkout ok?')
+      await user.keyboard(PALETTE)
+      asked.clear()
+      await close(user)
+      await gone()
+      expect(box).toHaveFocus()
+      expect(asked.has(box)).toBe(true)
+      expect(asked.get(box)).toBe(key ? true : undefined)
+    })
+  })
 })

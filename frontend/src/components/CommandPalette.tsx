@@ -17,6 +17,7 @@ import type { ServiceInfo, SloInfo } from '../api/client'
 import { useRecentPages } from '../hooks/useRecentPages'
 import { useChatPanel } from '../contexts/ChatPanelContext'
 import { takesFocus } from '../lib/focus'
+import { useLastInputWasKey } from '../hooks/useLastInputWasKey'
 
 interface PageItem {
   label: string
@@ -251,12 +252,18 @@ export function CommandPalette() {
   // it opened (the chat's question box, a control on the page, the top bar's Search when a click on it focuses it: a
   // click focuses no button in Safari, or in Firefox on macOS), as a dialog gives focus back to
   // what opened it (WAI-ARIA APG, the dialog pattern): when that's still on the page and takes focus, not inert.
-  // Otherwise focus stays where it falls as the palette goes, on the page's body. Given back, it scrolls nothing to bring
-  // it into view (preventScroll), as a dialog element gives focus back (HTML's dialog close steps): no one can scroll
-  // the page under the palette, a modal one, so what had focus is where it was, the chat's question box in view. An
-  // action run places focus itself (the chat its question box, a page its own), so then the palette leaves it be.
+  // Otherwise focus stays where it falls as the palette goes, on the page's body. Given back, it shows its focus ring
+  // when the close came from a key (Escape, Ctrl+K again) and none when it came from a pointer (a click or a tap
+  // outside it), as the chat's closes do, both through takesFocus; a field a person types into (the chat's question
+  // box) shows its own either way, as browsers always draw it there. Left to the browser, the ring was missing after
+  // some key closes (in Firefox, back to the top bar's Search clicked or to the drill's heading) and shown after some
+  // clicks outside it (in every engine). And it scrolls nothing to bring it into view (preventScroll), as a dialog
+  // element gives focus back (HTML's dialog close steps): no one can scroll the page under the palette, a modal one, so
+  // what had focus is where it was, the chat's question box in view. An action run places focus itself (the chat its
+  // question box, a page its own), so then the palette leaves it be.
   const returnTo = useRef<Element | null>(null)
   const acted = useRef(false)
+  const lastInputKey = useLastInputWasKey()
   const runAction = (run: () => void) => {
     acted.current = true
     run()
@@ -280,7 +287,7 @@ export function CommandPalette() {
             e.preventDefault()
             const back = returnTo.current
             returnTo.current = null
-            if (!acted.current && back instanceof HTMLElement && back !== document.body) takesFocus(back, undefined, { preventScroll: true })
+            if (!acted.current && back instanceof HTMLElement && back !== document.body) takesFocus(back, lastInputKey.current, { preventScroll: true })
           }}
           className="fixed left-1/2 top-[20%] -translate-x-1/2 z-[401] w-[calc(100%-2rem)] max-w-lg bg-[var(--color-card-bg,#ffffff)] rounded-xl shadow-2xl overflow-hidden focus:outline-none data-[state=open]:animate-scale-in"
         >

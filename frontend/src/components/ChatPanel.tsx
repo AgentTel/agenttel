@@ -8,6 +8,7 @@ import { AgentMarkdown } from './AgentMarkdown'
 import { formatRelativeTime } from '../lib/format'
 import { takesFocus } from '../lib/focus'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { useLastInputWasKey } from '../hooks/useLastInputWasKey'
 import { useToastRoom } from '../ui/Toasts'
 import { MD_UP } from './layout/SidebarContext'
 
@@ -271,26 +272,6 @@ export function ChatPanel({
       </div>
     </aside>
   )
-}
-
-/**
- * Whether the last input was a key rather than a pointer, as the panel closes: read on the way in (the capture phase on
- * the document), before anything acts on it. Any key counts, Ctrl+Shift+C too, though browsers leave a key pressed with
- * Ctrl, Alt or Cmd out of their own rule for :focus-visible.
- */
-function useLastInputWasKey(): { readonly current: boolean } {
-  const key = useRef(false)
-  useEffect(() => {
-    const onKey = () => (key.current = true)
-    const onPointer = () => (key.current = false)
-    document.addEventListener('keydown', onKey, true)
-    document.addEventListener('pointerdown', onPointer, true)
-    return () => {
-      document.removeEventListener('keydown', onKey, true)
-      document.removeEventListener('pointerdown', onPointer, true)
-    }
-  }, [])
-  return key
 }
 
 /**
