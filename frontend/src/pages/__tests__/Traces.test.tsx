@@ -572,6 +572,17 @@ describe('Traces on a phone: under sm (640 px) each trace is a stacked row', () 
     expect(badge).toHaveClass('min-w-0', 'whitespace-normal')
   })
 
+  // The review of the dot fix: an SVG may shrink as a flex item, so in a badge narrower than its name the warning icon
+  // was squeezed, down to nothing for a name with no break point. Only the name gives way.
+  it('keeps the root cause badge\'s icon at its 12 px however narrow the badge gets', async () => {
+    renderAt('/traces')
+    const [, error] = await rowLinks()
+    const badge = within(lines(error!)[2]!).getByText('accounts')
+    expect(badge).toHaveClass('min-w-0')
+    const icon = badge.querySelector('svg')
+    expect(icon).toHaveClass('w-3', 'h-3', 'shrink-0')
+  })
+
   it('has no column headers, and no table', async () => {
     renderAt('/traces')
     await rowLinks()
@@ -651,6 +662,8 @@ describe('Traces from sm (640 px) up: the table, as it was', () => {
     expect(rootCause).toHaveTextContent(/^accounts$/)
     expect(rootCause).not.toHaveClass('min-w-0')
     expect(rootCause).not.toHaveClass('whitespace-normal')
+    expect(rootCause.querySelector('svg')).toHaveClass('w-3', 'h-3')
+    expect(rootCause.querySelector('svg')).not.toHaveClass('shrink-0')
   })
 
   it('still opens a row from the table with the arrows and Enter, or a click', async () => {

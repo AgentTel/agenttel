@@ -388,12 +388,13 @@ function traceChain(trace: TraceSummary): string[] {
 
 /**
  * The service an error trace's failure started in. In a stacked row it `wraps`: it may shrink below its name's width
- * and wrap inside itself, so a name wider than the line stays beside its dot.
+ * and wrap inside itself, so a name wider than the line stays beside its dot. Only the name gives way: the icon keeps
+ * its size, since an SVG may otherwise shrink as a flex item, down to nothing.
  */
 function RootCauseBadge({ service, wraps = false }: { service: string; wraps?: boolean }) {
   return (
     <span className={`inline-flex items-center gap-1 text-xs font-medium text-bad-text bg-bad-soft px-2 py-0.5 rounded border border-[color-mix(in_srgb,var(--bad)_30%,transparent)]${wraps ? ' min-w-0 whitespace-normal' : ''}`}>
-      <AlertTriangle className="w-3 h-3" />
+      <AlertTriangle className={`w-3 h-3${wraps ? ' shrink-0' : ''}`} />
       {service}
     </span>
   )
