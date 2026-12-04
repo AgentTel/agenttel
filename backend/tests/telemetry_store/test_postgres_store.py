@@ -249,6 +249,39 @@ async def test_the_retention_run_leaves_no_row_past_the_setting(_pg_storage):
     assert await reads() == before
 
 
+async def test_a_table_the_retention_run_cant_clean_stops_no_other(_pg_storage, monkeypatch):
+    """Each table is cleaned whatever another did: spans failing leaves metric points and telemetry
+    events cleaned, and the run raises at the end naming spans, for the pass to try again."""
+    from agenttel_server.models.telemetry_store import LogRecord, MetricPoint, RetentionSettings
+    from agenttel_server.platform.telemetry_store import base
+
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant, old = f"test_{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc) - timedelta(days=20)
+    await store.write_spans(tenant, [_old_span(old, uuid.uuid4().hex)])
+    await store.write_metric_points(tenant, [MetricPoint(
+        service_name="svc", operation_name="op", metric_name="m", timestamp=old, value=1.0,
+    )])
+    await store.write_logs(tenant, [LogRecord(timestamp=old, service_name="svc", body="old")])
+    delete_before = store._delete_before
+
+    async def spans_fail(table: str, cutoff: str) -> int:
+        if table == "spans":
+            raise ConnectionError("injected")
+        return await delete_before(table, cutoff)
+
+    monkeypatch.setattr(store, "_delete_before", spans_fail)
+    with pytest.raises(Exception) as raised:  # which one is checked below
+        await store.apply_retention(RetentionSettings(raw_days=7, log_days=7))
+
+    async with _pg_storage.pool.acquire() as conn:
+        left = {
+            table: await conn.fetchval(f"SELECT count(*) FROM {table} WHERE tenant_id = $1", tenant)  # noqa: S608
+            for table in ("spans", "metrics_timeseries", "telemetry_events")
+        }
+    assert left == {"spans": 1, "metrics_timeseries": 0, "telemetry_events": 0}
+    assert isinstance(raised.value, base.TelemetryRetentionError) and raised.value.failed == ["spans"]
+
+
 async def test_search_logs_returns_the_newest_rows_up_to_the_limit(_pg_storage):
     from agenttel_server.models.telemetry_store import LogQuery, LogRecord
 

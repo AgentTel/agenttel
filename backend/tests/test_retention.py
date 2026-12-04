@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from prometheus_client import REGISTRY
 
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
@@ -300,6 +302,42 @@ async def test_zero_keeps_telemetry_forever_too(setup_storage, core_only, value)
 
     assert len(await store.get_trace(tenant_id, span.trace_id)) == 1
     assert await store.span_retention_horizon() is None
+
+
+def _pass_success() -> float:
+    return REGISTRY.get_sample_value(
+        "agenttel_background_pass_last_success_timestamp_seconds", {"name": "retention"},
+    ) or 0.0
+
+
+async def test_a_pass_is_recorded_as_run_only_when_every_step_succeeded(setup_storage, core_only):
+    """As the worker's other passes record theirs: a step that fails, here one tenant's limits, leaves
+    the last success where it was while every other step still runs; a pass with none failing sets it."""
+    broken, other = await _tenant(), await _tenant()
+
+    async def limits(tenant_id: str, configured: ControlPlaneRetention) -> ControlPlaneRetention:
+        if tenant_id == broken:
+            raise RuntimeError("no answer")
+        return configured
+
+    retention_policy.set_tenant_retention(limits)
+    gone = await _notification(other, 31)
+    await storage.db.commit()
+    store = MemoryTelemetryStore()
+    old = _span(datetime.now(timezone.utc) - timedelta(days=40))
+    await store.write_spans(other, [old])
+    last = _pass_success()
+
+    await _full_pass(store)
+
+    assert _pass_success() == last
+    assert gone not in await _ids(other, "notification_history")  # the other tenants' cleanup ran
+    assert await store.get_trace(other, old.trace_id) == []  # and so did telemetry's
+
+    retention_policy.set_tenant_retention(None)
+    started = time.time()
+    await _full_pass(store)
+    assert _pass_success() >= started
 
 
 async def test_a_plugin_sets_limits_per_tenant_and_a_failure_deletes_nothing(setup_storage, core_only):

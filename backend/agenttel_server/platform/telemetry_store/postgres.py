@@ -68,6 +68,7 @@ from agenttel_server.platform.telemetry_store.base import (
     MAX_TRACES,
     SPAN_COUNT_SECONDS,
     TelemetryQueryLimitError,
+    TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
     check_keys,
@@ -1226,6 +1227,7 @@ class PostgresTelemetryStore(TelemetryStore):
     async def apply_retention(self, retention: RetentionSettings) -> None:
         now = datetime.now(timezone.utc)
         self._retention_days = retention.raw_days
+        failed = []
         for table, days in (
             ("spans", retention.raw_days), ("metrics_timeseries", retention.raw_days),
             ("telemetry_events", retention.log_days),
@@ -1233,9 +1235,16 @@ class PostgresTelemetryStore(TelemetryStore):
             cutoff = kept_from(days, now)
             if cutoff is None:
                 continue  # kept forever
-            deleted = await self._delete_before(table, _iso(cutoff))
+            try:
+                deleted = await self._delete_before(table, _iso(cutoff))
+            except Exception as exc:
+                logger.error("Retention couldn't delete from %s: %s", table, exc)
+                failed.append(table)
+                continue
             if deleted:
                 logger.info("Retention removed %d rows from %s", deleted, table)
+        if failed:
+            raise TelemetryRetentionError(failed)
 
     async def _delete_before(self, table: str, cutoff: str) -> int:
         """Delete rows older than ``cutoff`` in batches, each its own short transaction.

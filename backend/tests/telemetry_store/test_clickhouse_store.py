@@ -10,11 +10,15 @@ import itertools
 import math
 import random
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from prometheus_client import REGISTRY
 
+from agenttel_server import config
+from agenttel_server.data.storage import storage
 from agenttel_server.models.service import (
     ENTRY_ROOT_SPAN_KIND,
     NON_ENTRY_SPAN_KINDS,
@@ -30,8 +34,10 @@ from agenttel_server.models.telemetry_store import (
     SpanQuery,
     SpanRecord,
 )
+from agenttel_server.platform.retention import retention_policy
 from agenttel_server.platform.slo.windows import Counts, budget_remaining
-from agenttel_server.platform.telemetry_store import histogram
+from agenttel_server.platform.telemetry_store import base as store_base
+from agenttel_server.platform.telemetry_store import histogram, telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
@@ -815,6 +821,67 @@ async def test_zero_days_keeps_every_day_on_disk_and_one_keeps_a_day(_clickhouse
         assert {table: old_day in held for table, held in on_disk.items()} == dict.fromkeys(tables, days == 0)
         assert all(fresh_day in held for held in on_disk.values()), on_disk
         assert (await _ttl_days(_clickhouse, database)).get("op_latest") == (None if days == 0 else days)
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+def _retention_pass_success() -> float:
+    return REGISTRY.get_sample_value(
+        "agenttel_background_pass_last_success_timestamp_seconds", {"name": "retention"},
+    ) or 0.0
+
+
+async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_clickhouse, _pg_storage, monkeypatch):
+    """One DROP PARTITION failing, the first table's first day here, leaves every other expired day
+    dropped and op_latest's TTL applied, and raises at the end naming it; the retention pass isn't then
+    recorded as run. The next pass drops that day too, and is."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "fail")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    olds = [now - timedelta(days=20), now - timedelta(days=12)]
+    tables = ("logs", "metric_points", "spans")  # the run's order
+    failing = olds[0].strftime("%Y%m%d")
+    try:
+        for when in olds:
+            await store.write_spans(tenant, [_span("svc", "op", when)])
+            await store.write_metric_points(tenant, [_point(when, 1.0)])
+            await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log")])
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 7  # as 0003 made it
+        command = store._admin_command
+
+        async def refusing_one(sql: str, params=None) -> None:
+            if f"logs DROP PARTITION ID '{failing}'" in sql:
+                raise TelemetryStoreUnavailableError("ClickHouse unavailable: injected")
+            await command(sql, params)
+
+        monkeypatch.setattr(store, "_admin_command", refusing_one)
+        with pytest.raises(Exception) as raised:  # which one is checked below
+            await store.apply_retention(RetentionSettings(raw_days=10, log_days=10))
+        assert await _days_on_disk(_clickhouse, database, tables) == {
+            "logs": {failing}, "metric_points": set(), "spans": set(),
+        }
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 10
+        assert isinstance(raised.value, store_base.TelemetryRetentionError)
+        assert raised.value.failed == [f"logs partition {failing}"]
+
+        # The worker's pass, with the same settings: not recorded while that day can't be dropped.
+        monkeypatch.setattr(retention_policy, "_tenant_retention", None)
+        for setting in ("retention_raw_days", "retention_event_days"):
+            monkeypatch.setattr(config.settings, setting, 10)
+        original = telemetry_store.backend
+        telemetry_store.set_backend(store)
+        try:
+            last = _retention_pass_success()
+            await retention_policy.run_pass(storage.db)
+            assert _retention_pass_success() == last
+            assert (await _days_on_disk(_clickhouse, database, ("logs",)))["logs"] == {failing}
+
+            monkeypatch.setattr(store, "_admin_command", command)
+            started = time.time()
+            await retention_policy.run_pass(storage.db)
+            assert _retention_pass_success() >= started
+            assert (await _days_on_disk(_clickhouse, database, ("logs",)))["logs"] == set()
+        finally:
+            telemetry_store.set_backend(original)
     finally:
         await _drop_database(_clickhouse, store, database)
 

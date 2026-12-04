@@ -122,6 +122,15 @@ class TelemetryRequestError(ValueError):
     """A request the store won't run: over a limit, or an empty or too-long range."""
 
 
+class TelemetryRetentionError(Exception):
+    """A retention run that couldn't remove all it should: ``failed`` names each step that failed (a
+    table, a table's partition or its TTL). Every other step was tried, and the next run tries again."""
+
+    def __init__(self, failed: Sequence[str]) -> None:
+        self.failed = list(failed)
+        super().__init__("retention steps failed: " + ", ".join(self.failed))
+
+
 def check_keys(keys: Sequence[OperationKey]) -> None:
     """Reject an ``sli_series`` call over the key limit; callers chunk instead."""
     if len(keys) > MAX_KEYS_PER_CALL:
@@ -420,7 +429,8 @@ class TelemetryStore(ABC):
     @abstractmethod
     async def apply_retention(self, retention: RetentionSettings) -> None:
         """Remove telemetry older than the retention settings, whenever it was written; a setting of 0
-        or less keeps what it covers forever (``kept_from``)."""
+        or less keeps what it covers forever (``kept_from``). Each table is tried whatever another did,
+        then TelemetryRetentionError names what failed."""
 
     @abstractmethod
     async def delete_tenant(self, tenant_id: str) -> None:

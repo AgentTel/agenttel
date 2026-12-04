@@ -72,6 +72,7 @@ from agenttel_server.platform.telemetry_store.base import (
     SPAN_COUNT_SECONDS,
     TelemetryQueryLimitError,
     TelemetryRequestError,
+    TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
     check_keys,
@@ -1024,18 +1025,27 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def apply_retention(self, retention: RetentionSettings) -> None:
         """Reads follow the new retention at once. On the worker, the run drops every partition
         that ends before its table's cutoff, and op_latest's TTL follows raw_days; a setting of 0 or
-        less keeps its tables forever (kept_from)."""
+        less keeps its tables forever (kept_from). Every drop and the TTL are tried whatever another
+        did; each failure is logged with its table and partition, and one TelemetryRetentionError
+        names them all at the end."""
         self._retention = retention
         if self._admin is None:
             return  # only the worker removes data; other roles just read with the new horizon
         now = datetime.now(timezone.utc)
-        await self._drop_expired_partitions(retention, now)
-        await self._apply_ttls(retention, now)
+        failed = await self._drop_expired_partitions(retention, now)
+        failed += await self._apply_ttls(retention, now)
+        if failed:
+            raise TelemetryRetentionError(failed)
 
-    async def _apply_ttls(self, retention: RetentionSettings, now: datetime) -> None:
-        """Each _TTLS table's TTL set from its setting, or removed where that keeps it forever."""
+    async def _apply_ttls(self, retention: RetentionSettings, now: datetime) -> list[str]:
+        """Each _TTLS table's TTL set from its setting, or removed where that keeps it forever; what failed."""
         if self._applied_ttls is None:
-            self._applied_ttls = await self._current_ttls()
+            try:
+                self._applied_ttls = await self._current_ttls()
+            except Exception as exc:
+                logger.error("ClickHouse retention couldn't read the tables' TTLs: %s", exc)
+                return [f"{table} TTL" for table in _TTLS]
+        failed = []
         for table, (expression, setting) in _TTLS.items():
             days = int(getattr(retention, setting))
             kept = days if kept_from(days, now) is not None else None  # None: no TTL, kept forever
@@ -1046,24 +1056,36 @@ class ClickHouseTelemetryStore(TelemetryStore):
             else:
                 # Applied to the rows already there too (a rewrite of a table of one row per key).
                 change = f"MODIFY TTL {expression.format(days=kept)} SETTINGS materialize_ttl_after_modify = 1"
-            await self._admin_command(f"ALTER TABLE {self._database}.{table} {change}")
+            try:
+                await self._admin_command(f"ALTER TABLE {self._database}.{table} {change}")
+            except Exception as exc:
+                logger.error("ClickHouse retention couldn't change the %s TTL: %s", table, exc)
+                failed.append(f"{table} TTL")
+                continue
             if kept is None:
                 self._applied_ttls.pop(table, None)
                 logger.info("ClickHouse %s TTL removed: kept forever", table)
             else:
                 self._applied_ttls[table] = kept
                 logger.info("ClickHouse %s TTL set to %d days", table, kept)
+        return failed
 
-    async def _drop_expired_partitions(self, retention: RetentionSettings, now: datetime) -> None:
+    async def _drop_expired_partitions(self, retention: RetentionSettings, now: datetime) -> list[str]:
         """Drop each partition that ends before now less its table's setting: every row in it is
         older than the setting, whenever it was written. A drop rewrites nothing, whatever the
-        partition's size; max_partition_size_to_drop = 0 lifts the server's 50 GB refusal."""
-        rows = await self._admin_rows(
-            "SELECT DISTINCT table, partition_id FROM system.parts "
-            "WHERE database = {db:String} AND active AND table IN {tables:Array(String)}",
-            {"db": self._database, "tables": list(PARTITION_EXPIRY)},
-        )
+        partition's size; max_partition_size_to_drop = 0 lifts the server's 50 GB refusal. Each
+        drop is tried whatever another did; returns the ones that failed, each logged."""
+        try:
+            rows = await self._admin_rows(
+                "SELECT DISTINCT table, partition_id FROM system.parts "
+                "WHERE database = {db:String} AND active AND table IN {tables:Array(String)}",
+                {"db": self._database, "tables": list(PARTITION_EXPIRY)},
+            )
+        except Exception as exc:
+            logger.error("ClickHouse retention couldn't list the partitions: %s", exc)
+            return ["partition list"]
         dropped: dict[str, list[str]] = {}
+        failed: list[str] = []
         for table, partition_id in sorted(rows):
             end = _partition_end(partition_id)
             if end is None:
@@ -1072,13 +1094,19 @@ class ClickHouseTelemetryStore(TelemetryStore):
             cutoff = kept_from(int(getattr(retention, PARTITION_EXPIRY[table])), now)
             if cutoff is None or end > cutoff:
                 continue
-            await self._admin_command(
-                f"ALTER TABLE {self._database}.{identifier(table)} DROP PARTITION ID '{partition_id}' "
-                "SETTINGS max_partition_size_to_drop = 0",
-            )
+            try:
+                await self._admin_command(
+                    f"ALTER TABLE {self._database}.{identifier(table)} DROP PARTITION ID '{partition_id}' "
+                    "SETTINGS max_partition_size_to_drop = 0",
+                )
+            except Exception as exc:
+                logger.error("ClickHouse retention couldn't drop %s partition %s: %s", table, partition_id, exc)
+                failed.append(f"{table} partition {partition_id}")
+                continue
             dropped.setdefault(table, []).append(partition_id)
         for table, ids in dropped.items():
             logger.info("ClickHouse retention dropped %s partitions %s", table, ", ".join(ids))
+        return failed
 
     async def _admin_rows(self, sql: str, params: dict[str, Any]) -> list[tuple]:
         admin = self._require(self._admin, "admin (worker role only)")
