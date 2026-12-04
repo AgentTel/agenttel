@@ -62,7 +62,8 @@ services:
     # kept: ./backups/agenttel-YYYYMMDD-HHMMSS.sql.gz, 7-day retention.
     # Script: deploy/backup/backup.sh. Checked hourly; a backup is taken when
     # the newest good one is older than BACKUP_MAX_AGE_HOURS, so a night the
-    # machine slept through is caught up when it wakes.
+    # machine slept through is caught up when it wakes. Dumps are readable only
+    # by the owner of ./backups.
     image: postgres:16-alpine
     depends_on:
       postgres:

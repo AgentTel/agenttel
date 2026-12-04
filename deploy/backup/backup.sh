@@ -28,6 +28,8 @@
 set -eu
 # busybox ash and bash both support pipefail: a failing pg_dump fails the pipe.
 set -o pipefail
+# A dump holds the JWT secret: everything this writes is for its owner only.
+umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
@@ -50,7 +52,26 @@ backups() {
     find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz'
 }
 
+# The folder is 0700 and each dump 0600, given to whoever owns the folder: on a
+# Linux host, the account that owns ./backups reads its dumps without sudo, and
+# no other account can. Giving a file away needs root, so run as anyone else
+# (or on a mount that refuses it) a dump stays its writer's, still 0600. A
+# mount that refuses chmod (vfat, or CIFS without unix permissions) sets the
+# modes itself: the run logs a warning for each chmod it refuses, and still
+# keeps the backup.
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR" || log "WARNING: couldn't make $BACKUP_DIR readable by its owner only"
+OWNER="$(ls -nd "$BACKUP_DIR" | awk '{print $3 ":" $4}')"  # user:group, numeric, on busybox, GNU and BSD alike
+
+make_private() { # file
+    chmod 600 "$1" || return 1
+    chown "$OWNER" "$1" 2>/dev/null || true
+}
+
+# Dumps an older release wrote were readable by every account on the machine.
+backups | while IFS= read -r f; do
+    make_private "$f" || log "WARNING: couldn't make $f readable by its owner only"
+done
 
 # pg_dump writes a CREATE TABLE for each table, so a dump with none is of a
 # database the backend hasn't set up yet. grep stops at the first match, and
@@ -121,6 +142,7 @@ if ! has_tables "$TMP"; then
 fi
 
 # Atomic move to the final name only after it has been verified.
+make_private "$TMP" || log "WARNING: couldn't make $OUTPUT readable by its owner only"
 mv "$TMP" "$OUTPUT"
 SIZE_KB=$(du -k "$OUTPUT" | awk '{print $1}')
 log "Backup complete and verified: $OUTPUT (${SIZE_KB} KB)"

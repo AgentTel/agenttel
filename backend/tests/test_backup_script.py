@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import os
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -54,8 +55,11 @@ class Backups:
         self.bin.mkdir()
         self.next_dump = tmp_path / "next-dump.sql"
         self.next_dump.write_text(A_DUMP_WITH_TABLES)
+        self.chowns = tmp_path / "chowns"
         self._tool("pg_isready", "exit 0")
         self._tool("pg_dump", f'cat "{self.next_dump}"')
+        # Only root can give a file to someone else, so this records what it was asked to do.
+        self._tool("chown", f'echo "$@" >> "{self.chowns}"')
 
     def _tool(self, name: str, body: str) -> None:
         tool = self.bin / name
@@ -88,6 +92,10 @@ class Backups:
 @pytest.fixture
 def backups(tmp_path) -> Backups:
     return Backups(tmp_path)
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
 
 
 def test_a_dump_with_tables_is_kept(backups):
@@ -132,6 +140,66 @@ def test_the_hourly_check_backs_up_once_the_newest_dump_with_tables_is_a_day_old
     done = backups.run("--if-due")
     assert done.returncode == 0, done.stdout + done.stderr
     assert len(backups.files()) == 3
+
+
+def test_a_dump_and_its_folder_are_readable_only_by_their_owner(backups):
+    """A dump holds the JWT secret."""
+    backups.dir.chmod(0o755)
+    done = backups.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    [kept] = backups.files()
+    assert mode(kept) == 0o600
+    assert mode(backups.dir) == 0o700
+
+
+def test_a_new_folder_is_readable_only_by_its_owner(backups):
+    backups.dir.rmdir()
+    done = backups.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert mode(backups.dir) == 0o700
+    assert [mode(f) for f in backups.files()] == [0o600]
+
+
+def test_a_backup_is_still_kept_on_a_mount_that_refuses_chmod(backups):
+    """vfat, or CIFS without unix permissions: the mount sets the modes, and a backup still counts."""
+    backups._tool("chmod", 'echo "chmod: $2: Operation not permitted" >&2; exit 1')
+    older = backups.made_earlier(3600)
+    done = backups.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(backups.files()) == 2
+    [new] = [f for f in backups.files() if f != older]
+    assert gzip.decompress(new.read_bytes()).decode() == A_DUMP_WITH_TABLES
+    assert list(backups.dir.glob("*.tmp")) == []
+    warned = [line for line in done.stdout.splitlines() if "WARNING: couldn't make" in line]
+    assert [line.split("WARNING: ")[1] for line in warned] == [
+        f"couldn't make {path} readable by its owner only" for path in (backups.dir, older, new)
+    ]
+    assert "Backup complete and verified" in done.stdout
+
+
+def test_dumps_an_older_release_made_are_made_readable_only_by_their_owner(backups):
+    older = backups.made_earlier(3600)
+    assert mode(older) == 0o644
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert mode(older) == 0o600
+
+
+def test_each_dump_belongs_to_whoever_owns_the_backups_folder(backups):
+    """So the account that owns ./backups on the host reads them without sudo."""
+    older = backups.made_earlier(3600)
+    done = backups.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    folder = backups.dir.stat()
+    owner = f"{folder.st_uid}:{folder.st_gid}"
+    given: set[tuple[str, str]] = set()
+    for line in backups.chowns.read_text().splitlines():
+        to, *files = line.split(" ")
+        # The new one is given away before it gets its final name.
+        given |= {(to, name.removesuffix(".tmp")) for name in files}
+    assert len(backups.files()) == 2
+    assert older in backups.files()
+    assert {(owner, str(dump)) for dump in backups.files()} <= given
 
 
 @pytest.fixture
