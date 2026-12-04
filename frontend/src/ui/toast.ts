@@ -12,7 +12,8 @@ export function toastDone(
     detail?: string
     /**
      * When the toast goes without Undo: it timed out (the timer pauses while it's
-     * hovered), or someone closed or swiped it. Undo itself doesn't call this.
+     * hovered), someone swiped it away, or code dismissed it (toast.dismiss).
+     * Undo itself doesn't call this.
      */
     onClose?: () => void
   } = {},

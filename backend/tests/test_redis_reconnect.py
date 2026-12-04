@@ -97,6 +97,15 @@ async def kill_ours(admin, name: str) -> int:
     return killed
 
 
+async def saw_its_end(connection) -> bool:
+    """Whether this process has read the end of a socket its server closed, as the pool's check on a
+    connection it hands out reads it: redis-py 8.1's can_read() says True, 8.2's raises (redis-py #4260)."""
+    try:
+        return await connection.can_read()
+    except RedisConnectionError:
+        return True
+
+
 async def blocked_read(admin, name: str) -> dict:
     """Our connection that the server holds in a blocked XREADGROUP."""
     for _ in range(200):
@@ -289,7 +298,7 @@ async def test_a_connection_its_server_closed_is_replaced_before_a_command_is_se
     pool.set_retry(Retry(NoBackoff(), 0))  # the connections it has now can't retry
     assert await kill_ours(admin, name) >= 5
     for _ in range(250):  # until this process has read each pooled socket's end
-        if all([await connection.can_read() for connection in pool._available_connections]):
+        if all([await saw_its_end(connection) for connection in pool._available_connections]):
             break
         await asyncio.sleep(0.02)
     else:

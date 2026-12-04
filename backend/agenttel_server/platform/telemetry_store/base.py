@@ -13,7 +13,14 @@ Rules every implementation keeps:
                       [now − 7 d, now) reads minutes and starts 7 days back. None: the
                       store's own clock, read once for the call
     sli_series ─────▶ dense buckets, epoch-aligned, [start, end), resolution
-                      by age (minutes within 7 days, hours beyond)
+                      by age (minutes within 7 days, hours beyond), or the caller's pin:
+                      one of a chart's buckets reads as the chart read it; a drill-down's
+                      (lookup=True) under the store's lookup limit, as sli_breakdown
+    held ───────────▶ sli_held_from: the first whole bucket a series at a resolution counts;
+                      span_retention_horizon: the oldest raw span kept; both as of the caller's now
+    sli_breakdown ──▶ one key's sli_series, planned and held as it is, split by operation: each
+                      counted by the key's rule, ranked over the whole read and folded in the store,
+                      the first MAX_BREAKDOWN_OPERATIONS named and the rest summed as others
     sli_window ─────▶ one bucket per key over [start, end), not aligned to W;
                       its start says how far back the store's data goes
                       (sli_window_start says the same without reading)
@@ -21,6 +28,13 @@ Rules every implementation keeps:
                       whole minutes while they're held, then whole hours
     sli_first_request ▶ each key's own first request in a range: an operation can be
                       newer than its service
+    raw spans ──────▶ find_spans, count_spans: each span filtered on itself, by the SLI's own
+                      rules where it asks (an entry span, a histogram bucket), never from before
+                      span_retention_horizon as of the caller's now, which its default range
+                      ends at too; ties on time by (trace_id, span_id); a count is bounded in
+                      rows (MAX_SPAN_COUNT) and time (SPAN_COUNT_SECONDS); a lookup on its caller's
+                      budget (a drill-down's, DRILL_SPANS_SECONDS) runs within it, every read of it
+                      together, behind the SLI reads; one without keeps the store's lookup limit
     what counts ────▶ a key's entry spans if it has a deciding one (SERVER, CONSUMER, unknown
                       kind), else all its spans, whatever range is read (series.py);
                       all_spans=True is for a caller that isn't reading an SLI, and asks what an
@@ -48,8 +62,12 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanQuery,
     SpanRecord,
     StoreHealth,
@@ -60,8 +78,22 @@ from agenttel_server.models.telemetry_store import (
 # Limits. Callers with more SLO keys split them into chunks.
 MAX_KEYS_PER_CALL = 1000
 MAX_BUCKETS_PER_KEY = 10_080  # 7 days of minutes
+# A breakdown reads one chart's buckets, or finer cells, never more of them (platform/drill.bars_for): a chart
+# has at most 400 (slo/charts.MAX_BUCKETS), and one more when its start isn't on its step. Each is a row
+# for every operation it names and one for the others: at most 51 × 401, a fifth of the 100,000 rows the
+# ClickHouse reader returns, and the cells a request builds stay a few thousand.
+MAX_BREAKDOWN_OPERATIONS = 50
+MAX_BREAKDOWN_BUCKETS = 401
 MAX_TRACES = 100
 MAX_SPANS = 100
+# A count of raw spans stops at this many, and at this many seconds raises TelemetryQueryLimitError: a drill-down
+# shows "of N" from the rollups, and asks the raw spans only whether they cover them.
+MAX_SPAN_COUNT = 10_000
+SPAN_COUNT_SECONDS = 3
+# A drill-down's list of raw spans, on a click: its find_spans runs within this many seconds in all, behind the
+# SLI reads the built-in agents and the charts make, then raises TelemetryQueryLimitError. The Traces pages'
+# lookups pass no budget and keep the store's own limit.
+DRILL_SPANS_SECONDS = 5
 MAX_LOGS = 500
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
@@ -169,12 +201,43 @@ class TelemetryStore(ABC):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
+        lookup: bool = False,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         """Total, errors and latency per bucket for every key, in one call. ``with_p99`` False is for
         a caller that only counts: asked for no percentile and no histogram, the store reads none,
         which on a long range over many keys is most of the read's memory. ``now``: the caller's,
-        which the resolution and retention are measured back from (see the rules above)."""
+        which the resolution and retention are measured back from (see the rules above).
+        ``resolution``: MINUTE or HOUR, read at instead of what the range's age says
+        (``series.plan_series``); retention still cuts where ``sli_held_from`` says for it.
+        ``lookup``: a read someone waiting on a panel may give up on (a drill-down's), which runs under
+        the store's lookup limit, as ``sli_breakdown`` always does, and past it raises
+        TelemetryQueryLimitError; what it counts is the same."""
+
+    @abstractmethod
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        """``sli_series`` for one key, planned and held exactly as it is with this ``now`` and ``resolution``,
+        with its operations apart: each counted by the key's rule, ranked by ``rank`` over the whole read, the
+        first ``max_operations`` named and the rest summed as ``others``, in the store, so a service with
+        thousands of operations still returns ``max_operations`` + 1 rows a bucket. Always with histograms;
+        percentiles on its series only, since a caller adds an operation's buckets up and reads its
+        percentiles from their merged histogram. Its operations and others add up to its series, bucket by
+        bucket (``series.assemble_breakdown``).
+        Raises TelemetryRequestError over MAX_BREAKDOWN_BUCKETS buckets or MAX_BREAKDOWN_OPERATIONS named."""
 
     @abstractmethod
     async def sli_window(
@@ -211,6 +274,20 @@ class TelemetryStore(ABC):
         """The oldest time retention leaves in the SLI rollup a long read uses, as of ``now``, None while
         nothing is deleted. Retention alone, unlike ``sli_window_start``: a store that began recently has
         deleted nothing, and its windows really are still growing."""
+
+    @abstractmethod
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        """The first whole bucket of ``resolution`` (MINUTE or HOUR) the store holds as of ``now``, None while
+        it holds everything: where every ``sli_series`` read at that resolution starts counting, whatever its
+        start, since a bucket retention cut through reads as empty. Retention alone, as the series' cut is: a
+        store's own start isn't one. A read at a finer resolution than a chart's holds the chart's spans only
+        from here on."""
+
+    @abstractmethod
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        """The oldest span time raw retention keeps as of ``now``, None while nothing deletes spans. Raw spans
+        can be kept for less time than the SLI series counts them (ClickHouse's rollups outlive them): a
+        bucket's own spans are there only after this."""
 
     @abstractmethod
     async def sli_inside(
@@ -265,10 +342,29 @@ class TelemetryStore(ABC):
         """Recent, slow or failed traces, newest first."""
 
     @abstractmethod
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
-        """Spans in [start, end) by when they ended, each filtered on its own service,
-        status and duration. Newest or slowest first, once each. No other span of
-        their traces is read, so its cost doesn't depend on how big the traces are.
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
+    ) -> list[SpanRecord]:
+        """Spans in [start, end) by when they ended, each filtered on its own service, operation,
+        kind, status, duration, histogram bucket and weight. Newest or slowest first, ties on time
+        by (trace_id, span_id) descending, a retried batch's duplicate once. No other span of their
+        traces is read, so its cost doesn't depend on how big the traces are. ``now``: the caller's,
+        which the default range ends at and the retention horizon is measured back from: nothing
+        from before ``span_retention_horizon(now=now)`` is read. ``budget``: seconds the caller gives
+        the whole lookup (a drill-down's DRILL_SPANS_SECONDS), which then runs behind the SLI reads,
+        on less memory, and past it raises TelemetryQueryLimitError; None, the store's lookup limit.
+        """
+
+    @abstractmethod
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        """The stored spans ``find_spans`` would choose from (its order and limit aside), at most ``cap``
+        (1 to MAX_SPAN_COUNT): how many rows, a retried batch's duplicate included where the store keeps
+        one, and their weight. With ``by=STATUS``, split by status code (``traces.status_key``), from the
+        same rows. Over SPAN_COUNT_SECONDS it raises TelemetryQueryLimitError rather than return part of
+        a count that would look whole.
         """
 
     @abstractmethod

@@ -97,10 +97,34 @@ describe('formatMs', () => {
     const { formatMs } = await import('../format')
     expect(formatMs(1700)).toBe('1.7 s')
     expect(formatMs(999.7)).toBe('1 s')
-    expect(formatMs(12_400)).toBe('12 s')
+    expect(formatMs(12_400)).toBe('12.4 s')
     expect(formatMs(null)).toBe('—')
     expect(formatMs(undefined)).toBe('—')
     expect(formatMs(Number.NaN)).toBe('—')
+  })
+
+  it('keeps one decimal from 10 s to a minute, and drops a ".0"', async () => {
+    const { formatMs } = await import('../format')
+    expect(formatMs(10_683)).toBe('10.7 s')
+    expect(formatMs(10_501)).toBe('10.5 s')
+    expect(formatMs(59_949)).toBe('59.9 s')
+    // A whole number of seconds reads whole, so a threshold of 10 s still reads "10 s"
+    expect(formatMs(10_000)).toBe('10 s')
+    expect(formatMs(10_049)).toBe('10 s')
+    expect(formatMs(21_000)).toBe('21 s')
+  })
+
+  it('leaves under 10 s and from a minute as they were, where rounding meets them included', async () => {
+    const { formatMs } = await import('../format')
+    expect(formatMs(9_949)).toBe('9.9 s')
+    expect(formatMs(9_950)).toBe('10 s')
+    expect(formatMs(9_999)).toBe('10 s')
+    // Rounding up to a minute reads as a minute does: never "60.0 s"
+    expect(formatMs(59_950)).toBe('60 s')
+    expect(formatMs(59_960)).toBe('60 s')
+    expect(formatMs(60_000)).toBe('60 s')
+    expect(formatMs(75_400)).toBe('75 s')
+    expect(formatMs(125_600)).toBe('126 s')
   })
 })
 
@@ -129,6 +153,75 @@ describe('formatHours without a value', () => {
     expect(formatHours(undefined)).toBe('—')
     expect(formatHours(Number.NaN)).toBe('—')
     expect(formatHours(-2)).toBe('—')
+  })
+})
+
+// UX (R6 answers): an SLI is rounded once, from the raw counts, through one helper the drill-down and the SLO page share
+describe('formatSli', () => {
+  it('rounds the SLI once from its counts: F06’s 12,159 bad of 797,314 reads 98.48%, not the 98.47% of the API’s 0.98475 rounded again', async () => {
+    const { formatPercent, formatSli } = await import('../format')
+    expect(formatSli({ bad: 12_159, total: 797_314 })).toBe('98.48%')
+    // What the panel and the SLO page read before: the API's six places, rounded again in floating point
+    expect(formatPercent(0.98475)).toBe('98.47%')
+    expect(formatSli({ bad: 402, total: 1812 })).toBe('77.81%')
+    expect(formatSli({ bad: 41, total: 1800 })).toBe('97.72%')
+  })
+
+  it('rounds a half up, exactly, where rounding the counts’ fraction in floating point reads it down', async () => {
+    const { formatPercent, formatSli } = await import('../format')
+    // 3 bad of 4,000 is exactly 99.925%, and 63 of 160 exactly 60.625%: formatPercent of the fraction, rounded once in
+    // floating point, reads each half down
+    expect(formatSli({ bad: 3, total: 4000 })).toBe('99.93%')
+    expect(formatPercent(1 - 3 / 4000)).toBe('99.92%')
+    expect(formatSli({ bad: 63, total: 160 })).toBe('60.63%')
+    expect(formatPercent(1 - 63 / 160)).toBe('60.62%')
+    // 323 of 800 is exactly 59.625%, which reads 59.62% however it's rounded in floating point, Math.round included
+    expect(formatSli({ bad: 323, total: 800 })).toBe('59.63%')
+    expect(formatPercent(1 - 323 / 800)).toBe('59.62%')
+    expect((Math.round((1 - 323 / 800) * 10_000) / 100).toFixed(2)).toBe('59.62')
+    // Halves floating point happens to get right read the same: 1, 3 and 5 bad of 800, 99.875%, 99.625%, 99.375%
+    expect(formatSli({ bad: 1, total: 800 })).toBe('99.88%')
+    expect(formatSli({ bad: 3, total: 800 })).toBe('99.63%')
+    expect(formatSli({ bad: 5, total: 800 })).toBe('99.38%')
+    // 1 bad of 40: 97.5%, half way at one place; 1 of 8: 87.5%, at none
+    expect(formatSli({ bad: 1, total: 40 }, 1)).toBe('97.5%')
+    expect(formatSli({ bad: 1, total: 8 }, 0)).toBe('88%')
+    // A sampled count's fraction is counted exactly too: 0.5 bad of 400 is 99.875%
+    expect(formatSli({ bad: 0.5, total: 400 })).toBe('99.88%')
+    // 98.475055%, and 98.474974%: either side of the half, by a fraction of a request
+    expect(formatSli({ bad: 12_158.6, total: 797_314 })).toBe('98.48%')
+    expect(formatSli({ bad: 12_159.25, total: 797_314.5 })).toBe('98.47%')
+  })
+
+  it('near 100% and near 0%: never a perfect 100% or a clean 0% while some are bad and some good', async () => {
+    const { formatSli } = await import('../format')
+    // 99.995%, half way to 100%, and 99.9999%: some bad
+    expect(formatSli({ bad: 1, total: 20_000 })).toBe('>99.99%')
+    expect(formatSli({ bad: 1, total: 1_000_000 })).toBe('>99.99%')
+    // 99.99499995%: under the half
+    expect(formatSli({ bad: 1001, total: 20_000_000 })).toBe('99.99%')
+    expect(formatSli({ bad: 0, total: 1_000_000 })).toBe('100.00%')
+    expect(formatSli({ bad: 999_999, total: 1_000_000 })).toBe('<0.01%')
+    expect(formatSli({ bad: 1_000_000, total: 1_000_000 })).toBe('0.00%')
+    expect(formatSli({ bad: 1, total: 1000 }, 1)).toBe('99.9%')
+    expect(formatSli({ bad: 1, total: 100_000 }, 1)).toBe('>99.9%')
+  })
+
+  it('shows a dash with no requests', async () => {
+    const { formatSli } = await import('../format')
+    expect(formatSli({ bad: 0, total: 0, sli: null })).toBe('—')
+    expect(formatSli({ bad: 0, total: 0 })).toBe('—')
+    expect(formatSli({ bad: null, total: null, sli: null })).toBe('—')
+    expect(formatSli({})).toBe('—')
+  })
+
+  it('with no counts, as a budget measured before it kept them, reads the SLI the API gives', async () => {
+    const { formatSli } = await import('../format')
+    expect(formatSli({ bad: null, total: null, sli: 0.9867 })).toBe('98.67%')
+    expect(formatSli({ sli: 0.9947 })).toBe('99.47%')
+    expect(formatSli({ bad: Number.NaN, total: 100, sli: 0.99 })).toBe('99.00%')
+    // The counts, where there are any, over the SLI
+    expect(formatSli({ bad: 12_159, total: 797_314, sli: 0.98475 })).toBe('98.48%')
   })
 })
 

@@ -93,7 +93,8 @@ describe('SLO words', () => {
   })
 
   it('says a low-traffic budget is at risk, with what was counted, for both kinds', () => {
-    const low = budget({ status: 'at_risk', status_reason: 'low_traffic', low_traffic: true, sli: 0.9867, budget_remaining: 0, bad: 1.8, total: 150.2, allowed_bad: 1.502 })
+    // Counts that agree with the SLI, which is read from them (formatSli): 1.998 of 150.2 is 98.67%, and reads "2"
+    const low = budget({ status: 'at_risk', status_reason: 'low_traffic', low_traffic: true, sli: 0.9867, budget_remaining: 0, bad: 1.998, total: 150.2, allowed_bad: 1.502 })
     expect(statusDetail(latency, 'at_risk', low, NOW)).toBe('Too few requests to act on')
     expect(statusSentence(latency, 'at_risk', low, NOW)).toBe(
       "At risk: 98.67% of requests were under 300 ms over the 30-day window, below the 99% objective, but that's 2 slow requests in 150 requests. " +

@@ -81,9 +81,14 @@ vi.mock('@/hooks/useSlos', () => ({
 }))
 vi.mock('@/hooks/useTopology', () => ({ useTopology: () => ({ data: topology, isLoading: false, isError: false, refetch: vi.fn() }) }))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [{ id: 'd', service: 'checkout', version: 'v2.3.1', deployed_at: new Date(NOW - H).toISOString() }] }) }))
+// Each chart's read, by its metric: its points and the plan the server read them with; none, by default
+const { metricsReads, drawnOptions } = vi.hoisted(() => ({
+  metricsReads: {} as Record<string, { points: { timestamp: string; value: number }[]; meta: Record<string, unknown> | null }>,
+  drawnOptions: [] as unknown[],
+}))
 vi.mock('@/hooks/useMetrics', async importOriginal => ({
   ...(await importOriginal<typeof import('@/hooks/useMetrics')>()),
-  useRangeTimeseries: () => ({ data: [], isLoading: false }),
+  useRangeTimeseries: (_service: string, _operation: string, metric: string) => ({ data: metricsReads[metric] ?? { points: [], meta: null }, isLoading: false }),
 }))
 vi.mock('@/api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('@/api/client')>()
@@ -106,9 +111,16 @@ vi.mock('@/components/decisions', () => ({
   ),
 }))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
-vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
+// The charts draw nothing in jsdom: each option a chart is handed is noted, as ECharts would draw it
+vi.mock('echarts-for-react/lib/core', () => ({
+  default: ({ option }: { option: unknown }) => {
+    drawnOptions.push(option)
+    return null
+  },
+}))
 
 import { api } from '@/api/client'
+import { OFF_FACE } from '@/ui/Button'
 import { ServiceDetail } from '../ServiceDetail'
 import { ONE_ASK_THREE_WAYS, STORED_AS_THE_AGENTS } from './auditRows'
 
@@ -186,6 +198,8 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+  for (const metric of Object.keys(metricsReads)) delete metricsReads[metric]
+  drawnOptions.length = 0
   serviceResult = { data: checkout, isLoading: false, isError: false, refetch: vi.fn() }
   slosResult = { data: SLOS, isLoading: false, isError: false, refetch: vi.fn() }
   proposalsResult = { data: [{ id: 'p', status: 'pending', service_name: 'checkout' }], isLoading: false, isError: false }
@@ -293,6 +307,9 @@ describe('Service page', () => {
     expect(await screen.findByRole('button', { name: 'Loading…' })).toBe(button)
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveFocus()
+    // Button's fade for a button that's off (retake11b 1): on its face, so the ring focus draws stays whole
+    expect(button.className).not.toMatch(/opacity/)
+    expect(button.firstElementChild).toHaveClass(OFF_FACE)
     expect(saidIn()).toHaveTextContent(/^$/) // nothing read out until the rows are in
     await userEvent.click(button) // a second press while it loads asks for nothing more
     expect(auditCalls()).toHaveLength(2)
@@ -629,5 +646,100 @@ describe('Service page', () => {
     renderAt('/services/nope')
     expect(screen.getByText('Service not found')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'All services' })).toHaveAttribute('href', '/services')
+  })
+})
+
+// UX (R8 answers 5): on the service page too, each chart's now is when the server read its series, the meta's as_of, so
+// the dashed last segment, the tooltip's "in progress" and the hatch judge "still filling" by that one clock, the
+// browser's ahead of it or behind it. R8 judged them all by the browser's clock
+describe('Service page charts, one clock: the series’ as_of', () => {
+  const MIN = 60_000
+  /** When the server read the series: half a minute into a minute. */
+  const AS_OF = NOW + 30_000
+  const iso = (t: number) => new Date(t).toISOString()
+  type Drawn = { series: { name?: string; id?: string }[]; markArea?: unknown; tooltip: { formatter: (params: unknown[]) => string } }
+  /** The option last drawn for the chart whose first series is `name`. */
+  const drawn = (name: string) => [...drawnOptions].reverse().find(o => (o as Drawn).series?.[0]?.name === name) as Drawn & { series: { id?: string; markArea?: { data: { xAxis: number }[][] } }[] }
+  const hatched = (name: string) => (drawn(name).series[0]?.markArea?.data ?? []).map(([a, b]) => [a?.xAxis, b?.xAxis])
+  const dashed = (name: string) => drawn(name).series.some(s => s.id === 's0:partial')
+  const tipAt = (name: string, t: number) => drawn(name).tooltip.formatter([{ seriesId: 's0', seriesName: name, value: [t, 1], axisValue: t, color: '#000' }])
+
+  /**
+   * Every chart's series as the server read it at AS_OF over the browser's last hour (the browser's clock `clock`): a
+   * point each minute from the range's first to the last the server had, but for `missing` minutes.
+   */
+  function serve(clock: number, lastWithData: number, missing: number[], asOf = AS_OF) {
+    const first = Math.floor((clock - 60 * MIN) / MIN) * MIN
+    const points = []
+    for (let t = first; t <= lastWithData; t += MIN) if (!missing.includes(t)) points.push({ timestamp: iso(t), value: 2 })
+    const meta = { as_of: iso(asOf), from: iso(first), to: iso(Math.min(clock, asOf)), step_seconds: 60, resolution_seconds: 60, settle_seconds: 300, source: 'spans' }
+    for (const metric of ['throughput_rpm', 'error_rate', 'latency_p99_ms', 'latency_p50_ms']) metricsReads[metric] = { points, meta }
+  }
+  const CHARTS = ['Requests/min', 'Errors', 'P99']
+
+  it('the browser’s clock 10 minutes ahead: the minute the server read in still filling, dashed and in progress, and none after it hatched', () => {
+    const clock = AS_OF + 10 * MIN
+    vi.setSystemTime(clock)
+    const live = Math.floor(AS_OF / MIN) * MIN
+    const gap = live - 30 * MIN
+    serve(clock, live, [gap])
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) {
+      expect(dashed(chart)).toBe(true)
+      expect(tipAt(chart, live)).toContain('in progress')
+      // Only the closed gap: none of the minutes after the one filling up, which hadn't begun as the server read them
+      expect(hatched(chart)).toEqual([[gap, gap + MIN]])
+    }
+  })
+
+  it('the browser’s clock 10 minutes ahead, the minute the server read in with no point yet: not hatched, nor any after it', () => {
+    const clock = AS_OF + 10 * MIN
+    vi.setSystemTime(clock)
+    const live = Math.floor(AS_OF / MIN) * MIN
+    const gap = live - 30 * MIN
+    serve(clock, live, [gap, live])
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) {
+      expect(hatched(chart)).toEqual([[gap, gap + MIN]])
+      expect(dashed(chart)).toBe(false)
+    }
+  })
+
+  it('the browser’s clock 10 minutes behind: its last minute closed as the server read it, drawn solid, never in progress, hatched with no point', () => {
+    const clock = AS_OF - 10 * MIN
+    vi.setSystemTime(clock)
+    const last = Math.floor(clock / MIN) * MIN
+    const gap = last - 30 * MIN
+    // With a point in its last minute: solid, not in progress
+    serve(clock, last, [gap])
+    const { unmount } = renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) {
+      expect(dashed(chart)).toBe(false)
+      expect(tipAt(chart, last)).not.toContain('in progress')
+      expect(hatched(chart)).toEqual([[gap, gap + MIN]])
+    }
+    unmount()
+    // With none: hatched to the range's end, as any closed minute with no data
+    drawnOptions.length = 0
+    serve(clock, last, [gap, last])
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) expect(hatched(chart)).toEqual([[gap, gap + MIN], [last, clock]])
+  })
+
+  // UX (R8 answers 6): the platform's settle rule on this page too, SETTLE from each read's meta (settle_seconds). A
+  // minute with no data that closed within 5 minutes of as_of is settling, and not hatched; past that it is. The
+  // boundary is platform/drill.py's: as_of - its end < SETTLE is settling
+  it.each([
+    ['4:59', 4 * MIN + 59_000, false],
+    ['5:00', 5 * MIN, true],
+    ['5:01', 5 * MIN + 1000, true],
+  ] as const)('a minute with no data that closed %s before as_of: hatched only once it has settled; none after it', (_, after, settled) => {
+    vi.setSystemTime(AS_OF)
+    // Read as the server had no point for a minute that closed `after` before, or any after it
+    const empty = Math.floor((AS_OF - after) / MIN) * MIN - MIN
+    const asOf = empty + MIN + after
+    serve(AS_OF, empty - MIN, [], asOf)
+    renderAt('/services/checkout?from=now-1h&to=now')
+    for (const chart of CHARTS) expect(hatched(chart)).toEqual(settled ? [[empty, empty + MIN]] : [])
   })
 })

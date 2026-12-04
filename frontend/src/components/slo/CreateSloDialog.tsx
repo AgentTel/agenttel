@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useService, useServices } from '@/hooks/useServices'
-import { formatHours, formatObjective, formatPercent, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
+import { formatHours, formatObjective, formatSli, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, toastDone, toastFailed } from '@/ui'
 import { UnitInput } from './ModifyTargetDialog'
@@ -244,7 +244,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
             {formatObjective(1 - objective)} of requests to be slower.
             {preview &&
               (preview.has_data
-                ? ` Over ${previewSpan(preview, windowDays)}, ${formatPercent(preview.sli)} were under ${formatThreshold(value)}.${preview.warming_up_until ? ` Budget warnings start ${formatWhen(preview.warming_up_until)}.` : ''}`
+                ? ` Over ${previewSpan(preview, windowDays)}, ${formatSli(preview)} were under ${formatThreshold(value)}.${preview.warming_up_until ? ` Budget warnings start ${formatWhen(preview.warming_up_until)}.` : ''}`
                 : ` No requests in ${windowDays} days, so there is nothing to compare.`)}
           </p>
         )}

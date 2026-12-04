@@ -153,7 +153,8 @@ describe('TimeControl', () => {
     await userEvent.click(live)
     expect(live).not.toBeChecked()
     expect(trigger()).toHaveAccessibleName(/, paused$/)
-    expect(new URLSearchParams(search()!).get('from')).toMatch(/^2026-10-29T13:23:00/)
+    // An hour before now, as the URL writes it whatever this browser's time zone: "2026-10-29T13:23:00Z" in UTC
+    expect(new URLSearchParams(search()!).get('from')).toBe(new Date(2026, 9, 29, 13, 23).toISOString().replace('.000Z', 'Z'))
 
     await userEvent.click(live)
     expect(trigger()).toHaveAccessibleName('Time range: Last 1 hour, live')
