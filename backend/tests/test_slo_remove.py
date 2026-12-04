@@ -366,7 +366,13 @@ async def test_agents_asked_about_it_say_not_found(client):
 def test_nothing_reads_the_slos_table_past_the_repository():
     """So a new reader goes through the repository, whose reads leave removed SLOs out."""
     reads = re.compile(r"\b(?:FROM|JOIN)\s+slos\b")
-    allowed = {"agenttel_server/platform/storage/repositories/slos.py", "agenttel_server/platform/storage/repositories/approvals.py"}
+    allowed = {
+        "agenttel_server/platform/storage/repositories/slos.py",
+        "agenttel_server/platform/storage/repositories/approvals.py",
+        # The slo filter reads a service-wide SLO's operations' SLOs, removed ones too: an alert raised for one stays
+        # what the agent did then.
+        "agenttel_server/platform/storage/repositories/audit.py",
+    }
     found = set()
     for path in (BACKEND / "agenttel_server").rglob("*.py"):
         if reads.search(path.read_text()):

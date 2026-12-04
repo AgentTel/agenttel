@@ -150,8 +150,6 @@ async def test_slo_agent_e2e_full_cycle():
         # -- decide (mocked LLM) --
         llm_decision = {
             "submit_proposals": [0],
-            "skip_proposals": [],
-            "budget_alerts": [],
         }
         mock_llm2 = AsyncMock()
         mock_llm2.analyze = AsyncMock(return_value=_make_llm_response(llm_decision))
@@ -390,6 +388,9 @@ async def test_learn_persists_actions():
         assert isinstance(learning_ctx, str)
         # With proposals executed, the summary should mention proposals
         assert len(learning_ctx) > 0, "Learning context should have content after learn()"
+        # Saved for a person to decide on, not accepted: nothing is said about acceptance yet.
+        assert "none decided by a person yet" in learning_ctx
+        assert "acceptance" not in learning_ctx
 
     finally:
         agent.stop()
@@ -460,8 +461,6 @@ async def test_slo_run_cycle_e2e():
         ]
         llm_decision = {
             "submit_proposals": [0],
-            "skip_proposals": [],
-            "budget_alerts": [],
         }
 
         mock_llm = AsyncMock()

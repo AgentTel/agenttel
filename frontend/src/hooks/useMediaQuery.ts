@@ -1,11 +1,23 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 
-/** Whether the media query matches now, following its changes (a resize, or a phone turned on its side). */
+function matches(query: string): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches
+}
+
+/** Whether a media query matches now, following it as the window changes: "(min-width: 1024px)". */
 export function useMediaQuery(query: string): boolean {
-  const list = useMemo(() => window.matchMedia(query), [query])
-  const subscribe = useCallback((onChange: () => void) => {
-    list.addEventListener('change', onChange)
-    return () => list.removeEventListener('change', onChange)
-  }, [list])
-  return useSyncExternalStore(subscribe, () => list.matches)
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+      const list = window.matchMedia(query)
+      list.addEventListener?.('change', onChange)
+      return () => list.removeEventListener?.('change', onChange)
+    },
+    [query],
+  )
+  return useSyncExternalStore(
+    subscribe,
+    () => matches(query),
+    () => false,
+  )
 }

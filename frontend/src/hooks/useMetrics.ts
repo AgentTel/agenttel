@@ -2,8 +2,9 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 
 /**
- * A series over the top bar's range. The key holds the range's params (now-30d), so a
- * live range keeps one cache entry; each fetch asks for the instants as they are then.
+ * A series over the top bar's range: its points, and the plan they were read with (`meta`, its as_of the now the
+ * server read them as of, the chart's now). The key holds the range's params (now-30d), so a live range keeps one cache
+ * entry; each fetch asks for the instants as they are then.
  */
 export function useRangeTimeseries(
   service: string,
@@ -16,7 +17,7 @@ export function useRangeTimeseries(
   return useQuery({
     queryKey: ['metrics', 'range', service, operation, metric, range.from, range.to, resolution],
     queryFn: () =>
-      api.getTimeseries(service, operation, metric, range.start.toISOString(), range.end.toISOString(), resolution),
+      api.getChartTimeseries(service, operation, metric, range.start.toISOString(), range.end.toISOString(), resolution),
     enabled: !!service && !!metric && (options?.enabled ?? true),
     refetchInterval: 30_000,
   })

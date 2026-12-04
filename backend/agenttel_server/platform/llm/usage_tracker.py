@@ -3,8 +3,10 @@
 Uses a ContextVar to propagate the calling agent's ID without
 threading it through every function signature.
 
-Also tracks optimization metrics: cache hits, skipped cycles,
-heuristic fallbacks, and per-agent token budgets.
+Also tracks optimization metrics in process memory: cache hits, skipped
+cycles, heuristic fallbacks, and each agent's tokens per hour and day.
+check_budget() compares those with the LLM_BUDGET_* settings, but nothing
+calls it, so no token budget is enforced.
 """
 
 from __future__ import annotations

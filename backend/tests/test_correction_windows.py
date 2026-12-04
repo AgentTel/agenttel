@@ -162,6 +162,16 @@ async def test_the_audit_log_keeps_the_window(client, slo):
     assert "Removed a correction" in [item["action_label"] for item in rows]
 
 
+async def test_the_audit_row_of_an_added_window_names_its_slo_and_reason(client, slo):
+    """An SLO's drill-down shows it on that SLO's panel only (input_data.slo_id), and reads its reason after
+    the label: "Added a correction window: planned maintenance"."""
+    assert (await client.post(f"/api/slos/{slo.id}/correction-windows", json=_window(_ago(hours=3)))).status_code == 201
+
+    [entry] = (await storage.query_audit_entries(AuditQuery(action_type="correction_window_created"))).entries
+    assert (entry.input_data["slo_id"], entry.input_data["reason"]) == (slo.id, "planned maintenance")
+    assert (entry.service, action_label(entry.action_type)) == (slo.service_name, "Added a correction window")
+
+
 async def test_a_removal_is_saved_with_its_audit_row_or_not_at_all(client, slo, monkeypatch):
     """The audit row is all that's left of a hard delete: no row, no delete."""
     from agenttel_server.platform.storage.repositories.audit import AuditRepository

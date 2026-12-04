@@ -4,12 +4,17 @@ Timestamps are stored as ISO 8601 text in UTC, so they sort as text: every
 query orders by (timestamp, id), newest first unless it asks for oldest first,
 and pages continue after the last (timestamp, id) seen in that order (keyset
 pagination, stable when timestamps repeat).
+
+input_data and output_data are stored as JSON text that Postgres reads as jsonb, since the
+filters cast them: what it can't read is replaced on the way in (_stored_json).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -58,6 +63,38 @@ _LATENCY_WAIT = (
     f"(CASE WHEN action_type = '{LATENCY_WAIT_ACTION}'"
     f" THEN (input_data::jsonb -> '{LATENCY_WAIT_MARKER}') IS NOT NULL ELSE false END)"
 )
+# An entry names the SLOs in its input: input_data.slo_id when it's a string, and when input_data.slos
+# is a list, each of its slo_ids that is a string (a burn-rate alert lists every SLO it was raised for).
+# Anything else names none. The entry passes when it names the SLO (the parameter), or names none. The
+# input is read as JSON once a row: OFFSET 0 keeps the planner from reading it again at each use. Only
+# ->, ->> and jsonb_typeof read it, never jsonb's ? operator: every ? outside quotes is a placeholder
+# (connection._normalize_sql).
+_NAMED_SLOS = (
+    " FROM (SELECT input_data::jsonb AS input_json OFFSET 0) AS row_input,"
+    " LATERAL (SELECT input_json ->> 'slo_id' WHERE jsonb_typeof(input_json -> 'slo_id') = 'string'"
+    " UNION ALL SELECT listed ->> 'slo_id' FROM jsonb_array_elements("
+    "CASE WHEN jsonb_typeof(input_json -> 'slos') = 'array' THEN input_json -> 'slos' ELSE '[]'::jsonb END"
+    ") AS listed WHERE jsonb_typeof(listed -> 'slo_id') = 'string') AS named (slo_id))"
+)
+_NAMES_SLO_OR_NONE = "(SELECT COALESCE(bool_or(named.slo_id = ?), TRUE)" + _NAMED_SLOS
+# The SLOs on the operations of a service-wide SLO's service, in the tenant (the parameters: the SLO, the
+# tenant); none when the SLO is one operation's, or isn't the tenant's. Removed ones too: an alert raised
+# for one stays what the agent did then. Read once a query, ahead of the rows: inside the filter below,
+# Postgres costs it once a row, and a 7-day count past its JIT threshold took 0.5 s rather than 0.07 s.
+_WITH_OPERATION_SLOS = (
+    "WITH operation_slos AS MATERIALIZED (SELECT operation_slo.id FROM slos AS service_slo JOIN slos AS operation_slo"
+    " ON operation_slo.tenant_id = service_slo.tenant_id AND operation_slo.service_name = service_slo.service_name"
+    " WHERE service_slo.id = ? AND service_slo.tenant_id = ? AND COALESCE(service_slo.operation_name, '') = ''"
+    " AND COALESCE(operation_slo.operation_name, '') <> '') "
+)
+# A service-wide SLO's chart also lists its operations' burn-rate alerts: an entry passes as above, or
+# when it's a burn-rate alert that names one of _WITH_OPERATION_SLOS and isn't a person's decision.
+_NAMES_SLO_OR_NONE_OR_OPERATION_ALERT = (
+    "(SELECT COALESCE(bool_or(named.slo_id = ?), TRUE)"
+    " OR (action_type = 'burn_rate_alert'"
+    " AND COALESCE(bool_or(named.slo_id IN (SELECT id FROM operation_slos)), FALSE)"
+    f" AND NOT {_DECISION})" + _NAMED_SLOS
+)
 # How a page reads in each order: the tenant column's order on the recorded-only read, the
 # (timestamp, id) direction, and how a page continues after the last key. Oldest first reads the
 # same indexes, (tenant_id, timestamp DESC, id DESC), backwards: within a tenant that is
@@ -66,6 +103,9 @@ _PAGE_ORDER: dict[AuditOrder, tuple[str, str, str]] = {
     "newest": ("tenant_id", "DESC", "<"),
     "oldest": ("tenant_id DESC", "ASC", ">"),
 }
+# Half a surrogate pair, which Python's json writes as a \u escape and Postgres refuses as jsonb. A whole
+# pair held as two code points is written as the escapes of one character, which it reads.
+_HALF_SURROGATE_PAIR = re.compile("[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]")
 
 
 def _stored_time(value: datetime) -> str:
@@ -73,6 +113,60 @@ def _stored_time(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).isoformat()
+
+
+def _jsonb_text(text: str) -> str:
+    """Text as Postgres reads it in jsonb: a NUL dropped, half a surrogate pair as U+FFFD."""
+    return _HALF_SURROGATE_PAIR.sub("\ufffd", text.replace("\x00", ""))
+
+
+def _jsonb_key(key: object) -> object:
+    """A key as Postgres reads it in jsonb. A float key that isn't finite is the text json wrote for it,
+    which Postgres reads: only a value that isn't finite is null."""
+    if isinstance(key, str):
+        return _jsonb_text(key)
+    if isinstance(key, float) and not math.isfinite(key):
+        return "NaN" if math.isnan(key) else "Infinity" if key > 0 else "-Infinity"
+    return key
+
+
+def _jsonb_safe(value: object) -> object:
+    """``value`` with what Postgres can't read as jsonb replaced: a float value that isn't finite (NaN, an
+    infinity) is None, and a NUL is dropped and half a surrogate pair is U+FFFD, in keys too. All else is as
+    it was, a dict or list held twice or inside itself too, so json.dumps writes it, or refuses it, as before.
+
+    Walks with a stack: nesting json.dumps can write mustn't overflow this.
+    """
+    copies: dict[int, Any] = {}  # each dict's and list's copy, by the id of what it copies: made once
+    unfilled: list[Any] = []  # those whose copy is still empty
+
+    def copied(item: object) -> object:
+        if isinstance(item, str):
+            return _jsonb_text(item)
+        if isinstance(item, float):
+            return item if math.isfinite(item) else None
+        if not isinstance(item, (dict, list, tuple)):
+            return item
+        if id(item) not in copies:
+            copies[id(item)] = {} if isinstance(item, dict) else []
+            unfilled.append(item)
+        return copies[id(item)]
+
+    safe = copied(value)
+    while unfilled:
+        source = unfilled.pop()
+        if isinstance(source, dict):
+            for key, item in source.items():
+                copies[id(source)][_jsonb_key(key)] = copied(item)
+        else:
+            copies[id(source)].extend(copied(item) for item in source)
+    return safe
+
+
+def _stored_json(data: dict[str, object]) -> str:
+    """Data as the audit table stores it: JSON Postgres reads as jsonb, a value JSON has no type for written
+    as its str. A number that isn't finite and got past _jsonb_safe fails the write, not each read after."""
+    return json.dumps(_jsonb_safe(data), default=lambda other: _jsonb_text(str(other)), allow_nan=False)
 
 
 def _json_object(text: Any) -> dict[str, object]:
@@ -103,8 +197,8 @@ class AuditRepository:
                 entry.agent_id,
                 entry.action_type,
                 entry.description,
-                json.dumps(entry.input_data, default=str),
-                json.dumps(entry.output_data, default=str),
+                _stored_json(entry.input_data),
+                _stored_json(entry.output_data),
                 entry.status,
                 entry.duration_ms,
                 _stored_time(entry.timestamp),
@@ -157,6 +251,7 @@ class AuditRepository:
         offset: int = 0,
         after: tuple[str, str] | None = None,
     ) -> tuple[str, list[object]]:
+        with_, with_params = self._with(tenant_id, query)
         where, params = self._where(tenant_id, query)
         tenant_order, direction, continues = _PAGE_ORDER[query.order]
         order = f"timestamp {direction}, id {direction}"
@@ -172,10 +267,10 @@ class AuditRepository:
             where.append(f"(timestamp, id) {continues} (?, ?)")
             params.extend(after)
         sql = (
-            f"SELECT * FROM audit_entries WHERE {' AND '.join(where)} "
+            f"{with_}SELECT * FROM audit_entries WHERE {' AND '.join(where)} "
             f"ORDER BY {order} LIMIT ? OFFSET ?"
         )
-        return sql, [*params, limit + 1, offset]
+        return sql, [*with_params, *params, limit + 1, offset]
 
     async def count_audit_entries(
         self,
@@ -185,9 +280,11 @@ class AuditRepository:
         *,
         query: AuditQuery | None = None,
     ) -> int:
-        where, params = self._where(tenant_id, query or AuditQuery(agent_id=agent_id))
-        sql = f"SELECT COUNT(*) FROM audit_entries WHERE {' AND '.join(where)}"
-        async with db.execute(sql, params) as cur:
+        query = query or AuditQuery(agent_id=agent_id)
+        with_, with_params = self._with(tenant_id, query)
+        where, params = self._where(tenant_id, query)
+        sql = f"{with_}SELECT COUNT(*) FROM audit_entries WHERE {' AND '.join(where)}"
+        async with db.execute(sql, [*with_params, *params]) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
 
@@ -304,6 +401,14 @@ class AuditRepository:
             last_id = rows[-1]["id"]
 
     @staticmethod
+    def _with(tenant_id: str, query: AuditQuery) -> tuple[str, list[object]]:
+        """What the read of ``query`` starts with, and its parameters: the operations' SLOs its SLO filter
+        reads (_where), or nothing."""
+        if query.slo_id and query.operation_alerts:
+            return _WITH_OPERATION_SLOS, [query.slo_id, tenant_id]
+        return "", []
+
+    @staticmethod
     def _where(tenant_id: str, query: AuditQuery) -> tuple[list[str], list[object]]:
         where: list[str] = ["tenant_id = ?"]
         params: list[object] = [tenant_id]
@@ -318,6 +423,12 @@ class AuditRepository:
                 params.append(value)
         if query.actor_kind:
             where.append(_ACTOR_KIND[query.actor_kind])
+        if query.slo_id and query.operation_alerts:  # with _with's operation_slos
+            where.append(_NAMES_SLO_OR_NONE_OR_OPERATION_ALERT)
+            params.append(query.slo_id)
+        elif query.slo_id:
+            where.append(_NAMES_SLO_OR_NONE)
+            params.append(query.slo_id)
         if query.action_types:
             where.append("action_type = ANY(?::text[])")
             params.append(list(query.action_types))
