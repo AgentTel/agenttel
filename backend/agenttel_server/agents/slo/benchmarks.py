@@ -151,7 +151,9 @@ def heuristic_availability_target(
     At or below 99% normal availability the 99% floor would put the target at
     the baseline itself, burning budget at 1x by design. There the target is
     the baseline minus its headroom, rounded down to a readable 0.5-point step
-    (a 97.89% baseline proposes 97.5%), and never below 90%.
+    (a 97.89% baseline proposes 97.5%), and never below 90%. Above it the
+    target is rounded down to 4 places. Both are ``snap_availability_target``'s
+    steps, which every availability target the agent sets is on.
     """
     normal_error = baseline_error_rate if baseline_error_rate is not None else error_rate
     normal_error = max(0.0, normal_error)
@@ -165,25 +167,40 @@ def heuristic_availability_target(
 
     target = max(LOW_AVAILABILITY, with_headroom)
     ceiling = get_benchmark_for_tier(tier)["availability_target"]
-    target = min(target, normal_avail, ceiling)
     # The normal availability as it is: at 99.99%, 4 decimals is the difference between 50% of the
     # budget left and all of it. What shows it rounds it.
-    return round(target, 4), normal_avail
+    return snap_availability_target(min(target, normal_avail), ceiling), normal_avail
 
 
 # At or below this normal availability, targets are rounded down to readable steps.
 LOW_AVAILABILITY = 0.99
 AVAILABILITY_STEP = 0.005  # 0.5 percentage points: 97.5%, 98%, 98.5%
 AVAILABILITY_FLOOR = 0.90  # the lowest availability target an SLO accepts
+# The highest availability target to 4 places: anything higher is 100%, which leaves no budget.
+MAX_AVAILABILITY_TARGET = 0.9999
+_PLACE = 10_000  # targets are counted in 0.01-point units: 0.9961 is 9961
+_LOW_UNITS = round(LOW_AVAILABILITY * _PLACE)
+_STEP_UNITS = round(AVAILABILITY_STEP * _PLACE)
+
+
+def snap_availability_target(value: float, ceiling: float = MAX_AVAILABILITY_TARGET) -> float:
+    """The highest availability target on the agent's steps that is at most ``value`` and ``ceiling``:
+    over 99%, 4 places (99.61%); at or under it, a 0.5-point step (97.5%, 98%, 98.5%). Rounded down,
+    never up, so a target is never above what it's built from: a baseline less its headroom, or what
+    a sample supports. Every availability target the agent sets goes through it, so none is 98.71%."""
+    units = math.floor(round(min(value, ceiling) * _PLACE, 6))
+    if units <= _LOW_UNITS:
+        units -= units % _STEP_UNITS
+    return units / _PLACE
 
 
 def _readable_step_below(value: float, baseline: float) -> float:
-    """``value`` rounded down to a 0.5-point step, strictly under ``baseline``."""
-    steps = math.floor(round(value, 6) / AVAILABILITY_STEP + 1e-9)
-    target = steps * AVAILABILITY_STEP
+    """``value`` rounded down to a 0.5-point step, strictly under ``baseline``, never under 90%.
+    ``value`` is at most 99%, so ``snap_availability_target`` gives it a 0.5-point step."""
+    target = snap_availability_target(value)
     if target >= baseline:
-        target -= AVAILABILITY_STEP
-    return round(max(AVAILABILITY_FLOOR, target), 4)
+        target = snap_availability_target(target - AVAILABILITY_STEP)
+    return max(AVAILABILITY_FLOOR, target)
 
 
 def heuristic_latency_target(

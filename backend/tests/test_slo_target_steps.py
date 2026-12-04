@@ -1,0 +1,293 @@
+"""Every availability target the SLO agent sets is on its usual steps, and none is above what the
+operation's sample supports.
+
+The steps are ``heuristic_availability_target``'s: over 99%, 4 places (99.61%), under the tier's
+ceiling for a proposal; at or under 99%, a 0.5-point step (97.5%, 98%, 98.5%), never under 90%. One
+function rounds a target down onto them, ``snap_availability_target``, for every path that sets one:
+
+    the heuristics ──▶ a new card, and the hourly or daily re-check of a pending one
+    cap_to_sample  ──▶ an LLM's target over what the sample supports, lowered
+    sample_fields  ──▶ the highest target the sample supports, as the LLM is given it
+    _target_for_baseline ──▶ a suggested target when an SLO's normal error rate shifts
+
+Before it, the cap was 1 − U to 4 places: 96 failed of 10,000 requests support 98.711%, so an LLM's
+99% came down to 98.71%, off the steps. Now it's 98.5%. An LLM's own target at or under the cap is
+kept as it wrote it.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from ulid import ULID
+
+from agenttel_server.agents.slo import agent as slo_agent_module
+from agenttel_server.agents.slo.agent import SloAgent, _can_propose, _target_for_baseline
+from agenttel_server.agents.slo.benchmarks import (
+    AVAILABILITY_FLOOR,
+    get_benchmark_for_tier,
+    heuristic_availability_target,
+    snap_availability_target,
+)
+from agenttel_server.agents.slo.sample import cap_to_sample, error_rate_upper_bound, sample_fields
+from agenttel_server.data.storage import storage
+from agenttel_server.models.slo import SloProposal, SloType
+from agenttel_server.platform.llm.base import LLMResponse
+from tests.sli_traffic import OPERATION, SERVICE, seed_operation, write_traffic
+
+TIERS = ("critical", "standard", "background")
+REQUESTS = (60, 88, 182, 500, 700, 901, 1_000, 2_000, 4_000, 5_337, 10_000, 20_000, 72_000)
+FAILED_SHARES = (0.0, 0.0005, 0.0015, 0.003, 0.005, 0.0075, 0.0096, 0.0125, 0.016, 0.025, 0.04, 0.06, 0.09)
+LLM_TARGETS = (0.9, 0.95, 0.97, 0.98, 0.985, 0.9871, 0.99, 0.995, 0.999, 0.9995, 0.9999)
+
+
+def _on_the_grid(target: float) -> bool:
+    """Over 99%, a whole number of 0.01 points; at or under it, of 0.5 points."""
+    units = round(target * 10_000)
+    if abs(target * 10_000 - units) > 1e-6:
+        return False
+    return units > 9_900 or units % 50 == 0
+
+
+def _on_steps(target: float) -> bool:
+    """On the grid, and at least the 90% an SLO accepts."""
+    return _on_the_grid(target) and target >= AVAILABILITY_FLOOR
+
+
+def _operation(requests: float, failed: float, *, tier: str = "standard", name: str = "GET /products") -> dict:
+    """One operation as observe() reports it: the aggregator window's span count and error rate."""
+    return {
+        "service": "storefront", "operation": name, "tier": tier,
+        "error_rate": failed / requests, "latency_p99_ms": 120.0, "throughput_rpm": 156.0,
+        "computed_span_count": float(requests),
+    }
+
+
+def _llm_availability(target: float, operation: str = "GET /products") -> dict:
+    return {
+        "service": "storefront", "operation": operation, "type": "availability", "target": target,
+        "baseline": 1.0, "headroom_pct": 0.1, "reasoning": "From the LLM.", "confidence": 0.5,
+    }
+
+
+class _LLM:
+    """Answers with fixed proposals and keeps the data it was sent."""
+
+    def __init__(self, *proposals: dict) -> None:
+        self._content = json.dumps({"proposals": list(proposals)})
+        self.sent: dict | None = None
+
+    async def analyze(self, system_prompt, data, question, max_tokens=2048):
+        self.sent = data
+        return LLMResponse(content=self._content, model="fake", usage={})
+
+
+@pytest.fixture
+def heuristics_only(monkeypatch):
+    def no_llm(*args, **kwargs):
+        raise RuntimeError("no LLM in this test")
+
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", no_llm)
+
+
+async def _proposals(*entries: dict) -> list[dict]:
+    return (await SloAgent().reason({"services": list(entries), "budgets": []}))["proposals"]
+
+
+def _availability(proposals: list[dict]) -> list[dict]:
+    return [p for p in proposals if p["type"] == "availability"]
+
+
+# --- the snap ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("value", "snapped"), [
+    (0.98711, 0.985),  # what 96 failed of 10,000 support: 98.5%, never 98.71%
+    (0.9899, 0.985),
+    (0.99, 0.99),
+    (0.990004, 0.99),
+    (0.99357, 0.9935),
+    (0.996481, 0.9964),  # rounded down, not to the nearest
+    (0.975, 0.975),
+    (0.97499999999, 0.975),  # float noise isn't a step down
+    (0.97977, 0.975),
+    (0.99999, 0.9999),
+    (1.0, 0.9999),
+])
+def test_a_value_snaps_down_onto_the_steps(value, snapped):
+    assert snap_availability_target(value) == snapped
+
+
+def test_the_snap_holds_to_a_ceiling():
+    assert snap_availability_target(0.99995, get_benchmark_for_tier("standard")["availability_target"]) == 0.999
+    assert snap_availability_target(0.995, get_benchmark_for_tier("background")["availability_target"]) == 0.99
+
+
+# --- every path, over a grid -------------------------------------------------------------------------
+
+
+def _grid():
+    for tier in TIERS:
+        for requests in REQUESTS:
+            for share in FAILED_SHARES:
+                yield tier, requests, round(requests * share)
+
+
+def test_no_target_the_agent_sets_is_off_the_steps_or_over_what_the_sample_supports():
+    """Over (requests, failures, tier, LLM target): the heuristics' targets (a new card's, and a
+    re-check's, which reuses them), the cap on an LLM's, and the highest target the LLM is given are
+    on the steps and at most 1 − U; the heuristics' are under the tier's ceiling too. An LLM's own
+    target at or under the cap is kept."""
+    agent = SloAgent()
+    set_by_the_agent: list[float] = []
+    lowered = 0
+    for tier, requests, failed in _grid():
+        entry = _operation(requests, failed, tier=tier)
+        supported = 1.0 - error_rate_upper_bound(failed, requests)
+        where = f"{failed} failed of {requests:,}, {tier}"
+
+        for proposal in _availability(agent._heuristic_proposals([entry])):
+            target = proposal["target"]
+            set_by_the_agent.append(target)
+            assert _on_steps(target), f"{where}: heuristics {target}"
+            assert target <= supported, f"{where}: heuristics {target} over 1 - U {supported}"
+            assert target <= get_benchmark_for_tier(tier)["availability_target"], where
+
+        # Under 90% only where the LLM isn't asked: such a sample doesn't decide (sample_decides).
+        given = sample_fields(entry)["sample"]["max_availability"]
+        set_by_the_agent.append(given)
+        assert _on_the_grid(given), f"{where}: max_availability {given}"
+        assert given <= supported, where
+
+        if not _can_propose(entry, SloType.AVAILABILITY):
+            continue  # the LLM isn't asked for this one's availability
+        for llm_target in LLM_TARGETS:
+            [capped] = cap_to_sample([_llm_availability(llm_target)], {("storefront", "GET /products"): entry})
+            target = capped["target"]
+            assert target <= supported, f"{where}: LLM {llm_target} -> {target} over 1 - U {supported}"
+            if target != llm_target:
+                lowered += 1
+                set_by_the_agent.append(target)
+                assert _on_steps(target), f"{where}: LLM {llm_target} lowered to {target}"
+                assert "Lowered from" in capped["reasoning"]
+            else:
+                assert "Lowered" not in capped["reasoning"]
+
+    assert lowered > 100  # the cap was exercised, at or under 99% too
+    assert any(t <= 0.99 for t in set_by_the_agent) and any(t > 0.99 for t in set_by_the_agent)
+    assert 0.9871 not in set_by_the_agent
+
+
+@pytest.mark.parametrize("baseline", [0.0, 1e-6, 0.0001, 0.00043, 0.001, 0.0021, 0.0043, 0.005, 0.0071, 0.012, 0.02, 0.034, 0.05])
+def test_a_suggested_target_from_a_baseline_shift_is_on_the_steps(baseline):
+    """3x the new normal error rate: 0.43% gives 98.71%, which is 98.5% on the steps."""
+    target = _target_for_baseline("availability", baseline)
+
+    assert _on_steps(target)
+    assert target <= max(1 - 3 * baseline, AVAILABILITY_FLOOR)
+
+
+def test_a_suggested_target_is_rounded_down_onto_a_step():
+    assert _target_for_baseline("availability", 0.0043) == 0.985
+    assert _target_for_baseline("availability", 0.001) == 0.997
+    assert _target_for_baseline("availability", 0.0) == 0.9999
+    assert _target_for_baseline("availability", 0.05) == 0.9
+
+
+# --- 98.71% ------------------------------------------------------------------------------------------
+
+
+async def test_an_llms_target_over_a_sample_of_98_71_comes_down_to_98_5(monkeypatch):
+    """96 failed of 10,000 standard-tier requests support 98.711%, and are below 99.5%: the sample
+    decides it. The LLM is told 98.5% is the most, and its 99% comes down to 98.5%, not 98.71%."""
+    llm = _LLM(_llm_availability(0.99))
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
+
+    [proposal] = _availability(await _proposals(_operation(10_000, 96)))
+
+    assert 0.9871 <= 1 - error_rate_upper_bound(96, 10_000) < 0.9872
+    assert proposal["target"] == 0.985
+    assert proposal["reasoning"].endswith(
+        "Lowered from 99% to 98.5%, the most that 96 failed of 10,000 requests support at 95% confidence."
+    )
+    [asked] = llm.sent["operations"]
+    assert asked["sample"]["max_availability"] == 0.985
+
+
+async def test_the_heuristics_give_the_same_sample_98_5(heuristics_only):
+    [proposal] = _availability(await _proposals(_operation(10_000, 96)))
+
+    assert proposal["target"] == 0.985
+    assert "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step." in (
+        proposal["reasoning"]
+    )
+
+
+# --- the QA's numbers under the steps ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("requests", "failed", "tier", "target"), [
+    (182, 0, "standard", None),  # the QA's card: held, 1 - U is 97.56%
+    (5_337, 8, "standard", 0.9961),  # by the time it was accepted: 1 - U is 99.648%
+    (1_000, 16, "standard", None),  # held: 96.5% from the bound against 98% from the measured rate
+    (10_000, 160, "standard", 0.975),  # 1 - U is 97.98%, and the measured rate's target 98%
+    (700, 0, "standard", None),  # held: a clean standard sample decides at 901
+    (700, 0, "background", 0.99),  # the background ceiling
+])
+async def test_the_qas_numbers_under_the_steps(heuristics_only, requests, failed, tier, target):
+    proposals = _availability(await _proposals(_operation(requests, failed, tier=tier)))
+
+    assert [p["target"] for p in proposals] == ([] if target is None else [target])
+
+
+async def test_an_llms_999_on_700_clean_requests_comes_down_to_what_they_support(monkeypatch):
+    """0 failed of 700 support 99.357%: over 99%, so the cap is that to 4 places. A background-tier
+    operation's sample decides at 88 requests, so the LLM is asked."""
+    llm = _LLM(_llm_availability(0.999))
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
+
+    [proposal] = _availability(await _proposals(_operation(700, 0, tier="background")))
+
+    assert proposal["target"] == 0.9935
+    assert proposal["reasoning"].endswith(
+        "Lowered from 99.9% to 99.35%, the most that 0 failed of 700 requests support at 95% confidence."
+    )
+
+
+# --- the re-check ------------------------------------------------------------------------------------
+
+
+async def test_a_recheck_lowers_a_card_onto_a_step(heuristic_slo_agent, memory_telemetry_store):
+    """A pending 99% on a first day whose requests so far, 96 failed of 10,000, support 98.71%: the
+    hourly re-check brings it to 98.5%."""
+    await seed_operation(history=False)
+    await write_traffic(
+        memory_telemetry_store, SERVICE, OPERATION, requests=10_000, errors=96,
+        at=datetime.now(timezone.utc) - timedelta(minutes=30),
+    )
+    card = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=SloType.AVAILABILITY, proposed_target=0.99, reasoning="Made from the first requests.",
+        observed_baseline=1.0, headroom_pct=0.1, created_at=datetime.now(timezone.utc) - timedelta(minutes=61),
+        provisional=True, data_hours=0.5,
+    )
+    await storage.save_slo_proposal(card)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(card.id)
+    assert stored.rechecked_at is not None
+    assert stored.proposed_target == 0.985
+    assert "96 failed of 10,000 requests" in stored.reasoning
+
+
+def test_the_heuristics_round_down_over_99_percent():
+    """A baseline's target over 99% rounds down to 4 places, so it's never over the normal less its
+    headroom: 0.05% failing, with a critical tier's 7.5% headroom, is 99.946%, which gives 99.94%
+    (to the nearest it was 99.95%)."""
+    target, normal = heuristic_availability_target(0.0, 0.0005, 0.0, "critical")
+
+    assert target == 0.9994
+    assert target <= normal

@@ -18,7 +18,7 @@ and each action's line in the activity on Home and on the service page says the 
                │                                   fell to an average of 0.10% over the last 7 days, from 0.50% the
                │                                   7 days before.
                └─ the target may not hold ───────▶ POST /pay on checkout may not hold its availability target
-                                                   Suggested target: 98.8% in place of 99%. Its hourly error rate
+                                                   Suggested target: 98.5% in place of 99%. Its hourly error rate
                                                    rose to an average of … Its target allows 1%.
                   their line in the activity ────▶ Suggested 99.7% in place of 99.5% for POST /pay availability.
 
@@ -1268,14 +1268,14 @@ async def test_a_tighter_latency_target_names_the_p99_behind_it(client, heuristi
 
 async def test_an_availability_warning_says_what_its_target_allows(client, heuristic_slo_agent, memory_telemetry_store):
     """The hourly error rate rose from 0.25% to 0.40% under a 99% target, which allows 1%: the warning says both,
-    so an SLO still met reads as met."""
+    so an SLO still met reads as met. 3 times the new rate leaves 98.8%, which is 98.5% on the agent's steps."""
     actions = await _week_on_week(
         heuristic_slo_agent, memory_telemetry_store, SloType.AVAILABILITY, 0.99,
         before={"error_rate": 0.0025}, after={"error_rate": 0.004},
     )
 
     body = (
-        "Suggested target: 98.8% in place of 99%. "
+        "Suggested target: 98.5% in place of 99%. "
         "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
         "Its target allows 1%."
     )
@@ -1283,7 +1283,7 @@ async def test_an_availability_warning_says_what_its_target_allows(client, heuri
     # The warning keeps the words it was sent with, for the SLO page's note
     [rec] = heuristic_slo_agent.memory.get("recommendations")
     assert (rec["title"], rec["body"]) == (AT_RISK, body)
-    line = "Suggested 98.8% in place of 99% for POST /pay availability."
+    line = "Suggested 98.5% in place of 99% for POST /pay availability."
     assert await _home_and_service_page(client, "slo_risk_warning") == ([(WARNED, line)], [(WARNED, line)])
     action = _made(actions, "slo_risk_warning")
     assert action.result == "SLO risk warning for POST /pay on checkout: baseline degraded 60.0%"
@@ -1330,7 +1330,7 @@ async def test_a_p99_over_a_second_reads_in_seconds_as_the_services_page_shows_i
 
 
 @pytest.mark.parametrize(("target", "before", "after", "body"), [
-    (0.99, 0.0025, 0.004, "Suggested target: 98.8% in place of 99%. "
+    (0.99, 0.0025, 0.004, "Suggested target: 98.5% in place of 99%. "
                           "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
                           "Its target allows 1%."),
     (0.995, 0.0015, 0.002, "Suggested target: 99.4% in place of 99.5%. "
@@ -1416,10 +1416,10 @@ async def test_a_suggestion_decided_without_its_means_reads_them_to_6_places(heu
     ),
     (
         0.99, 0.0025, 0.004, "slo_risk_warning", "checkout may not hold its availability target",
-        "Suggested target: 98.8% in place of 99%. "
+        "Suggested target: 98.5% in place of 99%. "
         "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
         "Its target allows 1%.",
-        (WARNED, "Suggested 98.8% in place of 99% for checkout availability."),
+        (WARNED, "Suggested 98.5% in place of 99% for checkout availability."),
         "SLO risk warning for  on checkout: baseline degraded 60.0%",  # its result keeps its words, the gap too
     ),
 ], ids=["tighter", "at risk"])
@@ -1561,7 +1561,7 @@ async def test_a_recommendation_and_a_warning_stay_in_the_bell_and_their_events_
         }),
         ("slo_risk_warning", {
             "slo_id": pay.id, "service": SERVICE, "operation": OPERATION, "slo_type": "availability",
-            "current_target": 0.99, "suggested_target": 0.988, "change_pct": 60.0,
+            "current_target": 0.99, "suggested_target": 0.985, "change_pct": 60.0,
         }),
     ]
 

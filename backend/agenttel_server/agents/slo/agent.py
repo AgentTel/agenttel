@@ -25,6 +25,7 @@ from agenttel_server.agents.slo.baselines import (
     exclude_incident_windows,
 )
 from agenttel_server.agents.slo.benchmarks import (
+    AVAILABILITY_FLOOR,
     LOW_AVAILABILITY,
     compare_target_to_industry,
     get_benchmark_for_tier,
@@ -32,6 +33,7 @@ from agenttel_server.agents.slo.benchmarks import (
     heuristic_latency_target,
     latency_target_ms,
     nines_label,
+    snap_availability_target,
 )
 from agenttel_server.agents.slo.correlation import correlate_incidents_with_budgets
 from agenttel_server.agents.slo.formatting import (
@@ -164,9 +166,10 @@ _SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
     """The target a baseline supports with proposal headroom: availability
     allows 3x the baseline error rate (kept within 90 % to 99.99 %: to 4 places anything
-    higher is 100 %, which no target can be), latency 1.35x the baseline p99."""
+    higher is 100 %, which no target can be), on the agent's steps and rounded down
+    (``snap_availability_target``), latency 1.35x the baseline p99."""
     if slo_type == "availability":
-        return min(round(max(1.0 - baseline * 3, 0.9), 4), 0.9999)
+        return snap_availability_target(max(1.0 - baseline * 3, AVAILABILITY_FLOOR))
     return latency_target_ms(baseline * 1.35)
 
 

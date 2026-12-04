@@ -63,8 +63,9 @@ _LLM_648 = {
 # What the sketch pipeline would have: 100 ms now, and enough spans in 5 minutes to propose.
 _CURRENT = {"computed_latency_p99_ms": 100.0, "computed_span_count": 6000.0}
 # The heuristics' availability target from 1,000 clean requests a reading, by readings: what that many
-# support at 95%. Fewer than 5 readings decide nothing for a critical-tier operation.
-_AVAILABILITY_FROM = {5: 0.999, 6: 0.9992}
+# support at 95%, less headroom, rounded down to 4 places (6,000 give 99.919%). Fewer than 5 readings
+# decide nothing for a critical-tier operation.
+_AVAILABILITY_FROM = {5: 0.999, 6: 0.9991}
 
 
 def _leaves_nothing(readings: int) -> str:

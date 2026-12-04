@@ -30,7 +30,8 @@ An availability target with no baseline error rate rests on the store's own samp
     U, L = 95% upper and lower bounds on its error rate that hold however often the growing sample is
        │   read (a confidence sequence, ``error_rate_upper_bound``; 0 failures: U about 4.5/n)
        ├─▶ the heuristics build the target from U, not from the point estimate
-       ├─▶ every availability proposal, an LLM's too, is capped at 1 − U (``cap_to_sample``)
+       ├─▶ every availability proposal, an LLM's too, is capped at the highest target on the agent's
+       │   steps at or under 1 − U (``supported_availability``, ``cap_to_sample``)
        └─▶ no new proposal until the sample decides it (``sample_decides``):
              1 − U at or above the tier's lowest typical target (99.9% critical, 99.5% standard,
                95% background): the operation meets it
@@ -73,7 +74,11 @@ import re
 from collections.abc import Mapping
 from functools import lru_cache
 
-from agenttel_server.agents.slo.benchmarks import AVAILABILITY_STEP, heuristic_availability_target
+from agenttel_server.agents.slo.benchmarks import (
+    AVAILABILITY_STEP,
+    heuristic_availability_target,
+    snap_availability_target,
+)
 from agenttel_server.config import settings
 from agenttel_server.models.service import service_tier
 from agenttel_server.models.slo import format_objective
@@ -276,14 +281,19 @@ def tier_floor(tier: str) -> float:
 
 
 def supported_availability(entry: Mapping[str, object]) -> float | None:
-    """The highest availability target the operation's sample supports at SAMPLE_CONFIDENCE, to 4
-    places and rounded down; None when its target doesn't rest on a sample (a baseline) or there's
-    nothing counted."""
+    """The highest availability target the operation's sample supports at SAMPLE_CONFIDENCE, on the
+    agent's steps and rounded down (``snap_availability_target``: 4 places over 99%, a 0.5-point step
+    at or under it, so 1 − U of 98.71% gives 98.5%); None when its target doesn't rest on a sample (a
+    baseline) or there's nothing counted."""
     sample = availability_sample(entry)
     if sample is None:
         return None
     requests, failed = sample
-    return _down_to_4_places(1.0 - error_rate_upper_bound(failed, requests))
+    return _supported(failed, requests)
+
+
+def _supported(failed: float, requests: float) -> float:
+    return snap_availability_target(1.0 - error_rate_upper_bound(failed, requests))
 
 
 def sample_decides(entry: Mapping[str, object]) -> bool:
@@ -315,7 +325,7 @@ def _measured_to_a_step(failed: float, requests: float, tier: str) -> bool:
     has had. 16 failed of 1,000 (98.4% measured): 96.5% against 98%, so not yet."""
     by_bound = min(
         heuristic_availability_target(error_rate_upper_bound(failed, requests), None, 0.0, tier)[0],
-        _down_to_4_places(1.0 - error_rate_upper_bound(failed, requests)),
+        _supported(failed, requests),
     )
     by_rate = heuristic_availability_target(failed / requests, None, 0.0, tier)[0]
     return by_bound >= by_rate - AVAILABILITY_STEP - 1e-9
@@ -323,14 +333,13 @@ def _measured_to_a_step(failed: float, requests: float, tier: str) -> bool:
 
 def sample_fields(entry: Mapping[str, object]) -> dict[str, object]:
     """What the LLM is given of an availability target's sample: requests, failed, and the highest
-    target they support. Nothing with a baseline."""
+    target on the agent's steps they support. Nothing with a baseline."""
     sample = availability_sample(entry)
     if sample is None:
         return {}
     requests, failed = sample
     return {"sample": {
-        "requests": round(requests, 2), "failed": round(failed, 2),
-        "max_availability": _down_to_4_places(1.0 - error_rate_upper_bound(failed, requests)),
+        "requests": round(requests, 2), "failed": round(failed, 2), "max_availability": _supported(failed, requests),
     }}
 
 
@@ -349,9 +358,10 @@ def cap_to_sample(
 ) -> list[dict[str, object]]:
     """Availability targets no higher than the operation's sample supports (``supported_availability``),
     whoever wrote them: applied to every proposal, as ``cap_provisional`` is, so it holds when a model
-    ignores the prompt. A lowered one says so and from what; its headroom is from the baseline it
-    states, and an industry comparison about the old target goes. A target over 1 isn't one: it
-    stays, for Accept to refuse."""
+    ignores the prompt. A lowered one is on the agent's steps, and says so and from what; its headroom
+    is from the baseline it states, and an industry comparison about the old target goes. A target
+    over 1 isn't one: it stays, for Accept to refuse. One at or under the cap is the LLM's own, as it
+    wrote it."""
     capped: list[dict[str, object]] = []
     for proposal in proposals:
         entry = entries.get((proposal.get("service"), proposal.get("operation")))
@@ -386,11 +396,6 @@ def bound_words(entry: Mapping[str, object]) -> str:
     return (
         f"{sample_words(entry)}: at {SAMPLE_CONFIDENCE:.0%} confidence the error rate is at most {bound:.2f}%"
     )
-
-
-def _down_to_4_places(value: float) -> float:
-    """``value`` to 4 places, never above it: 0.995729 is 0.9957."""
-    return math.floor(round(value * 10_000, 6)) / 10_000
 
 
 def _beta_fraction(a: float, b: float, x: float) -> float:
