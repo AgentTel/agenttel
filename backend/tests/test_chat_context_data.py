@@ -227,3 +227,24 @@ async def test_another_tenants_decisions_never_reach_the_chat(ask, client: Async
         assert _section(context, "PENDING APPROVALS:") == []
         for theirs_text in ("their-service", "/theirs", "Their freeze"):
             assert theirs_text not in context
+
+
+async def test_an_operations_error_rate_is_written_as_a_percent(ask):
+    """error_rate is a fraction: 0.002 of requests failing is 0.200 %, which the context wrote as 0.002 %.
+    The prompt is otherwise the one it was."""
+    await storage.save_service(Service(name="checkout", tier="critical"))
+    await storage.save_operation(Operation(
+        name="POST /pay", service_name="checkout", latency_p50_ms=45.0, latency_p99_ms=180.0, error_rate=0.002, throughput_rpm=120.0,
+    ))
+    question = "How is the latency of checkout?"
+
+    prompt = await ask(question)
+
+    context, _, _ = await chat_module._gather_context(question)
+    assert prompt == (
+        f"User question: {question}\n\nCurrent platform data:\n{context}\n\n"
+        "Answer the user's question based on the data above. If the data doesn't contain\n"
+        "enough information, say what's missing and suggest what the user should do\n"
+        '(e.g. "seed demo data", "start the SLO agent").'
+    )
+    assert _section(context, "OPERATIONS (checkout):") == ["  POST /pay: p50=45ms, p99=180ms, err=0.200%, rpm=120"]

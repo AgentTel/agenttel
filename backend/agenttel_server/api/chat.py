@@ -183,7 +183,8 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
                     op_lines.append(
                         f"  {op.name}: p50={_ms(operation_figure(op, 'latency_p50_ms'))}, "
                         f"p99={_ms(operation_figure(op, 'latency_p99_ms'))}, "
-                        f"err={op.error_rate:.3f}%, rpm={op.throughput_rpm:.0f}"
+                        # error_rate is a fraction: 0.002 is 0.200%
+                        f"err={op.error_rate * 100:.3f}%, rpm={op.throughput_rpm:.0f}"
                     )
                 context_parts.append(f"OPERATIONS ({svc.name}):\n" + "\n".join(op_lines))
                 sources.append("operations")
