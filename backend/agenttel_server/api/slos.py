@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
@@ -16,8 +16,11 @@ from agenttel_server.agents.memory import memory_for
 from agenttel_server.agents.slo.budget import compute_composite_budget, compute_status_history
 from agenttel_server.agents.slo.handlers import forget_removed_slos
 from agenttel_server.api.schemas import (
+    SloBadRequestsEnvelope,
+    SloBreakdownEnvelope,
     SloBudgetEnvelope,
     SloBudgetHistoryEnvelope,
+    SloBudgetStepEnvelope,
     SloDetailEnvelope,
     SloListResponse,
     SloPreviewEnvelope,
@@ -45,10 +48,16 @@ from agenttel_server.models.slo import (
     SloTargetUpdate,
     SloType,
 )
-from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.models.telemetry_store import OperationKey, SpanOrder
 from agenttel_server.platform.approval import FREEZE_CLOSED_SLO_CHANGED, close_freeze_requests
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
+from agenttel_server.platform.drill import REQUEST_PAGE, more_listed, parse_pin, parse_point
+from agenttel_server.platform.slo.charts import (
+    budget_history,
+    budget_step,
+    chart_series,
+    chart_step,
+)
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
     check_definition,
@@ -56,6 +65,7 @@ from agenttel_server.platform.slo.definition import (
     check_window,
     with_definition,
 )
+from agenttel_server.platform.slo.drill import slo_bad_requests, slo_breakdown
 from agenttel_server.platform.slo.measure import SloStatus, measure_slos
 from agenttel_server.platform.slo.proposals import (
     enough_to_judge,
@@ -81,7 +91,12 @@ from agenttel_server.platform.telemetry_store import (
     TelemetryStoreUnavailableError,
 )
 from agenttel_server.platform.telemetry_store.series import HOUR
-from agenttel_server.platform.time_range import TimeRange, TimeRangeError, parse_time_range
+from agenttel_server.platform.time_range import (
+    TimeRange,
+    TimeRangeError,
+    parse_time,
+    parse_time_range,
+)
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -443,6 +458,21 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
     return {"data": _preview_of(slo, status).model_dump(), "error": None}
 
 
+async def _missing(slo_id: str) -> JSONResponse:
+    """The 404 for an SLO id that isn't live. A removed SLO says when and by whom beside ``detail``,
+    so an old link can say so; an unknown id, another tenant's included, is a plain 404."""
+    removed = await storage.get_removed_slo(slo_id)
+    if removed is not None:
+        return JSONResponse(status_code=404, content={
+            "detail": f"SLO {removed.name} was removed",
+            "removed_at": removed.removed_at.isoformat(),
+            "removed_by": removed.removed_by,
+            "name": removed.name,
+            "statement": removed.statement,
+        })
+    raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+
 @router.get(
     "/{slo_id}/budget",
     response_model=SloBudgetEnvelope,
@@ -473,16 +503,7 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
 async def get_budget(slo_id: str) -> dict | JSONResponse:
     slo = await storage.get_slo(slo_id)
     if slo is None:
-        removed = await storage.get_removed_slo(slo_id)
-        if removed is not None:
-            return JSONResponse(status_code=404, content={
-                "detail": f"SLO {removed.name} was removed",
-                "removed_at": removed.removed_at.isoformat(),
-                "removed_by": removed.removed_by,
-                "name": removed.name,
-                "statement": removed.statement,
-            })
-        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+        return await _missing(slo_id)
 
     budget = await storage.get_slo_budget(slo_id)
     return {
@@ -979,7 +1000,13 @@ async def list_proposals(
     "the range: buckets before it are deleted history, not hours without requests. `sli` is the "
     "share of good requests and `burn_rate` the bad ratio over the allowed ratio, for both kinds; "
     "`p99_ms` is there to read and decides nothing. Correction windows "
-    "stay in: this is what the service did. One telemetry read. 503 when the telemetry store "
+    "stay in: this is what the service did. `as_of`, `step_seconds` and `resolution_seconds` "
+    "are the plan the read made (the now it planned against, and 60 or 3600 for the store's "
+    "resolution): a drill-down sends them back with the selected buckets' from and to, and "
+    "counts what these buckets counted. `settle_seconds` is how long a closed bucket can still "
+    "take late spans (300): one that closed less than that before `as_of` is settling, as a "
+    "drill-down on it says. `slo_updated_at` is when the SLO was last saved, as "
+    "this read saw it. One telemetry read. 503 when the telemetry store "
     "can't answer, 422 when it refuses the read as too costly.",
     responses={
         422: {"description": "The range is bad, or too costly for the telemetry store"},
@@ -1011,7 +1038,9 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     "held, as the last point is; a null with `partial` true is history running out, not a quiet "
     "window. Under an hour missing isn't cut short: a store starts at a whole hour. When today's "
     "window is cut short `covered_from` is that budget's own. Points read the telemetry whenever "
-    "the SLO was created, as the budget does. 422 for a saved SLO whose window_days can't be read "
+    "the SLO was created, as the budget does. `as_of` is the now the points were read against "
+    "(the last point's `at`) and `resolution_seconds` the store's resolution: a drill-down on the "
+    "point at `at` sends them back with from `at` − step and to `at`. 422 for a saved SLO whose window_days can't be read "
     "(PATCH can repair it), or when the telemetry store refuses the read as too costly. 503 when "
     "it can't answer.",
     responses={
@@ -1023,16 +1052,199 @@ async def get_slo_budget_history(slo_id: str) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
-    if slo_window(slo) is None:
-        raise HTTPException(
-            status_code=422,
-            detail=f"This SLO's window_days ({slo.window_days}) can't be read: set one of 7, 28, 30, 90 with PATCH",
-        )
+    _check_readable_window(slo)
     try:
         history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
     return {"data": history.model_dump(), "error": None}
+
+
+def _check_readable_window(slo: SloDefinition) -> None:
+    """422 for a saved SLO whose window_days no budget can be read over."""
+    if slo_window(slo) is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"This SLO's window_days ({slo.window_days}) can't be read: set one of 7, 28, 30, 90 with PATCH",
+        )
+
+
+# ── Drill-down: a selection of a chart's bars ──
+
+
+@router.get(
+    "/{slo_id}/breakdown",
+    response_model=SloBreakdownEnvelope,
+    summary="Break down a selection of an SLO chart's bars",
+    description="What the selected bars of an SLO chart counted, and how it splits, from one read of the "
+    "chart's rollups planned as the chart's was. The query is the pin, taken from the chart's response: "
+    "`from` (the first selected bucket's start), `to` (the last one's end, never past the chart's `to`), "
+    "`step` and `resolution` (the chart's `step_seconds` and `resolution_seconds`) and `as_of`. "
+    "`figures` are the selected bars added up: for one bucket every field of that bucket, `p99_ms` from "
+    "the merged histogram. `by_time` has at most 60 bars that add up to them, `bar_seconds` wide: a "
+    "minute, 5 or 15 minutes, an hour, 6 hours, a day or whole days, the smallest no finer than the "
+    "chart's resolution that keeps them to 60, or on a step that isn't one of those a wider one where a "
+    "breakdown couldn't read the cells finer bars need. `anchored` is `epoch` when that width divides "
+    "the chart's step, one bar a cell, and `from` otherwise (a drag of more than 60 buckets, or such a "
+    "step), whose bars start at the selection's start, the last one shorter; on such a step a bar can "
+    "cut through the chart's buckets. `group_by` says how the bad requests are grouped: `operation` for a whole "
+    "service's availability SLO (`operations`: the top 50 by bad, the rest in `others`, adding up to "
+    "the figures; an operation the SLO doesn't count is 0), `duration` for a latency SLO (`durations`: "
+    "the slow requests by band, round labels, counts cut at the histogram edges above them), `status` "
+    "for an operation's availability SLO, which GET /bad-requests gives from the stored traces. With "
+    "nothing bad, `operations.rows` and `durations` are empty. `in_progress`: the last bucket was still "
+    "filling at `as_of`, so the figures are so far: the cell holding `as_of` is counted from the stored "
+    "traces that ended in it by then, by the list's rule, in the figures and `by_time` alike, while "
+    "`operations` and `durations` are the rollups' as read, which can count past it; `settling`: it "
+    "closed under 5 minutes before. `traces` says which stored traces a request list can still read (from `held_from`) "
+    "and, in `cut_by`, why it starts after where the bars began: `kept`, raw retention (`kept_days`, null "
+    "while no spans are deleted), or `reach`, the `reach_days` (7) one list reads back; null when neither. "
+    "`activity_from` is where the audit log starts when that's after `from`. `slo_updated_at`: when the "
+    "SLO was last saved, as this read saw it. 404 for an unknown SLO (a removed one adds `removed_at`); "
+    "422 for a pin no chart sent or one planned over an hour ago (\"the chart is out of date\": load it "
+    "again), or when the telemetry store refuses the read as too costly; 429 with Retry-After, on a bucket "
+    "still filling, when the tenant's reads of stored traces are all taken; 503 when it can't answer.",
+    responses={
+        404: {"description": "No such SLO"},
+        422: {"description": "A pin no chart sent, a chart out of date, or a read too costly for the telemetry store"},
+        429: {"description": "A bucket still filling, with the tenant's reads of stored traces all taken; try again after Retry-After"},
+        503: {"description": "Telemetry store unavailable"},
+    },
+)
+async def get_slo_breakdown(
+    slo_id: str,
+    from_: str = Query(..., alias="from", description="The first selected bucket's start, as the chart gave it"),
+    to: str = Query(..., description="The last selected bucket's end: its start + step, never past the chart's to"),
+    step: int = Query(..., description="The chart's step_seconds"),
+    resolution: int = Query(..., description="The chart's resolution_seconds: 60 or 3600"),
+    as_of: str = Query(..., description="The chart's as_of, as it gave it"),
+) -> dict | JSONResponse:
+    now = datetime.now(timezone.utc)
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        return await _missing(slo_id)
+    pin = parse_pin(from_, to, step, resolution, as_of, now=now)
+    breakdown = await slo_breakdown(get_tenant_id(), slo, pin, now=now)
+    return {
+        "data": breakdown.model_dump(by_alias=True),
+        "error": None,
+        "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
+    }
+
+
+@router.get(
+    "/{slo_id}/bad-requests",
+    response_model=SloBadRequestsEnvelope,
+    summary="List the stored requests behind a selection of an SLO chart's bars",
+    description="The requests the selected bars count against the SLO, from the stored traces: failed ones "
+    "newest first on an availability SLO, slow ones slowest first on a latency SLO (`order` to choose), "
+    "`limit` of them, 20, 40, 60, 80 or 100. The query is the pin, as GET /breakdown takes it. Spans are "
+    "chosen by the bars' own rule: entry spans where the SLI counts only those, a latency SLO's slow ones "
+    "over the top of its threshold's histogram bucket, from where the bars began counting, and in a "
+    "bucket still filling only those that ended by `as_of`. `matched` is "
+    "what the bars count of them, read again for the coverage check, the cell holding `as_of` of a bucket "
+    "still filling counted to `as_of` as the breakdown counts it: the panel's \"of N\" is the "
+    "breakdown's `figures.bad`. `stored` says how many stored spans the list chooses from and their "
+    "weight (null when counting them ran out of its 3 s), `capped` at 10,000. `limited_by` lists why "
+    "the stored spans can't cover `matched`, in order: `expired` (none of the selection's traces are "
+    "kept), `expired_before` (part of it), `uncounted`, `capped`, `sampled` (a kept span stands for "
+    "more than one request), `not_kept`; empty, every request the bars count is in the list's "
+    "population. `group=status` adds By status from the same scan as the count: its rows and "
+    "`unattributed` (the rest, under the first reason) add up to `matched`. `operation` lists one "
+    "named row of a whole service's SLO's By operation; empty is the SLO's own key. `traces_link` "
+    "holds the Traces page's parameters for the same population, from where the list reads to where it "
+    "stops, never past `as_of`; "
+    "`min_duration` is a latency SLO's own threshold, as its user set it, though the list counts above the "
+    "top of that threshold's histogram bucket. "
+    "`meta.has_more`: a longer list would show more. 404 for an unknown SLO (a removed one adds "
+    "`removed_at`); 422 for a pin no chart sent or one out of date, a `limit`, `order` or `group` "
+    "it doesn't take, an `operation` the breakdown doesn't name, or a read too costly for the "
+    "telemetry store; 429 with Retry-After when the tenant's reads of stored traces are all taken; "
+    "503 when the telemetry store can't answer.",
+    responses={
+        404: {"description": "No such SLO"},
+        422: {"description": "A pin no chart sent, a page or operation the list doesn't have, or a read too costly"},
+        429: {"description": "Too many reads of stored traces at once for this tenant; try again after Retry-After"},
+        503: {"description": "Telemetry store unavailable"},
+    },
+)
+async def get_slo_bad_requests(
+    slo_id: str,
+    from_: str = Query(..., alias="from", description="The first selected bucket's start, as the chart gave it"),
+    to: str = Query(..., description="The last selected bucket's end: its start + step, never past the chart's to"),
+    step: int = Query(..., description="The chart's step_seconds"),
+    resolution: int = Query(..., description="The chart's resolution_seconds: 60 or 3600"),
+    as_of: str = Query(..., description="The chart's as_of, as it gave it"),
+    order: SpanOrder | None = Query(None, description="newest or slowest; the SLO's own by default"),
+    limit: int = Query(REQUEST_PAGE, description="20, 40, 60, 80 or 100: Show 20 more adds 20"),
+    operation: str | None = Query(
+        None, max_length=MAX_NAME_LENGTH,
+        description="A named row of a whole service's SLO's By operation; empty is the SLO's own key, as none",
+    ),
+    group: Literal["status"] | None = Query(None, description="status: By status too, from the same scan"),
+) -> dict | JSONResponse:
+    now = datetime.now(timezone.utc)
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        return await _missing(slo_id)
+    pin = parse_pin(from_, to, step, resolution, as_of, now=now)
+    page = await slo_bad_requests(
+        get_tenant_id(), slo, pin, now=now, order=order, limit=limit, operation=operation or None,
+        by_status=group == "status",
+    )
+    return {
+        "data": page.model_dump(by_alias=True),
+        "error": None,
+        "meta": {
+            "limit": limit,
+            "has_more": more_listed(page.stored, len(page.spans), limit),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+    }
+
+
+@router.get(
+    "/{slo_id}/budget-step",
+    response_model=SloBudgetStepEnvelope,
+    summary="Explain how an SLO's budget burndown came to one of its points",
+    description="How the budget left came to the burndown's point at `at`, from GET /budget-history's own "
+    "reads made again as of its `as_of`: send the clicked point's `at` and the history's `as_of`, each as "
+    "it gave them. `after` is that point exactly, with its window's `total` and `bad` (correction windows "
+    "removed) and `allowed_bad`, total x (1 - objective); `before` is the point a step earlier, null for "
+    "the first. `step` is what [at - step, at) brought into the window, correction windows kept, and "
+    "`corrected_out` how much of it they take out; `leaving` is what left the window's start over "
+    "[at - step - window, at - window), correction windows removed, clipped to what the store holds as the "
+    "points are. For a past point, total and bad alike: after = before + (step - corrected_out) - leaving. "
+    "The last point (`last` true, `at` equal to `as_of`) is GET /budget's figure, from another read: its "
+    "step runs from the point before it to `as_of`, and `leaving` is null. The same click drills the "
+    "breakdown with the history's plan over [at - step, at) (the last point's from the point before it), "
+    "whose figures are `step`. 404 for an unknown SLO (a removed one adds `removed_at`); 422 for an `at` "
+    "that is none of the points, an `as_of` over an hour old (\"the chart is out of date\": load it again), "
+    "a saved window_days that can't be read, or a read too costly for the telemetry store; 503 when it "
+    "can't answer.",
+    responses={
+        404: {"description": "No such SLO"},
+        422: {"description": "A point the history doesn't have, a history out of date, or a read too costly"},
+        503: {"description": "Telemetry store unavailable"},
+    },
+)
+async def get_slo_budget_step(
+    slo_id: str,
+    at: str = Query(..., description="The clicked point's at, as the budget history gave it"),
+    as_of: str = Query(..., description="The budget history's as_of, as it gave it"),
+) -> dict | JSONResponse:
+    now = datetime.now(timezone.utc)
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        return await _missing(slo_id)
+    _check_readable_window(slo)
+    point, planned = parse_point(at, as_of, now=now)
+    explained = await budget_step(get_tenant_id(), slo, point, planned)
+    return {
+        "data": explained.model_dump(),
+        "error": None,
+        "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
+    }
 
 
 # ── Status History Endpoint ──
@@ -1060,7 +1272,8 @@ def _check_period(period: str | None) -> None:
     "and counts as no data. `covered_from` is set when the store holds only part of the range: "
     "time before it is in no segment either and counts as `summary.not_held_pct`, not as no data. "
     "Correction windows stay in: this is what the service did, so it can read breached over an "
-    "outage the budget has corrected out. 503 when the telemetry store can't answer, 422 when it "
+    "outage the budget has corrected out. `as_of`, `step_seconds` and `resolution_seconds` are "
+    "the plan the slices were read with. 503 when the telemetry store can't answer, 422 when it "
     "refuses the read as too costly.",
 )
 async def get_status_history(
@@ -1093,12 +1306,12 @@ async def get_status_history(
 
     # SLI from the telemetry store; slices without requests count as no data.
     try:
-        sli_data, step, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
+        sli_data, step, resolution, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
         held_from = await covered_from(start, now)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
 
-    result = compute_status_history(slo, sli_data, start, end, step, held_from)
+    result = compute_status_history(slo, sli_data, start, end, step, held_from, as_of=now, resolution=resolution)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
 
 
@@ -1313,25 +1526,57 @@ async def remove_correction_window(
     return {"data": window.model_dump(), "error": None}
 
 
+def _overlap_range(from_: str | None, to: str | None, period: str | None) -> tuple[datetime, datetime] | None:
+    """The [from, to) a correction list asks about, in the grammar of every time range; None when it names
+    none. Raises 422 for one it can't read. Unlike a telemetry range it has no 90-day cap: a drill-down
+    reaches back 90 days and a step, and the hour before that, and an SLO has few corrections to read."""
+    if from_ is None and to is None:
+        return None
+    if period is not None:
+        raise HTTPException(status_code=422, detail="give either period or from and to, not both")
+    if from_ is None or to is None:
+        raise HTTPException(status_code=422, detail="give from and to together")
+    now = datetime.now(timezone.utc)
+    try:
+        start, end = parse_time(from_, now), parse_time(to, now)
+    except TimeRangeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if start >= end:
+        raise HTTPException(status_code=422, detail="from must be before to")
+    return start, end
+
+
 @router.get(
     "/{slo_id}/correction-windows",
     summary="List correction windows",
     description="The SLO's correction windows that ended inside `period`, oldest first. With no period, "
     "inside the SLO's own window, or 30 days if that's shorter: every one that still counts in its budget, "
-    "so every one that can still be removed by a screen reading this list. A bad period is a 400.",
+    "so every one that can still be removed by a screen reading this list. A bad period is a 400. "
+    "With `from` and `to` instead, those overlapping [from, to), however long ago they ended: each starts "
+    "before `to` and ends after `from`, as a drill-down's What changed lists them. `from` and `to` go "
+    "together and can't be combined with `period`; a range it can't read is a 422.",
 )
 async def list_correction_windows(
     slo_id: str,
     period: str | None = Query(None, description="7d, 28d, 30d or 90d. Default: the SLO's window, or 30 days if that's shorter."),
+    from_: str | None = Query(
+        None, alias="from", description="With `to`: the start of a range to list the windows overlapping. "
+        "ISO 8601 or now-<n><m|h|d>.",
+    ),
+    to: str | None = Query(None, description="With `from`: the range's end (exclusive). ISO 8601, now or now-<n><m|h|d>."),
 ) -> dict:
     _check_period(period)
+    overlapping = _overlap_range(from_, to, period)
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    shortest = timedelta(days=VALID_PERIODS[DEFAULT_PERIOD])
-    back = timedelta(days=VALID_PERIODS[period]) if period else max(slo_window(slo) or shortest, shortest)
-    windows = await storage.list_correction_windows(slo_id, ending_after=datetime.now(timezone.utc) - back)
+    if overlapping is not None:
+        windows = await storage.list_correction_windows_overlapping(slo_id, *overlapping)
+    else:
+        shortest = timedelta(days=VALID_PERIODS[DEFAULT_PERIOD])
+        back = timedelta(days=VALID_PERIODS[period]) if period else max(slo_window(slo) or shortest, shortest)
+        windows = await storage.list_correction_windows(slo_id, ending_after=datetime.now(timezone.utc) - back)
     return {"data": [w.model_dump() for w in windows], "error": None}
 
 

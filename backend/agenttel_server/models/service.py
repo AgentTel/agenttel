@@ -170,11 +170,17 @@ class ServiceSummary(BaseModel):
 
 
 class StatusSlice(BaseModel):
-    """One slice of a service's status history: the worst status of its SLOs in it."""
+    """One slice of a service's status history: the worst status of its SLOs in it, and which of
+    them are at it."""
 
-    start: datetime
+    start: datetime  # the store's bucket, clipped to the range
     end: datetime
     status: str
+    # The SLOs at the slice's status, fastest burn first (no burn last; ties in the order they were
+    # created). Empty for no_slo.
+    slo_ids: list[str]
+    bucket_start: datetime  # the store's bucket, not clipped: [bucket_start, bucket_start + step)
+    bucket_end: datetime
 
 
 class ServiceStatusHistory(BaseModel):
@@ -185,5 +191,10 @@ class ServiceStatusHistory(BaseModel):
     service_name: str
     from_: datetime = Field(alias="from")
     to: datetime
+    # The plan the slices were read with: the now it planned against, the store's step (the range
+    # over the slices asked for, rounded up to its resolution) and its resolution.
+    as_of: datetime
+    step_seconds: int
+    resolution_seconds: int
     segments: list[StatusSlice]
     summary: dict[str, float]  # "<status>_pct" for every status in SERVICE_STATUSES but stale

@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
+import os
+import subprocess
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +25,8 @@ from agenttel_server.platform.telemetry_store.postgres import (
     LOOKUP_TIMEOUT_MS,
     SLI_ENTRY_INDEX,
     SLI_INDEX,
+    SLI_INDEX_LOCK_KEY,
+    SPAN_ERRORS_INDEX,
     PostgresTelemetryStore,
 )
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
@@ -48,19 +56,48 @@ async def test_a_lookup_stops_at_its_time_limit_and_leaves_the_connection_as_it_
         assert await conn.fetchval("SHOW statement_timeout") == "0"
 
 
-@pytest.mark.parametrize(("find", "query"), [("find_traces", TraceQuery()), ("find_spans", SpanQuery())])
-async def test_trace_and_span_lookups_run_under_the_time_limit(_pg_storage, find, query):
+@pytest.mark.parametrize(("find", "query", "budget", "timeout_ms"), [
+    ("find_traces", TraceQuery(), None, None),
+    ("find_spans", SpanQuery(), None, None),
+    ("find_spans", SpanQuery(), 5, 5000),  # a drill-down's: its own budget, not the lookup limit
+])
+async def test_trace_and_span_lookups_run_under_the_time_limit(_pg_storage, find, query, budget, timeout_ms):
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    seen: list[str] = []
+    seen: list[tuple[str, int | None]] = []
     original = store._lookup_conn
 
-    def spying():
-        seen.append(find)
-        return original()
+    def spying(timeout_ms=None):
+        seen.append((find, timeout_ms))
+        return original(timeout_ms)
 
     store._lookup_conn = spying
-    assert await getattr(store, find)("no-such-tenant", query) == []
-    assert seen == [find]
+    asked = {"budget": budget} if budget is not None else {}
+    assert await getattr(store, find)("no-such-tenant", query, **asked) == []
+    assert seen == [(find, timeout_ms)]
+
+
+@pytest.mark.parametrize("lookup", [True, False], ids=["a drill-down's", "a chart's or an agent's"])
+async def test_a_drill_downs_series_read_runs_under_the_lookup_limit(_pg_storage, monkeypatch, lookup):
+    """A drill-down's sli_series (lookup=True) reads its cells under the lookup limit, as sli_breakdown
+    does; the charts' and the agents' reads keep the pool's own."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    limits: list[str] = []
+    original = store._cells
+
+    async def cells(conn, *args, **kwargs):
+        limits.append(await conn.fetchval("SHOW statement_timeout"))
+        return await original(conn, *args, **kwargs)
+
+    monkeypatch.setattr(store, "_cells", cells)
+    now = datetime.now(timezone.utc)
+
+    await store.sli_series(
+        "no-such-tenant", [OperationKey("svc", None)], now - HOUR, now, MINUTE, lookup=lookup, now=now,
+    )
+
+    assert limits == [f"{LOOKUP_TIMEOUT_MS // 1000}s" if lookup else "0"]
+    async with _pg_storage.pool.acquire() as conn:
+        assert await conn.fetchval("SHOW statement_timeout") == "0"
 
 
 async def test_the_sli_index_is_built_once_and_rebuilt_when_invalid(_pg_storage):
@@ -240,6 +277,170 @@ async def test_the_entry_lookup_uses_its_own_index(_pg_storage):
         assert "Seq Scan on spans" not in plan, (shape, plan)
     assert sorted((row["service_name"], row["operation_name"] or "") for row in found) == [("svc", ""), ("svc", "served")]
     assert "parent_span_id" not in definition  # deciding spans only: a missing parent decides nothing
+
+
+async def test_an_operations_newest_failures_walk_the_errors_index(_pg_storage):
+    """A drill-down lists an operation's newest failures over a bar. Off idx_spans_sli that walked back
+    through every request from the range's end: a hundred read for each one listed, at 1% failing. The
+    errors index holds failures alone. Enough rows for the planner to choose, as analyzed, on the real
+    table with all its indexes; rolled back, so no other test sees them."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    await store.ensure_sli_index()
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    end = floor_to(datetime.now(timezone.utc), MINUTE)
+    async with _pg_storage.pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            await conn.execute(
+                """INSERT INTO spans (id, tenant_id, trace_id, parent_span_id, service_name, operation_name, span_kind,
+                                      status_code, start_time, end_time, duration_ms, recorded_at, is_error, sample_weight)
+                   SELECT $1 || g, $1, md5(g::text), '', 'svc', CASE WHEN g % 2 = 0 THEN 'pay' ELSE 'refund' END,
+                          'SERVER', 1, t, t, 5.0, t, g % 100 = 0, 1.0
+                   FROM generate_series(1, 20000) g,
+                        LATERAL (SELECT to_char($2::timestamptz - g * interval '1 second', 'YYYY-MM-DD"T"HH24:MI:SS')
+                                        || '+00:00' AS t) AS at""",
+                tenant, end,
+            )
+            await conn.execute("ANALYZE spans")
+            query = SpanQuery(service_name="svc", operation_name="pay", errors_only=True, limit=20)
+            sql, params = postgres._find_spans_sql(tenant, query, end - timedelta(hours=6), end)
+            plan = "\n".join(row[0] for row in await conn.fetch(f"EXPLAIN {sql}", *params))
+            found = await conn.fetch(sql, *params)
+            definition = await conn.fetchval("SELECT indexdef FROM pg_indexes WHERE indexname = $1", SPAN_ERRORS_INDEX)
+        finally:
+            await transaction.rollback()
+    assert SPAN_ERRORS_INDEX in plan and "Seq Scan on spans" not in plan, plan
+    assert [row["id"] for row in found] == [f"{tenant}{g}" for g in range(100, 2100, 100)]  # the newest 20 failures
+    assert definition.endswith("WHERE COALESCE(is_error, (status_code = 2))")
+
+
+BACKEND = Path(postgres.__file__).parents[3]
+
+
+def _migration_017():
+    spec = importlib.util.spec_from_file_location("alembic_017", BACKEND / "alembic" / "versions" / "017_span_errors_index.py")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+def test_alembic_builds_the_errors_index_the_store_builds():
+    """Word for word, so on a database that runs Alembic the store finds it there, and the planner can use
+    it for the lookup's condition; under the store's own lock on its index builds."""
+    migration = _migration_017()
+
+    built = f"{SPAN_ERRORS_INDEX} {postgres._SLI_INDEXES[SPAN_ERRORS_INDEX]}"
+    assert built == migration._INDEX
+    assert built.endswith(f"WHERE {postgres._IS_ERROR_SQL}")
+    assert migration._LOCK_KEY == SLI_INDEX_LOCK_KEY
+
+
+class _MigrationConnection:
+    """What a migration's upgrade() asks of Alembic (``op``, its bind and its context), on one connection of
+    the test's: the migration runs in a thread, as it's synchronous, and its statements on the test's loop.
+    ``before`` is called with each statement before it runs."""
+
+    def __init__(self, conn, before=lambda sql: None) -> None:
+        self.conn, self.before, self.loop, self.statements = conn, before, asyncio.get_running_loop(), []
+
+    def _run(self, call, sql: str):
+        self.before(sql)
+        self.statements.append(sql)
+        return asyncio.run_coroutine_threadsafe(call(sql), self.loop).result()
+
+    # op.get_bind().execute(sa.text(...)).scalar(): the migration's queries
+    def execute(self, clause):
+        value = self._run(self.conn.fetchval, str(clause))
+        return SimpleNamespace(scalar=lambda: value)
+
+    def as_op(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            get_bind=lambda: self,
+            get_context=lambda: SimpleNamespace(autocommit_block=contextlib.nullcontext),  # asyncpg commits each one
+            execute=lambda sql: self._run(self.conn.execute, sql),  # its DDL, on the simple protocol as Alembic's
+        )
+
+
+async def _upgrade_017(monkeypatch, connection: _MigrationConnection) -> None:
+    migration = _migration_017()
+    monkeypatch.setattr(migration, "op", connection.as_op())
+    monkeypatch.setattr(migration, "context", SimpleNamespace(is_offline_mode=lambda: False))
+    monkeypatch.setattr(migration, "_LOCK_RETRY_SECONDS", 0.05)
+    await asyncio.to_thread(migration.upgrade)
+
+
+async def _errors_index_valid(conn) -> bool | None:
+    return await conn.fetchval(
+        "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = $1",
+        SPAN_ERRORS_INDEX,
+    )
+
+
+async def test_alembic_017_builds_under_the_stores_lock(_pg_storage, monkeypatch):
+    """A process starting while the migration builds finds the lock taken, and looks again later, rather than
+    find the index invalid mid-build and build it a second time. And the migration builds only once the
+    store's own build has let go of the lock, tried each time, never waited on in a statement."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    await store.ensure_sli_index()
+    seen_by_the_store: list[bool] = []
+    loop = asyncio.get_running_loop()
+
+    def a_process_starts(sql: str) -> None:
+        if sql.startswith("CREATE INDEX"):
+            seen_by_the_store.append(asyncio.run_coroutine_threadsafe(store.ensure_sli_index(), loop).result())
+
+    async with _pg_storage.pool.acquire() as holder, _pg_storage.pool.acquire() as conn:
+        connection = _MigrationConnection(conn, before=a_process_starts)
+        assert await holder.fetchval("SELECT pg_try_advisory_lock($1)", SLI_INDEX_LOCK_KEY)  # the store, building
+        try:
+            migrating = asyncio.create_task(_upgrade_017(monkeypatch, connection))
+            await asyncio.sleep(0.5)
+            assert not migrating.done()
+            assert not any("INDEX" in sql for sql in connection.statements), connection.statements
+        finally:
+            await holder.execute("SELECT pg_advisory_unlock($1)", SLI_INDEX_LOCK_KEY)
+        await asyncio.wait_for(migrating, timeout=10)
+        assert await holder.fetchval("SELECT pg_try_advisory_lock($1)", SLI_INDEX_LOCK_KEY)  # given back
+        await holder.execute("SELECT pg_advisory_unlock($1)", SLI_INDEX_LOCK_KEY)
+
+    assert seen_by_the_store == [False]
+    assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {SPAN_ERRORS_INDEX} ON spans" in "\n".join(connection.statements)
+
+
+async def test_alembic_017_rebuilds_an_index_a_build_left_invalid(_pg_storage, monkeypatch):
+    """A build cut short (a timeout, a Ctrl-C) leaves an invalid index. IF NOT EXISTS would keep it and the
+    revision would be stamped, with the planner never using it: the migration rebuilds it."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    await store.ensure_sli_index()
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute("UPDATE pg_index SET indisvalid = false WHERE indexrelid = $1::regclass", SPAN_ERRORS_INDEX)
+        assert await _errors_index_valid(conn) is False
+        connection = _MigrationConnection(conn)
+        try:
+            await _upgrade_017(monkeypatch, connection)
+            assert await _errors_index_valid(conn) is True
+        finally:
+            await store.ensure_sli_index()  # valid again, whatever happened
+    assert f"REINDEX INDEX CONCURRENTLY {SPAN_ERRORS_INDEX}" in connection.statements
+
+
+def test_alembic_017_previews_its_sql_offline():
+    """`alembic upgrade --sql`, which the migration guide runs first, can't look at the database: the
+    migration prints its CREATE rather than fail on a bind that isn't there."""
+    result = subprocess.run(
+        [sys.executable, "-c", "from alembic.config import main; main(argv=['upgrade', '016:017', '--sql'])"],
+        cwd=BACKEND,
+        env={
+            **{k: v for k, v in os.environ.items() if k != "DATABASE_PASSWORD_FILE"},
+            "DATABASE_URL": "postgresql://agenttel@postgres:5432/agenttel",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {_migration_017()._INDEX}" in result.stdout, result.stdout
 
 
 async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_storage):

@@ -246,6 +246,7 @@ async def test_override_creates_an_approval_request(client, monkeypatch):
     from agenttel_server.platform.approval import approval_workflow
 
     monkeypatch.setitem(agent_registry._agents, "error-budget-agent", ErrorBudgetAgent())
+    await storage.start_deploy_freeze("checkout", reason="r", started_by="u-ops")  # with none on, nobody is asked
     resp = await client.post("/api/error-budget/services/checkout/override")
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["approval_status"] == "pending_approval"

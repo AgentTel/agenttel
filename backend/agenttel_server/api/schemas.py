@@ -12,8 +12,9 @@ from typing import Any, Generic, Literal, TypeVar, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from agenttel_server.models.audit import ActivityGroup, AuditOutcome, AuditSummaryMeta
+from agenttel_server.models.drill import RequestPage, ServiceBreakdown, SloBreakdown
 from agenttel_server.models.report import Report
-from agenttel_server.models.slo import SloBudgetHistory, SloPreview, SloSeries
+from agenttel_server.models.slo import SloBudgetHistory, SloBudgetStep, SloPreview, SloSeries
 
 T = TypeVar("T")
 
@@ -67,6 +68,13 @@ class OperationResponse(BaseModel):
     error_rate: float = Field(0.0, description="Error rate (0.0 to 1.0)", examples=[0.002])
     throughput_rpm: float = Field(0.0, description="Requests per minute", examples=[1200.0])
     last_seen: OptionalTimestamp = Field(None, description="ISO-8601 timestamp of last activity")
+    is_entry: bool = Field(
+        ...,
+        description="Whether requests come into the service here, so an SLO can be set on it: a SERVER, "
+        "CONSUMER or unrecorded span kind, the operations the SLO agent proposes SLOs for. False for "
+        "calls out (CLIENT, PRODUCER) and inner work (INTERNAL)",
+        examples=[True],
+    )
 
 
 class HealthResponse(BaseModel):
@@ -155,9 +163,15 @@ class ServiceDetailEnvelope(ApiResponse[ServiceDetailResponse]):
 class StatusSliceResponse(BaseModel):
     """One slice of a status history."""
 
-    start: Timestamp
+    start: Timestamp = Field(..., description="The store's bucket, clipped to the range")
     end: Timestamp
     status: str = Field(..., examples=["breached", "at_risk", "healthy", "warming_up", "no_data", "no_slo"])
+    slo_ids: list[str] = Field(
+        ..., description="The SLOs at the slice's status, fastest burn first (no burn last, ties in the order "
+        "they were created); empty for no_slo",
+    )
+    bucket_start: Timestamp = Field(..., description="The store's bucket, not clipped to the range")
+    bucket_end: Timestamp
 
 
 class ServiceStatusHistoryResponse(BaseModel):
@@ -168,6 +182,9 @@ class ServiceStatusHistoryResponse(BaseModel):
     service_name: str
     from_: Timestamp = Field(..., alias="from")
     to: Timestamp
+    as_of: Timestamp = Field(..., description="The now the read planned against")
+    step_seconds: int = Field(..., description="The store's step: the range over the slices, rounded up to its resolution")
+    resolution_seconds: int = Field(..., description="What spans were floored to: 60, or 3600 for a range starting over 7 days ago")
     segments: list[StatusSliceResponse]
     summary: dict[str, float] = Field(
         ..., description="<status>_pct for breached, at_risk, healthy, warming_up, no_data and no_slo",
@@ -472,6 +489,52 @@ class SloBudgetHistoryEnvelope(ApiResponse[SloBudgetHistory]):
     pass
 
 
+class ResponseMeta(BaseModel):
+    """The envelope's meta on a response with no paging: when it was answered (the middleware adds
+    request_id)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    timestamp: Timestamp
+
+
+class SloBreakdownEnvelope(ApiResponse[SloBreakdown]):
+    """A selection of an SLO chart's bars, broken down."""
+
+    meta: ResponseMeta
+
+
+class SloBudgetStepEnvelope(ApiResponse[SloBudgetStep]):
+    """How an SLO's budget burndown came to one of its points."""
+
+    meta: ResponseMeta
+
+
+class RequestPageMeta(ResponseMeta):
+    """A request list's meta: the length asked for, and whether a longer list would show more."""
+
+    limit: int
+    has_more: bool
+
+
+class SloBadRequestsEnvelope(ApiResponse[RequestPage]):
+    """The stored requests behind a selection of an SLO chart's bars."""
+
+    meta: RequestPageMeta
+
+
+class ServiceBreakdownEnvelope(ApiResponse[ServiceBreakdown]):
+    """A selection of a service chart's bars, broken down."""
+
+    meta: ResponseMeta
+
+
+class ServiceRequestsEnvelope(ApiResponse[RequestPage]):
+    """The stored requests behind a selection of a service chart's bars."""
+
+    meta: RequestPageMeta
+
+
 class SloProposalListResponse(PaginatedApiResponse[SloProposalResponse]):
     """Paginated list of SLO proposals."""
     pass
@@ -519,6 +582,32 @@ class AgentDetailEnvelope(ApiResponse[AgentResponse]):
 
 class AgentStatusEnvelope(ApiResponse[dict]):
     """Agent status change response."""
+    pass
+
+
+class FreezeOverrideResponse(BaseModel):
+    """A person's ask to override a service's freeze, as the Error Budget agent decided it."""
+
+    service: str = Field(..., description="The service whose freeze it overrides", examples=["checkout"])
+    approval_status: str = Field(
+        ...,
+        description="What happened: pending_approval (a request waits in Decisions), skipped (record-only: only "
+        "recorded), denied (refused by policy), executed (run at once), or failed (nothing was frozen, the read of "
+        "the freeze failed, or the run failed: result says which)",
+        examples=["pending_approval", "skipped", "denied", "executed", "failed"],
+    )
+    action_id: str = Field(..., description="The action's ID; a request made for it keeps it")
+    result: str | None = Field(
+        ...,
+        description="The action's result, in its words: present on every approval_status, and null where the action "
+        "has no words yet. When failed, why, as its audit row's outcome says it: \"{service} wasn't frozen\" when "
+        "nothing was frozen, \"The action failed\" when the read of the freeze failed",
+        examples=["checkout wasn't frozen", "The action failed"],
+    )
+
+
+class FreezeOverrideEnvelope(ApiResponse[FreezeOverrideResponse]):
+    """The response of asking to override a freeze."""
     pass
 
 

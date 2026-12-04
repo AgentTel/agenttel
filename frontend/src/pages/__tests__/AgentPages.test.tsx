@@ -217,6 +217,20 @@ describe('agent pages: the shell', () => {
     expect(await screen.findByText('watching 2 SLOs')).toBeInTheDocument()
   })
 
+  it.each([
+    ['SLO', '/agents/slo-agent', <SloAgentDetail />],
+    ['Error Budget', '/agents/error-budget-agent', <ErrorBudgetAgentDetail />],
+  ])('ends the %s agent status line on its last part when there are no SLOs to watch', async (_name, path, page) => {
+    const mocks = setup({ slos: [] })
+    renderAt(path, page)
+    const line = (await screen.findByText(/^Running$/)).closest('p')!
+    await waitFor(() => expect(mocks.slos).toHaveBeenCalled())
+    await act(async () => {})
+    expect(line).toHaveTextContent(/^Running·last check just now/)
+    expect(within(line).getAllByText('·')).toHaveLength(1)
+    expect(line.textContent).not.toMatch(/·$/)
+  })
+
   it('greys the last answer while the agent is stopped', async () => {
     setup({ agents: [agent({ status: 'stopped' }), ...AGENTS.slice(1)] })
     renderAt('/agents/slo-agent', <SloAgentDetail />)
@@ -383,6 +397,35 @@ describe('agent pages: the shell', () => {
     await waitFor(() => expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ agent: undefined })))
     await userEvent.click(screen.getByRole('button', { name: '30 days' }))
     await waitFor(() => expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ from: 'now-30d' })))
+  })
+
+  it('links a freeze, its closes, lifts and override, and a budget warning to their service, though they name an SLO', async () => {
+    const budgets = { agent_id: 'error-budget-agent', actor_kind: 'agent', actor_label: 'Error Budget agent', operation: null, input_data: { service: 'checkout', slo_id: 'slo-1' } } as const
+    setup({
+      audit: [
+        entry({ id: 'w', action_type: 'budget_warning', action_label: 'Raised a budget warning', ...budgets }),
+        entry({ id: 'f', action_type: 'enforce_deployment_freeze', action_label: 'Recorded a freeze', ...budgets }),
+        entry({ id: 'c', action_type: 'close_freeze_request', action_label: 'Closed a freeze request', ...budgets }),
+        entry({ id: 'l', action_type: 'lift_deployment_freeze', action_label: 'Lifted a freeze', ...budgets }),
+        // A lift asked for through a tool, run once a person approved it, naming the SLO its ask named, which its
+        // request kept (platform/approval.py)
+        entry({ id: 't', action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', ...budgets }),
+        // A person's ask to override a freeze, naming the SLO its request keeps, the freeze's (error_budget/agent.py, ask_slo)
+        entry({ id: 'o', action_type: 'override_deployment_freeze', action_label: 'Asked to override a freeze', status: 'pending_approval', ...budgets }),
+        // The close of the agent's own ask to lift, naming the SLO its request kept for the ask (platform/approval.py)
+        entry({
+          id: 'x', action_type: 'close_lift_request', action_label: 'Closed a request to lift a freeze', ...budgets,
+          output_data: { approval_id: 'a1', closed_reason: 'freeze already ended' },
+        }),
+        entry({ id: 's' }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    const links = within(day).getAllByRole('link', { name: 'Open service' })
+    expect(links.map(link => link.getAttribute('href'))).toEqual(Array(7).fill('/services/checkout'))
+    // A row about the SLO itself still opens it
+    expect(within(day).getByRole('link', { name: 'Open SLO' })).toHaveAttribute('href', '/slos/slo-1')
   })
 
   it('links to the full audit log from the Activity tab', async () => {

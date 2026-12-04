@@ -47,7 +47,8 @@ def format_error_rate(fraction: float) -> str:
 
 def format_p99(ms: float) -> str:
     """A p99 as the services page shows it (formatMs): whole ms from 10 ms, 0.1 ms from 1 ms, 0.01 ms below,
-    seconds from a second ("1.7 s", "12 s"), without trailing zeros; a dash for no figure."""
+    seconds from a second ("1.7 s", "12.4 s"), whole from a minute ("75 s"), without trailing zeros; a dash for
+    no figure."""
     if not math.isfinite(ms) or ms < 0:
         return "—"
     if ms == 0:
@@ -55,7 +56,10 @@ def format_p99(ms: float) -> str:
     if ms < 0.01:
         return "<0.01 ms"
     if ms >= 999.5:
-        return f"{_trimmed(_fixed(ms / 1000, 0 if ms >= 9_950 else 1))} s"
+        # What rounds up to a minute reads as a minute does ("60 s", for 59,960), and 9,950 stays "10 s" (0.1 s
+        # would read 9.95 as 9.9)
+        whole = ms >= 59_950 or 9_950 <= ms < 10_000
+        return f"{_trimmed(_fixed(ms / 1000, 0 if whole else 1))} s"
     return f"{_trimmed(_fixed(ms, 0 if ms >= 10 else 1 if ms >= 1 else 2))} ms"
 
 

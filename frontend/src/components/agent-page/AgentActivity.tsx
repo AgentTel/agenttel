@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { api, auditLabel, showsWhy, type AuditEntryInfo } from '../../api/client'
+import { api, auditLabel, SERVICE_WIDE_ACTIONS, showsWhy, type AuditEntryInfo } from '../../api/client'
 import { formatChartTime, formatDayHeading } from '../../lib/format'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
@@ -15,9 +15,9 @@ type Who = 'this' | 'all'
 const RANGE_WORDS: Record<Range, string> = { '24h': 'the last 24 hours', '7d': 'the last 7 days', '30d': 'the last 30 days' }
 const PAGE = 100
 
-/** Where an entry's evidence is: the SLO it made or changed, else its service. */
+/** Where an entry's evidence is: the SLO it made or changed, else its service (a freeze's, whatever SLO it names). */
 function evidenceLink(entry: AuditEntryInfo): { to: string; label: string } | null {
-  const sloId = entry.input_data?.slo_id ?? entry.output_data?.slo_id
+  const sloId = SERVICE_WIDE_ACTIONS.has(entry.action_type) ? undefined : (entry.input_data?.slo_id ?? entry.output_data?.slo_id)
   if (typeof sloId === 'string' && sloId) return { to: `/slos/${encodeURIComponent(sloId)}`, label: 'Open SLO' }
   if (entry.service) return { to: `/services/${encodeURIComponent(entry.service)}`, label: 'Open service' }
   return null

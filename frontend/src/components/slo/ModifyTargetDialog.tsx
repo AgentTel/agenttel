@@ -1,8 +1,8 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react'
 import type { SloInfo, SloPreview } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useEditSloTarget } from '@/hooks/useSloAgent'
-import { formatBudgetLeft, formatCoverage, formatHours, formatPercent, formatSloTarget, formatThreshold } from '@/lib/format'
+import { formatBudgetLeft, formatCoverage, formatHours, formatSli, formatSloTarget, formatThreshold } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, StatusPill } from '@/ui'
 import {
@@ -34,9 +34,11 @@ export interface ModifyTargetDialogProps {
   open: boolean
   onClose: () => void
   slo: SloInfo
+  /** The button it opened from, focused again when it closes: without a Radix trigger, focus would drop to the page. */
+  returnFocus: RefObject<HTMLElement>
 }
 
-export function ModifyTargetDialog({ open, onClose, slo }: ModifyTargetDialogProps) {
+export function ModifyTargetDialog({ open, onClose, slo, returnFocus }: ModifyTargetDialogProps) {
   const kind = sloKind(slo)
   const latency = kind === 'latency'
   const edit = useEditSloTarget()
@@ -97,7 +99,13 @@ export function ModifyTargetDialog({ open, onClose, slo }: ModifyTargetDialogPro
   const reasonId = `${ids}-reason`
 
   return (
-    <Modal open={open} onClose={onClose} title="Modify target" description={`${sloTitle(slo)} · ${slo.service_name}`}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Modify target"
+      description={`${sloTitle(slo)} · ${slo.service_name}`}
+      returnFocus={returnFocus}
+    >
       {/* Not a form: the read-only rule lives on the opener, and Enter saves from the field */}
       <div className="space-y-3 text-[13px]">
         <p className="text-text-2">
@@ -262,8 +270,8 @@ function LiveLine({
 function PreviewFacts({ slo, preview, threshold }: { slo: SloInfo; preview: SloPreview; threshold: string | null }) {
   if (!preview.has_data) return <> No requests in {slo.window_days} days, so there is nothing to compare.</>
   const share: ReactNode = threshold
-    ? `Over the window, ${formatPercent(preview.sli)} were under ${threshold}, so`
-    : `At the current SLI of ${formatPercent(preview.sli)},`
+    ? `Over the window, ${formatSli(preview)} were under ${threshold}, so`
+    : `At the current SLI of ${formatSli(preview)},`
   const firing = preview.firing_rows[0]
   const coverage = formatCoverage(preview.covered_from, slo.window_days)
   const measured = preview.warming_up ? `Budget measured over ${previewSpan(preview, slo.window_days)}.` : coverage ? `Budget ${coverage.text.charAt(0).toLowerCase()}${coverage.text.slice(1)}.` : null

@@ -257,6 +257,9 @@ def compute_status_history(
     period_end: datetime,
     step: timedelta = timedelta(hours=1),
     covered_from: datetime | None = None,
+    *,
+    as_of: datetime,
+    resolution: timedelta,
 ) -> StatusHistoryResponse:
     """Status segments for an SLO over [period_start, period_end) from its counts per ``step``.
 
@@ -264,8 +267,10 @@ def compute_status_history(
     as no data, so neighbouring segments merge only when nothing lies between them. Time
     before ``covered_from`` is in no segment either and counts apart, as not held: deleted
     history isn't time without requests. A merged segment's SLI is good requests over all
-    requests in it, so a busy hour weighs more than a quiet one.
+    requests in it, so a busy hour weighs more than a quiet one. ``as_of``, ``step`` and
+    ``resolution`` are the plan the counts were read with, which the response says.
     """
+    plan = {"as_of": as_of, "step_seconds": int(step.total_seconds()), "resolution_seconds": int(resolution.total_seconds())}
     held_from = min(max(period_start, covered_from), period_end) if covered_from is not None else period_start
     total_duration = (period_end - period_start).total_seconds()
     not_held_pct = round((held_from - period_start).total_seconds() / total_duration * 100, 1) if total_duration else 0.0
@@ -277,6 +282,7 @@ def compute_status_history(
             slo_id=slo.id,
             period_start=period_start,
             period_end=period_end,
+            **plan,
             covered_from=covered_from,
             segments=[segment],
             summary=StatusHistorySummary(healthy_pct=0, no_data_pct=round(100 - not_held_pct, 1), not_held_pct=not_held_pct),
@@ -348,6 +354,7 @@ def compute_status_history(
         slo_id=slo.id,
         period_start=period_start,
         period_end=period_end,
+        **plan,
         covered_from=covered_from,
         segments=merged,
         summary=summary,
