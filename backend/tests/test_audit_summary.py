@@ -369,6 +369,25 @@ async def test_latency_waits_are_counted_apart_from_the_skips(client: AsyncClien
     ]
 
 
+async def test_an_operation_that_keeps_waiting_is_one_latency_slo(client: AsyncClient, agents):
+    """The SLO agent says a wait again a week on while the operation still has too few hours with
+    requests, so a range can hold several of its rows: the group counts the rows, and its subjects_total
+    the operations, one latency SLO each, which the Report's wait sentence says."""
+    wait = {"service": "admin", "operation": "GET /export", "slo_type": "latency", "hourly_readings": 1}
+    await storage.save_audit_entry(AuditEntry(
+        id=str(ULID()), agent_id="slo-agent", action_type="skip_slo_proposal", description="No latency SLO proposed",
+        input_data=wait, status="executed", timestamp=_now() - timedelta(days=7),
+    ))
+    await audit_logger.log_action("slo-agent", "skip_slo_proposal", "No latency SLO proposed",
+                                  input_data={**wait, "hourly_readings": 3})
+
+    body = await _summary(client, **{"from": "now-30d"})
+
+    waiting = _group(body, "slo-agent", "Waiting to propose a latency SLO")
+    assert (waiting["count"], waiting["subjects_total"], waiting["latency_wait"]) == (2, 1, True)
+    assert waiting["subjects"] == [{"service": "admin", "operation": "GET /export"}]
+
+
 # --- 23-24. agents, tenants -----------------------------------------------------------------------
 
 

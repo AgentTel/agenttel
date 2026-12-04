@@ -338,6 +338,24 @@ describe('what the agents did', () => {
     expect(said(1)[0]).toBe('SLO agent: Waiting to propose 1 latency SLO until each has 5 hours with requests (accounts · GET /me)');
   });
 
+  it('counts the latency SLOs that wait by operation, not by the rows that say it again each week', () => {
+    const waits = (count: number, subjects: { service: string; operation: string }[], subjects_total: number) => group({
+      action_label: 'Waiting to propose a latency SLO', action_types: ['skip_slo_proposal'], latency_wait: true, count,
+      outcomes: { executed: count, failed: 0, denied: 0 }, subjects, subjects_total,
+    });
+    const said = (g: ReturnType<typeof group>) => lines(report(), audit([g])).find(l => l.includes('Waiting'));
+    expect(said(waits(4, [{ service: 'admin', operation: 'GET /export' }], 1)))
+      .toBe('SLO agent: Waiting to propose 1 latency SLO until each has 5 hours with requests (admin · GET /export)');
+    const five = [
+      { service: 'accounts', operation: 'GET /me' }, { service: 'accounts', operation: 'POST /login' },
+      { service: 'checkout', operation: 'GET /orders/{id}' }, { service: 'checkout', operation: 'POST /checkout' },
+      { service: 'checkout', operation: 'POST /payments' },
+    ];
+    expect(said(waits(11, five, 8))).toBe(
+      'SLO agent: Waiting to propose 8 latency SLOs until each has 5 hours with requests (accounts · GET /me, accounts · POST /login, checkout · GET /orders/{id}, checkout · POST /checkout, checkout · POST /payments and 3 more)',
+    );
+  });
+
   it('says "Raised no …" for an agent with none, and "Paused now" when it is not running', () => {
     const a = audit([], { agents: [{ actor: 'slo-agent', actor_label: 'SLO agent', running: false }] });
     expect(lines(report({ summary: { ...report().summary, proposals: { made: 0, accepted: 0, waiting: 0, snoozed: 0, dismissed: 0 } } }), a, []))
