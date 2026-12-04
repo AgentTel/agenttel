@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
 import { ChatPanelWrapper } from '../../ChatPanelWrapper'
@@ -63,6 +63,13 @@ function Where() {
   return <output data-testid="where">{useLocation().pathname}</output>
 }
 
+/** The router's navigate, for a move to another page from outside the app's controls: Back, or a notification. */
+let navigateTo: NavigateFunction
+function Navigator() {
+  navigateTo = useNavigate()
+  return null
+}
+
 /** A page's own button that opens the chat. */
 function PageChatButton() {
   const { open } = useChatPanel()
@@ -70,12 +77,13 @@ function PageChatButton() {
 }
 
 /** The app's layout, in App's order: the command palette, the chat panel's layer, the top bar, the sidebar, then the page's layer. */
-function renderApp() {
+function renderApp(entries = ['/decisions']) {
   Element.prototype.scrollIntoView = () => {}
   const { container } = render(
     <QueryClientProvider client={new QueryClient()}>
       <ThemeProvider>
-        <MemoryRouter initialEntries={['/decisions']}>
+        <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
+          <Navigator />
           <ChatPanelProvider>
             <TooltipProvider>
               <SidebarProvider>
@@ -412,6 +420,52 @@ describe('The phone drawer, below md: a disclosure the menu button opens and clo
     await user.keyboard('{Escape}')
     expect(aside).toHaveAttribute('inert', '')
     expect(menu).toHaveFocus()
+  })
+
+  it('closes as the command palette moves to another page, and focus is that page\'s to place', async () => {
+    const user = setupUser()
+    const { menu, aside, page, overlay } = renderApp()
+    await user.click(menu)
+    act(() => within(aside).getByRole('link', { name: 'SLOs' }).focus())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByRole('option', { name: 'Traces' }))
+    expect(screen.getByTestId('where')).toHaveTextContent('/traces')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(overlay()).toBeNull()
+    expect(isInert(page)).toBe(false)
+    // Focus wasn't in the drawer as it closed, but in the palette: it doesn't go to the menu button
+    expect(menu).not.toHaveFocus()
+  })
+
+  it.each([
+    ['in it', 'goes to the menu button'],
+    ['on the top bar', 'stays there'],
+  ])('closes on Back, and focus %s %s', async where => {
+    const user = setupUser()
+    const { menu, aside, page } = renderApp(['/slos', '/decisions'])
+    await user.click(menu)
+    const bell = screen.getByRole('button', { name: 'Notifications' })
+    const from = where === 'in it' ? within(aside).getByRole('link', { name: 'Traces' }) : bell
+    act(() => from.focus())
+    act(() => navigateTo(-1))
+    expect(screen.getByTestId('where')).toHaveTextContent('/slos')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(isInert(page)).toBe(false)
+    expect(where === 'in it' ? menu : bell).toHaveFocus()
+    // Back on the page it was opened on, it stays closed
+    act(() => navigateTo(1))
+    expect(screen.getByTestId('where')).toHaveTextContent('/decisions')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it("stays open as the page changes only its URL's query (its range): the same page", async () => {
+    const user = setupUser()
+    const { menu, aside } = renderApp()
+    await user.click(menu)
+    act(() => navigateTo('/decisions?from=now-1h'))
+    expect(aside).not.toHaveAttribute('inert')
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('sends focus from the chat, open at load and closed from inside, to the menu button', async () => {

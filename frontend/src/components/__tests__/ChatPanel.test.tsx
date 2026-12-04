@@ -288,14 +288,14 @@ describe('ChatPanel, closed with the shortcut', () => {
     Element.prototype.scrollIntoView = () => {}
     const user = setupUser()
     render(
-      <ChatPanelProvider>
-        <SidebarProvider>
-          <MemoryRouter>
+      <MemoryRouter>
+        <ChatPanelProvider>
+          <SidebarProvider>
             <SidebarButton />
             <ChatPanelWrapper />
-          </MemoryRouter>
-        </SidebarProvider>
-      </ChatPanelProvider>,
+          </SidebarProvider>
+        </ChatPanelProvider>
+      </MemoryRouter>,
     )
     const opener = screen.getByRole('button', { name: 'Ask Agent' })
     await user.click(opener)
@@ -369,10 +369,10 @@ interface AppProps {
 /** The app around the panel, in App's order: the panel, then the top bar's menu button, the sidebar and the page. */
 function App({ sidebar, menu, palette, page, other }: AppProps) {
   return (
-    <ChatPanelProvider>
-      <SidebarProvider>
-        <TooltipProvider>
-          <MemoryRouter>
+    <MemoryRouter>
+      <ChatPanelProvider>
+        <SidebarProvider>
+          <TooltipProvider>
             {palette && <PaletteItem />}
             <ChatPanelWrapper />
             {menu && <MenuButton hidden={menu === 'hidden'} />}
@@ -380,10 +380,10 @@ function App({ sidebar, menu, palette, page, other }: AppProps) {
             {page && page !== 'gone' && <PageButton inert={page === 'inert'} />}
             {other && <PageWithPanel chart={other} />}
             <button>Elsewhere</button>
-          </MemoryRouter>
-        </TooltipProvider>
-      </SidebarProvider>
-    </ChatPanelProvider>
+          </TooltipProvider>
+        </SidebarProvider>
+      </ChatPanelProvider>
+    </MemoryRouter>
   )
 }
 

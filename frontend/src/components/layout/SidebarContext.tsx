@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useLocation } from 'react-router-dom'
 import { takesFocus } from '../../lib/focus'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 
@@ -44,7 +45,16 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
       return false
     }
   })
-  const [mobileOpen, setMobileOpen] = useState(false)
+  // The page the drawer was opened on: it's open only there. Moving to another page, by any way (a link in it, the
+  // command palette, a notification, Back), closes it, in the render that draws the new page, so that page is never
+  // drawn inert under its overlay. Focus in it goes to the menu button, as the drawer closes (focusMenuButton's
+  // rule); focus elsewhere is the new page's to place. A page changing only its URL's query (its range) is the same
+  // page, and leaves the drawer as it is.
+  const { pathname } = useLocation()
+  const [openOn, setOpenOn] = useState<string | null>(null)
+  if (openOn !== null && openOn !== pathname) setOpenOn(null)
+  const mobileOpen = openOn === pathname
+  const setMobileOpen = useCallback((open: boolean) => setOpenOn(open ? pathname : null), [pathname])
   const mdUp = useMediaQuery(MD_UP)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
 
@@ -65,7 +75,7 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
       shown: mdUp || mobileOpen, drawerOpen: !mdUp && mobileOpen,
       menuButtonRef, focusMenuButton,
     }),
-    [collapsed, mobileOpen, mdUp, toggle, focusMenuButton],
+    [collapsed, mobileOpen, mdUp, toggle, setMobileOpen, focusMenuButton],
   )
 
   return <SidebarContext.Provider value={value}>{children}</SidebarContext.Provider>
