@@ -22,7 +22,8 @@ export const FOCUS_VISIBLE = `:focus-visible, [${RING_ATTRIBUTE}]`
  * (Selectors 4's heuristics for :focus-visible: an element that takes keyboard input always matches it when focused).
  *
  * `preventScroll` is focus()'s: true, nothing scrolls to bring the element into view, as a dialog gives focus back as
- * it closes (HTML's dialog close steps: "the viewport should not be scrolled").
+ * it closes (HTML's dialog close steps: "the viewport should not be scrolled"). Left out, focus() is told nothing of it,
+ * and scrolls as it does by default: focus() is told only what's asked for.
  */
 export function takesFocus(
   el: HTMLElement | null | undefined,
@@ -30,14 +31,15 @@ export function takesFocus(
   { preventScroll = false }: { preventScroll?: boolean } = {},
 ): boolean {
   if (!el?.isConnected) return false
+  const scroll: FocusOptions = preventScroll ? { preventScroll } : {}
   if (ring === undefined || (!ring && takesTyping(el))) {
-    el.focus({ preventScroll })
+    el.focus(scroll)
     return document.activeElement === el
   }
   let known = false
   if (ring) el.setAttribute(RING_ATTRIBUTE, '')
   el.focus({
-    preventScroll,
+    ...scroll,
     get focusVisible() {
       known = true
       return ring

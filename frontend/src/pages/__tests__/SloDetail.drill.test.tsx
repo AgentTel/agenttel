@@ -10,6 +10,7 @@ import { ok, stubApi, type ApiStub } from '@/test/apiStub'
 import { breakdown, newestErrors, requestPage, serveDrill } from '@/test/drillFixtures'
 import { SlowBackRouter } from '@/test/slowBackRouter'
 import { modelFocusVisible } from '@/test/focusVisible'
+import { RING_ATTRIBUTE } from '@/lib/focus'
 
 // The SLO page's drill-down: the Errors (or Slow requests) chart opens a panel on a bucket or a
 // range, kept in the URL; the pick is a band on every chart that shares the time axis; the charts hold
@@ -1363,6 +1364,56 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     expect(drillPanel()).toBeNull()
     expect(chatOpen()).toBe(false)
     expect(moves.at(-1)).toBe(errorsChart())
+  })
+
+  // UX (Y2, widened): the ring after every key's close, in every engine, and none after a pointer's. The panel's Esc and
+  // Close, and the chat closing back to the chart it opened in place of, give the chart focus the same way: where the
+  // engine doesn't read focus()'s focusVisible (jsdom's focus() reads none), the ring is takesFocus's attribute, which
+  // the chart's ring rules match too
+  const chartCloses: Record<string, [(user: ReturnType<typeof userEvent.setup>) => Promise<void>, boolean]> = {
+    'the panel’s Esc': [user => user.keyboard('{Escape}'), true],
+    'Enter on the panel’s Close': [
+      async user => {
+        act(() => within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' }).focus())
+        await user.keyboard('{Enter}')
+      },
+      true,
+    ],
+    'a click on the panel’s Close': [user => user.click(within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })), false],
+    'the chat opened from the panel by Ctrl+Shift+C, closed by Esc': [
+      async user => {
+        await openers['Ctrl+Shift+C']!(user)
+        await user.keyboard('{Escape}')
+      },
+      true,
+    ],
+    'the chat opened from the panel by Ctrl+Shift+C, closed by a click on its X': [
+      async user => {
+        await openers['Ctrl+Shift+C']!(user)
+        await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+      },
+      false,
+    ],
+  }
+  it.each(
+    Object.keys(chartCloses).flatMap(how =>
+      [
+        ['docked beside the page', 1440],
+        ['a sheet', 900],
+      ].map(([where, width]) => [how, where, width] as [string, string, number]),
+    ),
+  )('%s, %s, in an engine that reads no focusVisible: focus on the chart, with the ring’s attribute only after a key', async (how, _, width) => {
+    viewport = width
+    const user = userEvent.setup()
+    renderWithChat()
+    pickWithKeys(4)
+    await waitFor(() => expect(drillHeading()).toHaveFocus())
+    const [close, ring] = chartCloses[how]!
+    await close(user)
+    await waitFor(() => expect(errorsChart()).toHaveFocus())
+    expect(drillPanel()).toBeNull()
+    expect(chatOpen()).toBe(false)
+    expect(errorsChart().hasAttribute(RING_ATTRIBUTE)).toBe(ring)
   })
 
   // The chat that takes the panel's place, opened from the panel or by a way that isn't a control on the page, closes

@@ -89,16 +89,20 @@ describe('takesFocus', () => {
     ["left to the browser's rule", undefined],
     ['shown', true],
     ['not shown', false],
-  ])('scrolls nothing to the element only when asked not to, its ring %s', (_, ring) => {
+  ])('scrolls nothing to the element only when asked not to, its ring %s; not asked, focus() is told nothing of it', (_, ring) => {
     const scrolls: (boolean | undefined)[] = []
+    const told: string[][] = []
     vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
       scrolls.push(options?.preventScroll)
+      told.push(Object.keys(options ?? {}))
       realFocus.call(this)
     })
     const el = button('Ask a question')
     expect(takesFocus(el, ring, { preventScroll: true })).toBe(true)
     expect(takesFocus(el, ring)).toBe(true)
-    expect(scrolls).toEqual([true, false])
+    expect(takesFocus(el, ring, { preventScroll: false })).toBe(true)
+    expect(scrolls).toEqual([true, undefined, undefined])
+    expect(told.slice(1).every(keys => !keys.includes('preventScroll'))).toBe(true)
   })
 
   describe("where the browser doesn't know focusVisible", () => {
