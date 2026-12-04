@@ -1,9 +1,10 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
-// Closing a dialog, a menu and a popover from the keyboard, on the SLO page. Radix keeps an element that is closing
+// Closing dialogs, a menu and a popover from the keyboard, on the SLO page. Radix keeps an element that is closing
 // on the page until its closing animation ends. Under reduced motion an element that fades out on close has no closing
 // animation, so each is gone as Escape is pressed: in WebKit too, whose events for the 0.01 ms fade index.css leaves
-// came late and kept a closed dialog on screen. Without reduced motion the dialog still fades out. Chromium runs both;
+// came late and kept a closed dialog on screen, with focus inside it. Without reduced motion the dialogs still fade
+// out. A dialog opened from the More actions menu gives focus back to More actions once it's gone. Chromium runs both;
 // the webkit project (playwright.config.ts) runs reduced motion. The API is answered here, as in slo-drill.spec.ts.
 
 const SLO_ID = 'slo-latency'
@@ -104,8 +105,10 @@ async function watchClosingAnimations(page: Page): Promise<() => Promise<string[
   return () => page.evaluate(() => (window as unknown as { closingAnimations: string[] }).closingAnimations)
 }
 
+type Closed = { left: number; leftClosing: number; closing: () => Promise<string[]> }
+
 /** Opens with Enter on the opener, then Escape; returns what is left on the page as Escape returns */
-async function openAndEscape(page: Page, opener: Locator, opened: Locator) {
+async function openAndEscape(page: Page, opener: Locator, opened: Locator): Promise<Closed> {
   await opener.focus()
   await page.keyboard.press('Enter')
   await expect(opened).toBeVisible()
@@ -115,6 +118,19 @@ async function openAndEscape(page: Page, opener: Locator, opened: Locator) {
   const left = await opened.count()
   const leftClosing = await page.locator('body > [data-state="closed"]').count()
   return { left, leftClosing, closing }
+}
+
+/** Under reduced motion the dialog was gone as Escape returned, its overlay too, and no fade ran; without, it fades out and then it's gone */
+async function expectDialogClosed(page: Page, dialog: Locator, reducedMotion: 'reduce' | 'no-preference', { left, leftClosing, closing }: Closed) {
+  if (reducedMotion === 'reduce') {
+    expect({ left, leftClosing }).toEqual({ left: 0, leftClosing: 0 })
+    await page.waitForTimeout(100)
+    expect(await closing()).toEqual([])
+  } else {
+    await expect.poll(closing, { message: 'closing animations' }).toContain('fade-out')
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('body > [data-state="closed"]')).toHaveCount(0)
+  }
 }
 
 for (const reducedMotion of ['reduce', 'no-preference'] as const) {
@@ -133,22 +149,33 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
     test('Modify target, opened with Enter and closed with Escape', async ({ page }) => {
       const opener = page.getByRole('button', { name: 'Modify target' })
       const dialog = page.getByRole('dialog', { name: 'Modify target' })
-      const { left, leftClosing, closing } = await openAndEscape(page, opener, dialog)
-      if (reducedMotion === 'reduce') {
-        // Gone as Escape is pressed, the overlay too, and no fade ran
-        expect({ left, leftClosing }).toEqual({ left: 0, leftClosing: 0 })
-        await page.waitForTimeout(100)
-        expect(await closing()).toEqual([])
-      } else {
-        // It fades out, as it always has, and then it's gone
-        await expect.poll(closing, { message: 'closing animations' }).toContain('fade-out')
-        await expect(dialog).toHaveCount(0)
-        await expect(page.locator('body > [data-state="closed"]')).toHaveCount(0)
-      }
+      await expectDialogClosed(page, dialog, reducedMotion, await openAndEscape(page, opener, dialog))
       // Focus has left it. Where focus goes is the Modal's to say: Radix gives it back only to a Dialog.Trigger,
       // and Modify target isn't one
       expect(await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(false)
     })
+
+    // Each opens from a menu item, which is gone by the time it closes, and gives focus back to More actions
+    for (const [item, role, name] of [
+      ['Add correction', 'dialog', 'Add correction'],
+      ['Remove SLO', 'alertdialog', 'Remove this SLO?'],
+    ] as const) {
+      test(`${item} from the More actions menu, opened with Enter and closed with Escape`, async ({ page }) => {
+        const more = page.getByRole('button', { name: 'More actions' })
+        await more.focus()
+        await page.keyboard.press('Enter')
+        // Radix moves focus a moment after each key: wait for it before the next
+        await expect(page.getByRole('menuitem', { name: 'Copy SLO ID' })).toBeFocused()
+        await page.keyboard.press('End')
+        await expect(page.getByRole('menuitem', { name: 'Remove SLO' })).toBeFocused()
+        if (item === 'Add correction') await page.keyboard.press('ArrowUp')
+        const menuItem = page.getByRole('menuitem', { name: item })
+        await expect(menuItem).toBeFocused()
+        const dialog = page.getByRole(role, { name })
+        await expectDialogClosed(page, dialog, reducedMotion, await openAndEscape(page, menuItem, dialog))
+        await expect(more).toBeFocused()
+      })
+    }
 
     test('the More actions menu, opened with Enter and closed with Escape', async ({ page }) => {
       const opener = page.getByRole('button', { name: 'More actions' })
