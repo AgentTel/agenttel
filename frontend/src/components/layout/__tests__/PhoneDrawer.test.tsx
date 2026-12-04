@@ -643,3 +643,120 @@ describe('The sidebar, md and up', () => {
     expect(moves).toEqual([box])
   })
 })
+
+describe('The command palette, closed without running an action', () => {
+  onWidth(true)
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const PALETTE = '{Control>}k{/Control}'
+  const palette = () => screen.queryByRole('dialog')
+  // Radix gives focus back a moment after the palette goes
+  const gone = async () => {
+    await later(50)
+    expect(palette()).toBeNull()
+  }
+  // The ways it closes without an action: Escape, a click outside it (on its overlay), and Ctrl+K again
+  const closers: [string, (user: ReturnType<typeof setupUser>) => Promise<void>][] = [
+    ['Escape', user => user.keyboard('{Escape}')],
+    ['a click outside it', user => user.click(document.querySelector<HTMLElement>('.z-\\[400\\]')!)],
+    ['Ctrl+K again', user => user.keyboard(PALETTE)],
+  ]
+
+  it.each(closers)("by %s, gives focus back to the chat's question box it was opened from; Escape then closes the chat", async (_, close) => {
+    const user = setupUser()
+    renderApp()
+    const opener = screen.getByRole('button', { name: 'Ask about this page' })
+    await user.click(opener)
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    await user.type(box, 'is checkout ok?')
+    await user.keyboard(PALETTE)
+    expect(palette()).not.toBeNull()
+    expect(box).not.toHaveFocus()
+    // Every way focus goes into the box scrolls nothing: this one too
+    const focus = vi.spyOn(box, 'focus')
+    await close(user)
+    await gone()
+    expect(box).toHaveFocus()
+    expect(focus).toHaveBeenCalled()
+    expect(focus.mock.calls).toEqual(focus.mock.calls.map(() => [expect.objectContaining({ preventScroll: true })]))
+    focus.mockRestore()
+    expect(box).toHaveValue('is checkout ok?')
+    // Back in its box, the next Escape is the chat's own: it closes, focus back on its opener
+    await user.keyboard('{Escape}')
+    expect(isInert(box)).toBe(true)
+    expect(opener).toHaveFocus()
+  })
+
+  it.each(closers)('by %s, gives focus back to the control on the page it was opened from', async (_, close) => {
+    const user = setupUser()
+    renderApp()
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    await user.keyboard(PALETTE)
+    expect(onPage).not.toHaveFocus()
+    await close(user)
+    await gone()
+    expect(onPage).toHaveFocus()
+  })
+
+  // user-event's click focuses the button, as a click does everywhere but in Safari and in Firefox on macOS
+  it("gives focus back to the top bar's Search when that opened it", async () => {
+    const user = setupUser()
+    renderApp()
+    const search = screen.getByRole('button', { name: 'Search (⌘K)' })
+    await user.click(search)
+    expect(palette()).not.toBeNull()
+    await user.keyboard('{Escape}')
+    await gone()
+    expect(search).toHaveFocus()
+  })
+
+  it('leaves focus on the page body when what had it went inert while it was open: the chat closed by its shortcut', async () => {
+    const user = setupUser()
+    renderApp()
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    const box = screen.getByRole('textbox', { name: 'Ask a question' })
+    await user.keyboard(PALETTE)
+    await user.keyboard(SHORTCUT)
+    expect(isInert(box)).toBe(true)
+    await user.keyboard('{Escape}')
+    await gone()
+    expect(box).not.toHaveFocus()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves focus to the action it runs: a page picked is the new page’s to place, not the control it was opened from', async () => {
+    const user = setupUser()
+    renderApp()
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    await user.keyboard(PALETTE)
+    await user.keyboard('SLOs')
+    await user.click(await screen.findByRole('option', { name: /^SLOs/ }))
+    await gone()
+    expect(screen.getByTestId('where')).toHaveTextContent('/slos')
+    expect(onPage).not.toHaveFocus()
+  })
+
+  it('after an action run, opened again and closed without one, gives focus back: the action was the last opening’s', async () => {
+    const user = setupUser()
+    renderApp()
+    await user.keyboard(PALETTE)
+    await user.keyboard('SLOs')
+    await user.click(await screen.findByRole('option', { name: /^SLOs/ }))
+    await gone()
+    expect(screen.getByTestId('where')).toHaveTextContent('/slos')
+    const onPage = screen.getByRole('button', { name: 'On the page' })
+    act(() => onPage.focus())
+    await user.keyboard(PALETTE)
+    expect(onPage).not.toHaveFocus()
+    await user.keyboard('{Escape}')
+    await gone()
+    expect(onPage).toHaveFocus()
+  })
+})

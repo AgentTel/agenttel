@@ -18,16 +18,24 @@ export const FOCUS_VISIBLE = `:focus-visible, [${RING_ATTRIBUTE}]`
  * defines), and there the element carries RING_ATTRIBUTE instead, from just before it takes focus (so its own focus
  * handlers see the ring, as a chart reading out its bucket does) until focus leaves it or a pointer next goes down.
  * Left out, the browser decides, as for any focus a script moves.
+ *
+ * `preventScroll` is focus()'s: true, nothing scrolls to bring the element into view, as a dialog gives focus back as
+ * it closes (HTML's dialog close steps: "the viewport should not be scrolled").
  */
-export function takesFocus(el: HTMLElement | null | undefined, ring?: boolean): boolean {
+export function takesFocus(
+  el: HTMLElement | null | undefined,
+  ring?: boolean,
+  { preventScroll = false }: { preventScroll?: boolean } = {},
+): boolean {
   if (!el?.isConnected) return false
   if (ring === undefined) {
-    el.focus()
+    el.focus({ preventScroll })
     return document.activeElement === el
   }
   let known = false
   if (ring) el.setAttribute(RING_ATTRIBUTE, '')
   el.focus({
+    preventScroll,
     get focusVisible() {
       known = true
       return ring

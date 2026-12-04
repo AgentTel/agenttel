@@ -58,6 +58,22 @@ describe('takesFocus', () => {
     expect(el).not.toHaveAttribute(RING_ATTRIBUTE)
   })
 
+  it.each([
+    ["left to the browser's rule", undefined],
+    ['shown', true],
+    ['not shown', false],
+  ])('scrolls nothing to the element only when asked not to, its ring %s', (_, ring) => {
+    const scrolls: (boolean | undefined)[] = []
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      scrolls.push(options?.preventScroll)
+      realFocus.call(this)
+    })
+    const el = button('Ask a question')
+    expect(takesFocus(el, ring, { preventScroll: true })).toBe(true)
+    expect(takesFocus(el, ring)).toBe(true)
+    expect(scrolls).toEqual([true, false])
+  })
+
   describe("where the browser doesn't know focusVisible", () => {
     it('marks the element with the attribute its own ring rule matches, from before it takes focus', () => {
       const el = button('Ask Agent')
