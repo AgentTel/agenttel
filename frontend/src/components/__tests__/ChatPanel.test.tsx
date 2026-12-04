@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -23,6 +23,7 @@ import { ChatPanelWrapper } from '../ChatPanelWrapper'
 import { ChatPanelProvider, useChatPanel, useRightPanel } from '../../contexts/ChatPanelContext'
 import { SidebarProvider, useSidebar } from '../layout/SidebarContext'
 import { Tooltip, TooltipProvider } from '../Tooltip'
+import { DrillPanel } from '../drill/DrillPanel'
 
 // React warns about an attribute once, at the first render that earns it, so this listens from the start
 const consoleError = vi.spyOn(console, 'error')
@@ -367,10 +368,11 @@ interface AppProps {
   palette?: boolean
   page?: 'shown' | 'inert' | 'gone'
   other?: 'shown' | 'gone'
+  children?: ReactNode
 }
 
 /** The app around the panel, in App's order: the panel, then the top bar's menu button, the sidebar and the page. */
-function App({ sidebar, menu, palette, page, other }: AppProps) {
+function App({ sidebar, menu, palette, page, other, children }: AppProps) {
   return (
     <MemoryRouter>
       <ChatPanelProvider>
@@ -383,6 +385,7 @@ function App({ sidebar, menu, palette, page, other }: AppProps) {
             {page && page !== 'gone' && <PageButton inert={page === 'inert'} />}
             {other && <PageWithPanel chart={other} />}
             <button>Elsewhere</button>
+            {children}
           </TooltipProvider>
         </SidebarProvider>
       </ChatPanelProvider>
@@ -856,5 +859,121 @@ describe('ChatPanel, Escape', () => {
     act(() => {
       toast.dismiss()
     })
+  })
+})
+
+describe('ChatPanel and the toasts', () => {
+  onFakeClock()
+  beforeEach(() => {
+    focusAsBrowsersDo()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    // The panel is 384 px wide (w-96), and its suggestions and question box take its last 120 px of the window
+    const realRect = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const holdsBox = this.querySelector('textarea[aria-label="Ask a question"]') != null
+      if (holdsBox && this.matches('.fixed')) return DOMRect.fromRect({ x: window.innerWidth - 384, y: 40, width: 384, height: window.innerHeight - 40 })
+      if (holdsBox && this.parentElement?.matches('.fixed')) return DOMRect.fromRect({ x: window.innerWidth - 384, y: window.innerHeight - 120, width: 384, height: 120 })
+      return realRect.call(this)
+    })
+  })
+  afterEach(() => {
+    act(() => {
+      toast.dismiss()
+    })
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.mocked(Element.prototype.getBoundingClientRect).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  const toaster = async () => {
+    act(() => {
+      toastDone('Link copied')
+    })
+    return waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-sonner-toaster]')
+      expect(found).not.toBeNull()
+      return found as HTMLElement
+    })
+  }
+  const offset = (el: HTMLElement, side: string) => el.style.getPropertyValue(`--offset-${side}`)
+  const phoneOffset = (el: HTMLElement, side: string) => el.style.getPropertyValue(`--mobile-offset-${side}`)
+
+  it('sit beside it while it is open, from md up, and go back to their corner once it closes', async () => {
+    const user = setupUser()
+    render(<Toasts />)
+    renderApp()
+    const el = await toaster()
+    expect([offset(el, 'right'), offset(el, 'bottom')]).toEqual(['24px', '24px'])
+    await user.click(screen.getByRole('button', { name: 'Ask Agent' }))
+    // Its 384 px and the toasts' own 24 px
+    expect([offset(el, 'right'), offset(el, 'bottom')]).toEqual(['408px', '24px'])
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect([offset(el, 'right'), offset(el, 'bottom')]).toEqual(['24px', '24px'])
+  })
+
+  it('below md, where it covers most of the window, sit above its suggestions and question box', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const user = setupUser()
+    render(<Toasts />)
+    renderApp({ page: 'shown' })
+    const el = await toaster()
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    // Its last 120 px, and the toasts' own 24 px, or 16 px where sonner lays them out for a phone
+    expect([offset(el, 'right'), offset(el, 'bottom'), phoneOffset(el, 'bottom')]).toEqual(['24px', '144px', '136px'])
+    await user.click(screen.getByRole('button', { name: 'Close chat panel' }))
+    expect([offset(el, 'bottom'), phoneOffset(el, 'bottom')]).toEqual(['24px', '16px'])
+  })
+
+  /**
+   * A chart and its drill panel, docked, as a page has them: the panel's Close takes it away, and the chat opening
+   * closes it (useRightPanel, as the page's drill state does).
+   */
+  function DrillPage() {
+    const [shown, show] = useState(true)
+    const handedOff = useRightPanel(() => show(false), shown)
+    const heldBack = useRef<boolean | null>(null)
+    return (
+      <>
+        <div role="application" tabIndex={0} aria-label="Errors of POST /payments availability" />
+        {shown && (
+          <DrillPanel
+            chart="Errors"
+            subject="POST /payments availability"
+            when="12 Nov 14:30 – 14:45"
+            docked
+            returnFocus={() => document.querySelector<HTMLElement>('[role="application"]')}
+            onClose={() => show(false)}
+            onZoom={() => {}}
+            onCopyLink={() => {}}
+            handedOff={handedOff}
+            heldBack={heldBack}
+          />
+        )}
+      </>
+    )
+  }
+
+  it.each([
+    ["the sidebar's Ask Agent", (user: ReturnType<typeof setupUser>) => user.click(screen.getByRole('button', { name: 'Ask Agent' }))],
+    ['Ctrl+Shift+C', (user: ReturnType<typeof setupUser>) => user.keyboard(SHORTCUT)],
+  ])('a toast up beside the drill panel moves beside the chat that %s opens over it, never to the corner the chat covers', async (_, openChat) => {
+    const user = setupUser()
+    render(<Toasts />)
+    renderApp({ children: <DrillPage /> })
+    const el = await toaster()
+    // "Link copied" beside the drill panel: its 420 px and the toasts' 24 px
+    expect(offset(el, 'right')).toBe('444px')
+    // Every place it has on the way, each one sonner is drawn with
+    const seen: string[] = []
+    const rightIn = (style: string | null) => /--offset-right:\s*([^;]+)/.exec(style ?? '')?.[1]?.trim() ?? ''
+    const watch = new MutationObserver(records => seen.push(...records.map(r => rightIn(r.oldValue))))
+    watch.observe(el, { attributes: true, attributeFilter: ['style'], attributeOldValue: true })
+    await openChat(user)
+    seen.push(...watch.takeRecords().map(r => rightIn(r.oldValue)), offset(el, 'right'))
+    watch.disconnect()
+    expect(screen.queryByRole('complementary', { name: /^Errors, / })).toBeNull()
+    expect(offset(el, 'right')).toBe('408px')
+    expect(seen[0]).toBe('444px')
+    expect(seen).not.toContain('24px')
   })
 })

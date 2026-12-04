@@ -7,6 +7,9 @@ import type { ChatHost } from '../extensions/types'
 import { AgentMarkdown } from './AgentMarkdown'
 import { formatRelativeTime } from '../lib/format'
 import { takesFocus } from '../lib/focus'
+import { useMediaQuery } from '../hooks/useMediaQuery'
+import { useToastRoom } from '../ui/Toasts'
+import { MD_UP } from './layout/SidebarContext'
 
 export interface ChatPanelContext {
   page: string
@@ -75,11 +78,16 @@ export function ChatPanel({
   const [extensionBusy, setExtensionBusy] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const footerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   // What had focus when the panel opened, or was asked for again: focus goes back there when the panel closes
   const openerRef = useRef<HTMLElement | null>(null)
 
   const host = useMemo<ChatHost>(() => ({ addMessage, setBusy: setExtensionBusy }), [addMessage])
+
+  // The toasts keep clear of it while it's open, as they do of the drill panel: never on it
+  const toastRoom = useRoomForToasts(panelRef, footerRef)
+  useToastRoom(toastRoom.right, toastRoom.bottom, isOpen)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -212,7 +220,7 @@ export function ChatPanel({
       </div>
 
       {/* Suggested Questions + Input */}
-      <div className="border-t border-[var(--color-border-primary,#e5e7eb)] p-3 space-y-2">
+      <div ref={footerRef} className="border-t border-[var(--color-border-primary,#e5e7eb)] p-3 space-y-2">
         <SuggestedQuestions
           context={context}
           onSelect={handleSuggestionClick}
@@ -241,6 +249,37 @@ export function ChatPanel({
       </div>
     </div>
   )
+}
+
+/**
+ * The room the open panel keeps clear of the app's toasts (useToastRoom). From md up they sit beside it, as far from
+ * the window's right edge as it is wide: at their widest, sonner's 356 px, they fit there beside its 384 px. Narrower,
+ * it covers most of the window, and they sit above its suggestions and question box (`footer`) instead, as they sit
+ * above the drill sheet's footer. Measured again as that changes height (the suggestions go once a conversation starts)
+ * or the window changes size; the panel is in the page closed too, so the room is known as it opens.
+ */
+function useRoomForToasts(panel: RefObject<HTMLElement>, footer: RefObject<HTMLElement>): { right: number; bottom: number } {
+  const beside = useMediaQuery(MD_UP)
+  const [room, setRoom] = useState({ right: 0, bottom: 0 })
+  useLayoutEffect(() => {
+    const panelEl = panel.current
+    const footerEl = footer.current
+    if (!panelEl || !footerEl) return
+    const measure = () => {
+      const right = beside ? Math.round(panelEl.getBoundingClientRect().width) : 0
+      const bottom = beside ? 0 : Math.max(0, Math.round(window.innerHeight - footerEl.getBoundingClientRect().top))
+      setRoom(was => (was.right === right && was.bottom === bottom ? was : { right, bottom }))
+    }
+    measure()
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    watch?.observe(footerEl)
+    window.addEventListener('resize', measure)
+    return () => {
+      watch?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [panel, footer, beside])
+  return room
 }
 
 // --- Sub-components (private to this file) ---

@@ -6,7 +6,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery'
 const STORAGE_KEY = 'agenttel_sidebar_collapsed'
 
 /** Tailwind's md: from there up the sidebar is always shown (md:translate-x-0); below it, it's the phone's drawer. */
-const MD_UP = '(min-width: 768px)'
+export const MD_UP = '(min-width: 768px)'
 
 /** The sidebar's id: the menu button names it as the drawer it opens and closes (aria-controls). */
 export const SIDEBAR_ID = 'sidebar'
