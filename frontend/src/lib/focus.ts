@@ -1,6 +1,51 @@
-/** Moves focus to the element and says whether it took it: one that's gone, inert or not rendered doesn't. */
-export function takesFocus(el: HTMLElement | null | undefined): boolean {
+/**
+ * Where a browser doesn't take focus()'s focusVisible, takesFocus marks the element with this attribute instead, for as
+ * long as the ring is to show. Each :focus-visible rule in the app's CSS also matches it (postcss.config.js), and a
+ * stand-in for the browser's own ring (styles/index.css) draws it on a control with no ring of its own: either way the
+ * element's own ring, not a new one.
+ */
+export const RING_ATTRIBUTE = 'data-focus-visible'
+
+/** The focus a keyboard gives, the ring showing: :focus-visible, or takesFocus's attribute where that stands in for it. */
+export const FOCUS_VISIBLE = `:focus-visible, [${RING_ATTRIBUTE}]`
+
+/**
+ * Moves focus to the element and says whether it took it: one that's gone, inert or not rendered doesn't.
+ *
+ * `ring`, when given, says whether the element shows its focus ring there, whatever the browser's own rule for a focus a
+ * script moves would say (:focus-visible's): true as after a key, false as after a pointer. That's focus()'s
+ * focusVisible. A browser that doesn't know that option never reads it (a WebIDL dictionary reads only the members it
+ * defines), and there the element carries RING_ATTRIBUTE instead, from just before it takes focus (so its own focus
+ * handlers see the ring, as a chart reading out its bucket does) until focus leaves it or a pointer next goes down.
+ * Left out, the browser decides, as for any focus a script moves.
+ */
+export function takesFocus(el: HTMLElement | null | undefined, ring?: boolean): boolean {
   if (!el?.isConnected) return false
-  el.focus()
-  return document.activeElement === el
+  if (ring === undefined) {
+    el.focus()
+    return document.activeElement === el
+  }
+  let known = false
+  if (ring) el.setAttribute(RING_ATTRIBUTE, '')
+  el.focus({
+    get focusVisible() {
+      known = true
+      return ring
+    },
+  } as FocusOptions)
+  const took = document.activeElement === el
+  if (ring && (known || !took)) el.removeAttribute(RING_ATTRIBUTE)
+  else if (ring) keepRingWhileFocused(el)
+  return took
+}
+
+/** The attribute stays until focus leaves the element, or until a pointer goes down anywhere: the input is a pointer's then. */
+function keepRingWhileFocused(el: HTMLElement): void {
+  const clear = () => {
+    el.removeAttribute(RING_ATTRIBUTE)
+    el.removeEventListener('blur', clear)
+    document.removeEventListener('pointerdown', clear, true)
+  }
+  el.addEventListener('blur', clear)
+  document.addEventListener('pointerdown', clear, true)
 }

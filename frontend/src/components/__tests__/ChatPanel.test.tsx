@@ -1150,3 +1150,93 @@ describe('ChatPanel, opened in place of the drill panel', () => {
     expect(screen.getByRole('button', { name: 'Ask Agent' })).toHaveFocus()
   })
 })
+
+describe('ChatPanel, closed: the focus ring where focus goes back', () => {
+  onFakeClock()
+  // What each element's focus() was last asked for its ring, as a browser that knows focusVisible reads it; and, as
+  // focusAsBrowsersDo does, no focus for what a browser won't focus
+  let asked: Map<Element, boolean | undefined>
+  beforeEach(() => {
+    asked = new Map()
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      if (this.closest('[inert], [hidden]')) return
+      asked.set(this, (options as { focusVisible?: boolean } | undefined)?.focusVisible)
+      realFocus.call(this, options)
+    })
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  type User = ReturnType<typeof setupUser>
+  const box = () => screen.getByRole('textbox', { name: 'Ask a question', hidden: true })
+  const x = () => screen.getByRole('button', { name: 'Close chat panel' })
+
+  // Each way back the chat has, and how it's opened to get there
+  const targets: [string, AppProps, (user: User) => Promise<void>, () => HTMLElement][] = [
+    ['its opener', { page: 'shown' }, user => user.click(screen.getByRole('button', { name: 'Ask about this page' })),
+      () => screen.getByRole('button', { name: 'Ask about this page' })],
+    ["the drill panel's way back, the chart", { children: <DrillPage /> }, async user => {
+      act(() => within(screen.getByRole('complementary', { name: /^Errors, / })).getByRole('heading', { level: 2 }).focus())
+      await user.keyboard(SHORTCUT)
+    }, () => screen.getByRole('application', { name: 'Errors of POST /payments availability' })],
+    ["the sidebar's chat button", { palette: true }, user => user.click(screen.getByRole('button', { name: 'Open Chat' })),
+      () => screen.getByRole('button', { name: 'Ask Agent' })],
+    ['the menu button', { palette: true, sidebar: { inert: true }, menu: 'shown' }, user => user.click(screen.getByRole('button', { name: 'Open Chat' })),
+      () => screen.getByRole('button', { name: 'Main navigation' })],
+  ]
+  // Each way it closes, and whether that's from a key
+  const closers: [string, boolean, (user: User) => Promise<void>][] = [
+    ['Escape', true, user => user.keyboard('{Escape}')],
+    ['Ctrl+Shift+C', true, user => user.keyboard(SHORTCUT)],
+    ['Enter on its X', true, async user => {
+      act(() => x().focus())
+      await user.keyboard('{Enter}')
+    }],
+    ['Space on its X', true, async user => {
+      act(() => x().focus())
+      await user.keyboard(' ')
+    }],
+    ['Escape after a click in its box, as Firefox can leave the ring out of', true, async user => {
+      await user.click(box())
+      await user.keyboard('{Escape}')
+    }],
+    ['a click on its X', false, user => user.click(x())],
+    ['a tap on its X', false, user => user.pointer([{ keys: '[TouchA]', target: x() }])],
+  ]
+
+  it.each(targets.flatMap(([target, props, open, back]) => closers.map(([closer, key, close]) => [closer, target, key, props, open, back, close] as const)))(
+    'by %s, focus goes back to %s with its ring shown only after a key',
+    async (_, __, key, props, open, back, close) => {
+      const user = setupUser()
+      renderApp(props)
+      await open(user)
+      expect(box()).toHaveFocus()
+      await close(user)
+      expect(box().closest('[inert]')).not.toBeNull()
+      expect(back()).toHaveFocus()
+      expect(asked.get(back())).toBe(key)
+    },
+  )
+
+  it("where the browser doesn't know focusVisible, draws the ring by the attribute its own ring rule matches, after a key only", async () => {
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    focusAsBrowsersDo()
+    const user = setupUser()
+    renderApp({ page: 'shown' })
+    const opener = screen.getByRole('button', { name: 'Ask about this page' })
+    await user.click(opener)
+    await user.keyboard(SHORTCUT)
+    expect(opener).toHaveFocus()
+    expect(opener).toHaveAttribute('data-focus-visible', '')
+    // Gone at the next pointer down, as the input is a pointer's then
+    await user.click(opener)
+    expect(opener).not.toHaveAttribute('data-focus-visible')
+    expect(box()).toHaveFocus()
+    await user.click(x())
+    expect(opener).toHaveFocus()
+    expect(opener).not.toHaveAttribute('data-focus-visible')
+  })
+})

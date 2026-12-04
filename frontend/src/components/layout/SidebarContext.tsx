@@ -30,9 +30,10 @@ interface SidebarContextValue {
    * closes with focus in it (or the window narrows below md with focus in the sidebar), and the chat panel as it
    * closes when its way back (its opener, then the sidebar's chat button) is in the closed drawer. A layer under the
    * drawer sends focus left in it there too, as the drawer opens. Moves focus there and says whether it took it: from
-   * md up the button isn't rendered, so it doesn't. Stable.
+   * md up the button isn't rendered, so it doesn't. `ring` is takesFocus's: the chat panel says whether the button
+   * shows its focus ring. Stable.
    */
-  focusMenuButton: () => boolean
+  focusMenuButton: (ring?: boolean) => boolean
 }
 
 const SidebarContext = createContext<SidebarContextValue | null>(null)
@@ -69,7 +70,7 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   }, [collapsed])
 
   const toggle = useCallback(() => setCollapsed(c => !c), [])
-  const focusMenuButton = useCallback(() => takesFocus(menuButtonRef.current), [])
+  const focusMenuButton = useCallback((ring?: boolean) => takesFocus(menuButtonRef.current, ring), [])
 
   const value = useMemo<SidebarContextValue>(
     () => ({

@@ -41,9 +41,10 @@ export interface ChatPanelProps {
   chatButtonRef?: RefObject<HTMLElement>
   /**
    * Next, when the chat button can't take it either (below md it's in the phone's closed drawer): moves focus to the
-   * menu button that opens the drawer and says whether it took it. SidebarContext's, which is stable.
+   * menu button that opens the drawer, its ring shown or not as `ring` says (takesFocus's), and says whether it took
+   * it. SidebarContext's, which is stable.
    */
-  focusMenuButton?: () => boolean
+  focusMenuButton?: (ring?: boolean) => boolean
   /**
    * Goes up each time it's opened (ChatPanelContext's `open`), open already or not: it's opened again, so what has
    * focus then is its opener, and its question box takes focus at once.
@@ -81,6 +82,7 @@ export function ChatPanel({
   const inputRef = useRef<HTMLTextAreaElement>(null)
   // What had focus when the panel opened, or was asked for again: focus goes back there when the panel closes
   const openerRef = useRef<HTMLElement | null>(null)
+  const lastInputKey = useLastInputWasKey()
 
   const host = useMemo<ChatHost>(() => ({ addMessage, setBusy: setExtensionBusy }), [addMessage])
 
@@ -100,7 +102,12 @@ export function ChatPanel({
   // button, when that takes it, and then, below md, where that button is in the closed drawer, to the menu button.
   // Otherwise it goes to the page body.
   // The opener is the control that opened it when that says so (the sidebar's Ask Agent), and otherwise what has focus
-  // as it opens
+  // as it opens. Wherever it goes, it shows its focus ring when the close came from a key (Escape, Ctrl+Shift+C, Enter
+  // or Space on the X), and none when it came from a pointer (a click or a tap on the X), all through takesFocus. Left
+  // to the browser, the ring of focus a script moves is left out after some key closes: in Chromium and WebKit after
+  // Ctrl+Shift+C (a key pressed with Ctrl isn't keyboard use to them) when a pointer put focus on a control in the chat
+  // (the X) or a script did (a suggested question clicked), though not after a click in the box focused already; in
+  // Firefox after Ctrl+Shift+C, and after some Escapes that follow a pointer's use
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) return
@@ -113,13 +120,19 @@ export function ChatPanel({
     const opener = openerRef.current
     openerRef.current = null
     const active = document.activeElement
-    if (!panel.contains(active) || takesFocus(opener)) return
-    if (!opener?.isConnected && takesFocus(handoffReturn?.current?.())) return
-    if (takesFocus(chatButtonRef?.current) || focusMenuButton?.()) return
+    const ring = lastInputKey.current
+    if (
+      !panel.contains(active) ||
+      takesFocus(opener, ring) ||
+      (!opener?.isConnected && takesFocus(handoffReturn?.current?.(), ring)) ||
+      takesFocus(chatButtonRef?.current, ring) ||
+      focusMenuButton?.(ring)
+    )
+      return
     // Nothing outside took it. A browser moves focus off an inert element only at its next paint, and WebKit
     // keeps the question box's caret even then, so typing still lands in the closed panel: the panel lets go now.
     if (active instanceof HTMLElement) active.blur()
-  }, [isOpen, focusRequest, namedOpener, handoffReturn, chatButtonRef, focusMenuButton])
+  }, [isOpen, focusRequest, namedOpener, handoffReturn, chatButtonRef, focusMenuButton, lastInputKey])
 
   // Opened, or asked for again, it puts focus in its question box at once, whatever opened it: with no stop on the way,
   // on the opener, in a panel that gave way to it (the drill-down's chart, the drawer's menu button), or on the page's
@@ -253,6 +266,26 @@ export function ChatPanel({
       </div>
     </div>
   )
+}
+
+/**
+ * Whether the last input was a key rather than a pointer, as the panel closes: read on the way in (the capture phase on
+ * the document), before anything acts on it. Any key counts, Ctrl+Shift+C too, though browsers leave a key pressed with
+ * Ctrl, Alt or Cmd out of their own rule for :focus-visible.
+ */
+function useLastInputWasKey(): { readonly current: boolean } {
+  const key = useRef(false)
+  useEffect(() => {
+    const onKey = () => (key.current = true)
+    const onPointer = () => (key.current = false)
+    document.addEventListener('keydown', onKey, true)
+    document.addEventListener('pointerdown', onPointer, true)
+    return () => {
+      document.removeEventListener('keydown', onKey, true)
+      document.removeEventListener('pointerdown', onPointer, true)
+    }
+  }, [])
+  return key
 }
 
 /**
