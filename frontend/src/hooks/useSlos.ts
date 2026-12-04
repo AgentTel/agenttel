@@ -55,13 +55,19 @@ export function useSloStatusHistoryInRange(sloId: string, range: TimeRangeParams
   })
 }
 
-/** Requests, errors, SLI, burn rate and p99 per bucket over the top bar's range. */
-export function useSloSeries(sloId: string, range: TimeRangeParams) {
+/**
+ * Requests, errors, SLI, burn rate and p99 per bucket over the top bar's range. `frozen` while a chart's
+ * drill-down panel is open: the bars hold still, so the picked bucket doesn't move or change under it.
+ */
+export function useSloSeries(sloId: string, range: TimeRangeParams, options: { frozen?: boolean } = {}) {
+  const frozen = !!options.frozen
   return useQuery({
     queryKey: ['slo-series', sloId, range.from, range.to],
     queryFn: () => api.getSloSeries(sloId, range),
     enabled: !!sloId,
-    refetchInterval: 30_000,
+    refetchInterval: frozen ? false : 30_000,
+    refetchOnWindowFocus: !frozen,
+    refetchOnReconnect: !frozen,
   })
 }
 

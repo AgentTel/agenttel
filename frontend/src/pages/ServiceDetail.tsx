@@ -8,6 +8,7 @@ import {
   type OperationInfo,
   type ServiceDetail as ServiceDetailInfo,
   type SloInfo,
+  type TimeseriesMeta,
   type TimeseriesPoint,
   type TopologyEdge,
   type TopologyNode,
@@ -31,6 +32,7 @@ import {
   BudgetCell,
   Button,
   Card,
+  ChartCard,
   DataTable,
   EmptyState,
   Metric,
@@ -41,6 +43,7 @@ import {
   Tabs,
   Tag,
   TimeChart,
+  timeChartName,
   worstStatus,
   type StatusBarSegment,
   type TimeChartDeploy,
@@ -434,7 +437,6 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
                 size="sm"
                 aria-disabled={audit.isFetchingNextPage}
                 onClick={() => void showMore()}
-                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-[.45] aria-disabled:hover:bg-surface"
               >
                 {audit.isFetchingNextPage ? 'Loading…' : `Show ${ACTIVITY_PAGE} more`}
               </Button>
@@ -446,8 +448,23 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
   )
 }
 
-function points(data: TimeseriesPoint[] | undefined, map: (v: number) => number = v => v): [string, number][] {
-  return (data ?? []).map(p => [p.timestamp, map(p.value)])
+/** A series' read: its points, and the plan they were read with. */
+type SeriesRead = { points: TimeseriesPoint[]; meta: TimeseriesMeta | null } | undefined
+
+function points(read: SeriesRead, map: (v: number) => number = v => v): [string, number][] {
+  return (read?.points ?? []).map(p => [p.timestamp, map(p.value)])
+}
+
+/**
+ * A chart's clock, from its reads' meta: its now, when the server read its series, their as_of, the earliest where it
+ * draws more than one (a bucket still filling up as of either read is still filling up on the chart); and how long a
+ * closed bucket can still take late spans (settle_seconds, the platform's SETTLE). The browser's clock only where the
+ * API says nothing of it.
+ */
+function readClock(...reads: SeriesRead[]): { now: number | undefined; settleMs: number | undefined } {
+  const at = reads.flatMap(r => (r?.meta?.as_of ? [Date.parse(r.meta.as_of)] : [])).filter(Number.isFinite)
+  const settle = reads.flatMap(r => (r?.meta?.settle_seconds != null ? [r.meta.settle_seconds * 1000] : [])).filter(Number.isFinite)
+  return { now: at.length ? Math.min(...at) : undefined, settleMs: settle.length ? Math.max(...settle) : undefined }
 }
 
 function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRangeValue; deploys: TimeChartDeploy[] }) {
@@ -458,26 +475,46 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
   const p50 = useRangeTimeseries(name, '', 'latency_p50_ms', range, resolution)
   // A bucket with no requests is a gap, not a zero
   const perMinute = useMemo(() => points(rpm.data).filter(([, v]) => v > 0), [rpm.data])
+  // Each chart's now is when its series were read, as_of from the API: one clock for which bucket is still filling up,
+  // for its dashed last segment, its tooltip's "in progress" and its hatch, whatever the browser's clock says; and, from
+  // the same reads, how long a closed bucket is settling, not hatched with no requests (readClock)
   const common = { from: range.start, to: range.end, bucketMs, deploys, height: 170 }
+  // h3 titles, and a placeholder as tall as these charts while they load
+  const card = { as: 'h3', height: common.height } as const
+  // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus
+  const labels = {
+    requests: `${name} requests per minute, ${range.label}`,
+    errors: `${name} error rate, ${range.label}`,
+    latency: `${name} latency P99 and P50, ${range.label}`,
+  }
 
   return (
     <div className="grid gap-3.5 lg:grid-cols-3">
-      <ChartCard title="Requests" description="per minute" loading={rpm.isLoading}>
-        <TimeChart {...common} label={`${name} requests per minute, ${range.label}`} series={[{ name: 'Requests/min', points: perMinute }]} formatValue={formatCount} yMin={0} />
-      </ChartCard>
-      <ChartCard title="Errors" description="share of requests" loading={errors.isLoading}>
+      <ChartCard {...card} title="Requests" description="per minute" loading={rpm.isLoading} label={timeChartName(labels.requests, false)}>
         <TimeChart
           {...common}
-          label={`${name} error rate, ${range.label}`}
+          {...readClock(rpm.data)}
+          label={labels.requests}
+          series={[{ name: 'Requests/min', points: perMinute }]}
+          formatValue={formatCount}
+          yMin={0}
+        />
+      </ChartCard>
+      <ChartCard {...card} title="Errors" description="share of requests" loading={errors.isLoading} label={timeChartName(labels.errors, false)}>
+        <TimeChart
+          {...common}
+          {...readClock(errors.data)}
+          label={labels.errors}
           series={[{ name: 'Errors', points: points(errors.data) }]}
           formatValue={v => formatPercent(v)}
           yMin={0}
         />
       </ChartCard>
-      <ChartCard title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading}>
+      <ChartCard {...card} title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading} label={timeChartName(labels.latency, false)}>
         <TimeChart
           {...common}
-          label={`${name} latency P99 and P50, ${range.label}`}
+          {...readClock(p99.data, p50.data)}
+          label={labels.latency}
           series={[
             { name: 'P99', points: points(p99.data) },
             { name: 'P50', points: points(p50.data), tone: 'text-3' },
@@ -487,15 +524,6 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
         />
       </ChartCard>
     </div>
-  )
-}
-
-function ChartCard({ title, description, loading, children }: { title: string; description: string; loading: boolean; children: ReactNode }) {
-  return (
-    <Card className="min-w-0">
-      <SectionHeader as="h3" title={title} description={description} />
-      {loading ? <div aria-busy="true" className="h-[170px] animate-pulse rounded-token-sm bg-surface-2" /> : children}
-    </Card>
   )
 }
 

@@ -197,6 +197,8 @@ async def test_an_approved_ask_lifts_nothing_once_the_budget_is_back_under_the_l
     assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze_id
     _, [refused] = await _decision_and_lift_rows()
     assert (refused.status, refused.outcome_detail) == ("failed", f"Nothing lifted: {SERVICE}'s budget fell back to 15% or less.")
+    # The freeze it asked about is still on: its row says why alone, never freeze_active false as one whose freeze ended
+    assert refused.output_data == {"result": f"Nothing lifted: {SERVICE}'s budget fell back to 15% or less."}
 
 
 async def test_the_lift_line_an_approved_ask_reads_is_the_agents_own(agent):
