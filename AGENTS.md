@@ -1,0 +1,113 @@
+# AgentTel: a guide for coding agents
+
+AgentTel takes OpenTelemetry data over OTLP/HTTP and runs agents on it. Two are built in: the SLO agent
+proposes and tracks SLOs, and the Error Budget agent watches each service's budget and asks a person before
+recording a deploy freeze. The agents work from their own rules with no LLM key; a configured LLM adds
+reasoning on top.
+
+This file maps where things are, the rules the code keeps and how to check a change, pointing into the code.
+Setup and sending a change are in [CONTRIBUTING.md](CONTRIBUTING.md); what users see is in [README.md](README.md).
+
+## Layout
+
+The backend is Python 3.12 and FastAPI. Backend paths here are relative to `backend/agenttel_server/`
+unless they start with `backend/`.
+
+| Path | What it holds |
+|---|---|
+| `main.py`, `config.py` | The app (middleware, routers, startup); every setting, from the environment (`backend/.env.example`) |
+| `plugins.py` | How agents plug in: `register(ctx)`, `BUILTIN_PLUGINS`, the `agenttel.plugins` entry point group |
+| `api/` | One router per resource, mounted in `main.py`; response models in `api/schemas.py`, `api/response_models.py` and `api/insights_schemas.py` |
+| `agents/base.py` | `BaseAgent`: the observe, reason, decide, act and learn cycle |
+| `agents/slo/`, `agents/error_budget/` | The built-in agents, each with its own `agent.py`, `prompts.py`, `tools.py`, `actions.py`, `plugin.py` |
+| `agents/custom/` | Agents built from JSON configuration files, loaded at startup |
+| `agents/schemas.py`, `agents/llm_helpers.py` | The schemas LLM replies must fit, and `parse_and_validate` |
+| `agents/runtime.py`, `registry.py`, `scheduler.py`, `memory.py`, `coordinator.py` | Injected services, lifecycle, loop timing, per-tenant memory, messages between agents |
+| `platform/policy.py`, `actions.py`, `approval.py`, `audit.py` | The policy engine, the action gate, approvals by a person, the audit log |
+| `platform/slo/` | SLO maths and reads: budgets, burn rates, alerts, charts, proposal evidence |
+| `platform/telemetry_store/` | The `TelemetryStore` interface and its memory, Postgres and ClickHouse stores |
+| `platform/telemetry/` | Ingest-side processing: discovery, error counts, baselines, streaming p99 sketches |
+| `platform/storage/` | Postgres for everything that isn't telemetry, through `storage/repositories/` |
+| `platform/llm/` | The `LLMProvider` interface (`base.py`) and one module per provider |
+| `platform/bus/`, `platform/roles.py` | The message bus (in memory or Redis); process roles (`AGENTTEL_ROLE`) |
+| `models/` | Shared Pydantic models and enums |
+| `auth/`, `middleware/`, `ws/`, `mcp/` | Sign-in and roles, request middleware, the `/ws/events` socket, the MCP endpoint |
+| `core/`, `data/`, `llm/` | Backward-compatible shims over `platform/`: new code imports from `platform/` |
+
+Elsewhere: `backend/alembic/versions/` holds the Postgres migrations; `backend/tests/` the backend tests (test
+paths below are relative to `backend/`), with the store contract suite in `tests/telemetry_store/` and agent evals
+in `tests/evals/`. `frontend/src/` is React 18, TypeScript and Vite: `pages/` has a component per screen, routed
+in `App.tsx` and `routes.tsx`; `components/` and `ui/` hold shared pieces (`ui/` has a gallery at `/dev/ui`,
+screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `hooks/` the TanStack Query hooks;
+`agents/slo/` and `agents/error-budget/` each agent's screens, registered in `extensions/index.ts`.
+`docker-compose.yml` runs the stack; `examples/traffic-generator/` sends the demo traffic.
+
+## Rules the code keeps
+
+- **Async throughout:** route handlers are `async def`, storage uses asyncpg, agent cycles are async.
+- **Models:** shared types are Pydantic v2 models in `models/`, with enums for fixed sets of values. The frontend's
+  types for them are in `frontend/src/api/client.ts`: change both together.
+- **API:** a successful response is the envelope `{"data": ..., "error": null}` (`ApiResponse` in `api/schemas.py`;
+  middleware adds `meta`). The user, roles and time ranges reach a route through FastAPI's `Depends()`.
+- **Tenants:** every query is scoped to its tenant (`platform/context.py`), checked by `tests/test_tenant_isolation_sweep.py`.
+- **Imports:** `lint-imports` (`backend/.importlinter`; no baseline, so fix the import rather than add an `ignore_imports`
+  entry) enforces layering, `api` > `agents` > `platform` > `models`; agent packages never import each other (they talk
+  through `agents/coordinator.py` and the bus); only the ClickHouse telemetry store imports the ClickHouse client.
+- **Schema:** a Postgres change is an Alembic revision in `backend/alembic/versions/` plus the same change to
+  `_PG_SCHEMA` in `platform/storage/postgres.py` (startup applies it), with `platform/storage/schema.py`
+  kept matching. A ClickHouse change is a new numbered file in `platform/telemetry_store/clickhouse/migrations/`.
+- **Actions:** every action an agent decides goes through the policy engine (`platform/policy.py`) before it
+  runs, in the agent's `act()` or the action gate (`platform/actions.py`), and what it does is written to the
+  audit log (`platform/audit.py`). An action that needs a person waits in `platform/approval.py`.
+- **Heuristics first:** each agent works its answer out in code and asks the LLM only where that adds
+  something (see each agent's `reason()`). With no key, or a failed call, the code's answer stands.
+- **LLM output:** prompts live beside their agent, in `agents/<name>/prompts.py`. The built-in agents check
+  each LLM reply with `parse_and_validate` (`agents/llm_helpers.py`) against a schema in `agents/schemas.py`.
+- **New agents** are plugins: a `plugin.py` with `register(ctx)` and `AGENT_API_VERSION`, listed in
+  `BUILTIN_PLUGINS`. The plugin API is experimental (`plugins.py`).
+- **Telemetry** (spans, logs, metric points, SLI series) goes only through the `TelemetryStore` interface, never
+  into tables. A new store method gets a test in `tests/telemetry_store/test_contract.py`, run on all three stores.
+  Only SERVER, CONSUMER and unknown-kind spans decide that a key has entry spans; a read that isn't an SLI
+  passes `all_spans=True` (`platform/telemetry_store/series.py`).
+- **SLO maths** (budgets, burn rates, multiwindow alerts, charts) lives in `platform/slo/`, shared by both
+  agents and the SLO API; burn and baseline history never live in agent memory. A window with no requests
+  is "No data" (`has_data` False on its budget): never treat it as a full budget or alert on it. What counts
+  as bad is decided once, in `definition.sli_counts`; after that the maths reads `slo.objective`, never
+  `slo.target`, which is in milliseconds for a latency SLO (`tests/test_slo_definition_guard.py`).
+- **Frontend** (`frontend/src/`): TypeScript strict mode, React Router, TanStack Query for server data, Tailwind
+  for styles. No UI framework: shared pieces are in `ui/`, some on headless Radix primitives; charts use ECharts.
+  Live updates come over `/ws/events` (`hooks/useWebSocket.ts`), which refreshes TanStack Query caches.
+- **Tests:** every change comes with tests for what it changes. Tests marked `eval` call a real LLM and cost money,
+  so `pytest` leaves them out by default: don't run them unless asked. Their offline replays
+  (`tests/evals/*replay*`) run with the normal suite.
+
+## Check a change
+
+CI runs these on every pull request; run the ones your change touches before you push.
+
+```bash
+# in backend/, with Python 3.12: pip install -r requirements.txt -r requirements-dev.txt
+ruff check agenttel_server/ tests/
+lint-imports
+pytest tests/ -q --tb=short --timeout=30 -m "not eval and not golden"
+
+# in frontend/, with Node.js 20: npm ci
+npx tsc -b --noEmit
+npm run lint
+npm test
+npm run build
+```
+
+The backend tests start their own Postgres and ClickHouse in Docker unless pointed at test databases, and
+never use any other. `scripts/ci-local.sh HEAD core` runs the backend job on Linux with Python 3.12 in Docker,
+on a clean copy of the commit. CI also scans every commit and the tree for secrets with gitleaks
+(`.gitleaks.toml`), compares the component gallery with its screenshots (`npm run test:screens`;
+`npm run screens` runs it in CI's Playwright image), and builds the Docker images.
+
+## Read more
+
+[README.md](README.md) (quickstart, known limits), [CONTRIBUTING.md](CONTRIBUTING.md) (running it, sign-off,
+commits, the changelog, pull requests), [SECURITY.md](SECURITY.md) (vulnerabilities, secrets, accounts) and
+[ROADMAP.md](ROADMAP.md). Design notes, most with a diagram, open these modules: `plugins.py`, `agents/memory.py`,
+`platform/{policy,actions,approval,roles}.py`, `platform/slo/{__init__,measure}.py`,
+`platform/telemetry_store/__init__.py` and `platform/telemetry_store/clickhouse/migrate.py`.

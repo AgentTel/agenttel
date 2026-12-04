@@ -66,6 +66,13 @@ class TestSloSchemas:
         d = SloDecideResponse(submit_proposals=[0, 2, 3])
         assert d.submit_proposals == [0, 2, 3]
 
+    def test_slo_decide_response_needs_its_indexes(self):
+        """An answer without them isn't one: the agent submits every proposal, and keeps no answer
+        that would turn them all down."""
+        with pytest.raises(ValidationError):
+            SloDecideResponse()
+        assert SloDecideResponse(submit_proposals=[]).submit_proposals == []
+
     def test_slo_decide_response_rejects_a_negative_index(self):
         """One would count from the end, and submit a proposal twice."""
         with pytest.raises(ValidationError):
