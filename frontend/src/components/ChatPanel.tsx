@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type RefObject } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useId, type RefObject } from 'react'
 import { X, Send, Bot, User, Loader2, ArrowRight } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { extensions } from '@extensions'
@@ -78,7 +78,8 @@ export function ChatPanel({
   const navigate = useNavigate()
   const [input, setInput] = useState('')
   const [extensionBusy, setExtensionBusy] = useState(false)
-  const panelRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
+  const headingId = useId()
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const footerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -205,10 +206,12 @@ export function ChatPanel({
   const ExtensionTyping = chatExt.TypingIndicator
 
   return (
-    // Closed, it slides off the screen and is inert: out of the tab order and the screen reader's reading.
+    // A complementary landmark, as the drill panel is, named by its visible heading. Closed, it slides off the screen
+    // and is inert: out of the tab order and the screen reader's reading, landmark and all.
     // React 18 drops a boolean `inert` with a warning, so '' sets the attribute and undefined removes it.
-    <div
+    <aside
       ref={panelRef}
+      aria-labelledby={headingId}
       inert={isOpen ? undefined : ''}
       onKeyDown={handlePanelKeyDown}
       className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-40 flex flex-col
@@ -219,7 +222,7 @@ export function ChatPanel({
       `}
     >
       {/* Header */}
-      <ChatPanelHeader context={context} onClose={onClose} />
+      <ChatPanelHeader headingId={headingId} context={context} onClose={onClose} />
 
       {chatExt.Banner && <chatExt.Banner host={host} />}
 
@@ -265,7 +268,7 @@ export function ChatPanel({
           </button>
         </div>
       </div>
-    </div>
+    </aside>
   )
 }
 
@@ -323,16 +326,19 @@ function useRoomForToasts(panel: RefObject<HTMLElement>, footer: RefObject<HTMLE
 // --- Sub-components (private to this file) ---
 
 function ChatPanelHeader({
+  headingId,
   context,
   onClose,
 }: {
+  /** The heading's id: it names the panel. */
+  headingId: string
   context?: ChatPanelContext
   onClose: () => void
 }) {
   return (
     <div className="h-12 border-b border-[var(--color-border-primary,#e5e7eb)] px-4 flex items-center justify-between shrink-0">
       <div className="flex items-center gap-2 min-w-0">
-        <span className="text-sm font-semibold text-[var(--color-text-primary,#111827)]">
+        <span id={headingId} className="text-sm font-semibold text-[var(--color-text-primary,#111827)]">
           Agent Chat
         </span>
         <span className="text-xs bg-surface-100 text-surface-600 px-2 py-0.5 rounded-full truncate max-w-[160px]">

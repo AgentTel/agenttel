@@ -1335,3 +1335,52 @@ describe('ChatPanel, closed: the focus ring where focus goes back', () => {
     expect(opener).not.toHaveAttribute('data-focus-visible')
   })
 })
+
+describe('ChatPanel, a landmark', () => {
+  onFakeClock()
+  beforeEach(() => {
+    focusAsBrowsersDo()
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  })
+  afterEach(() => {
+    vi.mocked(HTMLElement.prototype.focus).mockRestore()
+    vi.unstubAllGlobals()
+  })
+
+  // The complementary landmarks a reader can reach: an inert one isn't read (jsdom has no inert of its own)
+  const landmarks = () => screen.queryAllByRole('complementary').filter(el => !isInert(el))
+
+  it('open, is a complementary landmark, an aside, named by its visible heading "Agent Chat"', async () => {
+    const user = setupUser()
+    renderApp({ page: 'shown' })
+    await user.click(screen.getByRole('button', { name: 'Ask about this page' }))
+    const chat = screen.getByRole('complementary', { name: 'Agent Chat' })
+    expect(chat.tagName).toBe('ASIDE')
+    expect(chat).not.toHaveAttribute('aria-label')
+    const heading = document.getElementById(chat.getAttribute('aria-labelledby') ?? '')
+    expect(heading).toHaveTextContent(/^Agent Chat$/)
+    expect(heading).toBeVisible()
+    expect(chat).toContainElement(heading)
+    expect(landmarks()).toEqual([chat])
+  })
+
+  it('closed, is inert, landmark and all: no reader reaches it', () => {
+    renderApp()
+    const chat = screen.getByRole('complementary', { name: 'Agent Chat' })
+    expect(chat).toHaveAttribute('inert', '')
+    expect(landmarks()).toEqual([])
+  })
+
+  it('and the drill panel are each one complementary landmark, each named, one at a time', async () => {
+    const user = setupUser()
+    renderApp({ children: <DrillPage /> })
+    const drill = screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:30 – 14:45' })
+    expect(landmarks()).toEqual([drill])
+    expect(within(drill).queryAllByRole('complementary')).toEqual([])
+    act(() => within(drill).getByRole('heading', { level: 2 }).focus())
+    await user.keyboard(SHORTCUT)
+    const chat = screen.getByRole('complementary', { name: 'Agent Chat' })
+    expect(landmarks()).toEqual([chat])
+    expect(within(chat).queryAllByRole('complementary')).toEqual([])
+  })
+})
