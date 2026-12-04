@@ -934,6 +934,20 @@ describe('SLO page', () => {
     )
   })
 
+  it.each([
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+    ['Cancel', () => userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))],
+    ['Close', () => userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))],
+  ])('puts focus back on Modify target when it closes with %s', async (_how, close) => {
+    renderPage()
+    const opener = screen.getByRole('button', { name: 'Modify target' })
+    await userEvent.click(opener)
+    expect(screen.getByRole('dialog', { name: 'Modify target' })).toBeInTheDocument()
+    await close()
+    expect(screen.queryByRole('dialog', { name: 'Modify target' })).not.toBeInTheDocument()
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
   // UX (R6 answers): the SLI from its counts, rounded once, through the helper the SLO page and the drill-down share:
   // F06's 12,159 bad of 797,314 reads 98.48%, where the API's 0.98475 rounded again read 98.47%
   it('previews the current SLI from its counts, rounded once, as the page reads it', async () => {

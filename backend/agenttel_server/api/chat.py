@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
-from agenttel_server.llm.base import get_provider
+from agenttel_server.llm.base import get_provider, log_llm_fallback
 from agenttel_server.platform.slo.windows import burn_words
 from agenttel_server.platform.telemetry.server_values import operation_figure
 
@@ -197,7 +197,8 @@ enough information, say what's missing and suggest what the user should do
         )
         reply = response.content
     except Exception as e:
-        logger.warning("LLM unavailable for chat, using fallback: %s", e)
+        # No key is a supported mode (debug); a key the provider refuses is a warning, its text left out
+        log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
         reply = _fallback_response(request.message, context, sources)
 
     return {

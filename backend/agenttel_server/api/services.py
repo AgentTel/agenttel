@@ -108,7 +108,7 @@ async def get_service(service_name: str, time_range: TimeRange = Depends(request
             **service.model_dump(),
             **summary.model_dump(by_alias=True),
             "health": health,
-            "operations": [op.model_dump() for op in operations],
+            "operations": [{**op.model_dump(), "is_entry": op.is_entry} for op in operations],
         },
         "error": None,
     }
