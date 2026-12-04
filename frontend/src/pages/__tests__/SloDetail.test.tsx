@@ -930,6 +930,20 @@ describe('SLO page', () => {
     )
   })
 
+  it.each([
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+    ['Cancel', () => userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))],
+    ['Close', () => userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))],
+  ])('puts focus back on Modify target when it closes with %s', async (_how, close) => {
+    renderPage()
+    const opener = screen.getByRole('button', { name: 'Modify target' })
+    await userEvent.click(opener)
+    expect(screen.getByRole('dialog', { name: 'Modify target' })).toBeInTheDocument()
+    await close()
+    expect(screen.queryByRole('dialog', { name: 'Modify target' })).not.toBeInTheDocument()
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
   it('explains to a viewer instead of opening Modify target', async () => {
     renderPage({ role: 'viewer' })
     await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
