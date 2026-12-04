@@ -27,7 +27,8 @@ from agenttel_server.platform.time_range import TimeRange
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/traces", tags=["traces"])
 
-# Raw spans are kept 7 days, so a trace an old incident or proposal links to may be gone.
+# Raw spans are kept RETENTION_RAW_DAYS (30 by default), so a trace an old incident or proposal links to
+# may be gone.
 TRACE_NOT_FOUND = "Trace not found or expired"
 # Without a start, lists look back this far, widening until they have enough traces.
 RECENT_LOOKBACKS = (timedelta(hours=1), timedelta(days=1), timedelta(days=7))
@@ -199,7 +200,7 @@ def _since(since: str | None) -> datetime | None:
 
 
 async def _lookup_range(time_range: TimeRange | None = Depends(optional_range)) -> TimeRange | None:
-    """The range asked for, if the store can look it up: raw spans are kept 7 days."""
+    """The range asked for, if the store can look it up: at most 7 days at a time."""
     if time_range is not None and time_range.end - time_range.start > MAX_LOOKUP_RANGE:
         raise HTTPException(status_code=422, detail="Traces can be listed over at most 7 days.")
     return time_range

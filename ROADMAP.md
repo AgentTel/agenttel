@@ -22,7 +22,7 @@ every 24 hours after that, and removes what's older than these settings:
 
 | Setting | Default | What it covers |
 |---|---|---|
-| `RETENTION_RAW_DAYS` | 7 days | Raw spans and metric points |
+| `RETENTION_RAW_DAYS` | 30 days | Raw spans and metric points |
 | `RETENTION_ROLLUP_DAYS` | 90 days | Per-minute rollups and health scores |
 | `RETENTION_EVENT_DAYS` | 30 days | Logs and notification history |
 | `RETENTION_AUDIT_DAYS` | 365 days | The audit log |
@@ -30,6 +30,10 @@ every 24 hours after that, and removes what's older than these settings:
 For health scores, notification history and the audit log, 0 keeps rows forever. Two things have their
 own period: hourly rollups are kept for 395 days, and database dumps in `./backups` are deleted after
 7 days while the backup service runs, with the newest always kept.
+
+A setting applies to everything already stored, whenever it was written. ClickHouse removes telemetry a
+whole day at a time (a month, for hourly rollups), at the first pass after all of it is older than the
+setting.
 
 ## Next
 

@@ -201,7 +201,7 @@ class OperationActivity(BaseModel):
 class RetentionSettings(BaseModel):
     """How long each kind of telemetry is kept."""
 
-    raw_days: int = 7  # spans and metric points
+    raw_days: int = 30  # spans and metric points
     log_days: int = 30
     minute_rollup_days: int = 90
     hourly_rollup_days: int = 395

@@ -296,7 +296,7 @@ class PostgresTelemetryStore(TelemetryStore):
 
     def _horizon(self, now: datetime) -> datetime | None:
         """The oldest time retention still keeps as of ``now``, the read's; None while nothing deletes spans.
-        A read's own now, not the clock: at the default 7 days a 7-day window starts at it, and a horizon
+        A read's own now, not the clock: with RETENTION_RAW_DAYS=7 a 7-day window starts at it, and a horizon
         a moment later than the window's start would cut its first minute, or read it in hours. A pass
         that runs between the caller reading its now and the read deletes up to that gap past this, so
         the first whole minute after it can have lost its oldest requests, and is still read; the memory

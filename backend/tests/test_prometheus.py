@@ -14,6 +14,7 @@ from httpx import AsyncClient
 from prometheus_client import REGISTRY
 from prometheus_client.parser import text_string_to_metric_families
 
+from agenttel_server.config import settings
 from agenttel_server.platform import prometheus
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
@@ -42,9 +43,9 @@ async def test_ingest_counts_requests_spans_and_store_writes(client: AsyncClient
     rejected = _value("agenttel_ingest_spans_total", outcome="rejected")
     writes = _value("agenttel_telemetry_store_write_seconds_count", signal="spans")
     now = time.time_ns()
-    ten_days_ago = now - 10 * 86_400 * 10**9  # older than the raw retention: rejected
+    too_old = now - (settings.retention_raw_days + 1) * 86_400 * 10**9  # older than the raw retention: rejected
 
-    response = await client.post("/v1/traces", json=_otlp(f"prom-{uuid.uuid4().hex[:6]}", now, now, ten_days_ago))
+    response = await client.post("/v1/traces", json=_otlp(f"prom-{uuid.uuid4().hex[:6]}", now, now, too_old))
 
     assert response.status_code == 200
     assert _value("agenttel_ingest_requests_total", route="/v1/traces", code="200") == requests + 1

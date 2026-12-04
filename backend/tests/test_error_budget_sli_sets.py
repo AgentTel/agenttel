@@ -72,7 +72,7 @@ async def _lifted_rows() -> list:
 
 async def test_its_slos_counting_every_span_again_asks_with_the_stores_own_lookback(agent):
     """Frozen while its SLO counted what it served; now it counts every span, the store having looked
-    7 days back (Postgres's raw retention) for a request it served."""
+    7 days back (Postgres's raw retention, with RETENTION_RAW_DAYS=7) for a request it served."""
     slo = await _slo()
     await _left(slo, 0.9, SliSet.ALL, lookback=7)
     freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "served"})
