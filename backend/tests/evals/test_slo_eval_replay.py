@@ -81,7 +81,7 @@ class ScriptedModel(LLMProvider):
         elif question == SLO_DECISION_PROMPT:
             indexes = list(range(len(data["proposals"])))
             text = json.dumps(
-                {"submit_proposals": indexes, "skip_proposals": [], "budget_alerts": []}
+                {"submit_proposals": indexes}
                 if decision_shape == "object" else indexes
             )
         else:
