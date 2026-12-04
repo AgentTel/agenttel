@@ -265,24 +265,36 @@ enough information, say what's missing and suggest what the user should do
 
 # ─── Answers from built-in rules ───
 #
-# Each kind of question, with the words that pick it. A question with words of two kinds is the first
-# one's: what needs you takes in what's waiting and what's burning, so it comes first; then those two,
-# the burn being about now; then connecting an app and deploying, which a question can mention while it
-# asks about something else ("Any pending approvals before I connect my app?").
+# Each kind of question, told by its whole words: "heartburn" isn't "burn", nor "need memory" "need me".
+# An answer is only as right as the kind it's given, so a word that's as often about a service ("Why did
+# checkout reject requests?", "Why is checkout waiting on the database?") picks a kind only where it can
+# mean nothing else. A question with words of two kinds is the first one's: what needs you takes in
+# what's waiting and what's burning, so it comes first; then those two, the burn being about now; then
+# connecting an app and deploying, which a question can mention while it asks about something else
+# ("Any pending approvals before I connect my app?").
 NEEDS_YOU, BURNING, WAITING, CONNECT, DEPLOY = "needs_you", "burning", "waiting", "connect", "deploy"
-_KIND_WORDS: tuple[tuple[str, frozenset[str]], ...] = (
-    (NEEDS_YOU, frozenset({"focus", "attention", "priorit", "needs me", "need me", "needs my", "need my"})),
-    (BURNING, frozenset({"burn"})),
-    (WAITING, frozenset(_APPROVAL_KEYWORDS | {"decision", "waiting"})),
-    # Connecting an app, not a service's connections: "connect my app", never "connect to the database"
-    (CONNECT, frozenset({
-        "connect my", "connect an", "connect a ", "connect our", "connect your",
-        "instrument", "opentelemetry", "otlp", "exporter", "ingest key",
-    })),
-    (DEPLOY, frozenset({"deploy"})),
+_NEEDS_YOU_WORDS = (
+    "focus", "attention", "priority", "priorities", "prioritize", "prioritise",
+    "need me", "needs me", "need my", "needs my",
 )
-# A deploy question asks whether to: "Why did errors go up after the deploy?" isn't one.
-_DEPLOY_ASKS = frozenset({"safe", "can i", "can we", "should i", "should we", "ok to", "okay to", "go ahead", "risk"})
+_BURN_WORDS = ("burn", "burns", "burning", "burned", "burnt")
+# A decision named: an approval, a decision or an SLO proposal
+_DECISION_WORDS = ("approval", "approvals", "approve", "decision", "decisions", "proposal", "proposals")
+# "pending" and "waiting" asked of what waits for you ("What's pending?", "Anything waiting for me?"), not
+# said of a service's requests ("Why are requests pending on checkout?")
+_WAIT_WORDS = ("pending", "waiting")
+_WAIT_ASKS = ("what", "what's", "whats", "anything", "something")
+_FOR_YOU = ("for me", "for us", "for you", "on me", "on us", "on you")
+# Connecting an app, not a service's own connections ("Why can't checkout connect to the database?")
+_CONNECT_VERBS = ("connect", "hook up")
+_APP_WORDS = ("app", "apps", "application", "applications", "service", "services")
+_SETUP_WORDS = ("instrument", "instrumented", "instrumenting", "instrumentation", "opentelemetry", "otlp", "exporter", "exporters")
+_SETUP_PHRASES = ("ingest key", "send telemetry", "send my telemetry", "send our telemetry", "send traces")
+# Asking whether to deploy, not about a deploy that went out ("Was the last deploy of checkout risky?")
+_DEPLOY_VERBS = ("deploy", "ship")
+_DEPLOYED = ("be deployed", "be shipped")
+_DEPLOY_MODALS = ("can", "could", "may", "should", "shall")
+_DEPLOY_FIT = ("safe", "ok", "okay", "fine", "good", "clear", "risky", "alright", "wise")
 
 # The words. Those the Report, the Error Budget agent's page and its card on Home show for the same
 # thing are theirs: report/words.ts (needsYou, listOf), ReliabilityReport.tsx (Nothing needs you right
@@ -305,12 +317,79 @@ ERROR_BUDGET_AGENT = "error-budget-agent"
 
 
 def question_kind(message: str) -> str | None:
-    """The kind of question ``message`` is, by its words, or None for anything else."""
-    msg = message.lower()
-    for kind, words in _KIND_WORDS:
-        if any(w in msg for w in words) and (kind != DEPLOY or any(w in msg for w in _DEPLOY_ASKS)):
-            return kind
+    """The kind of question ``message`` is, by its whole words, or None for anything else."""
+    words = _words(message)
+    if _says(words, _NEEDS_YOU_WORDS):
+        return NEEDS_YOU
+    if _says(words, _BURN_WORDS):
+        return BURNING
+    if _asks_whats_waiting(words):
+        return WAITING
+    if _asks_to_connect(words):
+        return CONNECT
+    if _asks_to_deploy(words):
+        return DEPLOY
     return None
+
+
+def _words(message: str) -> list[str]:
+    """A question's words, lower case, with their apostrophes: "What's", "checkout's"."""
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)*", message.lower().replace("’", "'"))
+
+
+def _says(words: Sequence[str], phrases: Iterable[str]) -> bool:
+    """Whether ``words`` has one of ``phrases`` as whole words, in order."""
+    for phrase in phrases:
+        want = phrase.split()
+        if any(list(words[i:i + len(want)]) == want for i in range(len(words) - len(want) + 1)):
+            return True
+    return False
+
+
+def _asks_whats_waiting(words: Sequence[str]) -> bool:
+    """A decision named, or what's pending or waiting for you."""
+    if _says(words, _DECISION_WORDS):
+        return True
+    return any(
+        w in _WAIT_WORDS and (any(a in _WAIT_ASKS for a in words[max(0, i - 2):i]) or _says(words[i + 1:i + 3], _FOR_YOU))
+        for i, w in enumerate(words)
+    )
+
+
+def _asks_to_connect(words: Sequence[str]) -> bool:
+    """Setting up telemetry, or connecting an app: "How do I connect the app?", "How can I hook up my app?",
+    and "How do I connect?" (you connecting, not checkout); not "connect to the database" or "connect a socket"."""
+    if _says(words, _SETUP_WORDS) or _says(words, _SETUP_PHRASES):
+        return True
+    for verb in _CONNECT_VERBS:
+        want = verb.split()
+        for i in range(len(words) - len(want) + 1):
+            if list(words[i:i + len(want)]) != want:
+                continue
+            after = words[i + len(want):i + len(want) + 3]
+            if not after and any(w in ("i", "we") for w in words[:i]):
+                return True
+            if after and after[0] not in ("to", "with", "from") and any(a in _APP_WORDS for a in after):
+                return True
+    return False
+
+
+def _asks_to_deploy(words: Sequence[str]) -> bool:
+    """Whether to deploy: "Deploy checkout?", "Can I deploy checkout?", "Is it safe to ship checkout?",
+    "Is checkout's deploy safe?", "Can checkout be deployed?", "Go ahead and deploy checkout?"."""
+    if (words and words[0] in _DEPLOY_VERBS) or _says(words, _DEPLOYED):
+        return True
+    if _says(words, ("go ahead",)) and any(w in _DEPLOY_VERBS for w in words):
+        return True
+    for i, w in enumerate(words):
+        after = words[i + 1] if i + 1 < len(words) else None
+        if w in _DEPLOY_MODALS and any(a in _DEPLOY_VERBS for a in words[i + 1:i + 4]):  # "can I deploy"
+            return True
+        if w == "to" and after in _DEPLOY_VERBS and any(a in _DEPLOY_FIT for a in words[max(0, i - 3):i]):  # "safe to ship"
+            return True
+        if w == "deploy" and after in _DEPLOY_FIT:  # "the deploy safe"
+            return True
+    return False
 
 
 async def _rules_answer(message: str, context: str, sources: list[str], *, key_set: bool) -> str:

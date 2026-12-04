@@ -127,6 +127,45 @@ def test_each_question_lands_on_its_kind():
     assert kind("What decisions are waiting?") == "waiting"
 
 
+@pytest.mark.parametrize(("question", "kind"), [
+    # Asked in other words
+    ("What needs my attention?", "needs_you"),
+    ("What's the burn rate of checkout?", "burning"),
+    ("Any SLO proposals?", "waiting"),
+    ("What's waiting for me?", "waiting"),
+    ("Anything pending?", "waiting"),
+    ("Anything to approve?", "waiting"),
+    ("How do I connect the app?", "connect"),
+    ("How do I connect?", "connect"),
+    ("How can I hook up my app?", "connect"),
+    ("How do I send my telemetry?", "connect"),
+    ("Can checkout be deployed?", "deploy"),
+    ("May I deploy checkout?", "deploy"),
+    ("Deploy checkout?", "deploy"),
+    ("Is it safe to ship checkout?", "deploy"),
+    ("Am I clear to deploy checkout?", "deploy"),
+    ("Is checkout safe to deploy?", "deploy"),
+    # Words of a kind in another sense: a service's requests waiting, pending or rejected, a review of its
+    # latency, a deploy that went out, a service's own connections, a word inside another word
+    ("Why did checkout reject requests?", None),
+    ("Why is checkout waiting on the database?", None),
+    ("Why are requests pending on checkout?", None),
+    ("Can you review checkout's latency?", None),
+    ("What is the p99 under review?", None),
+    ("Show me a preview of checkout", None),
+    ("Can I see deploys for checkout?", None),
+    ("Was the last deploy of checkout risky?", None),
+    ("Why did the deploy fail? Is it safe to retry?", None),
+    ("Why can't checkout connect a socket?", None),
+    ("Why can't checkout connect our cache?", None),
+    ("Why can't checkout connect?", None),
+    ("Does checkout need memory?", None),
+    ("Any heartburn?", None),
+])
+def test_a_question_is_a_kind_by_its_whole_words(question, kind):
+    assert chat_module.question_kind(question) == kind
+
+
 @pytest.mark.parametrize(("question", "first"), [
     ("Any pending approvals I should focus on?", "needs_you"),     # needs you over waiting
     ("Which SLOs are burning, and what should I focus on?", "needs_you"),  # needs you over burning
