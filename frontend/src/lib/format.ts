@@ -82,13 +82,35 @@ export function formatMs(ms: number | null | undefined): string {
   return `${Number(ms.toFixed(digits))} ms`
 }
 
-/** A span of hours as people read it: "45 min", "18 h", "7 d 12 h"; a dash when there's no value. */
+/**
+ * A span of hours as people read it: "45 min", "18 h", "7 d 12 h"; a dash when there's no value. Rounded, for a
+ * figure said roughly: a full outage a target allows, when a budget runs out, when the agent asks again. How much
+ * data something rests on is formatDataSpan's.
+ */
 export function formatHours(hours: number | null | undefined): string {
+  return spanText(hours, Math.round)
+}
+
+/**
+ * How much data something rests on, as formatHours writes it but rounded down at every unit, so it never says
+ * more than there is: 59 min 40 s is "59 min", 23 h 40 min "23 h", 9 d 23 h 40 min "9 d 23 h".
+ */
+export function formatDataSpan(hours: number | null | undefined): string {
+  return spanText(hours, Math.floor)
+}
+
+/**
+ * Minutes under an hour, at least 1; whole hours under 48; then days and hours. The total is taken to its unit
+ * before the days are split off, so a carry reads as the next unit, never "60 min" or "9 d 24 h".
+ */
+function spanText(hours: number | null | undefined, whole: (x: number) => number): string {
   if (hours == null || !Number.isFinite(hours) || hours < 0) return '—'
-  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} min`
-  if (hours < 48) return `${Math.round(hours)} h`
-  const days = Math.floor(hours / 24)
-  const rest = Math.round(hours - days * 24)
+  const minutes = whole(hours * 60)
+  if (minutes < 60) return `${Math.max(1, minutes)} min`
+  const total = whole(hours)
+  if (total < 48) return `${total} h`
+  const days = Math.floor(total / 24)
+  const rest = total - days * 24
   return rest > 0 ? `${days} d ${rest} h` : `${days} d`
 }
 

@@ -8,6 +8,7 @@ import type { ReactNode } from 'react'
 import { AccessError, api, type AgentInfo, type ApprovalInfo, type BenchmarkData, type SloPreview, type SloProposalInfo } from '../../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { DecisionQueue, QueueEmpty } from '../DecisionQueue'
+import { checkTarget } from '../ProposalDecision'
 import { REPEAT_MS, UNDO_MS, sendHeld } from '../held'
 import { useDecisionCount } from '../useDecisionQueue'
 
@@ -278,6 +279,28 @@ describe('DecisionQueue: what it shows', () => {
     await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
     expect(pay).toHaveTextContent(/Data\s*3 min of traffic · provisional: under 24 h, so the agent re-checks it daily/)
     expect(pay).toHaveTextContent(/Availability budget left\s*100% over less than 1 hour/)
+  })
+
+  // UX (PR 454, Q3): a span of data rounds down at every unit, so it never says more than there is
+  it.each([
+    // data_hours as the server sends it: to 0.0001 h under an hour, to 0.1 h from there
+    [0.9944, '59 min of traffic · provisional: under 24 h'],
+    [23.7, '23 h of traffic · provisional: under 24 h'],
+    [23.9, '23 h of traffic · provisional: under 24 h'],
+    [225.6, '9 d 9 h of traffic'],
+  ])('reads %s hours of data in Evidence as "%s"', async (hours, text) => {
+    setup({ proposals: [{ ...FIRST_MINUTES, data_hours: hours, provisional: hours < 24 }] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(new RegExp(`Data\\s*${text}`))
+  })
+
+  it('rounds the data behind a measured figure down in its tooltip', async () => {
+    setup({ proposals: [proposal({ data_hours: 0.9944, provisional: true })] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(within(pay).getByText('(measured 99.98%)')).toHaveAttribute('title', 'Over the 59 min of data behind it')
   })
 
   it('keeps the evidence one click away', async () => {
@@ -828,6 +851,12 @@ describe('DecisionQueue: Change target', () => {
     await user().clear(field)
     await user().type(field, '99.5')
     await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 20.0% of the budget over the last 30 days'))
+  })
+
+  it('says the full outage a target allows roughly, rounded, not rounded down', () => {
+    // 0.05% of 30 days is 21.6 minutes
+    expect(checkTarget(proposal({}), '99.95').live).toBe('Allows 0.05% of requests to fail, about 22 min of full outage in 30 days.')
+    expect(checkTarget(proposal({}), '99.9').live).toBe('Allows 0.1% of requests to fail, about 43 min of full outage in 30 days.')
   })
 
   it('still accepts when the preview has no answer, and Escape returns to Change target', async () => {

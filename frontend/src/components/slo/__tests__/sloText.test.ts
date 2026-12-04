@@ -126,6 +126,8 @@ describe('SLO words', () => {
 
   it("says when the budget runs out from the API's exhaustion hours", () => {
     expect(runsOutText('at_risk', budget({ exhaustion_hours: 16.2 }))).toBe('Runs out in 16 h at this rate')
+    // A forecast is a figure said roughly, so it rounds (a span of data would read 16 h)
+    expect(runsOutText('at_risk', budget({ exhaustion_hours: 16.6 }))).toBe('Runs out in 17 h at this rate')
     expect(runsOutText('healthy', budget({ exhaustion_hours: null }))).toBe('Runs out: not at this rate')
     expect(runsOutText('breached', budget({ budget_remaining: 0 }))).toBe('Runs out: already spent')
   })

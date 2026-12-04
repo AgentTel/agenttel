@@ -564,6 +564,18 @@ describe('Error Budget agent page', () => {
     expect(calls.resolve).toHaveBeenCalledWith('ap-1', true, undefined, { keepalive: true })
   })
 
+  // A wait said roughly rounds; only spans of data round down (formatDataSpan)
+  it('says when it asks again after Not now, rounded: 1.6 h is 2 h', async () => {
+    setup({
+      agents: [AGENTS[0]!, agent({ id: 'error-budget-agent', name: 'Error Budget Agent', config: { loop_interval_seconds: 30, policy: 'require-approval', enabled: true, params: { freeze_reask_hours: 1.6 } } })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }),
+      approvals: [FREEZE],
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('After Not now, it asks again in 2 h if the budget is still low.'))
+  })
+
   it("explains Record freeze to an operator when the request takes an admin, and sends nothing", async () => {
     const calls = setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }), approvals: [{ ...FREEZE, approver_role: 'admin' }] })
     renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)

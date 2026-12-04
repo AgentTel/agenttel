@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { SloProposalInfo, SloProposalRisk, SloRules } from '../../api/client'
-import { formatBudgetLeft, formatHours, formatMs, formatObjective, formatPercent, formatRelativeTime, formatTarget, formatThreshold, formatWhen } from '../../lib/format'
+import { formatBudgetLeft, formatDataSpan, formatHours, formatMs, formatObjective, formatPercent, formatRelativeTime, formatTarget, formatThreshold, formatWhen } from '../../lib/format'
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
 import { DecisionCard } from '@/ui/DecisionCard'
@@ -84,7 +84,7 @@ function targetLine(p: SloProposalInfo): ReactNode {
     <>
       <b>{formatTarget('availability', p.proposed_target)}</b> of requests succeed
       {p.observed_share != null ? shareText(p) : p.observed_baseline > 0 && (
-        <span className="text-text-3" title={p.data_hours ? `Over the ${formatHours(p.data_hours)} of data behind it` : undefined}>
+        <span className="text-text-3" title={p.data_hours ? `Over the ${formatDataSpan(p.data_hours)} of data behind it` : undefined}>
           {' '}
           (measured {formatPercent(p.observed_baseline)})
         </span>
@@ -137,7 +137,7 @@ function evidence(item: ProposalItem) {
   if (hours > 0) {
     rows.push({
       term: 'Data',
-      detail: `${formatHours(hours)} of traffic${provisional ? ' · provisional: under 24 h, so the agent re-checks it daily' : ''}`,
+      detail: `${formatDataSpan(hours)} of traffic${provisional ? ' · provisional: under 24 h, so the agent re-checks it daily' : ''}`,
     })
   }
   const baseline = baselineText(item.proposals)

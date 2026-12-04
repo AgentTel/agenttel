@@ -146,13 +146,100 @@ describe('formatHours', () => {
   })
 })
 
+describe('formatDataSpan', () => {
+  it('reads minutes, hours, then days and hours, as formatHours does', async () => {
+    const { formatDataSpan } = await import('../format')
+    expect(formatDataSpan(0.75)).toBe('45 min')
+    expect(formatDataSpan(18.2)).toBe('18 h')
+    expect(formatDataSpan(180)).toBe('7 d 12 h')
+    expect(formatDataSpan(48)).toBe('2 d')
+  })
+})
+
 describe('formatHours without a value', () => {
   it('shows a dash rather than a made-up duration', async () => {
+    const { formatDataSpan, formatHours } = await import('../format')
+    for (const format of [formatHours, formatDataSpan]) {
+      expect(format(null)).toBe('—')
+      expect(format(undefined)).toBe('—')
+      expect(format(Number.NaN)).toBe('—')
+      expect(format(-2)).toBe('—')
+    }
+  })
+})
+
+// UX (PR 454, Q3): spans of data round down at every unit; figures said with "about" keep rounding; neither carries
+// into "60 min" or "9 d 24 h"
+describe('formatHours and formatDataSpan at each unit boundary', () => {
+  const S = 1 / 3600
+  const M = 1 / 60
+  it.each([
+    // span, rounded (formatHours), rounded down (formatDataSpan)
+    ['59 s', 59 * S, '1 min', '1 min'],
+    ['59 min 40 s', 59 * M + 40 * S, '1 h', '59 min'],
+    ['59 min 59 s', 59 * M + 59 * S, '1 h', '59 min'],
+    ['1 h', 1, '1 h', '1 h'],
+    ['23 h 40 min', 23 + 40 * M, '24 h', '23 h'],
+    ['23 h 59 min', 23 + 59 * M, '24 h', '23 h'],
+    ['24 h', 24, '24 h', '24 h'],
+    ['47 h 40 min', 47 + 40 * M, '2 d', '47 h'],
+    ['48 h', 48, '2 d', '2 d'],
+    ['9 d 23 h 40 min', 9 * 24 + 23 + 40 * M, '10 d', '9 d 23 h'],
+    ['9 d 23 h 59 min', 9 * 24 + 23 + 59 * M, '10 d', '9 d 23 h'],
+    ['10 d', 240, '10 d', '10 d'],
+  ])('%s', async (_, hours, rounded, down) => {
+    const { formatDataSpan, formatHours } = await import('../format')
+    expect(formatHours(hours)).toBe(rounded)
+    expect(formatDataSpan(hours)).toBe(down)
+  })
+
+  it('never shows less than 1 min', async () => {
+    const { formatDataSpan, formatHours } = await import('../format')
+    for (const hours of [0, 1 * (1 / 3600), 0.0001, 29 / 3600, 31 / 3600]) {
+      expect(formatHours(hours)).toBe('1 min')
+      expect(formatDataSpan(hours)).toBe('1 min')
+    }
+  })
+
+  it('takes the total to its unit before splitting off days, so a carry reads as the next unit', async () => {
     const { formatHours } = await import('../format')
-    expect(formatHours(null)).toBe('—')
-    expect(formatHours(undefined)).toBe('—')
-    expect(formatHours(Number.NaN)).toBe('—')
-    expect(formatHours(-2)).toBe('—')
+    // Before: "60 min", "48 h", "9 d 24 h"
+    expect(formatHours(59.5 / 60)).toBe('1 h')
+    expect(formatHours(47.5)).toBe('2 d')
+    expect(formatHours(9 * 24 + 23.5)).toBe('10 d')
+    // Unchanged away from a carry
+    expect(formatHours(180.5)).toBe('7 d 13 h')
+    expect(formatHours(59.4 / 60)).toBe('59 min')
+  })
+
+  it("reads the server's data_hours as the minutes and hours it holds", async () => {
+    const { formatDataSpan } = await import('../format')
+    // data_hours is to 0.0001 h under an hour, to 0.1 h from there
+    expect(formatDataSpan(0.0194)).toBe('1 min')
+    expect(formatDataSpan(0.05)).toBe('3 min')
+    expect(formatDataSpan(0.9944)).toBe('59 min')
+    expect(formatDataSpan(23.7)).toBe('23 h')
+    expect(formatDataSpan(23.9)).toBe('23 h')
+    expect(formatDataSpan(108)).toBe('4 d 12 h')
+    expect(formatDataSpan(225.6)).toBe('9 d 9 h')
+  })
+
+  it('reads a whole minute as that minute, for every span under an hour the server or the Report gives it', async () => {
+    const { formatDataSpan } = await import('../format')
+    // Rounding down would read a value a hair under a whole minute as the minute before. Under an hour, data_hours
+    // comes to 0.0001 h, and the Report divides whole milliseconds by 3,600,000: none of them lands under the
+    // minute it holds. The minutes wanted are worked out in whole numbers.
+    const misread: string[] = []
+    for (let n = 1; n < 10_000; n++) {
+      const minutes = (n * 60 - ((n * 60) % 10_000)) / 10_000
+      const got = formatDataSpan(n / 10_000)
+      if (got !== `${Math.max(1, minutes)} min`) misread.push(`${n / 10_000} h: ${got}`)
+    }
+    for (let m = 1; m < 60; m++) {
+      const got = formatDataSpan((m * 60_000) / 3_600_000)
+      if (got !== `${m} min`) misread.push(`${m} min of milliseconds: ${got}`)
+    }
+    expect(misread).toEqual([])
   })
 })
 
