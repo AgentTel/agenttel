@@ -211,12 +211,14 @@ export function ChatPanel({
     // A complementary landmark, as the drill panel is, named by its visible heading. Closed, it slides off the screen
     // and is inert: out of the tab order and the screen reader's reading, landmark and all.
     // React 18 drops a boolean `inert` with a warning, so '' sets the attribute and undefined removes it.
+    // z-[39]: under the phone drawer and its overlay (z-40), as it was before it came after them in the page (App),
+    // and over all it was over before (the page's panels, z-30)
     <aside
       ref={panelRef}
       aria-labelledby={headingId}
       inert={isOpen ? undefined : ''}
       onKeyDown={handlePanelKeyDown}
-      className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-40 flex flex-col
+      className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-[39] flex flex-col
         bg-[var(--color-card-bg,#ffffff)] border-l border-[var(--color-border-primary,#e5e7eb)]
         shadow-xl transform ${slide ? 'transition-transform duration-300 ease-out' : 'transition-none'}
         ${isOpen ? 'translate-x-0' : 'translate-x-full'}

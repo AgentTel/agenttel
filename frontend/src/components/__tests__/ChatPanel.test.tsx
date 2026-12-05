@@ -403,7 +403,7 @@ interface AppProps {
   children?: ReactNode
 }
 
-/** The app around the panel, in App's order: the panel, then the top bar's menu button, the sidebar and the page. */
+/** The app around the panel, in App's order: the top bar's menu button, the sidebar and the page, then the panel. */
 function App({ sidebar, menu, palette, page, other, children }: AppProps) {
   return (
     <MemoryRouter>
@@ -411,13 +411,13 @@ function App({ sidebar, menu, palette, page, other, children }: AppProps) {
         <SidebarProvider>
           <TooltipProvider>
             {palette && <PaletteItem />}
-            <ChatPanelWrapper />
             {menu && <MenuButton hidden={menu === 'hidden'} />}
             <SidebarButton {...sidebar} />
             {page && page !== 'gone' && <PageButton inert={page === 'inert'} />}
             {other && <PageWithPanel chart={other} />}
             <button>Elsewhere</button>
             {children}
+            <ChatPanelWrapper />
           </TooltipProvider>
         </SidebarProvider>
       </ChatPanelProvider>

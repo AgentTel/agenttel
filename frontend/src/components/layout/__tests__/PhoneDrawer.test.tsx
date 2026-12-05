@@ -104,8 +104,8 @@ function RightPanel({ close }: { close: () => void }) {
 }
 
 /**
- * The app's layout, in App's order: the command palette, the chat panel's layer, the top bar, the sidebar, then the
- * page's layer; `panel`, a panel open on the right beside the page.
+ * The app's layout, in App's order: the command palette, the top bar, the sidebar, the page's layer, then the chat
+ * panel's layer; `panel`, a panel open on the right beside the page.
  */
 function renderApp(entries = ['/decisions'], { panel = false } = {}) {
   Element.prototype.scrollIntoView = () => {}
@@ -120,7 +120,6 @@ function renderApp(entries = ['/decisions'], { panel = false } = {}) {
                 <PageTitleProvider>
                   <CommandPaletteProvider>
                     <CommandPalette />
-                    <UnderDrawer data-testid="chat-layer"><ChatPanelWrapper /></UnderDrawer>
                     <TopBar />
                     <Sidebar showLogout={false} />
                     <UnderDrawer data-testid="page">
@@ -132,6 +131,7 @@ function renderApp(entries = ['/decisions'], { panel = false } = {}) {
                         {panel && <PanelOnTheRight />}
                       </main>
                     </UnderDrawer>
+                    <UnderDrawer data-testid="chat-layer"><ChatPanelWrapper /></UnderDrawer>
                   </CommandPaletteProvider>
                 </PageTitleProvider>
               </SidebarProvider>

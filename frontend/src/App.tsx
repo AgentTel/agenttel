@@ -123,8 +123,6 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
           <FeedProvider>
             <div className="min-h-screen bg-[var(--color-bg-primary)]">
               <CommandPalette />
-              {/* The chat panel and the page are under the phone drawer's overlay: inert while it's open */}
-              <UnderDrawer data-print="hide"><ChatPanelWrapper /></UnderDrawer>
               <TopBar />
               <Sidebar showLogout={showLogout} username={username} />
 
@@ -146,6 +144,10 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                 </ErrorBoundary>
               </main>
             </ContentArea>
+              {/* The chat panel comes after the page, for Tab and for a screen reader: restored open, not asked for,
+                  it's never the first stop. Like the page, it's under the phone drawer's overlay: inert while it's
+                  open, and drawn under the drawer (ChatPanel) */}
+              <UnderDrawer data-print="hide"><ChatPanelWrapper /></UnderDrawer>
             </div>
           </FeedProvider>
         </PageTitleProvider>

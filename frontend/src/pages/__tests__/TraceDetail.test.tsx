@@ -194,11 +194,11 @@ describe('Trace detail, the span panel and the chat: one panel on the right at a
         <MemoryRouter initialEntries={['/traces/trace-abc']}>
           <ChatPanelProvider>
             <SidebarProvider>
-              <ChatPanelWrapper />
               <Sidebar showLogout={false} />
               <Routes>
                 <Route path="/traces/:traceId" element={<TraceDetail />} />
               </Routes>
+              <ChatPanelWrapper />
             </SidebarProvider>
           </ChatPanelProvider>
         </MemoryRouter>

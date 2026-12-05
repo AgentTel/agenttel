@@ -1290,6 +1290,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
                 <CommandPaletteProvider>
                   <CommandPalette />
                 </CommandPaletteProvider>
+                <Sidebar showLogout={false} />
+                {fallback ? <Suspense fallback={fallback}>{routes}</Suspense> : routes}
                 {chatEscape ? (
                   <ChatEscape>
                     <ChatPanelWrapper />
@@ -1297,8 +1299,6 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
                 ) : (
                   <ChatPanelWrapper />
                 )}
-                <Sidebar showLogout={false} />
-                {fallback ? <Suspense fallback={fallback}>{routes}</Suspense> : routes}
               </SidebarProvider>
             </ChatPanelProvider>
           </SlowBackRouter>
