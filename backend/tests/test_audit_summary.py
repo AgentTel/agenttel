@@ -31,6 +31,7 @@ from agenttel_server.models.agent import AgentAction, AgentStatus
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
 from agenttel_server.models.audit import AuditActivityCount, AuditEntry
 from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.models.slo import SloDefinition, SloProposal, SloType
 from agenttel_server.platform import actions, approval
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.audit_summary import summarize_activity
@@ -665,6 +666,209 @@ async def test_a_group_of_rows_missing_facts_has_its_newest_rows_time(newest_fir
 
     assert (group.service, group.operation, group.latency_wait, group.count) == ("admin", "GET /export", True, 2)
     assert group.last_at == t + 3 * HOUR
+
+
+# Anything that means the operation no longer waits for hours ends a wait, beyond the agent's own rows: a
+# latency SLO made on it in the range, by a person (POST /api/slos, which writes no audit row) or by accepting
+# a proposal, a request to propose one under a policy that asks a person first (its row is pending, which
+# isn't counted), and a request to create one while it waits for a person. An operation that has a latency
+# SLO at the range's end isn't waiting to be proposed one, whenever it was made. One removed by then, or one
+# of availability, ends nothing by being there.
+
+
+async def _slo(client: AsyncClient, slo_type: str = "latency", operation: str = "GET /export") -> str:
+    """A person's SLO on an operation of admin, made now through POST /api/slos; its id."""
+    response = await client.post("/api/slos", json={
+        "name": f"admin {operation} {slo_type}", "service_name": "admin", "operation_name": operation,
+        "slo_type": slo_type, "target": 300.0 if slo_type == "latency" else 0.999,
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["id"]
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["kept", "removed since"])
+async def test_a_latency_slo_a_person_creates_after_a_wait_ends_it(
+    client: AsyncClient, agents, memory_telemetry_store, removed,
+):
+    """Made after the wait, it ends it, also once removed: the agent never proposes a removed SLO again,
+    so the operation isn't waiting for hours either way."""
+    await _wait(HOUR)
+    slo_id = await _slo(client)
+    if removed:
+        assert (await client.delete(f"/api/slos/{slo_id}")).status_code == 200
+
+    assert await _still_waiting(client) is None
+
+
+async def test_a_latency_slo_accepted_after_a_wait_ends_it(client: AsyncClient, agents, memory_telemetry_store):
+    """Accepting writes the person's row, which isn't a proposal: the SLO it makes ends the wait."""
+    proposal = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name="admin", operation_name="GET /export",
+        slo_type=SloType.LATENCY, proposed_target=300.0, reasoning="baseline + headroom",
+        observed_baseline=250.0, headroom_pct=20.0,
+    )
+    await storage.save_slo_proposal(proposal)
+    await _wait(HOUR)
+
+    assert (await client.post(f"/api/slos/proposals/{proposal.id}/accept")).status_code == 200
+
+    body = await _summary(client)
+    assert not [g for g in body["data"] if g["latency_wait"]]
+    assert _group(body, "admin", "Accepted an SLO proposal")["count"] == 1
+
+
+@pytest.mark.parametrize(("slo_type", "rejected", "waiting"), [
+    ("latency", False, None),
+    ("latency", True, None),  # the agent decided; a person said no after
+    ("availability", False, (1, 1, ["GET /export"])),
+], ids=["latency, waiting for a person", "latency, rejected", "availability"])
+async def test_a_request_to_propose_a_latency_slo_ends_a_wait(
+    client: AsyncClient, agents, monkeypatch, slo_type, rejected, waiting,
+):
+    """Under a policy that asks a person before every action, the agent's proposal is a request (an
+    approvals row, and a pending audit row the counts leave out). It ends the wait as a proposal does: the
+    agent has decided, and waits for a person now, not for hours. A range that ends before the request
+    still ends with the operation waiting."""
+    monkeypatch.setattr(policy_engine, "evaluate", lambda *a, **k: PolicyDecision.REQUIRE_APPROVAL)
+    await _wait(10 * HOUR)
+    action = AgentAction(
+        id=str(uuid.uuid4()), agent_id="slo-agent", action_type="propose_slo",
+        description=f"Propose {slo_type} SLO for GET /export on admin", tenant_id=get_tenant_id(),
+        params={"service": "admin", "operation": "GET /export", "slo_type": slo_type, "target": 300.0},
+    )
+    assert (await SloAgent().act(action)).status == "pending_approval"
+    if rejected:
+        [request] = await storage.list_approvals(status="pending")
+        await approval_workflow.resolve(request.id, ApprovalDecision(approved=False, decided_by="rohit"))
+
+    body = await _summary(client)
+
+    asked = _group(body, "slo-agent", "Proposed an SLO")
+    assert (asked["count"], asked["approvals"]["asked"]) == (0, 1)
+    assert await _still_waiting(client) == waiting
+    assert await _still_waiting(client, **{"from": "now-1d", "to": "now-5h"}) == (1, 1, ["GET /export"])
+
+
+async def _asked_to_create_a_latency_slo() -> ApprovalRequest:
+    """create_slo (a tool, through the action gate) always asks a person first, and the gate writes no
+    pending audit row: the request is in the approvals table only, with the operation as operation_name."""
+    out = await actions.execute_or_propose(
+        "create_slo", "slo-agent",
+        {"slo_name": "admin-latency", "slo_type": "latency", "target": 300.0, "operation_name": "GET /export"},
+        "Create SLO: admin-latency on admin GET /export", "medium",
+        ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id="slo-agent"), service="admin",
+    )
+    assert out["executed"] is False
+    [request] = await storage.list_approvals(status="pending")
+    return request
+
+
+@pytest.mark.parametrize(("approved", "waiting"), [
+    (None, None),
+    (False, (1, 1, ["GET /export"])),
+    (True, None),
+], ids=["waiting for a person", "rejected", "approved"])
+async def test_a_request_to_create_a_latency_slo_ends_a_wait_while_it_waits_for_a_person(
+    client: AsyncClient, agents, memory_telemetry_store, monkeypatch, approved, waiting,
+):
+    """A person may ask for one before the operation has its hours, so only waiting for a person ends the
+    wait: rejected (or closed), the agent goes on waiting for hours, and approved, the SLO it makes ends it."""
+    monkeypatch.setitem(approval._EXECUTORS, agents.slo.id, agents.slo.execute)  # as the running agent has it
+    await _wait(HOUR)
+    request = await _asked_to_create_a_latency_slo()
+    if approved is not None:
+        await approval_workflow.resolve(request.id, ApprovalDecision(approved=approved, decided_by="rohit"))
+
+    assert await _still_waiting(client) == waiting
+    assert [s.operation_name for s in await storage.list_slos()] == (["GET /export"] if approved else [])
+
+
+async def test_a_request_to_create_a_latency_slo_rejected_after_a_ranges_end_ended_its_wait_in_it(
+    client: AsyncClient, agents,
+):
+    """Asked 8 hours ago and rejected 2 hours ago: it waited for a person at the end of a range to 5 hours
+    ago, so that range ends with the operation no longer waiting; a range to now ends with it waiting."""
+    await _wait(10 * HOUR)
+    request = await _asked_to_create_a_latency_slo()
+    await approval_workflow.resolve(request.id, ApprovalDecision(approved=False, decided_by="rohit"))
+    await storage.db.execute(
+        "UPDATE approvals SET created_at = ?, resolved_at = ? WHERE id = ? AND tenant_id = ?",
+        ((_now() - 8 * HOUR).isoformat(), (_now() - 2 * HOUR).isoformat(), request.id, get_tenant_id()),
+    )
+    await storage.db.commit()
+
+    assert await _still_waiting(client, **{"from": "now-1d", "to": "now-5h"}) is None
+    assert await _still_waiting(client, **{"from": "now-1d", "to": "now-9h"}) == (1, 1, ["GET /export"])
+    assert await _still_waiting(client) == (1, 1, ["GET /export"])
+
+
+async def test_an_operation_with_a_latency_slo_from_before_the_range_isnt_waiting(client: AsyncClient, agents):
+    """A latency SLO made before the range that is still there: the operation isn't waiting to be proposed
+    one. One made after the range's end ends no wait in it."""
+    await storage.save_slo(SloDefinition(
+        id=str(ULID()), name="admin latency", service_name="admin", operation_name="GET /export",
+        slo_type=SloType.LATENCY, target=300.0, created_at=_now() - timedelta(days=2),
+    ))
+    await _wait(HOUR)
+    await _wait(timedelta(days=3), operation="GET /a")
+    await storage.save_slo(SloDefinition(
+        id=str(ULID()), name="admin latency a", service_name="admin", operation_name="GET /a",
+        slo_type=SloType.LATENCY, target=300.0, created_at=_now() - timedelta(days=2),
+    ))
+
+    assert await _still_waiting(client, **{"from": "now-1d"}) is None
+    assert await _still_waiting(client, **{"from": "now-4d"}) is None
+    assert await _still_waiting(client, **{"from": "now-4d", "to": "now-60h"}) == (1, 1, ["GET /a"])
+
+
+async def test_an_availability_slo_or_another_operations_created_after_a_wait_doesnt_end_it(
+    client: AsyncClient, agents, memory_telemetry_store,
+):
+    await _wait(HOUR)
+    await _slo(client, "availability")
+    await _slo(client, operation="GET /other")
+    await storage.save_slo(SloDefinition(  # a service-wide latency SLO made before (none can be made now)
+        id=str(ULID()), name="admin latency", service_name="admin", slo_type=SloType.LATENCY, target=300.0,
+        created_at=_now() - 2 * HOUR,
+    ))
+
+    assert await _still_waiting(client) == (1, 1, ["GET /export"])
+
+
+async def test_a_removed_latency_slo_doesnt_end_a_later_wait(client: AsyncClient, agents, memory_telemetry_store):
+    """Made, then removed, before the wait: the operation has no latency SLO when it waits, whether the SLO
+    was made in the range or before it, and removed in it or before it."""
+    slo_id = await _slo(client)
+    assert (await client.delete(f"/api/slos/{slo_id}")).status_code == 200
+    await storage.db.execute(  # made 10 hours ago, removed 8 hours ago
+        "UPDATE slos SET created_at = ?::timestamptz, removed_at = ?::timestamptz WHERE id = ? AND tenant_id = ?",
+        (_now() - 10 * HOUR, _now() - 8 * HOUR, slo_id, get_tenant_id()),
+    )
+    await storage.db.commit()
+    await _wait(HOUR)
+
+    for since in ("now-7d", "now-9h", "now-7h"):
+        assert await _still_waiting(client, **{"from": since}) == (1, 1, ["GET /export"]), since
+
+
+async def test_another_tenants_latency_slo_or_request_ends_no_wait(client: AsyncClient, agents, isolated_test_tenant):
+    other = f"test_{uuid.uuid4().hex[:8]}"
+    set_tenant_id(other)
+    try:
+        await storage.save_slo(SloDefinition(
+            id=str(ULID()), name="admin latency", service_name="admin", operation_name="GET /export",
+            slo_type=SloType.LATENCY, target=300.0, created_at=_now() - 2 * HOUR,
+        ))
+        await storage.save_approval(ApprovalRequest(
+            id=str(uuid.uuid4()), agent_id="slo-agent", action_id=str(uuid.uuid4()), action_type="propose_slo",
+            description="Propose", reasoning="r", status=ApprovalStatus.PENDING,
+            params={"service": "admin", "operation": "GET /export", "slo_type": "latency"},
+        ))
+    finally:
+        set_tenant_id(isolated_test_tenant)
+    await _wait(HOUR)
+
+    assert await _still_waiting(client) == (1, 1, ["GET /export"])
 
 
 # --- 23-24. agents, tenants -----------------------------------------------------------------------

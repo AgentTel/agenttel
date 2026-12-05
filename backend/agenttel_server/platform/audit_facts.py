@@ -41,9 +41,13 @@ LATENCY_WAIT_MARKER = "hourly_readings"
 # What ends a wait (ends_latency_wait): a proposal whose input_data.slo_type is this, or a skip of it.
 PROPOSAL_ACTION = "propose_slo"
 LATENCY_SLO_TYPE = "latency"
+# A request to create an SLO through the action gate (agents/slo/tools.py): one of latency ends a wait too
+# while it waits for a person (storage.latency_wait_ends); turned down or closed, the agent goes on waiting.
+CREATE_SLO_ACTION = "create_slo"
 
-_SERVICE_KEYS = ("service", "service_name")
-_OPERATION_KEYS = ("operation", "operation_name")
+# Where an action's params name its service and operation, the first that is text and not blank.
+SERVICE_KEYS = ("service", "service_name")
+OPERATION_KEYS = ("operation", "operation_name")
 
 _OUTCOMES: dict[str, AuditOutcome] = {
     "executed": "executed",
@@ -226,8 +230,8 @@ def _service_and_operation(
     """The first service and operation named in the action's params (or its output)."""
     service = operation = None
     for data in datas:
-        service = service or _first_text(data, _SERVICE_KEYS)
-        operation = operation or _first_text(data, _OPERATION_KEYS)
+        service = service or _first_text(data, SERVICE_KEYS)
+        operation = operation or _first_text(data, OPERATION_KEYS)
     return service, operation
 
 

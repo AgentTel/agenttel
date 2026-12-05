@@ -158,9 +158,13 @@ async def list_audit(
     "label. The SLO agent's latency proposals waiting for hours with requests, recorded as "
     "skip_slo_proposal with input_data.hourly_readings, group apart from its other skips under "
     "\"Waiting to propose a latency SLO\", with `latency_wait` true. That group counts only the "
-    "operations still waiting at the end of the range: those whose last latency decision in it is a "
-    "wait, not a latency proposal (propose_slo with input_data.slo_type latency) or a skip of a "
-    "latency SLO that isn't a wait (input_data.slo_type latency, or null for an SLO of either type). "
+    "operations still waiting at the end of the range: those with no latency SLO at its end whose last "
+    "latency event in it is a wait, not a latency proposal (propose_slo with input_data.slo_type "
+    "latency), a skip of a latency SLO that isn't a wait (input_data.slo_type latency, or null for an "
+    "SLO of either type), a request to propose a latency SLO (an approval request for propose_slo with "
+    "params.slo_type latency, whatever its status), a request to create one still waiting for a person "
+    "at the range's end (create_slo with params.slo_type latency, pending then), or a latency SLO made "
+    "on the operation (removed since or not). "
     "A group is returned when its count, approvals.asked or outcomes.skipped is above 0. "
     "`approvals` counts the requests created in the "
     "range by their status now (asked = approved + rejected + waiting_now + closed, closed being those that closed with nobody deciding). Rows waiting for "
@@ -176,13 +180,15 @@ async def audit_summary(
 ) -> dict:
     activity = await storage.audit_activity(time_range.start, time_range.end)
     approvals = await storage.count_approvals_by_action(time_range.start, time_range.end)
+    wait_ends = await storage.latency_wait_ends(time_range.start, time_range.end)
     registered = agent_registry.list_all()
     agents = [
         ActivityAgent(actor=a.id, actor_label=agent_display_name(a.name), running=a.status == AgentStatus.RUNNING)
         for a in registered
     ]
     groups, routine_left_out = summarize_activity(
-        activity, approvals, agents, {a.id: a.name for a in registered}, include_routine=include_routine,
+        activity, approvals, agents, {a.id: a.name for a in registered},
+        include_routine=include_routine, wait_ends=wait_ends,
     )
     meta = AuditSummaryMeta(from_=time_range.start, to=time_range.end, routine_left_out=routine_left_out, agents=agents)
     return {

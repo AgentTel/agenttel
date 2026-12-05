@@ -93,6 +93,20 @@ class AuditActivityCount(BaseModel):
     last_at: datetime  # the newest of these rows: which of an operation's latency decisions came last
 
 
+class LatencyWaitEnd(BaseModel):
+    """What ends an operation's latency waits beyond its audit rows (storage.latency_wait_ends): a request
+    to propose a latency SLO on it made in a range, one to create a latency SLO made in the range that still
+    waited for a person at its end, a latency SLO made on it in the range, and a latency SLO it has at the
+    range's end."""
+
+    service: str
+    operation: str | None = None
+    # The newest of those requests, or latency SLO made, in the range (removed since or not); None when there is none
+    last_at: datetime | None = None
+    # A latency SLO on it made before the range's end and not removed by then: it isn't waiting to be proposed one
+    has_slo: bool = False
+
+
 # --- GET /api/audit/summary ----------------------------------------------------------------------
 
 

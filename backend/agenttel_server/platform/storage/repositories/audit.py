@@ -18,6 +18,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from agenttel_server.models.approval import ApprovalStatus
 from agenttel_server.models.audit import (
     RECORDED_ONLY_OUTCOME,
     AuditActivityCount,
@@ -25,13 +26,17 @@ from agenttel_server.models.audit import (
     AuditOrder,
     AuditPage,
     AuditQuery,
+    LatencyWaitEnd,
 )
 from agenttel_server.platform.audit_facts import (
+    CREATE_SLO_ACTION,
     LATENCY_SLO_TYPE,
     LATENCY_WAIT_ACTION,
     LATENCY_WAIT_MARKER,
     NOT_RUNNING_SUFFIX,
+    OPERATION_KEYS,
     PROPOSAL_ACTION,
+    SERVICE_KEYS,
     audit_facts,
     counts_as_action,
     ends_latency_wait,
@@ -76,6 +81,22 @@ _ENDS_LATENCY_WAIT = (
     f" AND COALESCE(input_data::jsonb ->> 'slo_type', '{LATENCY_SLO_TYPE}') = '{LATENCY_SLO_TYPE}'"
     " ELSE false END)"
 )
+
+
+def _first_text_in(column: str, keys: tuple[str, ...]) -> str:
+    """audit_facts._first_text, in SQL: the first of ``keys`` whose value in the jsonb ``column`` is text that
+    isn't blank, trimmed of spaces (_first_text strips any whitespace); NULL when there is none."""
+    return "COALESCE(" + ", ".join(
+        f"NULLIF(btrim(CASE WHEN jsonb_typeof({column} -> '{key}') = 'string' THEN {column} ->> '{key}' END), '')"
+        for key in keys
+    ) + ")"
+
+
+# The service and operation an approval request is about, read from its params as audit_facts reads them from
+# an action's (storage.latency_wait_ends).
+_REQUEST_SERVICE = _first_text_in("params", SERVICE_KEYS)
+_REQUEST_OPERATION = _first_text_in("params", OPERATION_KEYS)
+
 # An entry names the SLOs in its input: input_data.slo_id when it's a string, and when input_data.slos
 # is a list, each of its slo_ids that is a string (a burn-rate alert lists every SLO it was raised for).
 # Anything else names none. The entry passes when it names the SLO (the parameter), or names none. The
@@ -388,6 +409,58 @@ class AuditRepository:
             )
             for (actor_kind, actor, action_type, outcome, service, operation, latency_wait, ends_wait), (n, last_at)
             in counts.items()
+        ]
+
+    async def latency_wait_ends(
+        self, db: Any, tenant_id: str, start: datetime, end: datetime,
+    ) -> list[LatencyWaitEnd]:
+        """What ends an operation's latency waits that its audit rows don't say, by service and operation,
+        in one grouped query over the tenant's approvals and SLOs:
+
+            a request in [start, end) to propose a latency SLO on it (approvals, by created_at), whatever
+              came of it: the agent asks once the operation has its hours, so it has stopped waiting. The
+              agent loop's request has a pending audit row, which isn't counted
+            a request in [start, end) to create a latency SLO on it (the action gate's, which has no audit
+              row), only while it waited for a person at ``end`` (pending, or decided or closed at ``end``
+              or later): one turned down or closed leaves the agent waiting for hours, and an approved one
+              ends the wait with the SLO it makes
+            a latency SLO made on it in [start, end) (slos.created_at), removed since or not: a person's
+              through POST /api/slos has no audit row, and accepting a proposal writes the person's, which
+              isn't a proposal
+            a latency SLO it has at ``end``: made before it and not removed by then (has_slo)
+        """
+        async with db.execute(
+            f"""SELECT service, operation, MAX(made_at) AS last_at, bool_or(held) AS has_slo
+                FROM (
+                    SELECT {_REQUEST_SERVICE} AS service, {_REQUEST_OPERATION} AS operation,
+                           created_at::timestamptz AS made_at, false AS held
+                    FROM approvals
+                    WHERE tenant_id = ? AND params ->> 'slo_type' = '{LATENCY_SLO_TYPE}'
+                      AND created_at::timestamptz >= ?::timestamptz AND created_at::timestamptz < ?::timestamptz
+                      AND (
+                        action_type = '{PROPOSAL_ACTION}'
+                        OR action_type = '{CREATE_SLO_ACTION}' AND (
+                          status = '{ApprovalStatus.PENDING.value}' OR resolved_at::timestamptz >= ?::timestamptz
+                        )
+                      )
+                    UNION ALL
+                    SELECT service_name, NULLIF(operation_name, ''),
+                           CASE WHEN created_at >= ?::timestamptz THEN created_at END,
+                           removed_at IS NULL OR removed_at >= ?::timestamptz
+                    FROM slos
+                    WHERE tenant_id = ? AND slo_type = '{LATENCY_SLO_TYPE}' AND created_at < ?::timestamptz
+                      AND (created_at >= ?::timestamptz OR removed_at IS NULL OR removed_at >= ?::timestamptz)
+                ) AS ends
+                WHERE service IS NOT NULL
+                GROUP BY service, operation""",
+            (tenant_id, start, end, end, start, end, tenant_id, end, start, end),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            LatencyWaitEnd(
+                service=r["service"], operation=r["operation"], last_at=r["last_at"], has_slo=bool(r["has_slo"]),
+            )
+            for r in rows
         ]
 
     async def backfill_facts(self, db: Any, *, batch_size: int = 500) -> int:
