@@ -5,18 +5,19 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict
 
 from agenttel_server.config import settings
-from agenttel_server.models.telemetry_store import RetentionSettings
+from agenttel_server.models.telemetry_store import RetentionSettings, kept_from
+from agenttel_server.platform import prometheus
 
 logger = logging.getLogger(__name__)
 
 
 class ControlPlaneRetention(BaseModel):
-    """Days each control-plane table keeps its rows. 0 or less keeps them forever."""
+    """Days each control-plane table keeps its rows. 0 or less keeps them forever, as for telemetry."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -35,6 +36,14 @@ TenantRetention = Callable[[str, ControlPlaneRetention], Awaitable[ControlPlaneR
 FIRST_PASS_DELAY_SEC = 300
 
 
+class RetentionPassError(RuntimeError):
+    """Steps of a retention pass that failed, each named; every other step was tried."""
+
+    def __init__(self, failed: list[str]) -> None:
+        self.failed = failed
+        super().__init__("retention steps failed: " + ", ".join(failed))
+
+
 class RetentionPolicy:
     """Manages automatic data cleanup based on retention windows.
 
@@ -42,6 +51,10 @@ class RetentionPolicy:
                   │   settings, unless a plugin sets a tenant's limits
                   └─▶ telemetry_store.apply_retention() once (spans, logs, points):
                       the install's settings, always
+
+    A setting of 0 or less keeps what it covers forever, in both. Each step runs whatever another
+    did, and the pass counts as run (agenttel_background_pass_last_success_timestamp_seconds,
+    name "retention") only when every one succeeded.
     """
 
     def __init__(self) -> None:
@@ -68,7 +81,7 @@ class RetentionPolicy:
         before it. None while it keeps them forever. So a drill-down into an old bucket can say its
         "What the agents did" is empty because the log no longer reaches it, not because they did nothing."""
         days = (await self.limits(tenant_id)).audit_entries_days
-        return now - timedelta(days=days) if days > 0 else None
+        return kept_from(days, now)
 
     @property
     def metrics_timeseries_days(self) -> int:
@@ -106,7 +119,8 @@ class RetentionPolicy:
             If None, delete across all tenants.
 
         How long rows stay comes from the install's settings, or from a plugin's
-        limits for this tenant if one set them. Returns counts of deleted rows.
+        limits for this tenant if one set them. Returns counts of deleted rows. Every
+        table is tried; then RetentionPassError names the ones that failed.
         """
         now = datetime.now(timezone.utc)
         results: dict[str, int] = {}
@@ -121,12 +135,14 @@ class RetentionPolicy:
             ("notification_history", "created_at", limits.notification_history_days),
         ]
 
+        failed: list[str] = []
         for table, column, days in cleanup_rules:
-            if days <= 0:
+            kept = kept_from(days, now)
+            if kept is None:  # kept forever
                 results[table] = 0
                 continue
             try:
-                cutoff = (now - timedelta(days=days)).isoformat()
+                cutoff = kept.isoformat()
                 if tenant_id is not None:
                     cursor = await db.execute(
                         f"DELETE FROM {table} WHERE {column} < ? AND tenant_id = ?",
@@ -140,6 +156,7 @@ class RetentionPolicy:
             except Exception as exc:
                 logger.warning("Retention cleanup failed for %s: %s", table, exc)
                 results[table] = 0
+                failed.append(table)
 
         # Read markers for the notifications just deleted (notification_reads, per user)
         try:
@@ -160,6 +177,7 @@ class RetentionPolicy:
         except Exception as exc:
             logger.warning("Retention cleanup failed for notification_reads: %s", exc)
             results["notification_reads"] = 0
+            failed.append("notification_reads")
 
         await db.commit()
 
@@ -172,13 +190,31 @@ class RetentionPolicy:
                 total,
                 len([v for v in results.values() if v > 0]),
             )
+        if failed:
+            raise RetentionPassError(failed)
         return results
 
     async def run_pass(self, db) -> None:
-        """One retention pass: control-plane tables per tenant, then telemetry."""
+        """One retention pass: control-plane tables per tenant, then telemetry, each whatever the
+        other did. Recorded as run only when every step succeeded; a failed one is logged and tried
+        again at the next pass. Never raises, as the derive and aggregate passes don't: the next pass
+        runs whatever this one met, since nothing else removes the data."""
+        try:
+            with prometheus.background_pass("retention"):
+                failed = await self._run_steps(db)
+                if failed:
+                    raise RetentionPassError(failed)
+        except RetentionPassError as exc:
+            logger.error("Retention pass incomplete, tried again next pass: %s", exc)
+        except Exception:
+            logger.exception("Retention pass failed, tried again next pass")
+
+    async def _run_steps(self, db) -> list[str]:
+        """The pass's steps, each tried whatever another did; the ones that failed."""
         from agenttel_server.data.storage import storage
         from agenttel_server.platform.telemetry_store import telemetry_store
 
+        failed: list[str] = []
         try:
             tenants = await storage.list_tenants()
             if tenants:
@@ -187,10 +223,12 @@ class RetentionPolicy:
                         await self.cleanup(db, tenant_id=t["id"])
                     except Exception:
                         logger.exception("Retention cleanup failed for tenant %s", t["id"])
+                        failed.append(f"control plane for tenant {t['id']}")
             else:
                 await self.cleanup(db)
         except Exception:
             logger.exception("Retention cleanup cycle failed")
+            failed.append("control plane")
         try:
             await telemetry_store.apply_retention(RetentionSettings(
                 raw_days=settings.retention_raw_days,
@@ -199,6 +237,8 @@ class RetentionPolicy:
             ))
         except Exception:
             logger.exception("Telemetry retention failed; will retry next pass")
+            failed.append("telemetry")
+        return failed
 
     async def run_periodic(self, db, interval_hours: int) -> None:
         """Background task: a pass 5 minutes after start, then every ``interval_hours``."""
