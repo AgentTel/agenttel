@@ -196,22 +196,32 @@ describe('Sidebar', () => {
     await waitFor(() => expect(opener).toHaveFocus())
   })
 
-  // The focus given back draws the ring as a browser decides it (modelFocusVisible), and the button's tooltip shows
-  // only with the ring: neither after a click, both after a key
-  it.each([
-    ['a click on Cancel', (user: User, dialog: HTMLElement) => user.click(within(dialog).getByRole('button', { name: 'Cancel' })), false],
-    ['a click on Close', (user: User, dialog: HTMLElement) => user.click(within(dialog).getByRole('button', { name: 'Close' })), false],
-    ['Escape', (user: User) => user.keyboard('{Escape}'), true],
-    ['Enter on Close', async (user: User, dialog: HTMLElement) => {
+  // The focus given back shows the ring after a key's close and none after a pointer's, however the dialog was opened
+  // (Modal tells focus() which; the rest is a browser's rule, modelFocusVisible), and the button's tooltip shows only
+  // with the ring. Opened by keyboard, Close has the ring before it's clicked, and a browser would carry it back.
+  const opens: [string, (user: User, opener: HTMLElement) => Promise<void>][] = [
+    ['a click', (user, opener) => user.click(opener)],
+    ['Enter', async (user, opener) => {
+      act(() => opener.focus())
+      await user.keyboard('{Enter}')
+    }],
+  ]
+  const closes: [string, (user: User, dialog: HTMLElement) => Promise<void>, boolean][] = [
+    ['a click on Cancel', (user, dialog) => user.click(within(dialog).getByRole('button', { name: 'Cancel' })), false],
+    ['a click on Close', (user, dialog) => user.click(within(dialog).getByRole('button', { name: 'Close' })), false],
+    ['Escape', user => user.keyboard('{Escape}'), true],
+    ['Enter on Close', async (user, dialog) => {
       act(() => within(dialog).getByRole('button', { name: 'Close' }).focus())
       await user.keyboard('{Enter}')
     }, true],
-  ])('puts focus back on Change password after %s, its tooltip showing only with the ring', async (_, close, ring) => {
+  ]
+  const cases = opens.flatMap(([how, open]) => closes.map(([by, close, ring]) => [how, by, open, close, ring] as const))
+  it.each(cases)('opened by %s, puts focus back on Change password after %s, its tooltip only with the ring', async (_how, _by, open, close, ring) => {
     const user = userEvent.setup()
     modelFocusVisible()
     const nav = renderSidebar({ showLogout: true, username: 'admin' })
     const opener = within(nav).getByRole('button', { name: 'Change password' })
-    await user.click(opener)
+    await open(user, opener)
     await close(user, screen.getByRole('dialog', { name: 'Change password' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await waitFor(() => expect(opener).toHaveFocus())

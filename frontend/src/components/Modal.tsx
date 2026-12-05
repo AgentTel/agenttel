@@ -53,6 +53,27 @@ export function Modal({
     opener.current =
       active instanceof HTMLElement && active !== document.body && !content.current?.contains(active) ? active : null
   }, [open])
+  // How it was closed, for the ring on the focus given back (UX's Y2: a key's close shows it, a pointer's doesn't, in
+  // every engine): the last key or pointer pressed while it was open. Escape, Enter or Space on a button in it, or a
+  // form sent with Enter, is a key's; a click on Close, on a button in it or outside it is a pointer's. None (closed
+  // by its owner with nothing pressed), the browser decides. The key that opened it came before, and doesn't count.
+  const closedBy = useRef<'key' | 'pointer' | null>(null)
+  useLayoutEffect(() => {
+    if (!open) return
+    closedBy.current = null
+    const byKey = () => {
+      closedBy.current = 'key'
+    }
+    const byPointer = () => {
+      closedBy.current = 'pointer'
+    }
+    document.addEventListener('keydown', byKey, true)
+    document.addEventListener('pointerdown', byPointer, true)
+    return () => {
+      document.removeEventListener('keydown', byKey, true)
+      document.removeEventListener('pointerdown', byPointer, true)
+    }
+  }, [open])
 
   return (
     <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose() }}>
@@ -69,12 +90,14 @@ export function Modal({
               : undefined
           }
           // Focus goes back where the modal was opened from (WAI-ARIA APG's dialog pattern): returnFocus, then the opener,
-          // each when it's still on the page and takes focus, by the chat panel's test (takesFocus). Neither, or a close
-          // that leaves the page (restoreFocus false): Radix's own, which with no Radix trigger sends it nowhere.
+          // each when it's still on the page and takes focus, by the chat panel's test (takesFocus), with the ring as it
+          // was closed. Neither, or a close that leaves the page (restoreFocus false): Radix's own, which with no Radix
+          // trigger sends it nowhere.
           onCloseAutoFocus={e => {
             const back = opener.current
             opener.current = null
-            if (restoreFocus && (takesFocus(returnFocus?.current) || takesFocus(back))) e.preventDefault()
+            const ring = closedBy.current === null ? undefined : closedBy.current === 'key'
+            if (restoreFocus && (takesFocus(returnFocus?.current, ring) || takesFocus(back, ring))) e.preventDefault()
           }}
           className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-[var(--color-card-bg,#ffffff)] rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} max-h-[90vh] overflow-y-auto data-[state=open]:animate-scale-in data-[state=closed]:animate-fade-out focus:outline-none`}
         >
