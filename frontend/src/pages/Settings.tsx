@@ -68,7 +68,8 @@ export function Settings() {
     <div className="flex flex-col gap-4 sm:flex-row sm:gap-8">
       <SettingsNav entries={settingsNav(sections, extensions.navItems)} current={current.id} />
       <div className="min-w-0 flex-1 space-y-4">
-        <PageHeading text={current.label} className="text-lg font-semibold text-text" />
+        {/* The tab's title names Settings after the section, as the top bar's breadcrumb does: "General · Settings · AgentTel" */}
+        <PageHeading text={current.label} within="Settings" className="text-lg font-semibold text-text" />
         <Suspense fallback={<SmallSpinner />}>{content()}</Suspense>
       </div>
     </div>

@@ -43,13 +43,13 @@ async function expectRing(el: Locator, accent: string, options?: { timeout: numb
 }
 
 /** The routes these pages need answered; any other is a 404, as for a route this install doesn't have. */
-async function answerApi(page: Page, { signIn = false } = {}) {
+async function answerApi(page: Page, { signIn = false, signUp = false } = {}) {
   await page.routeWebSocket(url => url.pathname.startsWith('/ws/'), () => {})
   // By the path's start: a glob would take the app's own modules under src/api/ too
   await page.route(url => url.pathname.startsWith('/api/'), async (route: Route) => {
     const path = new URL(route.request().url()).pathname
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
-    if (path === '/api/auth/status') return json(ok({ auth_enabled: signIn, signup_enabled: false, read_only_demo: false, first_run: false }))
+    if (path === '/api/auth/status') return json(ok({ auth_enabled: signIn, signup_enabled: signUp, read_only_demo: false, first_run: false }))
     if (path === '/api/slos') return json(ok([slo]))
     if (path === `/api/slos/${slo.id}/budget`) {
       return json(ok({ slo, service_frozen: false, budget: { budget_remaining: 0.7, burn_rate: 0.4, sli: 0.9995, status: 'healthy', warming_up: false } }))
@@ -167,12 +167,13 @@ test.describe('each tab’s title', () => {
     await page.goto('/settings/general')
     const heading = page.getByRole('heading', { level: 1 })
     await expect(heading).toHaveText('General', { timeout: 15_000 })
-    await expect(page).toHaveTitle('General · AgentTel')
+    // A Settings section's, as its breadcrumb names it: "Settings / General"
+    await expect(page).toHaveTitle('General · Settings · AgentTel')
     await heading.evaluate(el => el.setAttribute('data-was-general', ''))
     if ((page.viewportSize()?.width ?? 1280) < 640) await page.getByLabel('Settings section').selectOption('/settings/policies')
     else await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Agent policies' }).click()
     await expect(heading).toHaveText('Agent policies')
-    await expect(page).toHaveTitle('Agent policies · AgentTel')
+    await expect(page).toHaveTitle('Agent policies · Settings · AgentTel')
     await expect(heading).toHaveAttribute('data-was-general', '')
   })
 
@@ -181,5 +182,24 @@ test.describe('each tab’s title', () => {
     await page.goto('/login')
     await expect(page.getByRole('heading', { level: 1, name: 'Sign in to AgentTel' })).toBeVisible({ timeout: 15_000 })
     await expect(page).toHaveTitle('Sign in · AgentTel')
+  })
+
+  for (const [state, signUp, heading] of [['off', false, 'Sign-up is off'], ['on', true, 'Create your account']] as const) {
+    test(`is "Sign up · AgentTel" on the sign-up page, with sign-up ${state}`, async ({ page }) => {
+      await answerApi(page, { signIn: true, signUp })
+      await page.goto('/signup')
+      await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible({ timeout: 15_000 })
+      await expect(page).toHaveTitle('Sign up · AgentTel')
+    })
+  }
+
+  test('is index.html’s "AgentTel" while a page loads, with no heading yet', async ({ page }) => {
+    await answerApi(page)
+    // The SLO's answer never comes, so its page stays loading
+    await page.route(url => url.pathname === `/api/slos/${slo.id}/budget`, () => new Promise<void>(() => {}))
+    await page.goto(`/slos/${slo.id}`)
+    await expect(page.getByLabel('Loading the SLO')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(0)
+    await expect(page).toHaveTitle('AgentTel')
   })
 })

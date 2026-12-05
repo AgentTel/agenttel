@@ -21,6 +21,8 @@ const FITS = 'w-fit max-w-full'
 export interface PageHeadingProps extends Omit<HTMLAttributes<HTMLHeadingElement>, 'children'> {
   /** The heading's words, which title the tab too: "Decisions · AgentTel". */
   text: string
+  /** The part of the app the page is in, named in the tab's title as its breadcrumb names it: "General · Settings · AgentTel". */
+  within?: string
   /** What it shows, where that's more than its words (a service's name with its tier); its words by default. */
   children?: ReactNode
   /** Read out and never shown (sr-only), as Home's is: its 1 px box, which draws no ring. */
@@ -32,8 +34,8 @@ export interface PageHeadingProps extends Omit<HTMLAttributes<HTMLHeadingElement
  * focus here (WCAG 2.4.1 Bypass Blocks). It has no tabindex of its own, so a click on it leaves focus where it was:
  * Skip to content makes it focusable (tabindex -1) only while it has focus, never a Tab stop.
  */
-export function PageHeading({ text, children, visuallyHidden, className, ...rest }: PageHeadingProps) {
-  useDocumentTitle(text)
+export function PageHeading({ text, within, children, visuallyHidden, className, ...rest }: PageHeadingProps) {
+  useDocumentTitle(text, within)
   return (
     <h1 className={cn(FOCUS, visuallyHidden ? 'sr-only' : FITS, className)} {...rest}>
       {children ?? text}
