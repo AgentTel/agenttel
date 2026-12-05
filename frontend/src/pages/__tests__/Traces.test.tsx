@@ -583,6 +583,15 @@ describe('Traces on a phone: under sm (640 px) each trace is a stacked row', () 
     expect(icon).toHaveClass('w-3', 'h-3', 'shrink-0')
   })
 
+  // UX's review of the 320 px re-shot: a root cause with no break point at all (no hyphen) still ran past the row.
+  // The badge may break its name anywhere, so such a name wraps inside the badge; a hyphen still breaks first.
+  it('lets the root cause badge break a name with no break point anywhere, so it wraps rather than running past the row', async () => {
+    renderAt('/traces')
+    const [, error] = await rowLinks()
+    const badge = within(lines(error!)[2]!).getByText('accounts')
+    expect(badge).toHaveClass('min-w-0', 'whitespace-normal', '[overflow-wrap:anywhere]')
+  })
+
   it('has no column headers, and no table', async () => {
     renderAt('/traces')
     await rowLinks()
@@ -662,6 +671,7 @@ describe('Traces from sm (640 px) up: the table, as it was', () => {
     expect(rootCause).toHaveTextContent(/^accounts$/)
     expect(rootCause).not.toHaveClass('min-w-0')
     expect(rootCause).not.toHaveClass('whitespace-normal')
+    expect(rootCause).not.toHaveClass('[overflow-wrap:anywhere]')
     expect(rootCause.querySelector('svg')).toHaveClass('w-3', 'h-3')
     expect(rootCause.querySelector('svg')).not.toHaveClass('shrink-0')
   })
