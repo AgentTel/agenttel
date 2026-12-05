@@ -473,7 +473,13 @@ async def test_a_pure_server_operations_proposals_are_the_same_as_before(placed,
     if placed == "with the hour going on":
         assert server["computed_baseline_latency_p99_ms"] == pytest.approx(100.0, rel=0.01)
         assert server["computed_baseline_error_rate"] == pytest.approx(0.001)
-    assert now_analysis["proposals"] == before["proposals"]
+    # The hours of data are to 0.0001 h (0.36 s), so they move on between the two looks; nothing else may differ
+    def without_hours(analysis: dict) -> list[dict]:
+        return [{k: v for k, v in p.items() if k != "data_hours"} for p in analysis["proposals"]]
+
+    assert without_hours(now_analysis) == without_hours(before)
+    for first, second in zip(now_analysis["proposals"], before["proposals"]):
+        assert 0 <= second["data_hours"] - first["data_hours"] < 0.1
     assert now_analysis.get("skipped_proposals") == before.get("skipped_proposals")
 
 

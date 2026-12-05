@@ -47,6 +47,7 @@ from agenttel_server.platform.telemetry_store.histogram import bucket_index, qua
 from agenttel_server.platform.telemetry_store.series import floor_to
 
 FULL_DAY_HOURS = 24.0
+DATA_HOURS_STEP = timedelta(microseconds=360_000)  # 0.0001 h, what data_hours rounds down to
 ROOMY_MET_PCT = 99.0
 TIGHT_MET_PCT = 95.0
 ROOMY_BUDGET_LEFT = 0.5
@@ -85,15 +86,16 @@ def history_start(
 
 
 def data_hours(start: datetime | None, now: datetime) -> float:
-    """Hours of data from ``start`` to ``now``, to 0.1 h from an hour on; 0 without a start. Under an
-    hour to 0.0001 h, so a card's first minutes are counted: 3 minutes is 0.05, never 0.1, and 70 s
-    isn't 0. Under a day never rounds up to one: 24.0 is what makes a chip stop reading "under 24 h"."""
+    """Hours of data from ``start`` to ``now``, rounded down to 0.0001 h (0.36 s) at every age; 0 without
+    a start. Exact enough for a display that rounds down to read the minutes and hours there are: 3 minutes
+    is 0.05, 70 s 0.0194, 5 h 57 min 5.95 ("5 h"), never 6.0. Rounded down, so it never says more than
+    there is, and under a day never reaches 24.0, which is what makes a chip stop reading "under 24 h".
+    Worked out in whole microseconds: in floating point, 8 min 33 s, exactly 0.1425 h, comes to 1,424.99…
+    steps and would round down to 0.1424."""
     if start is None:
         return 0.0
-    hours = max(0.0, (now - _utc(start)).total_seconds() / 3600)
-    if hours < 1:
-        return round(hours, 4)
-    return round(hours, 1) if hours >= FULL_DAY_HOURS else min(round(hours, 1), FULL_DAY_HOURS - 0.1)
+    elapsed = max(timedelta(0), now - _utc(start))
+    return (elapsed // DATA_HOURS_STEP) / 10_000
 
 
 def ratio_met(ratio: float, objective: float) -> bool:

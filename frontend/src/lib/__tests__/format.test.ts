@@ -214,14 +214,20 @@ describe('formatHours and formatDataSpan at each unit boundary', () => {
 
   it("reads the server's data_hours as the minutes and hours it holds", async () => {
     const { formatDataSpan } = await import('../format')
-    // data_hours is to 0.0001 h under an hour, to 0.1 h from there
+    // data_hours comes to 0.0001 h at every age, rounded down
     expect(formatDataSpan(0.0194)).toBe('1 min')
     expect(formatDataSpan(0.05)).toBe('3 min')
     expect(formatDataSpan(0.9944)).toBe('59 min')
+    expect(formatDataSpan(0.9999)).toBe('59 min')
+    expect(formatDataSpan(1.0333)).toBe('1 h')
+    expect(formatDataSpan(5.95)).toBe('5 h')
+    expect(formatDataSpan(23.6666)).toBe('23 h')
     expect(formatDataSpan(23.7)).toBe('23 h')
-    expect(formatDataSpan(23.9)).toBe('23 h')
+    expect(formatDataSpan(23.9999)).toBe('23 h')
     expect(formatDataSpan(108)).toBe('4 d 12 h')
     expect(formatDataSpan(225.6)).toBe('9 d 9 h')
+    expect(formatDataSpan(239.95)).toBe('9 d 23 h')
+    expect(formatDataSpan(239.9997)).toBe('9 d 23 h')
   })
 
   it('reads a whole minute as that minute, for every span under an hour the server or the Report gives it', async () => {

@@ -283,11 +283,14 @@ describe('DecisionQueue: what it shows', () => {
 
   // UX (PR 454, Q3): a span of data rounds down at every unit, so it never says more than there is
   it.each([
-    // data_hours as the server sends it: to 0.0001 h under an hour, to 0.1 h from there
+    // data_hours as the server sends it: to 0.0001 h at every age, rounded down
     [0.9944, '59 min of traffic · provisional: under 24 h'],
-    [23.7, '23 h of traffic · provisional: under 24 h'],
-    [23.9, '23 h of traffic · provisional: under 24 h'],
+    [1.0333, '1 h of traffic · provisional: under 24 h'],
+    [5.95, '5 h of traffic · provisional: under 24 h'],
+    [23.6666, '23 h of traffic · provisional: under 24 h'],
+    [23.9999, '23 h of traffic · provisional: under 24 h'],
     [225.6, '9 d 9 h of traffic'],
+    [239.95, '9 d 23 h of traffic'],
   ])('reads %s hours of data in Evidence as "%s"', async (hours, text) => {
     setup({ proposals: [{ ...FIRST_MINUTES, data_hours: hours, provisional: hours < 24 }] })
     renderQueue()
