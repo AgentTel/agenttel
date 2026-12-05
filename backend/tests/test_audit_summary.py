@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -28,12 +29,14 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction, AgentStatus
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
-from agenttel_server.models.audit import AuditEntry
+from agenttel_server.models.audit import AuditActivityCount, AuditEntry
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.platform import actions, approval
 from agenttel_server.platform.approval import approval_workflow
+from agenttel_server.platform.audit_summary import summarize_activity
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.policy import PolicyDecision, policy_engine
+from agenttel_server.platform.storage.repositories.audit import AuditRepository
 from tests.test_report import BAD_RANGES
 
 FREEZE = "enforce_deploy_freeze"
@@ -312,14 +315,15 @@ async def test_synonym_types_merge_under_one_label(client: AsyncClient, agents):
 
 async def _row_without_facts(agent_id: str, action_type: str, status: str, *, input_data: dict | None = None,
                              output_data: dict | None = None, description: str = "old row",
-                             ago: timedelta = timedelta()) -> None:
-    """A row written before the fact columns existed, not yet filled by the backfill, ``ago`` before now."""
+                             ago: timedelta = timedelta(), at: datetime | None = None) -> None:
+    """A row written before the fact columns existed, not yet filled by the backfill, ``ago`` before now
+    (or ``at``)."""
     await storage.db.execute(
         """INSERT INTO audit_entries (id, tenant_id, agent_id, action_type, description,
                input_data, output_data, status, timestamp)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (str(ULID()), get_tenant_id(), agent_id, action_type, description, json.dumps(input_data or {}),
-         json.dumps(output_data or {}), status, (_now() - ago).isoformat()),
+         json.dumps(output_data or {}), status, (at or _now() - ago).isoformat()),
     )
 
 
@@ -397,12 +401,13 @@ async def test_an_operation_that_keeps_waiting_is_one_latency_slo(client: AsyncC
 HOUR = timedelta(hours=1)
 
 
-async def _decided(action_type: str, ago: timedelta, *, operation: str = "GET /export", status: str = "executed",
-                   **input_data: object) -> None:
-    """One of the SLO agent's decisions on an operation of admin, ``ago`` before now, as log_action writes it."""
+async def _decided(action_type: str, ago: timedelta = timedelta(), *, at: datetime | None = None,
+                   operation: str = "GET /export", status: str = "executed", **input_data: object) -> None:
+    """One of the SLO agent's decisions on an operation of admin, ``ago`` before now (or ``at``), as
+    log_action writes it."""
     entry = audit_logger.entry("slo-agent", action_type, f"{action_type} test",
                                {"service": "admin", "operation": operation, **input_data}, status=status)
-    await storage.save_audit_entry(entry.model_copy(update={"timestamp": _now() - ago}))
+    await storage.save_audit_entry(entry.model_copy(update={"timestamp": at or _now() - ago}))
 
 
 async def _wait(ago: timedelta, **kwargs: object) -> None:
@@ -531,6 +536,135 @@ async def test_rows_still_missing_their_facts_end_a_wait_and_wait(client: AsyncC
                                          "hourly_readings": 3})
 
     assert await _still_waiting(client) == (1, 1, ["GET /c"])
+
+
+@pytest.mark.parametrize("end_first", [False, True], ids=["wait written first", "proposal written first"])
+@pytest.mark.parametrize(("wait_facts", "end_facts"), [(True, True), (False, False), (True, False), (False, True)],
+                         ids=["both with facts", "both missing facts", "only the wait with facts",
+                              "only the proposal with facts"])
+async def test_a_wait_and_a_latency_proposal_at_the_same_time_the_proposal_is_last(
+    client: AsyncClient, agents, end_first, wait_facts, end_facts,
+):
+    """A wait and a latency proposal stored at the same time: the proposal is taken as last, so the
+    operation isn't named as waiting, whichever was written first and whether or not they have facts."""
+    at = _now() - HOUR
+
+    async def write(action_type: str, facts: bool, **input_data: object) -> None:
+        if facts:
+            await _decided(action_type, at=at, **input_data)
+        else:
+            await _row_without_facts("slo-agent", action_type, "executed", at=at,
+                                     input_data={"service": "admin", "operation": "GET /export", **input_data})
+
+    wait = write("skip_slo_proposal", wait_facts, slo_type="latency", hourly_readings=1)
+    end = write("propose_slo", end_facts, slo_type="latency")
+    for step in (end, wait) if end_first else (wait, end):
+        await step
+
+    assert await _still_waiting(client) is None
+
+
+async def test_the_newest_of_several_latency_decisions_that_end_a_wait_counts(client: AsyncClient, agents):
+    """An operation's latency skip, its failed latency proposal and its done one are counted in three
+    groups: the newest, after the wait, ends it, though the skip before the wait doesn't."""
+    await _decided("skip_slo_proposal", 4 * HOUR, slo_type="latency")
+    await _wait(3 * HOUR)
+    await _decided("propose_slo", 2 * HOUR, slo_type="latency", status="failed")
+    await _decided("propose_slo", HOUR, slo_type="latency")
+
+    assert await _still_waiting(client) is None
+
+
+async def test_rows_missing_facts_in_one_group_are_as_new_as_the_newest(client: AsyncClient, agents):
+    """Two waits still missing their facts, the newer written first, either side of a latency proposal:
+    the newer wait is the last decision, so the operation still waits."""
+    wait = {"service": "admin", "operation": "GET /export", "slo_type": "latency", "hourly_readings": 1}
+    await _row_without_facts("slo-agent", "skip_slo_proposal", "executed", ago=HOUR, input_data=wait)
+    await _row_without_facts("slo-agent", "skip_slo_proposal", "executed", ago=3 * HOUR, input_data=wait)
+    await _decided("propose_slo", 2 * HOUR, slo_type="latency")
+
+    waiting = await _still_waiting(client)
+
+    assert waiting is not None and waiting[1:] == (1, ["GET /export"])
+
+
+def _counted(at: datetime, action_type: str, *, wait: bool = False, end: bool = False,
+             outcome: str = "executed") -> AuditActivityCount:
+    """One of audit_activity's groups: the SLO agent's rows of a type on admin's GET /export."""
+    return AuditActivityCount(
+        actor_kind="agent", actor="slo-agent", action_type=action_type, outcome=outcome, service="admin",
+        operation="GET /export", latency_wait=wait, ends_latency_wait=end, count=1, last_at=at,
+    )
+
+
+def test_the_rule_compares_the_newest_wait_and_end_whatever_the_order_of_the_groups():
+    """audit_activity's groups come in no set order, and an operation's waits, or the decisions that end
+    them, can be in several groups. The rule compares the newest of each, in every order."""
+    t = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    ended = [
+        _counted(t + HOUR, "skip_slo_proposal", end=True),  # a latency skip
+        _counted(t + 2 * HOUR, "skip_slo_proposal", wait=True),
+        _counted(t + 3 * HOUR, "propose_slo", end=True, outcome="failed"),
+        _counted(t + 4 * HOUR, "propose_slo", end=True),
+    ]
+    still_waiting = [
+        _counted(t + HOUR, "skip_slo_proposal", wait=True, outcome="skipped"),  # only recorded (record-only)
+        _counted(t + 2 * HOUR, "propose_slo", end=True),
+        _counted(t + 3 * HOUR, "skip_slo_proposal", wait=True),
+    ]
+
+    for order in itertools.permutations(ended):
+        groups, _ = summarize_activity(order, [], [], {})
+        assert not [g for g in groups if g.latency_wait], order
+    for order in itertools.permutations(still_waiting):
+        groups, _ = summarize_activity(order, [], [], {})
+        assert [(g.count, g.subjects_total) for g in groups if g.latency_wait] == [(1, 1)], order
+
+
+class _Read:
+    """What audit_activity reads from ``db.execute``: ``async with`` it, then ``fetchall()``."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+
+    async def __aenter__(self) -> _Read:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def fetchall(self) -> list[dict]:
+        return self.rows
+
+
+class _Reads:
+    """A db whose reads answer, in turn, with the rows given."""
+
+    def __init__(self, *answers: list[dict]) -> None:
+        self.answers = list(answers)
+
+    def execute(self, sql: str, params: object) -> _Read:
+        return _Read(self.answers.pop(0))
+
+
+@pytest.mark.parametrize("newest_first", [True, False], ids=["newest read first", "oldest read first"])
+async def test_a_group_of_rows_missing_facts_has_its_newest_rows_time(newest_first):
+    """The read of rows still missing their facts has no set order: a group's time is its newest row's,
+    in either order."""
+    t = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    rows = [
+        {"agent_id": "slo-agent", "action_type": "skip_slo_proposal", "description": "old row", "status": "executed",
+         "input_data": json.dumps({"service": "admin", "operation": "GET /export", "slo_type": "latency",
+                                   "hourly_readings": 1}),
+         "output_data": "{}", "timestamp": at.isoformat()}
+        for at in (t + 3 * HOUR, t + HOUR)
+    ]
+    db = _Reads([], rows if newest_first else rows[::-1])
+
+    [group] = await AuditRepository().audit_activity(db, "tenant", t, t + 24 * HOUR)
+
+    assert (group.service, group.operation, group.latency_wait, group.count) == ("admin", "GET /export", True, 2)
+    assert group.last_at == t + 3 * HOUR
 
 
 # --- 23-24. agents, tenants -----------------------------------------------------------------------
