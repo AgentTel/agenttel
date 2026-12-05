@@ -32,8 +32,9 @@ An availability target with no baseline error rate rests on the store's own samp
        ├─▶ the heuristics build the target from U, not from the point estimate
        ├─▶ every availability proposal, an LLM's too, is capped at the highest target on the agent's
        │   steps at or under 1 − U (``supported_availability``, ``cap_to_sample``)
-       ├─▶ an LLM's target stands only on those steps, or over a cap that is the most 1 − U allows to
-       │   0.01 points; any other gives way to the heuristics' proposal (``stands_on_the_steps``)
+       ├─▶ an LLM's target stands only on those steps and at or under the tier's ceiling, or over a
+       │   cap under that ceiling that is the most 1 − U allows to 0.01 points; any other gives way to
+       │   the heuristics' proposal (``stands_on_the_steps``)
        └─▶ no new proposal until the sample decides it (``sample_decides``):
              1 − U at or above the tier's lowest typical target (99.9% critical, 99.5% standard,
                95% background): the operation meets it
@@ -78,6 +79,7 @@ from functools import lru_cache
 
 from agenttel_server.agents.slo.benchmarks import (
     AVAILABILITY_STEP,
+    get_benchmark_for_tier,
     heuristic_availability_target,
     on_the_steps,
     snap_availability_target,
@@ -334,15 +336,23 @@ def _measured_to_a_step(failed: float, requests: float, tier: str) -> bool:
     return by_bound >= by_rate - AVAILABILITY_STEP - 1e-9
 
 
+def tier_ceiling(entry: Mapping[str, object]) -> float:
+    """The highest availability target the agent proposes for the operation's tier: 99.99% critical,
+    99.9% standard, 99% background (``heuristic_availability_target``'s ceiling)."""
+    return float(get_benchmark_for_tier(str(entry.get("tier", "standard")))["availability_target"])
+
+
 def sample_fields(entry: Mapping[str, object]) -> dict[str, object]:
     """What the LLM is given of an availability target's sample: requests, failed, and the highest
-    target on the agent's steps they support. Nothing with a baseline."""
+    target on the agent's steps they support, held to the tier's ceiling as the agent's own target is.
+    Nothing with a baseline."""
     sample = availability_sample(entry)
     if sample is None:
         return {}
     requests, failed = sample
     return {"sample": {
-        "requests": round(requests, 2), "failed": round(failed, 2), "max_availability": _supported(failed, requests),
+        "requests": round(requests, 2), "failed": round(failed, 2),
+        "max_availability": min(_supported(failed, requests), tier_ceiling(entry)),
     }}
 
 
@@ -365,8 +375,9 @@ def cap_to_sample(
     is from the baseline it states, and an industry comparison about the old target goes. A target
     over 1 isn't one: it stays, for Accept to refuse. One at or under the cap is the LLM's own, as it
     wrote it. The agent has already given the heuristics' proposal in place of an LLM's that can't
-    stand this way (``stands_on_the_steps``), so the cap a lowered one names is the most its sample
-    supports."""
+    stand this way (``stands_on_the_steps``), among them one over a tier's ceiling that is at or under
+    what the sample supports, so the cap a lowered one names is the most its sample supports, and under
+    its tier's ceiling."""
     capped: list[dict[str, object]] = []
     for proposal in proposals:
         entry = entries.get((proposal.get("service"), proposal.get("operation")))
@@ -392,17 +403,23 @@ def cap_to_sample(
 def stands_on_the_steps(proposal: Mapping[str, object], entry: Mapping[str, object]) -> bool:
     """Whether an availability proposal's target can stand for an operation whose target rests on a
     sample, with words that are true: on the agent's steps as its card shows it (``on_the_steps``) and
-    at most what the sample supports, the LLM's own as it wrote it; or over that, where the cap is the
-    most the sample supports to 0.01 points, for ``cap_to_sample`` to lower it to and say so. Not
-    98.71% under a cap of 99.88%, which is off the steps, nor 99% over 96 failed of 10,000 requests:
-    they support 98.71%, and the step under it, 98.5%, isn't the most. True with a baseline, and for
-    what isn't a target (none, or over 1, for Accept to refuse)."""
+    at most what the sample supports and the tier's ceiling, the LLM's own as it wrote it; or over what
+    the sample supports, where that is under the ceiling and the most the sample supports to 0.01
+    points, for ``cap_to_sample`` to lower it to and say so. Not 98.71% under a cap of 99.88%, which is
+    off the steps, nor 99% over 96 failed of 10,000 requests: they support 98.71%, and the step under
+    it, 98.5%, isn't the most. Nor 99.9% on a background-tier sample that supports 99.35%: the tier's
+    99% ceiling, not the sample, is what holds that target, so "the most that … support" would be
+    untrue of it. True with a baseline, and for what isn't a target (none, or over 1, for Accept to
+    refuse)."""
     sample = availability_sample(entry)
     target = _number(proposal.get("target"))
     if sample is None or target is None or target > 1.0:
         return True
     requests, failed = sample
     cap = _supported(failed, requests)
+    ceiling = tier_ceiling(entry)
+    if target > ceiling and ceiling <= cap:
+        return False  # the ceiling holds it: the heuristics' proposal says so
     if target <= cap:
         return on_the_steps(target)
     return 1.0 - error_rate_upper_bound(failed, requests) - cap < 1 / 10_000

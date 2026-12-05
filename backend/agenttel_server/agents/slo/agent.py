@@ -1172,8 +1172,9 @@ class SloAgent(BaseAgent):
     ) -> list[dict[str, object]]:
         """An LLM's proposals, with the heuristics' availability proposal, in their words, in place of
         one whose target can't stand where it rests on a sample (``sample.stands_on_the_steps``): off
-        the agent's steps, or over a cap that isn't the most its sample supports. With no heuristics'
-        proposal for that operation there's none, and the next look is the heuristics' too."""
+        the agent's steps, over a cap that isn't the most its sample supports, or over a tier's ceiling
+        that is at or under what the sample supports. With no heuristics' proposal for that operation
+        there's none, and the next look is the heuristics' too."""
         entries = {(e["service"], e["operation"]): e for e in asked}
         kept: list[dict[str, object]] = []
         for proposal in proposals:
