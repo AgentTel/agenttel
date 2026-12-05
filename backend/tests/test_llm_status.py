@@ -194,6 +194,20 @@ def test_classify_reads_a_status_from_the_text_of_an_old_reason():
     assert classify_llm_error(RuntimeError(old))[0] == "invalid_key"
 
 
+async def test_classify_reads_the_reason_calls_were_paused_for():
+    """While the killswitch pauses calls, what a call raises carries the pause's reason: its sentence alone
+    can't say it ("The provider rejected the API key" has no status in it)."""
+    get_killswitch().trip("invalid_key", FAILURE_MESSAGES[LlmFailureReason.INVALID_KEY])
+    answering = AsyncMock()
+    answering.complete = AsyncMock(return_value=LLMResponse(content="ok", model="m", usage={}))
+
+    with pytest.raises(Exception) as raised:
+        await ResilientLLMProvider(answering, config=_fast_config()).complete("sys", "hello")
+
+    assert classify_llm_error(raised.value) == ("invalid_key", "The provider rejected the API key")
+    answering.complete.assert_not_called()
+
+
 def test_every_message_is_one_plain_sentence():
     assert set(FAILURE_MESSAGES) == set(LlmFailureReason)
     for message in FAILURE_MESSAGES.values():
