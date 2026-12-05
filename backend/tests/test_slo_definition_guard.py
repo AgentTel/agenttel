@@ -12,11 +12,12 @@ SLO it has nowhere: a new kind then has one place to go.
 from __future__ import annotations
 
 import ast
+import importlib
+import re
 from pathlib import Path
 
 import pytest
 
-from agenttel_server.agents.slo.prompts import SLO_DECISION_PROMPT
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 from agenttel_server.platform.slo.windows import alert_windows
 
@@ -133,6 +134,44 @@ def test_the_rows_have_known_severities():
     assert {row["severity"] for row in BURN_RATE_ALERT_WINDOWS} <= {"critical", "high", "medium"}
 
 
-def test_the_prompt_has_every_row_of_the_table():
-    for row in BURN_RATE_ALERT_WINDOWS:
-        assert f"burn_rate >= {row['burn_rate']:g}x over {row['long_window_hours']:g}h and {row['short_window_minutes']:g}m" in SLO_DECISION_PROMPT
+# A row of the table as a prompt states one: "burn_rate >= 14.4x over 1h and 5m".
+_STATED_ROW = re.compile(r"burn_rate >= ([\d.]+)x over ([\d.]+)h and ([\d.]+)m")
+_TABLE = {
+    (float(row["burn_rate"]), float(row["long_window_hours"]), float(row["short_window_minutes"]))
+    for row in BURN_RATE_ALERT_WINDOWS
+}
+
+
+def states_the_one_table_or_none(text: str) -> bool:
+    """A prompt that states the alert table states every row of it, and no row it doesn't have."""
+    stated = {tuple(float(n) for n in match) for match in _STATED_ROW.findall(text)}
+    return not stated or stated == _TABLE
+
+
+def _row(burn: float, long: float, short: float) -> str:
+    return f"burn_rate >= {burn:g}x over {long:g}h and {short:g}m"
+
+
+def _prompts() -> dict[str, str]:
+    """Every prompt the agents' prompt modules hold, by name, as the model is sent it."""
+    found: dict[str, str] = {}
+    for path in sorted((PACKAGE / "agents").glob("*/prompts.py")):
+        module = importlib.import_module(f"agenttel_server.agents.{path.parent.name}.prompts")
+        found.update({f"{module.__name__}.{name}": value for name, value in vars(module).items() if isinstance(value, str) and name.isupper()})
+    return found
+
+
+def test_a_prompt_that_states_the_alert_table_states_the_one_table():
+    prompts = _prompts()
+    assert "agenttel_server.agents.slo.prompts.SLO_DECISION_PROMPT" in prompts  # the scan reads the prompts
+    assert [name for name, text in prompts.items() if not states_the_one_table_or_none(text)] == []
+
+
+@pytest.mark.parametrize(("text", "holds"), [
+    ("no table here", True),
+    ("\n".join(_row(*row) for row in sorted(_TABLE)), True),
+    ("\n".join(_row(*row) for row in sorted(_TABLE)[1:]), False),  # a row left out
+    ("\n".join([*(_row(*row) for row in sorted(_TABLE)), _row(99, 1, 5)]), False),  # a row it doesn't have
+])
+def test_the_table_check_finds_what_it_says(text, holds):
+    assert states_the_one_table_or_none(text) is holds
