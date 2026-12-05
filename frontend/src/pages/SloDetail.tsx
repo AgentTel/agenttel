@@ -243,6 +243,7 @@ function SloPage({
   const [modifying, setModifying] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [correcting, setCorrecting] = useState(false)
+  const modifyButton = useRef<HTMLButtonElement>(null)
   const menuButton = useRef<HTMLButtonElement>(null)
   const cardButton = useRef<HTMLButtonElement>(null)
   const [opener, setOpener] = useState<RefObject<HTMLElement>>(menuButton)
@@ -269,7 +270,13 @@ function SloPage({
           </p>
         </div>
         <div className="flex flex-none gap-2 max-sm:w-full">
-          <Button write refuse={unmeasurable ? 'needs_operation' : undefined} onClick={() => setModifying(true)} className="max-sm:flex-1">
+          <Button
+            ref={modifyButton}
+            write
+            refuse={unmeasurable ? 'needs_operation' : undefined}
+            onClick={() => setModifying(true)}
+            className="max-sm:flex-1"
+          >
             Modify target
           </Button>
           <MoreMenu
@@ -362,7 +369,7 @@ function SloPage({
         </>
       )}
 
-      <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} />
+      <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} returnFocus={modifyButton} />
       {!unmeasurable && <AddCorrectionDialog open={correcting} onClose={() => setCorrecting(false)} slo={slo} returnFocus={menuButton} />}
       {unmeasurable && <CreateSloDialog open={creating} onClose={() => setCreating(false)} />}
       <RemoveSloDialog open={removing} onClose={() => setRemoving(false)} slo={slo} frozen={frozen} returnFocus={opener} />

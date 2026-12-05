@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react'
 import type { SloInfo, SloPreview } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useEditSloTarget } from '@/hooks/useSloAgent'
@@ -34,9 +34,11 @@ export interface ModifyTargetDialogProps {
   open: boolean
   onClose: () => void
   slo: SloInfo
+  /** The button it opened from, focused again when it closes: without a Radix trigger, focus would drop to the page. */
+  returnFocus: RefObject<HTMLElement>
 }
 
-export function ModifyTargetDialog({ open, onClose, slo }: ModifyTargetDialogProps) {
+export function ModifyTargetDialog({ open, onClose, slo, returnFocus }: ModifyTargetDialogProps) {
   const kind = sloKind(slo)
   const latency = kind === 'latency'
   const edit = useEditSloTarget()
@@ -97,7 +99,13 @@ export function ModifyTargetDialog({ open, onClose, slo }: ModifyTargetDialogPro
   const reasonId = `${ids}-reason`
 
   return (
-    <Modal open={open} onClose={onClose} title="Modify target" description={`${sloTitle(slo)} · ${slo.service_name}`}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Modify target"
+      description={`${sloTitle(slo)} · ${slo.service_name}`}
+      returnFocus={returnFocus}
+    >
       {/* Not a form: the read-only rule lives on the opener, and Enter saves from the field */}
       <div className="space-y-3 text-[13px]">
         <p className="text-text-2">

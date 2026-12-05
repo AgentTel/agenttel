@@ -57,11 +57,12 @@ function freezeAsks(items: ReturnType<typeof useDecisionQueue>['items'], service
 
 export function ErrorBudgetAgentDetail() {
   const { agentId = AGENT_ID } = useParams<{ agentId: string }>()
+  const scope = useScope()
   return (
     <AgentPage
       agentId={agentId}
       description="Says whether it's safe to deploy each service, from its error budget."
-      scope={<Scope />}
+      scope={scope}
       asksAbout="The agent asks here before it records a freeze. It warns, and lifts freezes, without asking."
       stopNote="It stops checking budgets, and won't warn or advise a freeze until you start it. A recorded freeze stays until someone lifts it."
       howItDecides={howItDecides}
@@ -70,7 +71,8 @@ export function ErrorBudgetAgentDetail() {
   )
 }
 
-function Scope() {
+/** "watching 2 SLOs on 1 service", or null with none: a value, not an element, so the status line can leave it out. */
+function useScope(): ReactNode {
   const slos = useSlos()
   const list = slos.data ?? []
   if (!list.length) return null

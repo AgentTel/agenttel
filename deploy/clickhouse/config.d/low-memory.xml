@@ -6,6 +6,14 @@
         <console>1</console>
     </logger>
 
+    <!-- IPv4 only, on every interface: the backend and ingest reach it over the compose network.
+         The image listens on :: and 0.0.0.0 (config.d/docker_related_config.xml), and with no IPv6
+         on that network :: failed with a warning for each port at every start. Fragments merge in
+         file-name order, so this one comes after the image's: it removes both and adds 0.0.0.0. -->
+    <listen_host remove="1"/>
+    <listen_host remove="1"/>
+    <listen_host>0.0.0.0</listen_host>
+
     <max_server_memory_usage>1610612736</max_server_memory_usage>   <!-- 1.5 GiB: 1 GiB killed merges, because the limit counts RSS (incl. the ~390 MiB binary) -->
     <mark_cache_size>268435456</mark_cache_size>                     <!-- 256 MiB -->
     <uncompressed_cache_size>0</uncompressed_cache_size>             <!-- off -->
