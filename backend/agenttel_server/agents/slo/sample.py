@@ -32,6 +32,8 @@ An availability target with no baseline error rate rests on the store's own samp
        ├─▶ the heuristics build the target from U, not from the point estimate
        ├─▶ every availability proposal, an LLM's too, is capped at the highest target on the agent's
        │   steps at or under 1 − U (``supported_availability``, ``cap_to_sample``)
+       ├─▶ an LLM's target stands only on those steps, or over a cap that is the most 1 − U allows to
+       │   0.01 points; any other gives way to the heuristics' proposal (``stands_on_the_steps``)
        └─▶ no new proposal until the sample decides it (``sample_decides``):
              1 − U at or above the tier's lowest typical target (99.9% critical, 99.5% standard,
                95% background): the operation meets it
@@ -77,6 +79,7 @@ from functools import lru_cache
 from agenttel_server.agents.slo.benchmarks import (
     AVAILABILITY_STEP,
     heuristic_availability_target,
+    on_the_steps,
     snap_availability_target,
 )
 from agenttel_server.config import settings
@@ -361,7 +364,9 @@ def cap_to_sample(
     ignores the prompt. A lowered one is on the agent's steps, and says so and from what; its headroom
     is from the baseline it states, and an industry comparison about the old target goes. A target
     over 1 isn't one: it stays, for Accept to refuse. One at or under the cap is the LLM's own, as it
-    wrote it."""
+    wrote it. The agent has already given the heuristics' proposal in place of an LLM's that can't
+    stand this way (``stands_on_the_steps``), so the cap a lowered one names is the most its sample
+    supports."""
     capped: list[dict[str, object]] = []
     for proposal in proposals:
         entry = entries.get((proposal.get("service"), proposal.get("operation")))
@@ -382,6 +387,25 @@ def cap_to_sample(
             **({"headroom_pct": round((baseline - cap) / baseline * 100, 1)} if baseline > 0 else {}),
         })
     return capped
+
+
+def stands_on_the_steps(proposal: Mapping[str, object], entry: Mapping[str, object]) -> bool:
+    """Whether an availability proposal's target can stand for an operation whose target rests on a
+    sample, with words that are true: on the agent's steps as its card shows it (``on_the_steps``) and
+    at most what the sample supports, the LLM's own as it wrote it; or over that, where the cap is the
+    most the sample supports to 0.01 points, for ``cap_to_sample`` to lower it to and say so. Not
+    98.71% under a cap of 99.88%, which is off the steps, nor 99% over 96 failed of 10,000 requests:
+    they support 98.71%, and the step under it, 98.5%, isn't the most. True with a baseline, and for
+    what isn't a target (none, or over 1, for Accept to refuse)."""
+    sample = availability_sample(entry)
+    target = _number(proposal.get("target"))
+    if sample is None or target is None or target > 1.0:
+        return True
+    requests, failed = sample
+    cap = _supported(failed, requests)
+    if target <= cap:
+        return on_the_steps(target)
+    return 1.0 - error_rate_upper_bound(failed, requests) - cap < 1 / 10_000
 
 
 def bound_words(entry: Mapping[str, object]) -> str:

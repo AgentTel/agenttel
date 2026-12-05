@@ -86,6 +86,7 @@ from agenttel_server.agents.slo.sample import (
     ready_for_proposal,
     sample_decides,
     sample_fields,
+    stands_on_the_steps,
     supported_availability,
 )
 from agenttel_server.core.approval import approval_workflow
@@ -923,7 +924,7 @@ class SloAgent(BaseAgent):
                 # The prompt asks for an array, which SloReasonResponse reads as its proposals.
                 validated = parse_and_validate(response.content, SloReasonResponse)
                 if validated is not None:
-                    proposals = _only_what_was_asked(validated.proposals, first_look)
+                    proposals = self._on_the_steps(_only_what_was_asked(validated.proposals, first_look), first_look)
                     await self._note_unanswered(first_look, proposals, now)
                 else:
                     proposals = self._heuristic_proposals(first_look)
@@ -1165,6 +1166,27 @@ class SloAgent(BaseAgent):
             self.cadence_stamp(_skip_stamp(entry["service"], entry["operation"]))
             or self.cadence_stamp(_unanswered_stamp(entry["service"], entry["operation"], slo_type))
         )
+
+    def _on_the_steps(
+        self, proposals: list[dict[str, object]], asked: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        """An LLM's proposals, with the heuristics' availability proposal, in their words, in place of
+        one whose target can't stand where it rests on a sample (``sample.stands_on_the_steps``): off
+        the agent's steps, or over a cap that isn't the most its sample supports. With no heuristics'
+        proposal for that operation there's none, and the next look is the heuristics' too."""
+        entries = {(e["service"], e["operation"]): e for e in asked}
+        kept: list[dict[str, object]] = []
+        for proposal in proposals:
+            entry = entries.get((proposal.get("service"), proposal.get("operation")))
+            if entry is None or _slo_type(proposal.get("type")) != SloType.AVAILABILITY or stands_on_the_steps(proposal, entry):
+                kept.append(proposal)
+                continue
+            logger.info(
+                "An LLM's availability target %s for %s %s can't stand on the agent's steps: the heuristics' proposal instead",
+                proposal.get("target"), proposal.get("service"), proposal.get("operation"),
+            )
+            kept.extend(p for p in self._heuristic_proposals([entry]) if _slo_type(p.get("type")) == SloType.AVAILABILITY)
+        return kept
 
     async def _note_unanswered(
         self, asked: list[dict[str, object]], answered: list[dict[str, object]], now: datetime,

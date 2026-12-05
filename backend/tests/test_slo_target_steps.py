@@ -1,4 +1,4 @@
-"""Every availability target the SLO agent sets for an operation whose target rests on a sample is on
+"""Every availability target the SLO agent gives an operation whose target rests on a sample is on
 its usual steps, and none is above what that sample supports. A target from a baseline is as it was.
 
 The steps are ``heuristic_availability_target``'s: over 99%, 4 places (99.61%), under the tier's
@@ -10,9 +10,11 @@ onto them, ``snap_availability_target``:
     cap_to_sample  ──▶ an LLM's target over what the sample supports, lowered
     sample_fields  ──▶ the highest target the sample supports, as the LLM is given it
 
-Before it, the cap was 1 − U to 4 places: 96 failed of 10,000 requests support 98.711%, so an LLM's
-99% came down to 98.71%, off the steps. Now it's 98.5%. An LLM's own target at or under the cap is
-kept as it wrote it.
+An LLM's own target stands where its words are true (``sample.stands_on_the_steps``): on the steps
+at or under the cap, kept as it wrote it; or over a cap that is the most the sample supports to 0.01
+points, lowered to it, "the most that … support". Any other gives way to the heuristics' proposal:
+98.71% under a cap of 99.88%, or 99% over 96 failed of 10,000 requests, which support 98.71%,
+where the step under that, 98.5%, isn't the most.
 
 A target from a baseline doesn't rest on a sample, and is rounded as before: the heuristics' to the
 nearest 4 places over 99%, and a suggestion from a shifted baseline allows 3 times its error rate, to
@@ -22,6 +24,7 @@ nearest 4 places over 99%, and a suggestion from a shifted baseline allows 3 tim
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -44,7 +47,8 @@ from tests.sli_traffic import OPERATION, SERVICE, seed_operation, write_traffic
 TIERS = ("critical", "standard", "background")
 REQUESTS = (60, 88, 182, 500, 700, 901, 1_000, 2_000, 4_000, 5_337, 10_000, 20_000, 72_000)
 FAILED_SHARES = (0.0, 0.0005, 0.0015, 0.003, 0.005, 0.0075, 0.0096, 0.0125, 0.016, 0.025, 0.04, 0.06, 0.09)
-LLM_TARGETS = (0.9, 0.95, 0.97, 0.98, 0.985, 0.9871, 0.99, 0.995, 0.999, 0.9995, 0.9999)
+LLM_TARGETS = (0.85, 0.9, 0.95, 0.97, 0.97123, 0.98, 0.9849, 0.985, 0.9871, 0.99, 0.99355, 0.995, 0.999, 0.9995, 0.9999, 1.0)
+FROM_THE_LLM = "From the LLM."
 
 
 def _on_the_grid(target: float) -> bool:
@@ -60,6 +64,16 @@ def _on_steps(target: float) -> bool:
     return _on_the_grid(target) and target >= AVAILABILITY_FLOOR
 
 
+def _as_the_card_shows_it(target: float) -> float:
+    """``SloAgent._with_evidence``: an availability target to 4 places, under 100%."""
+    return min(round(target, 4), 0.9999)
+
+
+def _the_most(failed: float, requests: float) -> float:
+    """1 - U to 0.01 points, rounded down: the most the sample supports, as a card can say it."""
+    return math.floor(round((1.0 - error_rate_upper_bound(failed, requests)) * 10_000, 6)) / 10_000
+
+
 def _operation(requests: float, failed: float, *, tier: str = "standard", name: str = "GET /products") -> dict:
     """One operation as observe() reports it: the aggregator window's span count and error rate."""
     return {
@@ -72,7 +86,7 @@ def _operation(requests: float, failed: float, *, tier: str = "standard", name: 
 def _llm_availability(target: float, operation: str = "GET /products") -> dict:
     return {
         "service": "storefront", "operation": operation, "type": "availability", "target": target,
-        "baseline": 1.0, "headroom_pct": 0.1, "reasoning": "From the LLM.", "confidence": 0.5,
+        "baseline": 1.0, "headroom_pct": 0.1, "reasoning": FROM_THE_LLM, "confidence": 0.5,
     }
 
 
@@ -94,6 +108,12 @@ def heuristics_only(monkeypatch):
         raise RuntimeError("no LLM in this test")
 
     monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", no_llm)
+
+
+def _answering(monkeypatch, *proposals: dict) -> _LLM:
+    llm = _LLM(*proposals)
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
+    return llm
 
 
 async def _proposals(*entries: dict) -> list[dict]:
@@ -139,14 +159,16 @@ def _grid():
                 yield tier, requests, round(requests * share)
 
 
-def test_no_target_the_agent_sets_is_off_the_steps_or_over_what_the_sample_supports():
+def test_no_target_the_agent_gives_is_off_the_steps_or_over_what_the_sample_supports():
     """Over (requests, failures, tier, LLM target): the heuristics' targets (a new card's, and a
-    re-check's, which reuses them), the cap on an LLM's, and the highest target the LLM is given are
-    on the steps and at most 1 − U; the heuristics' are under the tier's ceiling too. An LLM's own
-    target at or under the cap is kept."""
+    re-check's, which reuses them), the highest target the LLM is given, and what an LLM's target
+    becomes on its way to a card (``SloAgent._on_the_steps``, then ``cap_to_sample``) are on the steps
+    and at most 1 - U; the heuristics' are under the tier's ceiling too. An LLM's target is kept only
+    on the steps, and lowered only to the most the sample supports, so "the most that … support" is
+    true; any other is the heuristics' proposal, in their words."""
     agent = SloAgent()
-    set_by_the_agent: list[float] = []
-    lowered = 0
+    on_cards: list[float] = []
+    kept = lowered = instead = 0
     for tier, requests, failed in _grid():
         entry = _operation(requests, failed, tier=tier)
         supported = 1.0 - error_rate_upper_bound(failed, requests)
@@ -154,34 +176,41 @@ def test_no_target_the_agent_sets_is_off_the_steps_or_over_what_the_sample_suppo
 
         for proposal in _availability(agent._heuristic_proposals([entry])):
             target = proposal["target"]
-            set_by_the_agent.append(target)
+            on_cards.append(target)
             assert _on_steps(target), f"{where}: heuristics {target}"
             assert target <= supported, f"{where}: heuristics {target} over 1 - U {supported}"
             assert target <= get_benchmark_for_tier(tier)["availability_target"], where
 
         # Under 90% only where the LLM isn't asked: such a sample doesn't decide (sample_decides).
         given = sample_fields(entry)["sample"]["max_availability"]
-        set_by_the_agent.append(given)
         assert _on_the_grid(given), f"{where}: max_availability {given}"
         assert given <= supported, where
 
         if not _can_propose(entry, SloType.AVAILABILITY):
             continue  # the LLM isn't asked for this one's availability
+        entries = {("storefront", "GET /products"): {**entry, "missing_types": ["availability"]}}
         for llm_target in LLM_TARGETS:
-            [capped] = cap_to_sample([_llm_availability(llm_target)], {("storefront", "GET /products"): entry})
-            target = capped["target"]
-            assert target <= supported, f"{where}: LLM {llm_target} -> {target} over 1 - U {supported}"
-            if target != llm_target:
+            [proposal] = cap_to_sample(
+                agent._on_the_steps([_llm_availability(llm_target)], list(entries.values())), entries,
+            )
+            target = _as_the_card_shows_it(proposal["target"])
+            on_cards.append(target)
+            what = f"{where}: LLM {llm_target} -> {target}"
+            assert _on_steps(target), what
+            assert target <= supported, f"{what} over 1 - U {supported}"
+            if not proposal["reasoning"].startswith(FROM_THE_LLM):
+                instead += 1
+                assert proposal["reasoning"].startswith(f"Availability SLO based on {failed:,} failed of {requests:,}"), what
+            elif "Lowered from" in proposal["reasoning"]:
                 lowered += 1
-                set_by_the_agent.append(target)
-                assert _on_steps(target), f"{where}: LLM {llm_target} lowered to {target}"
-                assert "Lowered from" in capped["reasoning"]
+                assert proposal["target"] == _the_most(failed, requests), what
             else:
-                assert "Lowered" not in capped["reasoning"]
+                kept += 1
+                assert proposal["reasoning"] == FROM_THE_LLM and proposal["target"] == llm_target, what
 
-    assert lowered > 100  # the cap was exercised, at or under 99% too
-    assert any(t <= 0.99 for t in set_by_the_agent) and any(t > 0.99 for t in set_by_the_agent)
-    assert 0.9871 not in set_by_the_agent
+    assert kept > 100 and lowered > 100 and instead > 100  # every way, at or under 99% too
+    assert any(t <= 0.99 for t in on_cards) and any(t > 0.99 for t in on_cards)
+    assert 0.9871 not in on_cards
 
 
 # --- a target from a baseline, as it was -------------------------------------------------------------
@@ -226,19 +255,22 @@ def test_a_target_from_a_sample_rounds_down_where_one_from_a_baseline_rounds_to_
 # --- 98.71% ------------------------------------------------------------------------------------------
 
 
-async def test_an_llms_target_over_a_sample_of_98_71_comes_down_to_98_5(monkeypatch):
+async def test_an_llms_99_over_a_sample_of_98_71_gives_way_to_the_heuristics_98_5(monkeypatch):
     """96 failed of 10,000 standard-tier requests support 98.711%, and are below 99.5%: the sample
-    decides it. The LLM is told 98.5% is the most, and its 99% comes down to 98.5%, not 98.71%."""
-    llm = _LLM(_llm_availability(0.99))
-    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
+    decides it. The LLM is told 98.5% is the most on the steps. Its 99% can't come down to 98.71%,
+    off the steps, nor to 98.5% as "the most that … support": the card is the heuristics' 98.5%, in
+    their words."""
+    llm = _answering(monkeypatch, _llm_availability(0.99))
 
     [proposal] = _availability(await _proposals(_operation(10_000, 96)))
 
     assert 0.9871 <= 1 - error_rate_upper_bound(96, 10_000) < 0.9872
     assert proposal["target"] == 0.985
-    assert proposal["reasoning"].endswith(
-        "Lowered from 99% to 98.5%, the most that 96 failed of 10,000 requests support at 95% confidence."
+    assert proposal["reasoning"].startswith(
+        "Availability SLO based on 96 failed of 10,000 requests: at 95% confidence the error rate is at most 1.29%. "
+        "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step."
     )
+    assert FROM_THE_LLM not in proposal["reasoning"] and "Lowered" not in proposal["reasoning"]
     [asked] = llm.sent["operations"]
     assert asked["sample"]["max_availability"] == 0.985
 
@@ -250,6 +282,40 @@ async def test_the_heuristics_give_the_same_sample_98_5(heuristics_only):
     assert "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step." in (
         proposal["reasoning"]
     )
+
+
+@pytest.mark.parametrize(("requests", "failed", "tier", "llm_target", "target"), [
+    (4_000, 0, "standard", 0.9871, 0.9987),  # under the cap, 99.88%, but off the steps
+    (20_000, 20, "standard", 0.9871, 0.998),
+    (10_000, 96, "standard", 0.9849, 0.985),  # under the cap, 98.5%, off the steps
+    (700, 0, "background", 0.97123, 0.99),  # 97.12% to 4 places
+    (10_000, 160, "standard", 0.99, 0.975),  # over a cap of 97.5% where 97.98% is supported
+])
+async def test_an_llms_target_off_the_steps_gives_way_to_the_heuristics(
+    monkeypatch, requests, failed, tier, llm_target, target,
+):
+    _answering(monkeypatch, _llm_availability(llm_target))
+
+    [proposal] = _availability(await _proposals(_operation(requests, failed, tier=tier)))
+
+    assert proposal["target"] == target
+    assert proposal["reasoning"].startswith(f"Availability SLO based on {failed:,} failed of {requests:,} requests")
+    assert FROM_THE_LLM not in proposal["reasoning"]
+
+
+@pytest.mark.parametrize(("requests", "failed", "llm_target", "target"), [
+    (4_000, 0, 0.995, 0.995),
+    (10_000, 96, 0.98, 0.98),
+    (4_000, 0, 0.99355, 0.9936),  # to 4 places, as every card shows a target
+])
+async def test_an_llms_target_on_the_steps_is_its_own(monkeypatch, requests, failed, llm_target, target):
+    _answering(monkeypatch, _llm_availability(llm_target))
+
+    [proposal] = _availability(await _proposals(_operation(requests, failed)))
+
+    assert proposal["target"] == target
+    assert proposal["reasoning"].startswith(FROM_THE_LLM)
+    assert "Lowered" not in proposal["reasoning"]
 
 
 # --- the QA's numbers under the steps ----------------------------------------------------------------
@@ -269,18 +335,21 @@ async def test_the_qas_numbers_under_the_steps(heuristics_only, requests, failed
     assert [p["target"] for p in proposals] == ([] if target is None else [target])
 
 
-async def test_an_llms_999_on_700_clean_requests_comes_down_to_what_they_support(monkeypatch):
-    """0 failed of 700 support 99.357%: over 99%, so the cap is that to 4 places. A background-tier
-    operation's sample decides at 88 requests, so the LLM is asked."""
-    llm = _LLM(_llm_availability(0.999))
-    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
+@pytest.mark.parametrize(("requests", "tier", "target", "sentence"), [
+    # 99.357%: a background-tier operation's sample decides at 88 requests, so the LLM is asked
+    (700, "background", 0.9935, "Lowered from 99.9% to 99.35%, the most that 0 failed of 700 requests support at 95% confidence."),
+    # 99.887%: a standard-tier one's at 901
+    (4_000, "standard", 0.9988, "Lowered from 99.9% to 99.88%, the most that 0 failed of 4,000 requests support at 95% confidence."),
+])
+async def test_an_llms_999_on_clean_requests_comes_down_to_what_they_support(monkeypatch, requests, tier, target, sentence):
+    """Over 99% the cap is 1 - U to 4 places, the most the requests support, and the LLM's target comes
+    down to it."""
+    _answering(monkeypatch, _llm_availability(0.999))
 
-    [proposal] = _availability(await _proposals(_operation(700, 0, tier="background")))
+    [proposal] = _availability(await _proposals(_operation(requests, 0, tier=tier)))
 
-    assert proposal["target"] == 0.9935
-    assert proposal["reasoning"].endswith(
-        "Lowered from 99.9% to 99.35%, the most that 0 failed of 700 requests support at 95% confidence."
-    )
+    assert proposal["target"] == target
+    assert proposal["reasoning"].startswith(f"{FROM_THE_LLM} {sentence}")
 
 
 # --- the re-check ------------------------------------------------------------------------------------

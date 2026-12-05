@@ -73,8 +73,8 @@ figures so far: base a target on those instead.
 requests: sample.max_availability is the highest target that sample.failed of \
 sample.requests support at 95% confidence, on the agent's steps: 0.5-point steps \
 at or under 0.99 (0.975, 0.98, 0.985), 4 places over it (0.9961). Never propose an \
-availability target above it; the agent lowers one that is. Propose one on those \
-steps too.
+availability target above it or off those steps; the agent lowers or replaces one \
+that is.
 - If current metrics differ significantly from the baseline values:
   - Anchor target on baseline values, not current.
   - Flag current state as anomalous.

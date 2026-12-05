@@ -193,12 +193,20 @@ _STEP_UNITS = round(AVAILABILITY_STEP * _PLACE)
 def snap_availability_target(value: float, ceiling: float = MAX_AVAILABILITY_TARGET) -> float:
     """The highest availability target on the agent's steps that is at most ``value`` and ``ceiling``:
     over 99%, 4 places (99.61%); at or under it, a 0.5-point step (97.5%, 98%, 98.5%). Rounded down,
-    never up, so a target is never above what a sample supports. The heuristics' target and the cap
-    on an LLM's, for an operation whose target rests on a sample, go through it."""
+    never up, so a target is never above what a sample supports. Every availability target the agent
+    gives an operation whose target rests on a sample is on these steps: the heuristics' and the cap's
+    go through it, and an LLM's that isn't on them gives way to the heuristics' (``sample.py``)."""
     units = math.floor(round(min(value, ceiling) * _PLACE, 6))
     if units <= _LOW_UNITS:
         units -= units % _STEP_UNITS
     return units / _PLACE
+
+
+def on_the_steps(value: float) -> bool:
+    """Whether ``value``, to 4 places as a card shows it, is on the agent's steps and at least the 90%
+    an SLO accepts: 99.61% and 98.5% are, 98.71% isn't."""
+    shown = round(value, 4)
+    return AVAILABILITY_FLOOR <= shown <= MAX_AVAILABILITY_TARGET and snap_availability_target(shown) == shown
 
 
 def _from_a_sample(with_headroom: float, supported: float, tier: str) -> float:
