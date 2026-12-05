@@ -32,7 +32,7 @@ from ulid import ULID
 
 from agenttel_server.agents.slo import agent as slo_agent_module
 from agenttel_server.agents.slo.agent import SloAgent
-from agenttel_server.agents.slo.benchmarks import heuristic_availability_target
+from agenttel_server.agents.slo.benchmarks import heuristic_availability_target, nines_label
 from agenttel_server.agents.slo.recheck import recheck_due, recheck_every
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloProposal, SloType
@@ -331,6 +331,100 @@ async def test_a_first_day_card_is_rechecked_hourly_and_rises_with_its_sample(
     assert "0 failed of 50,000 requests" in stored.reasoning
     # Latency is re-checked daily, as before.
     assert (await storage.get_slo_proposal(latency.id)).rechecked_at is None
+
+
+# --- no industry comparison beside a sample ------------------------------------------------------------
+#
+# A target resting on a sample is the most that sample supports, to the agent's steps. Beside it, the
+# industry's typical target would read as one to raise it to, which the sample can't back. So none of
+# the paths to such a card adds the comparison: the heuristics (a new card, the hourly second look, a
+# card in place of an LLM's, every re-check), an LLM's own target kept, or one lowered to the sample.
+# The nines label is a sentence of its own, and stays. A target from a baseline keeps both.
+
+INDUSTRY = "industry typical"
+
+
+async def test_a_sample_cards_reasoning_leaves_out_the_industry_comparison(heuristics_only):
+    [proposal] = _availability(await _proposals(_operation(LATER_REQUESTS, LATER_FAILED)))
+
+    assert proposal["reasoning"] == (
+        "Availability SLO based on 8 failed of 5,337 requests: at 95% confidence the error rate is at most 0.36%. "
+        "The target allows that much, with variance-adjusted headroom. ~99.61% (2h 48m downtime/month)."
+    )
+    assert "industry_comparison" not in proposal
+
+
+@pytest.mark.parametrize("tier", ["critical", "standard", "background"])
+@pytest.mark.parametrize(("requests", "failed"), [(901, 0), (5_337, 8), (10_000, 160), (40_000, 310), (72_000, 3)])
+def test_no_heuristic_target_on_a_sample_is_compared_with_the_industry(tier, requests, failed):
+    """What the heuristics give a card, a second look and a re-check: the nines label ends it."""
+    proposals = _availability(SloAgent()._heuristic_proposals([_operation(requests, failed, tier=tier)]))
+
+    assert proposals
+    for proposal in proposals:
+        assert INDUSTRY not in proposal["reasoning"] and "industry_comparison" not in proposal
+        assert proposal["reasoning"].endswith(f" {nines_label(proposal['target'])}.")
+
+
+async def test_the_heuristics_card_in_place_of_an_llms_leaves_out_the_industry_comparison(monkeypatch):
+    """An LLM's 98.71% on 0 failed of 4,000 requests is off the agent's steps: the card is the
+    heuristics' 99.87%, with no comparison."""
+    llm = _LLM(_llm_availability(0.9871))
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
+
+    [proposal] = _availability(await _proposals(_operation(4_000, 0)))
+
+    assert proposal["target"] == 0.9987
+    assert proposal["reasoning"] == (
+        "Availability SLO based on 0 failed of 4,000 requests: at 95% confidence the error rate is at most 0.12%. "
+        "The target allows that much, with variance-adjusted headroom. ~99.87% (56m 9s downtime/month)."
+    )
+
+
+@pytest.mark.parametrize(("llm_target", "target", "reasoning"), [
+    (0.995, 0.995, "From the LLM."),  # on the steps, under what the sample supports: the LLM's own
+    (0.999, 0.9954, "From the LLM. Lowered from 99.9% to 99.54%, the most that 0 failed of 1,000 requests support at 95% confidence."),
+])
+async def test_an_llms_card_on_a_sample_gets_no_industry_comparison(monkeypatch, llm_target, target, reasoning):
+    llm = _LLM(_llm_availability(llm_target))
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
+
+    [proposal] = _availability(await _proposals(_operation(1_000, 0)))
+
+    assert (proposal["target"], proposal["reasoning"]) == (target, reasoning)
+
+
+async def test_a_recheck_of_a_sample_card_leaves_out_the_industry_comparison(heuristic_slo_agent, memory_telemetry_store):
+    """A pending 99% on its first day, 96 failed of 10,000 requests so far: the hourly re-check gives
+    98.5%, in the heuristics' words, with no comparison."""
+    await seed_operation(history=False)
+    await write_traffic(
+        memory_telemetry_store, SERVICE, OPERATION, requests=10_000, errors=96,
+        at=datetime.now(timezone.utc) - timedelta(minutes=30),
+    )
+    card = _card(SloType.AVAILABILITY, 0.99, made=timedelta(minutes=61), data_hours=0.5)
+    await storage.save_slo_proposal(card)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(card.id)
+    assert stored.rechecked_at is not None and stored.proposed_target == 0.985
+    assert stored.reasoning.startswith(
+        "Availability SLO based on 96 failed of 10,000 requests: at 95% confidence the error rate is at most 1.29%. "
+        "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step. "
+        "~98.50% (10h 48m downtime/month)."
+    )
+    assert INDUSTRY not in stored.reasoning
+
+
+async def test_a_baseline_cards_reasoning_still_compares_with_the_industry(heuristics_only):
+    [proposal] = _availability(await _proposals(_operation(60, 0, baseline_error_rate=0.0015)))
+
+    assert proposal["reasoning"].startswith("Availability SLO based on normal error rate 0.15%")
+    assert f"{nines_label(proposal['target'])}. Target 99.84% is in line with {INDUSTRY} (99.90%) for standard tier." in (
+        proposal["reasoning"]
+    )
+    assert proposal["industry_comparison"].startswith(f"Target 99.84% is in line with {INDUSTRY}")
 
 
 def test_only_a_first_day_availability_card_is_due_hourly():

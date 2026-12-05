@@ -1233,7 +1233,8 @@ class SloAgent(BaseAgent):
         """Fallback heuristic when LLM is unavailable.
 
         Uses dynamic headroom based on variance and adds industry comparison
-        context instead of fixed 3x headroom.
+        context instead of fixed 3x headroom: for an availability target, only
+        where it rests on a baseline.
         """
         proposals: list[dict[str, object]] = []
         for entry in operations:
@@ -1287,8 +1288,10 @@ class SloAgent(BaseAgent):
                     abs(avail_target - observed_avail) / avail_target * 100, 1
                 ) if avail_target > 0 else 0.0
 
-                # Industry comparison
-                comparison = compare_target_to_industry(avail_target, "availability", tier)
+                # Industry comparison, beside a baseline only: a target resting on a sample is the most
+                # that sample supports, and the industry's typical target beside it would read as one to
+                # raise it to, which the sample can't back. The nines label is a sentence of its own.
+                comparison = None if rests_on_sample else compare_target_to_industry(avail_target, "availability", tier)
                 label = nines_label(avail_target)
                 degraded_note = (
                     f" Current error rate {format_pct(error_rate)} is above normal; the "
@@ -1333,10 +1336,10 @@ class SloAgent(BaseAgent):
                     "headroom_pct": headroom_pct,
                     "reasoning": (
                         f"{basis} "
-                        f"{label}.{degraded_note} "
-                        f"{comparison['recommendation']}"
+                        f"{label}.{degraded_note}"
+                        f"{'' if comparison is None else ' ' + comparison['recommendation']}"
                     ),
-                    "industry_comparison": comparison["recommendation"],
+                    **({} if comparison is None else {"industry_comparison": comparison["recommendation"]}),
                     "confidence": 0.7,
                 })
 
