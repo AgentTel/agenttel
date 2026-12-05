@@ -32,14 +32,15 @@ three demo services. The store passwords are generated on the first start: see
 It publishes five ports, all on `127.0.0.1`: 3000 (web app), 4318 (ingest), 8000 (backend API), 5433
 (PostgreSQL) and 6380 (Redis). If another program holds one of them, `up` fails.
 
-The backup service writes a `pg_dump` of the database to `./backups` in your clone when it starts, if
-one is due, and about once a day after that. It deletes dumps older than 7 days, and keeps the newest
-whatever its age.
+The backup service writes a `pg_dump` of the database to `./backups` in your clone: the first once
+AgentTel has set up its database schema, then about once a day. The folder and each dump can be read
+only by their owner. It deletes dumps older than 7 days, and keeps the newest whatever its age.
+`docker compose logs postgres-backup` shows each backup and any that failed.
 
 **2. Sign in.** The first start creates an `admin` account and prints its generated password once:
 
 ```bash
-docker compose logs backend | grep -A3 "created the admin account"
+docker compose logs backend | grep -A6 "created the admin account"
 ```
 
 Open http://localhost:3000 and sign in as `admin`. Lost the password?
@@ -48,8 +49,9 @@ set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to `docker-compose.yml` befor
 Sign-up is off: add teammates under **Settings → Team**.
 
 **3. Review the proposals.** Within a few minutes the SLO agent proposes availability SLOs for the
-demo operations where the data supports them, and latency SLOs once an operation has 5 hours with
-requests, about 5 hours in. They wait for you under **Decisions**.
+demo operations where the data supports them. Those first proposals rest on minutes of traffic, so
+they're provisional, and the agent re-checks waiting proposals daily. Latency SLOs follow once an
+operation has 5 hours with requests, about 5 hours in. All of them wait for you under **Decisions**.
 Accept a few, then open **SLOs** to see their budgets and burn rates. Starting 15 minutes in, and every
 20 minutes after that, `POST /payments` fails a quarter of its requests for 3 minutes, so an SLO you
 accepted on it burns budget. The Error Budget agent stays quiet at first: budget zones, warnings and
@@ -63,14 +65,20 @@ docker compose --profile demo stop traffic-generator
 
 The demo services stay listed, because there is no way to delete a service yet. To start over,
 `docker compose --profile demo down -v` removes the containers and the volumes that hold AgentTel's
-data. **It leaves the database dumps in `./backups`.** A dump holds the JWT secret and the ClickHouse
+data. With `--rmi local` added, it also removes the images it built: the backend, the ingest service,
+the web app, the traffic generator and PostgreSQL. The images it pulled, such as Redis and ClickHouse,
+stay, since other projects may use them.
+
+**`down` leaves the database dumps in `./backups`.** A dump holds the JWT secret and the ClickHouse
 ingest and reader passwords ([SECURITY.md](SECURITY.md#store-passwords)), so delete them by hand:
 
 ```bash
-rm backups/agenttel-*.sql.gz
+find backups -name 'agenttel-*.sql.gz*' -delete
 ```
 
-On Linux, Docker may create `./backups` as root, and then the `rm` needs `sudo`.
+The dumps belong to whoever owns `./backups`, which in a clone is you. If Docker had to create
+`./backups`, root owns it and the dumps, and reading, restoring or deleting them needs `sudo`, as in
+`sudo find backups -name 'agenttel-*.sql.gz*' -delete`.
 
 Without `--profile demo`, `docker compose up -d --build` starts AgentTel with no demo traffic.
 
@@ -79,14 +87,14 @@ Without `--profile demo`, `docker compose up -d --build` starts AgentTel with no
 | Screen | What's on it |
 |--------|--------------|
 | **Home** | The agents and what they're doing, beside a setup checklist that stays until data, services and SLOs exist and a budget has 24 hours of history. Then Decide, Observe and Action tabs take its place |
-| **Decisions** | What the agents need from you. A proposal shows its targets and, one click away, the evidence: hours of traffic, the baseline, the budget left at that target and the agent's reasoning. You can accept it, change the target, or say not now |
+| **Decisions** | What the agents need from you. A proposal shows its targets and, one click away, the evidence: the baseline, the budget left at that target, the agent's reasoning and, unless the proposal rests on only the operation's first few minutes of traffic, how long the traffic behind it ran. You can accept it, change the target, or say not now |
 | **SLOs** | Each SLO's budget, burn rate and status |
 | **Services** | Your services as a list, or as a map built from your traces |
 | **Traces** | All, slow and error traces |
 | **Report** | A reliability report over a time span |
 | **Agents** | A page for each built-in agent, listed in the sidebar: an overview, its decisions, its activity and its settings |
 | **Settings** | General, Team, Connect your app (ingest keys), Agent policies, LLM, LLM usage, Notifications (Slack, webhook and email channels) and Audit log |
-| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it answers from built-in rules |
+| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it writes no answer: it replies with the data it found for your question, such as service health, error rates and p99 latency |
 
 The **SLO agent** proposes availability and latency SLOs where the data supports them, then tracks
 budgets and burn rates and alerts when a budget burns too fast.
@@ -152,8 +160,10 @@ the stack you run: spans, logs and metrics in ClickHouse, the default telemetry 
 decisions, settings and the audit log in PostgreSQL, for as long as your retention settings say:
 [what retention does](ROADMAP.md#retention-on-your-own-install).
 
-On a fresh install with no backup service, the stack used about 0.5 GB of memory 10 minutes after the
-demo traffic stopped, measured on a laptop with Docker Desktop.
+On a fresh install on a Mac with Docker Desktop, the stack used about 750 MiB of memory 10 minutes
+after the demo traffic stopped, which had run for 50 minutes. That's the sum of `docker stats` for
+every running service except the backup service. With the demo traffic running, the whole stack used
+about 870 MiB 2 minutes after it was healthy and about 730 MiB 8 minutes later.
 
 ## Known limits
 

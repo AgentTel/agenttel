@@ -881,6 +881,85 @@ describe('the SLO page’s drill-down', () => {
     expect(search().get('drill')).toBeNull()
   })
 
+  // A new SLO opens on the shortest of the last 1, 6 and 24 hours that holds its history, with no range picked (UX, the
+  // approved design, #446). The drill-down works on that range as on any other: the range holds still under an open
+  // panel as the history grows past it, and the drill-down's own moves (Zoom page to this, a link's range) stay
+  describe('on a new SLO, opened on the range that holds its history', () => {
+    const MINUTE = 60_000
+    const newSloBudget = (at: number) => ({
+      ...budget,
+      data: {
+        slo: checkout,
+        budget: {
+          budget_remaining: 0.97,
+          burn_rate: 0.4,
+          sli: 0.997,
+          status: 'warming_up' as const,
+          status_reason: 'warming_up' as const,
+          warming_up: true,
+          // 50 minutes of history
+          warming_up_until: new Date(at - 50 * MINUTE + 24 * 3_600_000).toISOString(),
+          covered_from: new Date(at - 50 * MINUTE).toISOString(),
+          exhaustion_hours: null,
+        },
+      },
+    })
+    const pageRange = () => screen.getByRole('heading', { name: /^Status · / })
+    beforeEach(() => {
+      vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
+      budget = newSloBudget(AS_OF)
+    })
+
+    it('a panel opens on it, and neither moves while the budget is read again as the history grows past it', () => {
+      renderPage()
+      expect(pageRange()).toHaveTextContent('Status · Last 1 hour')
+      pickWithKeys(4)
+      const name = 'Errors, 12 Nov 15:00 – 15:15'
+      expect(screen.getByRole('complementary', { name })).toBeInTheDocument()
+      const url = screen.getByTestId('search').textContent
+      // 20 minutes on, the budget read again: 70 minutes of history, past Last 1 hour
+      act(() => {
+        vi.setSystemTime(AS_OF + 20 * MINUTE)
+        letBudgetIn()
+      })
+      expect(pageRange()).toHaveTextContent('Status · Last 1 hour')
+      expect(screen.getByRole('complementary', { name })).toBeInTheDocument()
+      expect(screen.getByTestId('search').textContent).toBe(url)
+      expect(search().get('from')).toBeNull()
+      expect(seriesAsked).toHaveBeenLastCalledWith({ frozen: true })
+    })
+
+    it('Zoom page to this sets the range, and it stays as the budget is read again', async () => {
+      const user = userEvent.setup()
+      renderPage(drillUrl(local(15), local(15, 15)))
+      expect(pageRange()).toHaveTextContent('Status · Last 1 hour')
+      await user.click(screen.getByRole('button', { name: 'Zoom page to this' }))
+      expect(search().get('from')).toBe(utc(local(15)))
+      expect(search().get('to')).toBe(utc(local(15, 15)))
+      const zoomed = pageRange().textContent
+      expect(zoomed).not.toBe('Status · Last 1 hour')
+      act(() => letBudgetIn())
+      expect(pageRange()).toHaveTextContent(zoomed as string)
+      expect(search().get('from')).toBe(utc(local(15)))
+    })
+
+    it('a link to a panel with its range, as Copy link writes it, opens on that range and that panel', () => {
+      const link = new URLSearchParams({
+        from: utc(local(14)),
+        to: utc(AS_OF),
+        drill: 'errors',
+        dfrom: utc(local(15)),
+        dto: utc(local(15, 15)),
+      })
+      renderPage(`/slos/slo-1?${link}`)
+      expect(pageRange()).not.toHaveTextContent('Last 1 hour')
+      expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:00 – 15:15' })).toBeInTheDocument()
+      act(() => letBudgetIn())
+      expect(search().get('from')).toBe(utc(local(14)))
+      expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:00 – 15:15' })).toBeInTheDocument()
+    })
+  })
+
   it.each([
     ['docked beside the page', 1440],
     ['a sheet', 900],

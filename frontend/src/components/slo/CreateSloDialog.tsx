@@ -47,11 +47,11 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
   const [saving, setSaving] = useState(false)
   const detail = useService(service)
   const rules = useSloRules()
-  // Only entry operations get SLOs; an operation with no recorded kind is offered too
+  // Only where requests come in, by the server's rule (is_entry): never a call out or inner work
   const operations = useMemo(
     () =>
       (detail.data?.operations ?? [])
-        .filter(op => !op.span_kind || op.span_kind === 'SERVER')
+        .filter(op => op.is_entry)
         .map(op => op.name)
         .sort(),
     [detail.data],

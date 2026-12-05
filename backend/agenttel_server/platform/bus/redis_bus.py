@@ -15,6 +15,14 @@ from datetime import datetime, timezone
 
 from agenttel_server.platform.bus.base import BusMessage, BusResponse, HandlerFn, MessageBus
 
+try:
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+except ImportError:  # redis is optional (redis_client.py); without it this bus never reads
+
+    class RedisTimeoutError(Exception):  # type: ignore[no-redef]
+        """Stands in for redis-py's, which nothing raises without redis-py."""
+
+
 logger = logging.getLogger(__name__)
 
 # Key namespace
@@ -22,6 +30,8 @@ STREAM_PREFIX = "agenttel:stream:"
 # How long one XREADGROUP waits for entries. Below the shared client's socket timeout
 # (redis_client.COMMAND_TIMEOUT_SECONDS), or every quiet read would time out.
 READ_BLOCK_MS = 2000
+# How long the reader waits after a failed read before it reads again.
+READ_RETRY_SECONDS = 2
 
 
 class RedisBus(MessageBus):
@@ -226,9 +236,17 @@ class RedisBus(MessageBus):
                     for msg_id, fields in messages:
                         await self._dispatch_stream_message(topic, fields, msg_id, rc, stream_key)
 
+            except RedisTimeoutError as e:
+                # A reply has the command timeout less the block (3 s) to arrive, a new connection
+                # the connect timeout: Redis, or this process, stalled for longer. It happens now and
+                # then and the reader carries on, so one line, not a traceback. redis-py's text says
+                # which wait ran out and names only the host. Entries Redis had sent in a reply that
+                # came too late stay pending for this consumer: nothing here reads them back.
+                logger.warning("Reading Redis streams timed out (%s) — retrying", e)
+                await asyncio.sleep(READ_RETRY_SECONDS)
             except Exception:
                 logger.warning("Error reading Redis streams — retrying", exc_info=True)
-                await asyncio.sleep(2)
+                await asyncio.sleep(READ_RETRY_SECONDS)
 
     async def _dispatch_stream_message(
         self,
