@@ -14,7 +14,9 @@
 # A backup counts only when it is complete: pg_dump must succeed (pipefail),
 # the gzip must be intact, and the dump must end with pg_dump's
 # "dump complete" marker. Anything less is deleted and the script exits 1,
-# so a failed backup is never mistaken for a good one.
+# so a failed backup is never mistaken for a good one. A dump with no tables
+# isn't kept either (the backend creates them on its first start), and
+# --if-due doesn't count one that an older release kept.
 #
 # Restore (from host):
 #   gunzip -c ./backups/agenttel-YYYYMMDD-HHMMSS.sql.gz | \
@@ -26,6 +28,8 @@
 set -eu
 # busybox ash and bash both support pipefail: a failing pg_dump fails the pipe.
 set -o pipefail
+# A dump holds the JWT secret: everything this writes is for its owner only.
+umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
@@ -44,21 +48,56 @@ fi
 
 log() { echo "[$(date -Iseconds)] $*"; }
 
-mkdir -p "$BACKUP_DIR"
+backups() {
+    find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz'
+}
 
-newest_backup() {
-    find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' | sort | tail -n 1
+# The folder is 0700 and each dump 0600, given to whoever owns the folder: on a
+# Linux host, the account that owns ./backups reads its dumps without sudo, and
+# no other account can. Giving a file away needs root, so run as anyone else
+# (or on a mount that refuses it) a dump stays its writer's, still 0600. A
+# mount that refuses chmod (vfat, or CIFS without unix permissions) sets the
+# modes itself: the run logs a warning for each chmod it refuses, and still
+# keeps the backup.
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR" || log "WARNING: couldn't make $BACKUP_DIR readable by its owner only"
+OWNER="$(ls -nd "$BACKUP_DIR" | awk '{print $3 ":" $4}')"  # user:group, numeric, on busybox, GNU and BSD alike
+
+make_private() { # file
+    chmod 600 "$1" || return 1
+    chown "$OWNER" "$1" 2>/dev/null || true
+}
+
+# Dumps an older release wrote were readable by every account on the machine.
+backups | while IFS= read -r f; do
+    make_private "$f" || log "WARNING: couldn't make $f readable by its owner only"
+done
+
+# pg_dump writes a CREATE TABLE for each table, so a dump with none is of a
+# database the backend hasn't set up yet. grep stops at the first match, and
+# gunzip may then end on a broken pipe: that isn't a failure here.
+has_tables() { # file
+    { gunzip -c "$1" 2>/dev/null || true; } | grep -qE '^CREATE (UNLOGGED )?TABLE '
+}
+
+newest_with_tables() {
+    backups | sort -r | while IFS= read -r f; do
+        if has_tables "$f"; then
+            echo "$f"
+            break
+        fi
+    done
 }
 
 if [ "${1:-}" = "--if-due" ]; then
-    NEWEST="$(newest_backup)"
+    NEWEST="$(newest_with_tables)"
     if [ -n "$NEWEST" ]; then
         # find prints the file only if it was modified within the max age.
         if [ -n "$(find "$NEWEST" -mmin "-$((BACKUP_MAX_AGE_HOURS * 60))")" ]; then
             exit 0  # a recent backup exists; nothing to do
         fi
     fi
-    log "Newest backup is older than ${BACKUP_MAX_AGE_HOURS}h (or there is none): backing up"
+    log "Newest backup with tables is older than ${BACKUP_MAX_AGE_HOURS}h (or there is none): backing up"
 fi
 
 # Wait for postgres to accept connections (startup, or a database restart).
@@ -97,14 +136,20 @@ if ! gunzip -c "$TMP" | tail -n 5 | grep -q 'PostgreSQL database dump complete';
     log "ERROR: dump is incomplete (no 'dump complete' marker); discarded"
     exit 1
 fi
+if ! has_tables "$TMP"; then
+    log "No backup taken: the database has no tables yet (the backend creates them on its first start)"
+    exit 1
+fi
 
 # Atomic move to the final name only after it has been verified.
+make_private "$TMP" || log "WARNING: couldn't make $OUTPUT readable by its owner only"
 mv "$TMP" "$OUTPUT"
 SIZE_KB=$(du -k "$OUTPUT" | awk '{print $1}')
 log "Backup complete and verified: $OUTPUT (${SIZE_KB} KB)"
 
 # Retention: remove backups older than $RETENTION_DAYS, but never the newest one.
+# Counted in minutes: find's -mtime +7 matches only from 8 days old.
 log "Pruning backups older than $RETENTION_DAYS days"
-find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' -mtime "+$RETENTION_DAYS" ! -path "$OUTPUT" -delete
-REMAINING=$(find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' | wc -l)
+find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' -mmin "+$((RETENTION_DAYS * 24 * 60))" ! -path "$OUTPUT" -delete
+REMAINING=$(backups | wc -l)
 log "$REMAINING backup file(s) retained"
