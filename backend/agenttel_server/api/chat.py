@@ -1,7 +1,7 @@
 """Agent chat endpoint — natural language interface to agents.
 
-With an LLM key, the model answers from the context ``_gather_context`` reads. With none, each kind of
-question gets one sentence from built-in rules, read from what the pages read for the same thing:
+With an LLM key, the model answers from the context ``_gather_context`` reads. Without its answer, each kind
+of question gets one sentence from built-in rules, read from what the pages read for the same thing:
 
     question ──▶ question_kind: the first kind whose words it has, in this order
       what needs you   "What should I focus on?"   the Report's Needs-you list, from the Report itself
@@ -9,10 +9,11 @@ question gets one sentence from built-in rules, read from what the pages read fo
       waiting          "Any pending approvals?"    every decision waiting, counted as the Report counts it
       connect an app   "How do I connect my own app?"
       deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for the services named
-      anything else    what the rules answer, and where to add a key
+      anything else    what the rules answer, and where to add a key; with no telemetry yet, how to send some
 
-A key that's set, with a model call that fails, gets the same sentences, except for anything else: it
-isn't "without an LLM key" then, so that gets the reply from the context it always had.
+With a key set, a model call that failed, or one refused while the killswitch pauses calls after a failure,
+puts why first, in the words Settings → LLM has for it: "The LLM didn't answer: Timed out." Anything else
+then says where to test the key.
 """
 
 from __future__ import annotations
@@ -36,8 +37,10 @@ from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider, log_llm_fallback
+from agenttel_server.models.llm_status import FAILURE_LABELS, LlmFailureReason
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.llm.base import LLMNotConfiguredError
+from agenttel_server.platform.llm.resilience import classify_llm_error
 from agenttel_server.platform.report import build_report, pending_subjects, read_decisions
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.windows import burn_words, format_burn
@@ -258,11 +261,11 @@ enough information, say what's missing and suggest what the user should do
     except LLMNotConfiguredError as e:
         # No key is a supported mode: debug, as the agents log their fallback
         log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
-        reply = await _rules_answer(request.message, context, sources, key_set=False)
+        reply = await _rules_answer(request.message, context)
     except Exception as e:
         # A key the provider refuses is a warning, its text left out; an LLM switched off logs at debug
         log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
-        reply = await _rules_answer(request.message, context, sources, key_set=True)
+        reply = await _rules_answer(request.message, context, why=_why_no_answer(e))
 
     return {
         "data": ChatResponse(reply=reply, sources=sources, agent_id=agent_id).model_dump(),
@@ -305,7 +308,8 @@ _DEPLOY_FIT = ("safe", "ok", "okay", "fine", "good", "clear", "risky", "alright"
 
 # The words. Those the Report, the Error Budget agent's page and its card on Home show for the same
 # thing are theirs: report/words.ts (needsYou, listOf, when), ReliabilityReport.tsx (Nothing needs you right
-# now), ErrorBudgetAgentCard.tsx (No budgets yet) and ErrorBudgetAgentDetail.tsx (its answers with no zone).
+# now), ErrorBudgetAgentCard.tsx (No budgets yet) and ErrorBudgetAgentDetail.tsx (its answers with no zone);
+# a failed call's reason is Settings → LLM's label for it (FAILURE_LABELS).
 NOTHING_NEEDS_YOU = "Nothing needs you right now."
 NO_SLOS = "No SLOs yet."
 NONE_BURNING = "No SLO burns above 1×, the sustainable rate, over the last 1 h."
@@ -319,6 +323,11 @@ NO_BUDGETS_TO_JUDGE = "No budgets to judge yet"
 BUILT_IN_RULES = (
     "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
+)
+# With a key set, after why the model didn't answer: anything else
+RULES_WITH_A_KEY = (
+    "I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app "
+    "and whether it's safe to deploy a service. Check it with Test connection in Settings → LLM."
 )
 # No services yet: anything else. The demo endpoints are off by default (DEMO_ENDPOINTS_ENABLED), so it points at
 # real ingest; the endpoint and the key are in Settings, since an address here is wrong anywhere off the laptop.
@@ -410,9 +419,19 @@ def _asks_to_deploy(words: Sequence[str]) -> bool:
     return False
 
 
-async def _rules_answer(message: str, context: str, sources: list[str], *, key_set: bool) -> str:
-    """The answer without the model. ``key_set``: a key is set and its call failed, so anything else
-    gets the reply from the context, as before (and with no telemetry yet, how to send some)."""
+async def _rules_answer(message: str, context: str, *, why: str | None = None) -> str:
+    """The answer without the model. ``why``: with a key set, why the model didn't answer, said first; None
+    with no key. ``context`` empty: no telemetry yet."""
+    answer = await _kind_answer(message)
+    if answer is None:
+        if context and why is None:
+            return BUILT_IN_RULES
+        answer = RULES_WITH_A_KEY if context else NO_TELEMETRY
+    return f"{why} {answer}" if why else answer
+
+
+async def _kind_answer(message: str) -> str | None:
+    """The sentence for the kind of question ``message`` is; None for anything else."""
     kind = question_kind(message)
     if kind == NEEDS_YOU:
         return await _needs_you()
@@ -423,12 +442,16 @@ async def _rules_answer(message: str, context: str, sources: list[str], *, key_s
     if kind == CONNECT:
         return CONNECT_APP
     if kind == DEPLOY:
-        answer = await _deploy(message)
-        if answer is not None:
-            return answer
-    if key_set or not context:
-        return _fallback_response(message, context, sources)
-    return BUILT_IN_RULES
+        return await _deploy(message)
+    return None
+
+
+def _why_no_answer(exc: BaseException) -> str:
+    """"The LLM didn't answer: Timed out.": the failure's reason code, as classify_llm_error gives it to the
+    killswitch, Test connection and Settings → LLM, in Settings' label for it. A call refused while the
+    killswitch pauses calls has the reason it paused for, the one Settings shows for the pause."""
+    code, _ = classify_llm_error(exc)
+    return f"The LLM didn't answer: {FAILURE_LABELS[LlmFailureReason(code)]}."
 
 
 def _count(n: int, noun: str) -> str:
@@ -627,23 +650,3 @@ async def _deploy(message: str) -> str | None:
     if not own:
         return NO_BUDGETS
     return BUDGETS_WARMING_UP if warming_up_services(own, budgets) else NO_BUDGETS_TO_JUDGE
-
-
-def _fallback_response(message: str, context: str, sources: list[str]) -> str:
-    """The reply from the gathered context, to a question of no kind the rules answer when a key is set
-    and its model call failed; and with no telemetry yet, with or without a key, how to send some."""
-    msg_lower = message.lower()
-
-    if not context:
-        return NO_TELEMETRY
-
-    if "how" in msg_lower and any(kw in msg_lower for kw in {"doing", "status", "health"}):
-        return f"Here's what I found:\n\n{context}"
-
-    if any(kw in msg_lower for kw in _INCIDENT_KEYWORDS) and "incidents" in sources:
-        return f"Here's the current incident status:\n\n{context}"
-
-    if any(kw in msg_lower for kw in _SLO_KEYWORDS) and "slos" in sources:
-        return f"Here's the SLO status:\n\n{context}"
-
-    return f"Here's the relevant data I found:\n\n{context}"

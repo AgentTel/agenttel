@@ -14,6 +14,8 @@ The demo's shape: SERVER spans with standard attributes only (no agenttel.* key)
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from httpx import AsyncClient
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
@@ -73,12 +75,14 @@ def _clean_streaming_state():
 
 @pytest.fixture(autouse=True)
 def _no_llm(monkeypatch):
-    """A model call that fails: the chat answers a question of no kind its rules answer from its context."""
+    """No real model: a stand-in that answers with the prompt it was given, so the reply is the context the
+    chat read. The plugin package's tests import it by this name."""
 
-    def no_provider():
-        raise RuntimeError("no LLM key")
+    class Model:
+        async def complete(self, *, system_prompt: str, user_message: str, **_: object) -> SimpleNamespace:
+            return SimpleNamespace(content=user_message)
 
-    monkeypatch.setattr(chat_module, "get_provider", no_provider)
+    monkeypatch.setattr(chat_module, "get_provider", lambda: Model())
 
 
 async def _send(client: AsyncClient, at, operation: str, millis: list[int]) -> None:

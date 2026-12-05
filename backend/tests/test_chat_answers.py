@@ -8,6 +8,9 @@
       deploy safety    the Error Budget agent's answer for the services named     "Safe to deploy checkout"
       anything else    with no key                                                 "Without an LLM key I ..."
 
+With a key whose model call failed, each starts with "The LLM didn't answer: <reason>.", the reason in the
+LLM settings' words, and anything else says what the rules answer and where to test the key.
+
 It used to send back the whole context for every question: up to 250 lines, enums by name.
 """
 
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
@@ -22,12 +26,20 @@ from ulid import ULID
 
 from agenttel_server.api import chat as chat_module
 from agenttel_server.auth.models import Role
+from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus
+from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason
 from agenttel_server.models.service import Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
-from agenttel_server.platform.llm.base import LLMNotConfiguredError
+from agenttel_server.platform.llm.base import (
+    LLMNotConfiguredError,
+    LLMResponse,
+    get_provider_generation,
+)
+from agenttel_server.platform.llm.killswitch import get_killswitch
+from agenttel_server.platform.llm.resilience import ResilienceConfig, ResilientLLMProvider
 from agenttel_server.platform.telemetry_store import telemetry_store
 from tests.sli_traffic import save_slo, seed_operation, write_traffic
 
@@ -39,6 +51,11 @@ CONNECT, DEPLOY, WHY = "How do I connect my own app?", "Is it safe to deploy che
 BUILT_IN_RULES = (
     "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
+)
+# After "The LLM didn't answer: <reason>.", for a question of no kind
+RULES_WITH_A_KEY = (
+    "I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app "
+    "and whether it's safe to deploy a service. Check it with Test connection in Settings → LLM."
 )
 NO_TELEMETRY = (
     "No telemetry yet. To get started:\n"
@@ -603,27 +620,92 @@ async def test_the_deploy_answer_reads_the_zone_with_the_agents_lines_for_the_se
 # --- a key that's set, with a model call that fails -----------------------------------------------
 
 
-async def test_a_failed_model_call_gets_the_same_sentences_and_anything_else_the_context(client: AsyncClient, monkeypatch):
-    def provider():
-        raise RuntimeError("the provider timed out")
+class _ProviderError(Exception):
+    """An SDK error carrying an HTTP status, as anthropic's and openai's do."""
 
-    monkeypatch.setattr(chat_module, "get_provider", provider)
-    await _fresh_install()
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _resilient(primary: AsyncMock) -> ResilientLLMProvider:
+    """The provider get_provider() builds around the SDK's: retries, then the killswitch on a failure."""
+    return ResilientLLMProvider(
+        primary, config=ResilienceConfig(max_retries=1, base_delay=0.001, max_delay=0.01, timeout_seconds=5.0),
+        generation=get_provider_generation(),
+    )
+
+
+def _failing(error: Exception) -> ResilientLLMProvider:
+    primary = AsyncMock()
+    primary.complete = AsyncMock(side_effect=error)
+    return _resilient(primary)
+
+
+@pytest.fixture
+def key_set(monkeypatch, client: AsyncClient):
+    """A key is set (a placeholder: no provider is called), and the chat's questions go through the client."""
+    monkeypatch.setattr(settings, "llm_api_key", "test-placeholder-key")
 
     async def send(message: str) -> str:
         resp = await client.post("/api/chat", json={"message": message})
         assert resp.status_code == 200, resp.text
         return resp.json()["data"]["reply"]
 
-    assert await send(PENDING) == "8 decisions are waiting: 8 SLO proposals on 3 services, in Decisions."
-    assert await send(FOCUS) == (
-        "Needs you: 8 SLO proposals are waiting for accounts · GET /me, accounts · POST /login, "
-        "checkout · GET /orders/{id} and 5 more, in Decisions."
-    )
-    # Not "Without an LLM key": a key is set. Anything else gets the reply from the context, as before.
-    why = await send(WHY)
-    assert why.startswith("Here's the relevant data I found:\n\nSERVICES:")
-    assert "Without an LLM key" not in why
+    return send
+
+
+@pytest.mark.parametrize(("error", "label"), [
+    (TimeoutError(), "Timed out"),
+    (_ProviderError("invalid x-api-key", status_code=401), "Invalid key"),
+])
+async def test_after_a_failed_model_call_each_reply_says_the_llm_didnt_answer_and_why(
+    key_set, client: AsyncClient, monkeypatch, error, label,
+):
+    monkeypatch.setattr(chat_module, "get_provider", lambda: _failing(error))
+    await _fresh_install()
+
+    # The call fails: anything else says what the rules answer, and where to test the key
+    assert await key_set(WHY) == f"The LLM didn't answer: {label}. {RULES_WITH_A_KEY}"
+    # The failure paused the calls (the killswitch): the next ones aren't made, and say why as the LLM settings do
+    status = (await client.get("/api/settings/llm")).json()["data"]["status"]
+    assert (status["mode"], status["reason_label"]) == ("paused", label)
+    assert await key_set(PENDING) == f"The LLM didn't answer: {label}. {FRESH_WAITING}"
+    assert await key_set(FOCUS) == f"The LLM didn't answer: {label}. {FRESH_NEEDS_YOU}"
+    assert await key_set(WHY) == f"The LLM didn't answer: {label}. {RULES_WITH_A_KEY}"
+
+
+async def test_a_failed_call_on_a_kind_of_question_says_why_then_its_sentence(key_set, monkeypatch):
+    monkeypatch.setattr(chat_module, "get_provider", lambda: _failing(TimeoutError()))
+    await _fresh_install()
+
+    assert await key_set(PENDING) == f"The LLM didn't answer: Timed out. {FRESH_WAITING}"
+
+
+async def test_while_calls_are_paused_the_reason_is_the_pauses(key_set, monkeypatch):
+    """Paused by a rejected key, the calls aren't made: the reason is the one Settings → LLM shows for the
+    pause, not one read from the error the pause raises."""
+    get_killswitch().trip("invalid_key", FAILURE_MESSAGES[LlmFailureReason.INVALID_KEY])
+    answering = AsyncMock()
+    answering.complete = AsyncMock(return_value=LLMResponse(content="An answer", model="m", usage={}))
+    monkeypatch.setattr(chat_module, "get_provider", lambda: _resilient(answering))
+    await _fresh_install()
+
+    assert await key_set(PENDING) == f"The LLM didn't answer: Invalid key. {FRESH_WAITING}"
+    answering.complete.assert_not_called()
+
+
+async def test_with_no_telemetry_yet_a_failed_call_says_why_then_how_to_send_some(key_set, monkeypatch):
+    monkeypatch.setattr(chat_module, "get_provider", lambda: _failing(TimeoutError()))
+
+    assert await key_set(WHY) == f"The LLM didn't answer: Timed out. {NO_TELEMETRY}"
+
+
+async def test_with_no_key_nothing_says_the_llm_didnt_answer(ask):
+    await _fresh_install()
+
+    assert await ask(PENDING) == FRESH_WAITING
+    assert await ask(WHY) == BUILT_IN_RULES
 
 
 # --- with a key: the model's prompt is the context, as it was ---------------------------------------

@@ -1,10 +1,8 @@
-"""Chat without an LLM key answers from rules."""
+"""Chat with no telemetry yet: how to send some."""
 
 from __future__ import annotations
 
 from httpx import AsyncClient
-
-from agenttel_server.api.chat import _fallback_response
 
 
 async def test_with_no_data_it_points_at_real_ingest_not_the_demo_endpoints_or_a_laptops_address(client: AsyncClient):
@@ -19,9 +17,3 @@ async def test_with_no_data_it_points_at_real_ingest_not_the_demo_endpoints_or_a
         "has both. Or run the demo traffic: `docker compose --profile demo up -d`\n"
         "2. Wait a minute for services to appear, then ask me again."
     )
-
-
-def test_with_data_it_answers_from_it():
-    reply = _fallback_response("what's the SLO status?", "checkout: 99.95% availability", ["slos"])
-
-    assert "checkout: 99.95% availability" in reply
