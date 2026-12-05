@@ -151,9 +151,12 @@ def heuristic_availability_target(
     At or below 99% normal availability the 99% floor would put the target at
     the baseline itself, burning budget at 1x by design. There the target is
     the baseline minus its headroom, rounded down to a readable 0.5-point step
-    (a 97.89% baseline proposes 97.5%), and never below 90%. Above it the
-    target is rounded down to 4 places. Both are ``snap_availability_target``'s
-    steps, which every availability target the agent sets is on.
+    (a 97.89% baseline proposes 97.5%), and never below 90%.
+
+    With no baseline the target rests on the sample, and is rounded down onto
+    the agent's steps (``snap_availability_target``), so it's never above what
+    the sample supports: over 99% to 4 places, at or under it to a 0.5-point
+    step. A baseline's target is rounded as it always was.
     """
     normal_error = baseline_error_rate if baseline_error_rate is not None else error_rate
     normal_error = max(0.0, normal_error)
@@ -162,14 +165,18 @@ def heuristic_availability_target(
     headroom = compute_dynamic_headroom(normal_error, error_stddev, tier)
     with_headroom = normal_avail - normal_error * headroom
 
+    if baseline_error_rate is None:
+        return _from_a_sample(with_headroom, normal_avail, tier), normal_avail
+
     if normal_avail <= LOW_AVAILABILITY:
         return _readable_step_below(with_headroom, normal_avail), normal_avail
 
     target = max(LOW_AVAILABILITY, with_headroom)
     ceiling = get_benchmark_for_tier(tier)["availability_target"]
+    target = min(target, normal_avail, ceiling)
     # The normal availability as it is: at 99.99%, 4 decimals is the difference between 50% of the
     # budget left and all of it. What shows it rounds it.
-    return snap_availability_target(min(target, normal_avail), ceiling), normal_avail
+    return round(target, 4), normal_avail
 
 
 # At or below this normal availability, targets are rounded down to readable steps.
@@ -186,21 +193,31 @@ _STEP_UNITS = round(AVAILABILITY_STEP * _PLACE)
 def snap_availability_target(value: float, ceiling: float = MAX_AVAILABILITY_TARGET) -> float:
     """The highest availability target on the agent's steps that is at most ``value`` and ``ceiling``:
     over 99%, 4 places (99.61%); at or under it, a 0.5-point step (97.5%, 98%, 98.5%). Rounded down,
-    never up, so a target is never above what it's built from: a baseline less its headroom, or what
-    a sample supports. Every availability target the agent sets goes through it, so none is 98.71%."""
+    never up, so a target is never above what a sample supports. The heuristics' target and the cap
+    on an LLM's, for an operation whose target rests on a sample, go through it."""
     units = math.floor(round(min(value, ceiling) * _PLACE, 6))
     if units <= _LOW_UNITS:
         units -= units % _STEP_UNITS
     return units / _PLACE
 
 
+def _from_a_sample(with_headroom: float, supported: float, tier: str) -> float:
+    """A target resting on a sample, ``supported`` being 1 - U: rounded down onto the agent's steps,
+    under the tier's ceiling over 99%, never under 90%. At or under 99% the headroom keeps it at least
+    0.05 points under ``supported``, so the step it rounds down to is under it too."""
+    if supported <= LOW_AVAILABILITY:
+        return max(AVAILABILITY_FLOOR, snap_availability_target(with_headroom))
+    ceiling = get_benchmark_for_tier(tier)["availability_target"]
+    return snap_availability_target(min(max(LOW_AVAILABILITY, with_headroom), supported), ceiling)
+
+
 def _readable_step_below(value: float, baseline: float) -> float:
-    """``value`` rounded down to a 0.5-point step, strictly under ``baseline``, never under 90%.
-    ``value`` is at most 99%, so ``snap_availability_target`` gives it a 0.5-point step."""
-    target = snap_availability_target(value)
+    """``value`` rounded down to a 0.5-point step, strictly under ``baseline``."""
+    steps = math.floor(round(value, 6) / AVAILABILITY_STEP + 1e-9)
+    target = steps * AVAILABILITY_STEP
     if target >= baseline:
-        target = snap_availability_target(target - AVAILABILITY_STEP)
-    return max(AVAILABILITY_FLOOR, target)
+        target -= AVAILABILITY_STEP
+    return round(max(AVAILABILITY_FLOOR, target), 4)
 
 
 def heuristic_latency_target(

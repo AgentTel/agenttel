@@ -1,18 +1,22 @@
-"""Every availability target the SLO agent sets is on its usual steps, and none is above what the
-operation's sample supports.
+"""Every availability target the SLO agent sets for an operation whose target rests on a sample is on
+its usual steps, and none is above what that sample supports. A target from a baseline is as it was.
 
 The steps are ``heuristic_availability_target``'s: over 99%, 4 places (99.61%), under the tier's
-ceiling for a proposal; at or under 99%, a 0.5-point step (97.5%, 98%, 98.5%), never under 90%. One
-function rounds a target down onto them, ``snap_availability_target``, for every path that sets one:
+ceiling for a proposal; at or under 99%, a 0.5-point step (97.5%, 98%, 98.5%), never under 90%. With
+no baseline error rate the target rests on the operation's sample, and one function rounds it down
+onto them, ``snap_availability_target``:
 
     the heuristics ──▶ a new card, and the hourly or daily re-check of a pending one
     cap_to_sample  ──▶ an LLM's target over what the sample supports, lowered
     sample_fields  ──▶ the highest target the sample supports, as the LLM is given it
-    _target_for_baseline ──▶ a suggested target when an SLO's normal error rate shifts
 
 Before it, the cap was 1 − U to 4 places: 96 failed of 10,000 requests support 98.711%, so an LLM's
 99% came down to 98.71%, off the steps. Now it's 98.5%. An LLM's own target at or under the cap is
 kept as it wrote it.
+
+A target from a baseline doesn't rest on a sample, and is rounded as before: the heuristics' to the
+nearest 4 places over 99%, and a suggestion from a shifted baseline allows 3 times its error rate, to
+4 places.
 """
 
 from __future__ import annotations
@@ -180,20 +184,43 @@ def test_no_target_the_agent_sets_is_off_the_steps_or_over_what_the_sample_suppo
     assert 0.9871 not in set_by_the_agent
 
 
-@pytest.mark.parametrize("baseline", [0.0, 1e-6, 0.0001, 0.00043, 0.001, 0.0021, 0.0043, 0.005, 0.0071, 0.012, 0.02, 0.034, 0.05])
-def test_a_suggested_target_from_a_baseline_shift_is_on_the_steps(baseline):
-    """3x the new normal error rate: 0.43% gives 98.71%, which is 98.5% on the steps."""
-    target = _target_for_baseline("availability", baseline)
-
-    assert _on_steps(target)
-    assert target <= max(1 - 3 * baseline, AVAILABILITY_FLOOR)
+# --- a target from a baseline, as it was -------------------------------------------------------------
 
 
-def test_a_suggested_target_is_rounded_down_onto_a_step():
-    assert _target_for_baseline("availability", 0.0043) == 0.985
-    assert _target_for_baseline("availability", 0.001) == 0.997
-    assert _target_for_baseline("availability", 0.0) == 0.9999
-    assert _target_for_baseline("availability", 0.05) == 0.9
+@pytest.mark.parametrize(("baseline", "tier", "target"), [
+    (0.0005, "critical", 0.9995),  # 99.946% to the nearest 4 places
+    (0.0043, "standard", 0.9953),  # 99.527%
+    (0.0021, "standard", 0.9977),
+    (0.0211, "standard", 0.975),  # a 97.89% baseline proposes 97.5%
+])
+def test_a_target_from_a_baseline_is_rounded_as_it_was(baseline, tier, target):
+    """The steps are for a target resting on a sample: one from a baseline is rounded to the nearest 4
+    places over 99%, as before."""
+    assert heuristic_availability_target(0.0, baseline, 0.0, tier)[0] == target
+
+
+@pytest.mark.parametrize(("baseline", "suggested"), [
+    (0.004, 0.988),  # 3 x 0.40% allows 1.2%
+    (0.00334, 0.99),
+    (0.001, 0.997),
+    (0.00667, 0.98),
+    (0.0, 0.9999),
+    (0.05, 0.9),
+])
+def test_a_suggested_target_from_a_baseline_shift_is_as_it_was(baseline, suggested):
+    """A recommendation's or a warning's suggested availability target allows 3 times the week's
+    average error rate, to 4 places, between 90% and 99.99%: no sample is behind it."""
+    assert _target_for_baseline("availability", baseline) == suggested
+
+
+def test_a_target_from_a_sample_rounds_down_where_one_from_a_baseline_rounds_to_the_nearest():
+    """0.05% failing, with a critical tier's 7.5% headroom, leaves 99.946%: as what a sample supports
+    at 95% that's 99.94%, never over it; as a baseline it's 99.95%, as before."""
+    from_a_sample, supported = heuristic_availability_target(0.0005, None, 0.0, "critical")
+    from_a_baseline, _ = heuristic_availability_target(0.0, 0.0005, 0.0, "critical")
+
+    assert (from_a_sample, from_a_baseline) == (0.9994, 0.9995)
+    assert from_a_sample <= supported
 
 
 # --- 98.71% ------------------------------------------------------------------------------------------
@@ -281,13 +308,3 @@ async def test_a_recheck_lowers_a_card_onto_a_step(heuristic_slo_agent, memory_t
     assert stored.rechecked_at is not None
     assert stored.proposed_target == 0.985
     assert "96 failed of 10,000 requests" in stored.reasoning
-
-
-def test_the_heuristics_round_down_over_99_percent():
-    """A baseline's target over 99% rounds down to 4 places, so it's never over the normal less its
-    headroom: 0.05% failing, with a critical tier's 7.5% headroom, is 99.946%, which gives 99.94%
-    (to the nearest it was 99.95%)."""
-    target, normal = heuristic_availability_target(0.0, 0.0005, 0.0, "critical")
-
-    assert target == 0.9994
-    assert target <= normal
