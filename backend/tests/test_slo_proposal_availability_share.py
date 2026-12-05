@@ -1,6 +1,6 @@
 """An availability proposal is judged on its real requests, by latency's chip rule.
 
-    14 days of counts, corrections removed (reads.baseline_counts)
+    14 days of counts, every request: no SLO's corrections removed (reads.baseline_counts)
         └─▶ observed_share ──▶ budget left ──▶ risk_of ──▶ Roomy, Tight or Risky
                                   └─▶ "99% leaves 40% of the budget over the last 14 days."
     no counts ──▶ no share: "(measured X)", the chip by the hourly backtest, as before
@@ -25,7 +25,13 @@ from agenttel_server.agents.slo import agent as slo_agent_module
 from agenttel_server.agents.slo.agent import SloAgent, _with_availability_note, share_fields
 from agenttel_server.agents.slo.recheck import evidence_update, recheck_due, recheck_update
 from agenttel_server.data.storage import storage
-from agenttel_server.models.slo import CorrectionWindow, ProposalRisk, SloProposal, SloType
+from agenttel_server.models.slo import (
+    CorrectionWindow,
+    ProposalRisk,
+    SloProposal,
+    SloType,
+    format_objective,
+)
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo import reads
@@ -314,56 +320,39 @@ async def _correct(slo_id: str, start: datetime, end: datetime) -> None:
     ))
 
 
-async def test_a_correction_takes_the_afternoon_out_of_the_share(store):
-    """Without its 3 hours: 333,000 requests, 333 failed, 99.90%, so Roomy where it read Tight.
-    The correction is on the operation's latency SLO: planned work is planned work."""
+async def _held_by(where: str) -> list[str]:
+    """SLOs holding a correction: the operation's own (one of them, or both), or others."""
+    if where == "its latency SLO":
+        return [(await save_slo(SloType.LATENCY, 300.0)).id]
+    if where == "both its SLOs":
+        return [(await save_slo(SloType.LATENCY, 300.0)).id, (await save_slo(SloType.AVAILABILITY, 0.995)).id]
+    return [(await save_slo(SloType.AVAILABILITY, 0.99, operation="GET /other")).id, (await save_slo(SloType.AVAILABILITY, 0.99, operation=None)).id]
+
+
+@pytest.mark.parametrize("where", ["its latency SLO", "both its SLOs", "another operation's and the service's"])
+async def test_no_slos_correction_comes_off_the_share(store, where):
+    """The SLO an accept creates starts with no correction windows: a correction belongs to the SLO it was
+    added on, not to the operation. So the share counts every request wherever one is: 336,000, 2,016
+    failed, 99.40%, Tight at 99%. Taking the afternoon out read 333,000 and 333: 99.90%, Roomy."""
     await _measured_normal()
     await _bad_afternoon(store)
-    slo = await save_slo(SloType.LATENCY, 300.0)
     now = datetime.now(timezone.utc)
 
     before = (await reads.baseline_counts(get_tenant_id(), [KEY], now))[KEY]
-    await _correct(slo.id, _ago(hours=26, minutes=30), _ago(hours=23, minutes=30))
+    for slo_id in await _held_by(where):
+        await _correct(slo_id, _ago(hours=26, minutes=30), _ago(hours=23, minutes=30))
     after = (await reads.baseline_counts(get_tenant_id(), [KEY], now))[KEY]
 
     assert (before.total, before.errors) == (pytest.approx(336_000), pytest.approx(2_016))
-    assert (after.total, after.errors) == (pytest.approx(333_000), pytest.approx(333))
-    assert after.start == before.start  # the span it reads over doesn't move
-    assert observed_share(SloType.AVAILABILITY, 0.99, before) == pytest.approx(0.994)
-    assert observed_share(SloType.AVAILABILITY, 0.99, after) == pytest.approx(0.999)
-    assert risk_of(SloType.AVAILABILITY, 0.99, 0.999, 0.994, 99.11, 336.0) == ProposalRisk.TIGHT
-    assert risk_of(SloType.AVAILABILITY, 0.99, 0.999, 0.999, 99.11, 336.0) == ProposalRisk.ROOMY
+    assert (after.total, after.errors, after.start) == (before.total, before.errors, before.start)
+    share = observed_share(SloType.AVAILABILITY, 0.99, after)
+    assert share == pytest.approx(0.994)
+    assert risk_of(SloType.AVAILABILITY, 0.99, 0.999, share, 99.11, 336.0) == ProposalRisk.TIGHT
 
 
-async def test_corrections_on_two_slos_of_the_operation_subtract_once(store):
-    """One of the bad hours is under both, one under only one: 2 hours out, so 334,000 requests, 333 + 561 failed."""
-    await _measured_normal()
-    await _bad_afternoon(store)
-    first, second = await save_slo(SloType.LATENCY, 300.0), await save_slo(SloType.AVAILABILITY, 0.995)
-    await _correct(first.id, _ago(hours=25, minutes=30), _ago(hours=24, minutes=30))  # holds the hour written at 25:01 ago
-    await _correct(second.id, _ago(hours=26, minutes=30), _ago(hours=24, minutes=30))
-
-    window = (await reads.baseline_counts(get_tenant_id(), [KEY], datetime.now(timezone.utc)))[KEY]
-
-    assert window.total == pytest.approx(334_000)
-    assert window.errors == pytest.approx(894)
-
-
-async def test_other_operations_corrections_dont_count(store):
-    await _measured_normal()
-    await _bad_afternoon(store)
-    other = await save_slo(SloType.AVAILABILITY, 0.99, operation="GET /other")
-    service_wide = await save_slo(SloType.AVAILABILITY, 0.99, operation=None)
-    await _correct(other.id, _ago(hours=28), _ago(hours=23))
-    await _correct(service_wide.id, _ago(hours=28), _ago(hours=23))
-
-    window = (await reads.baseline_counts(get_tenant_id(), [KEY], datetime.now(timezone.utc)))[KEY]
-
-    assert window.total == pytest.approx(336_000)
-
-
-async def test_a_correction_over_all_of_it_leaves_no_counts(store):
-    """Nothing to judge by: back to the rule for no counts, not 100%."""
+async def test_a_correction_over_all_of_it_still_leaves_the_requests(store):
+    """3,000 requests, 1,500 failed, all under a correction on the operation's latency SLO: an SLO made from
+    the card would count them, so the card does, 50%. Read without them it had no counts at all."""
     await _measured_normal()
     for h in range(3):
         await write_traffic(store, SERVICE, OPERATION, requests=1000, errors=500, at=_ago(hours=h, minutes=1))
@@ -372,12 +361,12 @@ async def test_a_correction_over_all_of_it_leaves_no_counts(store):
 
     window = (await reads.baseline_counts(get_tenant_id(), [KEY], datetime.now(timezone.utc)))[KEY]
 
-    assert window.total == 0.0
-    assert observed_share(SloType.AVAILABILITY, 0.99, window) is None
+    assert (window.total, window.errors) == (pytest.approx(3_000), pytest.approx(1_500))
+    assert observed_share(SloType.AVAILABILITY, 0.99, window) == pytest.approx(0.5)
 
 
 async def test_a_latency_proposals_read_keeps_what_a_correction_covers(store):
-    """As it was: only availability's read removes them. A known difference (docs: Known limits)."""
+    """As availability's does: neither kind's share takes another SLO's corrections out."""
     await _measured_normal()
     await _bad_afternoon(store)
     slo = await save_slo(SloType.LATENCY, 300.0)
@@ -386,6 +375,89 @@ async def test_a_latency_proposals_read_keeps_what_a_correction_covers(store):
     window = (await reads.baseline_windows(get_tenant_id(), [KEY], datetime.now(timezone.utc)))[KEY]
 
     assert window.total == pytest.approx(336_000)
+
+
+# --- a correction on another SLO of the operation, through the agent -------------------------------
+
+TWIN = "POST /refund"
+SPENT = "leaves 0% of the budget over the last 47 hours, so staying at that rate would turn the zone red."
+
+
+async def _measured_with_a_burst(store, operation: str) -> None:
+    """What the agent proposes from: a steady 0.1% normal, 48 hours of 1,000 requests with 1 failed,
+    and a burst of 2,000 with 400 failed 6.5 hours ago. 50,000 requests and 448 failed: 99.104%."""
+    await seed_operation(operation=operation, history=False)
+    await storage.record_metrics(SERVICE, operation, {
+        "error_rate": 0.001, "baseline_error_rate": 0.001, "latency_p99_ms": 100.0,
+        "baseline_latency_p99_ms": 100.0, "throughput_rpm": 1000 / 60, "computed_span_count": 600.0,
+    })
+    for h in range(48):
+        await write_traffic(store, SERVICE, operation, requests=1000, errors=1, at=_ago(hours=h, minutes=1))
+    await write_traffic(store, SERVICE, operation, requests=2000, errors=400, at=_ago(hours=6, minutes=30))
+
+
+async def _burst_corrected(operation: str) -> None:
+    """The operation's latency SLO, with a correction over the burst and nothing else."""
+    slo = await save_slo(SloType.LATENCY, 300.0, operation=operation)
+    await _correct(slo.id, _ago(hours=6, minutes=35), _ago(hours=6, minutes=25))
+
+
+def _availability_cards(proposals) -> dict[str, SloProposal]:
+    return {p.operation_name: p for p in proposals if p.slo_type == SloType.AVAILABILITY}
+
+
+async def test_a_new_card_reads_the_same_as_its_twin_without_the_correction(heuristic_slo_agent, store):
+    """Two operations with the same traffic, each with a latency SLO, only one with a correction over the
+    burst. Their availability cards are the same: the target, which the agent picks from the operation's
+    normal and hourly readings, never read the share, and the share, budget left, risk word and reason
+    count the burst on both. With the burst taken out the corrected one read 99.90%."""
+    await _measured_with_a_burst(store, OPERATION)
+    await _measured_with_a_burst(store, TWIN)
+    await _burst_corrected(OPERATION)
+    await save_slo(SloType.LATENCY, 300.0, operation=TWIN)
+
+    await heuristic_slo_agent.run_cycle()
+
+    cards = _availability_cards(await storage.list_slo_proposals("pending"))
+    corrected, twin = cards[OPERATION], cards[TWIN]
+    assert corrected.proposed_target == twin.proposed_target
+    assert corrected.observed_share == twin.observed_share == pytest.approx(0.99104)
+    assert corrected.observed_budget_left == twin.observed_budget_left == 0.0
+    assert corrected.risk == twin.risk == ProposalRisk.RISKY
+    assert corrected.reasoning == twin.reasoning
+    assert corrected.reasoning.endswith(f"{format_objective(corrected.proposed_target)} {SPENT}")
+
+
+async def test_a_pending_cards_share_moves_at_its_next_daily_check(heuristic_slo_agent, store):
+    """A card stored before this change, with the burst taken out (99.90%), keeps those figures until its
+    daily re-check, 24 hours after it was made or last checked; then it reads 99.104% and 0% left. Its
+    target, which the agent picks from the operation's normal, doesn't move."""
+    await _measured_with_a_burst(store, OPERATION)
+    await _burst_corrected(OPERATION)
+    await heuristic_slo_agent.run_cycle()
+    made = _availability_cards(await storage.list_slo_proposals("pending"))[OPERATION]
+    stored_before = made.model_copy(update={"observed_share": 0.999, "reasoning": "As stored before."})
+    await storage.save_slo_proposal(stored_before)
+
+    heuristic_slo_agent._last_fingerprint_by_tenant.clear()
+    await heuristic_slo_agent.run_cycle()
+    waiting = await storage.get_slo_proposal(made.id)
+    assert waiting.rechecked_at is None
+    assert (waiting.observed_share, waiting.reasoning) == (0.999, "As stored before.")
+
+    # Its last check a day ago, under the old read: the daily one is due.
+    yesterday = _ago(hours=24, minutes=1)
+    await storage.save_slo_proposal(waiting.model_copy(update={"rechecked_at": yesterday}))
+    heuristic_slo_agent._last_fingerprint_by_tenant.clear()
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(made.id)
+    assert stored.rechecked_at > yesterday
+    assert stored.observed_share == pytest.approx(0.99104)
+    assert stored.observed_budget_left == 0.0 < stored_before.observed_budget_left
+    assert stored.risk == ProposalRisk.RISKY
+    assert stored.reasoning.endswith(f"{format_objective(made.proposed_target)} {SPENT}")
+    assert (stored.proposed_target, stored.previous_target) == (made.proposed_target, None)
 
 
 # --- what happens to pending cards at their first re-check ----------------------------------------

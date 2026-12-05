@@ -28,9 +28,9 @@ SLOs in it need them (``needs_latency``).
                                                     over the server's baseline week
     baseline_windows(tenant, keys, now)         ──▶ one bucket per key over those 14 days, with
                                                     its histogram: what a latency proposal's share reads
-    baseline_counts(tenant, keys, now)          ──▶ the same without histograms, with what the
-                                                    corrections of the key's SLOs cover removed:
-                                                    what an availability proposal's share reads
+    baseline_counts(tenant, keys, now)          ──▶ the same without histograms, every request
+                                                    counted (no SLO's corrections removed): what an
+                                                    availability proposal's share reads
 
 Every store read here passes the caller's ``now``, the one its range was built from: the store
 plans the resolution and retention against it (telemetry_store/series.py), so "the last 7 days"
@@ -41,14 +41,14 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_left
-from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import accumulate, dropwhile
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries, SliSet
-from agenttel_server.platform.slo.definition import availability_on, needs_latency, sli_counts
+from agenttel_server.platform.slo.definition import needs_latency, sli_counts
 from agenttel_server.platform.slo.windows import (
     Counts,
     WindowWalk,
@@ -779,41 +779,14 @@ async def baseline_counts(
     tenant_id: str, keys: Sequence[OperationKey], now: datetime,
 ) -> dict[OperationKey, SliBucket]:
     """One bucket per operation over the same 14 days, no histogram, its ``start`` as in
-    ``baseline_windows``: the share an availability proposal would have. What corrections on the
-    operation's own SLOs cover is removed, of whatever kind: planned work is planned work. A proposal
-    has no corrections of its own, and SLOs on its whole service or on other operations don't count.
-
-    One query for the corrections, and one read per correction that overlaps (usually none).
-    """
-    start = now - timedelta(days=BASELINE_DAYS)
-    found = await sli_window(tenant_id, keys, start, now, now=now, with_p99=False)
-    corrections = await _corrections_by_key(set(found), start)
-    counted: dict[OperationKey, SliBucket] = {}
-    for key, bucket in found.items():
-        counted[key] = bucket
-        if key in corrections:
-            # Read as one SLO's, so ones that overlap on two SLOs subtract once.
-            slo = availability_on(key.service_name, key.operation_name)
-            own = [correction.model_copy(update={"slo_id": slo.id}) for correction in corrections[key]]
-            counts, _ = await without_corrections(tenant_id, slo, bucket, own, start, now, now=now)
-            counted[key] = bucket.model_copy(update={"total": counts.total, "errors": counts.bad})
-    return await _from_first_requests(tenant_id, counted, now)
-
-
-async def _corrections_by_key(keys: Collection[OperationKey], ending_after: datetime) -> dict[OperationKey, list[CorrectionWindow]]:
-    """The correction windows of the live SLOs on these keys, ending after a time."""
-    from agenttel_server.platform.storage import storage
-
-    corrections = await storage.list_correction_windows_ending_after(ending_after)
-    if not corrections:
-        return {}
-    key_of = {slo.id: slo_key(slo) for slo in await storage.list_slos()}
-    by_key: dict[OperationKey, list[CorrectionWindow]] = {}
-    for correction in corrections:
-        key = key_of.get(correction.slo_id)
-        if key in keys:
-            by_key.setdefault(key, []).append(correction)  # type: ignore[arg-type]
-    return by_key
+    ``baseline_windows``: the share an availability proposal would have, with every request the
+    operation served counted. No SLO's correction windows are removed, not even those of the
+    operation's other SLOs: a correction belongs to the SLO it was added on, and the SLO an accept
+    creates starts with none. So the card's share, budget left and risk say what accepting gives,
+    as POST /api/slos/preview of that SLO does over the same span. Only the card reads this: the
+    agent picks its target from the operation's normal and hourly readings."""
+    found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_DAYS), now, now=now, with_p99=False)
+    return await _from_first_requests(tenant_id, found, now)
 
 
 async def _from_first_requests(
