@@ -22,7 +22,7 @@ import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
 import { useTimeRange, type TimeRangeValue } from '@/contexts/TimeRangeContext'
 import { useAuditLog } from '@/hooks/useAudit'
 import { useDeployments } from '@/hooks/useDeployments'
-import { chartResolution, useRangeTimeseries } from '@/hooks/useMetrics'
+import { chartResolution, chartStep, useRangeTimeseries } from '@/hooks/useMetrics'
 import { useService, useServiceStatusHistory } from '@/hooks/useServices'
 import { useSloProposals, useSlos } from '@/hooks/useSlos'
 import { useTopology } from '@/hooks/useTopology'
@@ -468,7 +468,7 @@ function readClock(...reads: SeriesRead[]): { now: number | undefined; settleMs:
 }
 
 function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRangeValue; deploys: TimeChartDeploy[] }) {
-  const { resolution, bucketMs } = chartResolution(range.end.getTime() - range.start.getTime())
+  const { resolution, bucketMs: asked } = chartResolution(range.end.getTime() - range.start.getTime())
   const rpm = useRangeTimeseries(name, '', 'throughput_rpm', range, resolution)
   const errors = useRangeTimeseries(name, '', 'error_rate', range, resolution)
   const p99 = useRangeTimeseries(name, '', 'latency_p99_ms', range, resolution)
@@ -477,8 +477,11 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
   const perMinute = useMemo(() => points(rpm.data).filter(([, v]) => v > 0), [rpm.data])
   // Each chart's now is when its series were read, as_of from the API: one clock for which bucket is still filling up,
   // for its dashed last segment, its tooltip's "in progress" and its hatch, whatever the browser's clock says; and, from
-  // the same reads, how long a closed bucket is settling, not hatched with no requests (readClock)
-  const common = { from: range.start, to: range.end, bucketMs, deploys, height: 170 }
+  // the same reads, how long a closed bucket is settling, not hatched with no requests (readClock). And its step, the one
+  // the store answered its reads at, not the one asked for (chartStep): past the minute horizon the hourly rollup's, so an
+  // hour between two points isn't drawn as a gap. Its line, its hatch, its bucket still filling up, its tooltip's bucket
+  // and the deploys that tooltip lists all go by that step; the asked one while its reads load
+  const common = { from: range.start, to: range.end, deploys, height: 170 }
   // h3 titles, and a placeholder as tall as these charts while they load
   const card = { as: 'h3', height: common.height } as const
   // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus
@@ -494,6 +497,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
         <TimeChart
           {...common}
           {...readClock(rpm.data)}
+          bucketMs={chartStep(asked, rpm.data)}
           label={labels.requests}
           series={[{ name: 'Requests/min', points: perMinute }]}
           formatValue={formatCount}
@@ -504,6 +508,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
         <TimeChart
           {...common}
           {...readClock(errors.data)}
+          bucketMs={chartStep(asked, errors.data)}
           label={labels.errors}
           series={[{ name: 'Errors', points: points(errors.data) }]}
           formatValue={v => formatPercent(v)}
@@ -514,6 +519,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
         <TimeChart
           {...common}
           {...readClock(p99.data, p50.data)}
+          bucketMs={chartStep(asked, p99.data, p50.data)}
           label={labels.latency}
           series={[
             { name: 'P99', points: points(p99.data) },

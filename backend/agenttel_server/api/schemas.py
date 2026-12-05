@@ -68,6 +68,13 @@ class OperationResponse(BaseModel):
     error_rate: float = Field(0.0, description="Error rate (0.0 to 1.0)", examples=[0.002])
     throughput_rpm: float = Field(0.0, description="Requests per minute", examples=[1200.0])
     last_seen: OptionalTimestamp = Field(None, description="ISO-8601 timestamp of last activity")
+    is_entry: bool = Field(
+        ...,
+        description="Whether requests come into the service here, so an SLO can be set on it: a SERVER, "
+        "CONSUMER or unrecorded span kind, the operations the SLO agent proposes SLOs for. False for "
+        "calls out (CLIENT, PRODUCER) and inner work (INTERNAL)",
+        examples=[True],
+    )
 
 
 class HealthResponse(BaseModel):

@@ -226,6 +226,20 @@ describe('agent pages: the shell', () => {
     expect(await screen.findByText('watching 2 SLOs')).toBeInTheDocument()
   })
 
+  it.each([
+    ['SLO', '/agents/slo-agent', <SloAgentDetail />],
+    ['Error Budget', '/agents/error-budget-agent', <ErrorBudgetAgentDetail />],
+  ])('ends the %s agent status line on its last part when there are no SLOs to watch', async (_name, path, page) => {
+    const mocks = setup({ slos: [] })
+    renderAt(path, page)
+    const line = (await screen.findByText(/^Running$/)).closest('p')!
+    await waitFor(() => expect(mocks.slos).toHaveBeenCalled())
+    await act(async () => {})
+    expect(line).toHaveTextContent(/^Running·last check just now/)
+    expect(within(line).getAllByText('·')).toHaveLength(1)
+    expect(line.textContent).not.toMatch(/·$/)
+  })
+
   it('greys the last answer while the agent is stopped', async () => {
     setup({ agents: [agent({ status: 'stopped' }), ...AGENTS.slice(1)] })
     renderAt('/agents/slo-agent', <SloAgentDetail />)

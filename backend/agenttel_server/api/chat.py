@@ -34,7 +34,7 @@ from agenttel_server.agents.error_budget.service_budgets import (
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
-from agenttel_server.llm.base import get_provider
+from agenttel_server.llm.base import get_provider, log_llm_fallback
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.llm.base import LLMNotConfiguredError
 from agenttel_server.platform.slo.measure import measure_slos
@@ -251,10 +251,13 @@ enough information, say what's missing and suggest what the user should do
             temperature=0.4,
         )
         reply = response.content
-    except LLMNotConfiguredError:
+    except LLMNotConfiguredError as e:
+        # No key is a supported mode: debug, as the agents log their fallback
+        log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
         reply = await _rules_answer(request.message, context, sources, key_set=False)
     except Exception as e:
-        logger.warning("LLM unavailable for chat, using fallback: %s", e)
+        # A key the provider refuses is a warning, its text left out; an LLM switched off logs at debug
+        log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
         reply = await _rules_answer(request.message, context, sources, key_set=True)
 
     return {

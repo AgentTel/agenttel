@@ -23,7 +23,10 @@ export interface AgentPageProps {
   agentId: string
   /** What the agent is for, in one line; the API's description by default. */
   description?: string
-  /** "watching 2 SLOs on 1 service": what it looks after, for the status line. */
+  /**
+   * "watching 2 SLOs on 1 service": what it looks after, for the status line. Null or left out
+   * when there's nothing to say: an element that renders nothing would still get its separator.
+   */
   scope?: ReactNode
   /** The verdict and its evidence. */
   overview: (ctx: AgentOverviewContext) => ReactNode
