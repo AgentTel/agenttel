@@ -1227,7 +1227,7 @@ class PostgresTelemetryStore(TelemetryStore):
     async def apply_retention(self, retention: RetentionSettings) -> None:
         now = datetime.now(timezone.utc)
         self._retention_days = retention.raw_days
-        failed = []
+        failed: list[tuple[str, Exception]] = []
         for table, days in (
             ("spans", retention.raw_days), ("metrics_timeseries", retention.raw_days),
             ("telemetry_events", retention.log_days),
@@ -1239,12 +1239,12 @@ class PostgresTelemetryStore(TelemetryStore):
                 deleted = await self._delete_before(table, _iso(cutoff))
             except Exception as exc:
                 logger.error("Retention couldn't delete from %s: %s", table, exc)
-                failed.append(table)
+                failed.append((table, exc))
                 continue
             if deleted:
                 logger.info("Retention removed %d rows from %s", deleted, table)
         if failed:
-            raise TelemetryRetentionError(failed)
+            raise TelemetryRetentionError([table for table, _ in failed], [exc for _, exc in failed])
 
     async def _delete_before(self, table: str, cutoff: str) -> int:
         """Delete rows older than ``cutoff`` in batches, each its own short transaction.

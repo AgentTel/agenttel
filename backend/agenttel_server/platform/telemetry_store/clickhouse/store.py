@@ -1035,19 +1035,20 @@ class ClickHouseTelemetryStore(TelemetryStore):
         # nothing: the run fails as unavailable, and the pass is tried again.
         self._require(self._admin, "admin (worker role only)")
         now = datetime.now(timezone.utc)
-        failed = await self._drop_expired_partitions(retention, now)
-        failed += await self._apply_ttls(retention, now)
-        if failed:
-            raise TelemetryRetentionError(failed)
+        failures = await self._drop_expired_partitions(retention, now)
+        failures += await self._apply_ttls(retention, now)
+        if failures:
+            raise TelemetryRetentionError([step for step, _ in failures], [exc for _, exc in failures])
 
-    async def _apply_ttls(self, retention: RetentionSettings, now: datetime) -> list[str]:
-        """Each _TTLS table's TTL set from its setting, or removed where that keeps it forever; what failed."""
+    async def _apply_ttls(self, retention: RetentionSettings, now: datetime) -> list[tuple[str, Exception]]:
+        """Each _TTLS table's TTL set from its setting, or removed where that keeps it forever; each step
+        that failed, with its error."""
         if self._applied_ttls is None:
             try:
                 self._applied_ttls = await self._current_ttls()
             except Exception as exc:
                 logger.error("ClickHouse retention couldn't read the tables' TTLs: %s", exc)
-                return [f"{table} TTL" for table in _TTLS]
+                return [(f"{table} TTL", exc) for table in _TTLS]
         failed = []
         for table, (expression, setting) in _TTLS.items():
             days = int(getattr(retention, setting))
@@ -1063,7 +1064,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
                 await self._admin_command(f"ALTER TABLE {self._database}.{table} {change}")
             except Exception as exc:
                 logger.error("ClickHouse retention couldn't change the %s TTL: %s", table, exc)
-                failed.append(f"{table} TTL")
+                failed.append((f"{table} TTL", exc))
                 continue
             if kept is None:
                 self._applied_ttls.pop(table, None)
@@ -1073,11 +1074,13 @@ class ClickHouseTelemetryStore(TelemetryStore):
                 logger.info("ClickHouse %s TTL set to %d days", table, kept)
         return failed
 
-    async def _drop_expired_partitions(self, retention: RetentionSettings, now: datetime) -> list[str]:
+    async def _drop_expired_partitions(
+        self, retention: RetentionSettings, now: datetime,
+    ) -> list[tuple[str, Exception]]:
         """Drop each partition that ends before now less its table's setting: every row in it is
         older than the setting, whenever it was written. A drop rewrites nothing, whatever the
         partition's size; max_partition_size_to_drop = 0 lifts the server's 50 GB refusal. Each
-        drop is tried whatever another did; returns the ones that failed, each logged."""
+        drop is tried whatever another did; returns the ones that failed, each logged, with its error."""
         try:
             rows = await self._admin_rows(
                 "SELECT DISTINCT table, partition_id FROM system.parts "
@@ -1086,9 +1089,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
             )
         except Exception as exc:
             logger.error("ClickHouse retention couldn't list the partitions: %s", exc)
-            return ["partition list"]
+            return [("partition list", exc)]
         dropped: dict[str, list[str]] = {}
-        failed: list[str] = []
+        failed: list[tuple[str, Exception]] = []
         for table, partition_id in sorted(rows):
             end = _partition_end(partition_id)
             if end is None:
@@ -1104,7 +1107,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
                 )
             except Exception as exc:
                 logger.error("ClickHouse retention couldn't drop %s partition %s: %s", table, partition_id, exc)
-                failed.append(f"{table} partition {partition_id}")
+                failed.append((f"{table} partition {partition_id}", exc))
                 continue
             dropped.setdefault(table, []).append(partition_id)
         for table, ids in dropped.items():

@@ -122,12 +122,24 @@ class TelemetryRequestError(ValueError):
     """A request the store won't run: over a limit, or an empty or too-long range."""
 
 
+def error_kind(exc: BaseException) -> str | None:
+    """The kind agenttel_telemetry_store_errors_total counts a store error as, None for any other error."""
+    if isinstance(exc, TelemetryStoreUnavailableError):
+        return "unavailable"
+    if isinstance(exc, TelemetryQueryLimitError):
+        return "query_limit"
+    return None
+
+
 class TelemetryRetentionError(Exception):
     """A retention run that couldn't remove all it should: ``failed`` names each step that failed (a
-    table, a table's partition or its TTL). Every other step was tried, and the next run tries again."""
+    table, a table's partition or its TTL). Every other step was tried, and the next run tries again.
+    ``kinds``: the kinds of store error among ``errors``, the steps' own (``error_kind``), so the run
+    is counted as any other call that met them."""
 
-    def __init__(self, failed: Sequence[str]) -> None:
+    def __init__(self, failed: Sequence[str], errors: Sequence[BaseException] = ()) -> None:
         self.failed = list(failed)
+        self.kinds = sorted({kind for kind in map(error_kind, errors) if kind is not None})
         super().__init__("retention steps failed: " + ", ".join(self.failed))
 
 

@@ -18,6 +18,7 @@ from agenttel_server.platform import prometheus
 from agenttel_server.platform.telemetry_store.base import (
     TelemetryQueryLimitError,
     TelemetryRequestError,
+    TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
 )
@@ -51,6 +52,12 @@ def _measured(name: str, method: Any) -> Any:
             raise
         except TelemetryQueryLimitError:
             prometheus.STORE_ERRORS.labels("query_limit").inc()
+            raise
+        except TelemetryRetentionError as exc:
+            # A retention run tries every step, then raises once: each kind of store error it met counts
+            # once, as when the first one stopped the run.
+            for kind in exc.kinds:
+                prometheus.STORE_ERRORS.labels(kind).inc()
             raise
         finally:
             if signal:

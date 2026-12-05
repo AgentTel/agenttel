@@ -19,6 +19,7 @@ from agenttel_server.platform import prometheus
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
     TelemetryQueryLimitError,
+    TelemetryRetentionError,
     TelemetryStoreUnavailableError,
 )
 
@@ -90,6 +91,12 @@ class _FailingStore:
     async def find_traces(self, tenant_id, query) -> list:
         raise TelemetryQueryLimitError("too big")
 
+    async def apply_retention(self, retention) -> None:
+        raise TelemetryRetentionError(
+            ["logs partition 20261101", "spans partition 20261101", "op_latest TTL"],
+            [TelemetryStoreUnavailableError("down"), TelemetryStoreUnavailableError("down"), RuntimeError("a bug")],
+        )
+
 
 @pytest.fixture
 def failing_store():
@@ -112,6 +119,20 @@ async def test_store_failures_are_counted_by_kind(failing_store):
     assert _value("agenttel_telemetry_store_errors_total", kind="unavailable") == unavailable + 1
     assert _value("agenttel_telemetry_store_errors_total", kind="query_limit") == query_limit + 1
     assert _value("agenttel_telemetry_store_write_seconds_count", signal="spans") == writes + 1  # failed writes too
+
+
+async def test_a_retention_run_counts_each_kind_of_store_error_it_met_once(failing_store):
+    """A run tries every step and raises once at the end: ClickHouse down for some of them counts as a
+    call that failed unavailable, as it did when the first one stopped the run; a bug counts as no kind."""
+    unavailable = _value("agenttel_telemetry_store_errors_total", kind="unavailable")
+    query_limit = _value("agenttel_telemetry_store_errors_total", kind="query_limit")
+
+    with pytest.raises(TelemetryRetentionError) as raised:
+        await telemetry_store.apply_retention(None)
+
+    assert raised.value.kinds == ["unavailable"]
+    assert _value("agenttel_telemetry_store_errors_total", kind="unavailable") == unavailable + 1
+    assert _value("agenttel_telemetry_store_errors_total", kind="query_limit") == query_limit
 
 
 def test_a_background_pass_records_its_duration_and_last_success():

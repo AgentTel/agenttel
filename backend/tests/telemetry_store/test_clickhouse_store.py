@@ -838,7 +838,8 @@ def _store_errors(kind: str) -> float:
 async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_clickhouse, _pg_storage, monkeypatch):
     """One DROP PARTITION failing, the first table's first day here, leaves every other expired day
     dropped and op_latest's TTL applied, and raises at the end naming it; the retention pass isn't then
-    recorded as run. The next pass drops that day too, and is."""
+    recorded as run, and the store's unavailability is counted as for any other call. The next pass
+    drops that day too, and is."""
     store, database = await _own_store(_clickhouse, _pg_storage, "fail")
     tenant, now = _tenant(), datetime.now(timezone.utc)
     olds = [now - timedelta(days=20), now - timedelta(days=12)]
@@ -874,15 +875,17 @@ async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_c
         original = telemetry_store.backend
         telemetry_store.set_backend(store)
         try:
-            last = _retention_pass_success()
+            last, unavailable = _retention_pass_success(), _store_errors("unavailable")
             await retention_policy.run_pass(storage.db)
             assert _retention_pass_success() == last
+            assert _store_errors("unavailable") == unavailable + 1
             assert (await _days_on_disk(_clickhouse, database, ("logs",)))["logs"] == {failing}
 
             monkeypatch.setattr(store, "_admin_command", command)
             started = time.time()
             await retention_policy.run_pass(storage.db)
             assert _retention_pass_success() >= started
+            assert _store_errors("unavailable") == unavailable + 1
             assert (await _days_on_disk(_clickhouse, database, ("logs",)))["logs"] == set()
         finally:
             telemetry_store.set_backend(original)

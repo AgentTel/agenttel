@@ -251,7 +251,8 @@ async def test_the_retention_run_leaves_no_row_past_the_setting(_pg_storage):
 
 async def test_a_table_the_retention_run_cant_clean_stops_no_other(_pg_storage, monkeypatch):
     """Each table is cleaned whatever another did: spans failing leaves metric points and telemetry
-    events cleaned, and the run raises at the end naming spans, for the pass to try again."""
+    events cleaned, and the run raises at the end naming spans, for the pass to try again, with the kind
+    of store error it met (counted as any other call's)."""
     from agenttel_server.models.telemetry_store import LogRecord, MetricPoint, RetentionSettings
     from agenttel_server.platform.telemetry_store import base
 
@@ -265,8 +266,8 @@ async def test_a_table_the_retention_run_cant_clean_stops_no_other(_pg_storage, 
     delete_before = store._delete_before
 
     async def spans_fail(table: str, cutoff: str) -> int:
-        if table == "spans":
-            raise ConnectionError("injected")
+        if table == "spans":  # as _conn reports a connection lost mid-delete
+            raise base.TelemetryStoreUnavailableError("Postgres unavailable: injected")
         return await delete_before(table, cutoff)
 
     monkeypatch.setattr(store, "_delete_before", spans_fail)
@@ -280,6 +281,7 @@ async def test_a_table_the_retention_run_cant_clean_stops_no_other(_pg_storage, 
         }
     assert left == {"spans": 1, "metrics_timeseries": 0, "telemetry_events": 0}
     assert isinstance(raised.value, base.TelemetryRetentionError) and raised.value.failed == ["spans"]
+    assert raised.value.kinds == ["unavailable"]
 
 
 async def test_search_logs_returns_the_newest_rows_up_to_the_limit(_pg_storage):
