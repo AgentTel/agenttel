@@ -77,13 +77,17 @@ describe('Settings → General', () => {
     expect(platform().getByRole('link', { name: 'Rules mode' })).toHaveAttribute('href', '/settings/llm');
   });
 
-  // The server's uptime isn't a span of data behind a figure, so it rounds as formatHours does; spans of data round
-  // down (formatDataSpan)
-  it('rounds the uptime: 23 h 40 min up reads 24 h', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ uptime_seconds: 23 * 3600 + 40 * 60 }) })));
+  // UX (PR 454): uptime is time elapsed, like a span of data, so it rounds down as formatDataSpan does and never
+  // claims more
+  it.each([
+    [23 * 3600 + 40 * 60, '23 h'],
+    [59 * 60 + 40, '59 min'],
+    [9 * 86400 + 23 * 3600 + 40 * 60, '9 d 23 h'],
+  ])('rounds the uptime down: %i s up reads %s', async (seconds, text) => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ uptime_seconds: seconds }) })));
     renderGeneral();
     expect(await platform().findByText('0.1.0')).toBeInTheDocument();
-    expect(await platform().findByText('24 h')).toBe(factOf('Up'));
+    expect(await platform().findByText(text)).toBe(factOf('Up'));
   });
 
   it('names the LLM mode: on, or paused since when', () => {

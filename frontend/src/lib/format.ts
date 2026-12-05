@@ -85,15 +85,16 @@ export function formatMs(ms: number | null | undefined): string {
 /**
  * A span of hours as people read it: "45 min", "18 h", "7 d 12 h"; a dash when there's no value. Rounded, for a
  * figure said roughly: a full outage a target allows, when a budget runs out, when the agent asks again. How much
- * data something rests on is formatDataSpan's.
+ * data something rests on, and how long the server has been up, are formatDataSpan's.
  */
 export function formatHours(hours: number | null | undefined): string {
   return spanText(hours, Math.round)
 }
 
 /**
- * How much data something rests on, as formatHours writes it but rounded down at every unit, so it never says
- * more than there is: 59 min 40 s is "59 min", 23 h 40 min "23 h", 9 d 23 h 40 min "9 d 23 h".
+ * How much data something rests on, or how long the server has been up, as formatHours writes it but rounded down
+ * at every unit, so it never says more than there is: 59 min 40 s is "59 min", 23 h 40 min "23 h", 9 d 23 h 40 min
+ * "9 d 23 h".
  */
 export function formatDataSpan(hours: number | null | undefined): string {
   return spanText(hours, Math.floor)
