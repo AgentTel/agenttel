@@ -5,6 +5,9 @@ import { MemoryRouter } from 'react-router-dom'
 import { SidebarProvider, useSidebar } from '../SidebarContext'
 import { Sidebar, type SidebarProps } from '../Sidebar'
 import { TooltipProvider } from '../../Tooltip'
+import { modelFocusVisible } from '../../../test/focusVisible'
+
+type User = ReturnType<typeof userEvent.setup>
 
 // The same count as the Decisions page: proposals and agent requests waiting (3, unless a test sets it)
 const decisionCount = vi.hoisted(() => ({ value: 3 }))
@@ -191,6 +194,35 @@ describe('Sidebar', () => {
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await waitFor(() => expect(opener).toHaveFocus())
+  })
+
+  // The focus given back draws the ring as a browser decides it (modelFocusVisible), and the button's tooltip shows
+  // only with the ring: neither after a click, both after a key
+  it.each([
+    ['a click on Cancel', (user: User, dialog: HTMLElement) => user.click(within(dialog).getByRole('button', { name: 'Cancel' })), false],
+    ['a click on Close', (user: User, dialog: HTMLElement) => user.click(within(dialog).getByRole('button', { name: 'Close' })), false],
+    ['Escape', (user: User) => user.keyboard('{Escape}'), true],
+    ['Enter on Close', async (user: User, dialog: HTMLElement) => {
+      act(() => within(dialog).getByRole('button', { name: 'Close' }).focus())
+      await user.keyboard('{Enter}')
+    }, true],
+  ])('puts focus back on Change password after %s, its tooltip showing only with the ring', async (_, close, ring) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const nav = renderSidebar({ showLogout: true, username: 'admin' })
+    const opener = within(nav).getByRole('button', { name: 'Change password' })
+    await user.click(opener)
+    await close(user, screen.getByRole('dialog', { name: 'Change password' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(opener.matches(':focus-visible')).toBe(ring)
+    if (ring) {
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Change password')
+    } else {
+      // Past the tooltip's 300 ms hover delay too
+      await act(() => new Promise(resolve => setTimeout(resolve, 400)))
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    }
   })
 })
 
