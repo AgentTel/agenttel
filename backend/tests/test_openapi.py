@@ -32,9 +32,9 @@ async def test_api_version_is_the_package_version(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_api_title(client: AsyncClient):
-    """The API title should reflect the platform name."""
+    """The API title is the product's name, as the app and its tabs show it."""
     schema = (await client.get("/openapi.json")).json()
-    assert schema["info"]["title"] == "AgentTel Platform API"
+    assert schema["info"]["title"] == "AgentTel API"
 
 
 @pytest.mark.asyncio

@@ -23,3 +23,11 @@ async def test_a_service_name_cant_inject_html(client):
     assert HOSTILE not in preview["body_html"]
     assert "&lt;img src=x onerror=&quot;alert(document.cookie)&quot;&gt;" in preview["body_html"]
     assert HOSTILE in preview["body_text"]  # plain text stays as sent
+
+
+async def test_the_digest_names_the_product_as_the_app_does(client):
+    preview = (await client.get("/api/digest/preview")).json()["data"]
+
+    assert preview["body_text"].splitlines()[0] == "AgentTel Weekly Digest"
+    assert "<h1>AgentTel Weekly Digest</h1>" in preview["body_html"]
+    assert "AgentTel Platform" not in preview["body_text"] + preview["body_html"]
