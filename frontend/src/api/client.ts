@@ -957,8 +957,11 @@ export interface OperationInfo {
   latency_p99_ms: number
   error_rate: number
   throughput_rpm: number
-  /** OTel span kind it was discovered from (SERVER, CLIENT, ...); "" if unknown. Only entry operations get SLOs. */
-  span_kind?: string
+  /**
+   * Requests come into the service here (a SERVER, CONSUMER or unrecorded span kind), so an SLO can be
+   * set on it: the operations the SLO agent proposes for. False for calls out and inner work.
+   */
+  is_entry: boolean
   /** When the numbers above were last measured. */
   last_seen?: string | null
 }
