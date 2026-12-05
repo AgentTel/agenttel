@@ -7,7 +7,7 @@ of these models: every store method takes it as an explicit argument.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Literal, NamedTuple
 
@@ -284,16 +284,22 @@ class RetentionSettings(BaseModel):
     hourly_rollup_days: int = 395
 
 
+# Where telemetry's times start: OTLP counts them in nanoseconds from the Unix epoch.
+TELEMETRY_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
 def kept_from(days: int, now: datetime) -> datetime | None:
     """The oldest time a retention of ``days`` keeps as of ``now``: everything older goes. None keeps
     everything: 0 or less, as for the control-plane tables the same settings cover, or a setting
-    reaching back before any date."""
+    reaching back before TELEMETRY_EPOCH (100 years, say), which holds every time a store can."""
     if days <= 0:
         return None
     try:
-        return now - timedelta(days=days)
+        oldest = now - timedelta(days=days)
     except OverflowError:
         return None
+    aware = oldest if oldest.tzinfo is not None else oldest.replace(tzinfo=timezone.utc)  # naive: UTC
+    return oldest if aware > TELEMETRY_EPOCH else None
 
 
 class StoreHealth(BaseModel):

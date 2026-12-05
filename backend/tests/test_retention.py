@@ -12,7 +12,7 @@ from prometheus_client import REGISTRY
 
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
-from agenttel_server.models.telemetry_store import SpanRecord
+from agenttel_server.models.telemetry_store import SpanRecord, kept_from
 from agenttel_server.platform import prometheus
 from agenttel_server.platform import retention as retention_module
 from agenttel_server.platform.retention import ControlPlaneRetention, retention_policy
@@ -265,6 +265,17 @@ async def test_a_setting_too_large_for_a_date_deletes_nothing(setup_storage, cor
     await retention_policy.cleanup(storage.db, tenant_id=tenant_id)
 
     assert await _ids(tenant_id, "audit_entries") == {audit}
+
+
+def test_a_setting_reaching_back_before_1970_keeps_everything():
+    """Telemetry's times start in 1970 (OTLP counts from the Unix epoch), so a setting reaching back
+    before it, 100 years say, keeps everything, as 0 does; ClickHouse can't take some of those times."""
+    now = datetime(2026, 12, 5, 12, tzinfo=timezone.utc)
+    assert kept_from(30, now) == now - timedelta(days=30)
+    assert kept_from(20_000, now) == now - timedelta(days=20_000)  # 1972
+    assert kept_from(21_000, now) is None  # 1969
+    assert kept_from(36_500, now) is kept_from(10**8, now) is kept_from(0, now) is kept_from(-1, now) is None
+    assert kept_from(21_000, now.replace(tzinfo=None)) is None  # a naive time is taken as UTC
 
 
 async def test_telemetry_retention_stays_the_operators_whatever_a_plugin_says(setup_storage, core_only):

@@ -171,13 +171,18 @@ _UNAVAILABLE_CODES = {
     516,  # AUTHENTICATION_FAILED (users not created yet)
 }
 # TTLs by table: (expression template, which retention setting). Only tables the retention run
-# can't drop by partition; a change is applied to their existing rows too, and a setting of 0 or
-# less, which keeps rows forever, removes the TTL.
+# can't drop by partition; a change is applied to their existing rows too, and a setting that keeps
+# rows forever (0 or less, say) removes the TTL (_ttl_days).
 _TTLS = {
     "op_latest": ("toDateTime(last_seen) + INTERVAL {days} DAY", "raw_days"),
 }
 # The oldest time a read of a table kept forever starts from.
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+# Where ClickHouse's DateTime ends. A TTL time past it wraps round to one long gone, so the row expires
+# at once. A TTL is kept only while rows written for _TTL_HEADROOM after the run expire before it: the
+# runs in between, every RETENTION_INTERVAL_HOURS, remove it once that stops being so.
+_DATETIME_END = datetime(2106, 2, 7, 6, 28, 15, tzinfo=timezone.utc)
+_TTL_HEADROOM = timedelta(days=366)
 
 
 def _partition_end(partition_id: str) -> datetime | None:
@@ -197,6 +202,18 @@ def _minute_horizon(days: int) -> timedelta:
     """How far back minutes are read from a table kept ``days``: MINUTE_HORIZON, or less where it keeps
     less (0 or less keeps it forever)."""
     return timedelta(days=days) if 0 < days < MINUTE_HORIZON.days else MINUTE_HORIZON
+
+
+def _ttl_days(days: int, now: datetime) -> int | None:
+    """The days of a TTL keeping rows ``days`` as of ``now``; None for no TTL, keeping them forever: where
+    the setting keeps everything (kept_from), or where a row's expiry would pass _DATETIME_END."""
+    if kept_from(days, now) is None:
+        return None
+    try:
+        expires = now + _TTL_HEADROOM + timedelta(days=days)
+    except OverflowError:
+        return None
+    return days if expires < _DATETIME_END else None
 
 
 def _held(start: datetime, held_from: datetime | None, end: datetime) -> datetime:
@@ -1051,8 +1068,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
                 return [(f"{table} TTL", exc) for table in _TTLS]
         failed = []
         for table, (expression, setting) in _TTLS.items():
-            days = int(getattr(retention, setting))
-            kept = days if kept_from(days, now) is not None else None  # None: no TTL, kept forever
+            kept = _ttl_days(int(getattr(retention, setting)), now)  # None: no TTL, kept forever
             if self._applied_ttls.get(table) == kept:
                 continue
             if kept is None:

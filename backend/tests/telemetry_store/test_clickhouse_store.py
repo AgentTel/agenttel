@@ -924,6 +924,61 @@ async def test_a_worker_not_yet_connected_fails_its_run_and_other_roles_only_rea
         await worker.close()
 
 
+async def _op_latest_rows(clickhouse, database: str, tenant: str) -> int:
+    """op_latest's rows for a tenant once every TTL change has been applied to them and merged."""
+    admin = await _admin(clickhouse, database)
+    try:
+        for _ in range(100):
+            [(running,)] = (await admin.query(
+                "SELECT count() FROM system.mutations WHERE database = {db:String} AND table = 'op_latest' "
+                "AND NOT is_done", parameters={"db": database},
+            )).result_rows
+            if not running:
+                break
+            await asyncio.sleep(0.1)
+        await admin.command("OPTIMIZE TABLE op_latest FINAL")
+        [(rows,)] = (await admin.query(
+            "SELECT count() FROM op_latest WHERE tenant_id = {t:String}", parameters={"t": tenant},
+        )).result_rows
+    finally:
+        await admin.close()
+    return rows
+
+
+@pytest.mark.parametrize("days", [36500, 700_000])
+async def test_a_setting_reaching_back_before_1970_keeps_everything(_clickhouse, _pg_storage, days):
+    """100 years is a common way to say forever. It reaches back before 1970, where telemetry's times
+    start, so it keeps everything, as 0 does. With a TTL, op_latest's last_seen + 36500 days would pass
+    the end of ClickHouse's DateTime in 2106, which wraps round to 1990, so every row of it would expire
+    at once; it gets none. At 700,000 days a read's horizon would be the year 110, which ClickHouse
+    refuses; there is none."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "huge")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    span = _span("svc", "op", now - timedelta(minutes=5), attributes={"agenttel.slo.target": "0.99"})
+    try:
+        await store.write_spans(tenant, [span])
+        await store.apply_retention(RetentionSettings(raw_days=days, log_days=days, minute_rollup_days=days))
+
+        assert len(await store.get_trace(tenant, span.trace_id)) == 1
+        assert len(await store.find_spans(tenant, SpanQuery(service_name="svc"), now=now)) == 1
+        assert await _op_latest_rows(_clickhouse, database, tenant) == 1
+        assert "op_latest" not in await _ttl_days(_clickhouse, database)
+        assert await store.span_retention_horizon(now=now) is None
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+def test_op_latest_gets_no_ttl_that_would_pass_the_end_of_datetime():
+    """A TTL is kept only while rows written for a year after the run would expire before 2106, where
+    ClickHouse's DateTime ends: past it the expiry wraps round to a time long gone."""
+    early, late = datetime(2026, 12, 5, tzinfo=timezone.utc), datetime(2090, 1, 1, tzinfo=timezone.utc)
+    assert ch_store._ttl_days(30, early) == 30
+    assert ch_store._ttl_days(10_000, early) == 10_000  # 2054
+    assert ch_store._ttl_days(10_000, late) is None  # 2117
+    assert ch_store._ttl_days(5_000, late) == 5_000  # 2103, a year on 2104
+    assert ch_store._ttl_days(0, early) is None
+
+
 # --- isolation: the mutation probe ------------------------------------------------
 
 
