@@ -1,12 +1,12 @@
-"""Ask Agent with no LLM key: one sentence for each kind of question, from what the pages read.
+"""Ask Agent's answers from built-in rules: one sentence for each kind of question, from what the pages read.
 
     question ──▶ question_kind (its words; the first kind when it has two) ──▶ one sentence
-      what needs you   the Decisions page's two reads, then each SLO's last hour  "Needs you: ..."
+      what needs you   the Report's Needs-you list, from the Report itself          "Needs you: ..."
       SLOs burning     each SLO's last hour, measured from the store as its page   "1 of 3 SLOs burns ..."
-      waiting          GET /api/approvals (50) + pending SLO proposals (200)       "8 decisions are waiting: ..."
+      waiting          every pending proposal and agent request, as the Report     "8 decisions are waiting: ..."
       connect an app                                                               "Point an OpenTelemetry ..."
       deploy safety    the Error Budget agent's answer for the services named     "Safe to deploy checkout"
-      anything else                                                                "Without an LLM key I ..."
+      anything else    with no key                                                 "Without an LLM key I ..."
 
 It used to send back the whole context for every question: up to 250 lines, enums by name.
 """
@@ -40,6 +40,7 @@ BUILT_IN_RULES = (
     "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
 )
+NOTHING = "Nothing needs you right now."
 NONE_BURNING = "No SLO burns above 1×, the sustainable rate, over the last 1 h."
 NO_BUDGETS = "No budgets yet. Accept an SLO proposal to start one."
 
@@ -49,6 +50,11 @@ FRESH = [
     ("checkout", "GET /orders/{id}"), ("checkout", "POST /checkout"), ("checkout", "POST /payments"),
     ("storefront", "GET /products"), ("storefront", "GET /products/{id}"), ("storefront", "POST /cart"),
 ]
+FRESH_NEEDS_YOU = (
+    "Needs you: 8 SLO proposals are waiting for accounts · GET /me, accounts · POST /login, "
+    "checkout · GET /orders/{id} and 5 more, in Decisions."
+)
+FRESH_WAITING = "8 decisions are waiting: 8 SLO proposals on 3 services, in Decisions."
 
 
 @pytest.fixture
@@ -103,13 +109,19 @@ async def _fresh_install() -> None:
         await storage.save_slo_proposal(_proposal(service, operation))
 
 
-async def _decisions_page_count(client: AsyncClient, headers: dict[str, str] | None = None) -> int:
-    """The Decisions page's count, read as useDecisionQueue.ts reads it."""
-    approvals = (await client.get("/api/approvals", headers=headers or {})).json()["data"]
-    proposals = (await client.get("/api/slos/proposals?status=pending&limit=200", headers=headers or {})).json()["data"]
-    return len([a for a in approvals if a["status"] in ("pending", "pending_approval")]) + len(
-        [p for p in proposals if p["status"] == "pending"]
-    )
+async def _slo_with_budget(service: str, operation: str, remaining: float, slo_type: SloType = SloType.AVAILABILITY) -> SloDefinition:
+    """An SLO on a service that's sending, its budget saved as the SLO agent saves it."""
+    await seed_operation(service, operation)
+    slo = await save_slo(slo_type, 0.999 if slo_type == SloType.AVAILABILITY else 300.0, service, operation)
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=remaining, burn_rate=1.01))
+    return slo
+
+
+async def _report(client: AsyncClient) -> dict:
+    """The Report as its page reads it: its default range, the last 7 days."""
+    resp = await client.get("/api/report")
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]
 
 
 # --- which kind a question is ------------------------------------------------------------------
@@ -181,16 +193,12 @@ def test_a_question_of_two_kinds_is_the_first_ones(question, first):
 # --- a fresh install ----------------------------------------------------------------------------
 
 
-async def test_a_fresh_install_gets_one_sentence_for_each(ask, client: AsyncClient):
+async def test_a_fresh_install_gets_one_sentence_for_each(ask):
     await _fresh_install()
 
-    assert await ask(FOCUS) == (
-        "Needs you: 8 SLO proposals are waiting for accounts · GET /me, accounts · POST /login, "
-        "checkout · GET /orders/{id} and 5 more, in Decisions."
-    )
+    assert await ask(FOCUS) == FRESH_NEEDS_YOU
     assert await ask(BURNING) == "No SLOs yet. 8 proposals are waiting in Decisions."
-    assert await ask(PENDING) == "8 decisions are waiting: 8 SLO proposals on 3 services, in Decisions."
-    assert await _decisions_page_count(client) == 8
+    assert await ask(PENDING) == FRESH_WAITING
     assert await ask(CONNECT) == (
         "Point an OpenTelemetry exporter at the ingest service with your ingest key. Settings → Connect your app has both."
     )
@@ -198,13 +206,20 @@ async def test_a_fresh_install_gets_one_sentence_for_each(ask, client: AsyncClie
     assert await ask(WHY) == BUILT_IN_RULES
 
 
-async def test_with_nothing_waiting_or_burning_each_says_so(ask):
-    await storage.save_service(Service(name="checkout", tier="standard"))
-
-    assert await ask(FOCUS) == "Nothing needs you right now."
+async def test_with_nothing_at_all_each_says_so(ask):
+    assert await ask(FOCUS) == NOTHING
     assert await ask(BURNING) == "No SLOs yet."
     assert await ask(PENDING) == "Nothing is waiting for you."
     assert await ask(DEPLOY) == NO_BUDGETS
+
+
+async def test_with_nothing_on_the_reports_list_nothing_needs_you(ask):
+    """checkout sends, and its one SLO has most of its budget left: the Report lists nothing."""
+    await _slo_with_budget("checkout", "POST /pay", 0.9)
+
+    assert await ask(FOCUS) == NOTHING
+    assert await ask(BURNING) == NONE_BURNING
+    assert await ask(PENDING) == "Nothing is waiting for you."
 
 
 async def test_with_no_telemetry_yet_anything_else_says_how_to_send_some(ask):
@@ -214,27 +229,126 @@ async def test_with_no_telemetry_yet_anything_else_says_how_to_send_some(ask):
     assert "Point an OpenTelemetry exporter at the ingest service" in reply
 
 
-# --- what's waiting: the Decisions page's two reads ---------------------------------------------
+# --- what needs you: the Report's Needs-you list, from the Report --------------------------------
+
+# The last span of a service gone quiet: the Report writes it in UTC, as "3 Sept, 07:05" (report/words.ts, when)
+QUIET_SINCE = datetime(2026, 9, 3, 7, 5, tzinfo=timezone.utc)
 
 
-async def test_the_decisions_are_counted_as_the_decisions_page_counts_them(ask, client: AsyncClient):
-    # More agent requests than GET /api/approvals' default page of 50, which is what the page lists
-    for i in range(52):
+async def test_needs_you_follows_the_reports_list_in_its_order(ask, client: AsyncClient):
+    """The Report's Needs you, in its order (report/words.ts, needsYou): proposals, agent requests, breached,
+    at risk, quiet services, then services with no SLO and nothing proposed. Its SLO names, not its detail."""
+    await storage.save_service(Service(name="orders", tier="standard"))
+    await storage.save_slo_proposal(_proposal("orders", "GET /orders/{id}"))
+    await storage.save_approval(_request("Freeze deploys to checkout"))
+    await _slo_with_budget("storefront", "GET /products", 0.0)  # spent: breached
+    await _slo_with_budget("checkout", "POST /pay", 0.1)  # under 20% left: at risk
+    await storage.save_service(Service(
+        name="accounts", tier="standard", first_seen=QUIET_SINCE - timedelta(days=30), last_seen=QUIET_SINCE,
+    ))
+    await storage.save_service(Service(name="inventory", tier="standard"))  # no SLO, nothing proposed
+
+    reply = await ask(FOCUS)
+
+    assert reply == (
+        "Needs you: 1 SLO proposal is waiting for orders · GET /orders/{id}; 1 agent request is waiting for your "
+        "answer, in Decisions; storefront · GET /products is breached; checkout · POST /pay is at risk; "
+        "accounts has sent nothing since 3 Sept, 07:05; inventory has no SLO."
+    )
+    # Each from the Report itself
+    report = await _report(client)
+    summary = report["summary"]
+    assert (summary["pending_proposals"], summary["pending_approvals"]) == (1, 1)
+    assert {(s["service"], s["status_now"]) for s in report["slos"]} == {("storefront", "breached"), ("checkout", "at_risk")}
+    services = {s["name"]: s for s in report["services"]}
+    assert services["accounts"]["quiet_since"].startswith("2026-09-03T07:05")
+    assert (services["inventory"]["status"], services["inventory"]["pending_proposals"]) == ("no_slo", 0)
+    # The burn sentence is the burning question's: here no SLO had a request in the last hour
+    assert await ask(BURNING) == NONE_BURNING
+
+
+async def test_several_of_a_kind_are_named_as_the_report_names_them(ask):
+    """Two breached and four at risk, named as the Report's listOf names them; two quiet services, each since its
+    own last span; two services with no SLO."""
+    await _slo_with_budget("search", "GET /q", 0.0)
+    await _slo_with_budget("storefront", "GET /products", 0.0)
+    for i in range(1, 5):
+        await _slo_with_budget(f"a{i}", f"GET /{i}", 0.1)
+    for name, last in (("accounts", QUIET_SINCE), ("ledger", datetime(2026, 1, 2, 23, 59, tzinfo=timezone.utc))):
+        await storage.save_service(Service(name=name, tier="standard", first_seen=last - timedelta(days=30), last_seen=last))
+    for name in ("inventory", "billing"):
+        await storage.save_service(Service(name=name, tier="standard"))
+
+    assert await ask(FOCUS) == (
+        "Needs you: search · GET /q and storefront · GET /products are breached; a1 · GET /1, a2 · GET /2, "
+        "a3 · GET /3 and 1 more are at risk; accounts has sent nothing since 3 Sept, 07:05; ledger has sent "
+        "nothing since 2 Jan, 23:59; billing and inventory have no SLO."
+    )
+
+
+async def test_two_slos_of_one_operation_name_it_once(ask):
+    await _slo_with_budget("storefront", "GET /products", 0.0)
+    await _slo_with_budget("storefront", "GET /products", 0.0, SloType.LATENCY)
+
+    assert await ask(FOCUS) == "Needs you: storefront · GET /products is breached."
+
+
+async def test_a_spent_budget_needs_you_and_its_burn_answers_the_burning_question(ask, store):
+    """Case B: storefront · GET /products has spent its budget, and burns at 1.45× over the last hour. The
+    Report says it's breached; the burn over an hour is the burning question's answer."""
+    slos = await _three_slos(store)
+    await storage.save_slo_budget(SloBudget(slo_id=slos["storefront"].id, budget_remaining=0.0, burn_rate=1.45))
+
+    assert await ask(FOCUS) == "Needs you: storefront · GET /products is breached."
+    assert await ask(BURNING) == (
+        "1 of 3 SLOs burns above 1×, the sustainable rate, over the last 1 h: storefront · GET /products availability at 1.45×."
+    )
+
+
+async def test_a_service_with_no_slo_needs_you(ask):
+    await storage.save_service(Service(name="checkout", tier="standard"))
+
+    assert await ask(FOCUS) == "Needs you: checkout has no SLO."
+
+
+async def test_a_store_that_cant_answer_the_report_is_the_apis_503(no_key, client: AsyncClient, monkeypatch):
+    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+
+    async def unavailable(*args, **kwargs):
+        raise TelemetryStoreUnavailableError("down")
+
+    await storage.save_service(Service(name="checkout", tier="standard"))
+    monkeypatch.setattr(chat_module, "build_report", unavailable)
+
+    resp = await client.post("/api/chat", json={"message": FOCUS})
+
+    assert resp.status_code == 503
+
+
+# --- what's waiting: every pending decision, counted as the Report counts it ---------------------
+
+
+async def test_every_decision_waiting_is_counted_as_the_report_counts_it(ask, client: AsyncClient):
+    """73 agent requests and 230 SLO proposals wait: more than a page of either (GET /api/approvals gives 50,
+    the Decisions page reads 200 proposals). Both answers give the Report's numbers."""
+    for i in range(73):
         await storage.save_approval(_request(f"Freeze deploys to service {i}"))
     await storage.save_approval(_request("An approved freeze", ApprovalStatus.APPROVED))
-    for operation in ("GET /a", "GET /b", "GET /c"):
-        await storage.save_slo_proposal(_proposal("checkout", operation))
+    for i in range(115):
+        for slo_type in (SloType.AVAILABILITY, SloType.LATENCY):
+            await storage.save_slo_proposal(_proposal("checkout" if i < 100 else "search", f"GET /op{i:03d}", slo_type))
     await storage.save_slo_proposal(_proposal("checkout", "GET /dismissed", status="rejected"))
 
-    page = await _decisions_page_count(client)
-    reply = await ask(PENDING)
-
-    assert page == 53
-    assert reply == "53 decisions are waiting: 3 SLO proposals on checkout and 50 agent requests, in Decisions."
-    assert await ask(FOCUS) == (
-        "Needs you: 3 SLO proposals are waiting for checkout · GET /a, checkout · GET /b and checkout · GET /c; "
-        "50 agent requests are waiting for your answer, in Decisions."
+    summary = (await _report(client))["summary"]
+    assert (summary["pending_proposals"], summary["pending_approvals"]) == (230, 73)
+    assert await ask(PENDING) == (
+        "303 decisions are waiting: 230 SLO proposals on 2 services and 73 agent requests, in Decisions."
     )
+    assert await ask(FOCUS) == (
+        "Needs you: 230 SLO proposals are waiting for checkout · GET /op000, checkout · GET /op001, "
+        "checkout · GET /op002 and 112 more; 73 agent requests are waiting for your answer, in Decisions."
+    )
+    assert await ask(BURNING) == "No SLOs yet. 230 proposals are waiting in Decisions."
 
 
 async def test_one_of_each_is_said_in_the_singular(ask):
@@ -284,9 +398,11 @@ async def test_the_slos_burning_over_the_last_hour_are_named_at_their_rate(ask, 
     # What a saved budget says is not what's read: the store is
     await storage.save_slo_budget(SloBudget(slo_id=slos["checkout"].id, budget_remaining=0.2, burn_rate=9.0))
 
-    sentence = "1 of 3 SLOs burns above 1×, the sustainable rate, over the last 1 h: storefront · GET /products availability at 1.45×."
-    assert await ask(BURNING) == sentence
-    assert await ask(FOCUS) == f"Needs you: {sentence}"
+    assert await ask(BURNING) == (
+        "1 of 3 SLOs burns above 1×, the sustainable rate, over the last 1 h: storefront · GET /products availability at 1.45×."
+    )
+    # Not on the Report's list: no budget is spent or low
+    assert await ask(FOCUS) == NOTHING
 
 
 async def test_none_burning_says_so(ask, store):
@@ -295,7 +411,7 @@ async def test_none_burning_says_so(ask, store):
     await write_traffic(store, "checkout", "POST /pay", requests=10_000, errors=10)  # exactly 1×: not above
 
     assert await ask(BURNING) == NONE_BURNING
-    assert await ask(FOCUS) == "Nothing needs you right now."
+    assert await ask(FOCUS) == NOTHING
 
 
 async def test_a_burn_that_shows_as_1x_is_not_above_it(ask, store):
@@ -305,7 +421,6 @@ async def test_a_burn_that_shows_as_1x_is_not_above_it(ask, store):
     await write_traffic(store, "checkout", "POST /pay", requests=100_000, errors=100.3)  # 1.003×
 
     assert await ask(BURNING) == NONE_BURNING
-    assert await ask(FOCUS) == "Nothing needs you right now."
 
     await write_traffic(store, "checkout", "POST /pay", requests=100_000, errors=100.9)  # 201.2 of 200,000: 1.006×
     assert await ask(BURNING) == (
@@ -338,15 +453,14 @@ async def test_several_burning_are_listed_fastest_first(ask, store):
     )
 
 
-async def test_needs_you_names_the_decisions_then_the_slos_burning(ask, store):
+async def test_needs_you_leaves_the_burn_to_the_burning_question(ask, store):
     await _three_slos(store)
     await storage.save_slo_proposal(_proposal("checkout", "GET /orders/{id}"))
     await storage.save_approval(_request("Freeze deploys to checkout"))
 
     assert await ask(FOCUS) == (
         "Needs you: 1 SLO proposal is waiting for checkout · GET /orders/{id}; 1 agent request is waiting for your "
-        "answer, in Decisions; 1 of 3 SLOs burns above 1×, the sustainable rate, over the last 1 h: "
-        "storefront · GET /products availability at 1.45×."
+        "answer, in Decisions."
     )
 
 
@@ -561,7 +675,8 @@ async def test_another_tenants_slos_budgets_and_decisions_never_reach_the_answer
         assert resp.status_code == 200, resp.text
         return resp.json()["data"]["reply"]
 
-    assert await send(FOCUS) == "Nothing needs you right now."
+    # Ours has no SLO and nothing proposed; theirs is breached, with a proposal and a request waiting
+    assert await send(FOCUS) == "Needs you: checkout has no SLO."
     assert await send(BURNING) == "No SLOs yet."
     assert await send(PENDING) == "Nothing is waiting for you."
     assert await send(DEPLOY) == NO_BUDGETS

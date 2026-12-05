@@ -4,9 +4,9 @@ With an LLM key, the model answers from the context ``_gather_context`` reads. W
 question gets one sentence from built-in rules, read from what the pages read for the same thing:
 
     question ──▶ question_kind: the first kind whose words it has, in this order
-      what needs you   "What should I focus on?"   the Decisions page's two reads, then SLOs burning above 1×
+      what needs you   "What should I focus on?"   the Report's Needs-you list, from the Report itself
       SLOs burning     "Which SLOs are burning?"   each SLO's last hour, measured as its page measures it
-      waiting          "Any pending approvals?"    the Decisions page's two reads
+      waiting          "Any pending approvals?"    every decision waiting, counted as the Report counts it
       connect an app   "How do I connect my own app?"
       deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for the services named
       anything else    what the rules answer, and where to add a key
@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter
@@ -37,12 +38,15 @@ from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider, log_llm_fallback
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.llm.base import LLMNotConfiguredError
+from agenttel_server.platform.report import build_report, pending_subjects, read_decisions
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.windows import burn_words, format_burn
 from agenttel_server.platform.telemetry.server_values import operation_figure
+from agenttel_server.platform.telemetry_store.series import to_utc
+from agenttel_server.platform.time_range import parse_time_range
 
 if TYPE_CHECKING:
-    from agenttel_server.models.approval import ApprovalRequest
+    from agenttel_server.models.report import Report
     from agenttel_server.models.slo import SloDefinition, SloProposal
 
 logger = logging.getLogger(__name__)
@@ -300,7 +304,7 @@ _DEPLOY_MODALS = ("can", "could", "may", "should", "shall")
 _DEPLOY_FIT = ("safe", "ok", "okay", "fine", "good", "clear", "risky", "alright", "wise")
 
 # The words. Those the Report, the Error Budget agent's page and its card on Home show for the same
-# thing are theirs: report/words.ts (needsYou, listOf), ReliabilityReport.tsx (Nothing needs you right
+# thing are theirs: report/words.ts (needsYou, listOf, when), ReliabilityReport.tsx (Nothing needs you right
 # now), ErrorBudgetAgentCard.tsx (No budgets yet) and ErrorBudgetAgentDetail.tsx (its answers with no zone).
 NOTHING_NEEDS_YOU = "Nothing needs you right now."
 NO_SLOS = "No SLOs yet."
@@ -317,6 +321,9 @@ BUILT_IN_RULES = (
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
 )
 ERROR_BUDGET_AGENT = "error-budget-agent"
+# The Report's range when none is picked (GET /api/report; ReliabilityReport.tsx): its Needs-you list is as of
+# now, and the range decides only which SLOs and services it holds.
+REPORT_WINDOW = "7d"
 
 
 def question_kind(message: str) -> str | None:
@@ -437,15 +444,21 @@ def _slo_name(service: str, operation: str | None) -> str:
     return f"{service} · {operation}" if operation else service
 
 
-async def _decisions() -> tuple[list[ApprovalRequest], list[SloProposal]]:
-    """What the Decisions page lists, read as it reads it (useDecisionQueue.ts): the pending agent
-    requests GET /api/approvals gives it, its default page of 50, and up to 200 pending SLO proposals."""
-    requests = await storage.list_approvals(status="pending", limit=_DECISION_REQUESTS_READ)
-    return requests, await _pending_proposals()
+# The Report's times are UTC, "3 Sept, 07:05": en-GB's day and short month, then the 24-hour time (report/words.ts, when)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec")
 
 
-async def _pending_proposals() -> list[SloProposal]:
-    return await storage.list_slo_proposals("pending", limit=_DECISION_PROPOSALS_READ)
+def _when(at: datetime) -> str:
+    at = to_utc(at)
+    return f"{at.day} {_MONTHS[at.month - 1]}, {at:%H:%M}"
+
+
+async def _decisions_waiting() -> tuple[int, list[str], int]:
+    """Every decision waiting, read and counted as the Report does (read_decisions, pending_subjects), never a
+    page of them: the pending SLO proposals, the services they're on, and the agent requests."""
+    proposals, requests = await read_decisions()
+    subjects = pending_subjects(proposals)
+    return sum(s.count for s in subjects), sorted({s.service for s in subjects}), requests
 
 
 async def _burning() -> tuple[list[tuple[SloDefinition, float]], int]:
@@ -485,24 +498,44 @@ def _burning_sentence(burning: Sequence[tuple[SloDefinition, float]], total: int
 
 
 async def _needs_you() -> str:
-    """What needs you, in the Report's order: decisions first (its Needs you lines, in its words), then
-    SLOs burning above 1×."""
-    requests, proposals = await _decisions()
-    waiting: list[str] = []
-    if proposals:
-        n = len(proposals)
-        # The Report's names: by service, operation and type, each operation once
-        ordered = sorted(proposals, key=lambda p: (p.service_name, p.operation_name, p.slo_type.value))
-        names = list(dict.fromkeys(_slo_name(p.service_name, p.operation_name) for p in ordered))
-        waiting.append(f"{n} {'SLO proposal is' if n == 1 else 'SLO proposals are'} waiting for {_list_of(names)}")
-    if requests:
-        n = len(requests)
-        waiting.append(f"{n} {'agent request is' if n == 1 else 'agent requests are'} waiting for your answer")
-    parts = [f"{'; '.join(waiting)}, in Decisions"] if waiting else []
-    burning, total = await _burning()
-    if burning:
-        parts.append(_burning_sentence(burning, total).removesuffix("."))
-    return f"Needs you: {'; '.join(parts)}." if parts else NOTHING_NEEDS_YOU
+    """The Report's Needs-you list, from the Report itself (build_report) over its range when none is picked."""
+    clauses = _needs_you_clauses(await build_report(parse_time_range(default_window=REPORT_WINDOW)))
+    return f"Needs you: {'; '.join(clauses)}." if clauses else NOTHING_NEEDS_YOU
+
+
+def _needs_you_clauses(report: Report) -> list[str]:
+    """The Report's Needs-you items (report/words.ts, needsYou), in its order and its words, an SLO by its name
+    without the detail after the colon:
+
+        SLO proposals · agent requests, then ", in Decisions" · breached · at risk · services gone quiet ·
+        services with no SLO and nothing proposed
+
+    Its breached, at-risk and no-SLO rows each name one; here each kind is one clause naming them all as its
+    listOf names a list. Each quiet service keeps its own time. Its SLOs created after the range don't apply:
+    the range ends now. Its proposals' names: each operation once, as its row names them.
+    """
+    summary = report.summary
+    clauses: list[str] = []
+    if summary.pending_proposals:
+        n = summary.pending_proposals
+        names = list(dict.fromkeys(_slo_name(s.service, s.operation) for s in summary.pending_proposal_subjects))
+        waiting = f"{n} {'SLO proposal is' if n == 1 else 'SLO proposals are'} waiting"
+        clauses.append(f"{waiting} for {_list_of(names)}" if names else waiting)
+    if summary.pending_approvals:
+        n = summary.pending_approvals
+        clauses.append(f"{n} {'agent request is' if n == 1 else 'agent requests are'} waiting for your answer")
+    if clauses:
+        clauses[-1] += ", in Decisions"
+    for status, word in (("breached", "breached"), ("at_risk", "at risk")):
+        names = list(dict.fromkeys(_slo_name(row.service, row.operation) for row in report.slos if row.status_now == status))
+        if names:
+            clauses.append(f"{_list_of(names)} {'is' if len(names) == 1 else 'are'} {word}")
+    quiet = {svc.name: svc.quiet_since for svc in report.services if svc.quiet_since is not None}
+    clauses += [f"{name} has sent nothing since {_when(since)}" for name, since in quiet.items()]
+    no_slo = [svc.name for svc in report.services if svc.status == "no_slo" and not svc.pending_proposals and svc.name not in quiet]
+    if no_slo:
+        clauses.append(f"{_list_of(no_slo)} {'has' if len(no_slo) == 1 else 'have'} no SLO")
+    return clauses
 
 
 async def _slos_burning() -> str:
@@ -510,26 +543,25 @@ async def _slos_burning() -> str:
     burning, total = await _burning()
     if total:
         return _burning_sentence(burning, total)
-    n = len(await _pending_proposals())
+    n, _, _ = await _decisions_waiting()
     if not n:
         return NO_SLOS
     return f"{NO_SLOS} {n} {'proposal is' if n == 1 else 'proposals are'} waiting in Decisions."
 
 
 async def _waiting() -> str:
-    """The decisions waiting, counted as the Decisions page counts them."""
-    requests, proposals = await _decisions()
-    n = len(requests) + len(proposals)
+    """Every decision waiting, counted as the Report counts it."""
+    proposals, services, requests = await _decisions_waiting()
+    n = proposals + requests
     if not n:
         return NOTHING_WAITING
     kinds: list[str] = []
     if proposals:
         # One service by name, as the Error Budget agent's card on Home says what it tracks
-        services = sorted({p.service_name for p in proposals})
         on = services[0] if len(services) == 1 else _count(len(services), "service")
-        kinds.append(f"{_count(len(proposals), 'SLO proposal')} on {on}")
+        kinds.append(f"{_count(proposals, 'SLO proposal')} on {on}")
     if requests:
-        kinds.append(_count(len(requests), "agent request"))
+        kinds.append(_count(requests, "agent request"))
     return f"{_count(n, 'decision')} {'is' if n == 1 else 'are'} waiting: {' and '.join(kinds)}, in Decisions."
 
 
