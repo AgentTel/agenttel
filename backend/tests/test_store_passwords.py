@@ -360,7 +360,8 @@ def test_a_backup_reads_the_password_from_the_file(tmp_path):
     bin_dir.mkdir()
     (bin_dir / "pg_isready").write_text("#!/bin/sh\nexit 0\n")
     (bin_dir / "pg_dump").write_text(
-        f'#!/bin/sh\nprintf %s "$PGPASSWORD" > {seen}\necho "-- PostgreSQL database dump complete"\n'
+        f'#!/bin/sh\nprintf %s "$PGPASSWORD" > {seen}\n'
+        'echo "CREATE TABLE public.t (id text);"\necho "-- PostgreSQL database dump complete"\n'
     )
     for tool in bin_dir.iterdir():
         tool.chmod(0o755)
