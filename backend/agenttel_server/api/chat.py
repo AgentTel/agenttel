@@ -320,6 +320,14 @@ BUILT_IN_RULES = (
     "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
 )
+# No services yet: anything else. The demo endpoints are off by default (DEMO_ENDPOINTS_ENABLED), so it points at
+# real ingest; the endpoint and the key are in Settings, since an address here is wrong anywhere off the laptop.
+NO_TELEMETRY = (
+    "No telemetry yet. To get started:\n"
+    "1. Point an OpenTelemetry exporter at the ingest service with your ingest key; Settings → Connect your app "
+    "has both. Or run the demo traffic: `docker compose --profile demo up -d`\n"
+    "2. Wait a minute for services to appear, then ask me again."
+)
 ERROR_BUDGET_AGENT = "error-budget-agent"
 # The Report's range when none is picked (GET /api/report; ReliabilityReport.tsx): its Needs-you list is as of
 # now, and the range decides only which SLOs and services it holds.
@@ -627,15 +635,7 @@ def _fallback_response(message: str, context: str, sources: list[str]) -> str:
     msg_lower = message.lower()
 
     if not context:
-        # The demo endpoints are off by default (DEMO_ENDPOINTS_ENABLED), so point at real ingest.
-        return (
-            "No telemetry yet. To get started:\n"
-            "1. Point an OpenTelemetry exporter at the ingest service: "
-            "`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` with your ingest key "
-            "(Settings → Connect your app), or run the demo traffic: "
-            "`docker compose --profile demo up -d`\n"
-            "2. Wait a minute for services to appear, then ask me again."
-        )
+        return NO_TELEMETRY
 
     if "how" in msg_lower and any(kw in msg_lower for kw in {"doing", "status", "health"}):
         return f"Here's what I found:\n\n{context}"

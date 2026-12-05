@@ -40,6 +40,12 @@ BUILT_IN_RULES = (
     "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
 )
+NO_TELEMETRY = (
+    "No telemetry yet. To get started:\n"
+    "1. Point an OpenTelemetry exporter at the ingest service with your ingest key; Settings → Connect your app "
+    "has both. Or run the demo traffic: `docker compose --profile demo up -d`\n"
+    "2. Wait a minute for services to appear, then ask me again."
+)
 NOTHING = "Nothing needs you right now."
 NONE_BURNING = "No SLO burns above 1×, the sustainable rate, over the last 1 h."
 NO_BUDGETS = "No budgets yet. Accept an SLO proposal to start one."
@@ -223,10 +229,7 @@ async def test_with_nothing_on_the_reports_list_nothing_needs_you(ask):
 
 
 async def test_with_no_telemetry_yet_anything_else_says_how_to_send_some(ask):
-    reply = await ask(WHY)
-
-    assert reply.startswith("No telemetry yet. To get started:")
-    assert "Point an OpenTelemetry exporter at the ingest service" in reply
+    assert await ask(WHY) == NO_TELEMETRY
 
 
 # --- what needs you: the Report's Needs-you list, from the Report --------------------------------
