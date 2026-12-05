@@ -219,7 +219,8 @@ async def test_a_new_proposal_on_the_mocks_afternoon(store):
     assert judged["risk"] == "tight"
     assert judged["observed_share"] == pytest.approx(0.994)
     assert judged["observed_share_days"] == 14
-    assert judged["reasoning"] == "From the baseline. 99% leaves 40% of the budget over the last 14 days."
+    # Its first request was 335 h 1 min ago: "the last 13 days", rounded down as its Data row's "13 d 23 h" is
+    assert judged["reasoning"] == "From the baseline. 99% leaves 40% of the budget over the last 13 days."
     # The figures a card shows, and what it's offered: neither moves on the share.
     assert (judged["target"], judged["baseline"]) == (today["target"], today["baseline"]) == (0.99, 0.999)
 
@@ -258,7 +259,8 @@ async def test_a_young_operation_names_its_real_span(store):
     assert window.total == pytest.approx(216_000) and window.errors == pytest.approx(1_296)
     assert abs((window.start - _ago(days=9)).total_seconds()) < 3700  # its first request, not 14 days ago
     noted = _with_availability_note({"type": "availability", "target": 0.99, "reasoning": "r"}, 0.999, window, now)
-    assert noted["reasoning"] == "r 99% leaves 40% of the budget over the last 9 days."
+    # Its first request was 8 d 23 h 1 min ago: "the last 8 days", rounded down as its Data row's "8 d 23 h" is
+    assert noted["reasoning"] == "r 99% leaves 40% of the budget over the last 8 days."
     assert share_fields(SloType.AVAILABILITY, 0.99, window)["observed_share_from"] == window.start.isoformat()
 
 
@@ -413,7 +415,7 @@ async def test_a_pending_card_is_filled_on_the_first_run_chip_and_reason_moving_
     assert stored.observed_share_days == 14
     assert stored.observed_share_from is not None
     assert "at the normal" not in stored.reasoning
-    assert stored.reasoning.endswith("99.99% leaves 40% of the budget over the last 14 days.")
+    assert stored.reasoning.endswith("99.99% leaves 40% of the budget over the last 13 days.")  # from 13 d 23 h ago
     # What's offered and what was measured stay.
     assert stored.proposed_target == 0.9999
     assert stored.previous_target is None
@@ -502,7 +504,7 @@ async def test_a_card_with_no_traffic_today_is_filled_from_the_stores_history(he
     assert stored.proposed_target == 0.99
     assert stored.observed_share == pytest.approx(0.994)
     assert stored.risk == ProposalRisk.TIGHT
-    assert stored.reasoning == "Set from the baseline. 99% leaves 40% of the budget over the last 14 days."
+    assert stored.reasoning == "Set from the baseline. 99% leaves 40% of the budget over the last 13 days."  # 13 d 23 h
 
 
 def test_the_evidence_only_path_says_the_same_as_a_recheck():
@@ -901,6 +903,27 @@ def test_a_card_carries_its_hours_of_data_exactly(since, hours):
     with_share = SloAgent()._with_evidence(proposal, {}, {}, {KEY: _window(100_000, 0, NOW - since)}, NOW)
     without = SloAgent()._with_evidence(proposal, {"history_start": (NOW - since).isoformat()}, {}, {KEY: _window(0, 0, NOW)}, NOW)
     assert with_share["data_hours"] == without["data_hours"] == hours
+
+
+@pytest.mark.parametrize(("since", "hours", "words"), [
+    # Rounded to the nearest hour or day, the reason said "the last 25 hours" beside "24 h of traffic"
+    (timedelta(hours=24, minutes=40), 24.6666, "the last 24 hours"),
+    (timedelta(hours=47, minutes=40), 47.6666, "the last 47 hours"),
+    (timedelta(days=2, hours=14, minutes=30), 62.5, "the last 2 days"),
+    (timedelta(days=9, hours=14), 230.0, "the last 9 days"),
+])
+def test_a_cards_reason_names_no_more_than_its_hours_of_data(since, hours, words):
+    """Its reason's span and its data_hours both run from its share's first request, and both round
+    down, so the card never names more than the hours behind it, on a new card or a re-check."""
+    window = _window(100_000, 0, NOW - since)
+    judged = SloAgent()._with_evidence(
+        {"service": SERVICE, "operation": OPERATION, "type": "availability", "target": 0.99, "baseline": 1.0, "reasoning": "r"},
+        {}, {}, {KEY: window}, NOW,
+    )
+    assert (judged["data_hours"], judged["reasoning"]) == (hours, f"r 99% leaves 100% of the budget over {words}.")
+    update = evidence_update(_proposal(0.99, baseline=1.0), window, NOW)
+    assert update["data_hours"] == hours
+    assert update["reasoning"].endswith(f"99% leaves 100% of the budget over {words}.")
 
 
 def test_a_proposal_in_its_first_minutes_says_less_than_1_hour_and_counts_them():

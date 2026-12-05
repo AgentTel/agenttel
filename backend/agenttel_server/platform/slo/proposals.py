@@ -23,7 +23,6 @@ Pure functions over readings: no storage, no clock. Shared by the SLO agent
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -205,15 +204,16 @@ def slow_mode(window: SliBucket, threshold_ms: float) -> tuple[float, float | No
 
 
 def span_words(start: datetime, now: datetime) -> str:
-    """A window in words, for a sentence: "the last 14 days", "the last 9 hours". Under a day it
-    says only the hours it has: 23.9 h on a card that reads "under 24 h" isn't "the last 24 hours".
-    Under an hour "less than 1 hour", as the SLO page says it: minutes aren't "the last 1 hour"."""
-    hours = max(0.0, (_utc(now) - _utc(start)).total_seconds() / 3600)
-    if hours >= 48:
-        return f"the last {round(hours / 24)} days"
-    if hours < 1:
+    """A window in words, for a sentence: "the last 14 days", "the last 9 hours". Rounded down at
+    every unit, as the card's Data row is, so it says only what it has: 23.9 h on a card that reads
+    "under 24 h" isn't "the last 24 hours", and 24 h 40 min beside "24 h of traffic" isn't "the last
+    25 hours". Under an hour "less than 1 hour", as the SLO page says it: minutes aren't "the last 1 hour"."""
+    elapsed = max(timedelta(0), _utc(now) - _utc(start))
+    if elapsed >= timedelta(hours=48):
+        return f"the last {elapsed // timedelta(days=1)} days"
+    if elapsed < timedelta(hours=1):
         return "less than 1 hour"
-    whole = round(hours) if hours >= FULL_DAY_HOURS else math.floor(hours)
+    whole = elapsed // timedelta(hours=1)
     return f"the last {whole} hour{'' if whole == 1 else 's'}"
 
 

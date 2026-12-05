@@ -281,6 +281,33 @@ describe('DecisionQueue: what it shows', () => {
     expect(pay).toHaveTextContent(/Availability budget left\s*100% over less than 1 hour/)
   })
 
+  // Its share and its Data row both run from its first request to when it was read, and both round down, so one
+  // card names one span: rounded to the nearest unit, 24 h 40 min read "the last 25 hours" and 2 d 14 h 30 min
+  // "the last 3 days"
+  it.each([
+    ['2026-12-03T09:40:00Z', 24.6666, '24 h', 'the last 24 hours'],
+    ['2026-12-01T19:50:00Z', 62.5, '2 d 14 h', 'the last 2 days'],
+  ])('reads a card whose share began at %s over no more than its Data row', async (from, hours, data, span) => {
+    setup({
+      proposals: [
+        {
+          ...FIRST_MINUTES,
+          observed_share_from: from,
+          data_hours: hours,
+          provisional: false,
+          risk: 'roomy',
+          reasoning: `99.9% leaves 100% of the budget over ${span}.`,
+        },
+      ],
+    })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent(`99.9% of requests succeed (100.00% over ${span})`)
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(new RegExp(`Data\\s*${data} of traffic`))
+    expect(pay).toHaveTextContent(new RegExp(`Availability budget left\\s*100% over ${span}`))
+  })
+
   // UX (PR 454, Q3): a span of data rounds down at every unit, so it never says more than there is
   it.each([
     // data_hours as the server sends it: to 0.0001 h at every age, rounded down
@@ -854,6 +881,22 @@ describe('DecisionQueue: Change target', () => {
     await user().clear(field)
     await user().type(field, '99.5')
     await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 20.0% of the budget over the last 30 days'))
+  })
+
+  it("names a preview's span rounded down, as the card names its own", async () => {
+    const calls = setup({ proposals: [FIRST_MINUTES] })
+    calls.preview.mockImplementation(async () => measured({ covered_from: ago(24 + 40 / 60) }))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Change target' }))
+    await waitFor(() => expect(pay).toHaveTextContent('99.9% would leave 100.0% of the budget over the last 24 hours'))
+
+    // 2 d 14 h 30 min held: 2 days, not 3
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.5%', covered_from: ago(62.5) }))
+    const field = within(pay).getByLabelText('Availability')
+    await user().clear(field)
+    await user().type(field, '99.5')
+    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 100.0% of the budget over the last 2 days'))
   })
 
   it('says the full outage a target allows roughly, rounded, not rounded down', () => {

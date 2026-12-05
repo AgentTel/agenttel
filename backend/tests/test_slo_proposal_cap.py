@@ -35,8 +35,9 @@ from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation
 from tests.test_slo_entry_rule_readers import _analysis, _hourly
 from tests.test_slo_proposal_per_type import _AVAILABILITY, _ago, _cycles, _pending_types, _says
 
-# What leaving nothing at the cap says, on any path: the skip's reason, and a pending card's reasoning.
-LEAVES_NOTHING = "35.8% of requests over the last 14 days take about 800 ms, so 200 ms leaves 0% of the budget."
+# What leaving nothing at the cap says, on any path: the skip's reason, and a pending card's reasoning. The
+# traffic begins 335 h 30 min ago: "the last 13 days", rounded down as the card's Data row is.
+LEAVES_NOTHING = "35.8% of requests over the last 13 days take about 800 ms, so 200 ms leaves 0% of the budget."
 _LLM_LATENCY = {
     "service": SERVICE, "operation": OPERATION, "type": "latency", "target": 1074.0, "baseline": 800.0, "headroom_pct": 34.5,
     "reasoning": "From the LLM",
@@ -138,7 +139,7 @@ async def test_a_heuristic_card_held_at_the_cap_states_the_caps_normal_as_its_p9
 
     [proposal] = [p for p in analysis["proposals"] if p["type"] == "latency"]
     assert (proposal["target"], proposal["observed_share"], proposal["risk"]) == (200.0, 0.994627, "tight")
-    assert proposal["at_cap"] == "0.5% of requests over the last 14 days take about 800 ms, so 200 ms leaves 46% of the budget."
+    assert proposal["at_cap"] == "0.5% of requests over the last 13 days take about 800 ms, so 200 ms leaves 46% of the budget."
     assert proposal["reasoning"].startswith("Latency SLO based on normal p99 of 100 ms.")
     [action] = heuristic_slo_agent._decide_proposals([proposal], {0})
     assert action.description == (
@@ -310,7 +311,7 @@ async def test_an_llms_target_on_a_recovered_operation_is_held_to_the_cap_its_la
     assert analysis["skipped_proposals"] == [{
         "service": SERVICE, "operation": OPERATION, "target": 180.0, "slo_type": "latency",
         "reason": (  # "about" is the histogram bucket's, which 900 ms falls in
-            "71.3% of requests over the last 14 days take about 910 ms, so 180 ms leaves 0% of the budget. "
+            "71.3% of requests over the last 13 days take about 910 ms, so 180 ms leaves 0% of the budget. "
             "It'll be looked at again as those requests leave the last 14 days."
         ),
     }]

@@ -1453,15 +1453,16 @@ async def _slow_tail(agent, store, modes: list[tuple[float, float]]) -> None:
     agent._histories_by_tenant[get_tenant_id()] = await baseline_histories(get_tenant_id(), [key], now)
 
 
+# Its traffic begins 71 h 1 min ago: "the last 2 days", rounded down as the card's Data row is
 @pytest.mark.parametrize(("modes", "body"), [
     (
         [(0.009, 800.0)],
-        "0.9% of requests over the last 3 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "0.9% of requests over the last 2 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
         "Raising it far enough to leave half would mean the SLO no longer sees those requests.",
     ),
     (
         [(0.0045, 500.0), (0.0045, 900.0)],
-        "0.9% of requests over the last 3 days take about 500 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "0.9% of requests over the last 2 days take about 500 ms, so 99% under 150 ms leaves 10% of the budget. "
         "Leaving half would take about 500 ms, over twice the normal p99 of 100 ms, so no new threshold is suggested.",
     ),
 ], ids=["a gap", "over twice the normal p99"])
@@ -1486,18 +1487,19 @@ async def test_a_warning_past_the_cap_says_why_it_suggests_no_target(modes, body
 @pytest.mark.parametrize(("slow", "body"), [
     (
         [(0.009, 800.0)],
-        "0.9% of requests over the last 14 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "0.9% of requests over the last 13 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
         "Raising it far enough to leave half would mean the SLO no longer sees those requests.",
     ),
     (
         [(0.0045, 500.0), (0.0045, 900.0)],
-        "0.9% of requests over the last 14 days take about 500 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "0.9% of requests over the last 13 days take about 500 ms, so 99% under 150 ms leaves 10% of the budget. "
         "Leaving half would take about 500 ms, over twice the normal p99 of 80 ms, so no new threshold is suggested.",
     ),
 ], ids=["a gap", "over twice the normal p99"])
 async def test_a_warning_past_the_cap_in_a_cycle_reads_the_two_weeks_it_compares(slow, body, heuristic_slo_agent, memory_telemetry_store):
-    """A warning needs readings in both weeks, so in a cycle its words for the cap read the 14 days: the slow
-    share all along, the rest at 80 ms the first week and 100 ms the last."""
+    """A warning needs readings in both weeks, so in a cycle its words for the cap read the two weeks: the slow
+    share all along, the rest at 80 ms the first week and 100 ms the last. They begin 13 d 23 h 30 min ago, so
+    "the last 13 days", rounded down as the card's Data row is."""
     await _week_on_week(
         heuristic_slo_agent, memory_telemetry_store, SloType.LATENCY, 150.0,
         before={"latency_ms": 80.0, "slow": slow}, after={"latency_ms": 100.0, "slow": slow},

@@ -105,30 +105,26 @@ export function heldPhrase(from: string | null | undefined, windowDays: number, 
   return rounded >= windowDays ? whole : `the last ${rounded} ${rounded === 1 ? 'day' : 'days'}`
 }
 
+const HOUR_MS = 3_600_000
+
 /**
  * What a proposal's share counted, in its reason's words (`span_words` in platform/slo/proposals.py):
  * "the last 14 days", "the last 30 hours", "the last 1 hour", "less than 1 hour". To when it was
  * read, not to now, so the figure and the sentence say the same span. Change target's preview names its own span in
- * the same words: from its `covered_from` to now, the whole window (`days`) without one.
+ * the same words: from its `covered_from` to now, the whole window (`days`) without one. Rounded down at every unit,
+ * as the card's Data row is, so it never names more than there is.
  */
 export function shareSpan(from: string | null | undefined, readAt: string | null | undefined, days: number): string {
   const start = from ? Date.parse(from) : NaN
   const end = readAt ? Date.parse(readAt) : Date.now()
   if (!Number.isFinite(start) || !Number.isFinite(end)) return `the last ${days} days`
-  // Seconds, then hours, as Python works it out
-  const hours = Math.max(0, (end - start) / 1000 / 3600)
-  if (hours >= 48) return `the last ${roundHalfEven(hours / 24)} days`
+  const ms = Math.max(0, end - start)
+  if (ms >= 48 * HOUR_MS) return `the last ${Math.floor(ms / (24 * HOUR_MS))} days`
   // Under an hour as the SLO page says it ("Measured over less than 1 h"): minutes aren't "the last 1 hour"
-  if (hours < 1) return 'less than 1 hour'
-  // Under a day only the hours it has: 23.9 isn't "the last 24 hours"
-  const whole = hours >= 24 ? roundHalfEven(hours) : Math.floor(hours)
+  if (ms < HOUR_MS) return 'less than 1 hour'
+  // Only the whole hours it has: 23.9 isn't "the last 24 hours", and 24 h 40 min ("24 h of traffic") isn't "the last 25"
+  const whole = Math.floor(ms / HOUR_MS)
   return `the last ${whole} hour${whole === 1 ? '' : 's'}`
-}
-
-/** Python's round(): a half goes to the even side, so 9.5 days is 10 and 10.5 is 10. */
-export function roundHalfEven(x: number): number {
-  const r = Math.round(x)
-  return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r
 }
 
 /**
