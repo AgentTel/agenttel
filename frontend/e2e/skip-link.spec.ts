@@ -94,6 +94,45 @@ test.describe('Skip to content', () => {
     expect(await page.evaluate(() => document.querySelector('main')?.contains(document.activeElement) ?? false)).toBe(true)
   })
 
+  test('the heading’s ring fits its words, not the column: the SLO page at 1280 px', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await answerApi(page)
+    await page.goto(`/slos/${slo.id}`)
+    const heading = page.getByRole('heading', { level: 1, name: 'GET /products availability' })
+    await expect(heading).toBeVisible({ timeout: 15_000 })
+
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Enter')
+    await expect(heading).toBeFocused()
+    await expectRing(heading, await accentColour(page), { timeout: 1_000 })
+
+    // The box the ring goes around, against its words: as wide as they are (with the heading's own padding), where
+    // the column is several times wider
+    const m = await heading.evaluate(el => {
+      const words = document.createRange()
+      words.selectNodeContents(el)
+      const w = words.getBoundingClientRect()
+      const box = el.getBoundingClientRect()
+      const column = el.parentElement!.getBoundingClientRect()
+      const cs = getComputedStyle(el)
+      return {
+        box: { x: box.x, width: box.width },
+        words: { x: w.x, width: w.width },
+        column: { x: column.x, width: column.width },
+        padding: parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight),
+      }
+    })
+    expect(m.column.width).toBeGreaterThan(2 * m.words.width)
+    expect(m.box.width).toBeLessThanOrEqual(m.words.width + m.padding + 1)
+    expect(m.box.width).toBeGreaterThanOrEqual(m.words.width - 1)
+    // Its words where they were: at the column's left edge
+    expect(Math.abs(m.box.x - m.column.x)).toBeLessThan(1)
+    expect(Math.abs(m.words.x - m.column.x)).toBeLessThan(1)
+    // By PageHeading's own classes: as wide as its words, never wider than the column
+    await expect(heading).toHaveClass(/(^|\s)w-fit(\s|$)/)
+    await expect(heading).toHaveClass(/(^|\s)max-w-full(\s|$)/)
+  })
+
   test('a click on the page’s heading leaves focus where it was: the heading takes focus from Skip to content only', async ({ page }) => {
     await answerApi(page)
     await page.goto('/decisions')

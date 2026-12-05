@@ -12,11 +12,19 @@ import { useDocumentTitle } from '@/lib/pageTitle'
 const FOCUS =
   'rounded-token-sm transition-none focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
+/**
+ * The ring goes around the heading's words, not the whole column: the box as wide as they are, and never wider than the
+ * column, where they wrap. Their place doesn't change: a heading centred in its line (text-center) needs mx-auto too.
+ */
+const FITS = 'w-fit max-w-full'
+
 export interface PageHeadingProps extends Omit<HTMLAttributes<HTMLHeadingElement>, 'children'> {
   /** The heading's words, which title the tab too: "Decisions · AgentTel". */
   text: string
   /** What it shows, where that's more than its words (a service's name with its tier); its words by default. */
   children?: ReactNode
+  /** Read out and never shown (sr-only), as Home's is: its 1 px box, which draws no ring. */
+  visuallyHidden?: boolean
 }
 
 /**
@@ -24,10 +32,10 @@ export interface PageHeadingProps extends Omit<HTMLAttributes<HTMLHeadingElement
  * focus here (WCAG 2.4.1 Bypass Blocks). It has no tabindex of its own, so a click on it leaves focus where it was:
  * Skip to content makes it focusable (tabindex -1) only while it has focus, never a Tab stop.
  */
-export function PageHeading({ text, children, className, ...rest }: PageHeadingProps) {
+export function PageHeading({ text, children, visuallyHidden, className, ...rest }: PageHeadingProps) {
   useDocumentTitle(text)
   return (
-    <h1 className={cn(FOCUS, className)} {...rest}>
+    <h1 className={cn(FOCUS, visuallyHidden ? 'sr-only' : FITS, className)} {...rest}>
       {children ?? text}
     </h1>
   )

@@ -44,7 +44,7 @@ export function AgentHome() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeading text="Home" className="sr-only" />
+      <PageHeading text="Home" visuallyHidden />
       {failed && (
         <Banner
           tone="warn"

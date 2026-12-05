@@ -22,7 +22,8 @@ const TITLE = 'text-[15px] font-semibold text-text'
 export function EmptyState({ title, children, action, pageHeading, className }: EmptyStateProps) {
   return (
     <div className={cn('rounded-token border border-dashed border-line-strong px-6 py-10 text-center', className)}>
-      {pageHeading ? <PageHeading text={title} className={TITLE} /> : <p className={TITLE}>{title}</p>}
+      {/* The heading as wide as its words (PageHeading), centred in its line as they are */}
+      {pageHeading ? <PageHeading text={title} className={cn(TITLE, 'mx-auto')} /> : <p className={TITLE}>{title}</p>}
       {children && <div className="mx-auto mt-1.5 max-w-md text-[13px] text-text-2">{children}</div>}
       {action && <div className="mt-4 flex justify-center gap-2">{action}</div>}
     </div>

@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { buttonClassName } from '@/ui/Button'
-import { ok, stubApi } from '@/test/apiStub'
+import { ok, refused, stubApi, type ApiStub } from '@/test/apiStub'
 
 // Skip to content (WCAG 2.4.1 Bypass Blocks), in the app's own layout: the top bar, the sidebar and the chat's layer
 // are the real ones, so Tab meets them in the order a person does. A signed-in user; the API is answered in the test.
@@ -70,10 +70,12 @@ const skipLink = () => screen.getByRole('link', { name: 'Skip to content' })
 const LOADS = { timeout: 5_000 }
 vi.setConfig({ testTimeout: 20_000 })
 
+let api: ApiStub
+
 beforeEach(() => {
   // cmdk and the chat scroll their lists; jsdom has no layout to scroll
   Element.prototype.scrollIntoView = () => {}
-  stubApi({
+  api = stubApi({
     'GET /api/slos': () => ok([SLO]),
     'GET /api/slos/:id/budget': () => never(),
   })
@@ -114,14 +116,14 @@ describe('Skip to content', () => {
   })
 
   it.each([
-    ['/', 'Home'],
-    ['/decisions', 'Decisions'],
-    ['/slos', 'SLOs'],
-    ['/services', 'Services'],
-    ['/report', 'Reliability report'],
-    ['/settings/general', 'General'],
-    ['/traces', 'Traces'],
-  ])('on %s, Enter on it moves focus to the page’s heading, %s, and leaves the URL as it was', async (path, heading) => {
+    ['/', 'Home', 'hidden'],
+    ['/decisions', 'Decisions', 'fits'],
+    ['/slos', 'SLOs', 'fits'],
+    ['/services', 'Services', 'fits'],
+    ['/report', 'Reliability report', 'fits'],
+    ['/settings/general', 'General', 'fits'],
+    ['/traces', 'Traces', 'fits'],
+  ])('on %s, Enter on it moves focus to the page’s heading, %s, and leaves the URL as it was', async (path, heading, box) => {
     const user = userEvent.setup()
     renderApp(path)
     const h1 = await screen.findByRole('heading', { level: 1, name: heading }, LOADS)
@@ -131,11 +133,34 @@ describe('Skip to content', () => {
     await user.keyboard('{Enter}')
 
     expect(document.activeElement).toBe(h1)
+    // Its ring fits its words: as wide as they are, not the column (w-fit), and never wider than the column (max-w-full).
+    // Home's heading is visually hidden, its 1 px box (sr-only) as it was. The browser spec measures the ring
+    if (box === 'fits') expect(h1).toHaveClass('w-fit', 'max-w-full')
+    else {
+      expect(h1).toHaveClass('sr-only')
+      expect(h1).not.toHaveClass('w-fit')
+    }
     // Focus from a script only: never a Tab stop of its own, and focusable only while it has focus
     expect(h1).toHaveAttribute('tabindex', '-1')
     expect(screen.getByTestId('where').textContent).toBe(path)
     act(() => h1.blur())
     expect(h1).not.toHaveAttribute('tabindex')
+  })
+
+  it.each([
+    ['an unknown page', '/no-such-page', '404'],
+    ['an unknown SLO', '/slos/no-such-slo', 'SLO not found'],
+  ])('on %s, the heading centred on the page stays centred as its ring fits its words', async (_what, path, heading) => {
+    api.use({ 'GET /api/slos/:id/budget': () => refused(404, 'SLO not found') })
+    const user = userEvent.setup()
+    renderApp(path)
+    const h1 = await screen.findByRole('heading', { level: 1, name: heading }, LOADS)
+
+    await user.tab()
+    await user.keyboard('{Enter}')
+    expect(document.activeElement).toBe(h1)
+    // As wide as its words, then centred in the line as its words were: the browser spec measures where it lands
+    expect(h1).toHaveClass('w-fit', 'max-w-full', 'mx-auto')
   })
 
   it('a click on the page’s heading leaves focus where it was: the heading takes focus from Skip to content only', async () => {
