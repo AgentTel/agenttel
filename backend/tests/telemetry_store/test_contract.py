@@ -2201,6 +2201,25 @@ async def test_zero_days_keeps_telemetry_forever_and_one_keeps_a_day(store, days
             assert now - timedelta(days=1) <= horizon < now - timedelta(days=1) + MINUTE
 
 
+@pytest.mark.parametrize("days", [0, 1])
+async def test_a_store_keeping_everything_reads_the_last_hour_in_minutes(store, days):
+    """Minutes are read as far back as they're kept, up to 7 days. A setting of 0 keeps them forever, so
+    the last hour of SLIs and metric points reads in minutes there, as it does at 1 day."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    when, key = now - 10 * MINUTE, OperationKey("svc", "op")
+    await store.write_spans(tenant, [_span("svc", "op", when)])
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=1.0),
+    ])
+    await store.apply_retention(RetentionSettings(raw_days=days, log_days=days, minute_rollup_days=days))
+
+    series = (await store.sli_series(tenant, [key], now - HOUR, now, MINUTE, now=now))[key]
+    assert (series.resolution, series.step) == (MINUTE, MINUTE)
+    assert sum(bucket.total for bucket in series.buckets) == 1
+    points = await store.metric_series(tenant, "svc", "op", "m", now - HOUR, now, MINUTE, now=now)
+    assert [bucket.start for bucket in points] == [floor_to(when, MINUTE)]
+
+
 async def test_delete_tenant_removes_only_that_tenant(store):
     tenant_a, tenant_b, base = _tenant(), _tenant(), _base()
     span_a, span_b = _span("svc", "op", base), _span("svc", "op", base)

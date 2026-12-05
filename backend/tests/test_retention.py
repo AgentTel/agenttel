@@ -15,7 +15,11 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.telemetry_store import SpanRecord, kept_from
 from agenttel_server.platform import prometheus
 from agenttel_server.platform import retention as retention_module
-from agenttel_server.platform.retention import ControlPlaneRetention, retention_policy
+from agenttel_server.platform.retention import (
+    ControlPlaneRetention,
+    RetentionPassError,
+    retention_policy,
+)
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
 
@@ -350,6 +354,50 @@ async def test_a_pass_is_recorded_as_run_only_when_every_step_succeeded(setup_st
     started = time.time()
     await _full_pass(store)
     assert _pass_success() >= started
+
+
+class _Refusing:
+    """The database, where every DELETE from one table fails, as a lock timeout or a dropped connection would."""
+
+    def __init__(self, db, table: str) -> None:
+        self._db, self._table = db, table
+
+    async def execute(self, sql: str, params=None):
+        if sql.startswith(f"DELETE FROM {self._table} "):
+            raise ConnectionError("injected")
+        return await self._db.execute(sql, params)
+
+    def __getattr__(self, name: str):
+        return getattr(self._db, name)
+
+
+async def test_a_table_cleanup_cant_clean_stops_no_other_and_the_pass_is_not_recorded(setup_storage, core_only):
+    """Each control-plane table is cleaned whatever another did: health scores failing leaves the old
+    notifications and audit entries deleted, then cleanup raises naming health_scores, and a pass meeting
+    it isn't recorded as run."""
+    tenant_id = await _tenant()
+    note, score, audit = (
+        await _notification(tenant_id, 4000), await _health_score(tenant_id, 4000), await _audit(tenant_id, 4000),
+    )
+    await storage.db.commit()
+    db = _Refusing(storage.db, "health_scores")
+
+    with pytest.raises(RetentionPassError) as raised:
+        await retention_policy.cleanup(db, tenant_id=tenant_id)
+
+    assert raised.value.failed == ["health_scores"]
+    assert await _ids(tenant_id, "health_scores", "service_name") == {score}
+    assert note not in await _ids(tenant_id, "notification_history")
+    assert audit not in await _ids(tenant_id, "audit_entries")
+
+    last = _pass_success()
+    original = telemetry_store.backend
+    telemetry_store.set_backend(MemoryTelemetryStore())
+    try:
+        await retention_policy.run_pass(db)
+    finally:
+        telemetry_store.set_backend(original)
+    assert _pass_success() == last
 
 
 async def test_whatever_a_pass_raises_the_next_one_still_runs(monkeypatch):

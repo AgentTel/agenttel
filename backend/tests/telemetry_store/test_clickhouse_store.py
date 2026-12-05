@@ -893,6 +893,53 @@ async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_c
         await _drop_database(_clickhouse, store, database)
 
 
+async def test_a_run_that_cant_read_the_ttls_or_list_the_partitions_does_the_rest_and_raises(
+    _clickhouse, _pg_storage, monkeypatch,
+):
+    """The two reads a run makes fail on their own too. With op_latest's TTL unreadable, every expired
+    day is still dropped, and the run raises naming that TTL; with the partitions unlistable, op_latest's
+    TTL still follows the setting, and the run raises naming the list. A run that raises isn't recorded."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "reads")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    tables = ("logs", "metric_points", "spans")
+
+    async def write_day(when: datetime) -> None:
+        await store.write_spans(tenant, [_span("svc", "op", when)])
+        await store.write_metric_points(tenant, [_point(when, 1.0)])
+        await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log")])
+
+    async def unreadable() -> dict[str, int]:
+        raise TelemetryStoreUnavailableError("ClickHouse unavailable: injected")
+
+    try:
+        await write_day(now - timedelta(days=20))
+        monkeypatch.setattr(store, "_current_ttls", unreadable)  # a fresh store reads them at its first run
+        with pytest.raises(store_base.TelemetryRetentionError) as raised:
+            await store.apply_retention(RetentionSettings(raw_days=10, log_days=10))
+        assert raised.value.failed == ["op_latest TTL"]
+        assert await _days_on_disk(_clickhouse, database, tables) == dict.fromkeys(tables, set())
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 7  # as 0003 made it
+
+        monkeypatch.undo()
+        await write_day(now - timedelta(days=15))
+        rows = store._admin_rows
+
+        async def no_parts(sql: str, params: dict) -> list[tuple]:
+            if "system.parts" in sql:
+                raise TelemetryStoreUnavailableError("ClickHouse unavailable: injected")
+            return await rows(sql, params)
+
+        monkeypatch.setattr(store, "_admin_rows", no_parts)
+        with pytest.raises(store_base.TelemetryRetentionError) as raised:
+            await store.apply_retention(RetentionSettings(raw_days=10, log_days=10))
+        assert raised.value.failed == ["partition list"]
+        held = (now - timedelta(days=15)).strftime("%Y%m%d")
+        assert await _days_on_disk(_clickhouse, database, tables) == dict.fromkeys(tables, {held})
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 10
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
 async def test_a_worker_not_yet_connected_fails_its_run_and_other_roles_only_read(_pg_storage, monkeypatch):
     """Only the worker removes data, so an API or ingest store's run just reads with the new settings.
     A worker whose ClickHouse hasn't answered since it started (or whose reconnect hasn't yet) removes
