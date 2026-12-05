@@ -1,6 +1,7 @@
 """Budgets warm up for their first 24 hours of history.
 
-    history starts at the later of the store's start and the service's first sighting
+    history starts at the SLO's own first request, never before the store began: the point
+    its covered_from has, not its service's first sighting
     under 24 h ──▶ SloBudget.warming_up ──▶ shown, but no zone, budget warning or freeze
     burn alerts don't wait for it: a row fires once its own long window is held
 
@@ -25,6 +26,7 @@ from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import RetentionSettings
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos, warm_up_start
+from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to
 from tests.sli_traffic import OPERATION, write_traffic
 
 
@@ -80,13 +82,22 @@ async def test_no_data_is_never_warming_up(memory_telemetry_store):
     assert not budget.has_data and not budget.warming_up
 
 
-def test_history_starts_at_the_later_of_the_stores_start_and_the_service():
-    long_ago, recent = _ago(days=30), _ago(hours=3)
-    assert warm_up_start(recent, long_ago) == recent
-    assert warm_up_start(long_ago, recent) == recent
-    assert warm_up_start(recent, None) == recent
-    assert warm_up_start(None, recent) == recent
-    assert warm_up_start(None, None) is None
+def test_warm_up_starts_at_the_slos_own_first_request():
+    first, began, lookback = _ago(hours=3), _ago(days=30), _ago(days=90)
+    assert warm_up_start(first, began, lookback) == first  # its own first request, after the store began
+    assert warm_up_start(first, None, None) == first
+    switched = _ago(hours=5)  # an older key on a store that began 5 h ago: from the store's start
+    assert warm_up_start(_ago(days=40), switched, lookback) == floor_to(switched, MINUTE)
+    assert warm_up_start(None, began, lookback) is None  # nothing served, nothing to warm up
+
+
+def test_a_first_request_within_a_day_of_a_cut_isnt_one():
+    """Retention (or the lookback) cut the store's history: a first request in the day after the cut can't
+    be told from an older key's, so nothing warms up. A store that began after the cut has nothing older."""
+    first = _ago(hours=3)
+    assert warm_up_start(first, None, _ago(hours=20)) is None
+    assert warm_up_start(first, None, _ago(days=2)) == first
+    assert warm_up_start(first, _ago(hours=10), _ago(hours=20)) == first
 
 
 async def test_retention_doesnt_warm_a_long_lived_service_up(memory_telemetry_store):

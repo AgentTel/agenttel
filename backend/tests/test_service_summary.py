@@ -33,7 +33,7 @@ from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to
 from agenttel_server.platform.time_range import TimeRangeError, parse_time_range
-from tests.sli_traffic import OPERATION, save_slo, seed_operation, write_traffic
+from tests.sli_traffic import OPERATION, save_slo, seed_operation, write_history, write_traffic
 
 
 def _now() -> datetime:
@@ -406,6 +406,7 @@ async def test_each_slice_is_the_burn_in_it_and_no_slo_before_the_first_slo(clie
     start, end = _six_hours()
     service = await _service()
     await _slo(service, target=0.999, created_at=start + timedelta(hours=2))
+    await write_history(memory_telemetry_store, service)  # past warming up, which counts from its first request
     slice_ = timedelta(minutes=30)
 
     def mid(k: int) -> datetime:
@@ -437,6 +438,7 @@ async def test_a_slice_shows_the_worst_of_the_services_slos(client: AsyncClient,
     service = await _service()
     await _slo(service, target=0.99)
     await _slo(service, SloType.LATENCY, 200.0)
+    await write_history(memory_telemetry_store, service)  # past warming up, which counts from its first request
     at = [start + timedelta(minutes=30 * k + 15) for k in range(3)]
     await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, latency_ms=150.0, at=at[0])
     await write_traffic(memory_telemetry_store, service, OPERATION, requests=980, latency_ms=150.0, at=at[1])

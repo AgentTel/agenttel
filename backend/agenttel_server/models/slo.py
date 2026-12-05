@@ -259,8 +259,8 @@ class SloBudget(BaseModel):
     # (shorter retention, or a store started inside the window): the budget
     # covers this time to now, not the whole window. None: the whole window.
     covered_from: datetime | None = None
-    # True while the SLO has under 24 hours of history (from the latest of the store's start,
-    # the service's first sighting and the SLO's own first request, never retention): the
+    # True while the SLO has under 24 hours of its own history (from its key's first request,
+    # never before the store began: the point covered_from has; never retention): the
     # budget is measured and shown, but drives no zone changes, budget warnings or freezes.
     # Burn alerts don't wait for it: a row fires once its own long window is fully held.
     warming_up: bool = False

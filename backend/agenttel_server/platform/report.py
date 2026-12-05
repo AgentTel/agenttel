@@ -16,6 +16,8 @@
         R6 sli_last_bucket(lookback, now, 1 h) ▶ for SLOs counting what their operation serves (R4)
                                                and not shown serving in the last day by R2: the
                                                last hour served, whose end is last_served
+        R7 sli_first_request(SLO keys) ──────▶ each SLO's own start, which its warm-up counts from
+                                               (measure.warm_up_starts), as its budget's does
     At most REPORTS_AT_ONCE build at a time, as a long Report's reads are a real share of a small
     process's memory, and clients repeating them shouldn't stop the API. The rest wait their turn, up
     to REPORT_SLOT_WAIT, and then read as the store being unavailable: with a hung store each turn
@@ -23,13 +25,13 @@
     Every read is planned against one clock, the one the range was parsed with: a range ending now
     ends at the same now its 7-day windows are read back from, so they read whole minutes.
     A past range keeps an SLO that existed in it. One removed inside the range reads corrections,
-    edits and R1 to R4 again for each hour holding a removal, at most REMOVAL_READS_AT_ONCE at a
+    edits, R1 to R4 and R7 again for each hour holding a removal, at most REMOVAL_READS_AT_ONCE at a
     time, up to the last whole hour before the removal: R4 always reads whole hours, so every read
     stops at the same place, and nothing after the removal counts. Its telemetry is read; nothing
     is measured or saved.
 
     result ─▶ no_data: no requests in the measured span [max(from, covered_from), to)
-              warming_up: requests, and the history start is later than to − 24 h
+              warming_up: requests, and the SLO's own start (its first request) is later than to − 24 h
               met when sli ≥ objective (proposals.ratio_met), else missed
 
 A read writes nothing. Nothing here imports an agent.
@@ -69,12 +71,11 @@ from agenttel_server.models.slo import (
 from agenttel_server.models.telemetry_store import SliBucket, SliSeries, SliSet
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import (
-    _history_start,
     slo_slice_status,
     summaries_over,
 )
 from agenttel_server.platform.slo.definition import needs_latency
-from agenttel_server.platform.slo.measure import WARMUP
+from agenttel_server.platform.slo.measure import WARMUP, warm_up_starts
 from agenttel_server.platform.slo.proposals import ratio_met
 from agenttel_server.platform.slo.reads import (
     SloReading,
@@ -174,6 +175,7 @@ async def _build_report(time_range: TimeRange, *, now: datetime | None) -> Repor
                 service=by_name.get(slo.service_name),
                 last_seen=_last_seen(slo, by_name.get(slo.service_name), by_operation),
                 saved=None, bucket=None, last_hour=None, daily=None, reading=None, corrections=(), edits=(),
+                warm_start=None,
             ) for slo in counted]
         async with at_once:
             return await _slo_rows(
@@ -275,6 +277,7 @@ async def _slo_rows(
     daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY, now=now, with_p99=False)  # R3
     readings = await read_slos(tenant_id, slos, end, (), corrections=corrections, present=now)  # R4
     served = await _last_served(tenant_id, slos, readings, last_hours, now)  # R6
+    warm_starts = await warm_up_starts(tenant_id, list(slos), now)  # R7
 
     rows = []
     for slo in slos:
@@ -291,6 +294,7 @@ async def _slo_rows(
             reading=readings.get(slo.id),
             corrections=corrections_of.get(slo.id, []),
             edits=edits.get(slo.id, []),
+            warm_start=warm_starts.get(slo.id),
             served_hour=served.get(slo.id, ...),
         ))
     return rows
@@ -331,9 +335,11 @@ async def _slo_row(
     reading: SloReading | None,
     corrections: Sequence[CorrectionWindow],
     edits: Sequence[_Edit],
+    warm_start: datetime | None,
     served_hour: datetime | None | object = ...,
 ) -> ReportSlo:
-    """``served_hour``: R6's last hour served up to now, None when it found none, ``...`` when not read."""
+    """``warm_start``: R7's start of the SLO's warm-up, None when it has none. ``served_hour``: R6's last
+    hour served up to now, None when it found none, ``...`` when not read."""
     start, end = time_range.start, time_range.end
     is_latency = needs_latency([slo])
     window = slo_window(slo) or timedelta(0)
@@ -346,12 +352,8 @@ async def _slo_row(
     has_requests = ratio is not None
     p99 = bucket.latency_p99_ms if is_latency and not slo.unmeasurable_reason and bucket and bucket.total > 0 else None
 
-    # History start, as the status bar has it (service_summary._history_start), or later
-    # when the SLO's own traffic began later, as its budget has it.
-    history_start = _history_start(service or Service(name=slo.service_name))
-    if saved is not None and saved.warming_up_until is not None:
-        own_start = to_utc(saved.warming_up_until) - WARMUP
-        history_start = max(history_start, own_start) if history_start is not None else own_start
+    # Its warm-up starts where its budget's and its service's status bar's do: at its own start.
+    history_start = warm_start
     warm_until = history_start + WARMUP if history_start is not None else None
 
     result: SloResult
