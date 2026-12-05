@@ -197,7 +197,8 @@ class RetentionPolicy:
     async def run_pass(self, db) -> None:
         """One retention pass: control-plane tables per tenant, then telemetry, each whatever the
         other did. Recorded as run only when every step succeeded; a failed one is logged and tried
-        again at the next pass."""
+        again at the next pass. Never raises, as the derive and aggregate passes don't: the next pass
+        runs whatever this one met, since nothing else removes the data."""
         try:
             with prometheus.background_pass("retention"):
                 failed = await self._run_steps(db)
@@ -205,6 +206,8 @@ class RetentionPolicy:
                     raise RetentionPassError(failed)
         except RetentionPassError as exc:
             logger.error("Retention pass incomplete, tried again next pass: %s", exc)
+        except Exception:
+            logger.exception("Retention pass failed, tried again next pass")
 
     async def _run_steps(self, db) -> list[str]:
         """The pass's steps, each tried whatever another did; the ones that failed."""

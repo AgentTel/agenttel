@@ -1029,8 +1029,11 @@ class ClickHouseTelemetryStore(TelemetryStore):
         did; each failure is logged with its table and partition, and one TelemetryRetentionError
         names them all at the end."""
         self._retention = retention
-        if self._admin is None:
+        if not self._migrate:
             return  # only the worker removes data; other roles just read with the new horizon
+        # A worker whose ClickHouse hasn't answered since it started (or since a reconnect began) removes
+        # nothing: the run fails as unavailable, and the pass is tried again.
+        self._require(self._admin, "admin (worker role only)")
         now = datetime.now(timezone.utc)
         failed = await self._drop_expired_partitions(retention, now)
         failed += await self._apply_ttls(retention, now)

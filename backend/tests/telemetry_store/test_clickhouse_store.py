@@ -831,6 +831,10 @@ def _retention_pass_success() -> float:
     ) or 0.0
 
 
+def _store_errors(kind: str) -> float:
+    return REGISTRY.get_sample_value("agenttel_telemetry_store_errors_total", {"kind": kind}) or 0.0
+
+
 async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_clickhouse, _pg_storage, monkeypatch):
     """One DROP PARTITION failing, the first table's first day here, leaves every other expired day
     dropped and op_latest's TTL applied, and raises at the end naming it; the retention pass isn't then
@@ -884,6 +888,37 @@ async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_c
             telemetry_store.set_backend(original)
     finally:
         await _drop_database(_clickhouse, store, database)
+
+
+async def test_a_worker_not_yet_connected_fails_its_run_and_other_roles_only_read(_pg_storage, monkeypatch):
+    """Only the worker removes data, so an API or ingest store's run just reads with the new settings.
+    A worker whose ClickHouse hasn't answered since it started (or whose reconnect hasn't yet) removes
+    nothing: its run raises that the store is unavailable, counted as for any other call, and the
+    retention pass isn't recorded as run."""
+    now = datetime.now(timezone.utc)
+    nowhere = "http://127.0.0.1:9"  # never initialized here, so never asked
+    api = make_clickhouse_store(_pg_storage, nowhere, "unused", migrate=False)
+    await api.apply_retention(RetentionSettings(raw_days=3))
+    assert await api.span_retention_horizon(now=now) == now - timedelta(days=3)
+
+    worker = make_clickhouse_store(_pg_storage, nowhere, "unused", migrate=True)
+    monkeypatch.setattr(retention_policy, "_tenant_retention", None)
+    original = telemetry_store.backend
+    telemetry_store.set_backend(worker)
+    try:
+        unavailable = _store_errors("unavailable")
+        with pytest.raises(TelemetryStoreUnavailableError):
+            await telemetry_store.apply_retention(RetentionSettings(raw_days=3))
+        assert _store_errors("unavailable") == unavailable + 1
+        assert await worker.span_retention_horizon(now=now) == now - timedelta(days=3)  # reads follow it anyway
+
+        last = _retention_pass_success()
+        await retention_policy.run_pass(storage.db)
+        assert _retention_pass_success() == last
+    finally:
+        telemetry_store.set_backend(original)
+        await api.close()
+        await worker.close()
 
 
 # --- isolation: the mutation probe ------------------------------------------------

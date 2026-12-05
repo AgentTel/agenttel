@@ -13,6 +13,7 @@ from prometheus_client import REGISTRY
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.telemetry_store import SpanRecord
+from agenttel_server.platform import prometheus
 from agenttel_server.platform import retention as retention_module
 from agenttel_server.platform.retention import ControlPlaneRetention, retention_policy
 from agenttel_server.platform.telemetry_store import telemetry_store
@@ -338,6 +339,41 @@ async def test_a_pass_is_recorded_as_run_only_when_every_step_succeeded(setup_st
     started = time.time()
     await _full_pass(store)
     assert _pass_success() >= started
+
+
+async def test_whatever_a_pass_raises_the_next_one_still_runs(monkeypatch):
+    """A pass that fails on something other than a step, a bug say, or recording itself (an unwritable
+    PROMETHEUS_MULTIPROC_DIR), is logged and not recorded as run, and the scheduler carries on: with no TTL
+    on the partitioned ClickHouse tables, one that stopped would leave telemetry to grow until a restart."""
+    delays: list[float] = []
+    passes: list[int] = []
+
+    async def fake_sleep(seconds):
+        delays.append(seconds)
+        if len(delays) > 2:
+            raise asyncio.CancelledError
+
+    class _Unwritable:
+        def labels(self, *labels):
+            raise OSError("the metrics directory is read-only")
+
+    async def steps(db) -> list[str]:
+        passes.append(len(passes) + 1)
+        if len(passes) == 1:
+            raise RuntimeError("a bug, not a step that failed")
+        monkeypatch.setattr(prometheus, "PASS_LAST_SUCCESS", _Unwritable())  # the second can't record itself
+        return []
+
+    monkeypatch.setattr(retention_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(retention_policy, "_run_steps", steps)
+    last = _pass_success()
+
+    await retention_policy.run_periodic(None, interval_hours=24)
+
+    assert passes == [1, 2]
+    assert delays == [retention_module.FIRST_PASS_DELAY_SEC, 24 * 3600, 24 * 3600]
+    monkeypatch.undo()
+    assert _pass_success() == last
 
 
 async def test_a_plugin_sets_limits_per_tenant_and_a_failure_deletes_nothing(setup_storage, core_only):
