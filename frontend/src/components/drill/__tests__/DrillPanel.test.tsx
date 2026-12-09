@@ -8,6 +8,7 @@ import { toastDone } from '@/ui/toast'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { Toasts } from '@/ui/Toasts'
 import { OFF_FACE } from '@/ui/Button'
+import { RING_ATTRIBUTE } from '@/lib/focus'
 import { DrillPanel, createOwedFocus, focusBack, onMovingOn, type DrillPanelProps } from '../DrillPanel'
 
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
@@ -797,6 +798,22 @@ describe('DrillPanel, focus back on the chart as the close came', () => {
       await waitFor(() => expect(chart).toHaveFocus())
       expect(focus).toHaveBeenCalledTimes(1)
       expect(focus).toHaveBeenLastCalledWith({ focusVisible: ring })
+    },
+  )
+
+  // jsdom's focus() reads no focusVisible, as an engine that doesn't know it: there the ring a key's close asks for is
+  // takesFocus's attribute, which the chart's own ring rules match too, the way the chat gives focus back to the chart
+  it.each(ways.flatMap(([how, close, by, ring]) => [true, false].map(docked => [how, docked ? 'docked' : 'a sheet', docked, close, by, ring] as const)))(
+    '%s (%s), in an engine that reads no focusVisible: the chart carries the ring’s attribute as the close came',
+    async (_, __, docked, close, by, ring) => {
+      const user = userEvent.setup()
+      const { said, chart } = closing(docked)
+      if (!docked) await screen.findByRole('dialog')
+      expect(chart).not.toHaveAttribute(RING_ATTRIBUTE)
+      await close(user)
+      expect(said).toEqual([by])
+      await waitFor(() => expect(chart).toHaveFocus())
+      expect(chart.hasAttribute(RING_ATTRIBUTE)).toBe(ring)
     },
   )
 

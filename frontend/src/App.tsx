@@ -14,6 +14,7 @@ import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
 import { ChatPanelProvider } from './contexts/ChatPanelContext'
+import { CommandPaletteProvider } from './contexts/CommandPaletteContext'
 import { LLMStatusProvider } from './contexts/LLMStatusContext'
 import { FeedProvider } from './contexts/FeedContext'
 import { useDrillLink } from './hooks/useDrillLink'
@@ -117,6 +118,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
   return (
     <WriteAccessProvider readOnlyDemo={readOnlyDemo} role={user?.role ?? null} quickstartUrl={quickstartUrl}>
     <LLMStatusProvider>
+    <CommandPaletteProvider>
       <SidebarProvider>
         <PageTitleProvider>
           <FeedProvider>
@@ -124,8 +126,6 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
               {/* The first Tab stop: Skip to content. Under the phone drawer with the page it goes to */}
               <UnderDrawer data-print="hide"><SkipLink /></UnderDrawer>
               <CommandPalette />
-              {/* The chat panel and the page are under the phone drawer's overlay: inert while it's open */}
-              <UnderDrawer data-print="hide"><ChatPanelWrapper /></UnderDrawer>
               <TopBar />
               <Sidebar showLogout={showLogout} username={username} />
 
@@ -148,10 +148,15 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                 </ErrorBoundary>
               </main>
             </ContentArea>
+              {/* The chat panel comes after the page, for Tab and for a screen reader: restored open, not asked for,
+                  it's never the first stop. Like the page, it's under the phone drawer's overlay: inert while it's
+                  open, and drawn under the drawer (ChatPanel) */}
+              <UnderDrawer data-print="hide"><ChatPanelWrapper /></UnderDrawer>
             </div>
           </FeedProvider>
         </PageTitleProvider>
       </SidebarProvider>
+    </CommandPaletteProvider>
     </LLMStatusProvider>
     </WriteAccessProvider>
   )

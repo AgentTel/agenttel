@@ -29,6 +29,7 @@ import type {
 import { useTheme } from '@/contexts/ThemeContext'
 import { CHART_KEYS, bucketCount } from '@/lib/drillWords'
 import { echarts } from '@/lib/echarts-setup'
+import { FOCUS_VISIBLE } from '@/lib/focus'
 import { cn } from '@/lib/utils'
 import {
   IN_PROGRESS,
@@ -798,10 +799,13 @@ const LABEL_INSET_PX = 6
  */
 const MIN_BAND_PX = 6
 
-/** Whether the element has the focus a keyboard gives: a click focuses the chart too, without it. */
+/**
+ * Whether the element has the focus a keyboard gives: a click focuses the chart too, without it. Focus given back as by
+ * a key (takesFocus's ring) counts, in a browser that marks it by its attribute too.
+ */
 function keyboardFocus(el: HTMLElement): boolean {
   try {
-    return el.matches(':focus-visible')
+    return el.matches(FOCUS_VISIBLE)
   } catch {
     return true
   }

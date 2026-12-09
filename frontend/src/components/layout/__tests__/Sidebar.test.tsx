@@ -12,7 +12,10 @@ vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => dec
 vi.mock('../../../auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 // The chat panel's context, with the ref its chat button registers through
 const registerChatButton = vi.hoisted(() => vi.fn())
-vi.mock('../../../contexts/ChatPanelContext', () => ({ useChatPanel: () => ({ open: vi.fn(), registerChatButton }) }))
+vi.mock('../../../contexts/ChatPanelContext', () => ({
+  useChatPanel: () => ({ open: vi.fn(), registerChatButton }),
+  useGivesWayToChat: () => {},
+}))
 vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
 // The core build's places; an installed extension adds its own after SLOs
 vi.mock('@extensions', () => ({ extensions: { navItems: [] } }))
@@ -318,18 +321,22 @@ describe('Sidebar, md and up', () => {
 
   it('follows a resize across md either way, closed or open', async () => {
     const user = userEvent.setup()
-    const { aside, menu } = renderApp()
+    const { aside, menu, overlay } = renderApp()
     resize(false)
     expect(aside).toHaveAttribute('inert', '')
     resize(true)
     expect(aside).not.toHaveAttribute('inert')
-    // Opened below md, it stays open across md and back
+    // Opened below md, it closes as the window widens past md, where it's shown all the same, and is closed back below
     resize(false)
     await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
     resize(true)
     expect(aside).not.toHaveAttribute('inert')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(overlay()).toBeNull()
     resize(false)
-    expect(aside).not.toHaveAttribute('inert')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('sends focus in it to the menu button when the window narrows below md', () => {
