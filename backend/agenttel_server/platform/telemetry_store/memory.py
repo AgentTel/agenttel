@@ -34,6 +34,7 @@ from agenttel_server.models.telemetry_store import (
     StoreHealth,
     TraceQuery,
     TraceSummary,
+    kept_from,
 )
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
@@ -588,15 +589,17 @@ class MemoryTelemetryStore(TelemetryStore):
     async def apply_retention(self, retention: RetentionSettings) -> None:
         self._check()
         now = to_utc(self._now())
-        raw_cutoff = now - timedelta(days=retention.raw_days)
-        self._horizon = max(self._horizon or raw_cutoff, raw_cutoff)
-        log_cutoff = now - timedelta(days=retention.log_days)
-        for tenant_id, spans in self._spans.items():
-            self._spans[tenant_id] = [s for s in spans if to_utc(s.end_time) >= raw_cutoff]
-        for tenant_id, logs in self._logs.items():
-            self._logs[tenant_id] = [r for r in logs if to_utc(r.timestamp) >= log_cutoff]
-        for tenant_id, points in self._points.items():
-            self._points[tenant_id] = [p for p in points if to_utc(p.timestamp) >= raw_cutoff]
+        raw_cutoff = kept_from(retention.raw_days, now)  # None: kept forever
+        if raw_cutoff is not None:
+            self._horizon = max(self._horizon or raw_cutoff, raw_cutoff)
+            for tenant_id, spans in self._spans.items():
+                self._spans[tenant_id] = [s for s in spans if to_utc(s.end_time) >= raw_cutoff]
+            for tenant_id, points in self._points.items():
+                self._points[tenant_id] = [p for p in points if to_utc(p.timestamp) >= raw_cutoff]
+        log_cutoff = kept_from(retention.log_days, now)
+        if log_cutoff is not None:
+            for tenant_id, logs in self._logs.items():
+                self._logs[tenant_id] = [r for r in logs if to_utc(r.timestamp) >= log_cutoff]
 
     async def delete_tenant(self, tenant_id: str) -> None:
         self._check()

@@ -282,7 +282,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(
-    title="AgentTel Platform API",
+    title="AgentTel API",
     description=(
         "AI-powered observability platform with autonomous agents for service "
         "reliability management. Provides service discovery, SLO tracking, "

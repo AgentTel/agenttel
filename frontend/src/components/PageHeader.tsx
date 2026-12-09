@@ -1,6 +1,7 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight, ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { PageHeading } from '@/ui/PageHeading'
 
 interface BreadcrumbItem {
   label: string
@@ -48,7 +49,7 @@ export function PageHeader({ title, subtitle, actions, breadcrumbs }: PageHeader
       )}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold text-[var(--color-text-primary)]">{title}</h1>
+          <PageHeading text={title} className="text-2xl font-semibold text-[var(--color-text-primary)]" />
           {subtitle && <p className="text-sm text-[var(--color-text-secondary)] mt-1">{subtitle}</p>}
         </div>
         {actions && <div className="flex gap-2">{actions}</div>}

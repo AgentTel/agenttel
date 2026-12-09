@@ -9,6 +9,7 @@ import { useAuth } from './auth/useAuth'
 import { SidebarProvider, Sidebar, TopBar, UnderDrawer, useSidebar, PageTitleProvider } from './components/layout'
 import { DockProvider, useDockedWidth } from './components/layout/DockContext'
 import { PageScroll } from './components/layout/PageScroll'
+import { MAIN_CONTENT_ID, SkipLink } from './components/layout/SkipLink'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
@@ -120,6 +121,8 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
         <PageTitleProvider>
           <FeedProvider>
             <div className="min-h-screen bg-[var(--color-bg-primary)]">
+              {/* The first Tab stop: Skip to content. Under the phone drawer with the page it goes to */}
+              <UnderDrawer data-print="hide"><SkipLink /></UnderDrawer>
               <CommandPalette />
               {/* The chat panel and the page are under the phone drawer's overlay: inert while it's open */}
               <UnderDrawer data-print="hide"><ChatPanelWrapper /></UnderDrawer>
@@ -127,7 +130,8 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
               <Sidebar showLogout={showLogout} username={username} />
 
               <ContentArea>
-              <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+              {/* Focus comes here from Skip to content only while the page has no heading: no ring on the whole page */}
+              <main id={MAIN_CONTENT_ID} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 focus:outline-none">
                 {readOnlyDemo && <DemoBanner quickstartUrl={quickstartUrl ?? DEFAULT_QUICKSTART_URL} />}
                 <ErrorBoundary>
                   <Suspense fallback={<PageLoader />}>

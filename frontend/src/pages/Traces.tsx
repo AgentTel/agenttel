@@ -30,7 +30,7 @@ const ROWS_PER_PAGE = 30
 /** Tailwind's sm: from there up All Traces is a table; below it each trace is a stacked row. */
 const SM_UP = '(min-width: 640px)'
 
-/** Raw spans are kept 7 days and the server looks up no more than that, so no longer choices. */
+/** The server looks up at most 7 days at a time, so no longer choices. */
 const TRACE_PRESETS: PagePreset[] = ['now-15m', 'now-1h', 'now-6h', 'now-24h', 'now-7d'].map(from => pagePreset(from))
 
 export function Traces() {

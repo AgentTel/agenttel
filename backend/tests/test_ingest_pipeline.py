@@ -487,6 +487,22 @@ async def test_old_metric_points_are_reported_as_partial_success(client: AsyncCl
     assert body["partialSuccess"]["rejectedDataPoints"] == 1
 
 
+@pytest.mark.parametrize("days", [0, 1])
+async def test_zero_days_takes_in_telemetry_of_any_age_and_one_day_drops_older(client: AsyncClient, monkeypatch, days):
+    """A retention setting of 0 keeps what it covers forever, so ingest takes in spans, logs and metric
+    points of any age; at 1 day, what's older is reported as partial success."""
+    for setting in ("retention_raw_days", "retention_event_days"):
+        monkeypatch.setattr(settings, setting, days)
+    service, old = _service(), timedelta(days=40)
+    spans = await client.post("/api/ingest/spans", json={"spans": [
+        {**_span(service), "end_time": (datetime.now(timezone.utc) - old).isoformat()},
+    ]})
+    logs = await client.post("/v1/logs", json=_logs_payload(service, _log("old", age=old)))
+    points = await client.post("/v1/metrics", json=_metrics_payload(service, "m", 1.0, age=old))
+    rejected = 0 if days == 0 else 1
+    assert [response.json()["data"]["rejected"] for response in (spans, logs, points)] == [rejected] * 3
+
+
 async def test_derive_leaves_server_computed_values_to_the_aggregator(isolated_test_tenant, monkeypatch):
     from agenttel_server.models.telemetry_store import MetricPoint
 

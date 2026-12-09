@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { SIGNUP_FAILED } from '../auth/AuthContext'
 import { useAuth } from '../auth/useAuth'
+import { useDocumentTitle } from '../lib/pageTitle'
 
 // Full name and Team name: the server wants at least 2 of each, spaces included
 const MIN_NAME_LENGTH = 2
@@ -38,6 +39,8 @@ function isValidEmail(email: string): boolean {
 
 export function Signup() {
   const { signupEnabled } = useAuth()
+  // The same title open or closed, as the sign-in page's is "Sign in · AgentTel"
+  useDocumentTitle('Sign up')
   return signupEnabled ? <SignupForm /> : <SignupClosed />
 }
 
