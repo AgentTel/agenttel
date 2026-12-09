@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { Command } from 'cmdk'
 import * as Dialog from '@radix-ui/react-dialog'
 import { useNavigate } from 'react-router-dom'
@@ -16,6 +16,9 @@ import { api } from '../api/client'
 import type { ServiceInfo, SloInfo } from '../api/client'
 import { useRecentPages } from '../hooks/useRecentPages'
 import { useChatPanel } from '../contexts/ChatPanelContext'
+import { useCommandPalette } from '../contexts/CommandPaletteContext'
+import { takesFocus } from '../lib/focus'
+import { useLastInputWasKey } from '../hooks/useLastInputWasKey'
 
 interface PageItem {
   label: string
@@ -149,7 +152,7 @@ function ExtensionSearchResults({
 export function CommandPalette() {
   const pages = useMemo(allPages, [])
   const agentPages = useMemo(agentPageItems, [])
-  const [open, setOpen] = useState(false)
+  const { isOpen: open, opener, close, toggle } = useCommandPalette()
   const [query, setQuery] = useState('')
   const navigate = useNavigate()
   const chatPanel = useChatPanel()
@@ -232,9 +235,9 @@ export function CommandPalette() {
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
       e.preventDefault()
-      setOpen(prev => !prev)
+      toggle()
     }
-  }, [])
+  }, [toggle])
 
   useEffect(() => {
     document.addEventListener('keydown', handleKeyDown)
@@ -246,16 +249,57 @@ export function CommandPalette() {
     if (!open) setQuery('')
   }, [open])
 
-  const go = (path: string) => {
-    navigate(path)
-    setOpen(false)
+  // Closed without running an action (Escape, a click outside it, Ctrl+K again), it gives focus back to what opened it,
+  // as a dialog does (WAI-ARIA APG, the dialog pattern): the control that opened it when that says so (the top bar's
+  // Search, as the sidebar's Ask Agent does for the chat: a click focuses no button in Safari, or in Firefox on macOS,
+  // so as it opens focus can be on the page's body, or still where it was), and otherwise what had focus as it opened
+  // (the chat's question box, a control on the page, where Ctrl+K was pressed); when that's still on the page and
+  // takes focus, not inert. Otherwise focus stays on the page's body, where it falls. Given back, it shows its ring
+  // when the close came from a key (Escape, Ctrl+K again) and none when it came from a pointer (a click or a tap
+  // outside it), as the chat's closes do, both through takesFocus; a field a person types into (the chat's question
+  // box) shows its own either way, as browsers always draw it there. Left to the browser, the ring was missing after
+  // some key closes (in Firefox, back to the top bar's Search clicked or to the drill's heading) and shown after some
+  // clicks outside it (in every engine). And it scrolls nothing to bring it into view (preventScroll), as a dialog
+  // element gives focus back (HTML's dialog close steps): no one can scroll the page under the palette, a modal one, so
+  // its way back is where it was, the chat's question box in view. An action run places focus itself (the chat its
+  // question box, a page its own), so then the palette leaves it be.
+  const returnTo = useRef<Element | null>(null)
+  const acted = useRef(false)
+  const lastInputKey = useLastInputWasKey()
+  const runAction = (run: () => void) => {
+    acted.current = true
+    run()
+    close()
   }
 
+  const go = (path: string) => runAction(() => navigate(path))
+
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root
+      open={open}
+      // With no trigger, Radix only ever closes it (Escape, a click outside it)
+      onOpenChange={next => {
+        if (!next) close()
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 z-[400] data-[state=open]:animate-fade-in" />
-        <Dialog.Content className="fixed left-1/2 top-[20%] -translate-x-1/2 z-[401] w-[calc(100%-2rem)] max-w-lg bg-[var(--color-card-bg,#ffffff)] rounded-xl shadow-2xl overflow-hidden focus:outline-none data-[state=open]:animate-scale-in">
+        <Dialog.Content
+          // Just before focus moves into it: its way back is the control that opened it when that said so, and
+          // otherwise what has focus, which is what had it as it opened
+          onOpenAutoFocus={() => {
+            returnTo.current = opener ?? document.activeElement
+            acted.current = false
+          }}
+          onCloseAutoFocus={e => {
+            // Radix's own gives focus to a trigger, and the palette has none
+            e.preventDefault()
+            const back = returnTo.current
+            returnTo.current = null
+            if (!acted.current && back instanceof HTMLElement && back !== document.body) takesFocus(back, lastInputKey.current, { preventScroll: true })
+          }}
+          className="fixed left-1/2 top-[20%] -translate-x-1/2 z-[401] w-[calc(100%-2rem)] max-w-lg bg-[var(--color-card-bg,#ffffff)] rounded-xl shadow-2xl overflow-hidden focus:outline-none data-[state=open]:animate-scale-in"
+        >
           <Command className="flex flex-col" loop>
             <div className="flex items-center gap-2 px-4 border-b border-surface-200">
               <Search className="w-4 h-4 text-surface-400 shrink-0" />
@@ -312,10 +356,7 @@ export function CommandPalette() {
               <Command.Group heading="Actions" className="mb-1">
                 <Command.Item
                   value="Open Chat"
-                  onSelect={() => {
-                    chatPanel.open({ page: 'command-palette' })
-                    setOpen(false)
-                  }}
+                  onSelect={() => runAction(() => chatPanel.open({ page: 'command-palette' }))}
                   className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-surface-700 cursor-pointer data-[selected=true]:bg-primary-50 dark:data-[selected=true]:bg-primary-900/30 data-[selected=true]:text-primary-700 dark:data-[selected=true]:text-primary-300"
                 >
                   <span className="text-surface-400"><MessageSquare className="w-4 h-4" /></span>

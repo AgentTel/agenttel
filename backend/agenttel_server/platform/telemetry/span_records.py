@@ -33,7 +33,7 @@ from typing import Any
 from ulid import ULID
 
 from agenttel_server.models.attribute_registry import ATTRIBUTE_TYPES
-from agenttel_server.models.telemetry_store import SpanRecord
+from agenttel_server.models.telemetry_store import SpanRecord, kept_from
 from agenttel_server.platform.telemetry.errors import otel_status_code, span_is_error
 
 MAX_ATTRIBUTES = 128
@@ -256,13 +256,13 @@ def build_span_records(
 ) -> BuildResult:
     """Apply every rule to a request's flat spans. Spans without a service or name are skipped."""
     result = BuildResult()
-    oldest = now - timedelta(days=raw_retention_days)
+    oldest = kept_from(raw_retention_days, now)  # None: kept forever
     for span in spans:
         service = str(span.get("service_name") or "")
         if not service or not span.get("operation_name"):
             continue
         start, end = span_times(span, now)
-        if end < oldest:
+        if oldest is not None and end < oldest:
             result.rejected += 1
             continue
         raw_attributes = span.get("attributes")

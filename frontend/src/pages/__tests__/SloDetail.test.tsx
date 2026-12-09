@@ -2,10 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, ResponseError, type BurnWindow, type CorrectionWindowInfo, type SloAgentInsights, type SloBudgetInfo, type SloInfo, type SloPreview, type SloRules, type SloSeries, type StatusHistoryResponse, type TargetRecommendation } from '@/api/client'
+import { TimeRangeProvider } from '@/contexts/TimeRangeContext'
 import { formatAt, formatAtSpan } from '@/lib/format'
+import { rangeLabel, toParam } from '@/lib/time-range'
 import { WriteAccessProvider } from '@/ui'
+import { TimeControl } from '@/ui/TimeControl'
 
 // The SLO page: the answer row from the API's status, the status bar and
 // charts over the top bar's range, and Modify target in the SLO's own unit.
@@ -386,6 +389,209 @@ describe('SLO page', () => {
     renderPage()
     expect(screen.getByText('Last 24 hours')).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Answer' })).getByText('At risk')).toBeInTheDocument()
+  })
+
+  // UX (the approved design, #446): with no range picked for the page, an SLO with less history than Last 24 hours
+  // opens on the shortest preset that holds all of it: Last 1 hour, Last 6 hours, then Last 24 hours. Its history is
+  // its budget's covered_from to now. A picked range always stays: the time control's, a link's, the drill-down's
+  describe('the range it opens on', () => {
+    const MIN = 60_000
+    // The clock stands still at NOW, so a history of exactly 1 h is exactly that
+    beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: NOW }))
+    afterEach(() => vi.useRealTimers())
+
+    /** An SLO whose history began `held` ms before NOW, warming up as one under a day old does. */
+    const newSlo = (held: number, over: Partial<NonNullable<SloBudgetInfo['budget']>> = {}, slo: SloInfo = checkout) =>
+      withBudget({
+        budget_remaining: 0.96,
+        burn_rate: 0.09,
+        sli: 0.9975,
+        status: 'warming_up',
+        status_reason: 'warming_up',
+        warming_up: true,
+        warming_up_until: new Date(NOW - held + 24 * H).toISOString(),
+        covered_from: new Date(NOW - held).toISOString(),
+        ...over,
+      }, slo)
+    const warmedUp = { status: 'healthy', status_reason: 'within_target', warming_up: false, warming_up_until: null } as const
+    /** Every range the page has read its status over, from its first draw on: the ones it drew. */
+    const ranges = () => new Set(historyRange.mock.calls.map(([r]) => (r as { from: string }).from))
+    const statusHeading = () => screen.getByRole('heading', { name: /^Status · / })
+
+    it.each([
+      ['22 minutes', 22 * MIN, 'now-1h', 'Last 1 hour'],
+      ['exactly 1 hour', H, 'now-1h', 'Last 1 hour'],
+      ['just over 1 hour', H + 1000, 'now-6h', 'Last 6 hours'],
+      ['exactly 6 hours', 6 * H, 'now-6h', 'Last 6 hours'],
+      ['just over 6 hours', 6 * H + 1000, 'now-24h', 'Last 24 hours'],
+      ['just under 24 hours', 24 * H - 1000, 'now-24h', 'Last 24 hours'],
+    ])('with %s of history, opens on the shortest preset that holds it all', (_, held, from, label) => {
+      newSlo(held)
+      renderPage()
+      expect(screen.getByText(label)).toBeInTheDocument()
+      expect(statusHeading()).toHaveTextContent(`Status · ${label}`)
+      // From its first draw: never drawn at Last 24 hours, then moved
+      expect(ranges()).toEqual(new Set([from]))
+      expect(screen.getByTestId('search')).toBeEmptyDOMElement()
+    })
+
+    it.each([
+      ['still warming up', {}, 'now-24h', 'Last 24 hours'],
+      ['warmed up', warmedUp, 'now-30d', 'Last 30 days'],
+    ])('with exactly 24 hours of history, %s, opens as an older SLO does', (_, over, from, label) => {
+      newSlo(24 * H, over)
+      renderPage()
+      expect(screen.getByText(label)).toBeInTheDocument()
+      expect(ranges()).toEqual(new Set([from]))
+    })
+
+    it('goes by its history, not by whether it is warming up', () => {
+      newSlo(3 * H, warmedUp)
+      renderPage()
+      expect(screen.getByText('Last 6 hours')).toBeInTheDocument()
+      expect(ranges()).toEqual(new Set(['now-6h']))
+    })
+
+    // Its warm-up isn't timed from where its data starts: on a store that holds under a day, it starts at the later of
+    // its service's first sighting and the store's start, which can be hours before its own first request. The range
+    // holds its data, from covered_from, whichever of the two starts first
+    it.each([
+      ['its warm-up began hours before its data', 40 * MIN, NOW + 19 * H, 'now-1h', 'Last 1 hour'],
+      ['its warm-up began after its data', 5 * H, NOW + 23 * H + 30 * MIN, 'now-6h', 'Last 6 hours'],
+    ])('goes by where its data starts, not by its warm-up: %s', (_, held, until, from, label) => {
+      newSlo(held, { warming_up_until: new Date(until).toISOString() })
+      renderPage()
+      expect(screen.getByText(label)).toBeInTheDocument()
+      expect(statusHeading()).toHaveTextContent(`Status · ${label}`)
+      expect(ranges()).toEqual(new Set([from]))
+    })
+
+    /** The page under the top bar's time control, with the browser's Back and Forward, and a way to another SLO's page. */
+    function renderWithTimeControl(entries: string[] = ['/slos/slo-1']) {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      function Steps() {
+        const navigate = useNavigate()
+        return (
+          <>
+            <button type="button" onClick={() => navigate(-1)}>Browser back</button>
+            <button type="button" onClick={() => navigate(1)}>Browser forward</button>
+            <button type="button" onClick={() => navigate('/slos/slo-2')}>Another SLO</button>
+          </>
+        )
+      }
+      const tree = () => (
+        <QueryClientProvider client={client}>
+          <WriteAccessProvider readOnlyDemo={false} role="operator">
+            <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
+              <TimeRangeProvider>
+                <TimeControl />
+                <Steps />
+                <Routes>
+                  <Route path="/slos/:sloId" element={<><SloDetail /><Where /></>} />
+                </Routes>
+              </TimeRangeProvider>
+            </MemoryRouter>
+          </WriteAccessProvider>
+        </QueryClientProvider>
+      )
+      const rendered = render(tree())
+      // The budget read again (its 30 s refetch): the page draws again with the clock as it is then
+      return { ...rendered, readAgain: () => rendered.rerender(tree()) }
+    }
+    const control = () => screen.getByRole('button', { name: /^Time range: / })
+    // Clicks fired, not a user's whole pointer sequence: these draw the page many times, and must stay quick on a busy machine
+    const back = () => fireEvent.click(screen.getByRole('button', { name: 'Browser back' }))
+    const forward = () => fireEvent.click(screen.getByRole('button', { name: 'Browser forward' }))
+    const pick = (preset: string) => {
+      fireEvent.click(control())
+      fireEvent.click(within(screen.getByRole('group', { name: 'Presets' })).getByRole('button', { name: preset }))
+    }
+
+    it('keeps the range it opened on while the page is open, as its history grows past it', () => {
+      newSlo(50 * MIN)
+      const { readAgain } = renderWithTimeControl()
+      expect(control()).toHaveAccessibleName('Time range: Last 1 hour, live')
+      // 20 minutes on, the budget read again: 70 minutes of history, and the page stays where it opened
+      vi.setSystemTime(NOW + 20 * MIN)
+      readAgain()
+      expect(control()).toHaveAccessibleName('Time range: Last 1 hour, live')
+      expect(statusHeading()).toHaveTextContent('Status · Last 1 hour')
+      expect(ranges()).toEqual(new Set(['now-1h']))
+      expect(screen.getByTestId('search')).toBeEmptyDOMElement()
+    })
+
+    // The page stays as the route moves from one SLO to another (the command palette, Create SLO): what it opened on
+    // was the first SLO's, and the next one opens on the range that holds its own history
+    it.each([
+      ['its budget read after the move', true],
+      ['its budget already read', false],
+    ])('opens another new SLO it moves to on the range that holds that one’s history (%s)', (_, loads) => {
+      const cart: SloInfo = { ...checkout, id: 'slo-2', name: 'cart-availability', service_name: 'cart', operation_name: 'POST /cart' }
+      newSlo(40 * MIN)
+      const { readAgain } = renderWithTimeControl()
+      expect(control()).toHaveAccessibleName('Time range: Last 1 hour, live')
+
+      historyRange.mockClear()
+      if (loads) budgetResult = { isLoading: true, isError: false, refetch: vi.fn() }
+      else newSlo(3 * H, {}, cart)
+      fireEvent.click(screen.getByRole('button', { name: 'Another SLO' }))
+      if (loads) {
+        newSlo(3 * H, {}, cart)
+        readAgain()
+      }
+      expect(control()).toHaveAccessibleName('Time range: Last 6 hours, live')
+      expect(statusHeading()).toHaveTextContent('Status · Last 6 hours')
+      // From its first draw: never drawn at the first SLO's range, or another, then moved
+      expect(ranges()).toEqual(new Set(['now-6h']))
+      expect(screen.getByTestId('search')).toBeEmptyDOMElement()
+    })
+
+    it('keeps a range picked in the time control, and Back and Forward keep each entry’s', () => {
+      newSlo(40 * MIN)
+      renderWithTimeControl()
+      expect(control()).toHaveAccessibleName('Time range: Last 1 hour, live')
+
+      pick('Last 24 hours')
+      expect(screen.getByTestId('search')).toHaveTextContent('?from=now-24h&to=now')
+      expect(control()).toHaveAccessibleName('Time range: Last 24 hours, live')
+      expect(statusHeading()).toHaveTextContent('Status · Last 24 hours')
+
+      // Back: the page as it opened, on the range it opened on; Forward: the picked one again
+      back()
+      expect(screen.getByTestId('search')).toBeEmptyDOMElement()
+      expect(control()).toHaveAccessibleName('Time range: Last 1 hour, live')
+      expect(statusHeading()).toHaveTextContent('Status · Last 1 hour')
+      forward()
+      expect(control()).toHaveAccessibleName('Time range: Last 24 hours, live')
+    })
+
+    it('takes the range it opened on, picked in the time control, as a pick: in the URL, it stays', () => {
+      newSlo(40 * MIN)
+      const { readAgain } = renderWithTimeControl()
+      pick('Last 1 hour')
+      expect(screen.getByTestId('search')).toHaveTextContent('?from=now-1h&to=now')
+      // Hours on, the budget read again: 3 h 40 min of history no longer fits in it, and it stays
+      vi.setSystemTime(NOW + 3 * H)
+      readAgain()
+      expect(control()).toHaveAccessibleName('Time range: Last 1 hour, live')
+      expect(screen.getByTestId('search')).toHaveTextContent('?from=now-1h&to=now')
+    })
+
+    it.each([
+      ['a preset', { from: 'now-7d', to: 'now' }],
+      ['a fixed range', { from: toParam(new Date(NOW - 3 * H)), to: toParam(new Date(NOW - 2 * H)) }],
+    ])('keeps the range a link carries (%s), and Back to the page with none opens on the range that holds its history', (_, link) => {
+      newSlo(40 * MIN)
+      renderWithTimeControl(['/slos/slo-1', `/slos/slo-1?${new URLSearchParams(link)}`])
+      const linked = `Status · ${rangeLabel(link.from, link.to, new Date(NOW))}`
+      expect(statusHeading()).toHaveTextContent(linked)
+      expect(ranges()).toEqual(new Set([link.from]))
+      back()
+      expect(statusHeading()).toHaveTextContent('Status · Last 1 hour')
+      forward()
+      expect(statusHeading()).toHaveTextContent(linked)
+      expect(screen.getByTestId('search')).toHaveTextContent(`?${new URLSearchParams(link)}`)
+    })
   })
 
   it('says Out of date, and from when, never Not measured', () => {

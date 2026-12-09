@@ -21,6 +21,7 @@ from agenttel_server.platform.llm.base import (
     LLMResponse,
     scrub_llm_error,
 )
+from agenttel_server.platform.llm.killswitch import LLMDisabledError
 
 logger = logging.getLogger(__name__)
 
@@ -245,11 +246,11 @@ class ResilientLLMProvider(LLMProvider):
         # Killswitch check — instant fail if LLM is disabled (no retries,
         # no timeouts, no circuit breaker probes).  Agents' existing
         # try/except blocks catch this and fall back to heuristics.
-        from agenttel_server.platform.llm.killswitch import LLMDisabledError, get_killswitch
+        from agenttel_server.platform.llm.killswitch import get_killswitch
 
         ks = get_killswitch()
         if ks.is_disabled:
-            raise LLMDisabledError(ks.reason)
+            raise LLMDisabledError(ks.reason, reason_code=ks.reason_code)
 
         # If the killswitch just cleared (cooldown probe), also reset the
         # circuit breaker so the probe call actually reaches the provider.
@@ -485,7 +486,8 @@ def classify_llm_error(exc: BaseException | None) -> tuple[str, str]:
     ``unreachable`` (connection errors), ``timeout``, and ``other``. The
     sentence is what users see; the exception's own text never leaves the log.
     Works on any SDK's errors without importing one: it reads the status code
-    the way ``_is_auth_error`` does, and follows wrapped causes.
+    the way ``_is_auth_error`` does, and follows wrapped causes. A call refused while the killswitch
+    pauses calls has the reason it paused for.
     """
     reason = LlmFailureReason.OTHER
     seen: set[int] = set()
@@ -500,6 +502,11 @@ def classify_llm_error(exc: BaseException | None) -> tuple[str, str]:
 
 
 def _classify_one(exc: BaseException) -> LlmFailureReason:
+    if isinstance(exc, LLMDisabledError) and exc.reason_code:
+        try:
+            return LlmFailureReason(exc.reason_code)
+        except ValueError:
+            return LlmFailureReason.OTHER
     text = _error_text(exc)
     status = _status_code(exc, text)
     if status in (401, 403):

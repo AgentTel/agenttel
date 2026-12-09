@@ -4,6 +4,7 @@ import { StatusBadge } from './StatusBadge'
 import { formatMs, formatTimestampFull } from '../lib/format'
 import { spanIsError } from '../lib/spans'
 import { copyWithToast } from '../lib/clipboard'
+import { useRightPanel } from '../contexts/ChatPanelContext'
 
 // --- Types ---
 
@@ -46,21 +47,39 @@ export interface SpanDetail {
 export interface SpanDetailPanelProps {
   span: SpanDetail | null
   onClose: () => void
+  /**
+   * What the chat opening does to it, when that isn't onClose: the two share the window's right edge, one open at a
+   * time (useRightPanel). The trace page closes it and leaves the span selected.
+   */
+  onGiveWay?: () => void
+  /** Its way back, where the chat that opened in its place sends focus as it closes (the selected span's row). */
+  returnFocus?: () => HTMLElement | null
   traceStartTime?: string
   className?: string
 }
 
 // --- Main component ---
 
-export function SpanDetailPanel({
+export function SpanDetailPanel(props: SpanDetailPanelProps) {
+  // Kept from one span to the next, and as it closes and opens again
+  const [showJson, setShowJson] = useState(false)
+  return props.span ? <OpenSpanPanel {...props} span={props.span} showJson={showJson} onShowJson={setShowJson} /> : null
+}
+
+/**
+ * The panel with a span in it, on the window's right edge, where the chat opens: the two are never open together.
+ * Opening it closes the chat, and the chat opening closes it (useRightPanel).
+ */
+function OpenSpanPanel({
   span,
   onClose,
-  traceStartTime: _traceStartTime,
+  onGiveWay,
+  returnFocus,
   className = '',
-}: SpanDetailPanelProps) {
-  const [showJson, setShowJson] = useState(false)
-
-  if (!span) return null
+  showJson,
+  onShowJson,
+}: SpanDetailPanelProps & { span: SpanDetail; showJson: boolean; onShowJson: (shown: boolean) => void }) {
+  useRightPanel(onGiveWay ?? onClose, true, returnFocus)
 
   const isError = spanIsError(span)
   const selfTime = span.self_time_ms
@@ -180,7 +199,7 @@ export function SpanDetailPanel({
           <Copy className="w-3 h-3" /> Copy Span ID
         </button>
         <button
-          onClick={() => setShowJson(!showJson)}
+          onClick={() => onShowJson(!showJson)}
           className="text-xs text-surface-600 hover:text-surface-800 transition-colors"
         >
           {showJson ? 'Hide JSON' : 'View as JSON'}

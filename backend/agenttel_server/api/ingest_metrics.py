@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 
@@ -24,7 +24,7 @@ from agenttel_server.models.otlp import (
     OtlpResource,
     OtlpResourceMetrics,
 )
-from agenttel_server.models.telemetry_store import MetricPoint
+from agenttel_server.models.telemetry_store import MetricPoint, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.metrics import normalize_metric_name
@@ -271,12 +271,12 @@ def _metric_points(
     rows: list[tuple[str, str, str, float, str]], now: datetime,
 ) -> tuple[list[MetricPoint], int]:
     """Rows as metric points, and how many were older than the raw retention."""
-    oldest = now - timedelta(days=settings.retention_raw_days)
+    oldest = kept_from(settings.retention_raw_days, now)  # None: kept forever
     points: list[MetricPoint] = []
     rejected = 0
     for service_name, operation_name, metric_name, value, ts in rows:
         when = datetime.fromisoformat(ts)
-        if when < oldest:
+        if oldest is not None and when < oldest:
             rejected += 1
             continue
         points.append(MetricPoint(

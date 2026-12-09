@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
 import { lengthWords } from '@/lib/drillWords'
+import { takesFocus } from '@/lib/focus'
 import {
   AlignedTimeCharts,
   TimeChart,
@@ -1296,6 +1297,28 @@ describe('picking a bucket or a range', () => {
     // Leaving the chart puts the tooltip away
     act(() => chart.blur())
     expect(charts.actions.at(-1)).toEqual({ type: 'hideTip' })
+  })
+
+  // jsdom's :focus-visible matches any focus; these give it a browser's rule for focus after a click: never
+  it("focus given back as by a key, where the browser marks it by takesFocus's attribute, reads out the bucket as a keyboard's does", () => {
+    const realMatches = Element.prototype.matches
+    const matches = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selectors: string) {
+      return realMatches.call(this, selectors.replace(/:focus-visible/g, ':not(*)'))
+    })
+    try {
+      const { chart, live } = renderChart()
+      // A click's focus: no bucket read out
+      act(() => chart.focus())
+      expect(live()?.textContent).toBe('')
+      act(() => chart.blur())
+      act(() => {
+        takesFocus(chart, true)
+      })
+      expect(chart).toHaveAttribute('data-focus-visible')
+      expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
+    } finally {
+      matches.mockRestore()
+    }
   })
 
   it('focus comes back on the picked bucket, and Shift grows the range from it', () => {

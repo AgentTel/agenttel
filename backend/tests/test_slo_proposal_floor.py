@@ -192,6 +192,10 @@ def test_a_long_slowdown_doesnt_read_as_normal_with_a_baseline_known():
     "99% leaves 40% of the budget over the last 14 days.",
     "99.45% leaves 9% of the budget over the last 9 days, so staying at that rate would turn the zone red.",
     "99.5% leaves 100% of the budget over the last 1 hour.",
+    "99.5% leaves 100% of the budget over less than 1 hour.",
+    "Raised from 0.33 ms to 0.45 ms to leave at least half the budget over less than 1 hour.",
+    "99.9% leaves 100% of the budget over less than 1 hour, but 230 requests are too few to judge a budget by.",
+    "99.09% leaves 9% of the budget over less than 1 hour, so staying at that rate would turn the zone red.",
 ])
 def test_a_persons_edit_takes_the_note_away_whatever_its_decimals(note):
     assert strip_floor_note(f"Based on what it saw. {note}") == "Based on what it saw."
@@ -281,7 +285,7 @@ def test_span_words():
     assert span_words(NOW - timedelta(days=14), NOW) == "the last 14 days"
     assert span_words(NOW - timedelta(days=3), NOW) == "the last 3 days"
     assert span_words(NOW - timedelta(hours=9), NOW) == "the last 9 hours"
-    assert span_words(NOW - timedelta(minutes=20), NOW) == "the last 1 hour"
+    assert span_words(NOW - timedelta(minutes=20), NOW) == "less than 1 hour"
 
 
 @pytest.mark.parametrize(("since", "words"), [
@@ -290,27 +294,39 @@ def test_span_words():
     (timedelta(hours=23, minutes=40), "the last 23 hours"),
     (timedelta(hours=9, minutes=50), "the last 9 hours"),
     (timedelta(hours=1, minutes=50), "the last 1 hour"),
+    (timedelta(hours=1), "the last 1 hour"),
     (timedelta(hours=2), "the last 2 hours"),
-    # From a day on, as ever.
+    # Under an hour, as the SLO page says it: minutes are never "the last 1 hour".
+    (timedelta(minutes=59, seconds=59), "less than 1 hour"),
+    (timedelta(minutes=3), "less than 1 hour"),
+    (timedelta(seconds=70), "less than 1 hour"),
+    (timedelta(0), "less than 1 hour"),
+    # From a day on, rounded down too, as the card's Data row is: 24 h 40 min was "the last 25 hours"
+    # beside "24 h of traffic", and 2 d 14 h 30 min "the last 3 days" beside "2 d 14 h".
     (timedelta(hours=24), "the last 24 hours"),
-    (timedelta(hours=30, minutes=40), "the last 31 hours"),
-    (timedelta(hours=47, minutes=50), "the last 48 hours"),
+    (timedelta(hours=24, minutes=40), "the last 24 hours"),
+    (timedelta(hours=30, minutes=40), "the last 30 hours"),
+    (timedelta(hours=47, minutes=50), "the last 47 hours"),
+    (timedelta(hours=47, minutes=59, seconds=59), "the last 47 hours"),
     (timedelta(hours=48), "the last 2 days"),
+    (timedelta(days=2, hours=14, minutes=30), "the last 2 days"),
     (timedelta(days=9, hours=11), "the last 9 days"),
-    (timedelta(days=9, hours=13), "the last 10 days"),
+    (timedelta(days=9, hours=13), "the last 9 days"),
+    (timedelta(days=9, hours=23, minutes=59, seconds=59), "the last 9 days"),
+    (timedelta(days=10), "the last 10 days"),
 ])
-def test_span_words_says_no_more_than_it_has_under_a_day(since, words):
+def test_span_words_says_no_more_than_it_has(since, words):
     assert span_words(NOW - since, NOW) == words
 
 
-def test_latencys_sentences_read_the_same_over_a_day_and_hold_a_span_under_one():
-    """Latency's note is written by the same words: only a span under a day moves."""
+def test_latencys_sentences_name_no_more_span_than_they_have():
+    """Latency's note is written by the same words, rounded down at every unit."""
     proposal = {"type": "latency", "target": 1.0, "baseline": 1.0, "reasoning": "r"}
     fast = _window([5.0] * 50_000)
     raised = with_threshold_floor(proposal, fast.model_copy(update={"start": NOW - timedelta(days=14)}), _hours(5.0), NOW)
     assert raised["reasoning"].endswith("to leave at least half the budget over the last 14 days.")
     raised = with_threshold_floor(proposal, fast.model_copy(update={"start": NOW - timedelta(hours=30, minutes=40)}), _hours(5.0), NOW)
-    assert raised["reasoning"].endswith("to leave at least half the budget over the last 31 hours.")
+    assert raised["reasoning"].endswith("to leave at least half the budget over the last 30 hours.")
     raised = with_threshold_floor(proposal, fast.model_copy(update={"start": NOW - timedelta(hours=23, minutes=40)}), _hours(5.0), NOW)
     assert raised["reasoning"].endswith("to leave at least half the budget over the last 23 hours.")
     few = with_threshold_floor(proposal, _window([5.0] * 152).model_copy(update={"start": NOW - timedelta(days=12)}), _hours(5.0), NOW)
@@ -418,7 +434,8 @@ async def test_a_gap_stops_at_the_cap_with_its_real_figures(heuristic_slo_agent,
     assert proposal.observed_share == pytest.approx(0.992)
     assert proposal.risk == ProposalRisk.TIGHT
     assert proposal.observed_budget_left == 0.2
-    assert "0.8% of requests over the last 3 days take about 800 ms, so 200 ms leaves 20% of the budget." in proposal.reasoning
+    # Its traffic begins 71 h 1 min ago: "the last 2 days", rounded down as the card's Data row is
+    assert "0.8% of requests over the last 2 days take about 800 ms, so 200 ms leaves 20% of the budget." in proposal.reasoning
     assert proposal.reasoning.endswith("the SLO no longer sees those requests.")
 
 
@@ -434,7 +451,7 @@ async def test_no_new_proposal_that_leaves_nothing_even_at_the_cap_and_it_says_s
     rows = (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=5)).entries
     [row] = rows
     assert row.description == (
-        f"No latency SLO proposed for {OPERATION} on {SERVICE}: 2.0% of requests over the last 3 days take about 800 ms, "
+        f"No latency SLO proposed for {OPERATION} on {SERVICE}: 2.0% of requests over the last 2 days take about 800 ms, "
         "so 200 ms leaves 0% of the budget. It'll be looked at again as those requests leave the last 14 days."
     )
     assert action_label("skip_slo_proposal") == "Skipped proposing an SLO"
@@ -745,7 +762,7 @@ async def test_a_warning_past_the_cap_has_no_number(heuristic_slo_agent, memory_
 
     assert warning.description == f"No new target suggested for {OPERATION} latency."
     assert warning.params["past_cap"] == (
-        "0.9% of requests over the last 3 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "0.9% of requests over the last 2 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
         "Raising it far enough to leave half would mean the SLO no longer sees those requests."
     )
     assert warning.params["suggested_target"] is None and warning.params["suggested_target_statement"] is None

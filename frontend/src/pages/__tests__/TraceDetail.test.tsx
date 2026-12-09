@@ -1,11 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { TraceDetail } from '../TraceDetail'
 import type { TraceDetail as TraceDetailData } from '@/api/client'
+import { ChatPanelProvider } from '@/contexts/ChatPanelContext'
+import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
+import { Sidebar } from '@/components/layout/Sidebar'
+import { SidebarProvider } from '@/components/layout/SidebarContext'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
+// The app's own ways into the chat beside the page: the sidebar's count, its agents and its account are other tests'
+vi.mock('@/components/decisions/useDecisionQueue', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/components/decisions/useDecisionQueue')>()),
+  useDecisionCount: () => 0,
+}))
+vi.mock('@/components/layout/SidebarAgentList', () => ({ SidebarAgentList: () => null }))
+vi.mock('@/auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 
 // A palette shade or a hex fallback in a class stays light in dark mode: the page uses tokens.
 const RAW_PALETTE = /(?<![\w-])(?:[a-z]+:)*(?:text|bg|border|ring)-(?:red|green|amber|yellow|blue|gray|slate|emerald|orange|indigo|violet|purple)-\d{2,3}(?![\w-])/
@@ -171,5 +183,154 @@ describe('Trace detail', () => {
   it('says when the URL has no trace', () => {
     renderAt('/traces')
     expect(screen.getByText('No trace ID provided in URL.')).toBeInTheDocument()
+  })
+})
+
+describe('Trace detail, the span panel and the chat: one panel on the right at a time', () => {
+  /** The page as the app holds it, with the chat and its ways in: the sidebar's Ask Agent and Ctrl+Shift+C. */
+  function renderWithChat() {
+    return render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/traces/trace-abc']}>
+          <ChatPanelProvider>
+            <SidebarProvider>
+              <Sidebar showLogout={false} />
+              <Routes>
+                <Route path="/traces/:traceId" element={<TraceDetail />} />
+              </Routes>
+              <ChatPanelWrapper />
+            </SidebarProvider>
+          </ChatPanelProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  beforeEach(() => {
+    // The chat scrolls to its last message, which jsdom doesn't
+    Element.prototype.scrollIntoView = () => {}
+  })
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  type User = ReturnType<typeof userEvent.setup>
+  const EDGE = 'shadow-[inset_2px_0_0_var(--accent)]'
+  const SHORTCUT = '{Control>}{Shift>}C{/Shift}{/Control}'
+  const panel = () => screen.queryByRole('button', { name: 'Close span detail' })?.closest('div.fixed') ?? null
+  const question = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Ask a question', hidden: true })
+  const chatOpen = () => (question().closest('.fixed') as HTMLElement).classList.contains('translate-x-0')
+  const askAgent = () => screen.getByRole('button', { name: 'Ask Agent' })
+
+  async function openSpan(operation: string) {
+    renderWithChat()
+    await screen.findByText('Span Waterfall')
+    fireEvent.click(spanRow(operation))
+    expect(panel()).not.toBeNull()
+  }
+
+  // Opened from inside the panel, which goes as the chat opens, or with no opener: the chat's way back is the row's
+  const openers: [string, (user: User) => Promise<void>][] = [
+    ['Ctrl+Shift+C, pressed in the panel', async user => {
+      act(() => screen.getByRole('button', { name: 'View as JSON' }).focus())
+      await user.keyboard(SHORTCUT)
+    }],
+    ['Ctrl+Shift+C, from the page body', async user => {
+      act(() => (document.activeElement as HTMLElement | null)?.blur())
+      await user.keyboard(SHORTCUT)
+    }],
+  ]
+  const closers: [string, (user: User) => Promise<void>][] = [
+    ['its X', user => user.click(screen.getByRole('button', { name: 'Close chat panel' }))],
+    ['Escape', user => user.keyboard('{Escape}')],
+    ['Ctrl+Shift+C', user => user.keyboard(SHORTCUT)],
+  ]
+
+  it.each([...openers, ["the sidebar's Ask Agent", (user: User) => user.click(askAgent())] as [string, (user: User) => Promise<void>]])(
+    '%s closes the panel and leaves the span selected; the chat opens with focus straight in its question box',
+    async (_, open) => {
+      const user = userEvent.setup()
+      await openSpan('POST /pay')
+      await open(user)
+      expect(panel()).toBeNull()
+      expect(chatOpen()).toBe(true)
+      expect(question()).toHaveFocus()
+      // Still marked as the one selected, its error tint kept
+      expect(spanRow('POST /pay').className).toContain(EDGE)
+      expect(spanRow('POST /pay').className).toContain('var(--bad-soft)')
+    },
+  )
+
+  it('picking a span with the chat open closes the chat at once, its question kept, and opens the panel on it', async () => {
+    const user = userEvent.setup()
+    renderWithChat()
+    await screen.findByText('Span Waterfall')
+    await user.click(askAgent())
+    fireEvent.change(question(), { target: { value: 'why is pay slow?' } })
+    fireEvent.click(spanRow('GET /checkout'))
+    expect(panel()).not.toBeNull()
+    expect(within(panel() as HTMLElement).getByText('GET /checkout')).toBeInTheDocument()
+    expect(chatOpen()).toBe(false)
+    // Not sliding off over the panel
+    expect(question().closest('.fixed')).toHaveClass('transition-none')
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+    expect(question().value).toBe('why is pay slow?')
+  })
+
+  it('the span the chat left selected opens the panel again, and closes the chat', async () => {
+    const user = userEvent.setup()
+    await openSpan('POST /pay')
+    await user.keyboard(SHORTCUT)
+    expect(panel()).toBeNull()
+    fireEvent.click(spanRow('POST /pay'))
+    expect(panel()).not.toBeNull()
+    expect(chatOpen()).toBe(false)
+  })
+
+  it.each(openers.flatMap(([opener, open]) => closers.map(([closer, close]) => [opener, closer, open, close] as const)))(
+    'the chat %s opens, closed by %s, puts focus on the selected span’s row, where the reader was',
+    async (_, __, open, close) => {
+      const user = userEvent.setup()
+      await openSpan('POST /pay')
+      await open(user)
+      expect(question()).toHaveFocus()
+      await close(user)
+      expect(chatOpen()).toBe(false)
+      expect(spanRow('POST /pay')).toHaveFocus()
+      // Programmatic focus only: the row isn't in the Tab order
+      expect(spanRow('POST /pay')).toHaveAttribute('tabindex', '-1')
+      expect(spanRow('GET /checkout')).not.toHaveAttribute('tabindex')
+    },
+  )
+
+  it.each(closers)("the chat the sidebar's Ask Agent opens, closed by %s, puts focus back on Ask Agent, its own opener", async (_, close) => {
+    const user = userEvent.setup()
+    await openSpan('POST /pay')
+    await user.click(askAgent())
+    await close(user)
+    expect(chatOpen()).toBe(false)
+    expect(askAgent()).toHaveFocus()
+  })
+
+  // Safari's click, and Firefox's on macOS, doesn't focus the button: focus is still in the panel as the panel goes
+  it.each(closers)("the chat the sidebar's Ask Agent opens with a click that leaves focus in the panel, closed by %s, puts focus back on Ask Agent", async (_, close) => {
+    const user = userEvent.setup()
+    await openSpan('POST /pay')
+    act(() => screen.getByRole('button', { name: 'View as JSON' }).focus())
+    fireEvent.click(askAgent())
+    expect(panel()).toBeNull()
+    expect(question()).toHaveFocus()
+    await close(user)
+    expect(chatOpen()).toBe(false)
+    expect(askAgent()).toHaveFocus()
+  })
+
+  it('its own X still closes it and selects no span', async () => {
+    const user = userEvent.setup()
+    await openSpan('POST /pay')
+    await user.click(screen.getByRole('button', { name: 'Close span detail' }))
+    expect(panel()).toBeNull()
+    expect(spanRow('POST /pay').className).not.toContain(EDGE)
+    expect(chatOpen()).toBe(false)
   })
 })

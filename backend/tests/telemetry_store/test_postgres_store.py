@@ -195,6 +195,95 @@ async def test_retention_deletes_in_batches(_pg_storage, monkeypatch):
     assert dict(batches)["spans"] >= 5  # in batches of 2: three statements, not one
 
 
+async def test_the_retention_run_leaves_no_row_past_the_setting(_pg_storage):
+    """What the setting says is what stays in the tables, whenever the rows were written: rows written
+    while the retention was longer, and rows written after it was lowered, are gone after the next run,
+    and every read inside the retention answers as it did. The tables are plain ones (no TimescaleDB,
+    so no chunks): the run's DELETE is all there is."""
+    from agenttel_server.models.telemetry_store import (
+        LogQuery,
+        LogRecord,
+        MetricPoint,
+        RetentionSettings,
+    )
+
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant, now = f"test_{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc)
+    kept = [now - timedelta(days=6), now - timedelta(days=2), now - timedelta(hours=1)]
+
+    async def write(when: datetime) -> str:
+        trace = uuid.uuid4().hex
+        await store.write_spans(tenant, [_old_span(when, trace)])
+        await store.write_metric_points(tenant, [MetricPoint(
+            service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=1.0,
+        )])
+        await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body=trace)])
+        return trace
+
+    await store.apply_retention(RetentionSettings(raw_days=30, log_days=30))
+    traces = {when: await write(when) for when in [now - timedelta(days=20), now - timedelta(days=12), *kept]}
+    await store.apply_retention(RetentionSettings(raw_days=7, log_days=7))
+    await write(now - timedelta(days=9))  # written after the change, already past it
+
+    async def reads():
+        week = {"start": now - timedelta(days=7), "end": now}
+        return (
+            [await store.get_trace(tenant, traces[when]) for when in kept],
+            await store.find_spans(tenant, SpanQuery(**week)),
+            await store.metric_series(tenant, "svc", "op", "m", week["start"], now, HOUR, now=now),
+            await store.search_logs(tenant, LogQuery(**week)),
+        )
+
+    before = await reads()
+    assert [len(trace) for trace in before[0]] == [1, 1, 1] and len(before[1]) == len(before[3]) == 3
+    await store.apply_retention(RetentionSettings(raw_days=7, log_days=7))  # the next run
+
+    cutoff = now - timedelta(days=7)
+    async with _pg_storage.pool.acquire() as conn:
+        for table in ("spans", "metrics_timeseries", "telemetry_events"):
+            left = await conn.fetchval(
+                f"SELECT count(*) FROM {table} WHERE tenant_id = $1 AND recorded_at::timestamptz < $2",  # noqa: S608
+                tenant, cutoff,
+            )
+            assert left == 0, table
+    assert await reads() == before
+
+
+async def test_a_table_the_retention_run_cant_clean_stops_no_other(_pg_storage, monkeypatch):
+    """Each table is cleaned whatever another did: spans failing leaves metric points and telemetry
+    events cleaned, and the run raises at the end naming spans, for the pass to try again, with the kind
+    of store error it met (counted as any other call's)."""
+    from agenttel_server.models.telemetry_store import LogRecord, MetricPoint, RetentionSettings
+    from agenttel_server.platform.telemetry_store import base
+
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant, old = f"test_{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc) - timedelta(days=20)
+    await store.write_spans(tenant, [_old_span(old, uuid.uuid4().hex)])
+    await store.write_metric_points(tenant, [MetricPoint(
+        service_name="svc", operation_name="op", metric_name="m", timestamp=old, value=1.0,
+    )])
+    await store.write_logs(tenant, [LogRecord(timestamp=old, service_name="svc", body="old")])
+    delete_before = store._delete_before
+
+    async def spans_fail(table: str, cutoff: str) -> int:
+        if table == "spans":  # as _conn reports a connection lost mid-delete
+            raise base.TelemetryStoreUnavailableError("Postgres unavailable: injected")
+        return await delete_before(table, cutoff)
+
+    monkeypatch.setattr(store, "_delete_before", spans_fail)
+    with pytest.raises(Exception) as raised:  # which one is checked below
+        await store.apply_retention(RetentionSettings(raw_days=7, log_days=7))
+
+    async with _pg_storage.pool.acquire() as conn:
+        left = {
+            table: await conn.fetchval(f"SELECT count(*) FROM {table} WHERE tenant_id = $1", tenant)  # noqa: S608
+            for table in ("spans", "metrics_timeseries", "telemetry_events")
+        }
+    assert left == {"spans": 1, "metrics_timeseries": 0, "telemetry_events": 0}
+    assert isinstance(raised.value, base.TelemetryRetentionError) and raised.value.failed == ["spans"]
+    assert raised.value.kinds == ["unavailable"]
+
+
 async def test_search_logs_returns_the_newest_rows_up_to_the_limit(_pg_storage):
     from agenttel_server.models.telemetry_store import LogQuery, LogRecord
 

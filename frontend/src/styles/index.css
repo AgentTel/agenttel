@@ -95,6 +95,15 @@ body {
 /* Numbers that line up in columns */
 .num, td, th { font-variant-numeric: tabular-nums; }
 
+/* A control's focus ring where the browser doesn't take focus()'s focusVisible and lib/focus.ts's takesFocus marks it
+   [data-focus-visible] instead. Every :focus-visible rule of the app's own also matches that (postcss.config.js); this
+   stands in for the browser's own ring, for a control with none of its own: outline: auto, as the browser draws it on
+   :focus-visible. With no specificity, any outline rule of the app's wins over it, as it does over the browser's. */
+:where([data-focus-visible]) {
+  outline: auto 1px;
+  outline-color: -webkit-focus-ring-color;
+}
+
 /* Sidebar content offset — reset to zero on mobile where sidebar is an overlay */
 @media (max-width: 767px) {
   .sidebar-content {
