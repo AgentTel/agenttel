@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { SloProposalInfo, SloProposalRisk, SloRules } from '../../api/client'
-import { formatBudgetLeft, formatHours, formatMs, formatObjective, formatPercent, formatRelativeTime, formatTarget, formatThreshold, formatWhen } from '../../lib/format'
+import { formatBudgetLeft, formatDataSpan, formatHours, formatMs, formatObjective, formatPercent, formatRelativeTime, formatTarget, formatThreshold, formatWhen } from '../../lib/format'
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
 import { DecisionCard } from '@/ui/DecisionCard'
@@ -84,7 +84,7 @@ function targetLine(p: SloProposalInfo): ReactNode {
     <>
       <b>{formatTarget('availability', p.proposed_target)}</b> of requests succeed
       {p.observed_share != null ? shareText(p) : p.observed_baseline > 0 && (
-        <span className="text-text-3" title={p.data_hours ? `Over the ${formatHours(p.data_hours)} of data behind it` : undefined}>
+        <span className="text-text-3" title={p.data_hours ? `Over the ${formatDataSpan(p.data_hours)} of data behind it` : undefined}>
           {' '}
           (measured {formatPercent(p.observed_baseline)})
         </span>
@@ -137,7 +137,7 @@ function evidence(item: ProposalItem) {
   if (hours > 0) {
     rows.push({
       term: 'Data',
-      detail: `${formatHours(hours)} of traffic${provisional ? ' · provisional: under 24 h, so the agent re-checks it daily' : ''}`,
+      detail: `${formatDataSpan(hours)} of traffic${provisional ? ' · provisional: under 24 h, so the agent re-checks it daily' : ''}`,
     })
   }
   const baseline = baselineText(item.proposals)
@@ -318,7 +318,12 @@ export function checkObjective(text: string, rules?: SloRules): Check {
   return { value, live: `Allows ${formatObjective(1 - value)} of requests to be slower.` }
 }
 
-/** What accepting at these figures would leave now: "99.9% under 8 ms would leave 0% of the budget: Breached". */
+/**
+ * What accepting at these figures would leave now, over the span it was measured on, in the words the card names
+ * its share's span with: "99.9% under 8 ms would leave 0% of the budget over the last 9 days: Breached". That span
+ * is the preview's own: the SLO window read to now, from its first request (`covered_from`) when that's inside it.
+ * The card's share was read over 14 days to when it was made or re-checked, so the two can differ.
+ */
 function EditorPreview({ p, target, objective }: { p: SloProposalInfo; target?: number; objective?: number }) {
   const latency = !isAvailability(p)
   const preview = useSloPreview(
@@ -341,7 +346,8 @@ function EditorPreview({ p, target, objective }: { p: SloProposalInfo; target?: 
     <p className="col-span-full m-0 rounded-lg bg-surface-2 px-2.5 py-2 text-[12.5px] text-text-2">
       {preview.has_data ? (
         <>
-          <b className="font-semibold text-text">{name}</b> would leave {formatBudgetLeft(preview.budget_remaining)} of the budget
+          <b className="font-semibold text-text">{name}</b> would leave {formatBudgetLeft(preview.budget_remaining)} of the budget over{' '}
+          {shareSpan(preview.covered_from, new Date().toISOString(), ACCEPTED_WINDOW_DAYS)}
           {preview.status && (
             <>
               : <StatusPill status={preview.status} className="align-middle" />

@@ -8,6 +8,7 @@ import type { ReactNode } from 'react'
 import { AccessError, api, type AgentInfo, type ApprovalInfo, type BenchmarkData, type SloPreview, type SloProposalInfo } from '../../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { DecisionQueue, QueueEmpty } from '../DecisionQueue'
+import { checkTarget } from '../ProposalDecision'
 import { REPEAT_MS, UNDO_MS, sendHeld } from '../held'
 import { useDecisionCount } from '../useDecisionQueue'
 
@@ -53,6 +54,22 @@ const PROPOSALS: SloProposalInfo[] = [
   proposal({ id: 'pay-l', slo_type: 'latency', proposed_target: 725, observed_baseline: 659, observed_share: 0.9968, observed_share_days: 14, risk: 'tight', met_pct: 96 }),
   proposal({ id: 'qa-a', service_name: 'fastapi-qa', operation_name: 'POST /api/checkout', risk: 'risky', data_hours: 3, provisional: true }),
 ]
+
+/** A fresh install's first card: made 3 minutes after the first request, not re-checked yet. */
+const FIRST_MINUTES = proposal({
+  id: 'pay-first',
+  created_at: '2026-12-04T10:20:00Z',
+  rechecked_at: null,
+  observed_share: 1,
+  observed_share_from: '2026-12-04T10:17:00Z',
+  observed_share_days: 14,
+  observed_budget_left: 1,
+  data_hours: 0.05,
+  provisional: true,
+  risk: 'risky',
+  met_pct: null,
+  reasoning: '99.9% leaves 100% of the budget over less than 1 hour, but 230 requests are too few to judge a budget by.',
+})
 
 const APPROVAL: ApprovalInfo = {
   id: 'ap-1',
@@ -251,6 +268,69 @@ describe('DecisionQueue: what it shows', () => {
     renderQueue()
     expect(await screen.findByRole('article', { name: PAY })).toHaveTextContent('99.9% of requests succeed (99.95% over the last 10 days)')
     expect(card(QA)).toHaveTextContent('99.9% of requests succeed (measured 99.98%)')
+  })
+
+  it('reads a card made in its first minutes over less than 1 hour, with its minutes of data, provisional', async () => {
+    setup({ proposals: [FIRST_MINUTES] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent('99.9% of requests succeed (100.00% over less than 1 hour)')
+    expect(pay).not.toHaveTextContent('the last 1 hour')
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(/Data\s*3 min of traffic · provisional: under 24 h, so the agent re-checks it daily/)
+    expect(pay).toHaveTextContent(/Availability budget left\s*100% over less than 1 hour/)
+  })
+
+  // Its share and its Data row both run from its first request to when it was read, and both round down, so one
+  // card names one span: rounded to the nearest unit, 24 h 40 min read "the last 25 hours" and 2 d 14 h 30 min
+  // "the last 3 days"
+  it.each([
+    ['2026-12-03T09:40:00Z', 24.6666, '24 h', 'the last 24 hours'],
+    ['2026-12-01T19:50:00Z', 62.5, '2 d 14 h', 'the last 2 days'],
+  ])('reads a card whose share began at %s over no more than its Data row', async (from, hours, data, span) => {
+    setup({
+      proposals: [
+        {
+          ...FIRST_MINUTES,
+          observed_share_from: from,
+          data_hours: hours,
+          provisional: false,
+          risk: 'roomy',
+          reasoning: `99.9% leaves 100% of the budget over ${span}.`,
+        },
+      ],
+    })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent(`99.9% of requests succeed (100.00% over ${span})`)
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(new RegExp(`Data\\s*${data} of traffic`))
+    expect(pay).toHaveTextContent(new RegExp(`Availability budget left\\s*100% over ${span}`))
+  })
+
+  // UX (PR 454, Q3): a span of data rounds down at every unit, so it never says more than there is
+  it.each([
+    // data_hours as the server sends it: to 0.0001 h at every age, rounded down
+    [0.9944, '59 min of traffic · provisional: under 24 h'],
+    [1.0333, '1 h of traffic · provisional: under 24 h'],
+    [5.95, '5 h of traffic · provisional: under 24 h'],
+    [23.6666, '23 h of traffic · provisional: under 24 h'],
+    [23.9999, '23 h of traffic · provisional: under 24 h'],
+    [225.6, '9 d 9 h of traffic'],
+    [239.95, '9 d 23 h of traffic'],
+  ])('reads %s hours of data in Evidence as "%s"', async (hours, text) => {
+    setup({ proposals: [{ ...FIRST_MINUTES, data_hours: hours, provisional: hours < 24 }] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(new RegExp(`Data\\s*${text}`))
+  })
+
+  it('rounds the data behind a measured figure down in its tooltip', async () => {
+    setup({ proposals: [proposal({ data_hours: 0.9944, provisional: true })] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(within(pay).getByText('(measured 99.98%)')).toHaveAttribute('title', 'Over the 59 min of data behind it')
   })
 
   it('keeps the evidence one click away', async () => {
@@ -718,7 +798,8 @@ describe('DecisionQueue: Change target', () => {
     await u.type(objective, '99.9')
     expect(pay).toHaveTextContent('Allows 0.1% of requests to be slower.')
     expect(await within(pay).findByText('99.9% under 725 ms')).toBeInTheDocument()
-    expect(pay).toHaveTextContent('99.9% under 725 ms would leave 0% of the budget: Breached')
+    // What it's over: the whole window, as nothing says less is held
+    expect(pay).toHaveTextContent('99.9% under 725 ms would leave 0% of the budget over the last 30 days: Breached')
     expect(calls.preview).toHaveBeenCalledWith({
       service_name: 'checkout',
       operation_name: 'POST /payments',
@@ -733,6 +814,95 @@ describe('DecisionQueue: Change target', () => {
     await undoPasses()
     // What was previewed is what's accepted
     expect(calls.accept.mock.calls).toContainEqual(['pay-l', { objective: 0.999 }, { keepalive: true }])
+  })
+
+  /** A preview as the API answers it: measured from `covered_from` (the first request, or what's held) to now. */
+  const measured = (over: Partial<SloPreview>) =>
+    ({ statement_short: '99.9%', has_data: true, budget_remaining: 1, status: null, firing_rows: [], warming_up: false, warming_up_until: null, covered_from: null, ...over }) as SloPreview
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+
+  // UX (PR 454, Q2): every number names its window, the one it was measured over, in the card's words
+  it("names the span its preview was measured over, in the card's words", async () => {
+    const calls = setup({ proposals: [FIRST_MINUTES] })
+    // The operation's first minutes: measured from its first request 5 minutes ago, warming up for 23.9 h more
+    calls.preview.mockImplementation(async () => measured({ covered_from: ago(5 / 60), warming_up: true, warming_up_until: new Date(Date.now() + 23.9 * 3_600_000).toISOString() }))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    // The card's own figure says its span, and the editor's says its own, in the same words
+    expect(pay).toHaveTextContent('(100.00% over less than 1 hour)')
+    await user().click(within(pay).getByRole('button', { name: 'Change target' }))
+    await waitFor(() => expect(pay).toHaveTextContent('99.9% would leave 100.0% of the budget over less than 1 hour'))
+    expect(pay).not.toHaveTextContent(/over less than 1 h(?!our)/)
+
+    // The span is the figure's, from its first request, not the warm-up's: a store that began 9 hours ago is
+    // warming up from then, while this operation's requests began 20 minutes ago
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.8%', covered_from: ago(20 / 60), warming_up: true, warming_up_until: new Date(Date.now() + 15 * 3_600_000).toISOString() }))
+    const field = within(pay).getByLabelText('Availability')
+    await user().clear(field)
+    await user().type(field, '99.8')
+    await waitFor(() => expect(pay).toHaveTextContent('99.8% would leave 100.0% of the budget over less than 1 hour'))
+    expect(pay).not.toHaveTextContent('the last 9 h')
+
+    // Nine and a half hours in, the hours it has, as the card says them
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.5%', budget_remaining: 0.6, covered_from: ago(9.5), warming_up: true, warming_up_until: new Date(Date.now() + 14.5 * 3_600_000).toISOString() }))
+    await user().clear(field)
+    await user().type(field, '99.5')
+    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 60.0% of the budget over the last 9 hours'))
+  })
+
+  it('names the days a young operation has, as its card does, and the whole window once it holds it', async () => {
+    const [availability] = PROPOSALS
+    // Read at the re-check, 29 Oct 06:00: 9.4 days of requests, which the card calls 9
+    const young = {
+      ...availability!,
+      proposed_target: 0.99,
+      objective: 0.99,
+      statement: '99% availability',
+      statement_short: '99%',
+      observed_baseline: 0.999,
+      observed_share: 0.994,
+      observed_share_from: '2026-10-19T20:24:00Z',
+      observed_share_days: 14,
+      observed_budget_left: 0.4,
+      risk: 'tight' as const,
+    }
+    const calls = setup({ proposals: [young] })
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99%', budget_remaining: 0.4, covered_from: ago(9.4 * 24) }))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent('99% of requests succeed (99.40% over the last 9 days)')
+    await user().click(within(pay).getByRole('button', { name: 'Change target' }))
+    await waitFor(() => expect(pay).toHaveTextContent('99% would leave 40.0% of the budget over the last 9 days'))
+    expect(pay).not.toHaveTextContent('the last 30 days')
+
+    // Nothing says less than the window is held: it's over all 30 days
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.5%', budget_remaining: 0.2, covered_from: null }))
+    const field = within(pay).getByLabelText('Availability')
+    await user().clear(field)
+    await user().type(field, '99.5')
+    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 20.0% of the budget over the last 30 days'))
+  })
+
+  it("names a preview's span rounded down, as the card names its own", async () => {
+    const calls = setup({ proposals: [FIRST_MINUTES] })
+    calls.preview.mockImplementation(async () => measured({ covered_from: ago(24 + 40 / 60) }))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Change target' }))
+    await waitFor(() => expect(pay).toHaveTextContent('99.9% would leave 100.0% of the budget over the last 24 hours'))
+
+    // 2 d 14 h 30 min held: 2 days, not 3
+    calls.preview.mockImplementation(async () => measured({ statement_short: '99.5%', covered_from: ago(62.5) }))
+    const field = within(pay).getByLabelText('Availability')
+    await user().clear(field)
+    await user().type(field, '99.5')
+    await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 100.0% of the budget over the last 2 days'))
+  })
+
+  it('says the full outage a target allows roughly, rounded, not rounded down', () => {
+    // 0.05% of 30 days is 21.6 minutes
+    expect(checkTarget(proposal({}), '99.95').live).toBe('Allows 0.05% of requests to fail, about 22 min of full outage in 30 days.')
+    expect(checkTarget(proposal({}), '99.9').live).toBe('Allows 0.1% of requests to fail, about 43 min of full outage in 30 days.')
   })
 
   it('still accepts when the preview has no answer, and Escape returns to Change target', async () => {
