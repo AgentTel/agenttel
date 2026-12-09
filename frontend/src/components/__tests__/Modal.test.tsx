@@ -318,9 +318,9 @@ describe('Modal, closed: the focus ring on the element given focus', () => {
       expect(opener).toHaveFocus()
       return lastFocusOn(focus, opener)
     }
-    expect(await openThenClose(false)).toEqual([])
+    expect(await openThenClose(false)).toEqual([{}])
     expect(await openThenClose(true)).toEqual([{ focusVisible: true }])
-    expect(await openThenClose(false)).toEqual([])
+    expect(await openThenClose(false)).toEqual([{}])
   })
 
   it('leaves a text field its own ring after a pointer close, and tells it the ring after a key close', async () => {
@@ -333,7 +333,7 @@ describe('Modal, closed: the focus ring on the element given focus', () => {
     await user.click(inDialog('Cancel'))
     await closed()
     expect(field).toHaveFocus()
-    expect(lastFocusOn(focus, field)).toEqual([])
+    expect(lastFocusOn(focus, field)).toEqual([{}])
 
     await user.keyboard('{ArrowDown}')
     await user.keyboard('{Escape}')

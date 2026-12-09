@@ -348,15 +348,15 @@ describe('Keyboard shortcuts, opened with ?', () => {
     Element.prototype.scrollIntoView = () => {}
     const user = userEvent.setup()
     render(
-      <ChatPanelProvider>
-        <SidebarProvider>
-          <MemoryRouter>
+      <MemoryRouter>
+        <ChatPanelProvider>
+          <SidebarProvider>
             <SidebarButton />
             <ChatPanelWrapper />
             <button>On the page</button>
-          </MemoryRouter>
-        </SidebarProvider>
-      </ChatPanelProvider>,
+          </SidebarProvider>
+        </ChatPanelProvider>
+      </MemoryRouter>,
     )
     const opener = screen.getByRole('button', { name: 'On the page' })
     opener.focus()
