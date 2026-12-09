@@ -22,6 +22,7 @@ vi.mock('@extensions', () => ({
 vi.mock('../../contexts/ChatPanelContext', () => ({ useChatPanel: () => ({ open: vi.fn() }) }))
 
 import { api } from '../../api/client'
+import { CommandPaletteProvider } from '../../contexts/CommandPaletteContext'
 import { CommandPalette } from '../CommandPalette'
 
 const match = (n: number): SearchMatch => ({ id: `w${n}`, title: `Widget outage ${n}`, keywords: ['checkout'], to: `/widgets/w${n}` })
@@ -45,7 +46,9 @@ async function search(text: string) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <CommandPalette />
+        <CommandPaletteProvider>
+          <CommandPalette />
+        </CommandPaletteProvider>
         <Routes><Route path="*" element={<Where />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,

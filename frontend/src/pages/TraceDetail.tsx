@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
 import { PageHeader } from '../components/PageHeader'
@@ -21,6 +21,11 @@ export function TraceDetail() {
   const navigate = useNavigate()
   const trace = useTrace(traceId ?? '')
   const [selectedSpan, setSelectedSpan] = useState<SpanDetail | null>(null)
+  // The span panel shows the selected span. It shares the window's right edge with the chat, one open at a time: the
+  // chat opening closes it and leaves the span selected, and the chat closing with nowhere of its own to go back to
+  // sends focus to the span's row, where the reader was. Its own X closes it and selects none
+  const [panelOpen, setPanelOpen] = useState(false)
+  const selectedRow = useRef<HTMLTableRowElement>(null)
 
   if (!traceId) {
     return (
@@ -117,6 +122,7 @@ export function TraceDetail() {
       links: (raw.links as SpanDetail['links']) ?? [],
     }
     setSelectedSpan(detail)
+    setPanelOpen(true)
   }
 
   return (
@@ -249,6 +255,9 @@ export function TraceDetail() {
                 return (
                   <tr
                     key={span.span_id ?? span.id}
+                    ref={isSelected ? selectedRow : undefined}
+                    // The selected span's row takes focus from the chat, not from Tab
+                    tabIndex={isSelected ? -1 : undefined}
                     onClick={() => handleSpanClick(span)}
                     className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer ${
                       // An error span keeps its tint when it's the one selected
@@ -256,8 +265,11 @@ export function TraceDetail() {
                         ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)]'
                         : isSelected ? 'bg-primary-50' : ''
                     } ${
-                      // The selected span's accent edge, as the ui DataTable marks a row, so an error span shows it too
-                      isSelected ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--accent)]' : ''
+                      // The selected span's accent edge, as the ui DataTable marks a row, so an error span shows it too;
+                      // the app's focus ring inside it when focus comes back to it from the keyboard
+                      isSelected
+                        ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--accent)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent'
+                        : ''
                     }`}
                   >
                     <td className="px-4 py-2.5">
@@ -288,8 +300,13 @@ export function TraceDetail() {
       </div>
 
       <SpanDetailPanel
-        span={selectedSpan}
-        onClose={() => setSelectedSpan(null)}
+        span={panelOpen ? selectedSpan : null}
+        onClose={() => {
+          setSelectedSpan(null)
+          setPanelOpen(false)
+        }}
+        onGiveWay={() => setPanelOpen(false)}
+        returnFocus={() => selectedRow.current}
         traceStartTime={spans[0]?.start_time}
       />
     </div>

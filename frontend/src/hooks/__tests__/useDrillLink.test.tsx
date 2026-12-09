@@ -72,7 +72,6 @@ describe('useDrillLink', () => {
     expect(seen.location.state).toEqual({ kept: 1 })
     expect(seen.action).toBe('REPLACE')
     expect(seen.chat.isOpen).toBe(true)
-    expect(seen.chat.handoff).toBe(true)
     // No entry pushed, none gone back
     await act(async () => seen.navigate(-1))
     expect(url()).toBe('/slos')
@@ -90,7 +89,6 @@ describe('useDrillLink', () => {
       { landsIn: 100 },
     )
     act(() => seen.chat.open())
-    expect(seen.chat.handoff).toBe(true)
     act(() => seen.chat.close())
     act(() => seen.chat.open())
     await act(() => new Promise(resolve => setTimeout(resolve, 150)))
@@ -109,7 +107,6 @@ describe('useDrillLink', () => {
       seen.chat.open()
     })
     expect(url()).toBe('/slos/slo-1')
-    expect(seen.chat.handoff).toBe(true)
     await act(async () => seen.navigate(-1))
     expect(url()).toBe('/slos')
   })
@@ -252,7 +249,6 @@ describe('useDrillLink', () => {
     expect(url()).toBe(at)
     expect(seen.action).toBe('POP')
     expect(seen.chat.isOpen).toBe(true)
-    expect(seen.chat.handoff).toBe(false)
   })
 
   describe('the hold’s close, for a page whose own close leaves the drill to the URL (another page’s entry, still to be drawn)', () => {

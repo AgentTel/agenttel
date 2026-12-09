@@ -366,8 +366,8 @@ class SloProposal(BaseModel):
     latency_objective: float = DEFAULT_LATENCY_OBJECTIVE
     # The share of requests the proposed target counts as good (not failed, or under the threshold)
     # over the last observed_share_days days, counted from observed_share_from, which is later when
-    # less is held. Availability's has corrections removed. Refreshed by the daily re-check. None
-    # until read, and without requests.
+    # less is held. No SLO's correction windows are removed: the SLO an accept creates has none.
+    # Refreshed by the daily re-check. None until read, and without requests.
     observed_share: float | None = None
     observed_share_from: datetime | None = None
     observed_share_days: int | None = None

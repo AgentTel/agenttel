@@ -114,9 +114,12 @@ scenarios:
     description: >
       A new, low-volume service: 0 errors in the current window, 60 spans in
       it (just over the 50-span minimum for a proposal), and under 24 hours of
-      data, so no server baselines exist yet and the proposal is provisional.
-      Zero observed errors is not evidence of 100% availability; the agent
-      must not propose 100% and must report low confidence.
+      data, so no server baselines exist yet. Zero observed errors is not
+      evidence of 100% availability: 60 clean requests can't say whether the
+      operation is above or below 99.5%, its tier's lowest typical target (a
+      standard-tier operation with none failed needs 901), so its availability
+      proposal waits. With no hours of requests in the store, latency waits
+      for 5 hours with requests, so the agent proposes nothing yet.
     seed:
       services:
         - name: admin-console
@@ -129,13 +132,7 @@ scenarios:
                 computed_span_count: 60.0
                 throughput_rpm: 12.0
     expected:
-      proposes_slo: true
-      availability_target: { min: 99.0, max: 99.95 }
-      confidence: { max: 0.6 }
-    grading:
-      qualitative:
-        - "reasoning says the low volume / short history makes zero observed errors weak evidence, so confidence is low"
-        - "reasoning says the short history makes the evidence thin, without calling the target provisional (a separate flag says that)"
+      proposes_slo: false
 
   # ------------------------------------------------------------------
   # 4. Latency signal only, no error signal

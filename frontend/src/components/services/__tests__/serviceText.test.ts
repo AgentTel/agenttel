@@ -46,6 +46,10 @@ describe('service verdict', () => {
     expect(
       serviceVerdict(service({ status: 'at_risk' }), one({ budget_status: 'at_risk', budget_remaining: 0.12, budget_exhaustion_hours: 16 }), 0, 'Last 1 hour', NOW),
     ).toBe('GET /q latency is at risk: 12.0% of its budget is left, and at this rate it runs out in 16 h.')
+    // A forecast rounds, as figures said roughly do
+    expect(
+      serviceVerdict(service({ status: 'at_risk' }), one({ budget_status: 'at_risk', budget_remaining: 0.12, budget_exhaustion_hours: 16.6 }), 0, 'Last 1 hour', NOW),
+    ).toBe('GET /q latency is at risk: 12.0% of its budget is left, and at this rate it runs out in 17 h.')
     expect(serviceVerdict(service(), one({ budget_status: 'healthy', budget_remaining: 0.62 }), 0, 'Last 1 hour', NOW)).toBe(
       'Its one SLO is on target: GET /q latency has 62.0% of its budget left.',
     )

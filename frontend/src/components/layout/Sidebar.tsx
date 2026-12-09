@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Home, CheckCircle, MessageSquare,
   Settings, LogOut, KeyRound, FileText,
@@ -8,7 +8,7 @@ import { extensions } from '@extensions'
 import type { ExtensionNavItem } from '../../extensions/types'
 import { useDecisionCount } from '../decisions/useDecisionQueue'
 import { useAuth } from '../../auth/useAuth'
-import { useChatPanel } from '../../contexts/ChatPanelContext'
+import { useChatPanel, useGivesWayToChat } from '../../contexts/ChatPanelContext'
 import { SIDEBAR_ID, useSidebar } from './SidebarContext'
 import { SidebarItem } from './SidebarItem'
 import { SidebarAgentList } from './SidebarAgentList'
@@ -32,12 +32,24 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
 
   const sidebarWidth = collapsed ? 'w-14' : 'w-60'
 
-  // Not shown, the sidebar is inert, so focus can't stay in it: when the drawer closes (a link or Ask Agent in it
-  // closes it as it goes, or Escape) or the window narrows below md with focus in the sidebar, focus goes to the
-  // menu button that opens the drawer (SidebarContext's one rule for focus that belongs in the closed drawer).
+  // Not shown, the sidebar is inert, so focus can't stay in it: when the drawer closes (a link in it closes it as it
+  // goes, or Escape) or the window narrows below md with focus in the sidebar, focus goes to the menu button that
+  // opens the drawer (SidebarContext's one rule for focus that belongs in the closed drawer). Not when it closed for
+  // the chat: the chat puts focus straight in its question box, with no stop on the menu button on the way.
+  const closedForChat = useRef(false)
   useLayoutEffect(() => {
-    if (!shown && asideRef.current?.contains(document.activeElement)) focusMenuButton()
+    const forChat = closedForChat.current
+    closedForChat.current = false
+    if (!shown && !forChat && asideRef.current?.contains(document.activeElement)) focusMenuButton()
   }, [shown, focusMenuButton])
+
+  // The open drawer gives way to the chat: opening the chat, by any of its ways (Ask Agent, the command palette, its
+  // shortcut), closes the drawer first, as it closes a chart's drill-down, so the chat never opens under the overlay
+  const closeForChat = useCallback(() => {
+    closedForChat.current = true
+    setMobileOpen(false)
+  }, [setMobileOpen])
+  useGivesWayToChat(drawerOpen, closeForChat)
 
   // Escape closes the open drawer, from the top bar or from inside it, unless something nearer took the key first
   // and marked it taken (defaultPrevented), as a menu, a popover or a dialog does. It listens on the window, after
@@ -53,13 +65,11 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen, setMobileOpen])
 
-  // Ask Agent is one of the drawer's places: like its links, it closes the drawer as it goes, so the chat never
-  // opens under the overlay, and focus goes on into the chat's question box. With the chat open already, under the
-  // overlay, it asks for it again (refocus). From md up an open chat stays as it is.
-  const askAgent = () => {
-    setMobileOpen(false)
-    openChat(undefined, { refocus: drawerOpen })
-  }
+  // Ask Agent is one of the drawer's places: like its links, it closes the drawer as it goes (the chat opening closes
+  // it), and focus goes on into the chat's question box, at every width, open already or not. It names itself the
+  // chat's opener, for focus to come back to: a click doesn't focus a button in Safari, or in Firefox on macOS, so
+  // focus can still be in a panel the chat closes as it opens.
+  const askAgent = (e: React.MouseEvent<HTMLButtonElement>) => openChat(undefined, { opener: e.currentTarget })
 
   return (
     <>

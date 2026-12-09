@@ -2,7 +2,7 @@
 
     storage (8 calls, whatever the number of SLOs and services):
         list_services · list_operations · list_slos · get_all_slo_budgets ·
-        list_slo_proposals (all) · count_approvals(pending) ·
+        read_decisions: list_slo_proposals (all) · count_approvals(pending) ·
         correction windows ending after min(from, to − longest window) ·
         SLO edits since `from` (pages of 1,000)
     telemetry store (batched, ≤ 1,000 keys a call):
@@ -151,8 +151,7 @@ async def _build_report(time_range: TimeRange, *, now: datetime | None) -> Repor
     # With the SLOs removed after `from`: they existed during the range.
     all_slos = await storage.list_slos(removed_after=start)
     budgets = await storage.get_all_slo_budgets()
-    proposals = await storage.list_slo_proposals()
-    pending_approvals = await storage.count_approvals(status="pending")
+    proposals, pending_approvals = await read_decisions()
 
     # services[] is about now: built from every SLO there is, including those created after `to`.
     summaries = await summaries_over(
@@ -208,6 +207,24 @@ async def _build_report(time_range: TimeRange, *, now: datetime | None) -> Repor
         slos=rows,
         services=service_rows,
     )
+
+
+async def read_decisions() -> tuple[list[SloProposal], int]:
+    """Every SLO proposal, and how many agent requests wait for an answer: what the Report counts as waiting
+    (summary.pending_proposals, pending_proposal_subjects, pending_approvals), all of it, never a page of it."""
+    return await storage.list_slo_proposals(), await storage.count_approvals(status="pending")
+
+
+def pending_subjects(proposals: Sequence[SloProposal]) -> list[ProposalSubject]:
+    """The pending proposals by what they'd measure (service, operation, type), with how many of each, in
+    the Report's order: by service, then operation, then type."""
+    subjects = Counter((p.service_name, p.operation_name, p.slo_type) for p in proposals if p.status == "pending")
+    return [
+        ProposalSubject(service=service, operation=operation, type=slo_type, count=count)
+        for (service, operation, slo_type), count in sorted(
+            subjects.items(), key=lambda item: (item[0][0], item[0][1], item[0][2].value),
+        )
+    ]
 
 
 def _by_counted_end(slos: Sequence[SloDefinition], end: datetime) -> dict[datetime, list[SloDefinition]]:
@@ -629,8 +646,7 @@ def _summary(
     time_range: TimeRange,
 ) -> ReportSummary:
     by_result = Counter(row.result for row in rows)
-    pending = [p for p in proposals if p.status == "pending"]
-    subjects = Counter((p.service_name, p.operation_name, p.slo_type) for p in pending)
+    subjects = pending_subjects(proposals)
     cohort = ProposalCohort()
     for proposal in proposals:
         if not time_range.start <= to_utc(proposal.created_at) < time_range.end:
@@ -648,13 +664,8 @@ def _summary(
             for row in rows if row.result in ("warming_up", "no_data")
         ],
         services=len(service_rows),
-        pending_proposals=len(pending),
-        pending_proposal_subjects=[
-            ProposalSubject(service=service, operation=operation, type=slo_type, count=count)
-            for (service, operation, slo_type), count in sorted(
-                subjects.items(), key=lambda item: (item[0][0], item[0][1], item[0][2].value),
-            )
-        ],
+        pending_proposals=sum(s.count for s in subjects),
+        pending_proposal_subjects=subjects,
         pending_approvals=pending_approvals,
         proposals=cohort,
     )

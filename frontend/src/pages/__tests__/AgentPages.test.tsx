@@ -80,8 +80,17 @@ const HELD_EXPLAINED =
 const ASKS_EXPLAINED =
   "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. If what those SLOs count has changed since it froze, the agent asks in Decisions before lifting it. You can lift it sooner."
 
+// Each service's answer as the API words it (the server's policy.deploy_headline), a frozen one's to hold.
+const HEADLINE: Record<ErrorBudgetServiceStatus['zone'], (service: string) => string> = {
+  green: s => `Safe to deploy ${s}`,
+  yellow: s => `Deploy ${s} with care`,
+  orange: s => `Deploy fixes only to ${s}`,
+  red: s => `Hold deploys to ${s}`,
+}
+
 function budget(over: Partial<ErrorBudgetServiceStatus>): ErrorBudgetServiceStatus {
-  return { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green', is_frozen: false, ...over }
+  const b = { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green' as const, is_frozen: false, ...over }
+  return { headline: HEADLINE[b.is_frozen ? 'red' : b.zone](b.service), ...b }
 }
 
 function ebInsights(over: Partial<ErrorBudgetAgentInsights> = {}): ErrorBudgetAgentInsights {
@@ -578,6 +587,18 @@ describe('Error Budget agent page', () => {
     expect(calls.resolve).toHaveBeenCalledWith('ap-1', true, undefined, { keepalive: true })
   })
 
+  // A wait said roughly rounds; only spans of data round down (formatDataSpan)
+  it('says when it asks again after Not now, rounded: 1.6 h is 2 h', async () => {
+    setup({
+      agents: [AGENTS[0]!, agent({ id: 'error-budget-agent', name: 'Error Budget Agent', config: { loop_interval_seconds: 30, policy: 'require-approval', enabled: true, params: { freeze_reask_hours: 1.6 } } })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }),
+      approvals: [FREEZE],
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('After Not now, it asks again in 2 h if the budget is still low.'))
+  })
+
   it("explains Record freeze to an operator when the request takes an admin, and sends nothing", async () => {
     const calls = setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }), approvals: [{ ...FREEZE, approver_role: 'admin' }] })
     renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
@@ -599,6 +620,14 @@ describe('Error Budget agent page', () => {
     expect(screen.getByText(/^It lifts by itself once the budget is back above 25%\. You can lift it sooner\.$/)).toBeInTheDocument()
     await userEvent.click(within(verdict).getByRole('button', { name: 'Lift freeze' }))
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('checkout'))
+  })
+
+  it("takes the answer's words from the API, the ones Ask Agent gives, and only its tone from the zone", async () => {
+    setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'green', headline: 'Deploy checkout with care' })] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const heading = within(await answer()).getByRole('heading', { level: 2 })
+    expect(heading).toHaveTextContent(/^Deploy checkout with care$/)
+    expect(heading.className).toContain('text-ok-text')
   })
 
   it('gives no advice while budgets warm up', async () => {

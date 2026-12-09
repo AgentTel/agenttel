@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { DecisionHistory, DecisionQueue, QueueEmpty, useDecisionCount } from '../components/decisions'
+import { PageHeading } from '@/ui/PageHeading'
 import { Tabs } from '@/ui/Tabs'
 
 /**
@@ -11,7 +12,7 @@ export function Decisions() {
 
   return (
     <div className="mx-auto w-full max-w-[920px]">
-      <h1 className="text-xl font-semibold text-text">Decisions</h1>
+      <PageHeading text="Decisions" className="text-xl font-semibold text-text" />
       <p className="mt-1 text-[13px] text-text-2">What the agents need from you. Nothing changes until you decide.</p>
       <Tabs
         label="Decisions"

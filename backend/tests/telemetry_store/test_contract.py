@@ -115,7 +115,7 @@ STORES = ["memory", "postgres", "clickhouse"]
 @pytest.fixture
 async def _clickhouse_for_test(clickhouse_store):
     yield clickhouse_store
-    # The session's store: put back the default retention (and TTLs) a test may have changed.
+    # The session's store: put back the default retention (and op_latest's TTL) a test may have changed.
     await clickhouse_store.apply_retention(RetentionSettings())
 
 
@@ -458,8 +458,8 @@ def _off_the_hour() -> datetime:
     """Now, or a few minutes on, at least OFF_THE_HOUR from a whole hour: a 7-day window from it starts that
     far from one, so a read in whole hours counts the minutes before it, and one starting at the next whole
     hour leaves out those after it, whatever minute the test runs in. (At minute :00 or :01, a wall-clock now
-    hid both.) Never before now: ClickHouse's TTLs run on its own clock, and drop a day's part of a table
-    once all of it is past them, so a now in the past would see data at its 7-day edge go."""
+    hid both.) Never before now: ClickHouse's retention run drops a table's day once all of it is past the
+    retention by its own clock, so a now in the past would see data at its 7-day edge go."""
     now = datetime.now(timezone.utc)
     hour = floor_to(now, HOUR)
     if now - hour < OFF_THE_HOUR:
@@ -717,7 +717,7 @@ async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store
     the retention horizon, the entry lookback and the history horizon. With the store's clock at the
     caller's now, then FAR ahead and FAR behind, each answers the same. The data sits an hour inside each
     horizon, where one moved FAR on would leave it out, and an hour outside, where one moved FAR back would
-    take in what a lazy TTL still holds. A call out older than the key's first SERVER span is its first
+    take in what a day the retention run hasn't dropped yet still holds. A call out older than the key's first SERVER span is its first
     request only if a lookback moved past that span says the key counts every span."""
     tenant, now = _tenant(), _off_the_hour()
     store_clock.run_from(now)
@@ -1070,7 +1070,7 @@ async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_cloc
     """On a store keeping 7 days, where a series at each resolution starts counting, as of the caller's now:
     it reads every bucket from there on, and none before it, whatever the bucket still holds. It's the
     first whole bucket after the SLI horizon. Before any retention a store holding everything says None
-    (ClickHouse's rollups always have a TTL: by default minutes 90 days, hours 395)."""
+    (ClickHouse's rollups are always kept for a set time: by default minutes 90 days, hours 395)."""
     tenant, now = _tenant(), late_store_clock
     edge, key = now - timedelta(days=7), OperationKey("svc", "op")
     await store.write_spans(tenant, [
@@ -1097,8 +1097,8 @@ async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_cloc
 
 async def test_span_retention_horizon_is_where_spans_start(store):
     """Raw spans start where raw retention cuts, as of the caller's now: none from before it is found, one
-    3 minutes after it is. Before any retention a store deleting nothing says None (ClickHouse's spans always
-    have a TTL, 7 days by default)."""
+    3 minutes after it is. Before any retention a store deleting nothing says None (ClickHouse's spans are
+    always kept for a set time, RetentionSettings().raw_days by default)."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
     edge = now - timedelta(days=7)
     old, kept = _span("svc", "op", edge - 3 * MINUTE), _span("svc", "op", edge + 3 * MINUTE)
@@ -1115,7 +1115,7 @@ async def test_span_retention_horizon_is_where_spans_start(store):
         tenant, SpanQuery(service_name="svc", start=edge - 10 * MINUTE, end=edge - MINUTE), by=SpanGroupBy.STATUS, now=now,
     )
 
-    assert before == (edge if store.name == "clickhouse" else None)
+    assert before == (now - timedelta(days=RetentionSettings().raw_days) if store.name == "clickhouse" else None)
     if store.name == "memory":  # where its retention pass cut, a moment after the test's now
         assert edge < horizon < edge + timedelta(seconds=5)
     else:
@@ -2166,6 +2166,60 @@ async def test_retention_removes_what_expired(store):
     assert await store.get_trace(tenant, old.trace_id) == []
     assert len(await store.get_trace(tenant, fresh.trace_id)) == 1
     assert [r.body for r in await store.search_logs(tenant, LogQuery())] == ["fresh"]
+
+
+@pytest.mark.parametrize("days", [0, 1])
+async def test_zero_days_keeps_telemetry_forever_and_one_keeps_a_day(store, days):
+    """A setting of 0 keeps what it covers forever, as it does for the control-plane tables the same
+    settings cover: nothing is removed, and every read reaches back to it. 1 keeps a day."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, fresh = now - timedelta(days=40), now - timedelta(minutes=10)  # fresh: inside the default last hour
+    spans = {when: _span("svc", "op", when) for when in (old, fresh)}
+    await store.write_spans(tenant, list(spans.values()))
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=1.0)
+        for when in (old, fresh)
+    ])
+    await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log") for when in (old, fresh)])
+    await store.apply_retention(RetentionSettings(
+        raw_days=days, log_days=days, minute_rollup_days=days, hourly_rollup_days=days,
+    ))
+
+    kept = 1 if days == 0 else 0  # of the 40-day-old span, point and log
+    around_old = {"service_name": "svc", "start": old - timedelta(days=1), "end": old + timedelta(days=1)}
+    assert len(await store.get_trace(tenant, spans[old].trace_id)) == kept
+    assert len(await store.get_trace(tenant, spans[fresh].trace_id)) == 1
+    assert len(await store.find_spans(tenant, SpanQuery(**around_old), now=now)) == kept
+    assert len(await store.search_logs(tenant, LogQuery(**around_old))) == kept
+    assert len(await store.search_logs(tenant, LogQuery(service_name="svc"))) == 1
+    points = await store.metric_series(tenant, "svc", "op", "m", old - HOUR, old + HOUR, HOUR, now=now)
+    assert sum(bucket.count for bucket in points) == kept
+    window = (await store.sli_window(tenant, [OperationKey("svc", "op")], old - HOUR, old + HOUR, now=now))
+    assert window[OperationKey("svc", "op")].total == kept
+    for horizon in (await store.span_retention_horizon(now=now), await store.sli_retention_horizon(now=now)):
+        if days == 0:
+            assert horizon is None
+        else:  # the memory store's is where its pass cut, a moment after the test's now
+            assert now - timedelta(days=1) <= horizon < now - timedelta(days=1) + MINUTE
+
+
+@pytest.mark.parametrize("days", [0, 1])
+async def test_a_store_keeping_everything_reads_the_last_hour_in_minutes(store, days):
+    """Minutes are read as far back as they're kept, up to 7 days. A setting of 0 keeps them forever, so
+    the last hour of SLIs and metric points reads in minutes there, as it does at 1 day."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    when, key = now - 10 * MINUTE, OperationKey("svc", "op")
+    await store.write_spans(tenant, [_span("svc", "op", when)])
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=1.0),
+    ])
+    await store.apply_retention(RetentionSettings(raw_days=days, log_days=days, minute_rollup_days=days))
+
+    series = (await store.sli_series(tenant, [key], now - HOUR, now, MINUTE, now=now))[key]
+    assert (series.resolution, series.step) == (MINUTE, MINUTE)
+    assert sum(bucket.total for bucket in series.buckets) == 1
+    points = await store.metric_series(tenant, "svc", "op", "m", now - HOUR, now, MINUTE, now=now)
+    assert [bucket.start for bucket in points] == [floor_to(when, MINUTE)]
 
 
 async def test_delete_tenant_removes_only_that_tenant(store):

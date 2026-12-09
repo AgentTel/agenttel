@@ -222,6 +222,7 @@ async def test_error_budget_insights_contract():
                 "max_burn_rate": (int, float),
                 "zone": str,
                 "is_frozen": bool,
+                "headline": str,
             })
 
             # min_budget_remaining should be 0-100 scale, not 0-1
