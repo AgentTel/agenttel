@@ -1,4 +1,4 @@
-"""ClickHouse-only checks: SQL matching Python, users and limits, migrations, startup, TTLs.
+"""ClickHouse-only checks: SQL matching Python, users and limits, migrations, startup, retention.
 
 The shared behavior is in test_contract.py, which runs against this store too.
 """
@@ -10,11 +10,15 @@ import itertools
 import math
 import random
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from prometheus_client import REGISTRY
 
+from agenttel_server import config
+from agenttel_server.data.storage import storage
 from agenttel_server.models.service import (
     ENTRY_ROOT_SPAN_KIND,
     NON_ENTRY_SPAN_KINDS,
@@ -22,14 +26,18 @@ from agenttel_server.models.service import (
     is_entry_span,
 )
 from agenttel_server.models.telemetry_store import (
+    LogRecord,
+    MetricPoint,
     OperationKey,
     RetentionSettings,
     SpanOrder,
     SpanQuery,
     SpanRecord,
 )
+from agenttel_server.platform.retention import retention_policy
 from agenttel_server.platform.slo.windows import Counts, budget_remaining
-from agenttel_server.platform.telemetry_store import histogram
+from agenttel_server.platform.telemetry_store import base as store_base
+from agenttel_server.platform.telemetry_store import histogram, telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
@@ -475,35 +483,268 @@ async def test_ingest_and_api_roles_never_run_ddl(_clickhouse, _pg_storage, clic
 # --- retention ----------------------------------------------------------------
 
 
-async def test_ttls_follow_the_retention_settings(_clickhouse, clickhouse_store):
-    async def ttl_days() -> dict[str, int]:
-        admin = await _admin(_clickhouse)
-        try:
-            rows = (await admin.query(
-                "SELECT name, engine_full FROM system.tables WHERE database = {db:String}",
-                parameters={"db": TEST_DATABASE},
-            )).result_rows
-        finally:
-            await admin.close()
-        found = {}
-        for name, engine in rows:
-            match = re.search(r"TTL .*?toIntervalDay\((\d+)\)", engine)
-            if match:
-                found[name] = int(match.group(1))
-        return found
+async def _ttl_days(clickhouse, database: str = TEST_DATABASE) -> dict[str, int]:
+    admin = await _admin(clickhouse, None)  # the query names the database: it needn't be the session's
+    try:
+        rows = (await admin.query(
+            "SELECT name, engine_full FROM system.tables WHERE database = {db:String}",
+            parameters={"db": database},
+        )).result_rows
+    finally:
+        await admin.close()
+    found = {}
+    for name, engine in rows:
+        match = re.search(r"TTL .*?toIntervalDay\((\d+)\)", engine)
+        if match:
+            found[name] = int(match.group(1))
+    return found
 
+
+async def test_only_the_tables_the_retention_run_cannot_drop_by_day_keep_a_ttl(_clickhouse, clickhouse_store):
+    """A part keeps the expiry a TTL gave it when it was written, so a TTL change never reached the
+    parts already there. The partitioned tables carry none: the retention run drops their partitions."""
     try:
         await clickhouse_store.apply_retention(RetentionSettings(
             raw_days=3, log_days=14, minute_rollup_days=30, hourly_rollup_days=200,
         ))
-        assert await ttl_days() == {
-            "spans": 3, "metric_points": 3, "op_latest": 3, "logs": 14,
-            "sli_minute": 30, "sli_hour": 200, "metric_points_hour": 200,
+        assert await _ttl_days(_clickhouse) == {
+            "op_latest": 3,  # one row per key, not partitioned: its TTL follows raw_days
             "sli_entry_ops": 91,  # fixed: reads filter by the lookback, and by retention
         }
     finally:
         await clickhouse_store.apply_retention(RetentionSettings())
-    assert (await ttl_days())["spans"] == 7
+    assert await _ttl_days(_clickhouse) == {"op_latest": RetentionSettings().raw_days, "sli_entry_ops": 91}
+
+
+async def test_every_table_holding_telemetry_is_expired_by_the_run_or_by_its_own_ttl(_clickhouse, clickhouse_store):
+    """Every MergeTree table the migrations create but schema_migrations, 0005's included, is one the
+    retention run drops a day or a month at a time, or keeps a TTL of its own: none keeps data forever
+    by being left out. 0005 adds columns to spans, which go with its days."""
+    admin = await _admin(_clickhouse)
+    try:
+        rows = (await admin.query(
+            "SELECT name, partition_key, engine_full FROM system.tables WHERE database = {db:String} "
+            "AND engine LIKE '%MergeTree' AND name != 'schema_migrations'",
+            parameters={"db": TEST_DATABASE},
+        )).result_rows
+    finally:
+        await admin.close()
+    keys = {name: key for name, key, _ in rows if name in migrate.PARTITION_EXPIRY}
+    assert set(keys) == set(migrate.PARTITION_EXPIRY)
+    assert set(keys.values()) <= {"toDate(timestamp)", "toDate(bucket)", "toYYYYMM(bucket)"}, keys
+    own_ttl = {name for name, _, engine in rows if name not in keys and re.search(r"\sTTL\s", engine)}
+    assert {name for name, _, _ in rows} == set(keys) | own_ttl == set(keys) | {"op_latest", "sli_entry_ops"}
+
+
+async def _own_store(clickhouse, pg, name: str):
+    """A store on a database of its own, so system.parts shows only what the test wrote."""
+    url, password = clickhouse
+    database = f"agenttel_{name}_{uuid.uuid4().hex[:6]}"
+    store = make_clickhouse_store(pg, url, password, database=database)
+    await store.initialize()
+    return store, database
+
+
+async def _drop_database(clickhouse, store, database: str) -> None:
+    await store.close()
+    admin = await _admin(clickhouse, None)
+    try:
+        await admin.command(f"DROP DATABASE IF EXISTS {database}")
+    finally:
+        await admin.close()
+
+
+def _point(when: datetime, value: float) -> MetricPoint:
+    return MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=value)
+
+
+async def _days_on_disk(clickhouse, database: str, tables: tuple[str, ...]) -> dict[str, set[str]]:
+    """The partitions (UTC days, YYYYMMDD) holding rows in each table's active parts."""
+    admin = await _admin(clickhouse, database)
+    try:
+        rows = (await admin.query(
+            "SELECT table, partition_id FROM system.parts WHERE database = {db:String} AND active "
+            "AND rows > 0 AND table IN {tables:Array(String)} GROUP BY table, partition_id",
+            parameters={"db": database, "tables": list(tables)},
+        )).result_rows
+    finally:
+        await admin.close()
+    days: dict[str, set[str]] = {table: set() for table in tables}
+    for table, partition_id in rows:
+        days[table].add(partition_id)
+    return days
+
+
+async def test_the_retention_run_leaves_no_part_past_the_setting(_clickhouse, _pg_storage):
+    """What the setting says is what stays on disk, whenever the data was written: parts written while
+    the retention was longer, and parts written after it was lowered, are gone after the next run, and
+    every read inside the retention answers as it did."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "ret")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    kept = [now - timedelta(days=6), now - timedelta(days=2), now - timedelta(hours=1)]
+    try:
+        await store.apply_retention(RetentionSettings(raw_days=30))
+        written = {}
+        for when in [now - timedelta(days=20), now - timedelta(days=12), *kept]:
+            span = _span("svc", "op", when)
+            await store.write_spans(tenant, [span])
+            await store.write_metric_points(tenant, [_point(when, 1.0)])
+            written[when] = span
+        await store.apply_retention(RetentionSettings(raw_days=7))
+        late = _span("svc", "op", now - timedelta(days=9))  # written after the change, already past it
+        await store.write_spans(tenant, [late])
+        await store.write_metric_points(tenant, [_point(late.end_time, 1.0)])
+
+        async def reads():
+            return (
+                [await store.get_trace(tenant, written[when].trace_id) for when in kept],
+                await store.find_spans(tenant, SpanQuery(start=now - timedelta(days=7), end=now)),
+                await store.metric_series(tenant, "svc", "op", "m", now - timedelta(days=7), now, HOUR, now=now),
+            )
+
+        before = await reads()
+        assert [len(trace) for trace in before[0]] == [1, 1, 1] and len(before[1]) == 3
+        await store.apply_retention(RetentionSettings(raw_days=7))  # the next run
+
+        first_day = (now - timedelta(days=7)).strftime("%Y%m%d")  # the day the setting's cutoff falls in
+        on_disk = await _days_on_disk(_clickhouse, database, ("spans", "metric_points"))
+        for table, days in on_disk.items():
+            assert days and min(days) >= first_day, (table, sorted(days))
+        assert await reads() == before
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+async def test_raising_the_retention_keeps_what_was_written_before_it(_clickhouse, _pg_storage):
+    """Data written under a shorter retention follows the longer one too: nothing drops it at the old
+    expiry once the setting says to keep it."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "raise")
+    tenant = _tenant()
+    try:
+        await store.apply_retention(RetentionSettings(raw_days=7))
+        when = datetime.now(timezone.utc) - timedelta(days=7) + timedelta(seconds=1)
+        span = _span("svc", "op", when)
+        await store.write_spans(tenant, [span])
+        await store.apply_retention(RetentionSettings(raw_days=30))
+        await asyncio.sleep(1.5)  # past 7 days now, well inside 30
+        await store.write_spans(tenant, [_span("svc", "op", when)])  # a new part in that day starts merges
+        for _ in range(6):
+            assert len(await store.get_trace(tenant, span.trace_id)) == 1
+            await asyncio.sleep(0.5)
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+async def test_a_store_with_data_loses_its_ttls_at_the_workers_start_and_nothing_else(_clickhouse, _pg_storage):
+    """The upgrade: a store whose tables carry the TTLs 0001 gave them, with data in them. The worker's
+    next start removes each TTL as a change to metadata only: the same parts, rows and reads after."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "upgrade")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    admin = await _admin(_clickhouse, database)
+    try:
+        for table, column in (("spans", "toDateTime(timestamp)"), ("metric_points", "toDateTime(timestamp)"),
+                              ("logs", "toDateTime(timestamp)"), ("sli_minute", "bucket")):
+            await admin.command(  # as the store's TTLs were set before
+                f"ALTER TABLE {table} MODIFY TTL {column} + INTERVAL 7 DAY SETTINGS materialize_ttl_after_modify = 0",
+            )
+        spans = [_span("svc", "op", now - timedelta(days=days)) for days in (5, 1)]
+        await store.write_spans(tenant, spans)
+        await store.write_metric_points(tenant, [_point(now - timedelta(days=5), 1.0)])
+        assert set(await _ttl_days(_clickhouse, database)) >= {"spans", "metric_points", "logs", "sli_minute"}
+
+        async def state():
+            parts = (await admin.query(
+                "SELECT table, name, rows FROM system.parts WHERE database = {db:String} AND active ORDER BY table, name",
+                parameters={"db": database},
+            )).result_rows
+            mutations = (await admin.query(
+                "SELECT count() FROM system.mutations WHERE database = {db:String}", parameters={"db": database},
+            )).result_rows
+            return parts, mutations, [len(await store.get_trace(tenant, span.trace_id)) for span in spans]
+
+        before = await state()
+        assert before[2] == [1, 1]
+        await store._connect()  # the worker starts again on the new release
+        assert await _ttl_days(_clickhouse, database) == {"op_latest": 7, "sli_entry_ops": 91}
+        assert await state() == before  # no part rewritten, no mutation, the same reads
+        await store._connect()  # and again: nothing left to remove
+    finally:
+        await admin.close()
+        await _drop_database(_clickhouse, store, database)
+
+
+async def test_a_part_written_under_the_old_ttl_outlives_its_stored_expiry_after_the_workers_start(
+    _clickhouse, _pg_storage,
+):
+    """The upgrade every install takes, 7 days to 30: a part written while its table still carried the
+    old TTL keeps the expiry it was written with. Once the worker's start has removed the TTL, that
+    expiry no longer counts: the part stays past it, through a merge of its day."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "stale")
+    tenant = _tenant()
+    admin = await _admin(_clickhouse, database)
+    try:
+        await admin.command(  # the TTL the old release's retention pass set
+            "ALTER TABLE spans MODIFY TTL toDateTime(timestamp) + INTERVAL 7 DAY "
+            "SETTINGS materialize_ttl_after_modify = 0",
+        )
+        # Held until the worker has started, so no drop can come first however slow the host is.
+        await admin.command(f"SYSTEM STOP TTL MERGES {database}.spans")
+        when = datetime.now(timezone.utc) - timedelta(days=7) + timedelta(seconds=2)
+        span = _span("svc", "op", when)
+        await store.write_spans(tenant, [span])
+
+        async def on_disk() -> tuple[int, int]:
+            """The spans rows in active parts, and the latest expiry those parts were written with."""
+            [(rows, expiry)] = (await admin.query(
+                "SELECT sum(rows), toUnixTimestamp(max(delete_ttl_info_max)) FROM system.parts "
+                "WHERE database = {db:String} AND table = 'spans' AND active",
+                parameters={"db": database},
+            )).result_rows
+            return int(rows), int(expiry)
+
+        rows, expiry = await on_disk()
+        assert rows == 1 and abs(expiry - (when + timedelta(days=7)).timestamp()) <= 1  # the old expiry, stored
+        await asyncio.sleep(max(0.0, expiry - datetime.now(timezone.utc).timestamp()) + 1.5)
+        assert (await on_disk())[0] == 1  # past it now
+
+        await store._connect()  # the worker starts on the new release
+        assert "spans" not in await _ttl_days(_clickhouse, database)
+        await store.apply_retention(RetentionSettings(raw_days=30))  # and its first run, at the new default
+        await admin.command(f"SYSTEM START TTL MERGES {database}.spans")
+        await store.write_spans(tenant, [_span("svc", "op", when)])  # a new part in that day starts merges
+        for _ in range(6):
+            assert (await on_disk())[0] == 2
+            assert len(await store.get_trace(tenant, span.trace_id)) == 1
+            await asyncio.sleep(0.5)
+        await admin.command("OPTIMIZE TABLE spans FINAL")
+        assert (await on_disk())[0] == 2
+        assert len(await store.get_trace(tenant, span.trace_id)) == 1
+    finally:
+        await admin.command(f"SYSTEM START TTL MERGES {database}.spans")
+        await admin.close()
+        await _drop_database(_clickhouse, store, database)
+
+
+async def test_a_day_over_the_servers_drop_limit_is_still_dropped(_clickhouse, _pg_storage):
+    """ClickHouse refuses to drop a partition over max_partition_size_to_drop (50 GB by default), which
+    a big install's day of spans can be: the retention run lifts it for its own drops."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "limit")
+    tenant, old = _tenant(), datetime.now(timezone.utc) - timedelta(days=20)
+    try:
+        await store.apply_retention(RetentionSettings(raw_days=30))
+        await store.write_spans(tenant, [_span("svc", "op", old) for _ in range(50)])
+        url, password = _clickhouse
+        host, port = url.removeprefix("http://").split(":")
+        limited = await clickhouse_connect.get_async_client(
+            host=host, port=int(port), username=ADMIN_USER, password=password, database=database,
+            settings={"max_partition_size_to_drop": 1},
+        )
+        store._admin, admin = limited, store._admin
+        await admin.close()
+        await store.apply_retention(RetentionSettings(raw_days=7))
+        assert await _days_on_disk(_clickhouse, database, ("spans",)) == {"spans": set()}
+    finally:
+        await _drop_database(_clickhouse, store, database)
 
 
 async def test_after_a_switch_windows_start_when_the_store_did(_clickhouse, _pg_storage):
@@ -536,16 +777,253 @@ async def test_after_a_switch_windows_start_when_the_store_did(_clickhouse, _pg_
         await admin.close()
 
 
-async def test_reads_hide_data_past_retention_before_ttl_drops_it(clickhouse_store):
+async def test_reads_hide_data_past_retention_that_its_day_still_keeps_on_disk(_clickhouse, clickhouse_store):
+    """The run drops whole days: a span older than the setting, in the day the cutoff falls in, stays
+    on disk until that day is past it, and no read returns it meanwhile."""
     tenant = _tenant()
-    span = _span("svc", "op", datetime.now(timezone.utc) - timedelta(days=4))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=3)
+    day = floor_to(cutoff, timedelta(days=1))
+    span = _span("svc", "op", day + (cutoff - day) / 2)
     await clickhouse_store.write_spans(tenant, [span])
     assert len(await clickhouse_store.get_trace(tenant, span.trace_id)) == 1
+    admin = await _admin(_clickhouse)
     try:
         await clickhouse_store.apply_retention(RetentionSettings(raw_days=3))
         assert await clickhouse_store.get_trace(tenant, span.trace_id) == []
+        [(rows, partition)] = (await admin.query(
+            "SELECT count(), any(_partition_id) FROM spans WHERE tenant_id = {t:String} AND trace_id = {id:String}",
+            parameters={"t": tenant, "id": span.trace_id},
+        )).result_rows
+        assert (rows, partition) == (1, day.strftime("%Y%m%d"))  # still on disk, in its day's partition
     finally:
+        await admin.close()
         await clickhouse_store.apply_retention(RetentionSettings())
+
+
+@pytest.mark.parametrize("days", [0, 1])
+async def test_zero_days_keeps_every_day_on_disk_and_one_keeps_a_day(_clickhouse, _pg_storage, days):
+    """A setting of 0 keeps its tables forever, as it does the control-plane tables the same settings
+    cover: the run drops none of their days, and op_latest loses its TTL. 1 drops every day that ended
+    more than a day ago."""
+    store, database = await _own_store(_clickhouse, _pg_storage, f"days{days}")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, fresh = now - timedelta(days=20), now - timedelta(minutes=5)
+    tables = ("spans", "metric_points", "logs", "sli_minute")
+    try:
+        for when in (old, fresh):
+            await store.write_spans(tenant, [_span("svc", "op", when)])
+            await store.write_metric_points(tenant, [_point(when, 1.0)])
+            await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log")])
+        await store.apply_retention(RetentionSettings(raw_days=days, log_days=days, minute_rollup_days=days))
+
+        on_disk = await _days_on_disk(_clickhouse, database, tables)
+        old_day, fresh_day = old.strftime("%Y%m%d"), fresh.strftime("%Y%m%d")
+        assert {table: old_day in held for table, held in on_disk.items()} == dict.fromkeys(tables, days == 0)
+        assert all(fresh_day in held for held in on_disk.values()), on_disk
+        assert (await _ttl_days(_clickhouse, database)).get("op_latest") == (None if days == 0 else days)
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+def _retention_pass_success() -> float:
+    return REGISTRY.get_sample_value(
+        "agenttel_background_pass_last_success_timestamp_seconds", {"name": "retention"},
+    ) or 0.0
+
+
+def _store_errors(kind: str) -> float:
+    return REGISTRY.get_sample_value("agenttel_telemetry_store_errors_total", {"kind": kind}) or 0.0
+
+
+async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_clickhouse, _pg_storage, monkeypatch):
+    """One DROP PARTITION failing, the first table's first day here, leaves every other expired day
+    dropped and op_latest's TTL applied, and raises at the end naming it; the retention pass isn't then
+    recorded as run, and the store's unavailability is counted as for any other call. The next pass
+    drops that day too, and is."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "fail")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    olds = [now - timedelta(days=20), now - timedelta(days=12)]
+    tables = ("logs", "metric_points", "spans")  # the run's order
+    failing = olds[0].strftime("%Y%m%d")
+    try:
+        for when in olds:
+            await store.write_spans(tenant, [_span("svc", "op", when)])
+            await store.write_metric_points(tenant, [_point(when, 1.0)])
+            await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log")])
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 7  # as 0003 made it
+        command = store._admin_command
+
+        async def refusing_one(sql: str, params=None) -> None:
+            if f"logs DROP PARTITION ID '{failing}'" in sql:
+                raise TelemetryStoreUnavailableError("ClickHouse unavailable: injected")
+            await command(sql, params)
+
+        monkeypatch.setattr(store, "_admin_command", refusing_one)
+        with pytest.raises(Exception) as raised:  # which one is checked below
+            await store.apply_retention(RetentionSettings(raw_days=10, log_days=10))
+        assert await _days_on_disk(_clickhouse, database, tables) == {
+            "logs": {failing}, "metric_points": set(), "spans": set(),
+        }
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 10
+        assert isinstance(raised.value, store_base.TelemetryRetentionError)
+        assert raised.value.failed == [f"logs partition {failing}"]
+
+        # The worker's pass, with the same settings: not recorded while that day can't be dropped.
+        monkeypatch.setattr(retention_policy, "_tenant_retention", None)
+        for setting in ("retention_raw_days", "retention_event_days"):
+            monkeypatch.setattr(config.settings, setting, 10)
+        original = telemetry_store.backend
+        telemetry_store.set_backend(store)
+        try:
+            last, unavailable = _retention_pass_success(), _store_errors("unavailable")
+            await retention_policy.run_pass(storage.db)
+            assert _retention_pass_success() == last
+            assert _store_errors("unavailable") == unavailable + 1
+            assert (await _days_on_disk(_clickhouse, database, ("logs",)))["logs"] == {failing}
+
+            monkeypatch.setattr(store, "_admin_command", command)
+            started = time.time()
+            await retention_policy.run_pass(storage.db)
+            assert _retention_pass_success() >= started
+            assert _store_errors("unavailable") == unavailable + 1
+            assert (await _days_on_disk(_clickhouse, database, ("logs",)))["logs"] == set()
+        finally:
+            telemetry_store.set_backend(original)
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+async def test_a_run_that_cant_read_the_ttls_or_list_the_partitions_does_the_rest_and_raises(
+    _clickhouse, _pg_storage, monkeypatch,
+):
+    """The two reads a run makes fail on their own too. With op_latest's TTL unreadable, every expired
+    day is still dropped, and the run raises naming that TTL; with the partitions unlistable, op_latest's
+    TTL still follows the setting, and the run raises naming the list. A run that raises isn't recorded."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "reads")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    tables = ("logs", "metric_points", "spans")
+
+    async def write_day(when: datetime) -> None:
+        await store.write_spans(tenant, [_span("svc", "op", when)])
+        await store.write_metric_points(tenant, [_point(when, 1.0)])
+        await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log")])
+
+    async def unreadable() -> dict[str, int]:
+        raise TelemetryStoreUnavailableError("ClickHouse unavailable: injected")
+
+    try:
+        await write_day(now - timedelta(days=20))
+        monkeypatch.setattr(store, "_current_ttls", unreadable)  # a fresh store reads them at its first run
+        with pytest.raises(store_base.TelemetryRetentionError) as raised:
+            await store.apply_retention(RetentionSettings(raw_days=10, log_days=10))
+        assert raised.value.failed == ["op_latest TTL"]
+        assert await _days_on_disk(_clickhouse, database, tables) == dict.fromkeys(tables, set())
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 7  # as 0003 made it
+
+        monkeypatch.undo()
+        await write_day(now - timedelta(days=15))
+        rows = store._admin_rows
+
+        async def no_parts(sql: str, params: dict) -> list[tuple]:
+            if "system.parts" in sql:
+                raise TelemetryStoreUnavailableError("ClickHouse unavailable: injected")
+            return await rows(sql, params)
+
+        monkeypatch.setattr(store, "_admin_rows", no_parts)
+        with pytest.raises(store_base.TelemetryRetentionError) as raised:
+            await store.apply_retention(RetentionSettings(raw_days=10, log_days=10))
+        assert raised.value.failed == ["partition list"]
+        held = (now - timedelta(days=15)).strftime("%Y%m%d")
+        assert await _days_on_disk(_clickhouse, database, tables) == dict.fromkeys(tables, {held})
+        assert (await _ttl_days(_clickhouse, database))["op_latest"] == 10
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+async def test_a_worker_not_yet_connected_fails_its_run_and_other_roles_only_read(_pg_storage, monkeypatch):
+    """Only the worker removes data, so an API or ingest store's run just reads with the new settings.
+    A worker whose ClickHouse hasn't answered since it started (or whose reconnect hasn't yet) removes
+    nothing: its run raises that the store is unavailable, counted as for any other call, and the
+    retention pass isn't recorded as run."""
+    now = datetime.now(timezone.utc)
+    nowhere = "http://127.0.0.1:9"  # never initialized here, so never asked
+    api = make_clickhouse_store(_pg_storage, nowhere, "unused", migrate=False)
+    await api.apply_retention(RetentionSettings(raw_days=3))
+    assert await api.span_retention_horizon(now=now) == now - timedelta(days=3)
+
+    worker = make_clickhouse_store(_pg_storage, nowhere, "unused", migrate=True)
+    monkeypatch.setattr(retention_policy, "_tenant_retention", None)
+    original = telemetry_store.backend
+    telemetry_store.set_backend(worker)
+    try:
+        unavailable = _store_errors("unavailable")
+        with pytest.raises(TelemetryStoreUnavailableError):
+            await telemetry_store.apply_retention(RetentionSettings(raw_days=3))
+        assert _store_errors("unavailable") == unavailable + 1
+        assert await worker.span_retention_horizon(now=now) == now - timedelta(days=3)  # reads follow it anyway
+
+        last = _retention_pass_success()
+        await retention_policy.run_pass(storage.db)
+        assert _retention_pass_success() == last
+    finally:
+        telemetry_store.set_backend(original)
+        await api.close()
+        await worker.close()
+
+
+async def _op_latest_rows(clickhouse, database: str, tenant: str) -> int:
+    """op_latest's rows for a tenant once every TTL change has been applied to them and merged."""
+    admin = await _admin(clickhouse, database)
+    try:
+        for _ in range(100):
+            [(running,)] = (await admin.query(
+                "SELECT count() FROM system.mutations WHERE database = {db:String} AND table = 'op_latest' "
+                "AND NOT is_done", parameters={"db": database},
+            )).result_rows
+            if not running:
+                break
+            await asyncio.sleep(0.1)
+        await admin.command("OPTIMIZE TABLE op_latest FINAL")
+        [(rows,)] = (await admin.query(
+            "SELECT count() FROM op_latest WHERE tenant_id = {t:String}", parameters={"t": tenant},
+        )).result_rows
+    finally:
+        await admin.close()
+    return rows
+
+
+@pytest.mark.parametrize("days", [36500, 700_000])
+async def test_a_setting_reaching_back_before_1970_keeps_everything(_clickhouse, _pg_storage, days):
+    """100 years is a common way to say forever. It reaches back before 1970, where telemetry's times
+    start, so it keeps everything, as 0 does. With a TTL, op_latest's last_seen + 36500 days would pass
+    the end of ClickHouse's DateTime in 2106, which wraps round to 1990, so every row of it would expire
+    at once; it gets none. At 700,000 days a read's horizon would be the year 110, which ClickHouse
+    refuses; there is none."""
+    store, database = await _own_store(_clickhouse, _pg_storage, "huge")
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    span = _span("svc", "op", now - timedelta(minutes=5), attributes={"agenttel.slo.target": "0.99"})
+    try:
+        await store.write_spans(tenant, [span])
+        await store.apply_retention(RetentionSettings(raw_days=days, log_days=days, minute_rollup_days=days))
+
+        assert len(await store.get_trace(tenant, span.trace_id)) == 1
+        assert len(await store.find_spans(tenant, SpanQuery(service_name="svc"), now=now)) == 1
+        assert await _op_latest_rows(_clickhouse, database, tenant) == 1
+        assert "op_latest" not in await _ttl_days(_clickhouse, database)
+        assert await store.span_retention_horizon(now=now) is None
+    finally:
+        await _drop_database(_clickhouse, store, database)
+
+
+def test_op_latest_gets_no_ttl_that_would_pass_the_end_of_datetime():
+    """A TTL is kept only while rows written for a year after the run would expire before 2106, where
+    ClickHouse's DateTime ends: past it the expiry wraps round to a time long gone."""
+    early, late = datetime(2026, 12, 5, tzinfo=timezone.utc), datetime(2090, 1, 1, tzinfo=timezone.utc)
+    assert ch_store._ttl_days(30, early) == 30
+    assert ch_store._ttl_days(10_000, early) == 10_000  # 2054
+    assert ch_store._ttl_days(10_000, late) is None  # 2117
+    assert ch_store._ttl_days(5_000, late) == 5_000  # 2103, a year on 2104
+    assert ch_store._ttl_days(0, early) is None
 
 
 # --- isolation: the mutation probe ------------------------------------------------

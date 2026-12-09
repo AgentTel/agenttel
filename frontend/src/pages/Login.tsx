@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { Eye, EyeOff } from 'lucide-react'
 import { useAuth } from '../auth/useAuth'
 import { isHidden } from '../lib/hidden-features'
+import { useDocumentTitle } from '../lib/pageTitle'
 import { Banner } from '@/ui/Banner'
 
 export function Login() {
@@ -16,6 +17,8 @@ export function Login() {
   const [loading, setLoading] = useState(false)
   const [shaking, setShaking] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
+  // The tab says what the page is for: "Sign in · AgentTel"
+  useDocumentTitle('Sign in')
 
   useEffect(() => {
     if (!shaking) return

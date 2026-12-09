@@ -88,6 +88,9 @@ HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
 # What a series can be read at: every store keeps (or computes) minute and hourly buckets, no others.
 RESOLUTIONS = (MINUTE, HOUR)
+# How far back every store reads minutes; hours past it. A rule of resolution, sized with
+# MAX_BUCKETS_PER_KEY (7 days of minutes), not of what's kept: raw spans kept for longer don't move
+# it, and a store that keeps its minutes for less passes that instead (plan_series).
 MINUTE_HORIZON = timedelta(days=7)
 # How far back a key's deciding spans are looked for: the longest window an SLO can be created with.
 ENTRY_LOOKBACK = timedelta(days=90)
