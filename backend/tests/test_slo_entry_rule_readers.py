@@ -191,7 +191,9 @@ async def test_a_day_over_every_span_isnt_a_day_of_what_it_serves(heuristic_slo_
     """Its calls out under its name go back 30 hours, what it serves 10: the server's baselines, over
     every span, have their day, and the SLI hasn't. That's an operation with no baseline: proposed once
     it has 50 spans in 5 minutes, and provisional. The server's baselines made it ready, and not
-    provisional, with a latency proposal resting on 909 ms."""
+    provisional, with a latency proposal resting on 909 ms. Its availability waits: 1,000 requests
+    with none failed can't say whether this critical-tier operation is at 99.9%
+    (test_slo_proposal_sample_bound.py)."""
     await seed_operation(history=False)
     await _hourly(memory_telemetry_store, [("CLIENT", 20.0, False, 900.0)], hours=30)
     await _hourly(memory_telemetry_store, [("SERVER", 100.0, False, 50.0)], hours=10)
@@ -200,7 +202,7 @@ async def test_a_day_over_every_span_isnt_a_day_of_what_it_serves(heuristic_slo_
     enough = await _analysis(heuristic_slo_agent, {"computed_span_count": 60.0})
 
     assert few["proposals"] == []
-    assert {p["type"] for p in enough["proposals"]} == {"availability", "latency"}
+    assert {p["type"] for p in enough["proposals"]} == {"latency"}
     assert all(p["provisional"] for p in enough["proposals"])
     [latency] = [p for p in enough["proposals"] if p["type"] == "latency"]
     assert latency["baseline"] == pytest.approx(50.0, rel=0.03)  # it started from 900 ms, and proposed 968
@@ -227,7 +229,8 @@ async def test_a_first_hour_latency_proposal_waits_for_a_normal_p99(heuristic_sl
     """Its first minutes, where a new operation's first proposal is made: no whole hour of readings yet,
     only what it served since it started. With no baseline either there's no normal p99 to cap a latency
     target at, so that one waits for 5 hours with requests and says why (test_slo_latency_first_hours).
-    Its availability proposal is made as before."""
+    Its availability waits too, unsaid: 100 requests can't say whether this critical-tier operation is
+    at 99.9% (test_slo_proposal_sample_bound.py)."""
     await seed_operation(history=False)
     now = datetime.now(timezone.utc)
     await memory_telemetry_store.write_spans(get_tenant_id(), [
@@ -239,17 +242,18 @@ async def test_a_first_hour_latency_proposal_waits_for_a_normal_p99(heuristic_sl
         heuristic_slo_agent, {"computed_latency_p99_ms": 900.0, "computed_span_count": 60.0}, server_baselines=False,
     )
 
-    assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == [("availability", True)]
+    assert analysis["proposals"] == []
     [waiting] = analysis["skipped_proposals"]
     assert (waiting["slo_type"], waiting["target"]) == ("latency", None)
     assert waiting["hourly_readings"] <= 1  # its 30 seconds, in this hour or across its top
 
 
 async def test_a_first_day_availability_proposal_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
-    """10 hours: it serves 100 an hour and none fail; 5 of its calls out an hour fail. It started from
-    every span's current 4.76% and proposed 94.5%, which nothing short of 5.5% failures would spend."""
+    """10 hours: it serves 1,000 an hour and none fail; 50 of its calls out an hour fail. It started from
+    every span's current 4.76% and proposed 94.5%, which nothing short of 5.5% failures would spend.
+    (10,000 served: enough for the sample to support a critical-tier target, test_slo_proposal_sample_bound.)"""
     await seed_operation(history=False)
-    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 5.0, True)], hours=10)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0, False), ("CLIENT", 50.0, True)], hours=10)
 
     analysis = await _analysis(heuristic_slo_agent, {"computed_error_rate": 5 / 105, "computed_span_count": 60.0})
 
@@ -257,14 +261,14 @@ async def test_a_first_day_availability_proposal_starts_from_what_the_slo_would_
     assert proposal["provisional"] is True
     assert proposal["baseline"] == 1.0
     assert proposal["target"] >= 0.999
-    assert "normal error rate 0.00%" in proposal["reasoning"]
+    assert "based on 0 failed of 10,000 requests" in proposal["reasoning"]
 
 
 async def test_a_first_day_operation_serving_everything_gets_an_availability_proposal(heuristic_slo_agent, memory_telemetry_store):
-    """20 of its calls out fail an hour against 100 served, for 10 hours: every span's 16.7% is past
+    """200 of its calls out fail an hour against 1,000 served, for 10 hours: every span's 16.7% is past
     the 10% at which nothing is proposed, so it got none."""
     await seed_operation(history=False)
-    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 20.0, True)], hours=10)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0, False), ("CLIENT", 200.0, True)], hours=10)
 
     analysis = await _analysis(heuristic_slo_agent, {"computed_error_rate": 20 / 120, "computed_span_count": 60.0})
 
@@ -281,7 +285,7 @@ async def test_an_llms_first_day_card_reads_what_the_slo_would_count(heuristic_s
     })
     monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
     await seed_operation(history=False)
-    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 5.0, True)], hours=10)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0, False), ("CLIENT", 50.0, True)], hours=10)
 
     analysis = await _analysis(heuristic_slo_agent, {"computed_error_rate": 5 / 105, "computed_span_count": 60.0})
 
@@ -293,9 +297,10 @@ async def test_an_llms_first_day_card_reads_what_the_slo_would_count(heuristic_s
 
 async def test_a_first_day_proposal_rechecked_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
     """A card made with no figure is re-checked on the next run, from today's data: that's where the
-    SLI is so far too, not every span's 4.76%, which made it 94.5%."""
+    SLI is so far too, not every span's 4.76%, which made it 94.5%. 10,000 served: its sample supports a
+    critical-tier target (test_slo_proposal_sample_bound.py)."""
     await seed_operation(history=False)
-    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 5.0, True)], hours=10)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0, False), ("CLIENT", 50.0, True)], hours=10)
     await storage.record_metrics(SERVICE, OPERATION, {"computed_error_rate": 5 / 105, "computed_span_count": 60.0})
     proposal = SloProposal(
         id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,

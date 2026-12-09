@@ -27,6 +27,7 @@ from agenttel_server.agents.slo.baselines import (
 from agenttel_server.agents.slo.benchmarks import (
     LOW_AVAILABILITY,
     compare_target_to_industry,
+    get_benchmark_for_tier,
     heuristic_availability_target,
     heuristic_latency_target,
     latency_target_ms,
@@ -74,7 +75,20 @@ from agenttel_server.agents.slo.recheck import (
     wants_baseline,
 )
 from agenttel_server.agents.slo.reports import generate_compliance_report
-from agenttel_server.agents.slo.sample import cap_provisional, is_provisional, ready_for_proposal
+from agenttel_server.agents.slo.sample import (
+    MIN_AVAILABILITY_TARGET,
+    availability_sample,
+    bound_words,
+    cap_provisional,
+    cap_to_sample,
+    error_rate_upper_bound,
+    is_provisional,
+    ready_for_proposal,
+    sample_decides,
+    sample_fields,
+    stands_on_the_steps,
+    supported_availability,
+)
 from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.policy import PolicyDecision, policy_engine
@@ -225,12 +239,14 @@ def _current(entry: Mapping[str, object], field: str) -> float | None:
 
 def _can_propose(entry: Mapping[str, object], slo_type: SloType) -> bool:
     """Whether an operation's numbers can support this type, as ``_heuristic_proposals`` reads them:
-    with no p99, or errors at 10% or more as normal, asking won't get a proposal."""
+    with no p99, or errors at 10% or more as normal, asking won't get a proposal. With no baseline
+    error rate, availability waits until its sample decides it (``sample.sample_decides``)."""
     if slo_type == SloType.LATENCY:
         return (_current(entry, "latency_p99_ms") or 0.0) > 0
     normal = _optional_float(entry.get("baseline_error_rate"))
-    normal = normal if normal is not None else _current(entry, "error_rate") or 0.0
-    return normal < 0.1
+    if normal is not None:
+        return normal < 0.1
+    return (_current(entry, "error_rate") or 0.0) < 0.1 and sample_decides(entry)
 
 
 def _only_what_was_asked(answer: Iterable[SloProposalSchema], asked: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -849,8 +865,11 @@ class SloAgent(BaseAgent):
             and _can_propose(entry, SloType.LATENCY)
         }
         uncovered = [
-            # The LLM sees the flag; cap_provisional enforces it either way.
-            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
+            # The LLM sees the flag and the sample; cap_provisional and cap_to_sample enforce them either way.
+            {
+                **entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing,
+                **(sample_fields(entry) if SloType.AVAILABILITY.value in missing else {}),
+            }
             for entry in candidates
             if (missing := [
                 t.value for t in PROPOSED_TYPES
@@ -905,7 +924,7 @@ class SloAgent(BaseAgent):
                 # The prompt asks for an array, which SloReasonResponse reads as its proposals.
                 validated = parse_and_validate(response.content, SloReasonResponse)
                 if validated is not None:
-                    proposals = _only_what_was_asked(validated.proposals, first_look)
+                    proposals = self._on_the_steps(_only_what_was_asked(validated.proposals, first_look), first_look)
                     await self._note_unanswered(first_look, proposals, now)
                 else:
                     proposals = self._heuristic_proposals(first_look)
@@ -921,8 +940,8 @@ class SloAgent(BaseAgent):
                     if (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value) in looking_again
                 ),
             ]
-            proposals = _without_removed(cap_provisional(proposals, provisional), removed)
             entries = {(e["service"], e["operation"]): e for e in uncovered}
+            proposals = _without_removed(cap_to_sample(cap_provisional(proposals, provisional), entries), removed)
             histories_now = self._histories_by_tenant.get(get_tenant_id(), {})
             wanted: dict[tuple[object, object, str], dict[str, object]] = {}
             for p in proposals:
@@ -1106,6 +1125,9 @@ class SloAgent(BaseAgent):
         so_far = {
             (key.service_name, key.operation_name or ""): {
                 "sli_error_rate": min(bucket.errors, bucket.total) / bucket.total,
+                # The sample behind it, which an availability target with no normal rests on (sample.py).
+                "sli_requests": bucket.total,
+                "sli_errors": min(bucket.errors, bucket.total),
                 **({"sli_latency_p99_ms": bucket.latency_p99_ms} if bucket.latency_p99_ms else {}),
             } if bucket.total > 0 else {"stopped_serving": True}
             for key, bucket in found.items() if bucket.total > 0 or bucket.sli_set == SliSet.SERVED
@@ -1144,6 +1166,28 @@ class SloAgent(BaseAgent):
             self.cadence_stamp(_skip_stamp(entry["service"], entry["operation"]))
             or self.cadence_stamp(_unanswered_stamp(entry["service"], entry["operation"], slo_type))
         )
+
+    def _on_the_steps(
+        self, proposals: list[dict[str, object]], asked: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        """An LLM's proposals, with the heuristics' availability proposal, in their words, in place of
+        one whose target can't stand where it rests on a sample (``sample.stands_on_the_steps``): off
+        the agent's steps, over a cap that isn't the most its sample supports, or over a tier's ceiling
+        that is at or under what the sample supports. With no heuristics' proposal for that operation
+        there's none, and the next look is the heuristics' too."""
+        entries = {(e["service"], e["operation"]): e for e in asked}
+        kept: list[dict[str, object]] = []
+        for proposal in proposals:
+            entry = entries.get((proposal.get("service"), proposal.get("operation")))
+            if entry is None or _slo_type(proposal.get("type")) != SloType.AVAILABILITY or stands_on_the_steps(proposal, entry):
+                kept.append(proposal)
+                continue
+            logger.info(
+                "An LLM's availability target %s for %s %s can't stand on the agent's steps: the heuristics' proposal instead",
+                proposal.get("target"), proposal.get("service"), proposal.get("operation"),
+            )
+            kept.extend(p for p in self._heuristic_proposals([entry]) if _slo_type(p.get("type")) == SloType.AVAILABILITY)
+        return kept
 
     async def _note_unanswered(
         self, asked: list[dict[str, object]], answered: list[dict[str, object]], now: datetime,
@@ -1190,7 +1234,8 @@ class SloAgent(BaseAgent):
         """Fallback heuristic when LLM is unavailable.
 
         Uses dynamic headroom based on variance and adds industry comparison
-        context instead of fixed 3x headroom.
+        context instead of fixed 3x headroom: for an availability target, only
+        where it rests on a baseline.
         """
         proposals: list[dict[str, object]] = []
         for entry in operations:
@@ -1223,16 +1268,31 @@ class SloAgent(BaseAgent):
                 _optional_float(entry["all_spans_baseline_error_rate"])
                 if "all_spans_baseline_error_rate" in entry else normal_error_rate
             )
-            if normal_error_rate < 0.1:
+            # With no baseline the target rests on the sample: built from the error rate it supports at
+            # 95%, not from its point estimate, and never above what it supports (sample.py). With
+            # nothing counted, or less supported than an SLO accepts, there's no target to give.
+            sample = availability_sample(entry)
+            supported = supported_availability(entry)
+            rests_on_sample = baseline_error_rate is None
+            if normal_error_rate < 0.1 and (
+                not rests_on_sample or supported is not None and supported >= MIN_AVAILABILITY_TARGET
+            ):
                 avail_target, normal_avail = heuristic_availability_target(
-                    current_error_rate, baseline_error_rate, error_stddev, tier
+                    error_rate_upper_bound(sample[1], sample[0]) if sample is not None else current_error_rate,
+                    baseline_error_rate, error_stddev, tier,
                 )
+                observed_avail = normal_avail
+                if rests_on_sample and supported is not None:
+                    avail_target = min(avail_target, supported)
+                    observed_avail = 1.0 - current_error_rate  # what the card states, as _with_evidence has it
                 headroom_pct = round(
-                    abs(avail_target - normal_avail) / avail_target * 100, 1
+                    abs(avail_target - observed_avail) / avail_target * 100, 1
                 ) if avail_target > 0 else 0.0
 
-                # Industry comparison
-                comparison = compare_target_to_industry(avail_target, "availability", tier)
+                # Industry comparison, beside a baseline only: a target resting on a sample is the most
+                # that sample supports, and the industry's typical target beside it would read as one to
+                # raise it to, which the sample can't back. The nines label is a sentence of its own.
+                comparison = None if rests_on_sample else compare_target_to_industry(avail_target, "availability", tier)
                 label = nines_label(avail_target)
                 degraded_note = (
                     f" Current error rate {format_pct(error_rate)} is above normal; the "
@@ -1240,28 +1300,47 @@ class SloAgent(BaseAgent):
                     if compared_with is not None and error_rate > compared_with * 1.5 and error_rate - compared_with > 0.001
                     else ""
                 )
-                shaping = (
-                    f"variance-adjusted, rounded down to a 0.5-point step below the normal "
-                    f"{format_pct(normal_avail)}"
-                    if normal_avail <= LOW_AVAILABILITY
-                    else f"variance-adjusted, capped at the {tier} tier maximum"
-                )
+                if rests_on_sample:
+                    # What set the target, of the bound's availability (normal_avail): a 0.5-point step
+                    # under it, the tier's maximum, the 99% the heuristics go no lower than over 99%, or
+                    # the variance-adjusted headroom.
+                    if normal_avail <= LOW_AVAILABILITY:
+                        shaping = "with variance-adjusted headroom, rounded down to a 0.5-point step"
+                    elif avail_target >= get_benchmark_for_tier(tier)["availability_target"]:
+                        shaping = f"capped at the {tier} tier maximum"
+                    elif avail_target <= LOW_AVAILABILITY:
+                        shaping = "with headroom"
+                    else:
+                        shaping = "with variance-adjusted headroom"
+                    basis = (
+                        f"Availability SLO based on {bound_words(entry)}. "
+                        f"The target allows that much, {shaping}."
+                    )
+                else:
+                    shaping = (
+                        f"variance-adjusted, rounded down to a 0.5-point step below the normal "
+                        f"{format_pct(normal_avail)}"
+                        if normal_avail <= LOW_AVAILABILITY
+                        else f"variance-adjusted, capped at the {tier} tier maximum"
+                    )
+                    basis = (
+                        f"Availability SLO based on normal error rate "
+                        f"{format_pct(normal_error_rate)} with dynamic {headroom_pct}% headroom ({shaping})."
+                    )
 
                 proposals.append({
                     "service": entry["service"],
                     "operation": entry["operation"],
                     "type": "availability",
                     "target": avail_target,
-                    "baseline": normal_avail,
+                    "baseline": observed_avail,
                     "headroom_pct": headroom_pct,
                     "reasoning": (
-                        f"Availability SLO based on normal error rate "
-                        f"{format_pct(normal_error_rate)} with dynamic {headroom_pct}% headroom "
-                        f"({shaping}). "
-                        f"{label}.{degraded_note} "
-                        f"{comparison['recommendation']}"
+                        f"{basis} "
+                        f"{label}.{degraded_note}"
+                        f"{'' if comparison is None else ' ' + comparison['recommendation']}"
                     ),
-                    "industry_comparison": comparison["recommendation"],
+                    **({} if comparison is None else {"industry_comparison": comparison["recommendation"]}),
                     "confidence": 0.7,
                 })
 
@@ -1501,7 +1580,8 @@ class SloAgent(BaseAgent):
 
     async def _decide_rechecks(self, services: object) -> list[AgentAction]:
         """One action re-checking every proposal that is due (agents/slo/recheck.py):
-        pending ones a day after their last check, snoozed ones whose snooze ended.
+        pending ones a day after their last check (an hour, for an availability card on under a day
+        of data), snoozed ones whose snooze ended.
 
         Skipped while the telemetry store can't be read (there would be no data
         to re-check against), for operations with no traffic right now, and for a
