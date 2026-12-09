@@ -1148,7 +1148,7 @@ class SloAgent(BaseAgent):
             return None
 
     async def _baseline_counts(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
-        """The baseline buckets availability proposals read, corrections removed, one read. None when
+        """The baseline buckets availability proposals read, every request counted, one read. None when
         the store couldn't answer, which isn't the same as a key with no requests."""
         wanted = list(keys)
         if not wanted:

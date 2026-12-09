@@ -3,8 +3,8 @@
     hourly SLI readings (reads.baseline_histories, hours with requests, oldest first)
         ├─▶ history_start ──▶ data_hours ──▶ provisional under 24 h (the SLO agent)
         └─▶ met_pct(target)   share of those hours the target would have held in
-    one bucket over the baseline: a histogram for latency (reads.baseline_windows), counts with
-    corrections removed for availability (reads.baseline_counts)
+    one bucket over the baseline: a histogram for latency (reads.baseline_windows), counts for
+    availability (reads.baseline_counts), every request in either: no SLO's corrections removed
         ├─▶ observed_share(target)   the share of requests the target would have counted as good
         ├─▶ threshold_floor          the threshold that leaves half the budget on that history,
         │                            bounded (raise_cap, enough_to_judge), with what happened in words
