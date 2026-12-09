@@ -194,10 +194,39 @@ def test_classify_reads_a_status_from_the_text_of_an_old_reason():
     assert classify_llm_error(RuntimeError(old))[0] == "invalid_key"
 
 
+async def test_classify_reads_the_reason_calls_were_paused_for():
+    """While the killswitch pauses calls, what a call raises carries the pause's reason: its sentence alone
+    can't say it ("The provider rejected the API key" has no status in it)."""
+    get_killswitch().trip("invalid_key", FAILURE_MESSAGES[LlmFailureReason.INVALID_KEY])
+    answering = AsyncMock()
+    answering.complete = AsyncMock(return_value=LLMResponse(content="ok", model="m", usage={}))
+
+    with pytest.raises(Exception) as raised:
+        await ResilientLLMProvider(answering, config=_fast_config()).complete("sys", "hello")
+
+    assert classify_llm_error(raised.value) == ("invalid_key", "The provider rejected the API key")
+    answering.complete.assert_not_called()
+
+
 def test_every_message_is_one_plain_sentence():
     assert set(FAILURE_MESSAGES) == set(LlmFailureReason)
     for message in FAILURE_MESSAGES.values():
         assert message and "\n" not in message and not message.endswith(".")
+
+
+def test_every_reason_has_the_label_settings_shows():
+    """Settings → LLM names a pause's reason by its label (status.reason_label), and the chat says the same
+    label after a failed call. Both read it from here."""
+    from agenttel_server.models.llm_status import FAILURE_LABELS
+
+    assert FAILURE_LABELS == {
+        LlmFailureReason.INVALID_KEY: "Invalid key",
+        LlmFailureReason.QUOTA: "Out of quota",
+        LlmFailureReason.RATE_LIMITED: "Rate limited",
+        LlmFailureReason.UNREACHABLE: "Couldn’t reach the provider",
+        LlmFailureReason.TIMEOUT: "Timed out",
+        LlmFailureReason.OTHER: "Another error",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -375,7 +404,7 @@ async def test_status_is_rules_without_a_key(client, monkeypatch):
     status = (await client.get("/api/settings/llm")).json()["data"]["status"]
 
     assert status["mode"] == "rules"
-    assert status["reason"] is None and status["message"] is None
+    assert status["reason"] is None and status["message"] is None and status["reason_label"] is None
     assert status["first_failed_at"] is None and status["last_try_at"] is None and status["next_try_at"] is None
     assert (status["provider"], status["model"]) == ("anthropic", DEFAULT_MODEL)
 
@@ -388,6 +417,7 @@ async def test_status_is_on_with_a_working_key(client, llm_key, monkeypatch):
 
     assert data["status"]["mode"] == "on"
     assert data["status"]["reason"] is None and data["status"]["next_try_at"] is None
+    assert data["status"]["reason_label"] is None
     assert _when(data["status"]["last_call_at"]) == last_call
     assert data["llm_disabled"] is False and data["llm_disabled_reason"] == ""
 
@@ -401,6 +431,7 @@ async def test_status_is_paused_with_the_reason_after_the_killswitch_trips(clien
     assert status["mode"] == "paused"
     assert status["reason"] == "invalid_key"
     assert status["message"] == "The provider rejected the API key"
+    assert status["reason_label"] == "Invalid key"  # its label in Settings → LLM, and in the chat
     assert _when(status["next_try_at"]) == _when(status["last_try_at"]) + timedelta(
         seconds=get_killswitch().COOLDOWN_SECONDS,
     )

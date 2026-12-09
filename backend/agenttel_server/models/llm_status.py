@@ -41,12 +41,24 @@ FAILURE_MESSAGES: dict[LlmFailureReason, str] = {
     LlmFailureReason.OTHER: "The provider returned an error",
 }
 
+# Each reason's short label: Settings → LLM names a pause's reason by it (status.reason_label), and the
+# chat says it after a failed call ("The LLM didn't answer: Timed out."). Both read it from here.
+FAILURE_LABELS: dict[LlmFailureReason, str] = {
+    LlmFailureReason.INVALID_KEY: "Invalid key",
+    LlmFailureReason.QUOTA: "Out of quota",
+    LlmFailureReason.RATE_LIMITED: "Rate limited",
+    LlmFailureReason.UNREACHABLE: "Couldn’t reach the provider",
+    LlmFailureReason.TIMEOUT: "Timed out",
+    LlmFailureReason.OTHER: "Another error",
+}
+
 
 class LlmStatus(BaseModel):
     """The ``status`` object of GET /api/settings/llm. Built from memory, no provider call."""
 
     mode: LlmMode
     reason: LlmFailureReason | None = None  # set only when paused
+    reason_label: str | None = None  # the reason's label (FAILURE_LABELS); set only when paused
     message: str | None = None  # the reason as one plain sentence; set only when paused
     first_failed_at: datetime | None = None  # when this outage started; null unless paused
     last_try_at: datetime | None = None  # the last failed try; null unless paused

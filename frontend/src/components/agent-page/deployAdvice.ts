@@ -4,17 +4,13 @@ import type { VerdictTone } from './Verdict'
 
 /**
  * "Can I deploy?": one rule, from the Error Budget agent's zones, for its page and
- * its card on Home. The zone comes from the API; nothing here judges a budget.
+ * its card on Home. The zone and each service's answer come from the API, which Ask
+ * Agent answers with too; nothing here judges a budget.
  */
 export type Zone = ErrorBudgetServiceStatus['zone']
 
-/** The agent's zone for a service, said as deploy advice: safe, with care, fixes only, hold: nuance in the verb. */
-const ADVICE: Record<Zone, { tone: VerdictTone; say: (service: string) => string }> = {
-  green: { tone: 'ok', say: s => `Safe to deploy ${s}` },
-  yellow: { tone: 'warn', say: s => `Deploy ${s} with care` },
-  orange: { tone: 'warn', say: s => `Deploy fixes only to ${s}` },
-  red: { tone: 'bad', say: s => `Hold deploys to ${s}` },
-}
+/** The agent's zone for a service, as the answer's tone. Its words are the API's `headline`. */
+const TONE: Record<Zone, VerdictTone> = { green: 'ok', yellow: 'warn', orange: 'warn', red: 'bad' }
 
 const ZONE_RANK: Record<Zone, number> = { green: 0, yellow: 1, orange: 2, red: 3 }
 
@@ -86,8 +82,8 @@ export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[
   // The same number as the service's budget cell: its tightest SLO's, formatted the same way
   const left = slo ? formatBudgetLeft(slo.budget_remaining) : formatBudgetLeft(worst.min_budget_remaining / 100)
   return {
-    tone: ADVICE[zone].tone,
-    headline: several ? `Safe to deploy all ${budgets.length} services` : ADVICE[zone].say(worst.service),
+    tone: TONE[zone],
+    headline: several ? `Safe to deploy all ${budgets.length} services` : worst.headline,
     allSafe,
     worst,
     slo,

@@ -9,7 +9,13 @@ from __future__ import annotations
 import importlib
 
 from agenttel_server.config import settings
-from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason, LlmMode, LlmStatus
+from agenttel_server.models.llm_status import (
+    FAILURE_LABELS,
+    FAILURE_MESSAGES,
+    LlmFailureReason,
+    LlmMode,
+    LlmStatus,
+)
 from agenttel_server.platform.llm.base import llm_configured
 from agenttel_server.platform.llm.killswitch import get_killswitch
 from agenttel_server.platform.llm.usage_tracker import last_llm_success_at
@@ -58,6 +64,7 @@ def llm_status() -> LlmStatus:
     return LlmStatus(
         mode=LlmMode.PAUSED,
         reason=reason,
+        reason_label=FAILURE_LABELS[reason],
         message=FAILURE_MESSAGES[reason],
         first_failed_at=ks.first_failed_at or ks.last_try_at,
         last_try_at=ks.last_try_at,

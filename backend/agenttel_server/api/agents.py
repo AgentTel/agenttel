@@ -473,12 +473,13 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     # (the SLO API's are fractions). Services whose SLOs saw no requests are
     # left out: they have no budget, not a full one. Services still warming up
     # (under 24 h of history) have no zone yet: they're listed apart.
+    from agenttel_server.agents.error_budget.policy import deploy_headline
     from agenttel_server.agents.error_budget.service_budgets import (
         active_freezes,
-        default_zone,
         service_burn_history,
         summarize,
         warming_up_services,
+        zone_of,
     )
     from agenttel_server.platform.context import get_tenant_id
     from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
@@ -488,13 +489,9 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     by_service = summarize(all_slos, all_budgets)
     warming = sorted(warming_up_services(all_slos, all_budgets))
 
-    # Use the agent's _classify_zone method to ensure zone thresholds match
-    # the agent's own classification logic (reads zone_green/yellow/orange_threshold params).
-    classify_zone = getattr(agent, "_classify_zone", None)
-
     def zone_fn(budget_remaining: float, service: str) -> str:
         # The agent's own classifier, so a service's threshold overrides apply here too
-        return classify_zone(budget_remaining, service=service) if classify_zone else default_zone(budget_remaining)
+        return zone_of(agent, budget_remaining, service)
 
     def _pct(fraction: float | None) -> float | None:
         return None if fraction is None else round(fraction * 100, 2)
@@ -514,6 +511,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
             "max_burn_rate": sb.max_burn_rate,
             "zone": zone,
             "is_frozen": svc in lifts_by_itself,
+            "headline": deploy_headline(svc, zone, frozen=svc in lifts_by_itself),
             "freeze_lifts_by_itself": lifts_by_itself.get(svc),
             "covered_from": sb.covered_from.isoformat() if sb.covered_from else None,
         }

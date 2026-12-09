@@ -9,7 +9,6 @@ import { Button, Card, EmptyState, Switch, toastDone, toastFailed, toastRefused,
 import {
   CHOICES,
   KEY_SOURCE,
-  REASON_LABEL,
   buildUpdate,
   choiceLabel,
   choiceOf,
@@ -363,7 +362,7 @@ function StatusRow({ config, refuse, testing, onTest }: {
       {paused && details && (
         <div className="px-4 pb-3 pl-[35px] text-[13px]">
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1">
-            {status?.reason && <><dt className="text-text-3">Reason</dt><dd>{REASON_LABEL[status.reason]}</dd></>}
+            {status?.reason_label && <><dt className="text-text-3">Reason</dt><dd>{status.reason_label}</dd></>}
             {status?.first_failed_at && <><dt className="text-text-3">First failure</dt><dd>{formatWhen(status.first_failed_at)}</dd></>}
             {status?.last_try_at && <><dt className="text-text-3">Last try</dt><dd>{formatWhen(status.last_try_at)}</dd></>}
             <dt className="text-text-3">Next try</dt><dd>{nextTry(status) ?? 'On their next cycle'}</dd>
