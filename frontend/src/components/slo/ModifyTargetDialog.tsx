@@ -34,7 +34,10 @@ export interface ModifyTargetDialogProps {
   open: boolean
   onClose: () => void
   slo: SloInfo
-  /** The button it opened from, focused again when it closes: without a Radix trigger, focus would drop to the page. */
+  /**
+   * The button it opened from, focused again when it closes. Modal's own default, the element that had focus as it
+   * opened, misses it after a click in Safari, which doesn't focus a button it clicks.
+   */
   returnFocus: RefObject<HTMLElement>
 }
 

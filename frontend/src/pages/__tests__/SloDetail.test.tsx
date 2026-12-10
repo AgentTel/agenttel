@@ -1080,6 +1080,17 @@ describe('SLO page', () => {
         expect(await screen.findByRole('dialog', { name: 'Create SLO' })).toBeInTheDocument()
       })
 
+      it("puts focus back on the card's Create SLO when its dialog closes with Escape", async () => {
+        withBudget(unmeasured, wide)
+        renderPage()
+        const opener = screen.getByRole('button', { name: 'Create SLO' })
+        await userEvent.click(opener)
+        expect(await screen.findByRole('dialog', { name: 'Create SLO' })).toBeInTheDocument()
+        await userEvent.keyboard('{Escape}')
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        await waitFor(() => expect(opener).toHaveFocus())
+      })
+
       it('explains Modify target instead of opening it', async () => {
         withBudget(unmeasured, wide)
         renderPage()

@@ -342,6 +342,32 @@ describe('ChatPanel, closed with the shortcut', () => {
   })
 })
 
+// The shortcuts dialog opens from wherever focus is when ? is pressed: that is where focus goes back to
+describe('Keyboard shortcuts, opened with ?', () => {
+  it('puts focus back where it was when it closes with Escape', async () => {
+    Element.prototype.scrollIntoView = () => {}
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter>
+        <ChatPanelProvider>
+          <SidebarProvider>
+            <SidebarButton />
+            <ChatPanelWrapper />
+            <button>On the page</button>
+          </SidebarProvider>
+        </ChatPanelProvider>
+      </MemoryRouter>,
+    )
+    const opener = screen.getByRole('button', { name: 'On the page' })
+    opener.focus()
+    await user.keyboard('?')
+    expect(screen.getByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+})
+
 /** The command palette's Open Chat: it opens the panel and goes with the palette, as the real one does. */
 function PaletteItem() {
   const { open } = useChatPanel()
