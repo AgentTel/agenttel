@@ -26,6 +26,7 @@ from agenttel_server.platform.slo.status import (
     worst,
 )
 from agenttel_server.platform.slo.windows import Counts
+from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to
 from tests.sli_traffic import OPERATION, write_traffic
 
 
@@ -109,15 +110,15 @@ async def test_a_firing_burn_alert_puts_an_slo_at_risk(memory_telemetry_store):
     assert budget.exhaustion_hours is not None and budget.exhaustion_hours < 24 * 30
 
 
-async def test_a_new_service_warms_up_until_a_day_after_its_first_sighting(memory_telemetry_store):
-    first_seen = _ago(minutes=12)  # under the 15 minutes a real outage can fire on
-    slo = await _slo(first_seen=first_seen)
-    await write_traffic(memory_telemetry_store, slo.service_name, OPERATION, requests=1000, errors=500, at=_ago(minutes=11))
+async def test_a_new_operation_warms_up_until_a_day_after_its_first_request(memory_telemetry_store):
+    slo = await _slo(first_seen=_ago(hours=5))  # its service is older: not the SLO's clock
+    first = _ago(minutes=11)  # under the 15 minutes a real outage can fire on
+    await write_traffic(memory_telemetry_store, slo.service_name, OPERATION, requests=1000, errors=500, at=first)
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
     assert (budget.status, budget.status_reason, budget.firing_alert) == ("warming_up", "warming_up", None)
-    assert budget.warming_up_until == pytest.approx(first_seen + timedelta(hours=24), abs=timedelta(seconds=65))
+    assert budget.warming_up_until == floor_to(first, MINUTE) + timedelta(hours=24) == budget.covered_from + timedelta(hours=24)
 
 
 async def test_a_burn_alert_firing_while_warming_up_is_at_risk_and_keeps_the_flag(memory_telemetry_store):

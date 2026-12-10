@@ -21,7 +21,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agenttel_server.agents.error_budget import ErrorBudgetAgent
 from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentConfig, AgentStatus
 from agenttel_server.models.drill import StoredSpans
 from agenttel_server.models.service import (
     ENTRY_ROOT_SPAN_KIND,
@@ -64,7 +66,7 @@ from agenttel_server.platform.report import build_report
 from agenttel_server.platform.service_summary import services_traffic
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.definition import bad_spans, sli_counts
-from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.measure import WARMUP, measure_slos
 from agenttel_server.platform.slo.reads import (
     baseline_counts,
     baseline_histories,
@@ -3673,3 +3675,136 @@ async def test_a_budget_says_what_its_sli_counted_and_keeps_it(measured_on):
     assert (other.total, other.sli_set, other.entry_lookback_days, other.served_none_last_hour) == (5.0, SliSet.ALL, 90, False)
     saved = await storage.get_slo_budget(served.id)
     assert (saved.sli_set, saved.entry_lookback_days, saved.served_none_last_hour) == (SliSet.SERVED, 90, True)
+
+
+# --- warm-up: one start for an SLO's own history ----------------------------------------------------
+
+
+async def _paying_since(store, monkeypatch, *, began: datetime, seen: datetime, first: datetime, now: datetime) -> SloDefinition:
+    """An SLO on ``POST /pay``, which first served at ``first`` and every 5 minutes since, of a service first
+    seen at ``seen``, on a store that began at ``began`` (one without a start of its own is as old as the
+    install)."""
+    if hasattr(store, "_started_at"):
+        monkeypatch.setattr(store, "_started_at", began)
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await storage.save_service(Service(name=service, first_seen=seen, last_seen=now))
+    spans = [_span(service, "GET /health", seen + MINUTE)]
+    at = first
+    while at < now:
+        spans.append(_span(service, "POST /pay", at))
+        at += 5 * MINUTE
+    await store.write_spans(get_tenant_id(), spans)
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="POST /pay",
+        slo_type=SloType.AVAILABILITY, target=0.99, created_at=first,
+    )
+    await storage.save_slo(slo)
+    return slo
+
+
+async def _status_bar(client, service: str, start: datetime, end: datetime) -> list[str]:
+    """The service page's status bar over [start, end), in 10 slices: each slice's status."""
+    response = await client.get(f"/api/services/{service}/status-history", params={
+        "from": start.isoformat(), "to": end.isoformat(), "slices": 10,
+    })
+    assert response.status_code == 200, response.text
+    return [segment["status"] for segment in response.json()["data"]["segments"]]
+
+
+def _error_budget_agent() -> ErrorBudgetAgent:
+    agent = ErrorBudgetAgent()
+    agent.status = AgentStatus.RUNNING
+    agent.config = AgentConfig(policy="auto-approve")
+    return agent
+
+
+# (store began, service first seen, operation's first request), in hours before now
+YOUNG_OPERATIONS = {
+    "fresh-install": (6, 6, 1),  # the store and the service 5 h before the operation
+    "day-old-store": (25, 25, 20),
+    "late-sighting": (30 * 24, 18, 20),  # the service row's first sighting 2 h after its spans began
+}
+
+
+@pytest.mark.parametrize("began,seen,first", YOUNG_OPERATIONS.values(), ids=YOUNG_OPERATIONS.keys())
+async def test_warm_up_counts_from_the_operations_first_request_not_its_service(
+    measured_on, monkeypatch, client, began, seen, first,
+):
+    """The SLO warms up for 24 h from its operation's first request, the point its covered_from has, so the
+    SLO page's "Measured over" and the range it opens on start at one point, whenever its service was first
+    seen and its store began. Until then the Error Budget agent sets no zone, warning or freeze, and the
+    Report and the service's status bar count it as warming up."""
+    now = datetime.now(timezone.utc)
+    first_request = floor_to(now - first * HOUR, MINUTE)
+    slo = await _paying_since(
+        measured_on, monkeypatch, began=now - began * HOUR, seen=now - seen * HOUR, first=first_request, now=now,
+    )
+
+    await storage.save_slo_budget((await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget)
+    budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
+    observed = await _error_budget_agent().observe()
+    report = await build_report(parse_time_range(window="24h", now=now))
+    bar = await _status_bar(client, slo.service_name, first_request, now)
+
+    until = datetime.fromisoformat(budget["warming_up_until"])
+    assert budget["warming_up"] is True and until == first_request + WARMUP
+    # The answer row's "Measured over the last N h" (24 h less the time to warming_up_until) and the
+    # page's opening range (from covered_from) read one start.
+    assert datetime.fromisoformat(budget["covered_from"]) == until - WARMUP
+    assert slo.id in observed["warming_up_slos"]
+    assert slo.id not in {entry["slo_id"] for entry in observed["budgets"]}
+    assert next(row for row in report.slos if row.slo_id == slo.id).result == "warming_up"
+    assert "warming_up" in bar and set(bar) <= {"warming_up", "no_data"}, bar
+
+
+@pytest.mark.parametrize(
+    "began,seen,first", [YOUNG_OPERATIONS["fresh-install"], YOUNG_OPERATIONS["late-sighting"]],
+    ids=["fresh-install", "late-sighting"],
+)
+async def test_the_error_budget_agent_waits_a_day_from_the_operations_first_request(
+    measured_on, monkeypatch, began, seen, first,
+):
+    """Its zones, warnings and freezes start a day after the operation's first request, not a day after
+    its service was first seen or its store began."""
+    now = datetime.now(timezone.utc)
+    first_request = floor_to(now - first * HOUR, MINUTE)
+    slo = await _paying_since(
+        measured_on, monkeypatch, began=now - began * HOUR, seen=now - seen * HOUR, first=first_request, now=now,
+    )
+
+    before = (await measure_slos(get_tenant_id(), [slo], first_request + WARMUP - MINUTE))[slo.id].budget
+    after = (await measure_slos(get_tenant_id(), [slo], first_request + WARMUP + MINUTE))[slo.id].budget
+    await storage.save_slo_budget(after)
+    observed = await _error_budget_agent().observe()
+
+    assert before.warming_up and before.warming_up_until == first_request + WARMUP
+    assert after.has_data and not after.warming_up and after.warming_up_until is None
+    assert slo.id not in observed["warming_up_slos"]
+    assert slo.id in {entry["slo_id"] for entry in observed["budgets"]}
+
+
+async def test_an_slo_on_an_operation_with_weeks_of_history_isnt_warming_up(measured_on, monkeypatch, client):
+    """Created now on an operation that first served 20 days ago, stopped, and came back an hour ago: its first
+    request is 20 days back, so it isn't warming up, and coming back doesn't warm it up again."""
+    now = datetime.now(timezone.utc)
+    if hasattr(measured_on, "_started_at"):
+        monkeypatch.setattr(measured_on, "_started_at", now - timedelta(days=30))
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await storage.save_service(Service(name=service, first_seen=now - timedelta(days=30), last_seen=now))
+    await measured_on.write_spans(get_tenant_id(), [
+        *[_span(service, "POST /pay", now - timedelta(days=20, hours=h)) for h in range(3)],
+        *[_span(service, "POST /pay", now - timedelta(minutes=m)) for m in range(5, 60, 5)],
+    ])
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="POST /pay",
+        slo_type=SloType.AVAILABILITY, target=0.99, created_at=now - MINUTE,
+    )
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
+    report = await build_report(parse_time_range(window="24h", now=now))
+    bar = await _status_bar(client, service, now - 6 * HOUR, now)
+
+    assert budget.has_data and not budget.warming_up and budget.warming_up_until is None
+    assert next(row for row in report.slos if row.slo_id == slo.id).result == "met"
+    assert "healthy" in bar and "warming_up" not in bar, bar

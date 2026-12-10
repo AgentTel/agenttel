@@ -10,7 +10,8 @@ SLOs in it need them (``needs_latency``).
     read_slos(tenant, slos, now, alert windows)
         └─ sli_window(tenant, keys, now − W, now)   once per distinct window W
            (SLO window, last hour, each alert window's long and short)
-        └─ sli_first_request(tenant, keys)   each key's own first request, when measuring alerts
+        └─ sli_first_request(tenant, keys)   each key's own first request, when measuring alerts:
+           with the store's start, its own_start, where covered_from and warm-up both count from
         └─ sli_inside over each correction window, overlaps merged   what lies wholly inside
            it, subtracted from every window it overlaps (without_corrections, which the
            Report's range counts use too): never anything outside the correction
@@ -59,7 +60,13 @@ from agenttel_server.platform.slo.windows import (
 from agenttel_server.platform.telemetry.baselines import hourly_baselines, in_baseline_week
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
-from agenttel_server.platform.telemetry_store.series import MINUTE, ceil_to, floor_to, plan_series
+from agenttel_server.platform.telemetry_store.series import (
+    MINUTE,
+    ceil_to,
+    floor_to,
+    plan_series,
+    to_utc,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -627,7 +634,8 @@ async def read_slos(
     buckets = {
         w: await sli_window(tenant_id, keys, now - w, now, now=present, with_latency=with_latency) for w in sorted(windows)
     }
-    first_requests = await _first_requests(tenant_id, keys, now, present=present) if alert_windows else {}
+    found = await first_requests(tenant_id, keys, now, present=present) if alert_windows else {}
+    store_start = getattr(telemetry_store, "started_at", None)
 
     # Correction windows of every SLO in one query, from the start of the longest window.
     if corrections is None:
@@ -655,9 +663,9 @@ async def read_slos(
             by_window={w: _corrected(slo, buckets[w].get(key), parts, counted_end) for w in alert_windows},
             current_p99=b.latency_p99_ms if needs_latency([slo]) and (b := buckets[CURRENT].get(key)) else None,
             corrections_removed=sum(1 for c in own if max(c.start, counted_from) < min(c.end, now)),
-            covered_from=_covered_from(whole, first_requests.get(key), window_start),
+            covered_from=_covered_from(whole, own_start(found.get(key), store_start), window_start),
             window_starts={w: b.start for w in alert_windows if (b := buckets[w].get(key))},
-            first_request=first_requests.get(key),
+            first_request=found.get(key),
             stopped_serving=_served_none(whole),
             served_none_last_hour=_served_none(buckets[CURRENT].get(key)),
             sli_set=whole.sli_set if whole is not None else SliSet.ALL,
@@ -672,18 +680,30 @@ def _served_none(bucket: SliBucket | None) -> bool:
     return bucket is not None and bucket.total == 0 and bucket.uncounted > 0
 
 
-def _covered_from(whole: SliBucket | None, first_request: datetime | None, window_start: datetime) -> datetime | None:
+def own_start(first_request: datetime | None, store_start: datetime | None) -> datetime | None:
+    """Where an SLO's own history starts: its key's first request, never before the store began (to the
+    minute, as a window read from then starts). The one point its figures are measured from (``covered_from``)
+    and its warm-up counts from (``measure.warm_up_start``): its service's age isn't the SLO's. None without
+    a request."""
+    if first_request is None:
+        return None
+    first = to_utc(first_request)
+    return max(first, floor_to(to_utc(store_start), MINUTE)) if store_start is not None else first
+
+
+def _covered_from(whole: SliBucket | None, own: datetime | None, window_start: datetime) -> datetime | None:
     """When a window's figure really starts, if inside it: the later of what the store holds and,
-    when it was read, the key's own first request. An SLO younger than its window isn't its window."""
+    when it was read, the SLO's ``own_start``. An SLO younger than its window isn't its window."""
     if whole is None:
         return None
-    start = max(whole.start, first_request) if first_request is not None else whole.start
+    start = max(whole.start, own) if own is not None else whole.start
     return start if is_cut_short(start, window_start) else None
 
 
-async def _first_requests(
+async def first_requests(
     tenant_id: str, keys: Sequence[OperationKey], now: datetime, *, present: datetime | None = None,
 ) -> dict[OperationKey, datetime | None]:
+    """Each key's first request in the FIRST_REQUEST_LOOKBACK before ``now``, one store call per chunk of keys."""
     found: dict[OperationKey, datetime | None] = {}
     for chunk in _chunks(keys):
         found.update(await telemetry_store.sli_first_request(
@@ -793,7 +813,7 @@ async def _from_first_requests(
     tenant_id: str, found: Mapping[OperationKey, SliBucket], now: datetime,
 ) -> dict[OperationKey, SliBucket]:
     """Each bucket starting at its key's own first request, when that's later than the read's start."""
-    firsts = await _first_requests(tenant_id, list(found), now)
+    firsts = await first_requests(tenant_id, list(found), now)
     return {
         key: bucket.model_copy(update={"start": first}) if (first := firsts.get(key)) and first > bucket.start else bucket
         for key, bucket in found.items()
