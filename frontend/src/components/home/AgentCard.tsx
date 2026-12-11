@@ -134,7 +134,7 @@ export function CardFailed({ what, onRetry }: { what: string; onRetry: () => voi
       <button
         type="button"
         onClick={onRetry}
-        className="text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        className="text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
       >
         Try again
       </button>

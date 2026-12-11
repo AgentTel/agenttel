@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import postcss from 'postcss'
 import tailwindcss from 'tailwindcss'
 import config, { focusVisibleAttribute } from '../../../postcss.config.js'
+import indexCss from '../../styles/index.css?raw'
 
 /**
  * Where a browser doesn't take focus()'s focusVisible, lib/focus.ts's takesFocus marks the element [data-focus-visible]
@@ -58,5 +59,44 @@ describe('the focus-visible attribute in the CSS', () => {
 
   it("runs in the app's own CSS after Tailwind and before Autoprefixer", () => {
     expect(config.plugins.map((p: { postcssPlugin?: string }) => p.postcssPlugin)).toEqual(['tailwindcss', 'focus-visible-attribute', 'autoprefixer'])
+  })
+})
+
+/**
+ * The ring of a control with none of its own (a plain <button>, as the sidebar's Change password is), in the CSS the app
+ * ships: styles/index.css through the app's own PostCSS plugins, Tailwind's preflight and utilities with it.
+ */
+describe("the app's ring for a control with none of its own", () => {
+  let rules: postcss.Rule[] = []
+  beforeAll(async () => {
+    const css = (await postcss(config.plugins).process(indexCss, { from: 'src/styles/index.css' })).css
+    rules = []
+    postcss.parse(css).walkRules(rule => {
+      rules.push(rule)
+    })
+  }, 60_000)
+  const declarations = (rule: postcss.Rule | undefined) =>
+    Object.fromEntries((rule?.nodes ?? []).flatMap(node => (node.type === 'decl' ? [[node.prop, node.value]] : [])))
+  /** Rules a class of the app's draws an outline with: Tailwind's utilities, outline-none and each ring of its own. */
+  const classOutlines = () =>
+    rules.filter(rule => rule.selector.startsWith('.') && Object.keys(declarations(rule)).some(prop => prop.startsWith('outline')))
+
+  it("is the design system's, 2 px of accent 2 px out, on :focus-visible and on the attribute, with no specificity", () => {
+    const ring = rules.find(rule => rule.selectors.includes(':where(:focus-visible)'))
+    expect(ring?.selectors).toEqual([':where(:focus-visible)', ':where([data-focus-visible])'])
+    expect(declarations(ring)).toEqual({ outline: '2px solid var(--accent)', 'outline-offset': '2px' })
+    // No browser's ring stands in for it anywhere: the one it took the place of was outline: auto in the browser's colour
+    expect(rules.filter(rule => /focus-ring-color/.test(rule.toString()))).toEqual([])
+  })
+
+  it("is drawn in Firefox too, over preflight's :-moz-focusring, and before every class's outline, which still wins", () => {
+    // Preflight's draws the browser's ring in Firefox with a pseudo-class's specificity, more than the ring's :where();
+    // the app's comes after it with the same specificity, and before the utilities
+    const firefox = rules.filter(rule => rule.selector === ':-moz-focusring')
+    expect(firefox.map(declarations)).toEqual([{ outline: 'auto' }, { outline: '2px solid var(--accent)' }])
+    const own = classOutlines()
+    expect(own.map(rule => rule.selector)).toEqual(expect.arrayContaining(['.outline-none']))
+    const at = (rule: postcss.Rule) => rules.indexOf(rule)
+    expect(own.filter(rule => at(rule) < at(firefox[1]!)).map(rule => rule.selector)).toEqual([])
   })
 })

@@ -481,7 +481,7 @@ const AFTER_WHEN = 'text-[13px] font-normal text-text-3'
 
 const CLOSE_BUTTON =
   'grid h-control w-control flex-none place-items-center rounded-lg text-text-3 hover:bg-surface-2 hover:text-text ' +
-  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent'
 
 function PanelHeader({
   chart,

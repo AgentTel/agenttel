@@ -26,7 +26,7 @@ const DEFAULT_TARGET: Record<SloKind, string> = { availability: '99.9', latency:
 
 const FIELD =
   'h-control w-full rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-text ' +
-  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-[.45]'
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent disabled:opacity-[.45]'
 
 /**
  * Create an SLO by hand. Most arrive as the SLO agent's proposals in Decisions; this
