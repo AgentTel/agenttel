@@ -38,7 +38,7 @@ from agenttel_server.agents.slo.agent import _waiting_entry
 from agenttel_server.agents.slo.handlers import execute_skipped_proposal
 from agenttel_server.agents.slo.prompts import SLO_BUDGET_ANALYSIS_PROMPT
 from agenttel_server.data.storage import storage
-from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.agent import AgentAction, AgentConfig
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloProposal, SloType
 from agenttel_server.models.telemetry_store import OperationKey
@@ -356,6 +356,39 @@ async def test_a_wait_the_agents_latency_proposal_ends_isnt_counted(client, heur
     groups = (await client.get("/api/audit/summary")).json()["data"]
     assert [(g["action_label"], g["count"], g["latency_wait"]) for g in groups] == [("Proposed an SLO", 2, False)]
     assert await _skip_rows(client, _ROW_READS[0]) == [(WAITING, f"No latency SLO proposed for {OPERATION} on {SERVICE}: {WAIT}")]
+
+
+async def test_under_record_only_the_wait_reads_as_one_and_a_would_have_proposal_ends_it(client, heuristic_slo_agent):
+    """Under record-only the agent only records what it would do, but a wait isn't gated by policy: at 1 reading
+    its row reads "Waiting to propose a latency SLO" where the rows are shown, never "Would have skipped
+    proposing an SLO", and the Reliability Report counts it as a wait. At 5 it would have proposed the latency
+    SLO: that ends the wait as a proposal does, so the Report has no wait line, and the wait's row still reads
+    as one."""
+    heuristic_slo_agent.config = AgentConfig(policy="record-only")
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    line = f"No latency SLO proposed for {OPERATION} on {SERVICE}: {WAIT}"
+
+    await _first_hours(_an_hour_later(heuristic_slo_agent), 1, first_ms=100.0)
+    await _cycles(heuristic_slo_agent, 1)
+
+    for params in _ROW_READS:
+        assert await _skip_rows(client, params) == [(WAITING, line)], params
+    assert await _outcomes_by_group(client) == [(WAITING, 0, 1, True)]
+
+    await _first_hours(_an_hour_later(heuristic_slo_agent), 5, first_ms=100.0)
+    await _cycles(heuristic_slo_agent, 1)
+
+    assert await _pending_types() == set()  # only recorded: nothing was proposed
+    assert await _outcomes_by_group(client) == [("Would have proposed an SLO", 0, 2, False)]
+    for params in _ROW_READS:
+        assert await _skip_rows(client, params) == [(WAITING, line)], params
+
+
+async def _outcomes_by_group(client) -> list[tuple[str, int, int, bool]]:
+    """GET /api/audit/summary's groups: (label, count, outcomes.skipped, latency_wait)."""
+    groups = (await client.get("/api/audit/summary")).json()["data"]
+    return sorted((g["action_label"], g["count"], g["outcomes"]["skipped"], g["latency_wait"]) for g in groups)
 
 
 # The approved design's mixed Report: 7 operations still wait, and checkout · POST /pay, which waited at its

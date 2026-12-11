@@ -348,8 +348,9 @@ async def test_rows_still_missing_their_facts_are_counted(client: AsyncClient, a
 async def test_latency_waits_are_counted_apart_from_the_skips(client: AsyncClient, agents):
     """A latency proposal waiting for hours with requests is a skip_slo_proposal row with the SLO agent's
     hourly_readings marker: it groups under its own label, and says so (latency_wait), rows still missing
-    their facts too. A real skip (stopped serving, can't be met) keeps "Skipped proposing an SLO", and one
-    only recorded (record-only) keeps its "Would have …" group."""
+    their facts too. A wait isn't gated by policy, so one only recorded (record-only) is in the same group,
+    counted as only recorded (outcomes.skipped). A real skip (stopped serving, can't be met) keeps "Skipped
+    proposing an SLO", and one only recorded keeps its "Would have …" group."""
     async def skip(operation: str, status: str = "executed", **marker: object) -> None:
         await audit_logger.log_action("slo-agent", "skip_slo_proposal", f"No latency SLO proposed for {operation}",
                                       input_data={"service": "accounts", "operation": operation, **marker}, status=status)
@@ -360,18 +361,23 @@ async def test_latency_waits_are_counted_apart_from_the_skips(client: AsyncClien
                              input_data={"service": "accounts", "operation": "GET /me", "hourly_readings": 1})
     await skip("POST /pay")  # stopped serving, or a target that can't be met
     await skip("GET /x", status="skipped", hourly_readings=2)
+    await skip("POST /refund", status="skipped")
 
     body = await _summary(client)
 
     assert sorted((g["action_label"], g["count"], g["outcomes"]["skipped"], g["latency_wait"]) for g in body["data"]) == [
         ("Skipped proposing an SLO", 1, 0, False),
-        ("Waiting to propose a latency SLO", 3, 0, True),
+        ("Waiting to propose a latency SLO", 3, 1, True),
         ("Would have skipped proposing an SLO", 0, 1, False),
     ]
     waiting = _group(body, "slo-agent", "Waiting to propose a latency SLO")
     assert waiting["action_types"] == ["skip_slo_proposal"]
-    assert waiting["subjects"] == [
-        {"service": "accounts", "operation": "GET /me"}, {"service": "accounts", "operation": "POST /login"},
+    assert (waiting["subjects"], waiting["subjects_total"]) == ([
+        {"service": "accounts", "operation": "GET /me"}, {"service": "accounts", "operation": "GET /x"},
+        {"service": "accounts", "operation": "POST /login"},
+    ], 3)
+    assert _group(body, "slo-agent", "Would have skipped proposing an SLO")["subjects"] == [
+        {"service": "accounts", "operation": "POST /refund"},
     ]
 
 
@@ -476,6 +482,36 @@ async def test_a_latency_proposal_ends_the_wait_however_it_ended(client: AsyncCl
     await _decided("propose_slo", HOUR, slo_type="latency", status=status)
 
     assert await _still_waiting(client) is None
+
+
+async def test_under_record_only_a_wait_still_waits_and_a_would_have_latency_proposal_ends_it(
+    client: AsyncClient, agents,
+):
+    """Under record-only the SLO agent only records what it decides (outcome skipped). A wait isn't gated by
+    policy, so one only recorded counts in the wait group, as only recorded, never under "Would have skipped
+    proposing an SLO". A latency proposal it would have made ends that wait as a proposal it made does."""
+    await _wait(3 * HOUR, status="skipped")
+    await _decided("propose_slo", 2 * HOUR, slo_type="latency", status="skipped")
+    await _wait(HOUR, operation="GET /report", status="skipped")
+
+    body = await _summary(client)
+
+    assert sorted((g["action_label"], g["count"], g["outcomes"]["skipped"], g["latency_wait"]) for g in body["data"]) == [
+        ("Waiting to propose a latency SLO", 0, 1, True),
+        ("Would have proposed an SLO", 0, 1, False),
+    ]
+    assert await _still_waiting(client) == (0, 1, ["GET /report"])
+
+
+async def test_a_wait_done_and_one_only_recorded_are_one_latency_slo(client: AsyncClient, agents):
+    """An operation's wait said under one policy and again under record-only, a week on: one operation still
+    waiting, one latency SLO, whatever the policy was."""
+    await _wait(7 * 24 * HOUR)
+    await _wait(HOUR, status="skipped")
+
+    waiting = _group(await _summary(client, **{"from": "now-30d"}), "slo-agent", "Waiting to propose a latency SLO")
+
+    assert (waiting["count"], waiting["outcomes"]["skipped"], waiting["subjects_total"]) == (1, 1, 1)
 
 
 async def test_an_availability_decision_after_a_wait_doesnt_end_it(client: AsyncClient, agents):

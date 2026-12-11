@@ -2474,7 +2474,8 @@ export interface AuditSummaryGroup {
   action_types: string[]
   /**
    * The SLO agent's latency proposals still waiting for hours with requests at the range's end ("Waiting to
-   * propose a latency SLO"), grouped apart from the skips of the same type: key their sentence on this.
+   * propose a latency SLO"), grouped apart from the skips of the same type: key their sentence on this. A wait
+   * isn't gated by policy, so the ones only recorded under record-only are here too, in outcomes.skipped.
    */
   latency_wait?: boolean
   routine: boolean

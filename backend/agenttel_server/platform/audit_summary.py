@@ -11,8 +11,9 @@
             ▼
     one group per actor and action label (synonym types merge: "Recorded a freeze"; rows only
     recorded under record-only read "Would have …", so they group apart from actions taken; latency
-    waits read "Waiting to propose a latency SLO", apart from the skips of their type)
-        count = executed + failed + denied; outcomes.skipped counts the "would have" rows
+    waits read "Waiting to propose a latency SLO", apart from the skips of their type, done or only
+    recorded: a wait isn't gated by policy, so one only recorded is in that group, in outcomes.skipped)
+        count = executed + failed + denied; outcomes.skipped counts the rows only recorded
         approvals.asked = approved + rejected + waiting_now + closed
         routine types left out and counted (by count), unless asked for
 
@@ -24,8 +25,9 @@ says them ("until each has 5 hours with requests"). Anything that means an opera
 for hours ends its wait:
 
     an operation's latency events in the range, whoever made them:
-        a wait (audit_facts.is_latency_wait)
-        a latency proposal, or a real skip of a latency SLO, however it ended (audit_facts.ends_latency_wait)
+        a wait (audit_facts.is_latency_wait), done or only recorded under record-only
+        a latency proposal, or a real skip of a latency SLO, however it ended, only recorded too
+          (audit_facts.ends_latency_wait): one the agent would have made ends a wait as one it made does
         a request to propose a latency SLO, whatever came of it, or a latency SLO made
         a request to create a latency SLO still waiting for a person at the range's end (these last two
           lines: storage.latency_wait_ends; one turned down or closed leaves the agent waiting)

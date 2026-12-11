@@ -413,6 +413,29 @@ describe('what the agents did', () => {
     expect(said(one, true)).toBe('SLO agent: Waiting to propose 1 latency SLO until it has 5 hours with requests (admin · GET /export)');
   });
 
+  it('says a wait only recorded under record-only as a wait: a wait is not gated by policy', () => {
+    // GET /api/audit/summary counts a wait only recorded in the wait group, as only recorded (outcomes.skipped).
+    const recorded = group({
+      action_label: 'Waiting to propose a latency SLO', action_types: ['skip_slo_proposal'], latency_wait: true, count: 0,
+      outcomes: { executed: 0, failed: 0, denied: 0, skipped: 3 }, subjects_total: 2,
+      subjects: [{ service: 'admin', operation: 'GET /export' }, { service: 'admin', operation: 'GET /report' }],
+    });
+    const both = group({
+      action_label: 'Waiting to propose a latency SLO', action_types: ['skip_slo_proposal'], latency_wait: true, count: 1,
+      outcomes: { executed: 1, failed: 0, denied: 0, skipped: 1 }, subjects_total: 1,
+      subjects: [{ service: 'admin', operation: 'GET /export' }],
+    });
+    const said = (g: ReturnType<typeof group>, live = true) =>
+      lines(report(), audit([g]), DEPLOYS, live).filter(l => /Waiting|Would have|record only/.test(l));
+    expect(said(recorded)).toEqual([
+      'SLO agent: Waiting to propose 2 latency SLOs until each has 5 hours with requests (admin · GET /export and admin · GET /report)',
+    ]);
+    expect(said(recorded, false)).toEqual([
+      'SLO agent: Waiting at the end of this range to propose 2 latency SLOs until each had 5 hours with requests (admin · GET /export and admin · GET /report)',
+    ]);
+    expect(said(both)).toEqual(['SLO agent: Waiting to propose 1 latency SLO until it has 5 hours with requests (admin · GET /export)']);
+  });
+
   it('says "Raised no …" for an agent with none, and "Paused now" when it is not running', () => {
     const a = audit([], { agents: [{ actor: 'slo-agent', actor_label: 'SLO agent', running: false }] });
     expect(lines(report({ summary: { ...report().summary, proposals: { made: 0, accepted: 0, waiting: 0, snoozed: 0, dismissed: 0 } } }), a, []))

@@ -146,7 +146,8 @@ class ActivityGroup(BaseModel):
     action_label: str  # "Proposed an SLO"; "Would have proposed an SLO" for skipped rows
     action_types: list[str]  # the action types merged under the label (the UI's stable key)
     # The latency proposals still waiting for hours with requests at the range's end ("Waiting to propose
-    # a latency SLO"), grouped apart from the skips of the same type: the UI's key for their own sentence
+    # a latency SLO"), grouped apart from the skips of the same type: the UI's key for their own sentence.
+    # A wait isn't gated by policy, so one only recorded under record-only is here too (outcomes.skipped)
     latency_wait: bool = False
     routine: bool = False
     count: int  # executed + failed + denied (never skipped)
