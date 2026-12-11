@@ -957,8 +957,11 @@ export interface OperationInfo {
   latency_p99_ms: number
   error_rate: number
   throughput_rpm: number
-  /** OTel span kind it was discovered from (SERVER, CLIENT, ...); "" if unknown. Only entry operations get SLOs. */
-  span_kind?: string
+  /**
+   * Requests come into the service here (a SERVER, CONSUMER or unrecorded span kind), so an SLO can be
+   * set on it: the operations the SLO agent proposes for. False for calls out and inner work.
+   */
+  is_entry: boolean
   /** When the numbers above were last measured. */
   last_seen?: string | null
 }
@@ -1275,7 +1278,7 @@ export interface SloProposalInfo {
   /** The evidence, numbers rounded; no "provisional" note (see `provisional`). */
   reasoning: string
   observed_baseline: number
-  /** The share of requests the target counts as good (availability: not failed, corrections left out; latency: under the threshold) over the last `observed_share_days`, counted from `observed_share_from`, later when less is held. Null until read, and without requests. Up to 12 decimals: format it. */
+  /** The share of requests the target counts as good (availability: not failed; latency: under the threshold; no SLO's correction windows removed, as the SLO an accept creates has none) over the last `observed_share_days`, counted from `observed_share_from`, later when less is held. Null until read, and without requests. Up to 12 decimals: format it. */
   observed_share?: number | null
   observed_share_from?: string | null
   observed_share_days?: number | null
@@ -1800,6 +1803,8 @@ export interface ErrorBudgetServiceStatus {
   max_burn_rate: number | null
   zone: 'green' | 'yellow' | 'orange' | 'red'
   is_frozen: boolean
+  /** The agent's answer to "Can I deploy?" for this service, a frozen one's being to hold deploys: "Safe to deploy checkout", "Hold deploys to checkout". */
+  headline: string
   /** Null when it isn't frozen. False: only a person lifts it (this agent didn't record it, an SLO of the service was removed, or what one counts changed since it froze). */
   freeze_lifts_by_itself?: boolean | null
   /** The shortest history of the service's SLOs: its budget covers this time to now. */
@@ -1989,6 +1994,8 @@ export interface LlmStatus {
   mode: LlmMode
   /** Set only when paused. */
   reason: LlmFailureReason | null
+  /** The reason's label, e.g. "Invalid key": the server's words, which the chat says too. Set only when paused. */
+  reason_label: string | null
   /** The reason as one plain sentence, e.g. "The provider rejected the API key". Set only when paused. */
   message: string | null
   /** When this outage started; null unless paused. */

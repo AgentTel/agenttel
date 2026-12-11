@@ -12,8 +12,7 @@ export function UnderDrawer(props: HTMLAttributes<HTMLDivElement>) {
   const ref = useRef<HTMLDivElement>(null)
 
   // Focus can't stay in it once it's inert: focus left here as the drawer opens (after a click that leaves focus
-  // where it was, as Safari's does, or the window narrowing below md with the drawer left open) goes to the menu
-  // button.
+  // where it was, as Safari's does) goes to the menu button.
   useLayoutEffect(() => {
     if (drawerOpen && ref.current?.contains(document.activeElement)) focusMenuButton()
   }, [drawerOpen, focusMenuButton])

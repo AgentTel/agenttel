@@ -1,4 +1,5 @@
 import { Component, createRef, forwardRef, useCallback, useRef, useState, type ReactNode } from 'react'
+import { FOCUS_VISIBLE, takesFocus } from '@/lib/focus'
 import { cn } from '@/lib/utils'
 import { Card, SectionHeader } from './Card'
 
@@ -147,10 +148,14 @@ interface Held {
   ring: boolean
 }
 
-/** Whether the element draws the ring now, as the browser decides it (:focus-visible). */
+/**
+ * Whether the element draws the ring now: as the browser decides it (:focus-visible), or as takesFocus asked for it
+ * where the browser doesn't read focus()'s focusVisible (its attribute), as a key's close of a panel beside the chart
+ * gives the chart focus back.
+ */
 function ringShows(el: Element): boolean {
   try {
-    return el.matches(':focus-visible')
+    return el.matches(FOCUS_VISIBLE)
   } catch {
     return false
   }
@@ -161,10 +166,9 @@ function focusFree(): boolean {
   return document.activeElement == null || document.activeElement === document.body
 }
 
-/** Focus on `el` with no scroll, with the ring or without it as said. */
+/** Focus on `el` with no scroll, with the ring or without it as said, in every engine (takesFocus). */
 function focusAsBefore(el: HTMLElement, ring: boolean): void {
-  const options: FocusOptions & { focusVisible: boolean } = { preventScroll: true, focusVisible: ring }
-  el.focus(options)
+  takesFocus(el, ring, { preventScroll: true })
 }
 
 /** What takes focus in the card's place for its chart: the chart (or the figure saying it has no data), or Try again. */

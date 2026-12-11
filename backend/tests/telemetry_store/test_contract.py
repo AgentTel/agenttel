@@ -21,7 +21,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agenttel_server.agents.error_budget import ErrorBudgetAgent
 from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentConfig, AgentStatus
 from agenttel_server.models.drill import StoredSpans
 from agenttel_server.models.service import (
     ENTRY_ROOT_SPAN_KIND,
@@ -64,7 +66,7 @@ from agenttel_server.platform.report import build_report
 from agenttel_server.platform.service_summary import services_traffic
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.definition import bad_spans, sli_counts
-from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.measure import WARMUP, measure_slos
 from agenttel_server.platform.slo.reads import (
     baseline_counts,
     baseline_histories,
@@ -113,7 +115,7 @@ STORES = ["memory", "postgres", "clickhouse"]
 @pytest.fixture
 async def _clickhouse_for_test(clickhouse_store):
     yield clickhouse_store
-    # The session's store: put back the default retention (and TTLs) a test may have changed.
+    # The session's store: put back the default retention (and op_latest's TTL) a test may have changed.
     await clickhouse_store.apply_retention(RetentionSettings())
 
 
@@ -456,8 +458,8 @@ def _off_the_hour() -> datetime:
     """Now, or a few minutes on, at least OFF_THE_HOUR from a whole hour: a 7-day window from it starts that
     far from one, so a read in whole hours counts the minutes before it, and one starting at the next whole
     hour leaves out those after it, whatever minute the test runs in. (At minute :00 or :01, a wall-clock now
-    hid both.) Never before now: ClickHouse's TTLs run on its own clock, and drop a day's part of a table
-    once all of it is past them, so a now in the past would see data at its 7-day edge go."""
+    hid both.) Never before now: ClickHouse's retention run drops a table's day once all of it is past the
+    retention by its own clock, so a now in the past would see data at its 7-day edge go."""
     now = datetime.now(timezone.utc)
     hour = floor_to(now, HOUR)
     if now - hour < OFF_THE_HOUR:
@@ -715,7 +717,7 @@ async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store
     the retention horizon, the entry lookback and the history horizon. With the store's clock at the
     caller's now, then FAR ahead and FAR behind, each answers the same. The data sits an hour inside each
     horizon, where one moved FAR on would leave it out, and an hour outside, where one moved FAR back would
-    take in what a lazy TTL still holds. A call out older than the key's first SERVER span is its first
+    take in what a day the retention run hasn't dropped yet still holds. A call out older than the key's first SERVER span is its first
     request only if a lookback moved past that span says the key counts every span."""
     tenant, now = _tenant(), _off_the_hour()
     store_clock.run_from(now)
@@ -1068,7 +1070,7 @@ async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_cloc
     """On a store keeping 7 days, where a series at each resolution starts counting, as of the caller's now:
     it reads every bucket from there on, and none before it, whatever the bucket still holds. It's the
     first whole bucket after the SLI horizon. Before any retention a store holding everything says None
-    (ClickHouse's rollups always have a TTL: by default minutes 90 days, hours 395)."""
+    (ClickHouse's rollups are always kept for a set time: by default minutes 90 days, hours 395)."""
     tenant, now = _tenant(), late_store_clock
     edge, key = now - timedelta(days=7), OperationKey("svc", "op")
     await store.write_spans(tenant, [
@@ -1095,8 +1097,8 @@ async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_cloc
 
 async def test_span_retention_horizon_is_where_spans_start(store):
     """Raw spans start where raw retention cuts, as of the caller's now: none from before it is found, one
-    3 minutes after it is. Before any retention a store deleting nothing says None (ClickHouse's spans always
-    have a TTL, 7 days by default)."""
+    3 minutes after it is. Before any retention a store deleting nothing says None (ClickHouse's spans are
+    always kept for a set time, RetentionSettings().raw_days by default)."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
     edge = now - timedelta(days=7)
     old, kept = _span("svc", "op", edge - 3 * MINUTE), _span("svc", "op", edge + 3 * MINUTE)
@@ -1113,7 +1115,7 @@ async def test_span_retention_horizon_is_where_spans_start(store):
         tenant, SpanQuery(service_name="svc", start=edge - 10 * MINUTE, end=edge - MINUTE), by=SpanGroupBy.STATUS, now=now,
     )
 
-    assert before == (edge if store.name == "clickhouse" else None)
+    assert before == (now - timedelta(days=RetentionSettings().raw_days) if store.name == "clickhouse" else None)
     if store.name == "memory":  # where its retention pass cut, a moment after the test's now
         assert edge < horizon < edge + timedelta(seconds=5)
     else:
@@ -2164,6 +2166,60 @@ async def test_retention_removes_what_expired(store):
     assert await store.get_trace(tenant, old.trace_id) == []
     assert len(await store.get_trace(tenant, fresh.trace_id)) == 1
     assert [r.body for r in await store.search_logs(tenant, LogQuery())] == ["fresh"]
+
+
+@pytest.mark.parametrize("days", [0, 1])
+async def test_zero_days_keeps_telemetry_forever_and_one_keeps_a_day(store, days):
+    """A setting of 0 keeps what it covers forever, as it does for the control-plane tables the same
+    settings cover: nothing is removed, and every read reaches back to it. 1 keeps a day."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, fresh = now - timedelta(days=40), now - timedelta(minutes=10)  # fresh: inside the default last hour
+    spans = {when: _span("svc", "op", when) for when in (old, fresh)}
+    await store.write_spans(tenant, list(spans.values()))
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=1.0)
+        for when in (old, fresh)
+    ])
+    await store.write_logs(tenant, [LogRecord(timestamp=when, service_name="svc", body="log") for when in (old, fresh)])
+    await store.apply_retention(RetentionSettings(
+        raw_days=days, log_days=days, minute_rollup_days=days, hourly_rollup_days=days,
+    ))
+
+    kept = 1 if days == 0 else 0  # of the 40-day-old span, point and log
+    around_old = {"service_name": "svc", "start": old - timedelta(days=1), "end": old + timedelta(days=1)}
+    assert len(await store.get_trace(tenant, spans[old].trace_id)) == kept
+    assert len(await store.get_trace(tenant, spans[fresh].trace_id)) == 1
+    assert len(await store.find_spans(tenant, SpanQuery(**around_old), now=now)) == kept
+    assert len(await store.search_logs(tenant, LogQuery(**around_old))) == kept
+    assert len(await store.search_logs(tenant, LogQuery(service_name="svc"))) == 1
+    points = await store.metric_series(tenant, "svc", "op", "m", old - HOUR, old + HOUR, HOUR, now=now)
+    assert sum(bucket.count for bucket in points) == kept
+    window = (await store.sli_window(tenant, [OperationKey("svc", "op")], old - HOUR, old + HOUR, now=now))
+    assert window[OperationKey("svc", "op")].total == kept
+    for horizon in (await store.span_retention_horizon(now=now), await store.sli_retention_horizon(now=now)):
+        if days == 0:
+            assert horizon is None
+        else:  # the memory store's is where its pass cut, a moment after the test's now
+            assert now - timedelta(days=1) <= horizon < now - timedelta(days=1) + MINUTE
+
+
+@pytest.mark.parametrize("days", [0, 1])
+async def test_a_store_keeping_everything_reads_the_last_hour_in_minutes(store, days):
+    """Minutes are read as far back as they're kept, up to 7 days. A setting of 0 keeps them forever, so
+    the last hour of SLIs and metric points reads in minutes there, as it does at 1 day."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    when, key = now - 10 * MINUTE, OperationKey("svc", "op")
+    await store.write_spans(tenant, [_span("svc", "op", when)])
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=when, value=1.0),
+    ])
+    await store.apply_retention(RetentionSettings(raw_days=days, log_days=days, minute_rollup_days=days))
+
+    series = (await store.sli_series(tenant, [key], now - HOUR, now, MINUTE, now=now))[key]
+    assert (series.resolution, series.step) == (MINUTE, MINUTE)
+    assert sum(bucket.total for bucket in series.buckets) == 1
+    points = await store.metric_series(tenant, "svc", "op", "m", now - HOUR, now, MINUTE, now=now)
+    assert [bucket.start for bucket in points] == [floor_to(when, MINUTE)]
 
 
 async def test_delete_tenant_removes_only_that_tenant(store):
@@ -3619,3 +3675,136 @@ async def test_a_budget_says_what_its_sli_counted_and_keeps_it(measured_on):
     assert (other.total, other.sli_set, other.entry_lookback_days, other.served_none_last_hour) == (5.0, SliSet.ALL, 90, False)
     saved = await storage.get_slo_budget(served.id)
     assert (saved.sli_set, saved.entry_lookback_days, saved.served_none_last_hour) == (SliSet.SERVED, 90, True)
+
+
+# --- warm-up: one start for an SLO's own history ----------------------------------------------------
+
+
+async def _paying_since(store, monkeypatch, *, began: datetime, seen: datetime, first: datetime, now: datetime) -> SloDefinition:
+    """An SLO on ``POST /pay``, which first served at ``first`` and every 5 minutes since, of a service first
+    seen at ``seen``, on a store that began at ``began`` (one without a start of its own is as old as the
+    install)."""
+    if hasattr(store, "_started_at"):
+        monkeypatch.setattr(store, "_started_at", began)
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await storage.save_service(Service(name=service, first_seen=seen, last_seen=now))
+    spans = [_span(service, "GET /health", seen + MINUTE)]
+    at = first
+    while at < now:
+        spans.append(_span(service, "POST /pay", at))
+        at += 5 * MINUTE
+    await store.write_spans(get_tenant_id(), spans)
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="POST /pay",
+        slo_type=SloType.AVAILABILITY, target=0.99, created_at=first,
+    )
+    await storage.save_slo(slo)
+    return slo
+
+
+async def _status_bar(client, service: str, start: datetime, end: datetime) -> list[str]:
+    """The service page's status bar over [start, end), in 10 slices: each slice's status."""
+    response = await client.get(f"/api/services/{service}/status-history", params={
+        "from": start.isoformat(), "to": end.isoformat(), "slices": 10,
+    })
+    assert response.status_code == 200, response.text
+    return [segment["status"] for segment in response.json()["data"]["segments"]]
+
+
+def _error_budget_agent() -> ErrorBudgetAgent:
+    agent = ErrorBudgetAgent()
+    agent.status = AgentStatus.RUNNING
+    agent.config = AgentConfig(policy="auto-approve")
+    return agent
+
+
+# (store began, service first seen, operation's first request), in hours before now
+YOUNG_OPERATIONS = {
+    "fresh-install": (6, 6, 1),  # the store and the service 5 h before the operation
+    "day-old-store": (25, 25, 20),
+    "late-sighting": (30 * 24, 18, 20),  # the service row's first sighting 2 h after its spans began
+}
+
+
+@pytest.mark.parametrize("began,seen,first", YOUNG_OPERATIONS.values(), ids=YOUNG_OPERATIONS.keys())
+async def test_warm_up_counts_from_the_operations_first_request_not_its_service(
+    measured_on, monkeypatch, client, began, seen, first,
+):
+    """The SLO warms up for 24 h from its operation's first request, the point its covered_from has, so the
+    SLO page's "Measured over" and the range it opens on start at one point, whenever its service was first
+    seen and its store began. Until then the Error Budget agent sets no zone, warning or freeze, and the
+    Report and the service's status bar count it as warming up."""
+    now = datetime.now(timezone.utc)
+    first_request = floor_to(now - first * HOUR, MINUTE)
+    slo = await _paying_since(
+        measured_on, monkeypatch, began=now - began * HOUR, seen=now - seen * HOUR, first=first_request, now=now,
+    )
+
+    await storage.save_slo_budget((await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget)
+    budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
+    observed = await _error_budget_agent().observe()
+    report = await build_report(parse_time_range(window="24h", now=now))
+    bar = await _status_bar(client, slo.service_name, first_request, now)
+
+    until = datetime.fromisoformat(budget["warming_up_until"])
+    assert budget["warming_up"] is True and until == first_request + WARMUP
+    # The answer row's "Measured over the last N h" (24 h less the time to warming_up_until) and the
+    # page's opening range (from covered_from) read one start.
+    assert datetime.fromisoformat(budget["covered_from"]) == until - WARMUP
+    assert slo.id in observed["warming_up_slos"]
+    assert slo.id not in {entry["slo_id"] for entry in observed["budgets"]}
+    assert next(row for row in report.slos if row.slo_id == slo.id).result == "warming_up"
+    assert "warming_up" in bar and set(bar) <= {"warming_up", "no_data"}, bar
+
+
+@pytest.mark.parametrize(
+    "began,seen,first", [YOUNG_OPERATIONS["fresh-install"], YOUNG_OPERATIONS["late-sighting"]],
+    ids=["fresh-install", "late-sighting"],
+)
+async def test_the_error_budget_agent_waits_a_day_from_the_operations_first_request(
+    measured_on, monkeypatch, began, seen, first,
+):
+    """Its zones, warnings and freezes start a day after the operation's first request, not a day after
+    its service was first seen or its store began."""
+    now = datetime.now(timezone.utc)
+    first_request = floor_to(now - first * HOUR, MINUTE)
+    slo = await _paying_since(
+        measured_on, monkeypatch, began=now - began * HOUR, seen=now - seen * HOUR, first=first_request, now=now,
+    )
+
+    before = (await measure_slos(get_tenant_id(), [slo], first_request + WARMUP - MINUTE))[slo.id].budget
+    after = (await measure_slos(get_tenant_id(), [slo], first_request + WARMUP + MINUTE))[slo.id].budget
+    await storage.save_slo_budget(after)
+    observed = await _error_budget_agent().observe()
+
+    assert before.warming_up and before.warming_up_until == first_request + WARMUP
+    assert after.has_data and not after.warming_up and after.warming_up_until is None
+    assert slo.id not in observed["warming_up_slos"]
+    assert slo.id in {entry["slo_id"] for entry in observed["budgets"]}
+
+
+async def test_an_slo_on_an_operation_with_weeks_of_history_isnt_warming_up(measured_on, monkeypatch, client):
+    """Created now on an operation that first served 20 days ago, stopped, and came back an hour ago: its first
+    request is 20 days back, so it isn't warming up, and coming back doesn't warm it up again."""
+    now = datetime.now(timezone.utc)
+    if hasattr(measured_on, "_started_at"):
+        monkeypatch.setattr(measured_on, "_started_at", now - timedelta(days=30))
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await storage.save_service(Service(name=service, first_seen=now - timedelta(days=30), last_seen=now))
+    await measured_on.write_spans(get_tenant_id(), [
+        *[_span(service, "POST /pay", now - timedelta(days=20, hours=h)) for h in range(3)],
+        *[_span(service, "POST /pay", now - timedelta(minutes=m)) for m in range(5, 60, 5)],
+    ])
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="POST /pay",
+        slo_type=SloType.AVAILABILITY, target=0.99, created_at=now - MINUTE,
+    )
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
+    report = await build_report(parse_time_range(window="24h", now=now))
+    bar = await _status_bar(client, service, now - 6 * HOUR, now)
+
+    assert budget.has_data and not budget.warming_up and budget.warming_up_until is None
+    assert next(row for row in report.slos if row.slo_id == slo.id).result == "met"
+    assert "healthy" in bar and "warming_up" not in bar, bar

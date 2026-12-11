@@ -48,7 +48,7 @@ from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.report import REMOVAL_READS_AT_ONCE, _slo_order
 from agenttel_server.platform.telemetry_store.series import floor_to
-from tests.sli_traffic import write_traffic
+from tests.sli_traffic import write_history, write_traffic
 
 BACKEND = Path(__file__).resolve().parent.parent
 METRICS = {
@@ -1141,11 +1141,13 @@ async def _removed_at(slo: SloDefinition, at: datetime) -> None:
     await storage.db.commit()
 
 
-async def _old_service(to: datetime) -> tuple[str, datetime]:
-    """A service with a month of history behind it, past warming up, and when it began."""
+async def _old_service(to: datetime, store) -> tuple[str, datetime]:
+    """A service with a month of history behind it, and when it began. Its POST /pay served days ago, so
+    an SLO on it is past warming up, which counts from its first request."""
     service, long_ago = _name(), to - timedelta(days=30)
     await storage.save_service(Service(name=service, tier="standard", first_seen=long_ago, last_seen=to))
     await storage.save_operation(Operation(name="POST /pay", service_name=service, last_seen=to, span_kind="SERVER"))
+    await write_history(store, service, "POST /pay")
     return service, long_ago
 
 
@@ -1159,7 +1161,7 @@ async def _traffic_around_a_removal(store, *, slo_type: SloType = SloType.AVAILA
     """Clean traffic before the removal and all failures, slow, after it: the route still gets
     requests once its SLO is gone. ``to`` is an hour boundary, the removal 3 hours before it."""
     to = floor_to(datetime.now(timezone.utc), HOUR)
-    service, long_ago = await _old_service(to)
+    service, long_ago = await _old_service(to, store)
     slo = await _slo(service, slo_type=slo_type, target=target, budget=0.5, created_at=long_ago)
     removed = to - 3 * HOUR
     await write_traffic(store, service, "POST /pay", requests=1000, errors=1, latency_ms=100.0, at=removed - 2 * HOUR)
@@ -1288,7 +1290,7 @@ async def test_removed_before_the_range_its_gone_from_the_totals_too(client, mem
 async def test_a_budget_breached_when_removed_reads_as_nothing_now(client, memory_telemetry_store):
     """The Report's "is breached" and "at risk" sentences read status_now: null raises none."""
     to = floor_to(datetime.now(timezone.utc), HOUR)
-    service, long_ago = await _old_service(to)
+    service, long_ago = await _old_service(to, memory_telemetry_store)
     slo = await _slo(service, budget=None, created_at=long_ago)
     await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.0, burn_rate=20.0, status="breached"))
     await write_traffic(memory_telemetry_store, service, "POST /pay", requests=1000, at=to - 5 * HOUR)
@@ -1305,7 +1307,7 @@ async def _mid_hour_removal(store) -> tuple[SloDefinition, datetime, datetime]:
     """Removed at :17. 1000 clean requests in the hour before it, 50 in its hour before the
     removal, 500 failures just after it and 500 later in the same hour."""
     to = floor_to(datetime.now(timezone.utc), HOUR)
-    service, long_ago = await _old_service(to)
+    service, long_ago = await _old_service(to, store)
     slo = await _slo(service, target=0.99, created_at=long_ago)
     hour = to - 3 * HOUR
     removed = hour + timedelta(minutes=17, microseconds=123)
@@ -1363,7 +1365,7 @@ async def test_a_range_ending_before_the_removal_is_counted_to_its_end(client, m
 
 async def test_removals_read_at_once_within_a_bound_and_an_hour_shares_a_read(client, memory_telemetry_store, monkeypatch):
     to = floor_to(datetime.now(timezone.utc), HOUR)
-    service, long_ago = await _old_service(to)
+    service, long_ago = await _old_service(to, memory_telemetry_store)
     for hours in range(1, REMOVAL_READS_AT_ONCE + 4):
         await _removed_at(await _slo(service, f"GET /{hours}", created_at=long_ago), to - hours * HOUR + timedelta(minutes=1))
     await _removed_at(await _slo(service, "GET /same-hour", created_at=long_ago), to - HOUR + timedelta(minutes=9))

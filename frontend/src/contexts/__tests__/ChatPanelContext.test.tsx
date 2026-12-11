@@ -1,14 +1,17 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { useLayoutEffect, useState } from 'react'
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { ChatPanelProvider, useChatPanel, useLinkedRightPanel, useRightPanel, type ChatPanelContextValue } from '../ChatPanelContext'
+import { ChatPanelProvider, useChatPanel, useGivesWayToChat, useLinkedRightPanel, useRightPanel, type ChatPanelContextValue } from '../ChatPanelContext'
 
 // One panel on the right at a time: the chat, or another panel that opens at the same edge (a chart's drill-down).
 // Opening either closes the other, and closing never opens anything.
 
-/** A panel on the right, open while `shown`; `close` is what its own X does, and here it doesn't make it go. */
-function RightPanel({ close }: { close: () => boolean | void }) {
-  useRightPanel(close)
+/**
+ * A panel on the right, open while `shown`; `close` is what its own X does, and here it doesn't make it go;
+ * `returnTarget` is where its X sends focus back to.
+ */
+function RightPanel({ close, returnTarget }: { close: () => boolean | void; returnTarget?: () => HTMLElement | null }) {
+  useRightPanel(close, true, returnTarget)
   return <aside aria-label="The other panel" />
 }
 
@@ -85,22 +88,6 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
     expect(order).toEqual(['panel closed, chat open: false'])
     expect(seen.chat.isOpen).toBe(true)
     expect(seen.chat.context).toEqual({ page: 'slos' })
-  })
-
-  it('the chat opening in place of the panel says so, for its focus; opened with nothing to close, it does not', () => {
-    const { seen } = setup({ shown: true })
-    expect(seen.chat.handoff).toBe(false)
-    act(() => seen.chat.open())
-    expect(seen.chat.handoff).toBe(true)
-    // Opened again while open: still the opening it was
-    act(() => seen.chat.open())
-    expect(seen.chat.handoff).toBe(true)
-    act(() => seen.chat.close())
-    expect(seen.chat.handoff).toBe(false)
-    act(() => seen.show(false))
-    act(() => seen.chat.open())
-    expect(seen.chat.isOpen).toBe(true)
-    expect(seen.chat.handoff).toBe(false)
   })
 
   it('the chat opened again before the panel has gone closes it no second time', () => {
@@ -196,7 +183,6 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
     )
     // Not open: the chat opens and closes as it always has
     act(() => seen.chat.open())
-    expect(seen.chat.handoff).toBe(false)
     expect(close).not.toHaveBeenCalled()
     act(() => seen.open(true))
     expect(seen.chat.isOpen).toBe(false)
@@ -205,7 +191,6 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
     act(() => seen.chat.open())
     expect(close).toHaveBeenCalledTimes(1)
     expect(seen.chat.isOpen).toBe(true)
-    expect(seen.chat.handoff).toBe(true)
     expect(seen.handedOff.current).toBe(true)
     // Closed, then open again: the chat closes, and the panel hasn't been closed by it yet
     act(() => seen.open(false))
@@ -222,6 +207,126 @@ describe('ChatPanelProvider, one panel on the right at a time', () => {
     render(<RightPanel close={close} />)
     expect(screen.getByRole('complementary', { name: 'The other panel' })).toBeInTheDocument()
     expect(close).not.toHaveBeenCalled()
+  })
+})
+
+/** A panel beside the chat that gives way to it while `shown`, as the phone's drawer does; `close` is how it closes. */
+function GivesWay({ shown, close }: { shown: boolean; close: () => void }) {
+  useGivesWayToChat(shown, close)
+  return null
+}
+
+function setupGivesWay(shown: boolean) {
+  const close = vi.fn()
+  const seen = {} as { chat: ChatPanelContextValue; show: (shown: boolean) => void }
+  function Page() {
+    const [open, show] = useState(shown)
+    seen.chat = useChatPanel()
+    seen.show = show
+    return <GivesWay shown={open} close={close} />
+  }
+  render(
+    <ChatPanelProvider>
+      <Page />
+    </ChatPanelProvider>,
+  )
+  return { seen, close }
+}
+
+describe('ChatPanelProvider, a panel that gives way to the chat (the phone drawer)', () => {
+  it('opening the chat closes it first, once, and the chat opens in its place, focus and all', () => {
+    const { seen, close } = setupGivesWay(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+    // Opened again before it has gone: it closes no second time
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('open already under it, the chat is opened again in its place, focus and all', () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const { seen, close } = setupGivesWay(false)
+    expect(seen.chat.isOpen).toBe(true)
+    // Its opening leaves the chat as it is
+    act(() => seen.show(true))
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.slide).toBe(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.open())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+  })
+
+  // The chat's shortcut (Ctrl+Shift+C) toggles it: over the chat open under it, it closes this first and opens the
+  // chat again, focus and all, as the drawer's Ask Agent does, rather than closing the chat under it
+  it("the shortcut's toggle, open over the chat open under it, closes it first and opens the chat again in its place", () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const { seen, close } = setupGivesWay(true)
+    expect(seen.chat.isOpen).toBe(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.toggle())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
+    // With nothing over it since, the next one closes the chat, as it always has
+    act(() => seen.chat.toggle())
+    expect(seen.chat.isOpen).toBe(false)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it("the shortcut's toggle, open over the chat closed, closes it first and opens the chat", () => {
+    const { seen, close } = setupGivesWay(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.toggle())
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 1)
+  })
+
+  it("closed, the shortcut's toggle opens and closes the chat as it always has", () => {
+    const { seen, close } = setupGivesWay(false)
+    act(() => seen.chat.toggle())
+    expect(seen.chat.isOpen).toBe(true)
+    act(() => seen.chat.toggle())
+    expect(seen.chat.isOpen).toBe(false)
+    expect(localStorage.getItem('agenttel_chat_open')).toBe('false')
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it('closed, it is closed no more: the chat opens as it always has', () => {
+    const { seen, close } = setupGivesWay(true)
+    act(() => seen.show(false))
+    act(() => seen.chat.open())
+    expect(close).not.toHaveBeenCalled()
+    expect(seen.chat.isOpen).toBe(true)
+  })
+
+  it('the chat closes it and a panel on the right in the one opening', () => {
+    const drawer = vi.fn()
+    const right = vi.fn()
+    let chat = {} as ChatPanelContextValue
+    function Page() {
+      chat = useChatPanel()
+      return (
+        <>
+          <GivesWay shown close={drawer} />
+          <RightPanel close={right} />
+        </>
+      )
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    act(() => chat.open())
+    expect(drawer).toHaveBeenCalledTimes(1)
+    expect(right).toHaveBeenCalledTimes(1)
+    expect(chat.isOpen).toBe(true)
   })
 })
 
@@ -250,9 +355,8 @@ describe('ChatPanelProvider, where the panel the chat opens in place of sends fo
     const { seen, target } = setup()
     expect(seen.chat.handoffReturn.current).toBeNull()
     act(() => seen.chat.open())
-    expect(seen.chat.handoff).toBe(true)
     expect(seen.chat.handoffReturn.current?.()).toBe(target)
-    act(() => seen.chat.open(undefined, { refocus: true }))
+    act(() => seen.chat.open())
     expect(seen.chat.handoffReturn.current?.()).toBe(target)
     act(() => seen.chat.close())
     expect(seen.chat.handoffReturn.current?.()).toBe(target)
@@ -271,7 +375,6 @@ describe('ChatPanelProvider, where the panel the chat opens in place of sends fo
     act(() => seen.chat.open())
     act(() => seen.chat.close())
     act(() => seen.chat.open())
-    expect(seen.chat.handoff).toBe(false)
     expect(seen.chat.handoffReturn.current).toBeNull()
   })
 
@@ -292,7 +395,6 @@ describe('ChatPanelProvider, where the panel the chat opens in place of sends fo
       </ChatPanelProvider>,
     )
     act(() => seen.chat.open())
-    expect(seen.chat.handoff).toBe(true)
     expect(seen.chat.handoffReturn.current).toBeNull()
   })
 })
@@ -330,12 +432,11 @@ describe('ChatPanelProvider, a panel the URL holds the edge for, before its page
     return { seen, closeNamed, closeOpen }
   }
 
-  it('with no panel open, the chat opening closes the one the URL names, and says it opened in its place, for its focus', () => {
+  it('with no panel open, the chat opening closes the one the URL names', () => {
     const { seen, closeNamed } = setup()
     act(() => seen.chat.open({ page: 'slos' }))
     expect(closeNamed).toHaveBeenCalledTimes(1)
     expect(seen.chat.isOpen).toBe(true)
-    expect(seen.chat.handoff).toBe(true)
     expect(seen.chat.context).toEqual({ page: 'slos' })
     expect(localStorage.getItem('agenttel_chat_open')).toBe('true')
   })
@@ -345,7 +446,6 @@ describe('ChatPanelProvider, a panel the URL holds the edge for, before its page
     act(() => seen.chat.open())
     expect(closeNamed).toHaveBeenCalledTimes(1)
     expect(seen.chat.isOpen).toBe(true)
-    expect(seen.chat.handoff).toBe(false)
   })
 
   it('with a panel open on the right, the chat closes that one, and only that one', () => {
@@ -353,7 +453,6 @@ describe('ChatPanelProvider, a panel the URL holds the edge for, before its page
     act(() => seen.chat.open())
     expect(closeOpen).toHaveBeenCalledTimes(1)
     expect(closeNamed).not.toHaveBeenCalled()
-    expect(seen.chat.handoff).toBe(true)
   })
 
   it('with a panel open whose page the browser has left, the chat closes that one, then the one the URL names there', () => {
@@ -362,7 +461,6 @@ describe('ChatPanelProvider, a panel the URL holds the edge for, before its page
     expect(closeOpen).toHaveBeenCalledTimes(1)
     expect(closeNamed).toHaveBeenCalledTimes(1)
     expect(closeOpen.mock.invocationCallOrder[0]).toBeLessThan(closeNamed.mock.invocationCallOrder[0]!)
-    expect(seen.chat.handoff).toBe(true)
   })
 
   it('held from the first commit, before the window draws it: the chat opened as that render is put in the page closes it', () => {
@@ -387,7 +485,6 @@ describe('ChatPanelProvider, a panel the URL holds the edge for, before its page
     act(() => seen.chat.open())
     expect(closeNamed).not.toHaveBeenCalled()
     expect(seen.chat.isOpen).toBe(true)
-    expect(seen.chat.handoff).toBe(false)
   })
 
   it('the chat opening closes it with the close it has now', () => {
@@ -409,6 +506,98 @@ describe('ChatPanelProvider, a panel the URL holds the edge for, before its page
     act(() => seen.chat.open())
     expect(first).not.toHaveBeenCalled()
     expect(latest).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ChatPanelProvider, opened while open', () => {
+  it('asks for its question box again, whatever opened it, with nothing to close', () => {
+    localStorage.setItem('agenttel_chat_open', 'true')
+    const { seen } = setup()
+    expect(seen.chat.isOpen).toBe(true)
+    const before = seen.chat.focusRequest
+    act(() => seen.chat.open())
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.focusRequest).toBe(before + 2)
+  })
+})
+
+describe('ChatPanelProvider, the way back of a panel the chat opens in place of', () => {
+  it('is the panel’s own as it has it now, not as it had it when it opened; opened again in between, it keeps it', () => {
+    const chart = document.createElement('div')
+    const first = document.createElement('div')
+    let back: () => HTMLElement | null = () => first
+    const seen = {} as { chat: ChatPanelContextValue }
+    function Page() {
+      seen.chat = useChatPanel()
+      return <RightPanel close={vi.fn()} returnTarget={back} />
+    }
+    const { rerender } = render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    // The way back it has now, not the one it had as it opened
+    back = () => chart
+    rerender(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    expect(seen.chat.handoffReturn.current).toBeNull()
+    act(() => seen.chat.open())
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+  })
+
+  it('is none for the phone’s drawer, which has none of its own', () => {
+    const { seen } = setupGivesWay(true)
+    act(() => seen.chat.open())
+    expect(seen.chat.handoffReturn.current).toBeNull()
+  })
+
+  it('opened again in the drawer’s place alone, is the one it had', () => {
+    const chart = document.createElement('div')
+    const seen = {} as { chat: ChatPanelContextValue; showDrawer: (shown: boolean) => void }
+    function Page() {
+      const [right, showRight] = useState(true)
+      const [drawer, showDrawer] = useState(false)
+      seen.chat = useChatPanel()
+      seen.showDrawer = showDrawer
+      return (
+        <>
+          {right && <RightPanel close={() => showRight(false)} returnTarget={() => chart} />}
+          <GivesWay shown={drawer} close={() => showDrawer(false)} />
+        </>
+      )
+    }
+    render(
+      <ChatPanelProvider>
+        <Page />
+      </ChatPanelProvider>,
+    )
+    act(() => seen.chat.open())
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+    // The drawer opens over the open chat, and the chat is opened again (the command palette): the drawer closes for
+    // it, and nothing else does
+    act(() => seen.showDrawer(true))
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.isOpen).toBe(true)
+    expect(seen.chat.handoffReturn.current?.()).toBe(chart)
+  })
+})
+
+describe('ChatPanelProvider, its opener', () => {
+  it('is the control an opening names, for that opening; an opening that names none has none', () => {
+    const { seen } = setup()
+    const askAgent = document.createElement('button')
+    expect(seen.chat.opener).toBeNull()
+    act(() => seen.chat.open(undefined, { opener: askAgent }))
+    expect(seen.chat.opener).toBe(askAgent)
+    // Opened again, by the command palette
+    act(() => seen.chat.open({ page: 'command-palette' }))
+    expect(seen.chat.opener).toBeNull()
   })
 })
 

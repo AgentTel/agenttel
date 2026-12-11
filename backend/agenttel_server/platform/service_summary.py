@@ -39,12 +39,11 @@ from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.health import HealthScore, health_scorer
 from agenttel_server.platform.slo.definition import sli_counts
-from agenttel_server.platform.slo.measure import WARMUP, warm_up_start
+from agenttel_server.platform.slo.measure import WARMUP, warm_up_starts
 from agenttel_server.platform.slo.reads import sli_window, slo_series
 from agenttel_server.platform.slo.status import slice_status, slo_status, worst
 from agenttel_server.platform.slo.windows import Counts, bad_ratio, burn_rate
 from agenttel_server.platform.storage import storage
-from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
     TelemetryQueryLimitError,
     TelemetryRequestError,
@@ -272,18 +271,11 @@ async def summarize_services(
 # --- status history ----------------------------------------------------------------------------
 
 
-def _history_start(service: Service) -> datetime | None:
-    """When an SLO's history begins: the later of the service's first sighting and the
-    store's start (as measure.py has it), or None when neither is known. Never retention,
-    which would keep a long-lived service warming up forever."""
-    return warm_up_start(service.first_seen, getattr(telemetry_store, "started_at", None))
-
-
 def slo_slice_status(
     slo: SloDefinition, bucket: SliBucket, start: datetime, warm_until: datetime | None,
 ) -> str:
     """One SLO's status over the slice starting at ``start``: by its burn, and warming_up in
-    its first 24 h of history.
+    its first 24 h of history (``warm_until``: a day after its ``measure.warm_up_start``).
 
     The caller skips slices from before the SLO existed (the status bar does; the Report
     measures an SLO created inside its range over the whole range).
@@ -312,15 +304,16 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
     range; a range too short for that many minutes gets one slice per minute.
 
         per SLO and slice ──▶ its burn ──▶ slice_status
-                              warming_up in its first 24 h, skipped before it was created
+                              warming_up in the 24 h from its own start (its first request, as
+                              its budget has it), skipped before it was created
         per slice ─────────▶ the worst of them, or no_slo before the first SLO existed;
                               slo_ids, the SLOs at it, fastest burn first
 
     Each slice says its unclipped bucket (``bucket_start``, ``bucket_end``), and the history
     the plan it read with (``as_of``, ``step_seconds``, ``resolution_seconds``).
 
-    One batched SLI read for all the service's SLOs. Raises TelemetryStoreUnavailableError
-    (or TelemetryQueryLimitError) when the store can't answer.
+    One batched SLI read for all the service's SLOs, and one of their first requests. Raises
+    TelemetryStoreUnavailableError (or TelemetryQueryLimitError) when the store can't answer.
     """
     start, end = time_range.start, time_range.end
     now = time_range.now or datetime.now(timezone.utc)
@@ -338,10 +331,8 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
         plan = plan_series(start, end, step, now=now)
         bucket_starts, step, resolution = plan.bucket_starts(), plan.step, plan.resolution
 
-    warm_until: dict[str, datetime | None] = {}
-    for slo in slos:
-        begin = _history_start(service)
-        warm_until[slo.id] = begin + WARMUP if begin is not None else None
+    begins = await warm_up_starts(get_tenant_id(), slos, now)
+    warm_until = {slo.id: begin + WARMUP if (begin := begins.get(slo.id)) is not None else None for slo in slos}
     buckets = {slo_id: {b.start: b for b in found.buckets} for slo_id, found in series.items()}
     segments: list[StatusSlice] = []
     for bucket_start in bucket_starts:

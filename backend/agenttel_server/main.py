@@ -75,10 +75,11 @@ from agenttel_server.platform.bus import create_bus
 from agenttel_server.platform.destinations import warn_about_unusable_allowlist
 from agenttel_server.platform.ingest_keys import ensure_quickstart_ingest_key, reveal_sweep_loop
 from agenttel_server.platform.ingest_stats import ingest_stats
+from agenttel_server.platform.llm.base import llm_configured
 from agenttel_server.platform.notifications import notification_service, warn_about_unusable_senders
 from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.retention import retention_policy
-from agenttel_server.platform.roles import ProcessRoles, parse_roles, startup_plan
+from agenttel_server.platform.roles import ProcessRoles, StartupPlan, parse_roles, startup_plan
 from agenttel_server.platform.secrets_bootstrap import ensure_jwt_secret
 from agenttel_server.platform.storage import create_storage
 from agenttel_server.platform.telemetry.ingest_events import ingest_events
@@ -104,6 +105,21 @@ if process_roles.worker:
 
 async def _no_schema(ddl: str) -> None:
     """Plugin DDL is the worker's; other roles start after it applied it."""
+
+
+def log_llm_mode(plan: StartupPlan) -> None:
+    """Say once, at INFO, whether the agents have an LLM, in the process that runs them.
+
+    Without a key they run on their built-in rules, a supported mode, not a fault. Ingest and
+    API-only processes run no agents and say nothing. A key the provider refuses is logged as a
+    warning where it's used (``log_llm_fallback``).
+    """
+    if not plan.run_agents:
+        return
+    if llm_configured():
+        logger.info("LLM provider '%s' configured (mode: llm)", settings.llm_provider)
+    else:
+        logger.info("No LLM key (LLM_API_KEY or Settings → LLM): the agents use their built-in rules")
 
 
 @asynccontextmanager
@@ -222,10 +238,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not settings.auth_enabled:
         logger.warning("AUTH DISABLED: All endpoints are publicly accessible. Set AUTH_ENABLED=true for production.")
 
-    if settings.llm_api_key:
-        logger.info("LLM provider '%s' configured (mode: llm)", settings.llm_provider)
-    else:
-        logger.warning("LLM_API_KEY not set — agents will use heuristic-fallback mode only")
+    log_llm_mode(plan)
 
     logger.info(
         "AgentTel Platform started (%s) — %d built-in agents, %d custom agents",
@@ -269,7 +282,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(
-    title="AgentTel Platform API",
+    title="AgentTel API",
     description=(
         "AI-powered observability platform with autonomous agents for service "
         "reliability management. Provides service discovery, SLO tracking, "

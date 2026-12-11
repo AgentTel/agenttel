@@ -127,13 +127,14 @@ function keep(next: ToastRoom): () => void {
 }
 
 /**
- * Keeps the app's toasts clear of a panel at the window's bottom right while the calling component is mounted: they
- * sit `right` px further left and `bottom` px higher than their usual place. A toast there would cover the panel's
- * footer under the pointer that just used one of its buttons ("Link copied" after Copy link), and pause there while
- * hovered. Nothing changes for any other page: without a panel, the toasts keep their place.
+ * Keeps the app's toasts clear of a panel at the window's bottom right while the calling component is mounted, and
+ * `keeping` (a panel that stays in the page closed, as the chat does, keeps it while it's open): they sit `right` px
+ * further left and `bottom` px higher than their usual place. A toast there would cover the panel's footer under the
+ * pointer that just used one of its buttons ("Link copied" after Copy link), and pause there while hovered. Nothing
+ * changes for any other page: without a panel, the toasts keep their place.
  */
-export function useToastRoom(right: number, bottom: number) {
-  useLayoutEffect(() => keep({ right, bottom }), [right, bottom])
+export function useToastRoom(right: number, bottom: number, keeping = true) {
+  useLayoutEffect(() => (keeping ? keep({ right, bottom }) : undefined), [right, bottom, keeping])
 }
 
 /** The app's toasts: bottom right, clear of a panel that keeps room there (useToastRoom), in the app's light or dark. */

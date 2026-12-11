@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { Eye, EyeOff } from 'lucide-react'
 import { useAuth } from '../auth/useAuth'
 import { isHidden } from '../lib/hidden-features'
+import { useDocumentTitle } from '../lib/pageTitle'
 import { Banner } from '@/ui/Banner'
 
 export function Login() {
@@ -16,6 +17,8 @@ export function Login() {
   const [loading, setLoading] = useState(false)
   const [shaking, setShaking] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
+  // The tab says what the page is for: "Sign in · AgentTel"
+  useDocumentTitle('Sign in')
 
   useEffect(() => {
     if (!shaking) return
@@ -83,31 +86,17 @@ export function Login() {
             />
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="password" className="block text-sm font-medium text-[var(--color-text-secondary)]">
-                Password
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowResetHelp(!showResetHelp)}
-                aria-expanded={showResetHelp}
-                aria-controls="reset-help"
-                className="text-xs text-primary-600 hover:text-primary-700"
-              >
-                Forgot password?
-              </button>
-            </div>
-            {showResetHelp && (
-              <p id="reset-help" className="text-xs text-[var(--color-text-secondary)] mb-2">
-                Ask your AgentTel admin to reset it. If you run this server:{' '}
-                <code className="text-[11px]">
-                  <span className="whitespace-nowrap">docker compose exec backend</span>{' '}
-                  <span className="whitespace-nowrap">agenttel reset-password &lt;username&gt;</span>
-                </code>
-              </p>
-            )}
-            <div className="relative">
+          {/* "Forgot password?" shows in the label row but comes after the field in the DOM, so Tab reaches
+              it after the password (and its show button), before Sign in. Its help follows it in the DOM
+              and shows above the field. */}
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center">
+            <label
+              htmlFor="password"
+              className="col-start-1 row-start-1 justify-self-start mb-1 block text-sm font-medium text-[var(--color-text-secondary)]"
+            >
+              Password
+            </label>
+            <div className="relative col-span-2 row-start-3">
               <input
                 id="password"
                 type={showPassword ? 'text' : 'password'}
@@ -132,6 +121,24 @@ export function Login() {
                 )}
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowResetHelp(!showResetHelp)}
+              aria-expanded={showResetHelp}
+              aria-controls="reset-help"
+              className="col-start-2 row-start-1 mb-1 text-xs text-primary-600 hover:text-primary-700"
+            >
+              Forgot password?
+            </button>
+            {showResetHelp && (
+              <p id="reset-help" className="col-span-2 row-start-2 text-xs text-[var(--color-text-secondary)] mb-2">
+                Ask your AgentTel admin to reset it. If you run this server:{' '}
+                <code className="text-[11px]">
+                  <span className="whitespace-nowrap">docker compose exec backend</span>{' '}
+                  <span className="whitespace-nowrap">agenttel reset-password &lt;username&gt;</span>
+                </code>
+              </p>
+            )}
           </div>
 
           {/* Remember me */}

@@ -1,18 +1,56 @@
-"""Agent chat endpoint — natural language interface to agents."""
+"""Agent chat endpoint — natural language interface to agents.
+
+With an LLM key, the model answers from the context ``_gather_context`` reads. Without its answer, each kind
+of question gets one sentence from built-in rules, read from what the pages read for the same thing:
+
+    question ──▶ question_kind: the first kind whose words it has, in this order
+      what needs you   "What should I focus on?"   the Report's Needs-you list, from the Report itself
+      SLOs burning     "Which SLOs are burning?"   each SLO's last hour, measured as its page measures it
+      waiting          "Any pending approvals?"    every decision waiting, counted as the Report counts it
+      connect an app   "How do I connect my own app?"
+      deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for the services named
+      anything else    what the rules answer, and where to add a key; with no telemetry yet, how to send some
+
+With a key set, a model call that failed, or one refused while the killswitch pauses calls after a failure,
+puts why first, in the words Settings → LLM has for it: "The LLM didn't answer: Timed out." Anything else
+then says where to test the key.
+"""
 
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterable, Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
+from agenttel_server.agents.error_budget.policy import deploy_headline
+from agenttel_server.agents.error_budget.service_budgets import (
+    summarize,
+    warming_up_services,
+    zone_of,
+)
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
-from agenttel_server.llm.base import get_provider
-from agenttel_server.platform.slo.windows import burn_words
+from agenttel_server.llm.base import get_provider, log_llm_fallback
+from agenttel_server.models.llm_status import FAILURE_LABELS, LlmFailureReason
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.llm.base import LLMNotConfiguredError
+from agenttel_server.platform.llm.resilience import classify_llm_error
+from agenttel_server.platform.report import build_report, pending_subjects, read_decisions
+from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.windows import burn_words, format_burn
 from agenttel_server.platform.telemetry.server_values import operation_figure
+from agenttel_server.platform.telemetry_store.series import to_utc
+from agenttel_server.platform.time_range import parse_time_range
+
+if TYPE_CHECKING:
+    from agenttel_server.models.report import Report
+    from agenttel_server.models.slo import SloDefinition, SloProposal
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +100,21 @@ _SERVICE_KEYWORDS = {"service", "health", "latency", "error rate", "throughput",
 _AGENT_KEYWORDS = {"agent", "running", "started", "stopped", "action", "cycle"}
 _APPROVAL_KEYWORDS = {"approval", "pending", "approve", "reject", "review"}
 
+# What the Decisions page lists, read as it reads them (useDecisionQueue.ts): the pending agent
+# requests GET /api/approvals gives it (its default page of 50) and up to 200 pending SLO
+# proposals. Each is one decision there, so each is one line here, and the counts agree.
+_DECISION_REQUESTS_READ = 50
+_DECISION_PROPOSALS_READ = 200
+
 
 def _ms(value: object, digits: int = 0) -> str:
     """A latency for the context: "—" without a figure, as the pages show it, never 0 ms."""
     return "—" if not isinstance(value, (int, float)) else f"{value:.{digits}f}ms"
+
+
+def _proposal_line(p: SloProposal) -> str:
+    # .value: on Python 3.12 an f-string writes a str enum as "SloType.AVAILABILITY".
+    return f"  {p.service_name}/{p.operation_name}: {p.slo_type.value} target={p.proposed_target} ({p.status})"
 
 
 async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
@@ -74,6 +123,11 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
     context_parts: list[str] = []
     sources: list[str] = []
     agent_id: str | None = None
+    wants_slos = any(kw in msg_lower for kw in _SLO_KEYWORDS)
+    wants_decisions = any(kw in msg_lower for kw in _APPROVAL_KEYWORDS)
+    pending: list[SloProposal] = []  # the Decisions page's: with the SLOs when asked about both
+    if wants_decisions:
+        pending = await storage.list_slo_proposals("pending", limit=_DECISION_PROPOSALS_READ)
 
     # Always include service health overview
     services = await storage.list_services()
@@ -91,7 +145,7 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
         sources.append("services")
 
     # SLO context
-    if any(kw in msg_lower for kw in _SLO_KEYWORDS):
+    if wants_slos:
         agent_id = "slo-agent"
         slos = await storage.list_slos()
         if slos:
@@ -103,10 +157,13 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
             context_parts.append("SLOs:\n" + "\n".join(slo_lines))
             sources.append("slos")
 
-        proposals = await storage.list_slo_proposals()
+        proposals = (await storage.list_slo_proposals())[:5]
+        if wants_decisions:
+            # Asked about decisions too: one list, every pending one, then the decided ones among
+            # the latest 5, so each pending proposal is one line, as on the Decisions page.
+            proposals = pending + [p for p in proposals if p.status != "pending"]
         if proposals:
-            prop_lines = [f"  {p.service_name}/{p.operation_name}: {p.slo_type} target={p.proposed_target} ({p.status})" for p in proposals[:5]]
-            context_parts.append("SLO PROPOSALS:\n" + "\n".join(prop_lines))
+            context_parts.append("SLO PROPOSALS:\n" + "\n".join(_proposal_line(p) for p in proposals))
             sources.append("slo_proposals")
 
     # Incident context
@@ -133,7 +190,8 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
                     op_lines.append(
                         f"  {op.name}: p50={_ms(operation_figure(op, 'latency_p50_ms'))}, "
                         f"p99={_ms(operation_figure(op, 'latency_p99_ms'))}, "
-                        f"err={op.error_rate:.3f}%, rpm={op.throughput_rpm:.0f}"
+                        # error_rate is a fraction: 0.002 is 0.200%
+                        f"err={op.error_rate * 100:.3f}%, rpm={op.throughput_rpm:.0f}"
                     )
                 context_parts.append(f"OPERATIONS ({svc.name}):\n" + "\n".join(op_lines))
                 sources.append("operations")
@@ -150,16 +208,20 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
             context_parts.append("AGENTS:\n" + "\n".join(agent_lines))
             sources.append("agents")
 
-    # Approval context
-    if any(kw in msg_lower for kw in _APPROVAL_KEYWORDS):
-        approvals = await storage.list_approvals(status="pending")
+    # Approval context: everything the Decisions page lists, agent requests and SLO proposals
+    if wants_decisions:
+        approvals = await storage.list_approvals(status="pending", limit=_DECISION_REQUESTS_READ)
         if approvals:
             appr_lines = [
                 f"  [{a.risk_level}] {a.action_type}: {a.description} (by {a.agent_id})"
-                for a in approvals[:5]
+                for a in approvals
             ]
             context_parts.append("PENDING APPROVALS:\n" + "\n".join(appr_lines))
             sources.append("approvals")
+
+        if pending and not wants_slos:  # asked about SLOs too: listed with them, above
+            context_parts.append("SLO PROPOSALS:\n" + "\n".join(_proposal_line(p) for p in pending))
+            sources.append("slo_proposals")
 
     return "\n\n".join(context_parts), sources, agent_id
 
@@ -196,9 +258,14 @@ enough information, say what's missing and suggest what the user should do
             temperature=0.4,
         )
         reply = response.content
+    except LLMNotConfiguredError as e:
+        # No key is a supported mode: debug, as the agents log their fallback
+        log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
+        reply = await _rules_answer(request.message, context)
     except Exception as e:
-        logger.warning("LLM unavailable for chat, using fallback: %s", e)
-        reply = _fallback_response(request.message, context, sources)
+        # A key the provider refuses is a warning, its text left out; an LLM switched off logs at debug
+        log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
+        reply = await _rules_answer(request.message, context, why=_why_no_answer(e))
 
     return {
         "data": ChatResponse(reply=reply, sources=sources, agent_id=agent_id).model_dump(),
@@ -206,28 +273,380 @@ enough information, say what's missing and suggest what the user should do
     }
 
 
-def _fallback_response(message: str, context: str, sources: list[str]) -> str:
-    """Generate a response without LLM using the gathered context."""
-    msg_lower = message.lower()
+# ─── Answers from built-in rules ───
+#
+# Each kind of question, told by its whole words: "heartburn" isn't "burn", nor "need memory" "need me".
+# An answer is only as right as the kind it's given, so a word that's as often about a service ("Why did
+# checkout reject requests?", "Why is checkout waiting on the database?") picks a kind only where it can
+# mean nothing else. A question with words of two kinds is the first one's: what needs you takes in
+# what's waiting and what's burning, so it comes first; then those two, the burn being about now; then
+# connecting an app and deploying, which a question can mention while it asks about something else
+# ("Any pending approvals before I connect my app?").
+NEEDS_YOU, BURNING, WAITING, CONNECT, DEPLOY = "needs_you", "burning", "waiting", "connect", "deploy"
+_NEEDS_YOU_WORDS = (
+    "focus", "attention", "priority", "priorities", "prioritize", "prioritise",
+    "need me", "needs me", "need my", "needs my",
+)
+_BURN_WORDS = ("burn", "burns", "burning", "burned", "burnt")
+# A decision named: an approval, a decision or an SLO proposal
+_DECISION_WORDS = ("approval", "approvals", "approve", "decision", "decisions", "proposal", "proposals")
+# "pending" and "waiting" asked of what waits for you ("What's pending?", "Anything waiting for me?"), not
+# said of a service's requests ("Why are requests pending on checkout?")
+_WAIT_WORDS = ("pending", "waiting")
+_WAIT_ASKS = ("what", "what's", "whats", "anything", "something")
+_FOR_YOU = ("for me", "for us", "for you", "on me", "on us", "on you")
+# Connecting an app, not a service's own connections ("Why can't checkout connect to the database?")
+_CONNECT_VERBS = ("connect", "hook up")
+_APP_WORDS = ("app", "apps", "application", "applications", "service", "services")
+_SETUP_WORDS = ("instrument", "instrumented", "instrumenting", "instrumentation", "opentelemetry", "otlp", "exporter", "exporters")
+_SETUP_PHRASES = ("ingest key", "send telemetry", "send my telemetry", "send our telemetry", "send traces")
+# Asking whether to deploy, not about a deploy that went out ("Was the last deploy of checkout risky?")
+_DEPLOY_VERBS = ("deploy", "ship")
+_DEPLOYED = ("be deployed", "be shipped")
+_DEPLOY_MODALS = ("can", "could", "may", "should", "shall")
+_DEPLOY_FIT = ("safe", "ok", "okay", "fine", "good", "clear", "risky", "alright", "wise")
 
-    if not context:
-        # The demo endpoints are off by default (DEMO_ENDPOINTS_ENABLED), so point at real ingest.
-        return (
-            "No telemetry yet. To get started:\n"
-            "1. Point an OpenTelemetry exporter at the ingest service: "
-            "`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` with your ingest key "
-            "(Settings → Connect your app), or run the demo traffic: "
-            "`docker compose --profile demo up -d`\n"
-            "2. Wait a minute for services to appear, then ask me again."
-        )
+# The words. Those the Report, the Error Budget agent's page and its card on Home show for the same
+# thing are theirs: report/words.ts (needsYou, listOf, when), ReliabilityReport.tsx (Nothing needs you right
+# now), ErrorBudgetAgentCard.tsx (No budgets yet) and ErrorBudgetAgentDetail.tsx (its answers with no zone);
+# a failed call's reason is Settings → LLM's label for it (FAILURE_LABELS).
+NOTHING_NEEDS_YOU = "Nothing needs you right now."
+NO_SLOS = "No SLOs yet."
+NONE_BURNING = "No SLO burns above 1×, the sustainable rate, over the last 1 h."
+NOTHING_WAITING = "Nothing is waiting for you."
+CONNECT_APP = (
+    "Point an OpenTelemetry exporter at the ingest service with your ingest key. Settings → Connect your app has both."
+)
+NO_BUDGETS = "No budgets yet. Accept an SLO proposal to start one."
+BUDGETS_WARMING_UP = "Budgets warming up"
+NO_BUDGETS_TO_JUDGE = "No budgets to judge yet"
+BUILT_IN_RULES = (
+    "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
+    "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
+)
+# With a key set, after why the model didn't answer: anything else
+RULES_WITH_A_KEY = (
+    "I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app "
+    "and whether it's safe to deploy a service. Check it with Test connection in Settings → LLM."
+)
+# No services yet: anything else. The demo endpoints are off by default (DEMO_ENDPOINTS_ENABLED), so it points at
+# real ingest; the endpoint and the key are in Settings, since an address here is wrong anywhere off the laptop.
+NO_TELEMETRY = (
+    "No telemetry yet. To get started:\n"
+    "1. Point an OpenTelemetry exporter at the ingest service with your ingest key; Settings → Connect your app "
+    "has both. Or run the demo traffic: `docker compose --profile demo up -d`\n"
+    "2. Wait a minute for services to appear, then ask me again."
+)
+ERROR_BUDGET_AGENT = "error-budget-agent"
+# The Report's range when none is picked (GET /api/report; ReliabilityReport.tsx): its Needs-you list is as of
+# now, and the range decides only which SLOs and services it holds.
+REPORT_WINDOW = "7d"
 
-    if "how" in msg_lower and any(kw in msg_lower for kw in {"doing", "status", "health"}):
-        return f"Here's what I found:\n\n{context}"
 
-    if any(kw in msg_lower for kw in _INCIDENT_KEYWORDS) and "incidents" in sources:
-        return f"Here's the current incident status:\n\n{context}"
+def question_kind(message: str) -> str | None:
+    """The kind of question ``message`` is, by its whole words, or None for anything else."""
+    words = _words(message)
+    if _says(words, _NEEDS_YOU_WORDS):
+        return NEEDS_YOU
+    if _says(words, _BURN_WORDS):
+        return BURNING
+    if _asks_whats_waiting(words):
+        return WAITING
+    if _asks_to_connect(words):
+        return CONNECT
+    if _asks_to_deploy(words):
+        return DEPLOY
+    return None
 
-    if any(kw in msg_lower for kw in _SLO_KEYWORDS) and "slos" in sources:
-        return f"Here's the SLO status:\n\n{context}"
 
-    return f"Here's the relevant data I found:\n\n{context}"
+def _words(message: str) -> list[str]:
+    """A question's words, lower case, with their apostrophes: "What's", "checkout's"."""
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)*", message.lower().replace("’", "'"))
+
+
+def _says(words: Sequence[str], phrases: Iterable[str]) -> bool:
+    """Whether ``words`` has one of ``phrases`` as whole words, in order."""
+    for phrase in phrases:
+        want = phrase.split()
+        if any(list(words[i:i + len(want)]) == want for i in range(len(words) - len(want) + 1)):
+            return True
+    return False
+
+
+def _asks_whats_waiting(words: Sequence[str]) -> bool:
+    """A decision named, or what's pending or waiting for you."""
+    if _says(words, _DECISION_WORDS):
+        return True
+    return any(
+        w in _WAIT_WORDS and (any(a in _WAIT_ASKS for a in words[max(0, i - 2):i]) or _says(words[i + 1:i + 3], _FOR_YOU))
+        for i, w in enumerate(words)
+    )
+
+
+def _asks_to_connect(words: Sequence[str]) -> bool:
+    """Setting up telemetry, or connecting an app: "How do I connect the app?", "How can I hook up my app?",
+    and "How do I connect?" (you connecting, not checkout); not "connect to the database" or "connect a socket"."""
+    if _says(words, _SETUP_WORDS) or _says(words, _SETUP_PHRASES):
+        return True
+    for verb in _CONNECT_VERBS:
+        want = verb.split()
+        for i in range(len(words) - len(want) + 1):
+            if list(words[i:i + len(want)]) != want:
+                continue
+            after = words[i + len(want):i + len(want) + 3]
+            if not after and any(w in ("i", "we") for w in words[:i]):
+                return True
+            if after and after[0] not in ("to", "with", "from") and any(a in _APP_WORDS for a in after):
+                return True
+    return False
+
+
+def _asks_to_deploy(words: Sequence[str]) -> bool:
+    """Whether to deploy: "Deploy checkout?", "Can I deploy checkout?", "Is it safe to ship checkout?",
+    "Is checkout's deploy safe?", "Can checkout be deployed?", "Go ahead and deploy checkout?"."""
+    if (words and words[0] in _DEPLOY_VERBS) or _says(words, _DEPLOYED):
+        return True
+    if _says(words, ("go ahead",)) and any(w in _DEPLOY_VERBS for w in words):
+        return True
+    for i, w in enumerate(words):
+        after = words[i + 1] if i + 1 < len(words) else None
+        if w in _DEPLOY_MODALS and any(a in _DEPLOY_VERBS for a in words[i + 1:i + 4]):  # "can I deploy"
+            return True
+        if w == "to" and after in _DEPLOY_VERBS and any(a in _DEPLOY_FIT for a in words[max(0, i - 3):i]):  # "safe to ship"
+            return True
+        if w == "deploy" and after in _DEPLOY_FIT:  # "the deploy safe"
+            return True
+    return False
+
+
+async def _rules_answer(message: str, context: str, *, why: str | None = None) -> str:
+    """The answer without the model. ``why``: with a key set, why the model didn't answer, said first; None
+    with no key. ``context`` empty: no telemetry yet."""
+    answer = await _kind_answer(message)
+    if answer is None:
+        if context and why is None:
+            return BUILT_IN_RULES
+        answer = RULES_WITH_A_KEY if context else NO_TELEMETRY
+    return f"{why} {answer}" if why else answer
+
+
+async def _kind_answer(message: str) -> str | None:
+    """The sentence for the kind of question ``message`` is; None for anything else."""
+    kind = question_kind(message)
+    if kind == NEEDS_YOU:
+        return await _needs_you()
+    if kind == BURNING:
+        return await _slos_burning()
+    if kind == WAITING:
+        return await _waiting()
+    if kind == CONNECT:
+        return CONNECT_APP
+    if kind == DEPLOY:
+        return await _deploy(message)
+    return None
+
+
+def _why_no_answer(exc: BaseException) -> str:
+    """"The LLM didn't answer: Timed out.": the failure's reason code, as classify_llm_error gives it to the
+    killswitch, Test connection and Settings → LLM, in Settings' label for it. A call refused while the
+    killswitch pauses calls has the reason it paused for, the one Settings shows for the pause."""
+    code, _ = classify_llm_error(exc)
+    return f"The LLM didn't answer: {FAILURE_LABELS[LlmFailureReason(code)]}."
+
+
+def _count(n: int, noun: str) -> str:
+    """"8 SLO proposals", "1 SLO proposal" (formatCountOf)."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _list_of(items: Sequence[str], most: int = 3) -> str:
+    """"a, b and c"; past ``most``, "a, b, c and 5 more": the Report's listOf."""
+    shown = list(items[:most])
+    more = len(items) - len(shown)
+    if more > 0:
+        return f"{', '.join(shown)} and {more} more"
+    if len(shown) <= 1:
+        return shown[0] if shown else ""
+    return f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def _slo_name(service: str, operation: str | None) -> str:
+    """"checkout · POST /pay", or "checkout" for a service-wide SLO: the Report's sloName."""
+    return f"{service} · {operation}" if operation else service
+
+
+# The Report's times are UTC, "3 Sept, 07:05": en-GB's day and short month, then the 24-hour time (report/words.ts, when)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec")
+
+
+def _when(at: datetime) -> str:
+    at = to_utc(at)
+    return f"{at.day} {_MONTHS[at.month - 1]}, {at:%H:%M}"
+
+
+async def _decisions_waiting() -> tuple[int, list[str], int]:
+    """Every decision waiting, read and counted as the Report does (read_decisions, pending_subjects), never a
+    page of them: the pending SLO proposals, the services they're on, and the agent requests."""
+    proposals, requests = await read_decisions()
+    subjects = pending_subjects(proposals)
+    return sum(s.count for s in subjects), sorted({s.service for s in subjects}), requests
+
+
+async def _burning() -> tuple[list[tuple[SloDefinition, float]], int]:
+    """The SLOs burning above 1× over the last hour, fastest first, and how many SLOs there are.
+
+    Each one's burn is the one its page shows, measured from the telemetry store as the SLO pages
+    measure it (``measure_slos``): its bad ratio over the last hour ÷ (1 − objective), the Google SRE
+    workbook's burn rate ("Alerting on SLOs"). An hour with no requests has no rate, and an SLO with
+    no data has none either: neither is burning. Above 1× is as the rate is shown: 1.003 shows as "1×",
+    which isn't above it. The store not answering is the API's 503.
+    """
+    slos = await storage.list_slos()
+    if not slos:
+        return [], 0
+    measured = await measure_slos(get_tenant_id(), slos)
+    burning: list[tuple[SloDefinition, float]] = []
+    for slo in slos:
+        status = measured.get(slo.id)
+        rate = status.budget.burn_rate if status is not None else None
+        if rate is not None and rate > 1.0 and format_burn(rate) != "1×":
+            burning.append((slo, rate))
+    burning.sort(key=lambda b: (-b[1], _slo_name(b[0].service_name, b[0].operation_name), b[0].slo_type.value))
+    return burning, len(slos)
+
+
+def _burning_sentence(burning: Sequence[tuple[SloDefinition, float]], total: int) -> str:
+    """"1 of 3 SLOs burns above 1×, the sustainable rate, over the last 1 h: storefront · GET /products
+    availability at 1.45×." The burn is written as the screens write it (format_burn)."""
+    if not burning:
+        return NONE_BURNING
+    named = [
+        f"{_slo_name(slo.service_name, slo.operation_name)} {slo.slo_type.value} at {format_burn(rate)}"
+        for slo, rate in burning
+    ]
+    verb = "burns" if len(burning) == 1 else "burn"
+    return f"{len(burning)} of {_count(total, 'SLO')} {verb} above 1×, the sustainable rate, over the last 1 h: {_list_of(named)}."
+
+
+async def _needs_you() -> str:
+    """The Report's Needs-you list, from the Report itself (build_report) over its range when none is picked."""
+    clauses = _needs_you_clauses(await build_report(parse_time_range(default_window=REPORT_WINDOW)))
+    return f"Needs you: {'; '.join(clauses)}." if clauses else NOTHING_NEEDS_YOU
+
+
+def _needs_you_clauses(report: Report) -> list[str]:
+    """The Report's Needs-you items (report/words.ts, needsYou), in its order and its words, an SLO by its name
+    without the detail after the colon:
+
+        SLO proposals · agent requests, then ", in Decisions" · breached · at risk · services gone quiet ·
+        services with no SLO and nothing proposed
+
+    Its breached, at-risk and no-SLO rows each name one; here each kind is one clause naming them all as its
+    listOf names a list. Each quiet service keeps its own time. Its SLOs created after the range don't apply:
+    the range ends now. Its proposals' names: each operation once, as its row names them.
+    """
+    summary = report.summary
+    clauses: list[str] = []
+    if summary.pending_proposals:
+        n = summary.pending_proposals
+        names = list(dict.fromkeys(_slo_name(s.service, s.operation) for s in summary.pending_proposal_subjects))
+        waiting = f"{n} {'SLO proposal is' if n == 1 else 'SLO proposals are'} waiting"
+        clauses.append(f"{waiting} for {_list_of(names)}" if names else waiting)
+    if summary.pending_approvals:
+        n = summary.pending_approvals
+        clauses.append(f"{n} {'agent request is' if n == 1 else 'agent requests are'} waiting for your answer")
+    if clauses:
+        clauses[-1] += ", in Decisions"
+    for status, word in (("breached", "breached"), ("at_risk", "at risk")):
+        names = list(dict.fromkeys(_slo_name(row.service, row.operation) for row in report.slos if row.status_now == status))
+        if names:
+            clauses.append(f"{_list_of(names)} {'is' if len(names) == 1 else 'are'} {word}")
+    quiet = {svc.name: svc.quiet_since for svc in report.services if svc.quiet_since is not None}
+    clauses += [f"{name} has sent nothing since {_when(since)}" for name, since in quiet.items()]
+    no_slo = [svc.name for svc in report.services if svc.status == "no_slo" and not svc.pending_proposals and svc.name not in quiet]
+    if no_slo:
+        clauses.append(f"{_list_of(no_slo)} {'has' if len(no_slo) == 1 else 'have'} no SLO")
+    return clauses
+
+
+async def _slos_burning() -> str:
+    """Which SLOs burn above 1× over the last hour; with none yet, the proposals waiting for one."""
+    burning, total = await _burning()
+    if total:
+        return _burning_sentence(burning, total)
+    n, _, _ = await _decisions_waiting()
+    if not n:
+        return NO_SLOS
+    return f"{NO_SLOS} {n} {'proposal is' if n == 1 else 'proposals are'} waiting in Decisions."
+
+
+async def _waiting() -> str:
+    """Every decision waiting, counted as the Report counts it."""
+    proposals, services, requests = await _decisions_waiting()
+    n = proposals + requests
+    if not n:
+        return NOTHING_WAITING
+    kinds: list[str] = []
+    if proposals:
+        # One service by name, as the Error Budget agent's card on Home says what it tracks
+        on = services[0] if len(services) == 1 else _count(len(services), "service")
+        kinds.append(f"{_count(proposals, 'SLO proposal')} on {on}")
+    if requests:
+        kinds.append(_count(requests, "agent request"))
+    return f"{_count(n, 'decision')} {'is' if n == 1 else 'are'} waiting: {' and '.join(kinds)}, in Decisions."
+
+
+def _named_services(message: str, services: Iterable[str]) -> list[str]:
+    """The services a question names, as whole names ("checkout's" names checkout, "checkout-api"
+    doesn't), in the order it names them. A name inside a longer one it names is that one: "checkout.v2"
+    names checkout.v2, not checkout too."""
+    msg = message.lower()
+    found = [
+        (m.start(), m.end(), s)
+        for s in services
+        for m in re.finditer(rf"(?<![\w-]){re.escape(s.lower())}(?![\w-])", msg)
+    ]
+    named = [
+        (start, s) for start, end, s in found
+        if not any(st <= start and end <= en and en - st > end - start for st, en, _ in found)
+    ]
+    return list(dict.fromkeys(s for _, s in sorted(named)))
+
+
+# The zones, safest first, as the Error Budget agent's page ranks them (deployAdvice.ts, ZONE_RANK)
+_ZONE_RANK = {"green": 0, "yellow": 1, "orange": 2, "red": 3}
+
+
+async def _deploy(message: str) -> str | None:
+    """The Error Budget agent's answer to deploying the services the question names, as its page gives
+    it (deployAdvice.ts, worstFirst): the headline of the one that needs care first (policy.deploy_headline),
+    by its zone, a frozen one's being to hold deploys, then by the least budget left; with every one safe,
+    that it's safe to deploy them all. Services it can't judge yet have no say there. With none it can judge,
+    what its card and page say then. None when the question names none of the tenant's services while it
+    has SLOs: there's no one answer to give."""
+    slos = await storage.list_slos()
+    named = _named_services(message, [s.name for s in await storage.list_services()])
+    if not named:
+        return None if slos else NO_BUDGETS
+    frozen = {f.service_name for f in await storage.list_active_deploy_freezes()}
+    own = [slo for slo in slos if slo.service_name in named]
+    budgets = await storage.get_all_slo_budgets()
+    by_service = summarize(own, budgets)
+    agent = agent_registry.get(ERROR_BUDGET_AGENT)
+    # (zone, budget left, service) for each named service the agent judges, or that's frozen
+    judged: list[tuple[str, float, str]] = []
+    for service in named:
+        sb = by_service.get(service)
+        left = sb.min_budget_remaining if sb is not None else -1.0  # frozen with no budget: nothing left to go by
+        if service in frozen:
+            judged.append(("red", left, service))
+        elif sb is not None:
+            judged.append((zone_of(agent, left, service), left, service))
+    if judged:
+        zone, _, worst = min(judged, key=lambda j: (-_ZONE_RANK[j[0]], j[1], j[2]))
+        if zone == "green" and len(judged) > 1:
+            return deploy_headline(_list_of([s for _, _, s in judged]), "green")
+        return deploy_headline(worst, zone, frozen=worst in frozen)
+    if not own:
+        return NO_BUDGETS
+    return BUDGETS_WARMING_UP if warming_up_services(own, budgets) else NO_BUDGETS_TO_JUDGE

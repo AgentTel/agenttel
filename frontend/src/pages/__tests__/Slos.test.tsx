@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -188,5 +188,27 @@ describe('SLO list', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create SLO' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent("Create SLO isn't available.")
+  })
+
+  it('puts focus back on Create SLO when its dialog closes with Escape', async () => {
+    renderList()
+    const opener = screen.getByRole('button', { name: 'Create SLO' })
+    await userEvent.click(opener)
+    expect(screen.getByRole('dialog', { name: 'Create SLO' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
+  // A figure said with "about" rounds; only spans of data round down (formatDataSpan)
+  it('says about how much full outage a target allows, rounded: 0.05% of 30 days is about 22 min', async () => {
+    renderList()
+    await userEvent.click(screen.getByRole('button', { name: 'Create SLO' }))
+    const dialog = screen.getByRole('dialog', { name: 'Create SLO' })
+    const field = within(dialog).getByLabelText('Availability target')
+    await userEvent.clear(field)
+    await userEvent.type(field, '99.95')
+    // 21.6 min
+    expect(dialog).toHaveTextContent('99.95% allows about 22 min of full outage in 30 days.')
   })
 })

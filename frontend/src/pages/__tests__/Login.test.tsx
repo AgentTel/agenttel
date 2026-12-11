@@ -178,6 +178,65 @@ describe('Login', () => {
     expect(screen.getByText(/agenttel reset-password/)).toBeInTheDocument();
   });
 
+  describe('keyboard order', () => {
+    // What has focus: an input by its id, a button by its name
+    const focused = () => {
+      const el = document.activeElement as HTMLElement;
+      return el.tagName === 'INPUT' ? `#${el.id}` : el.getAttribute('aria-label') || el.textContent;
+    };
+    const tabs = async (user: ReturnType<typeof userEvent.setup>, n: number, shift = false) => {
+      const stops: (string | null)[] = [];
+      for (let i = 0; i < n; i++) {
+        await user.tab({ shift });
+        stops.push(focused());
+      }
+      return stops;
+    };
+    const fillIn = async (user: ReturnType<typeof userEvent.setup>) => {
+      // Sign in takes focus only once both fields are filled
+      await user.type(screen.getByLabelText('Email or username'), 'admin');
+      await user.type(screen.getByLabelText('Password'), 'secret');
+    };
+
+    it('Tab goes username, password, Forgot password?, Sign in; the show button stays with its field', async () => {
+      const user = userEvent.setup();
+      render(<Login />);
+      await fillIn(user);
+      await user.click(screen.getByLabelText('Email or username'));
+
+      expect(await tabs(user, 4)).toEqual(['#password', 'Show password', 'Forgot password?', 'Sign in']);
+    });
+
+    it('Shift+Tab goes back the same way', async () => {
+      const user = userEvent.setup();
+      render(<Login />);
+      await fillIn(user);
+      act(() => screen.getByRole('button', { name: 'Sign in' }).focus());
+
+      expect(await tabs(user, 4, true)).toEqual(['Forgot password?', 'Show password', '#password', '#username']);
+    });
+
+    it('keeps the label on the password field, and the reset help right after the button that opens it', async () => {
+      const user = userEvent.setup();
+      render(<Login />);
+      const password = screen.getByLabelText('Password');
+      const label = screen.getByText('Password', { selector: 'label' }) as HTMLLabelElement;
+      expect(label.control).toBe(password);
+
+      const forgot = screen.getByRole('button', { name: 'Forgot password?' });
+      expect(forgot).toHaveAttribute('aria-expanded', 'false');
+      await user.click(forgot);
+      expect(forgot).toHaveAttribute('aria-expanded', 'true');
+      const help = document.getElementById(forgot.getAttribute('aria-controls') ?? '');
+      expect(help).toHaveTextContent('Ask your AgentTel admin to reset it.');
+
+      // Read in order, the help comes after its button with the password field not in between
+      const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(follows(forgot, help!)).toBe(true);
+      expect(follows(forgot, password) && follows(password, help!)).toBe(false);
+    });
+  });
+
   it('shows loading state during login', async () => {
     // Make login hang so we can observe the loading state
     mockLogin.mockImplementation(() => new Promise(() => {}));

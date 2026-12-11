@@ -3,7 +3,8 @@
 Rules in agents/slo/sample.py: under MIN_PROPOSAL_SPANS spans and no baseline →
 no proposal; under 24 hours of data and no baseline → confidence ≤ 0.6 and the
 ``provisional`` flag (not a note in the reasoning); a baseline (server or SDK) →
-unchanged.
+unchanged. With no baseline an availability card also waits for a sample that
+decides it (test_slo_proposal_sample_bound.py).
 """
 
 from __future__ import annotations
@@ -55,8 +56,10 @@ async def test_ten_spans_and_no_baseline_gives_no_proposal(heuristics_only):
 
 
 async def test_sixty_spans_and_no_baseline_is_provisional(heuristics_only):
+    """Its latency card is provisional. Its availability waits: 60 spans can't say whether it's at the
+    standard tier's 99.5% (test_slo_proposal_sample_bound.py)."""
     proposals = await _proposals(_op("GET /young", computed_span_count=60.0))
-    assert {p["type"] for p in proposals} == {"availability", "latency"}
+    assert {p["type"] for p in proposals} == {"latency"}
     for p in proposals:
         assert p["confidence"] <= PROVISIONAL_MAX_CONFIDENCE
         assert p["provisional"] is True
@@ -122,7 +125,8 @@ async def test_llm_sees_the_flag_and_cannot_exceed_the_cap(monkeypatch):
     }])
     monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda scope: llm)
 
-    (proposal,) = await _proposals(_op("GET /young", computed_span_count=60.0))
+    # 12 failures in 6,000 spans: enough to decide its availability, still under a day of data.
+    (proposal,) = await _proposals(_op("GET /young", computed_span_count=6000.0))
 
     assert llm.sent["operations"][0]["provisional"] is True
     assert proposal["confidence"] == PROVISIONAL_MAX_CONFIDENCE

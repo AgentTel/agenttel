@@ -68,6 +68,13 @@ class OperationResponse(BaseModel):
     error_rate: float = Field(0.0, description="Error rate (0.0 to 1.0)", examples=[0.002])
     throughput_rpm: float = Field(0.0, description="Requests per minute", examples=[1200.0])
     last_seen: OptionalTimestamp = Field(None, description="ISO-8601 timestamp of last activity")
+    is_entry: bool = Field(
+        ...,
+        description="Whether requests come into the service here, so an SLO can be set on it: a SERVER, "
+        "CONSUMER or unrecorded span kind, the operations the SLO agent proposes SLOs for. False for "
+        "calls out (CLIENT, PRODUCER) and inner work (INTERNAL)",
+        examples=[True],
+    )
 
 
 class HealthResponse(BaseModel):
@@ -352,7 +359,7 @@ class SloProposalResponse(BaseModel):
     bad_noun: str = Field(..., description="What counts against its budget, for a sentence", examples=["failed requests", "slow requests"])
     reasoning: str = Field(..., description="Agent's reasoning for the proposal")
     observed_baseline: float = Field(..., description="Measured baseline value", examples=[0.9995])
-    observed_share: float | None = Field(None, description="The share of requests the proposed target counts as good over the last observed_share_days days: not failed, with correction windows removed, for availability; under the threshold for latency. Null until read, and without requests", examples=[0.993])
+    observed_share: float | None = Field(None, description="The share of requests the proposed target counts as good over the last observed_share_days days: not failed for availability; under the threshold for latency. Null until read, and without requests", examples=[0.993])
     observed_share_from: OptionalTimestamp = Field(None, description="When what observed_share counted begins: later than observed_share_days ago when less is held")
     observed_share_days: int | None = Field(None, description="The days observed_share reads back: 14", examples=[14])
     observed_budget_left: float | None = Field(None, description="The budget left on observed_share, rounded down to a whole percent, as its reason says it. An availability proposal without a share uses observed_baseline; null with neither", examples=[0.2])

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQueries } from '@tanstack/react-query'
 import { api, type FiringBurnAlert, type SloAgentInsights, type SloInfo } from '../api/client'
@@ -17,11 +18,12 @@ const AGENT_ID = 'slo-agent'
 
 export function SloAgentDetail() {
   const { agentId = AGENT_ID } = useParams<{ agentId: string }>()
+  const scope = useScope()
   return (
     <AgentPage
       agentId={agentId}
       description="Proposes SLOs from your traffic and watches the ones you accept."
-      scope={<Scope />}
+      scope={scope}
       asksAbout="The agent asks here before it creates or changes an SLO."
       stopNote="It stops checking SLOs and making proposals, and won't raise burn alerts until you start it. Your SLOs and waiting proposals stay."
       howItDecides={[
@@ -37,7 +39,8 @@ export function SloAgentDetail() {
   )
 }
 
-function Scope() {
+/** "watching 2 SLOs", or null with none: a value, not an element, so the status line can leave it out. */
+function useScope(): ReactNode {
   const slos = useSlos()
   const n = slos.data?.length ?? 0
   return n ? <>watching {n} SLO{n === 1 ? '' : 's'}</> : null

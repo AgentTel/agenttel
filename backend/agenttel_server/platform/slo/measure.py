@@ -4,9 +4,10 @@
         read_slos ──▶ SloReading per SLO (reads.py)
         window_budget ──▶ SloBudget (has_data False when nothing was served;
                           covered_from set when the store's history is shorter
-                          than the window; warming_up under 24 h since the SLO key's own
-                          first request, the service's first sighting or the store's start,
-                          never from retention; sli, bad, total, allowed_bad,
+                          than the window; warming_up under 24 h since its own start (the
+                          SLO key's first request, never before the store began: the point
+                          covered_from has, never its service's first sighting, never
+                          retention); sli, bad, total, allowed_bad,
                           and a latency SLO's last-hour p99 to read)
         window_alerts ──▶ multiwindow burn alerts, most severe first: a row fires when its
                           long window is fully held (by the store, and by the key's own
@@ -43,7 +44,16 @@ from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.slo import BurnWindow, SloBudget, SloDefinition
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
-from agenttel_server.platform.slo.reads import SloReading, hourly_counts, read_slos, recent_volume
+from agenttel_server.platform.slo.reads import (
+    FIRST_REQUEST_LOOKBACK,
+    SloReading,
+    first_requests,
+    hourly_counts,
+    own_start,
+    read_slos,
+    recent_volume,
+    slo_key,
+)
 from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import (
     MIN_LONG_BAD,
@@ -73,7 +83,7 @@ from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to, to
 logger = logging.getLogger(__name__)
 
 ALERT_WINDOWS = alert_windows(BURN_RATE_ALERT_WINDOWS)
-# Under this much history a budget is "warming up": over minutes of data it
+# Under this much of an SLO's own history a budget is "warming up": over minutes of data it
 # swings, so it's shown but drives no zones, warnings or freezes. Burn alerts have their
 # own guard: a row fires only when its long window is fully held.
 WARMUP = timedelta(hours=24)
@@ -117,13 +127,38 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
 
 
 def warm_up_start(
-    first_seen: datetime | None, store_start: datetime | None, first_request: datetime | None = None,
+    first_request: datetime | None, store_start: datetime | None, cut: datetime | None,
 ) -> datetime | None:
-    """When an SLO's history begins, for warming up: the latest of the service's first sighting,
-    the store's start and, when known, the SLO key's own first request. Never retention: a
-    store that keeps a day of telemetry would keep a long-lived service warming up forever."""
-    starts = [to_utc(t) for t in (first_seen, store_start, first_request) if t is not None]
-    return max(starts) if starts else None
+    """When an SLO's warm-up starts: its own start (``reads.own_start``, the point its covered_from
+    has), unless the store can't say that's when it began. ``cut``: where what the store can say of a
+    key's past stops (``history_cut``); a first request within a day after it can't be told from an
+    older key's, so nothing warms up. Never retention: a store keeping a day would keep a long-lived
+    SLO warming up forever. A store's own start isn't a cut, as nothing came before it. An operation
+    that stopped and came back keeps its first request, so it doesn't warm up again."""
+    start = own_start(first_request, store_start)
+    if start is None or cut is None or (store_start is not None and to_utc(store_start) >= cut):
+        return start
+    return start if start - WARMUP >= cut else None
+
+
+async def history_cut(now: datetime) -> datetime:
+    """Where what the store can say of a key's past stops, looking back from ``now``: how far back its
+    first request is looked for, or later, where retention cuts the SLI series."""
+    horizon = await telemetry_store.sli_retention_horizon(now=now)
+    lookback = now - FIRST_REQUEST_LOOKBACK
+    return max(lookback, to_utc(horizon)) if horizon is not None else lookback
+
+
+async def warm_up_starts(tenant_id: str, slos: list[SloDefinition], now: datetime) -> dict[str, datetime | None]:
+    """Each SLO's ``warm_up_start``, from one batched read of its key's first request: for what reads a
+    range rather than a budget (the Report, a service's status bar), so they warm up as the budget does."""
+    keys = list(dict.fromkeys(slo_key(slo) for slo in slos))
+    if not keys:
+        return {}
+    found = await first_requests(tenant_id, keys, now)
+    cut = await history_cut(now)
+    store_start = getattr(telemetry_store, "started_at", None)
+    return {slo.id: warm_up_start(found.get(slo_key(slo)), store_start, cut) for slo in slos}
 
 
 def _read_reached(reading: SloReading, window: timedelta, now: datetime) -> bool:
@@ -132,20 +167,15 @@ def _read_reached(reading: SloReading, window: timedelta, now: datetime) -> bool
     return read_from is None or read_from <= floor_to(now - window, MINUTE)
 
 
-def covered_windows(reading: SloReading, first_seen: datetime | None, now: datetime) -> set[timedelta]:
+def covered_windows(reading: SloReading, now: datetime) -> set[timedelta]:
     """The alert windows fully held: the store's read reached the window's start, and the SLO
-    key's own traffic and the service already existed then. Minutes of a new operation aren't
-    an hour's burn, however old its service. A key with no first request known isn't covered."""
-    seen = to_utc(first_seen) if first_seen is not None else None
+    key's own traffic already existed then. Minutes of a new operation aren't an hour's burn,
+    however old its service. A key with no first request known isn't covered."""
     first = reading.first_request
     covered = set()
     for window in reading.by_window:
         start = now - window
-        if (
-            _read_reached(reading, window, now)
-            and first is not None and to_utc(first) <= start
-            and (seen is None or seen <= start)
-        ):
+        if _read_reached(reading, window, now) and first is not None and to_utc(first) <= start:
             covered.add(window)
     return covered
 
@@ -227,19 +257,17 @@ async def measure_slos(
     (or ``TelemetryQueryLimitError``) when no SLO can be read: callers keep the last saved
     budgets rather than report zero traffic.
     """
-    from agenttel_server.platform.storage import storage
-
     now = now or datetime.now(timezone.utc)
     readings = await _readings(tenant_id, slos, now)
-    first_seen = {s.name: s.first_seen for s in await storage.list_services()}
     store_start = getattr(telemetry_store, "started_at", None)
+    cut = await history_cut(now)
     statuses: dict[str, SloStatus] = {}
     for slo in slos:
         reading = readings.get(slo.id)
         if reading is None:  # _readings logged why
             continue
         try:
-            statuses[slo.id] = _measured(slo, reading, first_seen.get(slo.service_name), store_start, now)
+            statuses[slo.id] = _measured(slo, reading, store_start, cut, now)
         except Exception:
             logger.warning("SLO %s could not be measured: its last budget stays", slo.id, exc_info=True)
     await _with_forecasts(tenant_id, slos, statuses, readings, now)
@@ -369,16 +397,14 @@ async def _store_answers() -> bool:
 
 
 def _measured(
-    slo: SloDefinition, reading: SloReading, first_seen: datetime | None, store_start: datetime | None, now: datetime,
+    slo: SloDefinition, reading: SloReading, store_start: datetime | None, cut: datetime | None, now: datetime,
 ) -> SloStatus:
     budget = window_budget(slo, reading)
-    # A store holding under a day can't show a key's first day, so says nothing about it.
-    own_start = reading.first_request if _read_reached(reading, WARMUP, now) else None
-    history_start = warm_up_start(first_seen, store_start, own_start)
+    history_start = warm_up_start(reading.first_request, store_start, cut)
     if budget.has_data and history_start is not None and history_start > now - WARMUP:
         budget = budget.model_copy(update={"warming_up": True, "warming_up_until": history_start + WARMUP})
     # The same rows for every reader of the alerts: firing flags, firing_alert, the agent.
-    covered = covered_windows(reading, first_seen, now)
+    covered = covered_windows(reading, now)
     early = early_windows(slo, reading, covered, now)
     alerts = window_alerts(slo, reading, budget, covered, early)
     status = slo_status(budget, alerts)

@@ -6,7 +6,7 @@ import { useTimeRange } from '@/contexts/TimeRangeContext'
 import { useServices } from '@/hooks/useServices'
 import { useTopology } from '@/hooks/useTopology'
 import { cn } from '@/lib/utils'
-import { Button, Count, EmptyState, STATUS_LABEL, type StatusWord } from '@/ui'
+import { Button, Count, EmptyState, PageHeading, STATUS_LABEL, type StatusWord } from '@/ui'
 import { keepRange, serviceStatus, ServicesList } from './Services'
 
 export type ServicesView = 'list' | 'map'
@@ -85,7 +85,7 @@ export function ServicesViews() {
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="text-[22px] font-semibold tracking-[-0.01em] text-text">Services</h1>
+          <PageHeading text="Services" className="text-[22px] font-semibold tracking-[-0.01em] text-text" />
           {all.length > 0 && (
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-text-2">
               <b className="font-semibold text-text">

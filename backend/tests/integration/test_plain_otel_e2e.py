@@ -8,8 +8,8 @@
         ▼
     one flush + aggregate pass → computed_error_rate, computed_latency_p99_ms
         ▼
-    SLO agent, heuristic path (LLM unavailable) → availability proposals; latency waits for 5 hours
-                                                   with requests, and says why
+    SLO agent, heuristic path (LLM unavailable) → availability proposals where 1,000 spans decide them;
+                                                   latency waits for 5 hours with requests, and says why
 
 uvicorn shares the test's event loop (lifespan off), so it uses the storage the
 test fixtures already set up; the SDK exports from a worker thread meanwhile.
@@ -39,7 +39,7 @@ from agenttel_server.platform.telemetry.error_counters import error_counter_stor
 from agenttel_server.platform.telemetry.sketch_aggregator import sketch_aggregator
 from agenttel_server.platform.telemetry.sketches import sketch_store
 
-SPANS_PER_OPERATION = 500
+SPANS_PER_OPERATION = 1_000
 # (service, operation, how errors show up, error every N spans)
 OPERATIONS = [
     ("checkout-svc", "POST /checkout", "status", 50),  # 2% via span status ERROR
@@ -47,6 +47,11 @@ OPERATIONS = [
     ("catalog-svc", "GET /products", "status", 100),  # 1%
     ("catalog-svc", "GET /health", None, 0),  # no errors
 ]
+# Whose availability 1,000 spans decide at 95% (agents/slo/sample.py): none failed of 1,000 support
+# 99.55%, at or over the standard tier's 99.5%. 1% failing could still be a 99.5% operation. 2% is
+# below it, but its target from the bound (96%) is two 0.5-point steps under the target from its
+# measured rate (97.5%), so those wait for more requests.
+DECIDED = {("catalog-svc", "GET /health")}
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +85,7 @@ def _emit(endpoint: str, headers: dict[str, str]) -> None:
     for service, compression in (("checkout-svc", Compression.Gzip), ("catalog-svc", Compression.NoCompression)):
         provider = TracerProvider(resource=Resource.create({"service.name": service}))
         exporter = OTLPSpanExporter(endpoint=f"{endpoint}/v1/traces", headers=headers, compression=compression)
-        provider.add_span_processor(BatchSpanProcessor(exporter, max_export_batch_size=256))
+        provider.add_span_processor(BatchSpanProcessor(exporter, max_queue_size=4096, max_export_batch_size=256))
         providers.append((service, provider))
 
     now = time.time_ns()
@@ -91,7 +96,7 @@ def _emit(endpoint: str, headers: dict[str, str]) -> None:
                 continue
             for i in range(SPANS_PER_OPERATION):
                 failed = bool(every) and i % every == 0
-                start = now - (SPANS_PER_OPERATION - i) * 1_000_000  # spread over the last half second
+                start = now - (SPANS_PER_OPERATION - i) * 1_000_000  # spread over the last second
                 span = tracer.start_span(op, kind=SpanKind.SERVER, start_time=start)
                 if how == "http503":
                     span.set_attribute("http.response.status_code", 503 if failed else 200)
@@ -135,16 +140,20 @@ async def test_plain_otel_app_gets_real_error_rates_and_sane_slos(client: AsyncC
     }
 
     for svc, op, _, every in OPERATIONS:
-        availability = proposals.get((svc, op, "availability"))
-        assert availability, f"no availability proposal for {svc} {op}: {list(proposals)}"
-        assert availability["target"] < 1.0
-        assert availability["target"] <= 0.999  # the standard tier ceiling
-        if every:
-            assert availability["baseline"] == pytest.approx(1 - 1 / every, abs=0.005)
-        # Half a second of requests (in this hour, or across its top) and no baseline: no normal p99 to
+        # A second of requests (in this hour, or across its top) and no baseline: no normal p99 to
         # cap a latency target at yet.
         assert (svc, op, "latency") not in proposals
         assert waiting[(svc, op)] == (None, True)
+        availability = proposals.get((svc, op, "availability"))
+        if (svc, op) not in DECIDED:
+            assert availability is None, (svc, op)
+            continue
+        assert availability, f"no availability proposal for {svc} {op}: {list(proposals)}"
+        assert availability["target"] < 1.0
+        assert availability["target"] <= 0.999  # the standard tier ceiling
+        measured = 1 - (1 / every if every else 0.0)
+        assert availability["baseline"] == pytest.approx(measured, abs=0.005)
+        assert availability["target"] < measured  # under the 100% measured: from the 95% bound on 0 in 1,000
         # Minutes of data, no baseline yet: provisional (a flag, not a note in the reasoning).
         assert availability["confidence"] <= 0.6
         assert availability["provisional"] is True

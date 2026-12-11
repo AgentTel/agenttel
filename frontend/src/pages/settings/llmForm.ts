@@ -11,7 +11,7 @@
  * would clear a saved URL. A null base_url means it isn't shown: to anyone else, or to
  * the platform admin when the saved URL can't be read.
  */
-import type { LLMConfig, LLMConfigUpdate, LlmFailureReason } from '@/api/client'
+import type { LLMConfig, LLMConfigUpdate } from '@/api/client'
 
 export type LlmChoice = 'anthropic' | 'openai' | 'gemini' | 'compat'
 
@@ -27,15 +27,6 @@ export const KEY_SOURCE: Partial<Record<LlmChoice, string>> = {
   anthropic: 'console.anthropic.com',
   openai: 'platform.openai.com',
   gemini: 'aistudio.google.com',
-}
-
-export const REASON_LABEL: Record<LlmFailureReason, string> = {
-  invalid_key: 'Invalid key',
-  quota: 'Out of quota',
-  rate_limited: 'Rate limited',
-  unreachable: 'Couldn’t reach the provider',
-  timeout: 'Timed out',
-  other: 'Another error',
 }
 
 export interface LlmFormState {

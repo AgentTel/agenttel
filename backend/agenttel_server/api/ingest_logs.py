@@ -13,7 +13,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 
@@ -24,7 +24,7 @@ from agenttel_server.models.deployment import DeploymentSource
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.otlp import ExportLogsServiceRequest, OtlpKeyValue, OtlpResource
 from agenttel_server.models.telemetry import old_attribute_used
-from agenttel_server.models.telemetry_store import LogRecord
+from agenttel_server.models.telemetry_store import LogRecord, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.deployments import ENVIRONMENT_KEYS, deploy_tracker, environment_of
 from agenttel_server.platform.ingest_stats import ingest_stats
@@ -177,7 +177,7 @@ async def otlp_logs(
     retention are reported as OTLP partial success.
     """
     now = datetime.now(timezone.utc)
-    oldest = now - timedelta(days=settings.retention_event_days)
+    oldest = kept_from(settings.retention_event_days, now)  # None: kept forever
     records: list[LogRecord] = []
     events: list[tuple[str, str, dict, str]] = []
     deploys: list[tuple[str, str, str | None, datetime]] = []
@@ -200,7 +200,7 @@ async def otlp_logs(
                     when = now
                 if when > now + FUTURE_TOLERANCE:
                     when = now
-                if when < oldest:
+                if oldest is not None and when < oldest:
                     rejected += 1
                     continue
                 records.append(LogRecord(

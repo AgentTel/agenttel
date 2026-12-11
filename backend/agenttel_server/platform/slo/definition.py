@@ -187,15 +187,6 @@ def slow_bands(slo: SloDefinition, latency: Mapping[int, float]) -> list[SlowBan
     raise ValueError(f"Unknown SLO type: {slo.slo_type}")
 
 
-def availability_on(service_name: str, operation_name: str | None) -> SloDefinition:
-    """The availability SLO an operation would have, to count its requests before it has one: which
-    of them are bad doesn't depend on the target."""
-    return SloDefinition(
-        id=f"availability/{service_name}/{operation_name or ''}", name=f"{operation_name or service_name} availability",
-        service_name=service_name, operation_name=operation_name, slo_type=SloType.AVAILABILITY, target=0.99,
-    )
-
-
 def _reads_latency(slo_type: SloType) -> bool:
     if slo_type == SloType.AVAILABILITY:
         return False

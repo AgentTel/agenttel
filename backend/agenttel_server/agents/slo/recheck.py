@@ -1,6 +1,8 @@
 """The SLO agent's daily re-check of the proposals waiting on a person.
 
     pending, last checked (or made) ≥ 24 h ago ──┐
+    pending availability, under 24 h of data, ───┤
+      last checked ≥ 1 h ago (``recheck_every``) │
     pending, brought back by a person since ─────┤
     snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
         ├─ proposed_target, observed_baseline, headroom_pct, reasoning
@@ -50,6 +52,10 @@ from agenttel_server.platform.slo.proposals import data_hours as calculate_data_
 from agenttel_server.platform.slo.reads import BASELINE_DAYS
 
 RECHECK_EVERY = timedelta(hours=24)
+# How often a pending availability card on under a day of data is re-checked: its target rests on its
+# sample (sample.py), which grows by the hour, and a person accepting it on day one should get what the
+# sample supports by then, not what it supported when the card was made.
+SAMPLE_RECHECK_EVERY = timedelta(hours=1)
 # How soon a card the store had nothing for is looked for again. Reads are the cost: at 30 s a cycle,
 # every cycle is 2,880 a day for each tenant, each over 14 days, for cards with nothing to fill in.
 LOOK_FOR_COUNTS_EVERY = timedelta(hours=1)
@@ -73,6 +79,14 @@ def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK
     return recheck_timed(proposal, now, every)
 
 
+def recheck_every(proposal: SloProposal, every: timedelta = RECHECK_EVERY) -> timedelta:
+    """How long a pending proposal waits between checks: ``every`` (a day), or at most
+    SAMPLE_RECHECK_EVERY for an availability card on under a day of data whose target is the agent's."""
+    if proposal.slo_type == SloType.AVAILABILITY and proposal.data_hours < FULL_DAY_HOURS and not proposal.target_edited:
+        return min(every, SAMPLE_RECHECK_EVERY)
+    return every
+
+
 def recheck_timed(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
     """``recheck_due``, leaving out a missing share."""
     if proposal.status == "pending":
@@ -80,7 +94,7 @@ def recheck_timed(proposal: SloProposal, now: datetime, every: timedelta = RECHE
         # A restore sets decided_at; the re-check bringing a snooze back sets it to rechecked_at.
         if proposal.decided_at is not None and proposal.decided_at > last_checked:
             return True
-        return last_checked <= now - every
+        return last_checked <= now - recheck_every(proposal, every)
     if proposal.status == "snoozed":
         return proposal.snoozed_until is not None and proposal.snoozed_until <= now
     return False

@@ -36,10 +36,12 @@ class LLMDisabledError(Exception):
 
     Agents' existing ``try: llm_call() except: heuristic_fallback()``
     blocks catch this and fall back to heuristics with zero overhead.
+    ``reason_code``: why the killswitch paused calls (an ``LlmFailureReason`` value), when it did.
     """
 
-    def __init__(self, reason: str = "LLM disabled") -> None:
+    def __init__(self, reason: str = "LLM disabled", reason_code: str | None = None) -> None:
         self.reason = reason
+        self.reason_code = reason_code
         super().__init__(reason)
 
 

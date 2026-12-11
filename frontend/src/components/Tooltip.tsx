@@ -1,5 +1,5 @@
 import * as RadixTooltip from '@radix-ui/react-tooltip'
-import { isValidElement, type ReactNode } from 'react'
+import { isValidElement, type FocusEvent as ReactFocusEvent, type ReactNode } from 'react'
 
 export interface TooltipProps {
   content: string
@@ -42,6 +42,29 @@ function says(name: string, text: string): boolean {
   return false
 }
 
+/**
+ * Whether the focused element draws the focus ring, as the browser decides it (:focus-visible). Where the selector
+ * isn't known it throws, and the focus counts as one with the ring, so it opens the tooltip as it always did.
+ */
+function ringShows(el: Element): boolean {
+  try {
+    return el.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Radix opens the tooltip on any focus; here only a focus that draws the ring opens it, so the two show together. A
+ * keyboard's focus shows both and a click's neither. A focus a script moves (a dialog giving focus back as it closes)
+ * shows the tooltip exactly when it draws the ring: the browser's choice, or the one the script asks for with focus()'s
+ * focusVisible. Marking the event taken (preventDefault) is how Radix's handler, which runs after this one, is skipped;
+ * the trigger's own handlers have run by then. Hover, Escape and touch are Radix's, as before.
+ */
+function openOnRingOnly(e: ReactFocusEvent<HTMLElement>) {
+  if (!ringShows(e.target)) e.preventDefault()
+}
+
 export function Tooltip({ content, children, side = 'top', delayDuration = 300 }: TooltipProps) {
   // While it's open, Radix describes the trigger by the tooltip (aria-describedby). When the trigger's name already
   // says the tooltip's text (the same string, or that and more: "Decisions 1" with "Decisions"), that says it
@@ -51,7 +74,9 @@ export function Tooltip({ content, children, side = 'top', delayDuration = 300 }
   const saidByName = name !== undefined && says(name, content)
   return (
     <RadixTooltip.Root delayDuration={delayDuration}>
-      <RadixTooltip.Trigger asChild {...(saidByName ? { 'aria-describedby': undefined } : {})}>{children}</RadixTooltip.Trigger>
+      <RadixTooltip.Trigger asChild onFocus={openOnRingOnly} {...(saidByName ? { 'aria-describedby': undefined } : {})}>
+        {children}
+      </RadixTooltip.Trigger>
       <RadixTooltip.Portal>
         <RadixTooltip.Content
           side={side}
