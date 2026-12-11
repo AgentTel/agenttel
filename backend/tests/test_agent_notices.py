@@ -1392,6 +1392,21 @@ async def test_a_target_the_worse_baseline_still_allows_gets_no_warning(heuristi
     assert await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", 0.0025, 0.004, None)]) == []
 
 
+@pytest.mark.parametrize(("target", "before", "after"), [
+    # 3 x 0.334% leaves 98.998%, 99% to the nearest 0.01 points: the target still fits
+    (0.99, 0.0025, 0.00334),
+    # 3 x 5% leaves 85%, held to the 90% an SLO accepts: there's nothing under a 90% target to suggest
+    (0.90, 0.04, 0.05),
+], ids=["99% to the nearest 0.01 points", "the 90% floor"])
+async def test_a_warning_is_decided_as_before_at_its_edges(target, before, after, heuristic_slo_agent):
+    """Whether a warning is sent is decided on what 3 times the average leaves, to the nearest 0.01 points and
+    kept within 90% to 99.99%, as before suggestions were rounded down onto the steps: where that is the target
+    itself, nothing is sent."""
+    await _whole_service(target)
+
+    assert await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", before, after, None)]) == []
+
+
 async def test_an_error_rate_under_a_hundredth_of_a_percent_reads_as_under_it(heuristic_slo_agent, memory_telemetry_store):
     """About 7 errors a week at 100,000 requests an hour is 0.00004% of requests. The services page shows that as
     "<0.01%", and so does the agent's own reasoning: the notice doesn't say there were none."""
