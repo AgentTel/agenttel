@@ -4,8 +4,9 @@ import { test, expect, type Locator, type Page, type Route } from '@playwright/t
 // on the page until its closing animation ends. Under reduced motion an element that fades out on close has no closing
 // animation, so each is gone as Escape is pressed: in WebKit too, whose events for the 0.01 ms fade index.css leaves
 // came late and kept a closed dialog on screen, with focus inside it. Without reduced motion the dialogs still fade
-// out. A dialog opened from the More actions menu gives focus back to More actions once it's gone. Chromium runs both;
-// the webkit project (playwright.config.ts) runs reduced motion. The API is answered here, as in slo-drill.spec.ts.
+// out. A dialog gives focus back to what opened it once it's gone: Modify target, or More actions for one opened from
+// its menu. Chromium runs both; the webkit project (playwright.config.ts) runs reduced motion. The API is answered
+// here, as in slo-drill.spec.ts.
 
 const SLO_ID = 'slo-latency'
 const HOUR = 3_600_000
@@ -150,9 +151,8 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
       const opener = page.getByRole('button', { name: 'Modify target' })
       const dialog = page.getByRole('dialog', { name: 'Modify target' })
       await expectDialogClosed(page, dialog, reducedMotion, await openAndEscape(page, opener, dialog))
-      // Focus has left it. Where focus goes is the Modal's to say: Radix gives it back only to a Dialog.Trigger,
-      // and Modify target isn't one
-      expect(await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(false)
+      // The Modal gives focus back to the button that opened it
+      await expect(opener).toBeFocused()
     })
 
     // Each opens from a menu item, which is gone by the time it closes, and gives focus back to More actions
