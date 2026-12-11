@@ -128,6 +128,27 @@ async function holdPopperAnimationEvents(page: Page) {
   })
 }
 
+/**
+ * Waits for the page to run the tasks it had queued. Radix takes Escape only in the layer it has drawn as the top one,
+ * and React draws a layer that has just opened that way in a later task: an Escape that comes first is dropped, and
+ * a browser can hand a key over before queued tasks. No person is that quick, but a test is: the time range popover
+ * stayed open after Escape in some runs. A message posted now is handled after the ones posted before it, React's
+ * among them; twice, as React can split its work across tasks.
+ */
+async function settled(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>(resolve => {
+        const after = (then: () => void) => {
+          const channel = new MessageChannel()
+          channel.port1.onmessage = () => then()
+          channel.port2.postMessage(null)
+        }
+        after(() => after(resolve))
+      }),
+  )
+}
+
 type Closed = { left: number; leftClosing: number; closing: () => Promise<string[]> }
 
 /** Opens with Enter on the opener, then Escape; returns what is left on the page as Escape returns */
@@ -136,6 +157,7 @@ async function openAndEscape(page: Page, opener: Locator, opened: Locator): Prom
   await page.keyboard.press('Enter')
   await expect(opened).toBeVisible()
   const closing = await watchClosingAnimations(page)
+  await settled(page)
   await page.keyboard.press('Escape')
   // Counted once, with no retry: what Radix still has on the page (an overlay and its dialog are its children)
   const left = await opened.count()
