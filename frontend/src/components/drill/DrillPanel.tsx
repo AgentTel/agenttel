@@ -14,6 +14,7 @@ import { Link } from 'react-router-dom'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { CLOSE, COPY_LINK, EARLIER, LATER, NBSP, OPEN_IN_TRACES, ZOOM_PAGE, afterEnds, panelTitle } from '@/lib/drillWords'
+import { takesFocus } from '@/lib/focus'
 import { cn } from '@/lib/utils'
 import { Button, OFF_FACE } from '@/ui/Button'
 import { useToastRoom } from '@/ui/Toasts'
@@ -97,20 +98,19 @@ let movingBack = false
 
 /**
  * Focus back on the chart as a close sends it there, the one place the X and Escape share: with the ring after a key's
- * close (Escape, Enter or Space on the X) and none after a pointer's, decided by the close itself with focus()'s
- * focusVisible (UX's Y2), in every engine that reads it, whatever it would draw for a focus a script moves (Firefox
- * draws the ring for a true one after a click, so a pointer's close says false). Closed neither way (Back), the browser
- * decides, as for any focus a script moves.
+ * close (Escape, Enter or Space on the X) and none after a pointer's, decided by the close itself (UX's Y2), whatever
+ * the browser would draw for a focus a script moves (Firefox draws the ring for one after a click, so a pointer's close
+ * says none). Through takesFocus, as the chat's close gives focus back to the chart it opened in place of: focus()'s
+ * focusVisible where the engine reads it, and the attribute the ring's rules also match where it doesn't, so every
+ * engine draws the ring a key's close asks for. Closed neither way (Back), the browser decides, as for any focus a
+ * script moves.
  */
 export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
   if (el == null) return
   movingBack = true
   try {
     if (by == null) el.focus()
-    else {
-      const options: FocusOptions & { focusVisible: boolean } = { focusVisible: by !== 'pointer' }
-      el.focus(options)
-    }
+    else takesFocus(el, by !== 'pointer')
   } finally {
     movingBack = false
   }
@@ -304,15 +304,15 @@ function DockedPanel(props: FormProps) {
   // (the page's record says false then; onMovingOn). Decided once, as it's drawn, on
   // the record the page had then: in development, strict mode mounts it twice, and the first one goes as Back would
   const drawnOn = useRef(heldBack)
-  const takesFocus = useRef<boolean | null>(null)
+  const focusesHeading = useRef<boolean | null>(null)
   useEffect(() => {
-    if (takesFocus.current == null) {
+    if (focusesHeading.current == null) {
       const had = drawnOn.current.current
       const free = document.activeElement == null || document.activeElement === document.body
-      takesFocus.current = had == null || (had && free)
+      focusesHeading.current = had == null || (had && free)
       drawnOn.current.current = null
     }
-    if (takesFocus.current) heading.current?.focus({ preventScroll: true })
+    if (focusesHeading.current) heading.current?.focus({ preventScroll: true })
   }, [])
 
   // The toasts ("Link copied") sit in the page's corner beside the panel, not on its footer

@@ -6,7 +6,7 @@ import { useLLMStatus } from '@/contexts/LLMStatusContext'
 import { usePreferences } from '@/contexts/PreferencesContext'
 import { useTheme, type Theme } from '@/contexts/ThemeContext'
 import { useAgents } from '@/hooks/useAgents'
-import { formatHistorySpan, formatHours, formatWhen } from '@/lib/format'
+import { formatDataSpan, formatHistorySpan, formatWhen } from '@/lib/format'
 import { isHidden } from '@/lib/hidden-features'
 import { Card, Segmented } from '@/ui'
 import { TenantInfoSection } from './TenantInfoSection'
@@ -112,7 +112,8 @@ function PlatformCard() {
         <dt className="text-text-3">Agents</dt>
         <dd>{fact(agents, list => `${list.filter(a => a.status === 'running').length} running`)}</dd>
         <dt className="text-text-3">Up</dt>
-        <dd className="tabular-nums">{fact(uptime, s => formatHours(s / 3600))}</dd>
+        {/* Time elapsed, like a span of data: rounded down, so it never says more */}
+        <dd className="tabular-nums">{fact(uptime, s => formatDataSpan(s / 3600))}</dd>
         <dt className="text-text-3">Telemetry history</dt>
         <dd className="tabular-nums">{fact(detail, telemetryHistory)}</dd>
       </dl>

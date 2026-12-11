@@ -153,17 +153,18 @@ async def test_a_store_switch_warms_the_budget_up_and_the_rows_it_holds_still_fi
 ):
     await _service(first_seen=_ago(days=400))
     slo = await _slo()
-    started = _ago(hours=3)
-    memory_telemetry_store._started_at = started
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=5000, at=_ago(hours=2, minutes=30))
+    memory_telemetry_store._started_at = _ago(hours=3)
+    first = _ago(hours=2, minutes=30)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=5000, at=first)
     await _outage(memory_telemetry_store)
 
     status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
 
     budget = status.budget
     assert budget.warming_up
-    assert budget.warming_up_until == started + timedelta(hours=24)
-    assert budget.covered_from is not None  # what's held is still reported
+    # From its first request on the new store, half an hour after the store began: covered_from's point
+    assert budget.warming_up_until == floor_to(first, MINUTE) + timedelta(hours=24)
+    assert budget.covered_from == floor_to(first, MINUTE)
     rows = {row.long_window_hours: row for row in budget.burn_windows}
     assert rows[1.0].firing
     assert not rows[6.0].covered and not rows[6.0].firing

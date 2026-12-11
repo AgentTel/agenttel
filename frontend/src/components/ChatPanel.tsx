@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type RefObject } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useId, type RefObject } from 'react'
 import { X, Send, Bot, User, Loader2, ArrowRight } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { extensions } from '@extensions'
@@ -7,6 +7,10 @@ import type { ChatHost } from '../extensions/types'
 import { AgentMarkdown } from './AgentMarkdown'
 import { formatRelativeTime } from '../lib/format'
 import { takesFocus } from '../lib/focus'
+import { useMediaQuery } from '../hooks/useMediaQuery'
+import { useLastInputWasKey } from '../hooks/useLastInputWasKey'
+import { useToastRoom } from '../ui/Toasts'
+import { MD_UP } from './layout/SidebarContext'
 
 export interface ChatPanelContext {
   page: string
@@ -24,17 +28,12 @@ export interface ChatPanelProps {
    * of where it was.
    */
   slide?: boolean
-  /**
-   * Opened in place of another panel at the same edge, which has just closed for it (a chart's drill-down): focus goes
-   * to the question box at once, as that panel goes, not 200 ms later. It can't wait in that panel, which is gone, or on
-   * the page's body, and the panel doesn't send it back to its chart on the way.
-   */
-  handoff?: boolean
   onClose: () => void
   context?: ChatPanelContext
   className?: string
   /**
-   * Opened in place of another panel at the same edge: where that panel's own X sends focus (a drill-down's chart).
+   * Opened in place of another panel at the same edge: where that panel's own X sends focus (a drill-down's chart; the
+   * trace page's span panel: the selected span's row).
    * Focus goes there as the panel closes when its opener isn't known or has gone, as one in that panel has
    * (ChatPanelContext's).
    */
@@ -43,14 +42,22 @@ export interface ChatPanelProps {
   chatButtonRef?: RefObject<HTMLElement>
   /**
    * Next, when the chat button can't take it either (below md it's in the phone's closed drawer): moves focus to the
-   * menu button that opens the drawer and says whether it took it. SidebarContext's, which is stable.
+   * menu button that opens the drawer, its ring shown or not as `ring` says (takesFocus's), and says whether it took
+   * it. SidebarContext's, which is stable.
    */
-  focusMenuButton?: () => boolean
+  focusMenuButton?: (ring?: boolean) => boolean
   /**
-   * Goes up when an opener asks for the open panel again (ChatPanelContext's `refocus`): it's opened again, so what
-   * has focus then is its opener and its question box takes focus.
+   * Goes up each time it's opened (ChatPanelContext's `open`), open already or not: it's opened again, so what has
+   * focus then is its opener, and its question box takes focus at once. Only a new request does: the value it's drawn
+   * with isn't one, so drawn open (restored open at load, or drawn again with the layout it's in, as after signing out
+   * and in) the box takes no focus.
    */
   focusRequest?: number
+  /**
+   * The control that opened it this time, when it said so (the sidebar's Ask Agent); ChatPanelContext's. Then that is
+   * its opener, wherever focus is as it opens: a click doesn't focus a button in Safari, or in Firefox on macOS.
+   */
+  opener?: HTMLElement | null
 }
 
 function getContextLabel(context?: ChatPanelContext): string {
@@ -64,66 +71,89 @@ function getContextLabel(context?: ChatPanelContext): string {
 }
 
 export function ChatPanel({
-  isOpen, slide = true, handoff = false, onClose, context, className = '', handoffReturn, chatButtonRef, focusMenuButton,
-  focusRequest,
+  isOpen, slide = true, onClose, context, className = '', handoffReturn, chatButtonRef, focusMenuButton,
+  focusRequest, opener: namedOpener,
 }: ChatPanelProps) {
   const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
   const navigate = useNavigate()
   const [input, setInput] = useState('')
   const [extensionBusy, setExtensionBusy] = useState(false)
-  const panelRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
+  const headingId = useId()
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const footerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   // What had focus when the panel opened, or was asked for again: focus goes back there when the panel closes
   const openerRef = useRef<HTMLElement | null>(null)
+  const lastInputKey = useLastInputWasKey()
 
   const host = useMemo<ChatHost>(() => ({ addMessage, setBusy: setExtensionBusy }), [addMessage])
+
+  // The toasts keep clear of it while it's open, as they do of the drill panel: never on it
+  const toastRoom = useRoomForToasts(panelRef, footerRef)
+  useToastRoom(toastRoom.right, toastRoom.bottom, isOpen)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  // Closed, the panel is inert, so focus can't stay in it: it goes back to the opener, when that's still on
-  // the page and takes it. When the opener isn't known (open at load, the shortcut from the page body) or has
-  // gone from the page (the command palette, or a control in the panel this one opened in place of, gone with
-  // that panel), it goes where that panel's own X would have sent it, when it opened in place of one (a
-  // drill-down's chart; UX, Run M answers 3). Then, or when the opener is there but can't take it, it goes to
-  // the app's own chat button, when that takes it, and then, below md, where that button is in the closed
-  // drawer, to the menu button. Otherwise it goes to the page body.
+  // Closed, the panel is inert, so focus can't stay in it: it goes back to the opener, when that's still on the page
+  // and takes it. When the opener isn't known (open at load, the shortcut from the page body) or has gone from the page
+  // (the command palette, or a control in the panel this one opened in place of, gone with that panel), it goes where
+  // that panel's own X would have sent it, when it opened in place of one (a drill-down's chart; the trace page's span
+  // panel: the selected span's row). Then, or when the opener is there but can't take it, it goes to the app's own chat
+  // button, when that takes it, and then, below md, where that button is in the closed drawer, to the menu button.
+  // Otherwise it goes to the page body.
+  // The opener is the control that opened it when that says so (the sidebar's Ask Agent), and otherwise what has focus
+  // as it opens. Wherever it goes, it shows its focus ring when the close came from a key (Escape, Ctrl+Shift+C, Enter
+  // or Space on the X), and none when it came from a pointer (a click or a tap on the X), all through takesFocus; a
+  // field a person types into (a page's search field that opened it) shows its own all the same, as browsers always
+  // draw it there. Left to the browser, the ring of focus a script moves is left out after some key closes: in Chromium
+  // and WebKit after Ctrl+Shift+C (a key pressed with Ctrl isn't keyboard use to them) when a pointer put focus on a
+  // control in the chat (the X) or a script did (a suggested question clicked), though not after a click in the box
+  // focused already; in Firefox after Ctrl+Shift+C, and after some Escapes that follow a pointer's use
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) return
     if (isOpen) {
       const active = document.activeElement
-      openerRef.current = active instanceof HTMLElement && active !== document.body && !panel.contains(active) ? active : null
+      openerRef.current =
+        namedOpener ?? (active instanceof HTMLElement && active !== document.body && !panel.contains(active) ? active : null)
       return
     }
     const opener = openerRef.current
     openerRef.current = null
     const active = document.activeElement
-    if (!panel.contains(active) || takesFocus(opener)) return
-    if (!opener?.isConnected && takesFocus(handoffReturn?.current?.())) return
-    if (takesFocus(chatButtonRef?.current) || focusMenuButton?.()) return
+    const ring = lastInputKey.current
+    if (
+      !panel.contains(active) ||
+      takesFocus(opener, ring) ||
+      (!opener?.isConnected && takesFocus(handoffReturn?.current?.(), ring)) ||
+      takesFocus(chatButtonRef?.current, ring) ||
+      focusMenuButton?.(ring)
+    )
+      return
     // Nothing outside took it. A browser moves focus off an inert element only at its next paint, and WebKit
     // keeps the question box's caret even then, so typing still lands in the closed panel: the panel lets go now.
     if (active instanceof HTMLElement) active.blur()
-  }, [isOpen, focusRequest, handoffReturn, chatButtonRef, focusMenuButton])
+  }, [isOpen, focusRequest, namedOpener, handoffReturn, chatButtonRef, focusMenuButton, lastInputKey])
 
-  // Opened, or asked for again, it puts focus in its question box. In place of another panel, at once: an effect, not
-  // a layout effect, so a dialog's focus trap in that panel has let go of focus first. Otherwise 200 ms after it opens,
-  // and not once it has closed again: a drill-down opening as the page loads closes it, and focus would go to a box off
-  // screen. Either way without scrolling: the box is still sliding in, and is in view once the slide ends, so nothing on
-  // the page or in the panel moves for it
+  // Opened, or asked for again, it puts focus in its question box at once, whatever opened it: with no stop on the way,
+  // on the opener, in a panel that gave way to it (the drill-down's chart, the drawer's menu button), or on the page's
+  // body, where focus drops as the command palette goes; open already, focus goes straight there. An effect, not a
+  // layout effect, so a dialog's focus trap (the drill's sheet, the palette) has let go of focus first. Open at load,
+  // restored as it was left, with nothing asking for it, it takes no focus: focus stays where the page puts it, or where
+  // the person has put it since. A redraw isn't an open: only a request made since it was drawn moves focus, so drawn
+  // again still open (its context keeps the last request, and the layout it's in comes back after signing out and in),
+  // it takes none either. Without scrolling: the box is still sliding in, and is in view once the slide ends, so
+  // nothing on the page or in the panel moves for it
+  const seenRequest = useRef(focusRequest)
   useEffect(() => {
-    if (!isOpen) return
-    if (handoff) {
-      inputRef.current?.focus({ preventScroll: true })
-      return
-    }
-    const timer = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 200)
-    return () => clearTimeout(timer)
-  }, [isOpen, handoff, focusRequest])
+    if (!isOpen || focusRequest === seenRequest.current) return
+    seenRequest.current = focusRequest
+    inputRef.current?.focus({ preventScroll: true })
+  }, [isOpen, focusRequest])
 
   const handleSend = useCallback(() => {
     const trimmed = input.trim()
@@ -141,6 +171,21 @@ export function ChatPanel({
       }
     },
     [handleSend],
+  )
+
+  // Escape with focus in it closes it, as its X does, and focus goes back as it does from there; the question stays in
+  // its box. The key is marked taken (defaultPrevented), so nothing on the page acts on it too. Not during an IME's
+  // composition, whose own key it is; and not when something in it that holds Escape (a menu, a popover, a list of
+  // suggestions) took it first and marked it taken: nearer the key's target, or in the capture phase as Radix's do.
+  // This is React's onKeyDown, as the key bubbles, so both come first; the toasts' own Escape rule, with focus in them,
+  // comes before anything on the page.
+  const handlePanelKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key !== 'Escape' || !isOpen || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return
+      e.preventDefault()
+      onClose()
+    },
+    [isOpen, onClose],
   )
 
   const handleSuggestionClick = useCallback(
@@ -163,12 +208,17 @@ export function ChatPanel({
   const ExtensionTyping = chatExt.TypingIndicator
 
   return (
-    // Closed, it slides off the screen and is inert: out of the tab order and the screen reader's reading.
+    // A complementary landmark, as the drill panel is, named by its visible heading. Closed, it slides off the screen
+    // and is inert: out of the tab order and the screen reader's reading, landmark and all.
     // React 18 drops a boolean `inert` with a warning, so '' sets the attribute and undefined removes it.
-    <div
+    // z-[39]: under the phone drawer and its overlay (z-40), as it was before it came after them in the page (App),
+    // and over all it was over before (the page's panels, z-30)
+    <aside
       ref={panelRef}
+      aria-labelledby={headingId}
       inert={isOpen ? undefined : ''}
-      className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-40 flex flex-col
+      onKeyDown={handlePanelKeyDown}
+      className={`fixed top-[40px] right-0 h-[calc(100vh-40px)] w-96 z-[39] flex flex-col
         bg-[var(--color-card-bg,#ffffff)] border-l border-[var(--color-border-primary,#e5e7eb)]
         shadow-xl transform ${slide ? 'transition-transform duration-300 ease-out' : 'transition-none'}
         ${isOpen ? 'translate-x-0' : 'translate-x-full'}
@@ -176,7 +226,7 @@ export function ChatPanel({
       `}
     >
       {/* Header */}
-      <ChatPanelHeader context={context} onClose={onClose} />
+      <ChatPanelHeader headingId={headingId} context={context} onClose={onClose} />
 
       {chatExt.Banner && <chatExt.Banner host={host} />}
 
@@ -195,7 +245,7 @@ export function ChatPanel({
       </div>
 
       {/* Suggested Questions + Input */}
-      <div className="border-t border-[var(--color-border-primary,#e5e7eb)] p-3 space-y-2">
+      <div ref={footerRef} className="border-t border-[var(--color-border-primary,#e5e7eb)] p-3 space-y-2">
         <SuggestedQuestions
           context={context}
           onSelect={handleSuggestionClick}
@@ -222,23 +272,57 @@ export function ChatPanel({
           </button>
         </div>
       </div>
-    </div>
+    </aside>
   )
+}
+
+/**
+ * The room the open panel keeps clear of the app's toasts (useToastRoom). From md up they sit beside it, as far from
+ * the window's right edge as it is wide: at their widest, sonner's 356 px, they fit there beside its 384 px. Narrower,
+ * it covers most of the window, and they sit above its suggestions and question box (`footer`) instead, as they sit
+ * above the drill sheet's footer. Measured again as that changes height (the suggestions go once a conversation starts)
+ * or the window changes size; the panel is in the page closed too, so the room is known as it opens.
+ */
+function useRoomForToasts(panel: RefObject<HTMLElement>, footer: RefObject<HTMLElement>): { right: number; bottom: number } {
+  const beside = useMediaQuery(MD_UP)
+  const [room, setRoom] = useState({ right: 0, bottom: 0 })
+  useLayoutEffect(() => {
+    const panelEl = panel.current
+    const footerEl = footer.current
+    if (!panelEl || !footerEl) return
+    const measure = () => {
+      const right = beside ? Math.round(panelEl.getBoundingClientRect().width) : 0
+      const bottom = beside ? 0 : Math.max(0, Math.round(window.innerHeight - footerEl.getBoundingClientRect().top))
+      setRoom(was => (was.right === right && was.bottom === bottom ? was : { right, bottom }))
+    }
+    measure()
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    watch?.observe(footerEl)
+    window.addEventListener('resize', measure)
+    return () => {
+      watch?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [panel, footer, beside])
+  return room
 }
 
 // --- Sub-components (private to this file) ---
 
 function ChatPanelHeader({
+  headingId,
   context,
   onClose,
 }: {
+  /** The heading's id: it names the panel. */
+  headingId: string
   context?: ChatPanelContext
   onClose: () => void
 }) {
   return (
     <div className="h-12 border-b border-[var(--color-border-primary,#e5e7eb)] px-4 flex items-center justify-between shrink-0">
       <div className="flex items-center gap-2 min-w-0">
-        <span className="text-sm font-semibold text-[var(--color-text-primary,#111827)]">
+        <span id={headingId} className="text-sm font-semibold text-[var(--color-text-primary,#111827)]">
           Agent Chat
         </span>
         <span className="text-xs bg-surface-100 text-surface-600 px-2 py-0.5 rounded-full truncate max-w-[160px]">

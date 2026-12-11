@@ -259,8 +259,8 @@ class SloBudget(BaseModel):
     # (shorter retention, or a store started inside the window): the budget
     # covers this time to now, not the whole window. None: the whole window.
     covered_from: datetime | None = None
-    # True while the SLO has under 24 hours of history (from the latest of the store's start,
-    # the service's first sighting and the SLO's own first request, never retention): the
+    # True while the SLO has under 24 hours of its own history (from its key's first request,
+    # never before the store began: the point covered_from has; never retention): the
     # budget is measured and shown, but drives no zone changes, budget warnings or freezes.
     # Burn alerts don't wait for it: a row fires once its own long window is fully held.
     warming_up: bool = False
@@ -366,8 +366,8 @@ class SloProposal(BaseModel):
     latency_objective: float = DEFAULT_LATENCY_OBJECTIVE
     # The share of requests the proposed target counts as good (not failed, or under the threshold)
     # over the last observed_share_days days, counted from observed_share_from, which is later when
-    # less is held. Availability's has corrections removed. Refreshed by the daily re-check. None
-    # until read, and without requests.
+    # less is held. No SLO's correction windows are removed: the SLO an accept creates has none.
+    # Refreshed by the daily re-check. None until read, and without requests.
     observed_share: float | None = None
     observed_share_from: datetime | None = None
     observed_share_days: int | None = None

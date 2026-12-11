@@ -38,7 +38,7 @@ from agenttel_server.platform.report import build_report
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.telemetry_store.series import ceil_to, floor_to
 from agenttel_server.platform.time_range import TimeRange, parse_time_range
-from tests.sli_traffic import OPERATION, write_traffic
+from tests.sli_traffic import OPERATION, write_history, write_traffic
 
 MINUTE, HOUR, DAY = timedelta(minutes=1), timedelta(hours=1), timedelta(days=1)
 
@@ -114,6 +114,8 @@ async def test_an_sli_at_the_target_is_met_and_just_under_it_is_missed(client: A
     service = await _service()
     at_target = await _slo(service, operation="GET /a")
     under = await _slo(service, operation="GET /b")
+    for operation in ("GET /a", "GET /b"):  # past warming up, which counts from each one's first request
+        await write_history(memory_telemetry_store, service, operation)
     await write_traffic(memory_telemetry_store, service, "GET /a", requests=1000, errors=1, at=to - 3 * HOUR)
     await write_traffic(memory_telemetry_store, service, "GET /b", requests=1000, errors=1.001, at=to - 3 * HOUR)
 
@@ -157,6 +159,8 @@ async def test_latency_is_met_by_the_share_under_its_threshold(client: AsyncClie
     service = await _service()
     slo = await _slo(service, SloType.LATENCY, 300.0)
     slow_slo = await _slo(service, SloType.LATENCY, 300.0, operation="GET /slow")
+    for operation in (OPERATION, "GET /slow"):  # past warming up, which counts from each one's first request
+        await write_history(memory_telemetry_store, service, operation)
     for k in range(2, 12):  # ten good hours
         await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, latency_ms=100.0,
                             at=to - k * HOUR + 10 * MINUTE)

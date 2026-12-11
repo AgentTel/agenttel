@@ -37,6 +37,7 @@ import {
   EmptyState,
   Metric,
   MetricRow,
+  PageHeading,
   SectionHeader,
   StatusBar,
   StatusPill,
@@ -82,6 +83,7 @@ export function ServiceDetail() {
     const missing = !service.isError || /not found/i.test(service.error?.message ?? '')
     return (
       <EmptyState
+        pageHeading
         title={missing ? 'Service not found' : "Couldn't load this service"}
         action={
           missing ? (
@@ -127,10 +129,10 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="flex flex-wrap items-center gap-2 text-[22px] font-semibold tracking-[-0.01em] text-text">
+          <PageHeading text={name} className="flex flex-wrap items-center gap-2 text-[22px] font-semibold tracking-[-0.01em] text-text">
             <span className="break-all">{name}</span>
             {service.tier && <Tag>{service.tier}</Tag>}
-          </h1>
+          </PageHeading>
           <p className="mt-1 flex flex-wrap gap-x-1.5 text-[13px] text-text-2">
             {service.first_seen && <span title={service.first_seen}>First seen {formatWhen(service.first_seen)}</span>}
             {version && <span>· Version {version}</span>}

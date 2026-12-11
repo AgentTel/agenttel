@@ -64,6 +64,7 @@ import {
   EmptyState,
   Metric,
   MetricRow,
+  PageHeading,
   SectionHeader,
   StatusBar,
   StatusPill,
@@ -162,6 +163,7 @@ export function SloDetail() {
     const missing = gone || !query.isError
     return (
       <EmptyState
+        pageHeading
         title={missing ? 'SLO not found' : "Couldn't load this SLO"}
         action={
           missing ? (
@@ -203,6 +205,7 @@ function RemovedSlo({ removed }: { removed: NonNullable<ReturnType<typeof remove
   })
   return (
     <EmptyState
+      pageHeading
       title="This SLO was removed"
       action={
         <span className="flex flex-wrap justify-center gap-x-5 gap-y-1">
@@ -258,7 +261,7 @@ function SloPage({
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0 flex-[1_1_280px]">
-          <h1 className="break-words text-[22px] font-semibold tracking-[-0.01em] text-text">{sloTitle(slo)}</h1>
+          <PageHeading text={sloTitle(slo)} className="break-words text-[22px] font-semibold tracking-[-0.01em] text-text" />
           <p className="mt-0.5 text-[13px]">
             <Link to={`/services/${encodeURIComponent(slo.service_name)}`} className="text-accent-text hover:underline">
               {slo.service_name}

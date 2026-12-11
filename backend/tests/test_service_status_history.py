@@ -17,7 +17,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Service
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to
-from tests.sli_traffic import OPERATION, write_traffic
+from tests.sli_traffic import OPERATION, write_history, write_traffic
 
 SLICE = timedelta(minutes=30)
 
@@ -70,6 +70,7 @@ async def test_a_slices_slos_are_those_at_its_status_fastest_burn_first(client: 
         2: 0,  # healthy, every burn 0: the order they were created
         3: 8,  # 0.8 %: 4x and 8x at risk, 0.8x healthy
     }
+    await write_history(memory_telemetry_store, service)  # past warming up, which counts from its first request
     for k, errors in traffic.items():
         await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, errors=errors,
                             at=start + k * SLICE + timedelta(minutes=15))

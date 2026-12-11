@@ -5,6 +5,9 @@ import { MemoryRouter } from 'react-router-dom'
 import { SidebarProvider, useSidebar } from '../SidebarContext'
 import { Sidebar, type SidebarProps } from '../Sidebar'
 import { TooltipProvider } from '../../Tooltip'
+import { modelFocusVisible } from '../../../test/focusVisible'
+
+type User = ReturnType<typeof userEvent.setup>
 
 // The same count as the Decisions page: proposals and agent requests waiting (3, unless a test sets it)
 const decisionCount = vi.hoisted(() => ({ value: 3 }))
@@ -12,7 +15,10 @@ vi.mock('../../decisions/useDecisionQueue', () => ({ useDecisionCount: () => dec
 vi.mock('../../../auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
 // The chat panel's context, with the ref its chat button registers through
 const registerChatButton = vi.hoisted(() => vi.fn())
-vi.mock('../../../contexts/ChatPanelContext', () => ({ useChatPanel: () => ({ open: vi.fn(), registerChatButton }) }))
+vi.mock('../../../contexts/ChatPanelContext', () => ({
+  useChatPanel: () => ({ open: vi.fn(), registerChatButton }),
+  useGivesWayToChat: () => {},
+}))
 vi.mock('../SidebarAgentList', () => ({ SidebarAgentList: () => null }))
 // The core build's places; an installed extension adds its own after SLOs
 vi.mock('@extensions', () => ({ extensions: { navItems: [] } }))
@@ -181,6 +187,56 @@ describe('Sidebar', () => {
     expect(within(footer).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Change password', 'Sign out'])
     expect(emptyRows(nav)).toEqual([])
   })
+
+  it('puts focus back on Change password when its dialog closes with Escape', async () => {
+    const user = userEvent.setup()
+    const nav = renderSidebar({ showLogout: true, username: 'admin' })
+    const opener = within(nav).getByRole('button', { name: 'Change password' })
+    await user.click(opener)
+    expect(screen.getByRole('dialog', { name: 'Change password' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
+  // The focus given back shows the ring after a key's close and none after a pointer's, however the dialog was opened
+  // (Modal tells focus() which; the rest is a browser's rule, modelFocusVisible), and the button's tooltip shows only
+  // with the ring. Opened by keyboard, Close has the ring before it's clicked, and a browser would carry it back.
+  const opens: [string, (user: User, opener: HTMLElement) => Promise<void>][] = [
+    ['a click', (user, opener) => user.click(opener)],
+    ['Enter', async (user, opener) => {
+      act(() => opener.focus())
+      await user.keyboard('{Enter}')
+    }],
+  ]
+  const closes: [string, (user: User, dialog: HTMLElement) => Promise<void>, boolean][] = [
+    ['a click on Cancel', (user, dialog) => user.click(within(dialog).getByRole('button', { name: 'Cancel' })), false],
+    ['a click on Close', (user, dialog) => user.click(within(dialog).getByRole('button', { name: 'Close' })), false],
+    ['Escape', user => user.keyboard('{Escape}'), true],
+    ['Enter on Close', async (user, dialog) => {
+      act(() => within(dialog).getByRole('button', { name: 'Close' }).focus())
+      await user.keyboard('{Enter}')
+    }, true],
+  ]
+  const cases = opens.flatMap(([how, open]) => closes.map(([by, close, ring]) => [how, by, open, close, ring] as const))
+  it.each(cases)('opened by %s, puts focus back on Change password after %s, its tooltip only with the ring', async (_how, _by, open, close, ring) => {
+    const user = userEvent.setup()
+    modelFocusVisible()
+    const nav = renderSidebar({ showLogout: true, username: 'admin' })
+    const opener = within(nav).getByRole('button', { name: 'Change password' })
+    await open(user, opener)
+    await close(user, screen.getByRole('dialog', { name: 'Change password' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(opener.matches(':focus-visible')).toBe(ring)
+    if (ring) {
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Change password')
+    } else {
+      // Past the tooltip's 300 ms hover delay too
+      await act(() => new Promise(resolve => setTimeout(resolve, 400)))
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    }
+  })
 })
 
 // jsdom has no layout, so the window's width is this fake's: wide is Tailwind's md and up (768px), where the
@@ -318,18 +374,22 @@ describe('Sidebar, md and up', () => {
 
   it('follows a resize across md either way, closed or open', async () => {
     const user = userEvent.setup()
-    const { aside, menu } = renderApp()
+    const { aside, menu, overlay } = renderApp()
     resize(false)
     expect(aside).toHaveAttribute('inert', '')
     resize(true)
     expect(aside).not.toHaveAttribute('inert')
-    // Opened below md, it stays open across md and back
+    // Opened below md, it closes as the window widens past md, where it's shown all the same, and is closed back below
     resize(false)
     await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
     resize(true)
     expect(aside).not.toHaveAttribute('inert')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(overlay()).toBeNull()
     resize(false)
-    expect(aside).not.toHaveAttribute('inert')
+    expect(aside).toHaveAttribute('inert', '')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('sends focus in it to the menu button when the window narrows below md', () => {

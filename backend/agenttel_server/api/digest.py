@@ -112,7 +112,7 @@ async def _build_digest_content() -> dict:
 
     # Build plain text body
     text_lines = [
-        "AgentTel Platform Weekly Digest",
+        "AgentTel Weekly Digest",
         f"Week of {week_ago.strftime('%Y-%m-%d')} to {now.strftime('%Y-%m-%d')}",
         "",
         f"Reliability: {avg_score:.1f}% (Grade {grade})",
@@ -137,7 +137,7 @@ async def _build_digest_content() -> dict:
     # Build HTML body
     html_lines = [
         "<html><body>",
-        "<h1>AgentTel Platform Weekly Digest</h1>",
+        "<h1>AgentTel Weekly Digest</h1>",
         f"<p>Week of {week_ago.strftime('%Y-%m-%d')} to {now.strftime('%Y-%m-%d')}</p>",
         f"<h2>Reliability: {avg_score:.1f}% (Grade {grade})</h2>",
         "<table border='1' cellpadding='8' cellspacing='0'>",

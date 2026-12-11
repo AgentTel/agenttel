@@ -10,7 +10,8 @@ SLOs in it need them (``needs_latency``).
     read_slos(tenant, slos, now, alert windows)
         └─ sli_window(tenant, keys, now − W, now)   once per distinct window W
            (SLO window, last hour, each alert window's long and short)
-        └─ sli_first_request(tenant, keys)   each key's own first request, when measuring alerts
+        └─ sli_first_request(tenant, keys)   each key's own first request, when measuring alerts:
+           with the store's start, its own_start, where covered_from and warm-up both count from
         └─ sli_inside over each correction window, overlaps merged   what lies wholly inside
            it, subtracted from every window it overlaps (without_corrections, which the
            Report's range counts use too): never anything outside the correction
@@ -28,9 +29,9 @@ SLOs in it need them (``needs_latency``).
                                                     over the server's baseline week
     baseline_windows(tenant, keys, now)         ──▶ one bucket per key over those 14 days, with
                                                     its histogram: what a latency proposal's share reads
-    baseline_counts(tenant, keys, now)          ──▶ the same without histograms, with what the
-                                                    corrections of the key's SLOs cover removed:
-                                                    what an availability proposal's share reads
+    baseline_counts(tenant, keys, now)          ──▶ the same without histograms, every request
+                                                    counted (no SLO's corrections removed): what an
+                                                    availability proposal's share reads
 
 Every store read here passes the caller's ``now``, the one its range was built from: the store
 plans the resolution and retention against it (telemetry_store/series.py), so "the last 7 days"
@@ -41,14 +42,14 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_left
-from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import accumulate, dropwhile
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries, SliSet
-from agenttel_server.platform.slo.definition import availability_on, needs_latency, sli_counts
+from agenttel_server.platform.slo.definition import needs_latency, sli_counts
 from agenttel_server.platform.slo.windows import (
     Counts,
     WindowWalk,
@@ -59,7 +60,13 @@ from agenttel_server.platform.slo.windows import (
 from agenttel_server.platform.telemetry.baselines import hourly_baselines, in_baseline_week
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
-from agenttel_server.platform.telemetry_store.series import MINUTE, ceil_to, floor_to, plan_series
+from agenttel_server.platform.telemetry_store.series import (
+    MINUTE,
+    ceil_to,
+    floor_to,
+    plan_series,
+    to_utc,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -627,7 +634,8 @@ async def read_slos(
     buckets = {
         w: await sli_window(tenant_id, keys, now - w, now, now=present, with_latency=with_latency) for w in sorted(windows)
     }
-    first_requests = await _first_requests(tenant_id, keys, now, present=present) if alert_windows else {}
+    found = await first_requests(tenant_id, keys, now, present=present) if alert_windows else {}
+    store_start = getattr(telemetry_store, "started_at", None)
 
     # Correction windows of every SLO in one query, from the start of the longest window.
     if corrections is None:
@@ -655,9 +663,9 @@ async def read_slos(
             by_window={w: _corrected(slo, buckets[w].get(key), parts, counted_end) for w in alert_windows},
             current_p99=b.latency_p99_ms if needs_latency([slo]) and (b := buckets[CURRENT].get(key)) else None,
             corrections_removed=sum(1 for c in own if max(c.start, counted_from) < min(c.end, now)),
-            covered_from=_covered_from(whole, first_requests.get(key), window_start),
+            covered_from=_covered_from(whole, own_start(found.get(key), store_start), window_start),
             window_starts={w: b.start for w in alert_windows if (b := buckets[w].get(key))},
-            first_request=first_requests.get(key),
+            first_request=found.get(key),
             stopped_serving=_served_none(whole),
             served_none_last_hour=_served_none(buckets[CURRENT].get(key)),
             sli_set=whole.sli_set if whole is not None else SliSet.ALL,
@@ -672,18 +680,30 @@ def _served_none(bucket: SliBucket | None) -> bool:
     return bucket is not None and bucket.total == 0 and bucket.uncounted > 0
 
 
-def _covered_from(whole: SliBucket | None, first_request: datetime | None, window_start: datetime) -> datetime | None:
+def own_start(first_request: datetime | None, store_start: datetime | None) -> datetime | None:
+    """Where an SLO's own history starts: its key's first request, never before the store began (to the
+    minute, as a window read from then starts). The one point its figures are measured from (``covered_from``)
+    and its warm-up counts from (``measure.warm_up_start``): its service's age isn't the SLO's. None without
+    a request."""
+    if first_request is None:
+        return None
+    first = to_utc(first_request)
+    return max(first, floor_to(to_utc(store_start), MINUTE)) if store_start is not None else first
+
+
+def _covered_from(whole: SliBucket | None, own: datetime | None, window_start: datetime) -> datetime | None:
     """When a window's figure really starts, if inside it: the later of what the store holds and,
-    when it was read, the key's own first request. An SLO younger than its window isn't its window."""
+    when it was read, the SLO's ``own_start``. An SLO younger than its window isn't its window."""
     if whole is None:
         return None
-    start = max(whole.start, first_request) if first_request is not None else whole.start
+    start = max(whole.start, own) if own is not None else whole.start
     return start if is_cut_short(start, window_start) else None
 
 
-async def _first_requests(
+async def first_requests(
     tenant_id: str, keys: Sequence[OperationKey], now: datetime, *, present: datetime | None = None,
 ) -> dict[OperationKey, datetime | None]:
+    """Each key's first request in the FIRST_REQUEST_LOOKBACK before ``now``, one store call per chunk of keys."""
     found: dict[OperationKey, datetime | None] = {}
     for chunk in _chunks(keys):
         found.update(await telemetry_store.sli_first_request(
@@ -779,48 +799,21 @@ async def baseline_counts(
     tenant_id: str, keys: Sequence[OperationKey], now: datetime,
 ) -> dict[OperationKey, SliBucket]:
     """One bucket per operation over the same 14 days, no histogram, its ``start`` as in
-    ``baseline_windows``: the share an availability proposal would have. What corrections on the
-    operation's own SLOs cover is removed, of whatever kind: planned work is planned work. A proposal
-    has no corrections of its own, and SLOs on its whole service or on other operations don't count.
-
-    One query for the corrections, and one read per correction that overlaps (usually none).
-    """
-    start = now - timedelta(days=BASELINE_DAYS)
-    found = await sli_window(tenant_id, keys, start, now, now=now, with_p99=False)
-    corrections = await _corrections_by_key(set(found), start)
-    counted: dict[OperationKey, SliBucket] = {}
-    for key, bucket in found.items():
-        counted[key] = bucket
-        if key in corrections:
-            # Read as one SLO's, so ones that overlap on two SLOs subtract once.
-            slo = availability_on(key.service_name, key.operation_name)
-            own = [correction.model_copy(update={"slo_id": slo.id}) for correction in corrections[key]]
-            counts, _ = await without_corrections(tenant_id, slo, bucket, own, start, now, now=now)
-            counted[key] = bucket.model_copy(update={"total": counts.total, "errors": counts.bad})
-    return await _from_first_requests(tenant_id, counted, now)
-
-
-async def _corrections_by_key(keys: Collection[OperationKey], ending_after: datetime) -> dict[OperationKey, list[CorrectionWindow]]:
-    """The correction windows of the live SLOs on these keys, ending after a time."""
-    from agenttel_server.platform.storage import storage
-
-    corrections = await storage.list_correction_windows_ending_after(ending_after)
-    if not corrections:
-        return {}
-    key_of = {slo.id: slo_key(slo) for slo in await storage.list_slos()}
-    by_key: dict[OperationKey, list[CorrectionWindow]] = {}
-    for correction in corrections:
-        key = key_of.get(correction.slo_id)
-        if key in keys:
-            by_key.setdefault(key, []).append(correction)  # type: ignore[arg-type]
-    return by_key
+    ``baseline_windows``: the share an availability proposal would have, with every request the
+    operation served counted. No SLO's correction windows are removed, not even those of the
+    operation's other SLOs: a correction belongs to the SLO it was added on, and the SLO an accept
+    creates starts with none. So the card's share, budget left and risk say what accepting gives,
+    as POST /api/slos/preview of that SLO does over the same span. Only the card reads this: the
+    agent picks its target from the operation's normal and hourly readings."""
+    found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_DAYS), now, now=now, with_p99=False)
+    return await _from_first_requests(tenant_id, found, now)
 
 
 async def _from_first_requests(
     tenant_id: str, found: Mapping[OperationKey, SliBucket], now: datetime,
 ) -> dict[OperationKey, SliBucket]:
     """Each bucket starting at its key's own first request, when that's later than the read's start."""
-    firsts = await _first_requests(tenant_id, list(found), now)
+    firsts = await first_requests(tenant_id, list(found), now)
     return {
         key: bucket.model_copy(update={"start": first}) if (first := firsts.get(key)) and first > bucket.start else bucket
         for key, bucket in found.items()

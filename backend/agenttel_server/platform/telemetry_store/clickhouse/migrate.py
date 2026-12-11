@@ -4,6 +4,7 @@
       │ CREATE DATABASE, schema_migrations
       │ each migrations/NNNN_*.sql not yet recorded: every statement (all IF NOT EXISTS,
       │   so a half-applied file reruns safely), then a row in schema_migrations
+      │ every start: REMOVE TTL from each PARTITION_EXPIRY table that still has one
       │ users, every start: agenttel_ingest (INSERT on the raw tables), agenttel_reader
       ▼   (SELECT, readonly = 2, limits it can't raise); passwords from platform_secrets
     done
@@ -33,6 +34,20 @@ INGEST_USER = "agenttel_ingest"
 READER_USER = "agenttel_reader"
 READER_PROFILE = "agenttel_reader_profile"
 RAW_TABLES = ("spans", "logs", "metric_points")
+# The tables the retention run expires (store.apply_retention), and the RetentionSettings field each
+# follows: it drops every partition (a UTC day; a month for sli_hour and metric_points_hour) that
+# ends before now less that many days. They carry no TTL. ClickHouse works out a part's expiry from
+# the TTL when it writes the part, and keeps it; a day's parts stop merging once the day is over, so
+# a changed TTL never reached the parts already there: data written under a longer retention
+# outlived a shorter one, and data written under a shorter one was dropped before a longer one said.
+PARTITION_EXPIRY = {
+    "spans": "raw_days",
+    "metric_points": "raw_days",
+    "logs": "log_days",
+    "sli_minute": "minute_rollup_days",
+    "sli_hour": "hourly_rollup_days",
+    "metric_points_hour": "hourly_rollup_days",
+}
 
 # Reader limits: agents get 10 s, the UI may ask for 30; the rest are caps.
 # GROUP BY and ORDER BY spill to disk at half the memory cap, so a busy tenant's trace
@@ -46,6 +61,7 @@ READER_PROFILE_SETTINGS = """readonly = 2,
     result_overflow_mode = 'throw' CONST,
     max_threads = 2 MAX 2"""
 
+_HAS_TTL = re.compile(r"\sTTL\s")  # in system.tables.engine_full; the settings are lower case
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PASSWORD = re.compile(r"^[A-Za-z0-9_-]{16,}$")
 _FILE = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
@@ -88,6 +104,20 @@ def statements(sql: str, *, database: str, admin_user: str) -> list[str]:
         if code:
             result.append(code)
     return result
+
+
+async def ttl_removals(admin: Any, database: str) -> list[str]:
+    """REMOVE TTL for each PARTITION_EXPIRY table that still has one: 0001 created them with one.
+
+    A change to table metadata only: no part is rewritten, and the expiry each part kept stops
+    counting. Asked first, since REMOVE TTL fails on a table without one, so it reruns safely.
+    """
+    db = identifier(database)
+    rows = (await admin.query(
+        "SELECT name, engine_full FROM system.tables WHERE database = {db:String} AND name IN {names:Array(String)}",
+        parameters={"db": db, "names": list(PARTITION_EXPIRY)},
+    )).result_rows
+    return [f"ALTER TABLE {db}.{identifier(name)} REMOVE TTL" for name, engine in sorted(rows) if _HAS_TTL.search(engine)]
 
 
 def user_statements(*, database: str, ingest_password: str, reader_password: str) -> list[str]:
@@ -144,6 +174,12 @@ async def run_migrations(
             )
             applied_now.append(path.name)
             logger.info("ClickHouse migration %s applied", path.name)
+        for statement in await ttl_removals(admin, db):
+            try:
+                await admin.command(statement)
+            except Exception as exc:
+                raise MigrationError("ttl removal", statement, exc) from exc
+            logger.info("ClickHouse: %s (the retention run drops its old partitions)", statement)
         for statement in user_statements(
             database=db, ingest_password=ingest_password, reader_password=reader_password,
         ):

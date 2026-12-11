@@ -28,6 +28,7 @@ from ulid import ULID
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.service import Service
 from agenttel_server.models.slo import SloType
 from agenttel_server.platform import audit as audit_module
 from agenttel_server.platform.audit import audit_logger
@@ -78,10 +79,19 @@ async def _steady_hours(store, operation: str, hours: int) -> None:
     ])
 
 
+async def _standard_tier() -> None:
+    """The service at the standard tier: the 1,000 or 2,000 requests with none failed here decide its
+    operations' availability (99.5% at 95%), where a critical-tier one waits for about 3,000
+    (test_slo_proposal_sample_bound.py). The tier doesn't change the order rows are written in."""
+    service = await storage.get_service(SERVICE)
+    await storage.save_service(Service(name=SERVICE, tier="standard", first_seen=service.first_seen, last_seen=service.last_seen))
+
+
 async def _after_one_cycle(agent, store, readings: int) -> list[str]:
     """A new operation, 1,000 requests an hour at 100 ms with its first hour at 600 ms, ``readings``
     hourly readings in: one cycle. The types of what it did, in the order it did them."""
     await seed_operation(history=False)
+    await _standard_tier()
     await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
     await _first_hours(store, readings)
     return [a.action_type for a in await agent.run_cycle()]
@@ -156,6 +166,7 @@ async def test_two_new_operations_in_one_cycle_read_their_proposals_above_their_
     for operation in (OPERATION, _OTHER):
         await seed_operation(SERVICE, operation, history=False)
         await storage.record_metrics(SERVICE, operation, _CURRENT)
+    await _standard_tier()
     await _first_hours(store, 2)
     await _steady_hours(store, _OTHER, 2)
 

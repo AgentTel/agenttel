@@ -36,6 +36,15 @@ describe('names and dates', () => {
     expect(coverageText(report({ covered_from: null }))).toBeNull();
   });
 
+  // UX (PR 454, Q3): a span of data never says more than it holds
+  it('rounds the data the range rests on down, at every unit', () => {
+    const to = Date.parse('2026-10-27T14:29:00Z');
+    const from = (minutes: number) => new Date(to - minutes * 60_000).toISOString();
+    expect(coverageText(report({ covered_from: from(23 * 60 + 40) }))?.text).toBe('Based on 23 h of data, since 26 Oct');
+    expect(coverageText(report({ covered_from: from((9 * 24 + 23) * 60 + 40) }))?.text).toBe('Based on 9 d 23 h of data, since 17 Oct');
+    expect(coverageText(report({ covered_from: from(59 + 40 / 60) }))?.text).toBe('Based on 59 min of data, since 27 Oct');
+  });
+
   it('lists a few names, then how many more', () => {
     expect(listOf(['a'])).toBe('a');
     expect(listOf(['a', 'b'])).toBe('a and b');

@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { ThemeProvider } from '@/contexts/ThemeContext'
+import { CommandPaletteProvider } from '@/contexts/CommandPaletteContext'
 import { TooltipProvider } from '../../Tooltip'
 import { SIDEBAR_ID, SidebarProvider, useSidebar } from '../SidebarContext'
 import { PageTitleProvider } from '../PageTitleContext'
@@ -36,7 +37,9 @@ function tree(url: string, client: QueryClient) {
           <SidebarProvider>
             <PageTitleProvider>
               <TooltipProvider>
-                <TopBar />
+                <CommandPaletteProvider>
+                  <TopBar />
+                </CommandPaletteProvider>
                 <Where />
                 <SidebarProbe />
               </TooltipProvider>
@@ -56,6 +59,9 @@ describe('TopBar', () => {
   beforeEach(() => {
     llm.mode = null
     ws.lastEvent = null
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it.each(['approval_resolved', 'approval_requested'])('asks for the approvals again on %s, so a closed request leaves an open queue', type => {
@@ -106,6 +112,8 @@ describe('TopBar', () => {
 
   // A disclosure: named as the drawer is, it says whether that's open and which element it is
   it('opens and closes the drawer from its menu button, the one the drawer sends focus back to as it closes', async () => {
+    // Below md, where the menu button is drawn and the sidebar is the phone's drawer: from md up there's none to open
+    vi.stubGlobal('innerWidth', 390)
     renderAt('/')
     const menu = screen.getByRole('button', { name: 'Main navigation' })
     expect(sidebar?.menuButtonRef.current).toBe(menu)

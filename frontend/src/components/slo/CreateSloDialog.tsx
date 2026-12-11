@@ -45,6 +45,9 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
   const [typedObjective, setTypedObjective] = useState<string | null>(null)
   const [windowDays, setWindowDays] = useState<number>(30)
   const [saving, setSaving] = useState(false)
+  // Set as a save opens the new SLO's page: that close leaves this page, so focus goes back to nothing on it, though a
+  // lazy page keeps this one on screen while its code loads
+  const [leaving, setLeaving] = useState(false)
   const detail = useService(service)
   const rules = useSloRules()
   // Only where requests come in, by the server's rule (is_entry): never a call out or inner work
@@ -56,6 +59,14 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
         .sort(),
     [detail.data],
   )
+  // With nothing to choose, the hint says what was seen: no operations at all, or none that serve requests (UX, PR 452).
+  // Nothing while the service's detail loads or when it didn't load: then nobody knows what was seen.
+  const operationsHint =
+    !service || !detail.isSuccess || operations.length > 0
+      ? undefined
+      : (detail.data?.operations ?? []).length === 0
+        ? 'No operations seen for this service yet.'
+        : 'No operations that serve requests seen for this service yet.'
 
   useEffect(() => {
     if (!open) return
@@ -65,6 +76,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
     setRaw(DEFAULT_TARGET.availability)
     setTypedObjective(null)
     setWindowDays(30)
+    setLeaving(false)
   }, [open])
 
   const latency = kind === 'latency'
@@ -99,6 +111,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
       })
       for (const key of ['slos', 'slos-paginated']) queryClient.invalidateQueries({ queryKey: [key] })
       toastDone(`Created the SLO for ${operation}`, { detail: 'Burn alerts can fire once their windows fill. Budget warnings start after 24 hours of history.' })
+      setLeaving(true)
       onClose()
       navigate(`/slos/${slo.id}`)
     } catch (err) {
@@ -114,6 +127,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
       onClose={onClose}
       title="Create SLO"
       description="The SLO agent proposes SLOs from traffic in Decisions; create one here when you already know the target."
+      restoreFocus={!leaving}
     >
       <div className="space-y-3 text-[13px]">
         <Field label="Service" htmlFor={`${ids}-service`}>
@@ -134,11 +148,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
             ))}
           </select>
         </Field>
-        <Field
-          label="Operation"
-          htmlFor={`${ids}-operation`}
-          hint={service && !detail.isLoading && operations.length === 0 ? 'No operations seen for this service yet.' : undefined}
-        >
+        <Field label="Operation" htmlFor={`${ids}-operation`} hint={operationsHint}>
           <select
             id={`${ids}-operation`}
             value={operation}

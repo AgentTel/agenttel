@@ -28,7 +28,7 @@ vi.mock('../../ui/toast', () => ({ toastDone, toastFailed, toastRefused: vi.fn()
 import { LlmSection } from '../settings/LlmSection';
 
 const STATUS: LlmStatus = {
-  mode: 'on', reason: null, message: null, first_failed_at: null, last_try_at: null, next_try_at: null,
+  mode: 'on', reason: null, reason_label: null, message: null, first_failed_at: null, last_try_at: null, next_try_at: null,
   last_call_at: '2026-10-31T10:00:00Z', provider: 'anthropic', model: 'claude-sonnet-4-5',
 };
 const config = (over: Partial<LLMConfig> = {}): LLMConfig => ({
@@ -39,7 +39,7 @@ const RULES = config({ api_key_set: false, status: { ...STATUS, mode: 'rules', l
 const PAUSED = config({
   llm_disabled: true,
   status: {
-    ...STATUS, mode: 'paused', reason: 'invalid_key', message: 'The provider rejected the API key',
+    ...STATUS, mode: 'paused', reason: 'invalid_key', reason_label: 'Invalid key', message: 'The provider rejected the API key',
     first_failed_at: '2026-10-31T10:00:00Z', last_try_at: '2026-10-31T10:25:00Z', next_try_at: '2026-10-31T10:30:00Z',
   },
 });
@@ -183,6 +183,17 @@ describe('Settings → LLM', () => {
     await user.click(screen.getByRole('button', { name: /Details/ }));
     expect(screen.getByText('Invalid key')).toBeInTheDocument();
     expect(screen.getByText('The provider’s full error is in the server log.')).toBeInTheDocument();
+  });
+
+  it('names the reason in the server’s label, the one the chat says too', async () => {
+    // A label only the API holds: the page shows what it sends, not words of its own
+    getLLMConfig.mockResolvedValue(config({ llm_disabled: true, status: { ...PAUSED.status!, reason_label: 'The label the server sends' } }));
+    const user = userEvent.setup();
+    renderSection();
+    await user.click(await screen.findByRole('button', { name: /Details/ }));
+    const details = screen.getByText('Reason').parentElement!;
+    expect(within(details).getByText('The label the server sends')).toBeInTheDocument();
+    expect(within(details).queryByText('Invalid key')).not.toBeInTheDocument();
   });
 
   it('tests the saved settings, and says so while there’s something to save', async () => {

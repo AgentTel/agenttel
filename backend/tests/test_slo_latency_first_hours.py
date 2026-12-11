@@ -5,7 +5,7 @@
         ├─ 5 hourly p99s ───────▶ normal_p99 ──▶ the cap, as before
         └─ neither ─────────────▶ no latency proposal yet, none asked of an LLM,
                                     and why (skip_slo_proposal, a week apart);
-                                    availability is proposed as before. A waiting
+                                    availability by its own rule. A waiting
                                     card isn't re-targeted.
 
 A median of a few hours is a slow start's as easily as the operation's normal. 1,000 requests an hour
@@ -19,6 +19,10 @@ one and an hour days before too. A healthy operation waits the same hours.
 
 Traffic written with ``_first_hours`` lands mid-hour, an hour apart, so each hour is one hourly reading;
 ``_readings`` writes each reading at minute 30 of its clock hour.
+
+With no baseline an availability card rests on the sample, and waits until it says whether this
+critical-tier operation is at 99.9% (test_slo_proposal_sample_bound.py): from 5 readings, 5,000
+requests with none failed (4,512 decide it), at what they support, ``_AVAILABILITY_FROM``.
 """
 
 from __future__ import annotations
@@ -61,6 +65,10 @@ _LLM_648 = {
 }
 # What the sketch pipeline would have: 100 ms now, and enough spans in 5 minutes to propose.
 _CURRENT = {"computed_latency_p99_ms": 100.0, "computed_span_count": 6000.0}
+# The heuristics' availability target from 1,000 clean requests a reading, by readings: what that many
+# support at 95%, less headroom, rounded down to 4 places (6,000 give 99.919%). Fewer than 5 readings
+# decide nothing for a critical-tier operation.
+_AVAILABILITY_FROM = {5: 0.999, 6: 0.9991}
 
 
 def _leaves_nothing(readings: int) -> str:
@@ -129,17 +137,18 @@ async def test_a_new_operations_first_hours_get_no_latency_card_and_say_why(
 ):
     """The slow first hour is all or half of 1 or 2 readings: the heuristics, and an LLM answering 648 ms,
     put a provisional card there, under a cap of about 1,200 or 700 ms. Now there's none until 5 hourly
-    readings, and the LLM isn't asked for one. Its availability card is offered as before."""
+    readings, and the LLM isn't asked for one. Its availability card comes once its sample decides it."""
     model = _scripted(llm, monkeypatch)
     await seed_operation(history=False)
     await _first_hours(memory_telemetry_store, readings)
 
     analysis = await _analysis(heuristic_slo_agent, _CURRENT)
 
-    assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == [("availability", True)]
+    decided = readings >= 5
+    assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == ([("availability", True)] if decided else [])
     assert analysis["skipped_proposals"] == [_waiting(readings)]
     if llm:
-        assert _asked_for(model) == [["availability"]]
+        assert _asked_for(model) == ([["availability"]] if decided else [])
 
 
 @pytest.mark.parametrize("readings", [5, 6])
@@ -178,13 +187,13 @@ async def test_an_hour_at_a_time_the_wait_is_said_once_and_the_first_look_comes_
 
     await _first_hours(_an_hour_later(heuristic_slo_agent), 1)
     await _cycles(heuristic_slo_agent, 1)
-    assert await _pending_types() == {"availability"}
+    assert await _pending_types() == set()  # its availability waits for 4,512 requests
     assert await _skip_lines() == [f"No latency SLO proposed for {OPERATION} on {SERVICE}: {WAIT}"]
 
     for hours in (2, 3, 4):
         await _first_hours(_an_hour_later(heuristic_slo_agent), hours)
         await _cycles(heuristic_slo_agent, 1)
-        assert await _pending_types() == {"availability"}
+        assert await _pending_types() == set()
         assert len(await _skip_lines()) == 1  # a week apart
 
     await _first_hours(_an_hour_later(heuristic_slo_agent), 5)
@@ -195,24 +204,26 @@ async def test_an_hour_at_a_time_the_wait_is_said_once_and_the_first_look_comes_
         f"No latency SLO proposed for {OPERATION} on {SERVICE}: {_leaves_nothing(5)}",
     ]
     if llm:
-        assert _asked_for(model) == [["availability"], ["latency"]]
+        assert _asked_for(model) == [["availability", "latency"]]
 
 
 @pytest.mark.parametrize("readings", [0, 1, 2, 3, 4, 5, 6])
 async def test_a_healthy_new_operation_waits_the_same_hours(readings, heuristic_slo_agent, memory_telemetry_store):
     """No slow start: its first hours could have been one, so it waits too, and with 5 readings gets
-    the 108 ms card it got from its first look."""
+    the 108 ms card it got from its first look. Its availability card was 99.99% from its first look, on
+    1,000 requests; now it comes at what its requests support, once they decide it."""
     await seed_operation(history=False)
     await _first_hours(memory_telemetry_store, readings, first_ms=100.0)
 
     analysis = await _analysis(heuristic_slo_agent, _CURRENT)
 
     cards = [(p["type"], p["target"], p["provisional"]) for p in analysis["proposals"]]
+    availability = [("availability", _AVAILABILITY_FROM[readings], True)] if readings in _AVAILABILITY_FROM else []
     if readings < 5:
-        assert cards == [("availability", 0.9999, True)]
+        assert cards == availability
         assert analysis["skipped_proposals"] == [_waiting(readings)]
     else:
-        assert cards == [("availability", 0.9999, True), ("latency", 108.0, True)]
+        assert cards == [*availability, ("latency", 108.0, True)]
         assert analysis["skipped_proposals"] == []
 
 
@@ -252,13 +263,14 @@ async def test_with_a_baseline_the_first_hours_are_looked_at_as_before(
 async def test_with_a_baseline_a_slow_first_hour_is_held_to_its_cap(baseline, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
     """With a baseline of 100 ms there's a normal from the first hour, and the slow hour is looked at as
     before: leaving half the budget would take 600 ms, past the 200 ms cap, which leaves nothing, so
-    it's skipped and says so, rather than waiting."""
+    it's skipped and says so, rather than waiting. The SDK states no error rate here, so its
+    availability rests on 1,000 requests, and waits; the server's week has one."""
     await seed_operation(history=False)
     await _first_hours(memory_telemetry_store, 1)
 
     analysis = await baseline(heuristic_slo_agent, monkeypatch)
 
-    assert [p["type"] for p in analysis["proposals"]] == ["availability"]
+    assert [p["type"] for p in analysis["proposals"]] == ([] if baseline is _sdk_baseline else ["availability"])
     assert [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]] == [("latency", 200.0)]
     assert "so 200 ms leaves 0% of the budget." in analysis["skipped_proposals"][0]["reason"]
 
@@ -598,7 +610,8 @@ async def test_a_job_that_runs_under_5_hours_in_14_days_gets_no_latency_proposal
 async def test_with_the_store_down_nothing_is_said_to_wait(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
     """With no readings this run there's nothing to tell a new operation from one with weeks of them: no
     latency proposal (it waits for the readings, as before), and no wait said of it, which would then be
-    held back a week."""
+    held back a week. Its availability rests on the window's 6,000 spans at 0.1%, which can't say
+    whether this critical-tier operation is at 99.9%: it waits too."""
     await seed_operation(history=False)
     await _first_hours(memory_telemetry_store, 2)
     await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
@@ -611,7 +624,7 @@ async def test_with_the_store_down_nothing_is_said_to_wait(heuristic_slo_agent, 
     analysis = await heuristic_slo_agent.reason(observations)
 
     assert "short_of_a_normal_p99" not in observations
-    assert [p["type"] for p in analysis["proposals"]] == ["availability"]
+    assert analysis["proposals"] == []
     assert analysis["skipped_proposals"] == []
     await _cycles(heuristic_slo_agent, 1)
     assert await _skip_lines() == []

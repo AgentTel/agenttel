@@ -206,3 +206,23 @@ async def test_insights_zones_use_a_services_own_thresholds(eb_agent, memory_tel
     [sb] = (await _error_budget_agent_insights(eb_agent))["service_budgets"]
 
     assert sb["zone"] == eb_agent._classify_zone(0.4, service=SERVICE) == "red"
+    assert sb["headline"] == f"Hold deploys to {SERVICE}"
+
+
+@pytest.mark.parametrize(("remaining", "frozen", "headline"), [
+    (0.9, False, "Safe to deploy checkout"),
+    (0.4, False, "Deploy checkout with care"),
+    (0.2, False, "Deploy fixes only to checkout"),
+    (0.05, False, "Hold deploys to checkout"),
+    (0.9, True, "Hold deploys to checkout"),  # a frozen service's answer is to hold, whatever its zone
+])
+async def test_insights_give_each_services_answer_to_can_i_deploy(eb_agent, memory_telemetry_store, remaining, frozen, headline):
+    """What the agent's page and its card on Home headline the service with, made here, once (deploy_headline)."""
+    slo = await save_slo(SloType.AVAILABILITY, 0.999)
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=remaining, burn_rate=1.0))
+    if frozen:
+        await storage.start_deploy_freeze(SERVICE, reason="release train", started_by="u-ops")
+
+    [sb] = (await _error_budget_agent_insights(eb_agent))["service_budgets"]
+
+    assert (sb["headline"], sb["is_frozen"]) == (headline, frozen)

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { render } from '../../test/utils';
 import type { LlmUsageByAgent, LlmUsageSummary } from '../../hooks/useLlmUsage';
 
@@ -140,6 +141,20 @@ describe('Settings → LLM usage', () => {
     expect(await screen.findByText('Current month')).toBeInTheDocument();
     expect(screen.getByText('12.5% used')).toBeInTheDocument();
     expect(screen.queryByText('Cost Alert')).not.toBeInTheDocument(); // $500 all time would be 500%
+  });
+
+  it('puts focus back on Configure budget when its dialog closes with Escape', async () => {
+    vi.stubEnv('VITE_SHOW_HIDDEN', 'true'); // the budget is hidden
+    getLlmBudget.mockResolvedValue({ monthly_budget_usd: 100, alert_threshold_pct: 80 });
+    usage.summary = SOME;
+    const user = userEvent.setup();
+    render(<LlmUsage />);
+    const opener = await screen.findByRole('button', { name: 'Configure budget' });
+    await user.click(opener);
+    expect(screen.getByRole('dialog', { name: 'Configure Budget' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   it('keeps the budget hidden', () => {

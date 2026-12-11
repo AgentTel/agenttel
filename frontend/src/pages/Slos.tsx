@@ -7,7 +7,7 @@ import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
 import { sloKind, sloTitle } from '@/components/slo/sloText'
 import { useSloProposals, useSlos } from '@/hooks/useSlos'
 import { cn } from '@/lib/utils'
-import { Button, Count, DataTable, EmptyState, STATUS_LABEL } from '@/ui'
+import { Button, Count, DataTable, EmptyState, PageHeading, STATUS_LABEL } from '@/ui'
 
 const ORDER: SloStatusCode[] = ['breached', 'at_risk', 'warming_up', 'healthy', 'no_data']
 const SORTS = ['slo', 'status', 'budget', 'burn'] as const
@@ -68,7 +68,7 @@ export function Slos() {
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="text-[22px] font-semibold tracking-[-0.01em] text-text">SLOs</h1>
+          <PageHeading text="SLOs" className="text-[22px] font-semibold tracking-[-0.01em] text-text" />
           {all.length > 0 && (
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-text-2">
               <b className="font-semibold text-text">

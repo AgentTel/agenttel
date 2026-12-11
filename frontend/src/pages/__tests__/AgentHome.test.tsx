@@ -587,10 +587,20 @@ describe('Home when the server can only partly answer', () => {
 })
 
 describe("Home's deploy advice, the agent page's answer", () => {
-  const budget = (over = {}) => ({
-    service: 'checkout', slo_count: 1, min_budget_remaining: 96, avg_budget_remaining: 96, max_burn_rate: 0.2,
-    zone: 'green', is_frozen: false, ...over,
-  })
+  // Each service's answer as the API words it (the server's policy.deploy_headline), a frozen one's to hold.
+  const HEADLINE: Record<string, (service: string) => string> = {
+    green: s => `Safe to deploy ${s}`,
+    yellow: s => `Deploy ${s} with care`,
+    orange: s => `Deploy fixes only to ${s}`,
+    red: s => `Hold deploys to ${s}`,
+  }
+  const budget = (over: { service?: string; zone?: string; is_frozen?: boolean; min_budget_remaining?: number } = {}) => {
+    const b = {
+      service: 'checkout', slo_count: 1, min_budget_remaining: 96, avg_budget_remaining: 96, max_burn_rate: 0.2,
+      zone: 'green', is_frozen: false, ...over,
+    }
+    return { headline: HEADLINE[b.is_frozen ? 'red' : b.zone]!(b.service), ...b }
+  }
   const insights = (service_budgets: object[], warming_up_services: string[] = []) =>
     api.getErrorBudgetAgentInsights.mockResolvedValue({ service_budgets, warming_up_services })
 

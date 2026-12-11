@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { FOCUS_VISIBLE, RING_ATTRIBUTE, takesFocus } from '@/lib/focus'
 import { modelFocusVisible } from '@/test/focusVisible'
 import { ChartCard, useChartRead } from '../ChartCard'
 
@@ -159,6 +160,34 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
       [held, { preventScroll: true, focusVisible: ring }],
       [theChart(), { preventScroll: true, focusVisible: ring }],
     ])
+  })
+
+  // In an engine that doesn't read focus()'s focusVisible, focus a close gives back to the chart (the drill-down's, or
+  // the chat's that opened in its place) has the ring a key's close asks for by takesFocus's attribute, not by the
+  // browser's own rule, which can draw none then (a pointer used last, or a key pressed with Ctrl): the placeholder and
+  // the chart on the new range keep that ring, and none where none was asked for
+  it.each([
+    ['with the ring, as after a key’s close', true],
+    ['without it, as after a pointer’s', false],
+  ] as const)('the chart given focus back %s, where the engine reads no focusVisible: its placeholder, then the new chart, the ring as it was', async (_, ring) => {
+    const user = userEvent.setup()
+    modelFocusVisible({ readsFocusVisible: false })
+    const { rerender } = render(<Page holds="chart" />)
+    // A pointer used last: the browser's own rule draws no ring for a focus a script moves
+    await user.click(screen.getByRole('button', { name: 'Elsewhere' }))
+    act(() => {
+      takesFocus(theChart(), ring)
+    })
+    expect(theChart()).toHaveFocus()
+    expect(theChart().matches(':focus-visible')).toBe(false)
+    expect(theChart().hasAttribute(RING_ATTRIBUTE)).toBe(ring)
+    rerender(<Page holds="loading" />)
+    const held = placeholder() as HTMLElement
+    expect(held).toHaveFocus()
+    expect(held.matches(FOCUS_VISIBLE)).toBe(ring)
+    rerender(<Page holds="chart" label={NAME.replace('Last 24 hours', 'Last 12 hours')} />)
+    expect(theChart()).toHaveFocus()
+    expect(theChart().matches(FOCUS_VISIBLE)).toBe(ring)
   })
 
   // UX (retake10 rulings 2a): the pulse is on an element inside the placeholder, so the element that holds focus, its
