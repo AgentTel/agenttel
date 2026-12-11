@@ -7,6 +7,7 @@ import { Toaster } from 'sonner'
 import type { ReactNode } from 'react'
 import { AccessError, api, type AgentInfo, type ApprovalInfo, type BenchmarkData, type SloPreview, type SloProposalInfo } from '../../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
+import { formatWhen } from '../../../lib/format'
 import { DecisionQueue, QueueEmpty } from '../DecisionQueue'
 import { checkTarget } from '../ProposalDecision'
 import { REPEAT_MS, UNDO_MS, sendHeld } from '../held'
@@ -374,8 +375,10 @@ describe('DecisionQueue: what it shows', () => {
       ['daily', [FIRST_DAY_LATENCY], `5 h of traffic · ${DATA_DAILY}`],
       ['hourly and daily', MIXED, `6 h of traffic · ${DATA_MIXED}`],
     ] as const)('says when it was re-checked once it has been, on a card re-checked %s', async (_every, proposals, data) => {
-      const pay = await evidence([{ ...proposals[0]!, rechecked_at: '2026-12-04T21:20:00Z' }, ...proposals.slice(1)])
+      const rechecked = '2026-12-04T21:20:00Z'
+      const pay = await evidence([{ ...proposals[0]!, rechecked_at: rechecked }, ...proposals.slice(1)])
       expect(pay).toHaveTextContent(row('Data', data))
+      expect(pay).toHaveTextContent(row('Re-checked', formatWhen(rechecked)))
       expect(pay).not.toHaveTextContent(/Re-checked\s*Not yet/)
     })
   })
