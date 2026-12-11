@@ -1431,6 +1431,15 @@ export function isDecision(entry: AuditEntryInfo): boolean {
 }
 
 /**
+ * The SLO agent's latency proposal waiting for hours with requests (the backend's audit_facts.is_latency_wait): a
+ * skip_slo_proposal whose input has hourly_readings, 0 too. A wait isn't gated by policy, so it reads the same under
+ * every policy.
+ */
+export function isLatencyWait(entry: AuditEntryInfo): boolean {
+  return entry.action_type === 'skip_slo_proposal' && entry.input_data != null && 'hourly_readings' in entry.input_data
+}
+
+/**
  * Whether a row's outcome_detail says why it wasn't carried out: it failed (a run, or an approval whose
  * run failed) or policy refused it. A person's rejection says so in its label.
  */
