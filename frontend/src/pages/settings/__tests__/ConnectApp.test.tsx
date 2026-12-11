@@ -166,6 +166,11 @@ describe('Connect your app: a fresh install', () => {
     expect(await screen.findByText('Received from checkout')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open checkout →' })).toHaveAttribute('href', '/services/checkout')
     expect(screen.getByText(/First span from checkout/)).toBeInTheDocument()
+    const next = screen.getByText(/^Next: the SLO agent/)
+    expect(next).toHaveTextContent(
+      "Next: the SLO agent proposes availability SLOs for checkout once your requests show what targets they support, and latency SLOs after 5 hours with requests; they'll wait for you in Decisions.",
+    )
+    expect(within(next).getByRole('link', { name: 'Decisions' })).toHaveAttribute('href', '/decisions')
     expect(screen.queryByText(RAW_FIRST)).not.toBeInTheDocument()
     expect(snippet()).toHaveTextContent('X-AgentTel-API-Key=YOUR_INGEST_KEY')
     const steps = within(screen.getByRole('list', { name: 'Connect your app' })).getAllByRole('listitem')

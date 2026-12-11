@@ -130,15 +130,22 @@ function freshness(item: ProposalItem): string {
   return [`proposed ${formatRelativeTime(first.created_at)}`, last && `re-checked ${formatRelativeTime(last)}`].filter(Boolean).join(' · ')
 }
 
+/**
+ * How often the agent re-checks the card, as the API says it (`recheck_every`): hourly only when it says so of every
+ * one of the card's proposals. Else daily, which holds for each: one re-checked hourly is re-checked every day too.
+ */
+function rechecksHourly(item: ProposalItem): boolean {
+  return item.proposals.every(p => p.recheck_every === 'hourly')
+}
+
 function evidence(item: ProposalItem) {
   const rows: { term: string; detail: ReactNode }[] = []
   const hours = Math.max(...item.proposals.map(p => p.data_hours ?? 0))
   const provisional = item.proposals.some(p => p.provisional)
+  const hourly = rechecksHourly(item)
   if (hours > 0) {
-    rows.push({
-      term: 'Data',
-      detail: `${formatDataSpan(hours)} of traffic${provisional ? ' · provisional: under 24 h, so the agent re-checks it daily' : ''}`,
-    })
+    const note = hourly ? ' · provisional: under 24 h, so the agent re-checks it hourly' : ' · provisional: under 24 h, so the agent re-checks it daily'
+    rows.push({ term: 'Data', detail: `${formatDataSpan(hours)} of traffic${provisional ? note : ''}` })
   }
   const baseline = baselineText(item.proposals)
   if (baseline) rows.push({ term: 'Baseline', detail: baseline })
@@ -161,7 +168,11 @@ function evidence(item: ProposalItem) {
   const rechecked = item.proposals.map(p => p.rechecked_at).filter((t): t is string => !!t)
   rows.push({
     term: 'Re-checked',
-    detail: rechecked.length ? formatWhen(rechecked.reduce((a, b) => (a > b ? a : b))) : 'Not yet. The agent re-checks waiting proposals daily.',
+    detail: rechecked.length
+      ? formatWhen(rechecked.reduce((a, b) => (a > b ? a : b)))
+      : hourly
+        ? 'Not yet. The agent re-checks it hourly until it has 24 h of data.'
+        : 'Not yet. The agent re-checks waiting proposals daily.',
   })
   for (const p of item.proposals) {
     if (p.reasoning) rows.push({ term: `Why ${typeName(p).toLowerCase()}`, detail: <span className="whitespace-pre-line">{p.reasoning}</span> })

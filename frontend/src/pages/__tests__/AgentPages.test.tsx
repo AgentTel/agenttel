@@ -473,6 +473,11 @@ describe('agent pages: the shell', () => {
     expect(await screen.findByText(/^Asks you first/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Change in Agent policies' })).toHaveAttribute('href', '/settings/policies')
     expect(screen.getByText('Every 30 s')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'An availability and a latency SLO for each entry operation with traffic. Under 24 hours of data a proposal is marked provisional. The agent re-checks waiting proposals daily, and availability ones under 24 hours of data hourly, unless you changed the target.',
+      ),
+    ).toBeInTheDocument()
     expect(await screen.findByText('Page at 14.4×: over 1 hour and 5 minutes')).toBeInTheDocument()
     // The old config editor, with its ungated Enabled switch, is gone
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
@@ -539,6 +544,17 @@ describe('SLO agent page: alerts and failures', () => {
     const card = alerts[0]!.closest('div.rounded-token') as HTMLElement
     expect(card).toHaveTextContent('checkout · POST /checkout is burning 6.2× over 6 h and 7× over 30 min, with 8.0% of the budget left.')
     expect(screen.queryByText(/GET \/old/)).not.toBeInTheDocument()
+  })
+
+  it('says which provisional proposals the agent re-checks hourly and which daily', async () => {
+    setup({ proposals: [proposal({ provisional: true, data_hours: 3 }), proposal({ id: 'p2', slo_type: 'latency', proposed_target: 725, observed_baseline: 659 })] })
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() =>
+      expect(verdict).toHaveTextContent(
+        'Some proposals are provisional: they rest on under 24 hours of data. The agent re-checks availability ones hourly, unless you changed the target, and latency ones daily.',
+      ),
+    )
   })
 
   it("counts proposals, not an agent's requests, in what would be covered", async () => {

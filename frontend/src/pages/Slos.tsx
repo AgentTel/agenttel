@@ -144,7 +144,7 @@ export function Slos() {
         >
           {pending > 0
             ? 'The SLO agent has proposals waiting for you.'
-            : 'The SLO agent proposes SLOs for your entry operations once it has seen about 2 minutes of traffic. You can also create one by hand.'}
+            : 'The SLO agent proposes an availability SLO for each of your entry operations once its requests show what target they support, and a latency SLO once it has 5 hours with requests. You can also create one by hand.'}
         </EmptyState>
       ) : (
         <DataTable

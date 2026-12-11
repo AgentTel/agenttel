@@ -45,6 +45,7 @@ function proposal(over: Partial<SloProposalInfo>): SloProposalInfo {
     risk: 'roomy',
     met_pct: 99.4,
     rechecked_at: '2026-10-29T06:00:00Z',
+    recheck_every: 'daily',
     ...over,
   }
 }
@@ -52,7 +53,7 @@ function proposal(over: Partial<SloProposalInfo>): SloProposalInfo {
 const PROPOSALS: SloProposalInfo[] = [
   proposal({ id: 'pay-a' }),
   proposal({ id: 'pay-l', slo_type: 'latency', proposed_target: 725, observed_baseline: 659, observed_share: 0.9968, observed_share_days: 14, risk: 'tight', met_pct: 96 }),
-  proposal({ id: 'qa-a', service_name: 'fastapi-qa', operation_name: 'POST /api/checkout', risk: 'risky', data_hours: 3, provisional: true }),
+  proposal({ id: 'qa-a', service_name: 'fastapi-qa', operation_name: 'POST /api/checkout', risk: 'risky', data_hours: 3, provisional: true, recheck_every: 'hourly' }),
 ]
 
 /** A fresh install's first card: made 3 minutes after the first request, not re-checked yet. */
@@ -66,6 +67,7 @@ const FIRST_MINUTES = proposal({
   observed_budget_left: 1,
   data_hours: 0.05,
   provisional: true,
+  recheck_every: 'hourly',
   risk: 'risky',
   met_pct: null,
   reasoning: '99.9% leaves 100% of the budget over less than 1 hour, but 230 requests are too few to judge a budget by.',
@@ -277,8 +279,83 @@ describe('DecisionQueue: what it shows', () => {
     expect(pay).toHaveTextContent('99.9% of requests succeed (100.00% over less than 1 hour)')
     expect(pay).not.toHaveTextContent('the last 1 hour')
     await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
-    expect(pay).toHaveTextContent(/Data\s*3 min of traffic · provisional: under 24 h, so the agent re-checks it daily/)
+    expect(pay).toHaveTextContent(/Data\s*3 min of traffic · provisional: under 24 h, so the agent re-checks it hourly/)
     expect(pay).toHaveTextContent(/Availability budget left\s*100% over less than 1 hour/)
+  })
+
+  describe('how often the agent re-checks it, in the API\'s words', () => {
+    const DATA_HOURLY = 'provisional: under 24 h, so the agent re-checks it hourly'
+    const DATA_DAILY = 'provisional: under 24 h, so the agent re-checks it daily'
+    const NONE_YET_HOURLY = 'Not yet. The agent re-checks it hourly until it has 24 h of data.'
+    const NONE_YET_DAILY = 'Not yet. The agent re-checks waiting proposals daily.'
+    const row = (term: string, text: string) => new RegExp(`${term}\\s*${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+    /** A latency card on its first day: the API re-checks it daily. */
+    const FIRST_DAY_LATENCY = proposal({
+      id: 'pay-l-first',
+      slo_type: 'latency',
+      proposed_target: 725,
+      observed_baseline: 659,
+      created_at: '2026-12-04T15:20:00Z',
+      rechecked_at: null,
+      data_hours: 5.2,
+      provisional: true,
+      risk: 'risky',
+      met_pct: null,
+    })
+
+    async function evidence(proposals: SloProposalInfo[]) {
+      setup({ proposals })
+      renderQueue()
+      const pay = await screen.findByRole('article', { name: PAY })
+      await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+      return pay
+    }
+
+    it('says hourly in the Data and Re-checked rows when the API re-checks the card hourly', async () => {
+      const pay = await evidence([FIRST_MINUTES])
+      expect(pay).toHaveTextContent(row('Data', `3 min of traffic · ${DATA_HOURLY}`))
+      expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_HOURLY))
+      expect(pay).not.toHaveTextContent(DATA_DAILY)
+      expect(pay).not.toHaveTextContent(NONE_YET_DAILY)
+    })
+
+    it('keeps the daily words when the API re-checks the card daily', async () => {
+      const pay = await evidence([FIRST_DAY_LATENCY])
+      expect(pay).toHaveTextContent(row('Data', `5 h of traffic · ${DATA_DAILY}`))
+      expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_DAILY))
+      expect(pay).not.toHaveTextContent(DATA_HOURLY)
+      expect(pay).not.toHaveTextContent(NONE_YET_HOURLY)
+    })
+
+    // Its words come from the field alone: not from the card's type, nor from how much data it has
+    it.each([
+      ['an availability card', 'daily', FIRST_MINUTES, `3 min of traffic · ${DATA_DAILY}`, NONE_YET_DAILY],
+      ['a latency card', 'hourly', FIRST_DAY_LATENCY, `5 h of traffic · ${DATA_HOURLY}`, NONE_YET_HOURLY],
+    ] as const)('reads %s the API re-checks %s by that', async (_kind, every, p, data, noneYet) => {
+      const pay = await evidence([{ ...p, recheck_every: every }])
+      expect(pay).toHaveTextContent(row('Data', data))
+      expect(pay).toHaveTextContent(row('Re-checked', noneYet))
+    })
+
+    it('says daily on a card with one proposal re-checked hourly and one daily, as true of both', async () => {
+      const pay = await evidence([FIRST_MINUTES, FIRST_DAY_LATENCY])
+      expect(pay).toHaveTextContent('creates 2 SLOs')
+      expect(pay).toHaveTextContent(row('Data', `5 h of traffic · ${DATA_DAILY}`))
+      expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_DAILY))
+      expect(pay).not.toHaveTextContent('hourly')
+    })
+
+    it('says hourly on a card whose proposals are all re-checked hourly', async () => {
+      const pay = await evidence([FIRST_MINUTES, { ...FIRST_DAY_LATENCY, recheck_every: 'hourly' }])
+      expect(pay).toHaveTextContent(row('Data', `5 h of traffic · ${DATA_HOURLY}`))
+      expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_HOURLY))
+    })
+
+    it('says when it was re-checked once it has been, at either cadence', async () => {
+      const pay = await evidence([{ ...FIRST_MINUTES, rechecked_at: '2026-12-04T11:20:00Z' }])
+      expect(pay).toHaveTextContent(row('Data', `3 min of traffic · ${DATA_HOURLY}`))
+      expect(pay).not.toHaveTextContent(/Re-checked\s*Not yet/)
+    })
   })
 
   // Its share and its Data row both run from its first request to when it was read, and both round down, so one
