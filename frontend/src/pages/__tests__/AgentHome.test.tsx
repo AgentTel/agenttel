@@ -302,6 +302,26 @@ describe('when Home says the first SLOs come', () => {
   })
 })
 
+describe("the setup panel's line under its heading", () => {
+  // The same line in every state, with no time to set up given while Home waits for data
+  it.each([
+    ['while Home waits for data', WAITING, [] as SloInfo[], '0 of 4 done'],
+    ['as spans arrive', ARRIVING, [], '2 of 4 done'],
+    ['once SLOs are proposed', PROPOSED, [], '2 of 4 done'],
+    ['while budgets warm up', SET_UP, WARMING_SLOS, '3 of 4 done'],
+  ])('reads "This list updates by itself." %s', async (_, verify, slos, done) => {
+    api.verifyTelemetry.mockResolvedValue(verify)
+    api.listSlos.mockResolvedValue(slos)
+    renderHome()
+    const panel = await card('Set up AgentTel')
+    expect(await within(panel).findByText(done)).toBeInTheDocument()
+    const line = within(panel).getByText(/updates by itself/)
+    expect(line.tagName).toBe('P')
+    expect(line.textContent).toBe('This list updates by itself.')
+    expect(panel).not.toHaveTextContent('About 5 minutes')
+  })
+})
+
 describe('Home\'s agent cards, before and without their data', () => {
   it('show a skeleton while loading, never "none" or zero', async () => {
     api.verifyTelemetry.mockReturnValue(never())

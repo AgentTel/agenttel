@@ -209,9 +209,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
           <i key={i} className={cn('h-1 rounded-full', i < done ? 'bg-ok' : i === done ? 'bg-accent' : 'bg-surface-2')} />
         ))}
       </div>
-      <p className="mb-2 text-[13px] text-text-2">
-        {stage === 'waiting' ? 'About 5 minutes. This list updates by itself.' : 'This list updates by itself.'}
-      </p>
+      <p className="mb-2 text-[13px] text-text-2">This list updates by itself.</p>
       <SetupChecklist label="Setup steps" steps={steps} />
       {mode === 'rules' && (
         <p className="flex items-start gap-2 border-t border-line pb-3 pt-2.5 text-[12.5px] text-text-2">
