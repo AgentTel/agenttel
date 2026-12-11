@@ -130,22 +130,40 @@ function freshness(item: ProposalItem): string {
   return [`proposed ${formatRelativeTime(first.created_at)}`, last && `re-checked ${formatRelativeTime(last)}`].filter(Boolean).join(' · ')
 }
 
+type CardCadence = 'hourly' | 'daily' | 'mixed'
+
 /**
- * How often the agent re-checks the card, as the API says it (`recheck_every`): hourly only when it says so of every
- * one of the card's proposals. Else daily, which holds for each: one re-checked hourly is re-checked every day too.
+ * How often the agent re-checks the card, as the API says it of each proposal (`recheck_every`): hourly or daily when
+ * it says the same of all of them, else mixed. Nothing here works it out from a proposal's type or its data. A mixed
+ * card is an availability proposal re-checked hourly beside a latency one re-checked daily: the API gives hourly to
+ * availability proposals only, and the agent keeps one waiting proposal of each type for an operation.
  */
-function rechecksHourly(item: ProposalItem): boolean {
-  return item.proposals.every(p => p.recheck_every === 'hourly')
+function cardCadence(item: ProposalItem): CardCadence {
+  const hourly = item.proposals.filter(p => p.recheck_every === 'hourly').length
+  return hourly === item.proposals.length ? 'hourly' : hourly === 0 ? 'daily' : 'mixed'
+}
+
+/** The Data row's words after its span, for a provisional card. */
+const PROVISIONAL_NOTE: Record<CardCadence, string> = {
+  hourly: ' · provisional: under 24 h, so the agent re-checks it hourly',
+  daily: ' · provisional: under 24 h, so the agent re-checks it daily',
+  mixed: ' · provisional: under 24 h, so the agent re-checks availability hourly and latency daily',
+}
+
+/** The Re-checked row before the first re-check. */
+const NOT_RECHECKED: Record<CardCadence, string> = {
+  hourly: 'Not yet. The agent re-checks it hourly until it has 24 h of data.',
+  daily: 'Not yet. The agent re-checks waiting proposals daily.',
+  mixed: 'Not yet. The agent re-checks availability hourly until it has 24 h of data, and latency daily.',
 }
 
 function evidence(item: ProposalItem) {
   const rows: { term: string; detail: ReactNode }[] = []
   const hours = Math.max(...item.proposals.map(p => p.data_hours ?? 0))
   const provisional = item.proposals.some(p => p.provisional)
-  const hourly = rechecksHourly(item)
+  const cadence = cardCadence(item)
   if (hours > 0) {
-    const note = hourly ? ' · provisional: under 24 h, so the agent re-checks it hourly' : ' · provisional: under 24 h, so the agent re-checks it daily'
-    rows.push({ term: 'Data', detail: `${formatDataSpan(hours)} of traffic${provisional ? note : ''}` })
+    rows.push({ term: 'Data', detail: `${formatDataSpan(hours)} of traffic${provisional ? PROVISIONAL_NOTE[cadence] : ''}` })
   }
   const baseline = baselineText(item.proposals)
   if (baseline) rows.push({ term: 'Baseline', detail: baseline })
@@ -168,11 +186,7 @@ function evidence(item: ProposalItem) {
   const rechecked = item.proposals.map(p => p.rechecked_at).filter((t): t is string => !!t)
   rows.push({
     term: 'Re-checked',
-    detail: rechecked.length
-      ? formatWhen(rechecked.reduce((a, b) => (a > b ? a : b)))
-      : hourly
-        ? 'Not yet. The agent re-checks it hourly until it has 24 h of data.'
-        : 'Not yet. The agent re-checks waiting proposals daily.',
+    detail: rechecked.length ? formatWhen(rechecked.reduce((a, b) => (a > b ? a : b))) : NOT_RECHECKED[cadence],
   })
   for (const p of item.proposals) {
     if (p.reasoning) rows.push({ term: `Why ${typeName(p).toLowerCase()}`, detail: <span className="whitespace-pre-line">{p.reasoning}</span> })

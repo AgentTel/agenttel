@@ -288,6 +288,8 @@ describe('DecisionQueue: what it shows', () => {
     const DATA_DAILY = 'provisional: under 24 h, so the agent re-checks it daily'
     const NONE_YET_HOURLY = 'Not yet. The agent re-checks it hourly until it has 24 h of data.'
     const NONE_YET_DAILY = 'Not yet. The agent re-checks waiting proposals daily.'
+    const DATA_MIXED = 'provisional: under 24 h, so the agent re-checks availability hourly and latency daily'
+    const NONE_YET_MIXED = 'Not yet. The agent re-checks availability hourly until it has 24 h of data, and latency daily.'
     const row = (term: string, text: string) => new RegExp(`${term}\\s*${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
     /** A latency card on its first day: the API re-checks it daily. */
     const FIRST_DAY_LATENCY = proposal({
@@ -337,23 +339,43 @@ describe('DecisionQueue: what it shows', () => {
       expect(pay).toHaveTextContent(row('Re-checked', noneYet))
     })
 
-    it('says daily on a card with one proposal re-checked hourly and one daily, as true of both', async () => {
-      const pay = await evidence([FIRST_MINUTES, FIRST_DAY_LATENCY])
+    // An operation's card from about 5 h to 24 h: its availability proposal re-checked hourly, its latency one daily
+    const MIXED = [
+      { ...FIRST_MINUTES, data_hours: 6.2 },
+      { ...FIRST_DAY_LATENCY, data_hours: 6.2 },
+    ]
+
+    it('names both cadences on a card the API re-checks hourly and daily, in the Data and Re-checked rows', async () => {
+      const pay = await evidence(MIXED)
       expect(pay).toHaveTextContent('creates 2 SLOs')
-      expect(pay).toHaveTextContent(row('Data', `5 h of traffic · ${DATA_DAILY}`))
-      expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_DAILY))
-      expect(pay).not.toHaveTextContent('hourly')
+      expect(pay).toHaveTextContent(row('Data', `6 h of traffic · ${DATA_MIXED}`))
+      expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_MIXED))
+      for (const words of [DATA_HOURLY, DATA_DAILY, NONE_YET_HOURLY, NONE_YET_DAILY]) expect(pay).not.toHaveTextContent(words)
     })
 
     it('says hourly on a card whose proposals are all re-checked hourly', async () => {
       const pay = await evidence([FIRST_MINUTES, { ...FIRST_DAY_LATENCY, recheck_every: 'hourly' }])
       expect(pay).toHaveTextContent(row('Data', `5 h of traffic · ${DATA_HOURLY}`))
       expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_HOURLY))
+      expect(pay).not.toHaveTextContent(DATA_MIXED)
+      expect(pay).not.toHaveTextContent(NONE_YET_MIXED)
     })
 
-    it('says when it was re-checked once it has been, at either cadence', async () => {
-      const pay = await evidence([{ ...FIRST_MINUTES, rechecked_at: '2026-12-04T11:20:00Z' }])
-      expect(pay).toHaveTextContent(row('Data', `3 min of traffic · ${DATA_HOURLY}`))
+    // An availability proposal on under 24 h whose target a person changed: the API re-checks it daily
+    it('says daily on a card whose proposals are all re-checked daily, though one is availability on under 24 h', async () => {
+      const pay = await evidence([{ ...FIRST_MINUTES, target_edited: true, recheck_every: 'daily' }, FIRST_DAY_LATENCY])
+      expect(pay).toHaveTextContent(row('Data', `5 h of traffic · ${DATA_DAILY}`))
+      expect(pay).toHaveTextContent(row('Re-checked', NONE_YET_DAILY))
+      expect(pay).not.toHaveTextContent('hourly')
+    })
+
+    it.each([
+      ['hourly', [FIRST_MINUTES], `3 min of traffic · ${DATA_HOURLY}`],
+      ['daily', [FIRST_DAY_LATENCY], `5 h of traffic · ${DATA_DAILY}`],
+      ['hourly and daily', MIXED, `6 h of traffic · ${DATA_MIXED}`],
+    ] as const)('says when it was re-checked once it has been, on a card re-checked %s', async (_every, proposals, data) => {
+      const pay = await evidence([{ ...proposals[0]!, rechecked_at: '2026-12-04T21:20:00Z' }, ...proposals.slice(1)])
+      expect(pay).toHaveTextContent(row('Data', data))
       expect(pay).not.toHaveTextContent(/Re-checked\s*Not yet/)
     })
   })
