@@ -18,7 +18,7 @@ and each action's line in the activity on Home and on the service page says the 
                │                                   fell to an average of 0.10% over the last 7 days, from 0.50% the
                │                                   7 days before.
                └─ the target may not hold ───────▶ POST /pay on checkout may not hold its availability target
-                                                   Suggested target: 98.8% in place of 99%. Its hourly error rate
+                                                   Suggested target: 98.5% in place of 99%. Its hourly error rate
                                                    rose to an average of … Its target allows 1%.
                   their line in the activity ────▶ Suggested 99.7% in place of 99.5% for POST /pay availability.
 
@@ -1275,7 +1275,7 @@ async def test_an_availability_warning_says_what_its_target_allows(client, heuri
     )
 
     body = (
-        "Suggested target: 98.8% in place of 99%. "
+        "Suggested target: 98.5% in place of 99%. "
         "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
         "Its target allows 1%."
     )
@@ -1283,7 +1283,7 @@ async def test_an_availability_warning_says_what_its_target_allows(client, heuri
     # The warning keeps the words it was sent with, for the SLO page's note
     [rec] = heuristic_slo_agent.memory.get("recommendations")
     assert (rec["title"], rec["body"]) == (AT_RISK, body)
-    line = "Suggested 98.8% in place of 99% for POST /pay availability."
+    line = "Suggested 98.5% in place of 99% for POST /pay availability."
     assert await _home_and_service_page(client, "slo_risk_warning") == ([(WARNED, line)], [(WARNED, line)])
     action = _made(actions, "slo_risk_warning")
     assert action.result == "SLO risk warning for POST /pay on checkout: baseline degraded 60.0%"
@@ -1330,7 +1330,7 @@ async def test_a_p99_over_a_second_reads_in_seconds_as_the_services_page_shows_i
 
 
 @pytest.mark.parametrize(("target", "before", "after", "body"), [
-    (0.99, 0.0025, 0.004, "Suggested target: 98.8% in place of 99%. "
+    (0.99, 0.0025, 0.004, "Suggested target: 98.5% in place of 99%. "
                           "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
                           "Its target allows 1%."),
     (0.995, 0.0015, 0.002, "Suggested target: 99.4% in place of 99.5%. "
@@ -1339,7 +1339,14 @@ async def test_a_p99_over_a_second_reads_in_seconds_as_the_services_page_shows_i
     (0.9995, 0.0001, 0.0004, "Suggested target: 99.88% in place of 99.95%. "
                              "Its hourly error rate rose to an average of 0.04% over the last 7 days, from 0.01% the 7 days before. "
                              "Its target allows 0.05%."),
-], ids=["99%", "99.5%", "99.95%"])
+    # 3 x 0.43% leaves 98.71%, and 3 x 0.041% leaves 99.877%: each suggests the step under it
+    (0.99, 0.0025, 0.0043, "Suggested target: 98.5% in place of 99%. "
+                           "Its hourly error rate rose to an average of 0.43% over the last 7 days, from 0.25% the 7 days before. "
+                           "Its target allows 1%."),
+    (0.9995, 0.0001, 0.00041, "Suggested target: 99.87% in place of 99.95%. "
+                              "Its hourly error rate rose to an average of 0.04% over the last 7 days, from 0.01% the 7 days before. "
+                              "Its target allows 0.05%."),
+], ids=["99%", "99.5%", "99.95%", "98.71% on the steps", "99.877% rounded down"])
 async def test_what_an_availability_target_allows_reads_with_the_digits_it_has(target, before, after, body, heuristic_slo_agent):
     await _whole_service(target)
 
@@ -1348,6 +1355,41 @@ async def test_what_an_availability_target_allows_reads_with_the_digits_it_has(t
     )
 
     assert await _notices("checkout may not hold its availability target") == [("checkout may not hold its availability target", body)]
+
+
+async def test_a_tighter_availability_target_is_suggested_on_the_agents_steps(heuristic_slo_agent):
+    """3 times an average of 0.40% leaves 98.8%, between two of the agent's steps: a 98% target is suggested the
+    step under it, 98.5%, in the same words."""
+    await _whole_service(0.98)
+
+    await heuristic_slo_agent.act_on_decided(
+        await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", 0.01, 0.004, None)]),
+    )
+
+    assert await _notices("checkout could hold a tighter availability target") == [(
+        "checkout could hold a tighter availability target",
+        "Suggested target: 98.5% in place of 98%. "
+        "Its hourly error rate fell to an average of 0.40% over the last 7 days, from 1.00% the 7 days before.",
+    )]
+
+
+async def test_no_tighter_target_is_suggested_where_the_step_under_what_the_baseline_allows_is_the_target(
+    heuristic_slo_agent,
+):
+    """A 98.5% target, and an average down to 0.40%: 3 times that leaves 98.8%, and the step under it is 98.5%,
+    the target itself. There's no tighter step to suggest, so nothing is sent."""
+    await _whole_service(0.985)
+
+    assert await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", 0.01, 0.004, None)]) == []
+
+
+async def test_a_target_the_worse_baseline_still_allows_gets_no_warning(heuristic_slo_agent):
+    """A 98.75% target, off the agent's steps, and an average up from 0.25% to 0.40%: 3 times that leaves 98.8%,
+    so the target still fits and nothing is sent, though the step a suggestion rounds down to, 98.5%, is under
+    it. Whether a warning is sent is decided as before."""
+    await _whole_service(0.9875)
+
+    assert await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", 0.0025, 0.004, None)]) == []
 
 
 async def test_an_error_rate_under_a_hundredth_of_a_percent_reads_as_under_it(heuristic_slo_agent, memory_telemetry_store):
@@ -1416,10 +1458,10 @@ async def test_a_suggestion_decided_without_its_means_reads_them_to_6_places(heu
     ),
     (
         0.99, 0.0025, 0.004, "slo_risk_warning", "checkout may not hold its availability target",
-        "Suggested target: 98.8% in place of 99%. "
+        "Suggested target: 98.5% in place of 99%. "
         "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
         "Its target allows 1%.",
-        (WARNED, "Suggested 98.8% in place of 99% for checkout availability."),
+        (WARNED, "Suggested 98.5% in place of 99% for checkout availability."),
         "SLO risk warning for  on checkout: baseline degraded 60.0%",  # its result keeps its words, the gap too
     ),
 ], ids=["tighter", "at risk"])
@@ -1563,7 +1605,7 @@ async def test_a_recommendation_and_a_warning_stay_in_the_bell_and_their_events_
         }),
         ("slo_risk_warning", {
             "slo_id": pay.id, "service": SERVICE, "operation": OPERATION, "slo_type": "availability",
-            "current_target": 0.99, "suggested_target": 0.988, "change_pct": 60.0,
+            "current_target": 0.99, "suggested_target": 0.985, "change_pct": 60.0,
         }),
     ]
 
