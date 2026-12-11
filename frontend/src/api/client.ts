@@ -1386,7 +1386,8 @@ export interface AuditEntryInfo {
    * What happened, as a plain verb: "Lifted a freeze" when done; "Asked to lift a freeze" while it waits
    * on a person; "Approved a request to …" or "Rejected a request to …" on a person's decision; "Tried to
    * lift a freeze" when it failed, ran and did nothing, or policy refused it (outcome_detail says why);
-   * "Would have …" when skipped.
+   * "Would have …" when skipped. The SLO agent's latency waits read "Waiting to propose a latency SLO", done or
+   * skipped: a wait isn't gated by policy.
    */
   action_label?: string
   outcome?: AuditOutcome
