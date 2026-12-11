@@ -134,9 +134,9 @@ plus `agenttel.*` attributes, and the agents use them for:
 
 - **Service tier.** It sets the ceiling on a proposed availability target: 99.99% for critical,
   99.9% for standard, 99% for background. With an LLM, an operation's first proposals come from the
-  model, which is given the tier as guidance. Its target is held to the tier's ceiling too, unless
-  the operation has a baseline: then its only ceiling is 99.99%. Without the SDK a service is
-  standard.
+  model, which is given the tier as guidance and held to the same ceiling, except where the SDK gives
+  the operation an error-rate baseline: there the model's target can go up to 99.99% until the daily
+  re-check replaces it with the agent's own. Without the SDK a service is standard.
 - **Baselines** (`agenttel.baseline.*`). An operation with one doesn't wait for 50 spans, and its
   proposals aren't marked provisional.
 - **Declared dependencies** of a service.
