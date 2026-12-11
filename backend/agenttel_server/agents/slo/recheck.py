@@ -24,6 +24,9 @@ data still said "under 24 hours of data" five days later.
 ``recheck_update`` is pure: decide() computes the update from this run's data,
 and the handler applies it if the proposal is still waiting (``apply_update``: a
 snooze a person ended meanwhile stays their decision).
+
+The API gives each proposal's cadence as ``recheck_every``, "hourly" or "daily"
+(``recheck_cadence``), so a card says what this module does rather than work it out.
 """
 
 from __future__ import annotations
@@ -34,7 +37,13 @@ from datetime import datetime, timedelta
 
 from agenttel_server.agents.slo.formatting import tidy_numbers
 from agenttel_server.agents.slo.sample import strip_provisional
-from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, SloType, slo_objective
+from agenttel_server.models.slo import (
+    AGENT_DECIDER,
+    RecheckCadence,
+    SloProposal,
+    SloType,
+    slo_objective,
+)
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.proposals import (
     FULL_DAY_HOURS,
@@ -85,6 +94,14 @@ def recheck_every(proposal: SloProposal, every: timedelta = RECHECK_EVERY) -> ti
     if proposal.slo_type == SloType.AVAILABILITY and proposal.data_hours < FULL_DAY_HOURS and not proposal.target_edited:
         return min(every, SAMPLE_RECHECK_EVERY)
     return every
+
+
+def recheck_cadence(proposal: SloProposal) -> RecheckCadence:
+    """How often the agent re-checks a waiting proposal, as the API gives it (a proposal's
+    ``recheck_every``): hourly when ``recheck_every`` gives SAMPLE_RECHECK_EVERY, else daily. A screen
+    says it as given and works out nothing itself. At the default day: a ``proposal_recheck_hours`` in
+    the agent's params isn't read here."""
+    return RecheckCadence.HOURLY if recheck_every(proposal) <= SAMPLE_RECHECK_EVERY else RecheckCadence.DAILY
 
 
 def recheck_timed(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:

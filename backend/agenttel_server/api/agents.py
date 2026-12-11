@@ -22,6 +22,7 @@ from agenttel_server.api.insights_schemas import (
 )
 from agenttel_server.api.insights_schemas import TargetRecommendationEntry
 from agenttel_server.api.schemas import AgentDetailEnvelope, AgentListEnvelope, AgentStatusEnvelope
+from agenttel_server.api.slos import proposal_data
 from agenttel_server.auth.dependencies import require_operator, require_role
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.core.audit import audit_logger
@@ -356,7 +357,7 @@ async def _slo_agent_insights(agent: object) -> dict:
 
     # 2) Pending proposals
     proposals = await storage.list_slo_proposals("pending")
-    proposal_dicts = [p.model_dump() for p in proposals]
+    proposal_dicts = [proposal_data(p) for p in proposals]
     # Convert datetime objects to strings for JSON serialization
     for p in proposal_dicts:
         for key in ("created_at", "observed_share_from"):

@@ -52,7 +52,8 @@ them by its operation name (e.g., "POST /api/login") when justifying targets for
 any operation on the same service.
 - "provisional": true → the operation has under 24 hours of data and no \
 baseline yet. Set confidence ≤ 0.6. Don't write that the target is provisional: \
-the proposal carries that as a flag, and the agent re-checks it daily.
+the proposal carries that as a flag, and the agent re-checks it: hourly for \
+availability, daily for latency.
 - Normal availability at or below 99% → target the baseline minus headroom, \
 rounded DOWN to a 0.5-point step (97.89% → 97.5%), never the baseline itself: \
 a target at the baseline spends the whole error budget by design.

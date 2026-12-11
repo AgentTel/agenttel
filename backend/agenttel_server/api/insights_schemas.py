@@ -14,6 +14,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from agenttel_server.models.slo import RecheckCadence
+
 # ---------------------------------------------------------------------------
 # Base model — all insights models inherit this
 # ---------------------------------------------------------------------------
@@ -53,6 +55,8 @@ class SloProposalEntry(_Base):
     status: str = "pending"
     headroom_pct: float = 0.0
     created_at: str = ""
+    # How often the agent re-checks it (api/slos.py proposal_data). No default: either word would be a guess.
+    recheck_every: RecheckCadence
 
 
 class BurnAlertEntry(_Base):
