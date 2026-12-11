@@ -1,12 +1,14 @@
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test'
 
-// Closing dialogs, a menu and a popover from the keyboard, on the SLO page. Radix keeps an element that is closing
-// on the page until its closing animation ends. Under reduced motion an element that fades out on close has no closing
-// animation, so each is gone as Escape is pressed: in WebKit too, whose events for the 0.01 ms fade index.css leaves
-// came late and kept a closed dialog on screen, with focus inside it. Without reduced motion the dialogs still fade
-// out. A dialog gives focus back to what opened it once it's gone: Modify target, or More actions for one opened from
-// its menu. Chromium runs both; the webkit project (playwright.config.ts) runs reduced motion. The API is answered
-// here, as in slo-drill.spec.ts.
+// Closing dialogs, a menu, a popover and a tooltip from the keyboard, on the SLO page. Radix keeps an element that is
+// closing on the page until its closing animation ends. Under reduced motion an element that fades out on close has no
+// closing animation, so each is gone as Escape is pressed: in WebKit too, whose events for the 0.01 ms fade index.css
+// leaves came late and kept a closed dialog on screen, with focus inside it. A tooltip shown on Tab is gone as Tab
+// moves on, and the notifications menu as Escape is pressed, even with their animation events held back: WebKit kept
+// a tooltip on screen until its late events came. Without reduced motion the dialogs still fade out. A dialog gives
+// focus back to what opened it once it's gone: Modify target, or More actions for one opened from its menu. Chromium
+// runs both; the webkit project (playwright.config.ts) runs reduced motion. The API is answered here, as in
+// slo-drill.spec.ts.
 
 const SLO_ID = 'slo-latency'
 const HOUR = 3_600_000
@@ -106,6 +108,26 @@ async function watchClosingAnimations(page: Page): Promise<() => Promise<string[
   return () => page.evaluate(() => (window as unknown as { closingAnimations: string[] }).closingAnimations)
 }
 
+/**
+ * From now on, no animation event reaches a tooltip, menu or popover content, as if each came late. Radix's Popper
+ * holds a content's animation off until it has placed it, so Presence learns the animation from its animationstart:
+ * one that hasn't come makes a close wait for the animationend. WebKit sent them late: a tooltip shown on Tab stayed
+ * after Tab moved on, in one run 2.2 s, until they came.
+ */
+async function holdPopperAnimationEvents(page: Page) {
+  await page.evaluate(() => {
+    for (const type of ['animationstart', 'animationend', 'animationcancel']) {
+      window.addEventListener(
+        type,
+        e => {
+          if (e.target instanceof Element && e.target.closest('[data-radix-popper-content-wrapper]')) e.stopPropagation()
+        },
+        true,
+      )
+    }
+  })
+}
+
 type Closed = { left: number; leftClosing: number; closing: () => Promise<string[]> }
 
 /** Opens with Enter on the opener, then Escape; returns what is left on the page as Escape returns */
@@ -182,6 +204,35 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
       const { left, leftClosing, closing } = await openAndEscape(page, opener, page.getByRole('menu'))
       expect({ left, leftClosing }).toEqual({ left: 0, leftClosing: 0 })
       expect(await closing()).toEqual([])
+      await expect(opener).toBeFocused()
+    })
+
+    test('a tooltip shown on Tab, with Tab moving on', async ({ page }) => {
+      if (reducedMotion === 'reduce') await holdPopperAnimationEvents(page)
+      // The theme button comes after Notifications in the top bar, and its tooltip opens on a focus that draws the ring
+      await page.getByRole('button', { name: /^Notifications/ }).focus()
+      await page.keyboard.press('Tab')
+      await expect(page.getByRole('button', { name: /^Theme: / })).toBeFocused()
+      // Radix's words for screen readers, inside the box that shows them
+      const tooltip = page.getByRole('tooltip')
+      await expect(tooltip).toHaveCount(1)
+      await page.keyboard.press('Tab')
+      if (reducedMotion === 'reduce') {
+        // Counted once, with no retry: the box Radix places, and the words in it
+        const left = await page.locator('[data-radix-popper-content-wrapper]').count()
+        expect({ left, words: await tooltip.count() }).toEqual({ left: 0, words: 0 })
+      } else {
+        await expect(tooltip).toHaveCount(0)
+      }
+    })
+
+    test('the notifications menu, opened with Enter and closed with Escape', async ({ page }) => {
+      if (reducedMotion === 'reduce') await holdPopperAnimationEvents(page)
+      const opener = page.getByRole('button', { name: /^Notifications/ })
+      const menu = page.getByRole('menu')
+      const { left } = await openAndEscape(page, opener, menu)
+      if (reducedMotion === 'reduce') expect(left).toBe(0)
+      else await expect(menu).toHaveCount(0)
       await expect(opener).toBeFocused()
     })
 

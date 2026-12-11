@@ -74,10 +74,11 @@ export function NotificationCenter({
       </DropdownMenu.Trigger>
 
       <DropdownMenu.Portal>
+        {/* Under reduced motion no animation once closed, so it's gone as it closes (ui/motion.ts says why) */}
         <DropdownMenu.Content
           align="end"
           sideOffset={8}
-          className="w-96 bg-[var(--color-card-bg,#ffffff)] border border-[var(--color-border-primary,#e5e7eb)] rounded-xl shadow-lg z-50 overflow-hidden animate-scale-in"
+          className="w-96 bg-[var(--color-card-bg,#ffffff)] border border-[var(--color-border-primary,#e5e7eb)] rounded-xl shadow-lg z-50 overflow-hidden animate-scale-in motion-reduce:data-[state=closed]:animate-none"
         >
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 border-b border-surface-100">

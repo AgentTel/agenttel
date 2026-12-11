@@ -1,10 +1,14 @@
 import { createRef } from 'react'
-import { describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CorrectionWindowInfo, SloInfo } from '@/api/client'
 import { Modal } from '@/components/Modal'
+import { NotificationCenter } from '@/components/NotificationCenter'
 import { RemoveCorrectionDialog } from '@/components/slo/CorrectionDialogs'
 import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
-import { render, screen } from '@/test/utils'
+import { Tooltip } from '@/components/Tooltip'
+import { act, render, screen } from '@/test/utils'
+import * as motion from '@/ui/motion'
 
 /**
  * Radix keeps an element that is closing on the page until its closing animation ends (Presence waits for
@@ -15,6 +19,13 @@ import { render, screen } from '@/test/utils'
  *
  * The scan below reads each string in src's .ts and .tsx files, tests left out, one string at a time: classes split
  * across strings, and styles in .css files, aren't checked.
+ *
+ * A tooltip, menu or popover content waits on more than that. Radix's Popper holds its animation off (animation: none)
+ * until it has placed it, so Presence learns the animation only from its animationstart event, and a close before
+ * that event waits for the animation's animationend: even an animation it runs open too, as the tooltip's fade-in.
+ * WebKit sent those events late, and a tooltip shown on Tab stayed on screen after Tab moved on until they came. So
+ * each Popper content that runs any animation once closed has none then under reduced motion. The second scan reads
+ * the classes written in each such content's opening tag in src, a motion.ts name in it read as its value.
  */
 const OFF = 'motion-reduce:data-[state=closed]:animate-none'
 
@@ -53,6 +64,21 @@ function splitClass(cls: string): { variants: string[]; utility: string } {
  * motion-reduce:…) aren't counted.
  */
 function closingAnimation(list: string): string | null {
+  const { open, plain } = animationsOf(list)
+  const onClose = closedAnimation(list)
+  if (onClose === null) return null
+  return (open.length > 0 ? open : [plain ?? 'none']).some(name => name !== onClose) ? onClose : null
+}
+
+/** The animation a class string runs on its element once Radix marks it closed, whatever it runs open, or null for none */
+function closedAnimation(list: string): string | null {
+  const { closed, plain } = animationsOf(list)
+  const onClose = closed ?? plain
+  return onClose === undefined || onClose === 'none' ? null : onClose
+}
+
+/** A class string's animations: for the closed state, for the other states, and the plain one, each as above */
+function animationsOf(list: string): { closed?: string; open: string[]; plain?: string } {
   let closed: string | undefined
   let plain: string | undefined
   const open: string[] = []
@@ -65,9 +91,39 @@ function closingAnimation(list: string): string | null {
     else if (state !== undefined) open.push(name)
     else plain = name
   }
-  const onClose = closed ?? plain
-  if (onClose === undefined || onClose === 'none') return null
-  return (open.length > 0 ? open : [plain ?? 'none']).some(name => name !== onClose) ? onClose : null
+  return { closed, open, plain }
+}
+
+/** A namespace import of a Radix package whose content Popper places: tooltips, menus, popovers */
+const POPPER_IMPORT = /import \* as (\w+) from '@radix-ui\/react-(?:tooltip|popover|dropdown-menu|context-menu|hover-card|menubar|select)'/g
+/** A file's strings and comments (as above), braces and >: a > outside them ends a tag */
+const TAG_TOKENS = new RegExp(`${STRINGS_AND_COMMENTS.source}|[{}>]`, 'g')
+
+/**
+ * The classes written in each Popper content's opening tag in a file (<Tip.Content …>, <Menu.SubContent …>, from
+ * those imports): its strings, with ${NAME} for a motion.ts name read as its value
+ */
+function popperContents(code: string): string[] {
+  const values = motion as Record<string, unknown>
+  return [...code.matchAll(POPPER_IMPORT)].flatMap(([, ns]) =>
+    [...code.matchAll(new RegExp(`<${ns}\\.(?:Sub)?Content\\b`, 'g'))].map(({ index: from }) => {
+      const tokens = new RegExp(TAG_TOKENS.source, 'g')
+      tokens.lastIndex = from
+      let depth = 0
+      let end = code.length
+      for (let token = tokens.exec(code); token; token = tokens.exec(code)) {
+        if (token[0] === '{') depth++
+        else if (token[0] === '}') depth--
+        else if (token[0] === '>' && depth === 0) {
+          end = token.index
+          break
+        }
+      }
+      return strings(code.slice(from, end))
+        .join(' ')
+        .replace(/\$\{(\w+)\}/g, (written, name: string) => (typeof values[name] === 'string' ? (values[name] as string) : written))
+    }),
+  )
 }
 
 const slo: SloInfo = {
@@ -98,6 +154,10 @@ const correction: CorrectionWindowInfo = {
 const overlay = () => document.body.querySelector(':scope > [data-state="open"]:not([role])')
 
 describe('closing animations under reduced motion', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('found the sources', () => {
     expect(Object.keys(sources).length).toBeGreaterThan(100)
   })
@@ -133,6 +193,62 @@ describe('closing animations under reduced motion', () => {
     expect(found.map(({ path }) => path)).toContain('ui/motion.ts')
     const missing = found.filter(({ s }) => !classesOf(s).includes(OFF)).map(({ path, name }) => `${path}: ${name}`)
     expect(missing, `add ${OFF} beside the closing animation`).toEqual([])
+  })
+
+  it("reads the classes in a Popper content's tag, wherever they're written in it", () => {
+    const file = (...lines: string[]) => ["import * as Tip from '@radix-ui/react-tooltip'", ...lines].join('\n')
+    const fade = ['animate', 'fade-in'].join('-')
+    // A > in a handler doesn't end the tag; a motion.ts name is read as its value; a sub-content counts
+    const [handler, named, sub] = popperContents(
+      file(
+        `<Tip.Content onKeyDown={e => { if (e.key > 'a') e.preventDefault() }} className="tip ${fade}">x</Tip.Content>`,
+        '<Tip.Content className={`tip ${DIALOG_MOTION}`} />',
+        `<Tip.SubContent className="tip ${fade}" />`,
+      ),
+    )
+    expect(closedAnimation(handler)).toBe('fade-in')
+    expect(closedAnimation(named)).toBe('fade-out')
+    expect(classesOf(named)).toContain(OFF)
+    expect(closedAnimation(sub)).toBe('fade-in')
+    // A dialog isn't placed by Popper
+    expect(popperContents(`import * as Dialog from '@radix-ui/react-dialog'\n<Dialog.Content className="tip ${fade}" />`)).toEqual([])
+  })
+
+  it('each menu, popover and tooltip content in src that runs an animation once closed has none then under reduced motion', () => {
+    const contents = Object.entries(sources)
+      .filter(([path]) => !isTest(path))
+      .flatMap(([path, code]) => popperContents(code).map(list => ({ path: path.replace(/^(\.\.\/)+/, ''), list })))
+    expect(contents.map(({ path }) => path)).toEqual(
+      expect.arrayContaining(['components/Tooltip.tsx', 'components/NotificationCenter.tsx', 'pages/SloDetail.tsx', 'ui/TimeControl.tsx']),
+    )
+    const running = contents.flatMap(({ path, list }) => {
+      const name = closedAnimation(list)
+      return name === null ? [] : [{ path, list, name }]
+    })
+    // The tooltip's fade-in and the notifications menu's scale-in
+    expect(running.map(({ path }) => path)).toEqual(expect.arrayContaining(['components/Tooltip.tsx', 'components/NotificationCenter.tsx']))
+    const missing = running.filter(({ list }) => !classesOf(list).includes(OFF)).map(({ path, name }) => `${path}: ${name}`)
+    expect(missing, `add ${OFF} beside the animation`).toEqual([])
+  })
+
+  it("the tooltip's content", async () => {
+    // Radix places the tooltip with floating-ui, which measures with ResizeObserver; jsdom has none
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    render(
+      <Tooltip content="System theme" delayDuration={0}>
+        <button type="button">Theme</button>
+      </Tooltip>,
+    )
+    act(() => screen.getByRole('button', { name: 'Theme' }).focus())
+    // The tooltip's words for screen readers sit inside the box that shows them
+    expect((await screen.findByRole('tooltip')).parentElement).toHaveClass(OFF)
+  })
+
+  it('the notifications menu', async () => {
+    render(<NotificationCenter notifications={[]} onMarkRead={() => {}} onMarkAllRead={() => {}} />)
+    screen.getByRole('button', { name: 'Notifications' }).focus()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByRole('menu')).toHaveClass(OFF)
   })
 
   it("Modal's overlay and dialog", () => {
