@@ -434,6 +434,12 @@ describe('what the agents did', () => {
       'SLO agent: Waiting at the end of this range to propose 2 latency SLOs until each had 5 hours with requests (admin · GET /export and admin · GET /report)',
     ]);
     expect(said(both)).toEqual(['SLO agent: Waiting to propose 1 latency SLO until it has 5 hours with requests (admin · GET /export)']);
+    // Rows that name no operation are counted by row, the ones only recorded too
+    const unnamed = group({
+      action_label: 'Waiting to propose a latency SLO', action_types: ['skip_slo_proposal'], latency_wait: true, count: 1,
+      outcomes: { executed: 1, failed: 0, denied: 0, skipped: 2 }, subjects: [], subjects_total: 0,
+    });
+    expect(said(unnamed)).toEqual(['SLO agent: Waiting to propose 3 latency SLOs until each has 5 hours with requests']);
   });
 
   it('says "Raised no …" for an agent with none, and "Paused now" when it is not running', () => {
