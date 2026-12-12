@@ -645,9 +645,17 @@ describe('SLO page', () => {
     // A budget measured before it kept its line: the Error Budget agent's default
     drawn.length = 0
     withBudget({ budget_remaining: 0.22, burn_rate: 0.4, sli: 0.99, status: 'at_risk', status_reason: 'low_budget' })
-    renderPage()
+    const again = renderPage()
     expect(within(screen.getByRole('region', { name: 'Answer' })).getByText('At risk: 25% or less of the budget is left.')).toBeInTheDocument()
     expect(marks()).toEqual(['At risk at 25% or less @ 0.25'])
+    again.unmount()
+
+    // Warming up drives no zones, so no line marks where one turns
+    drawn.length = 0
+    withBudget({ budget_remaining: 0.22, burn_rate: 0.4, sli: 0.99, status: 'warming_up', status_reason: 'warming_up', warming_up: true, at_risk_line: 0.4 })
+    renderPage()
+    expect(drawn.length).toBeGreaterThan(0)
+    expect(marks()).toEqual([])
   })
 
   it('keeps a drawn chart when a refresh fails', () => {

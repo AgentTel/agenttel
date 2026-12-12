@@ -48,5 +48,12 @@ describe('BudgetBar', () => {
     above.unmount()
     const own = render(<BudgetBar remaining={0.35} burnRate={1} atRiskLine={0.4} />)
     expect(fill(own.container)).toHaveClass('bg-red-500')
+    own.unmount()
+    // A line over 50% (a service's own yellow and green both over it): at risk there, so red, not green
+    const high = render(<BudgetBar remaining={0.55} burnRate={1} atRiskLine={0.6} />)
+    expect(fill(high.container)).toHaveClass('bg-red-500')
+    high.unmount()
+    const over = render(<BudgetBar remaining={0.61} burnRate={1} atRiskLine={0.6} />)
+    expect(fill(over.container)).toHaveClass('bg-green-500')
   })
 })

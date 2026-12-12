@@ -23,6 +23,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
+from agenttel_server.agents.error_budget.policy import get_deployment_policy
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentConfig
@@ -97,6 +98,11 @@ def test_a_budget_is_at_risk_at_its_own_line(line, left, status):
     assert slo_status(SloBudget(slo_id="s", budget_remaining=left, burn_rate=0.5, at_risk_line=line)) == status
 
 
+def test_a_line_of_0_is_a_line():
+    """A budget measured on a line of 0 turns at_risk only once spent (breached): not on the default line."""
+    assert slo_status(SloBudget(slo_id="s", budget_remaining=0.1, burn_rate=0.5, at_risk_line=0.0)) == "healthy"
+
+
 def test_no_requests_is_never_at_risk_whatever_the_line():
     for line in (0.25, 1.0):
         for left in (0.0, 0.1, 1.0):
@@ -159,6 +165,49 @@ async def test_the_line_is_saved_and_served_with_the_budget(client, eb_agent, me
     assert (budget["status"], budget["at_risk_line"], budget["budget_remaining"]) == ("at_risk", 0.4, 0.35)
 
 
+async def test_a_yellow_line_put_over_the_green_one_turns_it_at_risk_where_the_zone_turns_orange(
+    client, eb_agent, memory_telemetry_store,
+):
+    """PUT {"yellow": 0.6} leaves green at 50%: 55% left is green to the agent, so healthy; 50% is orange."""
+    above = await _slo(memory_telemetry_store, bad=450)
+    put = await client.put(f"/api/error-budget/services/{above.service_name}/thresholds", json={"yellow": 0.6})
+    assert put.status_code == 200, put.text
+    at = await _slo(memory_telemetry_store, bad=500)
+    await eb_agent.memory.set(f"zone_thresholds_{at.service_name}", {"yellow": 0.6})
+
+    budgets = await _measured(above, at)
+
+    assert (budgets[above.id].budget_remaining, budgets[above.id].status, budgets[above.id].at_risk_line) == (0.55, "healthy", 0.5)
+    assert eb_agent._classify_zone(0.55, service=above.service_name) == "green"
+    assert (budgets[at.id].budget_remaining, budgets[at.id].status, budgets[at.id].at_risk_line) == (0.5, "at_risk", 0.5)
+    assert eb_agent._classify_zone(0.5, service=at.service_name) == "orange"
+
+
+async def test_an_own_line_that_cant_be_read_still_measures_the_budget(eb_agent, memory_telemetry_store):
+    """A null line, as imported memory can hold: the params' line stands in for it, for both."""
+    slo = await _slo(memory_telemetry_store, bad=650)
+    await eb_agent.memory.set(f"zone_thresholds_{slo.service_name}", {"green": 0.6, "yellow": None})
+
+    budget = (await _measured(slo))[slo.id]
+
+    assert (budget.budget_remaining, budget.status, budget.at_risk_line) == (0.35, "healthy", 0.25)
+    assert eb_agent._classify_zone(0.35, service=slo.service_name) == "yellow"
+
+
+async def test_a_changed_line_is_saved_over_the_last(eb_agent, memory_telemetry_store):
+    """The budget's row is updated on each measurement: the line with it."""
+    slo = await _slo(memory_telemetry_store, bad=650)
+    await eb_agent.memory.set(f"zone_thresholds_{slo.service_name}", {"yellow": 0.4})
+    await storage.save_slo_budget((await _measured(slo))[slo.id])
+    assert (await storage.get_slo_budget(slo.id)).at_risk_line == 0.4
+
+    await eb_agent.memory.set(f"zone_thresholds_{slo.service_name}", {"yellow": 0.3})
+    await storage.save_slo_budget((await _measured(slo))[slo.id])
+
+    saved = await storage.get_slo_budget(slo.id)
+    assert (saved.status, saved.at_risk_line) == ("healthy", 0.3)
+
+
 async def test_another_tenants_lines_move_nothing_here(eb_agent, memory_telemetry_store):
     here = get_tenant_id()
     slo = await _slo(memory_telemetry_store, bad=650)
@@ -193,6 +242,11 @@ LINE_SETS = {
     "a service's own": ({}, {"green": 0.6, "yellow": 0.4, "orange": 0.2}),
     "a service's own over params": ({"zone_yellow_threshold": 0.3}, {"green": 0.9, "yellow": 0.6, "orange": 0.45}),
     "a service's own, one line": ({"zone_yellow_threshold": 0.3}, {"orange": 0.05}),
+    # Nothing orders the lines: PUT .../thresholds {"yellow": 0.6} keeps green at 0.5. The zone turns
+    # orange at the green line then, and so does the status.
+    "a service's own yellow over its green": ({}, {"yellow": 0.6}),
+    "the params' yellow over their green": ({"zone_yellow_threshold": 0.6}, None),
+    "a service's own orange over its yellow": ({}, {"green": 0.6, "yellow": 0.3, "orange": 0.4}),
 }
 
 
@@ -217,6 +271,94 @@ async def test_status_and_zone_agree_at_every_tenth_of_a_percent(eb_agent, memor
         if (status in AT_RISK_OR_WORSE) != (zone in ORANGE_OR_RED):
             disagree.append((left, status, zone))
     assert disagree == []
+
+
+# --- the agent's answers read the same line ---------------------------------------------------
+# 35% left on a service whose own yellow line is 40%: the SLO is at risk, so its zone is orange wherever
+# the agent gives it (its tools, served through MCP and Ask Agent, and its insight).
+
+
+async def _own_line_at_35(store, eb_agent) -> SloDefinition:
+    slo = await _slo(store, bad=650)
+    await eb_agent.memory.set(f"zone_thresholds_{slo.service_name}", {"green": 0.6, "yellow": 0.4, "orange": 0.2})
+    budget = (await _measured(slo))[slo.id]
+    assert (budget.budget_remaining, budget.status) == (0.35, "at_risk")
+    await storage.save_slo_budget(budget)
+    return slo
+
+
+def _message(query: str, **params):
+    from agenttel_server.agents.coordinator import AgentMessage
+
+    return AgentMessage(from_agent="test", to_agent=AGENT, query=query, params=params)
+
+
+async def test_check_deploy_safety_reads_the_services_own_line(eb_agent, memory_telemetry_store):
+    slo = await _own_line_at_35(memory_telemetry_store, eb_agent)
+
+    answer = await eb_agent.handle_message(_message("can_deploy", service=slo.service_name))
+
+    assert (answer["zone"], answer["budget_remaining"]) == ("orange", 0.35)
+    assert answer["policy"] == get_deployment_policy("orange")
+
+
+async def test_get_budget_status_reads_the_services_own_line(eb_agent, memory_telemetry_store):
+    slo = await _own_line_at_35(memory_telemetry_store, eb_agent)
+
+    by_service = await eb_agent.handle_message(_message("budget_status", service=slo.service_name))
+    by_slo = await eb_agent.handle_message(_message("budget_status", slo_id=slo.id))
+
+    assert by_service["overall_zone"] == "orange"
+    assert [b["zone"] for b in by_service["budgets"]] == ["orange"]
+    assert by_slo["zone"] == "orange"
+
+
+async def test_the_budget_report_reads_each_services_own_line(eb_agent, memory_telemetry_store):
+    slo = await _own_line_at_35(memory_telemetry_store, eb_agent)
+
+    report = await eb_agent.handle_message(_message("budget_report"))
+
+    (service,) = [s for s in report["services"] if s["service"] == slo.service_name]
+    assert service["zone"] == "orange"
+    assert [e["zone"] for e in service["slos"]] == ["orange"]
+
+
+async def _budget_warnings(client, service: str) -> list[dict]:
+    insights = (await client.get("/api/agents/insights", params={"service": service})).json()["data"]
+    return [i for i in insights if i.get("agent") == AGENT and i.get("type") == "budget_warning"]
+
+
+@pytest.mark.parametrize(("bad", "severity"), [(750, "high"), (749, None), (900, "critical"), (899, "high")])
+async def test_the_error_budget_insight_warns_from_the_line(client, eb_agent, memory_telemetry_store, bad, severity):
+    """At 25.0% left (orange) it warns; at 25.1% (yellow) it doesn't; at 10.0% (red) it's critical."""
+    slo = await _slo(memory_telemetry_store, bad=bad)
+    await storage.save_slo_budget((await _measured(slo))[slo.id])
+
+    warnings = await _budget_warnings(client, slo.service_name)
+
+    assert [w["severity"] for w in warnings] == ([severity] if severity else [])
+
+
+async def test_the_error_budget_insight_reads_the_services_own_line(client, eb_agent, memory_telemetry_store):
+    slo = await _own_line_at_35(memory_telemetry_store, eb_agent)
+
+    warnings = await _budget_warnings(client, slo.service_name)
+
+    assert [w["severity"] for w in warnings] == ["high"]
+
+
+async def test_the_slo_agents_count_of_budgets_at_risk_reads_the_line(eb_agent, memory_telemetry_store):
+    from agenttel_server.agents.slo import SloAgent
+    from agenttel_server.api.agents import _slo_agent_insights
+
+    at = await _slo(memory_telemetry_store, bad=750)
+    above = await _slo(memory_telemetry_store, bad=749)
+    for budget in (await _measured(at, above)).values():
+        await storage.save_slo_budget(budget)
+    assert (await _slo_agent_insights(SloAgent()))["summary"]["budgets_at_risk"] == 1
+
+    await _own_line_at_35(memory_telemetry_store, eb_agent)
+    assert (await _slo_agent_insights(SloAgent()))["summary"]["budgets_at_risk"] == 2
 
 
 # --- storage ----------------------------------------------------------------------------------
@@ -293,3 +435,16 @@ async def test_a_budget_saved_without_a_status_is_at_risk_at_25_percent_left(_pg
 
         rows = await conn.fetch("SELECT slo_id, status FROM slo_budgets ORDER BY slo_id")
         assert {r["slo_id"]: r["status"] for r in rows} == {"above": "healthy", "at": "at_risk"}
+
+
+async def test_the_metadata_alembic_reads_has_the_column_as_the_bootstrap_does(_pg_storage):
+    """platform/storage/schema.py keeps the line's column as the bootstrap makes it: a nullable double."""
+    from agenttel_server.platform.storage.schema import slo_budgets
+
+    async with _scratch_schema(_pg_storage) as (conn, schema):
+        await conn.execute(_PG_SCHEMA)
+        assert await _line_column(conn, schema) == ("double precision", "YES", None)
+
+    column = slo_budgets.c.get("at_risk_line")
+    assert column is not None
+    assert (type(column.type).__name__, column.nullable, column.server_default) == ("Float", True, None)

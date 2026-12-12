@@ -5,10 +5,14 @@
                  > orange ── orange   deploy fixes only  ─┐ the SLO reads at_risk (status.py),
                  else ────── red      hold deploys       ─┘ breached once its budget is spent
 
+So a budget is orange or red at or under ``at_risk_line``: the yellow line, or the green one where a
+person put yellow over green (nothing orders them), as the checks above run in that order.
+
 The lines are the agent's params (zone_green_threshold, zone_yellow_threshold, zone_orange_threshold),
 each 50%, 25% or 10% when it isn't set, and a service can have its own
 (PUT /api/error-budget/services/{service}/thresholds), kept in the agent's memory under
-``override_key(service)``. The agent reads them from its own settings and memory (``zone_lines``); an
+``override_key(service)``. The agent reads them from its own settings and memory (``zone_lines``), the
+services' own read again from storage on each of its cycles, as another process may have saved them; an
 SLO's status reads the same rows from storage (``zone_book``), once for each measurement, so a budget
 the agent calls orange or red is never a healthy SLO.
 """
@@ -42,6 +46,12 @@ class ZoneLines(NamedTuple):
             return "orange"
         return "red"
 
+    @property
+    def at_risk_line(self) -> float:
+        """The budget left at or under which the zone is orange or red: the yellow line, or the green one
+        where it's lower."""
+        return min(self.green, self.yellow)
+
 
 DEFAULT_LINES = ZoneLines()
 
@@ -52,7 +62,8 @@ def override_key(service: object) -> str:
 
 
 def line_param(params: Mapping[str, object], key: str, default: float) -> float:
-    """One of the agent's params as it reads them: a number or a numeric string, else ``default``."""
+    """A line as the agent reads one, from its params or a service's own: a number or a numeric string,
+    else ``default``."""
     try:
         return float(params.get(key, default))  # type: ignore[arg-type]
     except (ValueError, TypeError):
@@ -61,16 +72,16 @@ def line_param(params: Mapping[str, object], key: str, default: float) -> float:
 
 def zone_lines(params: Mapping[str, object], override: object = None) -> ZoneLines:
     """The lines from the agent's ``params``, under a service's own ``override`` where it has one: a dict
-    of green, yellow and orange, a line it leaves out being the params'. An empty override, or one that
-    isn't a dict, is no override."""
+    of green, yellow and orange, a line it leaves out, or one that isn't a number, being the params'. An
+    empty override, or one that isn't a dict, is no override."""
     green = line_param(params, "zone_green_threshold", DEFAULT_LINES.green)
     yellow = line_param(params, "zone_yellow_threshold", DEFAULT_LINES.yellow)
     orange = line_param(params, "zone_orange_threshold", DEFAULT_LINES.orange)
     if isinstance(override, dict) and override:
         return ZoneLines(
-            float(override.get("green", green)),
-            float(override.get("yellow", yellow)),
-            float(override.get("orange", orange)),
+            line_param(override, "green", green),
+            line_param(override, "yellow", yellow),
+            line_param(override, "orange", orange),
         )
     return ZoneLines(green, yellow, orange)
 

@@ -20,8 +20,9 @@
                           volume (windows.WindowWalk). One read, batched, for firing SLOs only
         slo_status ─────▶ budget.status + status_reason + firing_alert: one word
                           for every screen (status.py), at_risk at or under the
-                          Error Budget agent's yellow line for the SLO's service,
-                          read once per call (zones.zone_book) and kept as
+                          line where the Error Budget agent's zone turns orange
+                          for the SLO's service (its yellow line), read once per
+                          call (zones.zone_book) and kept as
                           budget.at_risk_line; the saved row keeps
                           status_since while the status holds. No data with nothing
                           counted before corrections and spans its rule left out is
@@ -406,7 +407,7 @@ def _measured(
     slo: SloDefinition, reading: SloReading, store_start: datetime | None, cut: datetime | None, now: datetime,
     lines: ZoneLines,
 ) -> SloStatus:
-    budget = window_budget(slo, reading).model_copy(update={"at_risk_line": lines.yellow})
+    budget = window_budget(slo, reading).model_copy(update={"at_risk_line": lines.at_risk_line})
     history_start = warm_up_start(reading.first_request, store_start, cut)
     if budget.has_data and history_start is not None and history_start > now - WARMUP:
         budget = budget.model_copy(update={"warming_up": True, "warming_up_until": history_start + WARMUP})

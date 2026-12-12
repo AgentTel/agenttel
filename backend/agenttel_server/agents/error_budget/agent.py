@@ -92,7 +92,13 @@ from agenttel_server.platform.llm.killswitch import LLMDisabledError
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import CURRENT, sli_window
 from agenttel_server.platform.slo.windows import burn_or_none, burn_words
-from agenttel_server.platform.slo.zones import DEFAULT_LINES, ZoneLines, override_key, zone_lines
+from agenttel_server.platform.slo.zones import (
+    DEFAULT_LINES,
+    OVERRIDE_PREFIX,
+    ZoneLines,
+    override_key,
+    zone_lines,
+)
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -421,6 +427,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     async def observe(self) -> dict[str, object]:
         """Gather SLOs and their budgets, compute per-service budget stats."""
+        await self._read_services_lines()
         all_slos = await storage.list_slos()
         if not all_slos:
             logger.debug("No SLOs found — skipping error budget observation")
@@ -557,6 +564,15 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 await storage.save_slo_budget(status.budget)
                 budgets[slo_id] = status.budget
         return budgets
+
+    async def _read_services_lines(self) -> None:
+        """The services' own lines as saved, for this cycle: PUT .../thresholds may have saved them in
+        another process (split roles), and an SLO's status reads the saved ones (zones.zone_book). If
+        they can't be read, the ones this process last read stand, as the agent's settings do."""
+        try:
+            await self.memory.reload_prefix(OVERRIDE_PREFIX)
+        except Exception:
+            logger.warning("Could not read the services' own zone lines; using the last read", exc_info=True)
 
     def _zone_thresholds(self, service: object = None) -> ZoneLines:
         """The green, yellow and orange lines (platform/slo/zones.py), from a service's own lines in agent
@@ -2095,7 +2111,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             budget = await storage.get_slo_budget(slo_id)
             if budget:
                 slo = await storage.get_slo(slo_id)
-                zone = self._classify_zone(budget.budget_remaining) if budget.drives_zones else None
+                zone = (
+                    self._classify_zone(budget.budget_remaining, service=slo.service_name if slo else None)
+                    if budget.drives_zones else None
+                )
                 return {
                     "status": "ok",
                     "slo_id": slo_id,
@@ -2127,13 +2146,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "unmeasurable_reason": slo.unmeasurable_reason,
                         "low_traffic": b.low_traffic,
                         "warming_up": b.warming_up,
-                        "zone": self._classify_zone(b.budget_remaining) if b.drives_zones else None,
+                        "zone": self._classify_zone(b.budget_remaining, service=service) if b.drives_zones else None,
                         "served_none_last_hour": b.served_none_last_hour,
                     })
 
             is_frozen = await storage.get_active_deploy_freeze(service) is not None
             setting_zones = [float(b["budget_remaining"]) for b in budgets if b["zone"] is not None]
-            overall_zone = self._classify_zone(min(setting_zones)) if setting_zones else None
+            overall_zone = self._classify_zone(min(setting_zones), service=service) if setting_zones else None
 
             return {
                 "status": "ok",
@@ -2169,7 +2188,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "Deployment freeze is active due to budget exhaustion" if freeze.started_by == self.id
                     else f"Deployment freeze started by {freeze.started_by}: {freeze.reason}"
                 ),
-                "zone": self._classify_zone(frozen.min_budget_remaining) if frozen is not None else None,
+                "zone": self._classify_zone(frozen.min_budget_remaining, service=service) if frozen is not None else None,
                 "budget_remaining": frozen.min_budget_remaining if frozen is not None else None,
                 "policy": policy,
             }
@@ -2203,7 +2222,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             }
         min_remaining = sb.min_budget_remaining
 
-        zone = self._classify_zone(min_remaining)
+        zone = self._classify_zone(min_remaining, service=service)
         policy = get_deployment_policy(zone)
         can_deploy = bool(policy.get("can_deploy", True))
 
@@ -2269,7 +2288,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "has_data": b.has_data,
                     "low_traffic": b.low_traffic,
                     "warming_up": b.warming_up,
-                    "zone": self._classify_zone(b.budget_remaining) if b.drives_zones else None,
+                    "zone": self._classify_zone(b.budget_remaining, service=slo.service_name) if b.drives_zones else None,
                 }
                 by_service.setdefault(slo.service_name, []).append(entry)
 
@@ -2284,7 +2303,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "slo_count": len(entries),
                 "min_budget_remaining": min(remaining_vals) if remaining_vals else None,
                 "avg_budget_remaining": sum(remaining_vals) / len(remaining_vals) if remaining_vals else None,
-                "zone": self._classify_zone(min(remaining_vals)) if remaining_vals else None,
+                "zone": self._classify_zone(min(remaining_vals), service=svc_name) if remaining_vals else None,
                 "is_frozen": is_frozen,
                 "slos": entries,
             })

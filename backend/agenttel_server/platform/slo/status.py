@@ -7,7 +7,8 @@ An SLO now:   no_data     no requests in the window
               breached    the budget is spent, by enough bad requests to act on
               at_risk     a burn alert is firing, its budget left is at or under the Error Budget
                           agent's yellow line (at_risk_line: 25% by default, a service's own where
-                          it has one), where the agent's zone turns orange, or it's
+                          it has one, its green line where that's lower), where the agent's zone
+                          turns orange, or it's
                           spent by too few bad requests to call it breached (budget.low_traffic)
               healthy     otherwise
               stale       its last measurement failed and it read healthy or warming_up: not
@@ -33,9 +34,9 @@ STALE_OVER = ("healthy", "warming_up")
 
 
 def at_risk_line(budget: SloBudget) -> float:
-    """The budget left at or under which an SLO is at risk: its service's yellow line (zones.py) as of its
-    measurement, or the default line on a budget measured without one."""
-    return budget.at_risk_line if budget.at_risk_line is not None else DEFAULT_LINES.yellow
+    """The budget left at or under which an SLO is at risk: where its service's zone turns orange
+    (zones.ZoneLines.at_risk_line) as of its measurement, or the default line on a budget measured without one."""
+    return budget.at_risk_line if budget.at_risk_line is not None else DEFAULT_LINES.at_risk_line
 
 
 def slo_status(budget: SloBudget, alerts: Sequence[object] = ()) -> str:

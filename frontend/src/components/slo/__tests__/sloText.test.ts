@@ -92,6 +92,8 @@ describe('SLO words', () => {
     expect(atRiskLine(own)).toBe(0.4)
     expect(atRiskMarker(atRiskLine(own))).toBe('At risk at 40% or less')
     expect(atRiskMarker(atRiskLine(null))).toBe('At risk at 25% or less')
+    // A line of 0 is a line, not one missing
+    expect(atRiskLine(low({ at_risk_line: 0 }))).toBe(0)
     // An alert firing, or too few requests, keep their own words
     expect(statusDetail(checkout, 'at_risk', low({ at_risk_line: 0.4, status_reason: 'low_traffic', low_traffic: true }), NOW)).toBe('Too few requests to act on')
   })

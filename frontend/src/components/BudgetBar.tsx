@@ -12,10 +12,11 @@ export interface BudgetBarProps {
 export function BudgetBar({ remaining, burnRate, showLabel = true, atRiskLine = DEFAULT_AT_RISK_LINE }: BudgetBarProps) {
   const pct = Math.max(0, Math.min(100, remaining * 100))
   const linePct = Math.max(0, Math.min(100, atRiskLine * 100))
-  // Red at or under the at-risk line, as the SLO's status turns At risk there
-  const color = pct > 50 ? 'bg-green-500' : pct > linePct ? 'bg-yellow-500' : 'bg-red-500'
-  const bgColor = pct > 50 ? 'bg-green-500/10' : pct > linePct ? 'bg-yellow-500/10' : 'bg-red-500/10'
-  const textColor = pct > 50 ? 'text-green-700' : pct > linePct ? 'text-yellow-700' : 'text-red-700'
+  // Red at or under the at-risk line, as the SLO's status turns At risk there, wherever the line is
+  const tone = pct <= linePct ? 'red' : pct > 50 ? 'green' : 'yellow'
+  const color = { green: 'bg-green-500', yellow: 'bg-yellow-500', red: 'bg-red-500' }[tone]
+  const bgColor = { green: 'bg-green-500/10', yellow: 'bg-yellow-500/10', red: 'bg-red-500/10' }[tone]
+  const textColor = { green: 'text-green-700', yellow: 'text-yellow-700', red: 'text-red-700' }[tone]
 
   return (
     <div>
