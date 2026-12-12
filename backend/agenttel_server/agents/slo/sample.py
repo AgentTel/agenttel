@@ -52,7 +52,7 @@ Zero failures in 182 requests doesn't say 99.9%: even for one look at it, at 95%
 98.36%. Proposing 98% would rest on the sample's size, not the operation, and an accepted SLO stays
 where it was set, so the proposal waits rather than offer a target that low. Below the tier's range
 the same holds for the bound's width: 3 failures in 90 requests, a measured 96.7%, support no
-target an SLO accepts, and 16 in 1,000 would make 96.5% where the measured rate makes 98%, so that
+target an SLO accepts, and 16 in 1,000 would make 93.5% where the measured rate makes 96.5%, so that
 card waits until the bound is narrow enough that more data would raise its target by a step at most.
 
 The sample is read every cycle as it grows, about 120 times an hour, and a pending card on under a
