@@ -10,13 +10,23 @@ through ``without_links``, which reads them as CommonMark and GitHub's autolinks
     <scheme:...> .................... its words, unless it's a web or mail address: dropped
     https://..., www.... ............ dropped, read through escapes and character references as
                                       GitHub reads them (https\\://, &#104;ttps://); punctuation after it kept
+    `https://...` ................... dropped with its code span, and one space next to it, when the cut
+                                      leaves only spaces in the span
     a "](" left over ................ split ("] ("), so it reads as words and opens no link
 
 Link text is read with brackets inside it, escaped ones, code spans, raw HTML, a title and parentheses
 nested in the URL (32 deep, as CommonMark's parsers read them), once with code spans and once with backticks
 as plain characters, until nothing more changes. Whether a backtick opens a code span depends on what's around
-the words (a fence, an HTML block, a table), so a web address inside one goes too. Words with none of these
-come back as they came.
+the words (a fence, an HTML block, a table), so a web address inside one goes too. A code span the cut would
+leave with only spaces in it goes whole, before the cut, with the space before it (else the one after), so the
+words read as they do where a bare address went:
+
+    Calls to `https://x.example/a` dominate.  ->  Calls to dominate.
+    Run `curl https://x.example/a` now.       ->  Run `curl` now.     (something else is left: it stays)
+    Align on ` ` then [x](https://...)        ->  Align on ` ` then x (only spaces before the cut: it stays)
+
+A fenced or indented code block holds no code spans, so the cut leaves it as it leaves any code. Words with
+none of these come back as they came.
 """
 
 from __future__ import annotations
@@ -76,12 +86,22 @@ _REFERENCE = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0
 _WEB_ADDRESS = re.compile(r" ?(?:https?://|(?<![A-Za-z0-9])www\.)[^\s<>`]*", re.IGNORECASE)
 _TRAILING = ".,:;!?'\")]*_~"  # punctuation after a web address is the sentence's, not the address's
 _MAX_PASSES = 64  # far more than words a model writes need; past it, what's left is split all the same
+# A line that opens a fenced code block: ``` (with no backtick after it on the line) or ~~~, after the markers
+# of a quote or list item. An indented one starts 4 spaces or a tab in, after a blank line.
+_FENCE = re.compile(r"[ \t>*+\-0-9.)]*(`{3,}(?![^\n]*`)|~{3,})")
+_INDENTED = re.compile(r"(?: {4}|\t)[^\n]*(?:\n(?:(?: {4}|\t)[^\n]*|[ \t]*)(?=\n|\Z))*")
 
 
 @lru_cache(maxsize=64)
 def _closing(run: int) -> re.Pattern[str]:
     """The run of backticks that closes a code span opened by ``run`` of them."""
     return re.compile(rf"(?<!`)`{{{run}}}(?!`)")
+
+
+@lru_cache(maxsize=64)
+def _closing_fence(fence: str) -> re.Pattern[str]:
+    """The line that closes a fenced code block opened by ``fence``."""
+    return re.compile(r"^[ \t>*+\-0-9.)]*" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$", re.MULTILINE)
 
 
 def _key(label: str) -> str:
@@ -203,6 +223,74 @@ def _without_web_addresses(text: str) -> str:
     return "".join(kept)
 
 
+def _cut(text: str, labels: set[str]) -> str:
+    """``text`` with every link as its words, and no autolink or web address to follow."""
+    text = _as_words(text, labels, code_spans=True)
+    text = _as_words(text, labels, code_spans=False)
+    return _without_web_addresses(_AUTOLINK.sub(_autolink_words, text))
+
+
+def _code_block_end(text: str, at: int) -> int | None:
+    """Where the fenced or indented code block starting the line at ``at`` ends, or None when none does."""
+    line_end = text.find("\n", at)
+    line_end = len(text) if line_end < 0 else line_end
+    if fence := _FENCE.match(text, at, line_end):
+        close = _closing_fence(fence.group(1)).search(text, line_end)
+        return close.end() if close else len(text)
+    after_blank = at == 0 or not text[text.rfind("\n", 0, at - 1) + 1:at - 1].strip()
+    indented = _INDENTED.match(text, at) if after_blank else None
+    return indented.end() if indented else None
+
+
+def _code_spans(text: str) -> list[tuple[int, int, int]]:
+    """Each code span in ``text`` as (start, end, backticks), read as ``_as_words`` reads them, with a fenced
+    or indented code block passed over whole: what's in one is code, not spans."""
+    spans, i, n = [], 0, len(text)
+    while i < n:
+        if (i == 0 or text[i - 1] == "\n") and (block := _code_block_end(text, i)) is not None:
+            i = max(block, i + 1)
+            continue
+        char = text[i]
+        if char == "\\" and i + 1 < n and text[i + 1] in _ESCAPABLE:
+            i += 2
+            continue
+        if char == "`":
+            run = _BACKTICKS.match(text, i).end() - i  # type: ignore[union-attr]
+            close = _closing(run).search(text, i + run)
+            if close:
+                spans.append((i, close.end(), run))
+            i = close.end() if close else i + run
+            continue
+        whole = _BEFORE_BRACKETS.match(text, i) if char == "<" else None
+        i = whole.end() if whole else i + 1
+    return spans
+
+
+def _without_emptied_spans(text: str, labels: set[str]) -> str:
+    """``text`` with no code span the cut would leave with only spaces in it, each gone with one space next
+    to it: the one before, else the one after, unless the span before took it.
+
+        Calls to `https://x.example/a` dominate.      `https://x.example/a` is down.
+                ^------------------------^                ^---------------------^
+               the space before goes with it            no space before: the one after
+    """
+    kept, at = [], 0
+    for start, end, run in _code_spans(text):
+        inside = text[start + run:end - run]
+        if not inside.strip() or _cut(inside, labels).strip():
+            continue  # only spaces before the cut, or something left after it: the span stays
+        if start > at and text[start - 1] == " ":
+            start -= 1
+        elif text.startswith(" ", end):
+            end += 1
+        kept.append(text[at:start])
+        at = end
+    if not kept:
+        return text
+    kept.append(text[at:])
+    return "".join(kept)
+
+
 def _split_link_openings(text: str) -> str:
     """Every "](" whose "]" isn't escaped, split as "] (": nothing left can open a link."""
     out, at = [], 0
@@ -228,9 +316,7 @@ def without_links(text: str) -> str:
         before = work
         work, found = _without_definitions(work)
         labels |= found
-        work = _as_words(work, labels, code_spans=True)
-        work = _as_words(work, labels, code_spans=False)
-        work = _without_web_addresses(_AUTOLINK.sub(_autolink_words, work))
+        work = _cut(_without_emptied_spans(work, labels), labels)
         if work == before:
             break
     else:  # not settled: what can still open a link is a definition, an autolink or a web address, or a "]("
