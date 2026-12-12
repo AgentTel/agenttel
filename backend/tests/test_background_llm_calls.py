@@ -1,8 +1,10 @@
 """Background LLM calls are bounded: the Error Budget agent asks only when its decision changed.
 
-    every cycle (30 s) ─▶ services shown, or a zone, freeze, lift or budget (by a point) changed? ─▶ ask
-                       └▶ an hour since the last ask?                                          ─▶ ask
-                       └▶ otherwise ─▶ the last answer, opening with the budget as it is now
+    every cycle (30 s) ─▶ may it ask? (key, switch, record-only, token budget) ── no ─▶ the rules' answer
+                       └▶ no answer kept for what the budgets decide (the services shown, each one's zone,
+                          freeze and lift) under the freezes on now, or it is an hour old, or a budget
+                          moved by a point since it?                                           ─▶ ask
+                       └▶ otherwise ─▶ that answer, opening with the budget as it is now
                                      └▶ none kept (it failed, or couldn't be read)            ─▶ the rules' answer
 
     get_provider_for_scope("background") ─▶ record-only agent's cycle  ─▶ refused, the rules answer
@@ -557,3 +559,55 @@ async def test_what_stops_a_call_stops_the_last_answer(stop, model, clock, memor
 
     assert model.calls == 1
     assert MODEL_SAID not in reasoned[-1]
+
+
+async def test_a_budget_on_a_zone_line_asks_once_an_hour_for_each_zone(model, clock, memory_telemetry_store):
+    """Measured again each cycle, a budget on the line between yellow and orange lands on either side in turn:
+    each zone's answer is kept, and each cycle's opens with the zone and budget it has."""
+    agent, slo = _agent(), await _slo()
+    reasoned = _reasoned(agent)
+    on_the_line = [0.2502 if i % 2 else 0.2498 for i in range(AN_HOUR_OF_CYCLES)]
+
+    await _cycles(agent, clock, slo, on_the_line)
+
+    assert model.calls == 2
+    for left, text in zip(on_the_line[-2:], reasoned[-2:]):
+        zone = "yellow" if left > 0.25 else "orange"
+        assert json.dumps(f"{reasoning_opening(SERVICE, left, zone, frozen=False, lifts=False)} {MODEL_SAID}") in text
+
+    await _cycles(agent, clock, slo, [0.2498])  # an hour after orange was asked about
+    assert model.calls == 3
+
+
+async def test_a_service_on_the_green_line_asks_once_an_hour_for_each_set(model, clock, memory_telemetry_store):
+    """Beside a yellow service, one on the green line is shown the LLM in one cycle and not in the next."""
+    agent, slo = _agent(), await _slo()
+    other = SloDefinition(id=str(uuid.uuid4()), name="search availability", service_name="search", slo_type=SloType.AVAILABILITY, target=0.999)
+    await storage.save_slo(other)
+
+    for i in range(AN_HOUR_OF_CYCLES):
+        await storage.save_slo_budget(SloBudget(
+            slo_id=other.id, budget_remaining=0.5002 if i % 2 else 0.4998, burn_rate=0.5, bad=50.0, total=100_000.0,
+            allowed_bad=100.0, computed_at=clock.at,
+        ))
+        await _cycles(agent, clock, slo, [0.40])
+
+    assert model.calls == 2
+
+
+async def test_a_freeze_starting_anywhere_drops_every_answer_kept(model, clock, memory_telemetry_store):
+    """A freeze is in what the LLM is told, even on a green service it isn't asked about: every answer kept
+    from before it is asked for again."""
+    agent, slo = _agent(), await _slo()
+    other = SloDefinition(id=str(uuid.uuid4()), name="search availability", service_name="search", slo_type=SloType.AVAILABILITY, target=0.999)
+    await storage.save_slo(other)
+    await storage.save_slo_budget(SloBudget(
+        slo_id=other.id, budget_remaining=0.90, burn_rate=0.5, bad=10.0, total=100_000.0, allowed_bad=100.0, computed_at=clock.at,
+    ))
+    await _cycles(agent, clock, slo, [0.2502, 0.2498])  # yellow, then orange: an answer kept for each
+    assert model.calls == 2
+
+    await storage.start_deploy_freeze("search", reason="r", started_by="u-ops")
+    await _cycles(agent, clock, slo, [0.2502, 0.2498])
+
+    assert model.calls == 4
