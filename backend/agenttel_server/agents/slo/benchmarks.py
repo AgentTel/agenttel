@@ -76,7 +76,8 @@ def compute_dynamic_headroom(
     variance: float,
     tier: str,
 ) -> float:
-    """Compute dynamic headroom based on variance instead of fixed 3x.
+    """Compute dynamic headroom based on variance instead of fixed 3x. A latency target's: an
+    availability target leaves half its error budget instead (``half_budget_target``).
 
     Headroom scales with variance:
     - Low variance (CV < 0.1)  -> 10% headroom
@@ -143,43 +144,36 @@ def heuristic_availability_target(
     sample supports at 95% (``sample.error_rate_upper_bound``), not the
     sample's own rate: 0 failures in 182 requests reads as 2.44%, not 0%.
 
-    The target is never above what the operation normally achieves (it would
-    burn budget from day one) and never above the tier's ceiling (99.99%
-    critical, 99.9% standard, 99% background). In particular an error-free
-    operation never gets 100%: that leaves zero error budget.
-
-    At or below 99% normal availability the 99% floor would put the target at
-    the baseline itself, burning budget at 1x by design. There the target is
-    the baseline minus its headroom, rounded down to a readable 0.5-point step
-    (a 97.89% baseline proposes 97.5%), and never below 90%.
-
-    With no baseline the target rests on the sample, and is rounded down onto
-    the agent's steps (``snap_availability_target``), so it's never above what
-    the sample supports: over 99% to 4 places, at or under it to a 0.5-point
-    step. A baseline's target is rounded as it always was.
+    The target leaves at least half its error budget at that rate
+    (``half_budget_target``), as a latency threshold leaves half its budget on
+    the requests it reads (``SloAgent.with_threshold_floor``): accepted, an
+    operation that goes on as it was starts with half its budget left, not
+    the third or less that a headroom of 5% to 50% of the error rate left.
+    So ``error_stddev`` no longer moves it: that headroom was all it set. The
+    target is never above the tier's ceiling (99.99% critical, 99.9%
+    standard, 99% background); an error-free operation gets the ceiling,
+    never 100%, which leaves zero error budget.
     """
     normal_error = baseline_error_rate if baseline_error_rate is not None else error_rate
     normal_error = max(0.0, normal_error)
-    normal_avail = 1.0 - normal_error
+    return half_budget_target(normal_error, tier), 1.0 - normal_error
 
-    headroom = compute_dynamic_headroom(normal_error, error_stddev, tier)
-    with_headroom = normal_avail - normal_error * headroom
 
-    if baseline_error_rate is None:
-        return _from_a_sample(with_headroom, normal_avail, tier), normal_avail
+def half_budget_target(error_rate: float, tier: str) -> float:
+    """The highest availability target on the agent's steps that leaves at least half its error budget
+    at ``error_rate``: 1 - 2 x the rate, rounded down (``snap_availability_target``: over 99% to 0.01
+    points, at or under it to a 0.5-point step), at most the tier's ceiling and never under the 90% an
+    SLO accepts. 0.3% gives 99.4%, whose 0.6% budget that rate spends half of; 0.8% gives 98% (98.4%
+    rounded down), which it leaves 60% of; 2.11% gives 95.5%. Over 5% even 90% leaves less than half.
 
-    if normal_avail <= LOW_AVAILABILITY:
-        return _readable_step_below(with_headroom, normal_avail), normal_avail
-
-    target = max(LOW_AVAILABILITY, with_headroom)
+    The agent's own availability target (``heuristic_availability_target``), and the most a model's may
+    be on a baseline error rate (``sample.baseline_bound``)."""
     ceiling = get_benchmark_for_tier(tier)["availability_target"]
-    target = min(target, normal_avail, ceiling)
-    # The normal availability as it is: at 99.99%, 4 decimals is the difference between 50% of the
-    # budget left and all of it. What shows it rounds it.
-    return round(target, 4), normal_avail
+    rate = min(max(error_rate, 0.0), 1.0)
+    return max(AVAILABILITY_FLOOR, snap_availability_target(1.0 - 2.0 * rate, ceiling))
 
 
-# At or below this normal availability, targets are rounded down to readable steps.
+# At or below this an availability target is on a readable 0.5-point step.
 LOW_AVAILABILITY = 0.99
 AVAILABILITY_STEP = 0.005  # 0.5 percentage points: 97.5%, 98%, 98.5%
 AVAILABILITY_FLOOR = 0.90  # the lowest availability target an SLO accepts
@@ -207,25 +201,6 @@ def on_the_steps(value: float) -> bool:
     an SLO accepts: 99.61% and 98.5% are, 98.71% isn't."""
     shown = round(value, 4)
     return AVAILABILITY_FLOOR <= shown <= MAX_AVAILABILITY_TARGET and snap_availability_target(shown) == shown
-
-
-def _from_a_sample(with_headroom: float, supported: float, tier: str) -> float:
-    """A target resting on a sample, ``supported`` being 1 - U: rounded down onto the agent's steps,
-    under the tier's ceiling over 99%, never under 90%. At or under 99% the headroom keeps it at least
-    0.05 points under ``supported``, so the step it rounds down to is under it too."""
-    if supported <= LOW_AVAILABILITY:
-        return max(AVAILABILITY_FLOOR, snap_availability_target(with_headroom))
-    ceiling = get_benchmark_for_tier(tier)["availability_target"]
-    return snap_availability_target(min(max(LOW_AVAILABILITY, with_headroom), supported), ceiling)
-
-
-def _readable_step_below(value: float, baseline: float) -> float:
-    """``value`` rounded down to a 0.5-point step, strictly under ``baseline``."""
-    steps = math.floor(round(value, 6) / AVAILABILITY_STEP + 1e-9)
-    target = steps * AVAILABILITY_STEP
-    if target >= baseline:
-        target -= AVAILABILITY_STEP
-    return round(max(AVAILABILITY_FLOOR, target), 4)
 
 
 def heuristic_latency_target(

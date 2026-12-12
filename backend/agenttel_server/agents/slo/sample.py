@@ -29,7 +29,8 @@ An availability target with no baseline error rate rests on the store's own samp
        ▼
     U, L = 95% upper and lower bounds on its error rate that hold however often the growing sample is
        │   read (a confidence sequence, ``error_rate_upper_bound``; 0 failures: U about 4.5/n)
-       ├─▶ the heuristics build the target from U, not from the point estimate
+       ├─▶ the heuristics build the target from U, not from the point estimate: one that leaves at
+       │   least half the budget at U (``benchmarks.half_budget_target``)
        ├─▶ every availability proposal, an LLM's too, is capped at the highest target on the agent's
        │   steps at or under 1 − U (``supported_availability``, ``cap_to_sample``)
        ├─▶ an LLM's target stands only on those steps and at or under the tier's ceiling, or over a
@@ -43,8 +44,9 @@ An availability target with no baseline error rate rests on the store's own samp
              neither: no card; one failing at about that line almost always waits for its baseline
 
 An availability target on a baseline error rate (the SDK's, or the SLI's own after a day of readings)
-is held to ``baseline_bound``, an LLM's too: the tier's ceiling, or the normal availability where that
-is lower, as the heuristics hold their own (``held_to_the_baseline``).
+is held to ``baseline_bound``, an LLM's too: the tier's ceiling, or the target that leaves half the
+error budget at the normal error rate where that is lower, as the heuristics hold their own
+(``held_to_the_baseline``).
 
 Zero failures in 182 requests doesn't say 99.9%: even for one look at it, at 95% it says at least
 98.36%. Proposing 98% would rest on the sample's size, not the operation, and an accepted SLO stays
@@ -84,6 +86,7 @@ from functools import lru_cache
 from agenttel_server.agents.slo.benchmarks import (
     AVAILABILITY_STEP,
     get_benchmark_for_tier,
+    half_budget_target,
     heuristic_availability_target,
     on_the_steps,
     snap_availability_target,
@@ -329,9 +332,10 @@ def sample_decides(entry: Mapping[str, object]) -> bool:
 
 def _measured_to_a_step(failed: float, requests: float, tier: str) -> bool:
     """Whether the target the sample's 95% bound gives is no more than one 0.5-point step under the
-    target its measured rate gives (both by ``heuristic_availability_target``, with the same headroom):
-    the bound is narrow enough that the target says what the operation does, not how few requests it
-    has had. 16 failed of 1,000 (98.4% measured): 96.5% against 98%, so not yet."""
+    target its measured rate gives (both by ``heuristic_availability_target``): the bound is narrow enough
+    that the target says what the operation does, not how few requests it has had. 16 failed of 1,000
+    (98.4% measured): 93.5% against 96.5%, so not yet; 160 of 10,000, 95.5% against 96.5%, not yet
+    either; 1,600 of 100,000, 96.5% both."""
     by_bound = min(
         heuristic_availability_target(error_rate_upper_bound(failed, requests), None, 0.0, tier)[0],
         _supported(failed, requests),
@@ -434,15 +438,15 @@ def stands_on_the_steps(proposal: Mapping[str, object], entry: Mapping[str, obje
 
 def baseline_bound(entry: Mapping[str, object]) -> float | None:
     """The highest availability target the agent gives an operation with a baseline error rate (the
-    SDK's, or the SLI's own after a day of readings): its tier's ceiling, or its normal availability
-    where that is lower, as ``heuristic_availability_target`` holds its own target; to 4 places, rounded
-    down, so never over the normal. None with no baseline error rate: a target resting on a sample has
+    SDK's, or the SLI's own after a day of readings), a model's too: the agent's own target, the highest
+    on its steps that leaves at least half the error budget at that rate, at most the tier's ceiling
+    (``half_budget_target``). So a model's target never leaves less than half the budget at the normal
+    rate, as the agent's own doesn't. None with no baseline error rate: a target resting on a sample has
     the sample's rules (``stands_on_the_steps``, ``cap_to_sample``)."""
     normal_error = _number(entry.get("baseline_error_rate"))
     if normal_error is None:
         return None
-    normal = 1.0 - min(max(normal_error, 0.0), 1.0)
-    return math.floor(round(min(normal, tier_ceiling(entry)) * 10_000, 6)) / 10_000
+    return half_budget_target(normal_error, str(entry.get("tier", "standard")))
 
 
 def held_to_the_baseline(proposal: Mapping[str, object], entry: Mapping[str, object]) -> dict[str, object] | None:

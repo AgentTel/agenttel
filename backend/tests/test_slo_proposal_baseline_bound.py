@@ -1,14 +1,15 @@
 """A model's availability target on an error-rate baseline is held to the agent's own bound for it.
 
-The heuristics never propose more than the operation normally achieves or its tier's ceiling (99.99%
-critical, 99.9% standard, 99% background: ``heuristic_availability_target``), and a target resting on a
-sample already holds a model to the same ceiling (``sample.stands_on_the_steps``). On a baseline nothing
-held the model but 99.99%: 99.95% stood on a standard-tier operation, and 99.99% on one that normally
-achieves 99.98%, so a person could accept a target the operation's own normal spends the budget of.
+The heuristics propose the highest target on the agent's steps that leaves at least half the error
+budget at the operation's normal error rate, never over its tier's ceiling (99.99% critical, 99.9%
+standard, 99% background: ``benchmarks.half_budget_target``), and a target resting on a sample already
+holds a model to the same ceiling (``sample.stands_on_the_steps``). On a baseline nothing held the model
+but 99.99%: 99.95% stood on a standard-tier operation, and 99.99% on one that normally achieves 99.98%,
+so a person could accept a target the operation's own normal spends the budget of.
 
     model's availability target, baseline error rate known (the SDK's, or the SLI's after a day)
-        ├─ at most min(tier ceiling, normal availability) ──▶ the model's, as it wrote it
-        └─ over it ──▶ lowered to it, to 4 places rounded down (``sample.baseline_bound``)
+        ├─ at most min(tier ceiling, the target leaving half the budget) ──▶ the model's, as it wrote it
+        └─ over it ──▶ lowered to it (``sample.baseline_bound``)
               ├─ its reasoning kept, less any sentence about the target it no longer proposes:
               │    stating it or its budget, a budget, downtime or headroom figure, or nines
               ├─ headroom from the normal; its industry comparison, about the old target, goes
@@ -83,13 +84,16 @@ def _availability(proposals: list[dict]) -> dict:
 
 @pytest.mark.parametrize(("tier", "error_rate", "bound"), [
     ("standard", 0.0002, 0.999),  # the tier's ceiling
-    ("critical", 0.0002, 0.9998),  # the normal, under the critical ceiling of 99.99%
-    ("critical", 0.00023, 0.9997),  # 99.977%, rounded down: never over the normal
+    ("critical", 0.0002, 0.9996),  # 1 - 2 x 0.02%, under the critical ceiling of 99.99%
+    ("critical", 0.00023, 0.9995),  # 99.954%, rounded down: never less than half the budget left
     ("critical", 0.0, 0.9999),  # no errors: the ceiling, never 100%
     ("background", 0.0002, 0.99),
-    ("standard", 0.004, 0.996),
+    ("standard", 0.003, 0.994),
+    ("standard", 0.004, 0.992),
+    ("standard", 0.008, 0.98),  # 98.4%, rounded down to a 0.5-point step
+    ("standard", 0.06, 0.9),  # never under the 90% an SLO accepts
 ])
-def test_the_bound_is_the_tier_ceiling_or_the_normal_whichever_is_lower(tier, error_rate, bound):
+def test_the_bound_is_the_tier_ceiling_or_the_target_leaving_half_the_budget(tier, error_rate, bound):
     assert sample.baseline_bound(_operation(tier=tier, baseline_error_rate=error_rate)) == bound
 
 
@@ -105,7 +109,8 @@ def test_no_bound_without_a_baseline_error_rate():
     ("standard", 0.9995, 0.999),  # over the standard tier's ceiling
     ("standard", 0.999, 0.999),
     ("standard", 0.998, 0.998),  # within it: the model's own
-    ("critical", 0.9999, 0.9998),  # over the operation's normal 99.98%
+    ("critical", 0.9999, 0.9996),  # over the 99.96% that leaves half the budget at the normal 0.02%
+    ("critical", 0.9998, 0.9996),  # the normal itself would leave none of it
     ("critical", 0.9995, 0.9995),
 ])
 async def test_a_models_target_on_an_sdk_baseline_is_held_to_the_bound(monkeypatch, tier, models, made):
@@ -196,7 +201,7 @@ async def test_latency_and_what_isnt_a_target_are_left_as_they_were(monkeypatch)
 # --- the server's own baseline -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("tier", "models", "made"), [("standard", 0.9995, 0.999), ("critical", 0.9999, 0.9998)])
+@pytest.mark.parametrize(("tier", "models", "made"), [("standard", 0.9995, 0.999), ("critical", 0.9999, 0.9996)])
 async def test_the_servers_own_baseline_holds_the_model_as_the_sdks_does(
     heuristic_slo_agent, memory_telemetry_store, monkeypatch, tier, models, made,
 ):
@@ -218,3 +223,36 @@ async def test_the_servers_own_baseline_holds_the_model_as_the_sdks_does(
     assert card.observed_baseline == pytest.approx(0.9998)
     assert card.proposed_target == made
     assert card.reasoning.startswith(MODEL_SAID)
+
+
+# --- half the budget at the normal rate, and a floor ------------------------------------------------------
+
+
+async def test_a_models_99_95_on_an_operation_at_0_3_percent_comes_down_to_the_target_leaving_half(monkeypatch):
+    """0.3% failing as normal: 99.4% leaves half its 0.6% budget, so the model's 99.95% comes down to it,
+    with the model's reasoning less its sentence about 99.95%. Before, it came down to the normal 99.7%,
+    which that rate spends the whole budget of."""
+    reasoning = (
+        "The SDK's baseline puts normal availability at 99.70%. A 99.95% target leaves room for deploys. "
+        "Variance is low across the week."
+    )
+    proposal = _availability(await _proposals(monkeypatch, _models(0.9995, reasoning), baseline_error_rate=0.003))
+
+    assert proposal["target"] == 0.994
+    assert proposal["reasoning"].startswith(
+        "The SDK's baseline puts normal availability at 99.70%. Variance is low across the week.",
+    )
+    assert "99.95" not in proposal["reasoning"]
+    assert proposal["agent_target"] == 0.994
+    assert proposal["baseline"] == pytest.approx(0.997)
+    assert proposal["headroom_pct"] == 0.3
+
+
+async def test_at_0_3_percent_with_every_sentence_about_the_old_target_the_agents_card_takes_its_place(monkeypatch):
+    proposal = _availability(await _proposals(
+        monkeypatch, _models(0.9995, "Target 99.95% for this operation."), baseline_error_rate=0.003,
+    ))
+
+    assert proposal["target"] == 0.994
+    assert proposal["reasoning"].startswith("Availability SLO based on normal error rate 0.30%")
+    assert "agent_target" not in proposal  # the agent's own card

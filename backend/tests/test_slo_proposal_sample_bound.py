@@ -15,11 +15,10 @@ accepted), so the accepted SLO showed 0% of its budget left and a 1.41x burn wit
         │  until its target is measured to a step
         └─ a pending card on under a day of data is re-checked hourly, by the same bound: the
            target comes down to what the sample supports, and rises as the sample grows
-    a baseline (the SLI's normal, or the SDK's) ──▶ as before
+    a baseline (the SLI's normal, or the SDK's) ──▶ not the sample: the target the baseline's rate gives
 
-The UPPER_ constants are a single look's 95% bounds (Clopper-Pearson: scipy.stats.beta.ppf's, or for
-160 of 10,000 the same bound from an exact binomial sum in 80-digit decimals), to the digits shown.
-The agent's bound is wider, so a target it allows is under 1 − each of them too.
+The UPPER_ constants are a single look's 95% bounds (Clopper-Pearson: scipy.stats.beta.ppf's), to the
+digits shown. The agent's bound is wider, so a target it allows is under 1 − each of them too.
 """
 
 from __future__ import annotations
@@ -34,6 +33,7 @@ from agenttel_server.agents.slo import agent as slo_agent_module
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.agents.slo.benchmarks import heuristic_availability_target, nines_label
 from agenttel_server.agents.slo.recheck import recheck_due, recheck_every
+from agenttel_server.agents.slo.sample import error_rate_upper_bound
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloProposal, SloType
 from agenttel_server.platform.llm.base import LLMResponse
@@ -49,7 +49,6 @@ REAL_SHARE = 1 - LATER_FAILED / LATER_REQUESTS  # about 99.85% good
 UPPER_0_OF_182 = 1 - 0.05 ** (1 / 182)  # 1.63%: the rule of three's exact form (the agent's: 2.44%)
 UPPER_8_OF_5337 = 0.00270300704349857
 UPPER_16_OF_1000 = 0.02420022583124934
-UPPER_160_OF_10000 = 0.018221854154779053
 
 
 def _operation(requests: float, failed: float, *, name: str = "GET /products", tier: str = "standard", **extra) -> dict:
@@ -137,14 +136,14 @@ async def test_the_qa_operation_is_proposed_once_its_sample_decides_it(heuristic
 
 
 @pytest.mark.parametrize(("requests", "failed", "tier", "target", "shaped"), [
-    # The QA operation's card: 99.61%, set by the headroom under the 99.64% the bound leaves. Its tier's
-    # maximum is 99.9%, so it isn't "capped at the standard tier maximum".
-    (5_337, 8, "standard", 0.9961, "with variance-adjusted headroom."),
-    (1_000, 0, "standard", 0.995, "with variance-adjusted headroom."),
+    # The QA operation's card: 99.29%, which leaves half the budget at the 0.35% the bound allows. Its
+    # tier's maximum is 99.9%, so it isn't "capped at the standard tier maximum".
+    (5_337, 8, "standard", 0.9929, "with variance-adjusted headroom."),
+    (1_000, 0, "standard", 0.9909, "with variance-adjusted headroom."),
     (72_000, 3, "standard", 0.999, "capped at the standard tier maximum."),
-    (72_000, 3, "critical", 0.9998, "with variance-adjusted headroom."),
-    (40_000, 310, "standard", 0.99, "with headroom."),  # 99.07% supported; the heuristics' 99% floor
-    (10_000, 160, "standard", 0.975, "with variance-adjusted headroom, rounded down to a 0.5-point step."),
+    (72_000, 3, "critical", 0.9997, "with variance-adjusted headroom."),
+    (40_000, 310, "standard", 0.98, "with headroom."),  # 99.07% supported; 98% leaves half at 0.93%
+    (100_000, 1_600, "standard", 0.965, "with variance-adjusted headroom, rounded down to a 0.5-point step."),
 ])
 async def test_a_sample_cards_reasoning_says_what_set_its_target(heuristics_only, requests, failed, tier, target, shaped):
     [proposal] = _availability(await _proposals(_operation(requests, failed, tier=tier)))
@@ -160,7 +159,7 @@ async def test_a_sample_cards_reasoning_says_what_set_its_target(heuristics_only
 
 @pytest.mark.parametrize(("tier", "requests", "target"), [
     ("standard", 10_000, 0.999),
-    ("critical", 60_000, 0.9999),
+    ("critical", 100_000, 0.9999),  # 0.0045% at most: 99.99% leaves half the budget at that
     ("background", 1_000, 0.99),
 ])
 async def test_a_large_clean_sample_still_gets_the_tiers_target(heuristics_only, tier, requests, target):
@@ -171,24 +170,25 @@ async def test_a_large_clean_sample_still_gets_the_tiers_target(heuristics_only,
 
 async def test_a_small_sample_below_the_tiers_range_gets_no_card_yet(heuristics_only):
     """Not yet: 3 failed of 90 (96.7% measured) support no target an SLO accepts, 4 of 120 can't yet be
-    told from a 99.5% operation, and 16 of 1,000 are below 99.5% but would make 96.5% where the
-    measured rate makes 98%. An accepted target stays where it was set, so the card waits."""
+    told from a 99.5% operation, and 16 of 1,000 are below 99.5% but would make 93.5% where the
+    measured rate makes 96.5%, as 160 of 10,000 would make 95.5%. An accepted target stays where it was
+    set, so the card waits."""
     proposals = await _proposals(
         _operation(90, 3, name="POST /login"), _operation(120, 4, name="POST /payments"),
-        _operation(1_000, 16, name="POST /cart"),
+        _operation(1_000, 16, name="POST /cart"), _operation(10_000, 160, name="POST /orders"),
     )
 
     assert _availability(proposals) == []
 
 
 async def test_a_sample_below_the_tiers_range_is_proposed_once_its_target_is_measured_to_a_step(heuristics_only):
-    """160 failures in 10,000: the target from the 95% bound (2.03%) is 97.5%, one 0.5-point step
-    under the 98% from the measured 1.6%, and no more than the 97.97% the sample supports."""
-    [proposal] = _availability(await _proposals(_operation(10_000, 160, name="POST /login")))
+    """1,600 failures in 100,000: the target from the 95% bound (1.74%) is 96.5%, as is the one from the
+    measured 1.6%, and no more than the 98.26% the sample supports."""
+    [proposal] = _availability(await _proposals(_operation(100_000, 1_600, name="POST /login")))
 
-    assert proposal["target"] <= 1 - UPPER_160_OF_10000
-    assert proposal["target"] == 0.975
-    assert heuristic_availability_target(0.016, None, 0.0, "standard")[0] == 0.98
+    assert proposal["target"] <= 1 - error_rate_upper_bound(1_600, 100_000)
+    assert proposal["target"] == 0.965
+    assert heuristic_availability_target(0.016, None, 0.0, "standard")[0] == 0.965
     assert "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step." in (
         proposal["reasoning"]
     )
@@ -220,7 +220,8 @@ async def test_an_llms_target_within_what_the_sample_supports_is_kept(monkeypatc
 
 
 async def test_a_baseline_keeps_its_target_on_a_small_sample(heuristics_only):
-    """With a baseline nothing rests on the sample: the target is the baseline's, as before."""
+    """With a baseline nothing rests on the sample: the target is the one the baseline's rate gives,
+    however few requests the sample has."""
     entry = _operation(60, 0, baseline_error_rate=0.0015)
     expected, _ = heuristic_availability_target(0.0, 0.0015, 0.0, "standard")
 
@@ -310,14 +311,15 @@ def _card(slo_type: SloType, target: float, made: timedelta, data_hours: float, 
 async def test_a_first_day_card_is_rechecked_hourly_and_rises_with_its_sample(
     heuristic_slo_agent, memory_telemetry_store,
 ):
-    """A card made an hour ago from 5,000 clean requests (99.9%, critical tier) would otherwise read
+    """A card made an hour ago from 5,000 clean requests (99.81%, critical tier) would otherwise read
     that until the next day, whatever came in meanwhile; what a person accepts on day one is what the
-    sample supports by then. 50,000 clean requests support the critical tier's 99.99%."""
+    sample supports by then. 100,000 clean requests support the critical tier's 99.99% with half its
+    budget left."""
     await seed_operation(history=False)
     now = datetime.now(timezone.utc)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=5_000, at=now - timedelta(minutes=70))
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=45_000, at=now - timedelta(minutes=2))
-    card = _card(SloType.AVAILABILITY, 0.999, made=timedelta(minutes=61), data_hours=0.2)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=95_000, at=now - timedelta(minutes=2))
+    card = _card(SloType.AVAILABILITY, 0.9981, made=timedelta(minutes=61), data_hours=0.2)
     latency = _card(SloType.LATENCY, 250.0, made=timedelta(minutes=61), data_hours=0.2)
     for proposal in (card, latency):
         await storage.save_slo_proposal(proposal)
@@ -327,8 +329,8 @@ async def test_a_first_day_card_is_rechecked_hourly_and_rises_with_its_sample(
     stored = await storage.get_slo_proposal(card.id)
     assert stored.rechecked_at is not None
     assert stored.proposed_target == 0.9999
-    assert stored.previous_target == 0.999
-    assert "0 failed of 50,000 requests" in stored.reasoning
+    assert stored.previous_target == 0.9981
+    assert "0 failed of 100,000 requests" in stored.reasoning
     # Latency is re-checked daily, as before.
     assert (await storage.get_slo_proposal(latency.id)).rechecked_at is None
 
@@ -349,7 +351,7 @@ async def test_a_sample_cards_reasoning_leaves_out_the_industry_comparison(heuri
 
     assert proposal["reasoning"] == (
         "Availability SLO based on 8 failed of 5,337 requests: at 95% confidence the error rate is at most 0.36%. "
-        "The target allows that much, with variance-adjusted headroom. ~99.61% (2h 48m downtime/month)."
+        "The target allows that much, with variance-adjusted headroom. ~99.29% (5h 6m downtime/month)."
     )
     assert "industry_comparison" not in proposal
 
@@ -368,16 +370,16 @@ def test_no_heuristic_target_on_a_sample_is_compared_with_the_industry(tier, req
 
 async def test_the_heuristics_card_in_place_of_an_llms_leaves_out_the_industry_comparison(monkeypatch):
     """An LLM's 98.71% on 0 failed of 4,000 requests is off the agent's steps: the card is the
-    heuristics' 99.87%, with no comparison."""
+    heuristics' 99.77%, with no comparison."""
     llm = _LLM(_llm_availability(0.9871))
     monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *a, **k: llm)
 
     [proposal] = _availability(await _proposals(_operation(4_000, 0)))
 
-    assert proposal["target"] == 0.9987
+    assert proposal["target"] == 0.9977
     assert proposal["reasoning"] == (
         "Availability SLO based on 0 failed of 4,000 requests: at 95% confidence the error rate is at most 0.12%. "
-        "The target allows that much, with variance-adjusted headroom. ~99.87% (56m 9s downtime/month)."
+        "The target allows that much, with variance-adjusted headroom. ~99.77% (1h 39m downtime/month)."
     )
 
 
@@ -396,7 +398,7 @@ async def test_an_llms_card_on_a_sample_gets_no_industry_comparison(monkeypatch,
 
 async def test_a_recheck_of_a_sample_card_leaves_out_the_industry_comparison(heuristic_slo_agent, memory_telemetry_store):
     """A pending 99% on its first day, 96 failed of 10,000 requests so far: the hourly re-check gives
-    98.5%, in the heuristics' words, with no comparison."""
+    97%, in the heuristics' words, with no comparison."""
     await seed_operation(history=False)
     await write_traffic(
         memory_telemetry_store, SERVICE, OPERATION, requests=10_000, errors=96,
@@ -408,11 +410,11 @@ async def test_a_recheck_of_a_sample_card_leaves_out_the_industry_comparison(heu
     await heuristic_slo_agent.run_cycle()
 
     stored = await storage.get_slo_proposal(card.id)
-    assert stored.rechecked_at is not None and stored.proposed_target == 0.985
+    assert stored.rechecked_at is not None and stored.proposed_target == 0.97
     assert stored.reasoning.startswith(
         "Availability SLO based on 96 failed of 10,000 requests: at 95% confidence the error rate is at most 1.29%. "
         "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step. "
-        "~98.50% (10h 48m downtime/month)."
+        "~97.00% (21h 36m downtime/month)."
     )
     assert INDUSTRY not in stored.reasoning
 
@@ -421,10 +423,10 @@ async def test_a_baseline_cards_reasoning_still_compares_with_the_industry(heuri
     [proposal] = _availability(await _proposals(_operation(60, 0, baseline_error_rate=0.0015)))
 
     assert proposal["reasoning"].startswith("Availability SLO based on normal error rate 0.15%")
-    assert f"{nines_label(proposal['target'])}. Target 99.84% is in line with {INDUSTRY} (99.90%) for standard tier." in (
+    assert f"{nines_label(proposal['target'])}. Target 99.70% is below {INDUSTRY} (99.90%) for standard tier." in (
         proposal["reasoning"]
     )
-    assert proposal["industry_comparison"].startswith(f"Target 99.84% is in line with {INDUSTRY}")
+    assert proposal["industry_comparison"].startswith(f"Target 99.70% is below {INDUSTRY}")
 
 
 def test_only_a_first_day_availability_card_is_due_hourly():

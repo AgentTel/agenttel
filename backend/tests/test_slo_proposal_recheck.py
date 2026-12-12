@@ -7,7 +7,8 @@
         today's data moves > 5 % from what it was when the card was made (agent_target)
     provisional: a field (under 24 h of data), never a sentence in the reasoning
     risk: roomy (met ≥ 99 % of hours, half the budget left) / tight (≥ 95 %) / risky
-    normal availability ≤ 99 % ──▶ baseline minus headroom, rounded down to 0.5 points
+    availability ──▶ 1 − 2 × the normal error rate, rounded down onto the steps (0.5 points at or
+        under 99 %): half the budget left at the normal rate
 
 Before, a proposal made from 3 hours of data still said "Provisional: under 24
 hours of data" five days later, and a 97.89 % baseline was proposed as 97.89 %.
@@ -99,7 +100,8 @@ async def test_a_stale_provisional_proposal_is_refreshed(heuristic_slo_agent, me
     assert "provisional" not in stored.reasoning.lower()
     assert "after a day of traffic" not in stored.reasoning
     assert stored.met_pct == 100.0  # 0.1 % errors every hour, within the target
-    assert stored.risk == ProposalRisk.RISKY  # met every hour, but 0.1 % of 0.11 % leaves about 9%
+    assert stored.risk == ProposalRisk.ROOMY  # met every hour, and 0.1 % of 0.2 % leaves half the budget
+    assert stored.proposed_target == 0.998
     assert stored.observed_baseline == pytest.approx(0.999)
     assert stored.proposed_target < stored.observed_baseline
 
@@ -297,10 +299,11 @@ def test_data_hours_start_at_the_first_hour_with_requests_or_the_first_sighting(
 # --- below 99 % availability ------------------------------------------------------------------------
 
 
-def test_a_97_89_baseline_proposes_97_5():
+def test_a_97_89_baseline_proposes_95_5():
+    """2.11% failing: 95.78% leaves half the budget, rounded down to a 0.5-point step."""
     target, normal = heuristic_availability_target(0.0211, None, 0.0, "standard")
     assert normal == pytest.approx(0.9789)
-    assert target == 0.975
+    assert target == 0.955
 
 
 @pytest.mark.parametrize("baseline", [0.9901, 0.99, 0.985, 0.98, 0.9789, 0.95, 0.91, 0.9001])
@@ -320,9 +323,9 @@ def test_the_low_availability_proposal_says_so():
         "latency_p99_ms": 0,
     }
     [availability] = SloAgent()._heuristic_proposals([entry])
-    assert availability["target"] == 0.975
+    assert availability["target"] == 0.955
     assert availability["baseline"] == pytest.approx(0.9789)
-    assert "97.50%" in availability["reasoning"]
+    assert "95.50%" in availability["reasoning"]
     assert "rounded down to a 0.5-point step below the normal 97.89%" in availability["reasoning"]
 
 
@@ -445,7 +448,7 @@ async def test_once_the_data_move_the_agents_own_target_takes_its_place(
 
     card = await _card()
     own = heuristic_availability_target(0.004, 0.004, 0.0, "standard")[0]
-    assert own == pytest.approx(0.9956)
+    assert own == 0.992  # half the budget left at 0.4%
     assert (card.proposed_target, card.previous_target, card.agent_target) == (own, 0.999, None)
     assert card.reasoning.startswith("Availability SLO based on normal error rate 0.40%")
     assert MODEL_SAID not in card.reasoning
@@ -681,32 +684,38 @@ async def test_a_models_threshold_the_floor_would_raise_is_not_held(
     assert MODEL_SAID not in moved.reasoning
 
 
-async def test_a_models_availability_target_over_todays_normal_is_not_held(
+async def test_a_models_availability_target_over_todays_bound_is_not_held(
     heuristic_slo_agent, memory_telemetry_store, monkeypatch,
 ):
-    """Normal availability 99.6%: the model's 99.6% is at the bound, the agent's own 99.56%. The normal
-    falls to 99.58%: the agent's own moves less than 5% of its budget, but the model's 99.6% is now over
-    the normal, which the bound on a new card never allows. The card takes the agent's own."""
+    """0.4% failing as normal: the model's 99.6% comes down to the bound, 99.2%, which leaves half the
+    budget, as the agent's own does. The rate rises to 0.41%: the agent's own moves to 99.18%, less than
+    5% of its budget, but the card's 99.2% is now over the bound, which a new card never allows. The card
+    takes the agent's own."""
     card = await _models_card(
         heuristic_slo_agent, monkeypatch, memory_telemetry_store, _models_availability(0.996), error_rate=0.004,
     )
     made_own = heuristic_availability_target(0.004, 0.004, 0.0, "standard")[0]
-    assert (card.proposed_target, card.agent_target) == (0.996, made_own)
+    assert (card.proposed_target, card.agent_target) == (0.992, made_own) == (0.992, 0.992)
+    assert card.reasoning.startswith(MODEL_SAID)
 
-    await storage.record_metrics(SERVICE, OPERATION, {"error_rate": 0.0042, "baseline_error_rate": 0.0042})
+    await storage.record_metrics(SERVICE, OPERATION, {"error_rate": 0.0041, "baseline_error_rate": 0.0041})
     _hours_pass(monkeypatch, 1)
     await _cycle(heuristic_slo_agent)
 
-    own = heuristic_availability_target(0.0042, 0.0042, 0.0, "standard")[0]
+    own = heuristic_availability_target(0.0041, 0.0041, 0.0, "standard")[0]
+    assert own == 0.9918
     assert not target_moved(SloType.AVAILABILITY, made_own, own)  # the agent's own alone wouldn't release it
     moved = await _card()
-    assert (moved.proposed_target, moved.previous_target, moved.agent_target) == (own, 0.996, None)
+    assert (moved.proposed_target, moved.previous_target, moved.agent_target) == (own, None, None)
     assert MODEL_SAID not in moved.reasoning
 
 
 @pytest.mark.parametrize(("entry", "target", "stands"), [
     ({"baseline_error_rate": 0.0002}, 0.999, True),  # at the standard tier's ceiling, under the normal
     ({"baseline_error_rate": 0.0042}, 0.996, False),  # over the normal of 99.58%
+    ({"baseline_error_rate": 0.003}, 0.995, False),  # over 99.4%, which leaves half the budget at 0.3%
+    ({"baseline_error_rate": 0.003}, 0.994, True),
+    ({"baseline_error_rate": 0.003}, 0.991, True),
     ({"sli_requests": 10_000, "sli_errors": 0}, 0.999, True),  # a sample that supports more, on the steps
     ({"sli_requests": 10_000, "sli_errors": 20}, 0.998, False),  # a sample that now supports less
     ({"sli_requests": 10_000, "sli_errors": 0}, 0.9871, False),  # off the agent's steps
@@ -723,3 +732,51 @@ def test_a_models_threshold_over_the_cap_doesnt_stand(target, stands):
     proposal = _proposal(SloType.LATENCY, target, agent_target=110.0)
     entry = {"service": "s", "operation": "o", "baseline_latency_p99_ms": 100.0}
     assert _still_stands(proposal, entry, {"baseline": 100.0}, None, [], datetime.now(timezone.utc)) is stands
+
+
+# --- the hold, beside the target that leaves half the budget ------------------------------------------------
+
+
+async def test_a_models_target_is_held_beside_the_target_that_leaves_half_the_budget(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """0.3% failing as normal: the agent's own is 99.4%, which leaves half the budget, and that is
+    agent_target. The model's 99.2%, between the floor and the bound, is held while nothing moves:
+    hourly on the card's first day, then daily."""
+    card = await _models_card(
+        heuristic_slo_agent, monkeypatch, memory_telemetry_store, _models_availability(0.992), error_rate=0.003,
+    )
+    assert (card.proposed_target, card.agent_target) == (0.992, 0.994)
+
+    for hours in (1, 2, 25):
+        _hours_pass(monkeypatch, hours)
+        await _cycle(heuristic_slo_agent)
+        held = await _card()
+        assert held.rechecked_at > datetime.now(timezone.utc) + timedelta(hours=hours)
+        assert (held.proposed_target, held.previous_target, held.agent_target) == (0.992, None, 0.994)
+        assert held.reasoning.startswith(MODEL_SAID)
+
+
+@pytest.mark.parametrize(("moved_to", "own", "held"), [
+    (0.00305, 0.9939, True),  # a 0.61% budget against 0.6%: under 5%
+    (0.0035, 0.993, False),  # a 0.7% budget against 0.6%: over 5%
+])
+async def test_the_hold_lets_go_once_the_agents_own_moves_over_five_percent(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch, moved_to, own, held,
+):
+    await _models_card(
+        heuristic_slo_agent, monkeypatch, memory_telemetry_store, _models_availability(0.992), error_rate=0.003,
+    )
+    await storage.record_metrics(SERVICE, OPERATION, {"error_rate": moved_to, "baseline_error_rate": moved_to})
+    _hours_pass(monkeypatch, 1)
+    await _cycle(heuristic_slo_agent)
+
+    assert heuristic_availability_target(moved_to, moved_to, 0.0, "standard")[0] == own
+    assert target_moved(SloType.AVAILABILITY, 0.994, own) is not held
+    after = await _card()
+    if held:
+        assert (after.proposed_target, after.previous_target, after.agent_target) == (0.992, None, 0.994)
+        assert after.reasoning.startswith(MODEL_SAID)
+    else:
+        assert (after.proposed_target, after.previous_target, after.agent_target) == (own, 0.992, None)
+        assert MODEL_SAID not in after.reasoning

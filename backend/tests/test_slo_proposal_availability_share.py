@@ -233,7 +233,8 @@ async def test_a_new_proposal_on_the_mocks_afternoon(store):
 
 async def test_the_agents_own_new_proposal_carries_a_share(heuristic_slo_agent, store):
     """All of it: the heuristics, the action, the handler and the row. 0.1% and steady: the heuristic's
-    target is 99.89%, and 99.90% on real requests leaves 9% of its 0.11%."""
+    target is 99.8%, and 99.90% on real requests leaves half of its 0.2%. It was 99.89%, of whose 0.11%
+    they left 9%: red the day it was accepted."""
     await _measured_normal()
     await storage.record_metrics(SERVICE, OPERATION, {"computed_span_count": 600.0})
     for h in range(48):
@@ -245,12 +246,10 @@ async def test_the_agents_own_new_proposal_carries_a_share(heuristic_slo_agent, 
     assert card.observed_share == pytest.approx(0.999)
     assert card.observed_share_days == 14
     assert abs((card.observed_share_from - _ago(hours=47, minutes=1)).total_seconds()) < 3700
-    assert card.proposed_target == 0.9989
-    assert card.observed_budget_left == 0.09
-    assert card.reasoning.endswith(
-        "99.89% leaves 9% of the budget over the last 47 hours, so staying at that rate would turn the zone red.",
-    )
-    assert card.risk == ProposalRisk.RISKY
+    assert card.proposed_target == 0.998
+    assert card.observed_budget_left == 0.5
+    assert card.reasoning.endswith("99.8% leaves 50% of the budget over the last 47 hours.")
+    assert card.risk == ProposalRisk.ROOMY
 
 
 async def test_a_young_operation_names_its_real_span(store):
