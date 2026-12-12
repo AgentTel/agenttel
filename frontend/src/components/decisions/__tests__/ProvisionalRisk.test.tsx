@@ -168,14 +168,39 @@ describe('Provisional: under 24 h of data, with more than 10% of the budget left
     const dialog = await screen.findByRole('dialog', { name: 'Accept 7 proposals?' })
 
     const first = within(within(dialog).getByRole('region', { name: /Check these first/ }))
-    expect(first.getAllByRole('checkbox').map(c => c.getAttribute('id'))).toEqual(['accept-slo-agent|checkout|GET /a', 'accept-slo-agent|checkout|GET /c'])
-    expect(first.getByRole('checkbox', { name: op('GET /a') })).not.toBeChecked()
+    expect(first.getAllByRole('checkbox').map(c => c.getAttribute('id'))).toEqual([
+      'accept-slo-agent|checkout|GET /a',
+      'accept-slo-agent|checkout|GET /c',
+      'accept-slo-agent|checkout|GET /d',
+    ])
+    for (const name of ['GET /a', 'GET /c', 'GET /d']) expect(first.getByRole('checkbox', { name: op(name) })).not.toBeChecked()
     expect(first.getByText('Provisional')).toBeInTheDocument()
     const ready = within(within(dialog).getByRole('region', { name: 'Ready to create' }))
+    expect(ready.getAllByRole('checkbox').map(c => c.getAttribute('id'))).toEqual(['accept-slo-agent|checkout|GET /b'])
     expect(ready.getByRole('checkbox', { name: op('GET /b') })).toBeChecked()
-    // Tight beside Provisional reads Tight, so it's ready like any Tight one
-    expect(ready.getByRole('checkbox', { name: op('GET /d') })).toBeChecked()
-    expect(within(dialog).getByRole('button', { name: 'Create 4 SLOs' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Create 2 SLOs' })).toBeInTheDocument()
+  })
+
+  // A Risky proposal always holds its card back, as Risky outranks every word: a Provisional one does too,
+  // though Tight outranks it and the card reads Tight
+  it.each<[SloProposalRisk, SloProposalRisk]>([
+    ['tight', 'provisional'],
+    ['provisional', 'tight'],
+  ])('holds back a card with %s and %s in Accept N…, though it reads Tight', async (availability, latency) => {
+    setup([...card('GET /a', availability, latency), ...card('GET /b', 'tight')])
+    const article = await screen.findByRole('article', { name: op('GET /a') })
+    expect(within(article).getAllByText(/^(Tight|Provisional)$/).map(e => e.textContent)).toEqual(
+      [availability, latency].map(w => (w === 'tight' ? 'Tight' : 'Provisional')),
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Accept 3…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Accept 3 proposals?' })
+
+    const first = within(within(dialog).getByRole('region', { name: /Check these first/ }))
+    expect(first.getByRole('checkbox', { name: op('GET /a') })).not.toBeChecked()
+    expect(first.getByText('Tight')).toBeInTheDocument()
+    const ready = within(within(dialog).getByRole('region', { name: 'Ready to create' }))
+    expect(ready.getByRole('checkbox', { name: op('GET /b') })).toBeChecked()
+    expect(within(dialog).getByRole('button', { name: 'Create 1 SLO' })).toBeInTheDocument()
   })
 
   it('says a Provisional filter left proposals out of Accept N…', async () => {
