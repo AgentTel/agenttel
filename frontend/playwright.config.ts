@@ -41,6 +41,13 @@ export default defineConfig({
   projects: [
     { name: 'desktop', use: { viewport: { width: 1280, height: 900 } } },
     { name: 'phone', use: { viewport: { width: 390, height: 844 } } },
+    // Closing from the keyboard under reduced motion, where WebKit's late animation events once kept a closed
+    // dialog on screen (e2e/closing.spec.ts). The baselines are Chromium's: the gallery doesn't run here.
+    {
+      name: 'webkit',
+      testMatch: 'closing.spec.ts',
+      use: { browserName: 'webkit', viewport: { width: 1280, height: 900 } },
+    },
   ],
   webServer: {
     command: `npm run dev -- --port ${PORT} --strictPort`,

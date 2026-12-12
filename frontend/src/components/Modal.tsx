@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { takesFocus } from '@/lib/focus'
+import { DIALOG_MOTION, OVERLAY_MOTION } from '@/ui/motion'
 
 export interface ModalProps {
   open: boolean
@@ -78,7 +79,7 @@ export function Modal({
   return (
     <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose() }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 z-[200] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out" />
+        <Dialog.Overlay className={`fixed inset-0 bg-black/40 z-[200] ${OVERLAY_MOTION}`} />
         <Dialog.Content
           ref={content}
           onOpenAutoFocus={
@@ -99,7 +100,7 @@ export function Modal({
             const ring = closedBy.current === null ? undefined : closedBy.current === 'key'
             if (restoreFocus && (takesFocus(returnFocus?.current, ring) || takesFocus(back, ring))) e.preventDefault()
           }}
-          className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-[var(--color-card-bg,#ffffff)] rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} max-h-[90vh] overflow-y-auto data-[state=open]:animate-scale-in data-[state=closed]:animate-fade-out focus:outline-none`}
+          className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-[var(--color-card-bg,#ffffff)] rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} max-h-[90vh] overflow-y-auto ${DIALOG_MOTION} focus:outline-none`}
         >
           <div className="flex items-start justify-between mb-4">
             <div>

@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api, type SloInfo } from '@/api/client'
 import { Button, toastDone, toastFailed } from '@/ui'
+import { DIALOG_MOTION, OVERLAY_MOTION } from '@/ui/motion'
 import { sloTitle } from './sloText'
 
 /** What a removal changes: every list, the queue (its proposals and requests close), and the agents' answers. */
@@ -55,7 +56,7 @@ export function RemoveSloDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[200] bg-black/40 data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in" />
+        <Dialog.Overlay className={`fixed inset-0 z-[200] bg-black/40 ${OVERLAY_MOTION}`} />
         <Dialog.Content
           role="alertdialog"
           onOpenAutoFocus={e => {
@@ -67,7 +68,7 @@ export function RemoveSloDialog({
             returnFocus.current?.focus()
           }}
           onInteractOutside={e => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-[201] max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl bg-[var(--color-card-bg,#ffffff)] p-6 shadow-xl focus:outline-none data-[state=closed]:animate-fade-out data-[state=open]:animate-scale-in"
+          className={`fixed left-1/2 top-1/2 z-[201] max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl bg-[var(--color-card-bg,#ffffff)] p-6 shadow-xl focus:outline-none ${DIALOG_MOTION}`}
         >
           <Dialog.Title className="text-lg font-semibold text-[var(--color-text-primary)]">Remove this SLO?</Dialog.Title>
           <div className="mt-3 space-y-3 text-[13px] text-text-2">
