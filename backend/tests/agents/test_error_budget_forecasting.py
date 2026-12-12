@@ -1,6 +1,5 @@
-"""Tests for error budget forecasting and attribution treemap."""
+"""Tests for error budget forecasting."""
 
-from agenttel_server.agents.error_budget.attribution import build_attribution_treemap
 from agenttel_server.agents.error_budget.forecasting import (
     compute_what_if_scenario,
     forecast_exhaustion_with_confidence,
@@ -49,15 +48,3 @@ def test_what_if_zero_error_rate():
         assumed_error_rate=0.0,
     )
     assert isinstance(result, dict)
-
-
-def test_build_attribution_treemap_sorts_by_burn_share():
-    # Source expects "burn_contribution" key, not "burn_share"
-    attributions = [
-        {"service": "a", "operation": "op1", "burn_contribution": 0.3, "burn_rate": 1.2, "error_rate": 0.02},
-        {"service": "b", "operation": "op2", "burn_contribution": 0.7, "burn_rate": 2.1, "error_rate": 0.05},
-    ]
-    result = build_attribution_treemap(attributions)
-    assert isinstance(result, list)
-    if len(result) >= 2:
-        assert result[0]["burn_share"] >= result[1]["burn_share"]

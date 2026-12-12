@@ -751,14 +751,8 @@ export const api = {
     request<WhatIfScenarioResult>('/error-budget/what-if', { method: 'POST', body: JSON.stringify(body) }),
   getServiceForecast: (service: string) =>
     request<ServiceForecastResult>(`/error-budget/services/${encodeURIComponent(service)}/forecast`),
-  getAttributionTreemap: (service?: string) => {
-    const qs = service ? `?service=${encodeURIComponent(service)}` : ''
-    return request<AttributionTreemapResult>(`/error-budget/attribution/treemap${qs}`)
-  },
   updateZoneThresholds: (service: string, body: { green: number; yellow: number; orange: number }) =>
     request<{ service: string; thresholds: Record<string, number> }>(`/error-budget/services/${encodeURIComponent(service)}/thresholds`, { method: 'PUT', body: JSON.stringify(body) }),
-  getErrorBudgetZoneDistribution: (agentId: string) =>
-    request<ErrorBudgetZoneDistResponse>(`/agents/${agentId}/zone-distribution`),
 }
 
 // ─── Shared Agent Types ───
@@ -2888,25 +2882,6 @@ export interface ServiceForecastResult {
   /** Null without requests in the last hour. */
   burn_rate_current: number | null
   is_critical: boolean
-}
-
-export interface AttributionTreemapResult {
-  nodes: {
-    service: string
-    operation: string
-    burn_share: number
-    burn_rate: number
-    error_rate: number
-  }[]
-  total_burn: number
-}
-
-export interface ErrorBudgetZoneDistResponse {
-  green: number
-  yellow: number
-  orange: number
-  red: number
-  total_services: number
 }
 
 

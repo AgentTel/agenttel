@@ -53,7 +53,6 @@ VIEWER_MAY: dict[str, str] = {
     "POST /api/chat": "a question: it reads the tenant's data and stores nothing, but each one spends LLM tokens, so its length is capped",
     "POST /api/error-budget/what-if": "a sum over the tenant's budgets; stores nothing",
     "POST /api/slos/preview": "measures a definition over the tenant's telemetry; stores nothing",
-    "POST /api/agents/error-budget-agent/what-if": "the same sum under the agent's path",
     "POST /api/metrics/rollup": "answers 410 to everyone: it tells old clients it's gone",
 }
 

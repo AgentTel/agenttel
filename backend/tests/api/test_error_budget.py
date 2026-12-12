@@ -111,19 +111,6 @@ async def test_forecast_doesnt_project_one_hours_burn(client: AsyncClient, memor
     assert data["hours_to_exhaustion"] is None and data["is_critical"] is False
 
 
-async def test_attribution_treemap_returns_response(client: AsyncClient):
-    """GET treemap returns 200 or 404 depending on agent state."""
-    resp = await client.get("/api/error-budget/attribution/treemap")
-    assert resp.status_code in (200, 404)
-    body = resp.json()
-    if resp.status_code == 200:
-        assert body["error"] is None
-        data = body["data"]
-        assert "nodes" in data
-        assert "total_burn" in data
-        assert "total_operations" in data
-
-
 async def test_freeze_unknown_service(client: AsyncClient):
     """POST freeze for a nonexistent service returns 200 or 404.
 
@@ -180,3 +167,43 @@ async def test_what_if_at_zero_errors_never_runs_out(client: AsyncClient):
     data = resp.json()["data"]
     assert data["projected_exhaustion_hours"] is None
     assert data["projected_exhaustion_days"] is None
+
+
+# The agent's what-if answered from fixed numbers (50 % left, a 12 h forecast, orange) for any service, one it
+# had never seen too, and the zone and treemap reads served memory keys nothing writes, so they were always empty.
+# Nothing called them: they're gone. The what-if that reads measured budgets is POST /api/error-budget/what-if.
+GONE = [
+    ("POST", "/api/agents/error-budget-agent/what-if"),
+    ("GET", "/api/agents/error-budget-agent/zone-distribution"),
+    ("GET", "/api/agents/error-budget-agent/attribution/treemap"),
+    ("GET", "/api/error-budget/attribution/treemap"),
+]
+
+
+@pytest.fixture
+def budget_agent():
+    """The Error Budget agent registered, so a route that needs it can't answer 404 for want of it."""
+    from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
+    from agenttel_server.agents.registry import agent_registry
+
+    agent = ErrorBudgetAgent()
+    registered_here = agent_registry.get(agent.id) is None
+    if registered_here:
+        agent_registry.register(agent)
+    yield agent_registry.get(agent.id)
+    if registered_here:
+        agent_registry.unregister(agent.id)
+
+
+@pytest.mark.parametrize(("method", "path"), GONE)
+async def test_the_made_up_and_always_empty_budget_routes_are_gone(client: AsyncClient, budget_agent, method: str, path: str):
+    body = {"service": "nobody", "assumed_error_rate": 0.01} if method == "POST" else None
+    resp = await client.request(method, path, json=body)
+    assert resp.status_code == 404, resp.text
+    assert resp.json() == {"detail": "Not Found"}  # no route, not a handler's 404
+
+
+async def test_the_api_docs_no_longer_list_them(client: AsyncClient):
+    paths = (await client.get("/openapi.json")).json()["paths"]
+    assert [path for _, path in GONE if path in paths] == []
+    assert "post" in paths["/api/error-budget/what-if"]  # the real one stays
