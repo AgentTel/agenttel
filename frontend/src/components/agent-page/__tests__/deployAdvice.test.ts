@@ -44,4 +44,18 @@ describe('deployAnswer over a budget that covers less than its window', () => {
     const roomy = { ...covering(since(5)), id: 'roomy', budget_remaining: 0.9 } as SloInfo
     expect(deployAnswer([BUDGET], [roomy, tight], NOW)?.facts[0]).toBe('17.7% of budget left (measured over 1.1 of 30 days)')
   })
+
+  it("says the span in that SLO's own window", () => {
+    const week = { ...covering(since(26.4)), window_days: 7, budget_remaining: 0.4 } as SloInfo
+    expect(deployAnswer([BUDGET], [week], NOW)?.facts[0]).toBe('40.0% of budget left (measured over 1.1 of 7 days)')
+  })
+
+  it('says the span after the tightest service when several are safe', () => {
+    const safe = (service: string, left: number) =>
+      ({ service, zone: 'green', is_frozen: false, min_budget_remaining: left }) as unknown as ErrorBudgetServiceStatus
+    const tight = { ...covering(since(26.4)), budget_status: 'healthy', budget_remaining: 0.4 } as SloInfo
+    expect(deployAnswer([safe('checkout', 40), safe('orders', 90)], [tight], NOW)?.facts[0]).toBe(
+      'tightest is checkout: 40.0% of budget left (measured over 1.1 of 30 days)',
+    )
+  })
 })

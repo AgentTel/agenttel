@@ -315,6 +315,25 @@ async def test_an_approved_lift_says_what_the_budget_it_read_again_covers(regist
     assert await _notices(LIFT) == ["Its budget is back to 80.0% left (measured over 2.5 of 30 days). Deploys can go ahead."]
 
 
+async def test_an_approved_lift_read_again_over_its_whole_window_drops_the_span_it_was_asked_with(
+    registered, memory_telemetry_store,
+):
+    """Asked over a day of history, then read again once its budget covers the whole window: the lift's notice
+    adds nothing, not the span the ask was decided on."""
+    registered.config = AgentConfig(policy="require-approval")
+    await storage.save_agent_settings(get_tenant_id(), registered.id, registered.config, "test")
+    slo = await _a_lift_to_ask_about(DAY_AND_A_BIT)
+    await _cycles(registered, 1)
+    [request] = await approval_workflow.list_pending()
+    assert request.params["budget_span"] == "1.1 of 30 days"
+    await _measured(slo, 0.8, 0.5, None, sli_set=SliSet.ALL, entry_lookback_days=7)  # read again: the whole window
+
+    resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    assert resolved.execution_status == "executed", resolved.execution_result
+    assert await _notices(LIFT) == ["Its budget is back to 80.0% left. Deploys can go ahead."]
+
+
 # --- a service's span is its tightest SLO's ----------------------------------------------------------
 
 
@@ -338,6 +357,22 @@ def test_a_services_span_is_its_tightest_slos():
     # The tightest over its whole window says nothing, whatever the others' histories
     budgets["whole"] = budgets["whole"].model_copy(update={"budget_remaining": 0.01})
     assert summarize([loose, whole, tight], budgets)[SERVICE].budget_span is None
+
+
+def test_a_services_span_is_in_its_tightest_slos_window_when_another_slos_is_shorter():
+    """The tightest SLO has a 30-day window and another of the service's SLOs a 7-day one: the span is in the
+    tightest's window, as its figure is, not in the shortest window of the service."""
+    now = datetime.now(timezone.utc)
+    tight = SloDefinition(id="tight", name="t", service_name=SERVICE, operation_name="POST /pay", slo_type=SloType.AVAILABILITY, target=0.999)
+    week = SloDefinition(id="week", name="w", service_name=SERVICE, operation_name="GET /cart", slo_type=SloType.AVAILABILITY, target=0.99, window_days=7)
+    budgets = {
+        "tight": SloBudget(slo_id="tight", budget_remaining=0.042, burn_rate=3.0, computed_at=now, covered_from=now - DAY_AND_A_BIT),
+        "week": SloBudget(slo_id="week", budget_remaining=0.9, burn_rate=0.1, computed_at=now, covered_from=now - DAY_AND_A_BIT),
+    }
+
+    sb = summarize([week, tight], budgets)[SERVICE]
+
+    assert (sb.tightest_slo_id, sb.window_days, sb.budget_span) == ("tight", 30, "1.1 of 30 days")
 
 
 def test_a_services_span_is_measured_up_to_when_its_budget_was():
