@@ -1,9 +1,14 @@
 #!/bin/sh
-# Checks that the web image sends its security headers (security-headers.conf) on a page, on deep
-# links and on a built asset, and that nginx doesn't name its version. CI runs it on the built image.
+# Checks that the web image sends its security headers (security-headers.conf) on every location in
+# nginx.conf, on an error and on an answer nginx gives before it picks a location, and that nginx
+# doesn't name its version. CI runs it on the built image:
 #
-#   docker run -d --name web -p 127.0.0.1:3080:3000 agenttel-frontend
+#   docker network create web
+#   docker run -d --name web --network web -p 127.0.0.1:3080:3000 agenttel-frontend
 #   frontend/scripts/check-headers.sh http://127.0.0.1:3080
+#
+# Run the image on a network of its own: there nginx's resolver (Docker's DNS) answers at once, so
+# with no backend each proxied location gives its 502 straight away.
 #
 # The values are written out here, not read from the config, so a header dropped from the config
 # fails the check. Prints each URL with what is missing or wrong; exits 1 if anything is.
@@ -49,12 +54,13 @@ has() {
   fi
 }
 
-# check <path> <Cache-Control value>
+# check <path> <status, or "" for any> <Cache-Control value, or "" for none> [curl options...]
 check() {
-  echo "$base$1"
-  headers=$(curl -sS -o /dev/null -D - "$base$1" | tr -d '\r')
+  path="$1"; want="$2"; cache="$3"; shift 3
+  echo "$base$path${want:+ ($want)}"
+  headers=$(curl -sS --max-time 60 -o /dev/null -D - "$@" "$base$path" | tr -d '\r')
   status=$(printf '%s\n' "$headers" | head -n 1 | cut -d' ' -f2)
-  if [ "$status" != "200" ]; then echo "  status: want 200, got \"$status\""; failed=1; fi
+  if [ -n "$want" ] && [ "$status" != "$want" ]; then echo "  status: want $want, got \"$status\""; failed=1; fi
   one Content-Security-Policy "$CSP"
   one X-Frame-Options "SAMEORIGIN"
   one X-Content-Type-Options "nosniff"
@@ -62,13 +68,26 @@ check() {
   one Referrer-Policy "strict-origin-when-cross-origin"
   one Permissions-Policy "camera=(), microphone=(), geolocation=()"
   one Server "nginx"
-  has Cache-Control "$2"
+  if [ -n "$cache" ]; then has Cache-Control "$cache"; fi
 }
 
-check / "no-cache, no-store, must-revalidate"
-check /decisions "no-cache, no-store, must-revalidate"
-check /slos/an-slo "no-cache, no-store, must-revalidate"
-check "$asset" "public, immutable"
+# Pages and deep links (location /), and a built asset (location /assets/).
+check / 200 "no-cache, no-store, must-revalidate"
+check /decisions 200 "no-cache, no-store, must-revalidate"
+check /slos/an-slo 200 "no-cache, no-store, must-revalidate"
+check "$asset" 200 "public, immutable"
+# An error: add_header leaves a header off one unless it says "always".
+check /assets/no-such-file.js 404 ""
+# Answered before nginx picks a location, so it carries only the server block's headers.
+check / 400 "" -H "Content-Length: abc"
+# Each proxied location, whatever it answers: with no backend, nginx's own 502. A new location in
+# nginx.conf gets a line here too.
+check /api/health "" ""
+check /api/digest/send "" ""
+check /ws/events "" ""
+check /v1/traces "" ""
+check /api/ingest/spans "" ""
+check /health "" ""
 
 if [ "$failed" -ne 0 ]; then echo "Security headers: FAILED"; exit 1; fi
 echo "Security headers: ok"
