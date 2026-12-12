@@ -2,14 +2,21 @@
 
     pending, last checked (or made) ≥ 24 h ago ──┐
     pending availability, under 24 h of data, ───┤
-      last checked ≥ 1 h ago (``recheck_every``) │
+      its target not a person's, last checked    │
+      ≥ 1 h ago (``recheck_every``), whatever    │
+      the target rests on                        │
     pending, brought back by a person since ─────┤
-    snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
-        ├─ proposed_target, observed_baseline, headroom_pct, reasoning
-        ├─ data_hours, provisional (under 24 h), met_pct, risk
+    snoozed, and snoozed_until has passed ───────┴──▶ today's data: the agent's own target, worked out
+        │                                              by the same heuristics as a new proposal's
+        ├─ a target the agent worked out ──▶ today's: proposed_target, headroom_pct, reasoning;
+        │    previous_target = the old target when it moved more than 5 %, else cleared
+        ├─ a target the model proposed (``agent_target``, the agent's own when the card was made)
+        │    ├─ the agent's own hasn't moved more than 5 % ──▶ kept, with its reasoning: nothing in
+        │    │    the data is new, so only the evidence is refreshed
+        │    └─ it has: the data moved ──▶ today's, as above, and agent_target cleared
+        ├─ observed_baseline, data_hours, provisional (under 24 h), met_pct, risk
         ├─ the observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
-        ├─ previous_target = the old target when it moved more than 5 %, else cleared
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
     rejected ("Never") ──▶ never re-checked, never proposed again
     target a person edited (PATCH) ──▶ kept: only the evidence is refreshed
@@ -52,9 +59,11 @@ from agenttel_server.platform.slo.proposals import data_hours as calculate_data_
 from agenttel_server.platform.slo.reads import BASELINE_DAYS
 
 RECHECK_EVERY = timedelta(hours=24)
-# How often a pending availability card on under a day of data is re-checked: its target rests on its
-# sample (sample.py), which grows by the hour, and a person accepting it on day one should get what the
-# sample supports by then, not what it supported when the card was made.
+# How often a pending availability card on under a day of data is re-checked, its target not a person's,
+# whatever the target rests on. One resting on its sample (sample.py), which grows by the hour, should
+# give a person accepting it on day one what the sample supports by then, not what it supported when the
+# card was made. One on a baseline gets its evidence refreshed, and a target the model proposed is kept
+# until the data move (``recheck_update``).
 SAMPLE_RECHECK_EVERY = timedelta(hours=1)
 # How soon a card the store had nothing for is looked for again. Reads are the cost: at 30 s a cycle,
 # every cycle is 2,880 a day for each tenant, each over 14 days, for cards with nothing to fill in.
@@ -81,7 +90,7 @@ def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK
 
 def recheck_every(proposal: SloProposal, every: timedelta = RECHECK_EVERY) -> timedelta:
     """How long a pending proposal waits between checks: ``every`` (a day), or at most
-    SAMPLE_RECHECK_EVERY for an availability card on under a day of data whose target is the agent's."""
+    SAMPLE_RECHECK_EVERY for an availability card on under a day of data whose target no person set."""
     if proposal.slo_type == SloType.AVAILABILITY and proposal.data_hours < FULL_DAY_HOURS and not proposal.target_edited:
         return min(every, SAMPLE_RECHECK_EVERY)
     return every
@@ -135,11 +144,19 @@ def recheck_update(
     already applied; ``history`` the operation's hourly readings for the backtest, ``window``
     its one bucket over the same baseline for the observed share (``reads.baseline_windows`` for
     latency, ``reads.baseline_counts`` for availability).
+
+    A target a person set is kept. So is one the model proposed while ``fresh``'s target, the agent's
+    own today, hasn't moved more than 5 % (``target_moved``) from the agent's own when the card was made
+    (``agent_target``): with nothing new in the data, the agent's rules and the model's give two answers
+    to one question, and a card a person may be weighing doesn't swap one for the other. Once it has
+    moved, the data have, and the card takes ``fresh`` as any other does.
     """
     slo_type = proposal.slo_type
     baseline = float(fresh["baseline"])  # type: ignore[arg-type]
-    if proposal.target_edited:
-        # A person chose this target: keep it, and say how it fares on today's data.
+    held = proposal.agent_target is not None and not target_moved(slo_type, proposal.agent_target, float(fresh["target"]))  # type: ignore[arg-type]
+    if proposal.target_edited or held:
+        # A person chose this target, or the model did and the data haven't moved: keep it, and say how
+        # it fares on today's data.
         target = proposal.proposed_target
         update: dict[str, object] = {
             "headroom_pct": headroom_pct(slo_type, baseline, target),
@@ -154,6 +171,8 @@ def recheck_update(
             "headroom_pct": float(fresh.get("headroom_pct", 0.0)),  # type: ignore[arg-type]
             "reasoning": tidy_numbers(strip_provisional(str(fresh.get("reasoning", "")))),
             "previous_target": proposal.proposed_target if moved else None,
+            # The card's target is the agent's own from here.
+            **({"agent_target": None} if proposal.agent_target is not None else {}),
         }
     met = met_pct(history, slo_type, target)
     share = observed_share(slo_type, target, window)
@@ -224,4 +243,5 @@ def apply_update(proposal: SloProposal, update: Mapping[str, object], now: datet
     """
     if not (proposal.status == "snoozed" and proposal.snoozed_until is not None and proposal.snoozed_until <= now):
         update = {key: value for key, value in update.items() if key not in STATUS_FIELDS}
-    return SloProposal.model_validate({**proposal.model_dump(), **update})
+    # agent_target isn't in a dump (the API doesn't serve it): an update that says nothing of it keeps it.
+    return SloProposal.model_validate({**proposal.model_dump(), "agent_target": proposal.agent_target, **update})

@@ -42,6 +42,10 @@ An availability target with no baseline error rate rests on the store's own samp
                is within one 0.5-point step of the target from the measured rate
              neither: no card; one failing at about that line almost always waits for its baseline
 
+An availability target on a baseline error rate (the SDK's, or the SLI's own after a day of readings)
+is held to ``baseline_bound``, an LLM's too: the tier's ceiling, or the normal availability where that
+is lower, as the heuristics hold their own (``held_to_the_baseline``).
+
 Zero failures in 182 requests doesn't say 99.9%: even for one look at it, at 95% it says at least
 98.36%. Proposing 98% would rest on the sample's size, not the operation, and an accepted SLO stays
 where it was set, so the proposal waits rather than offer a target that low. Below the tier's range
@@ -423,6 +427,66 @@ def stands_on_the_steps(proposal: Mapping[str, object], entry: Mapping[str, obje
     if target <= cap:
         return on_the_steps(target)
     return 1.0 - error_rate_upper_bound(failed, requests) - cap < 1 / 10_000
+
+
+# --- an availability target that rests on a baseline ---------------------------------------------------
+
+
+def baseline_bound(entry: Mapping[str, object]) -> float | None:
+    """The highest availability target the agent gives an operation with a baseline error rate (the
+    SDK's, or the SLI's own after a day of readings): its tier's ceiling, or its normal availability
+    where that is lower, as ``heuristic_availability_target`` holds its own target; to 4 places, rounded
+    down, so never over the normal. None with no baseline error rate: a target resting on a sample has
+    the sample's rules (``stands_on_the_steps``, ``cap_to_sample``)."""
+    normal_error = _number(entry.get("baseline_error_rate"))
+    if normal_error is None:
+        return None
+    normal = 1.0 - min(max(normal_error, 0.0), 1.0)
+    return math.floor(round(min(normal, tier_ceiling(entry)) * 10_000, 6)) / 10_000
+
+
+def held_to_the_baseline(proposal: Mapping[str, object], entry: Mapping[str, object]) -> dict[str, object] | None:
+    """An LLM's availability proposal no higher than ``baseline_bound``. One at or under it, to 4 places
+    as its card shows it, is the LLM's own as it wrote it, as is one with no baseline (the sample's rules
+    hold it) or what isn't a target (none, or over 1, for Accept to refuse). One over it is lowered to it:
+    its reasoning is the LLM's less each sentence that names the target it no longer proposes, its
+    headroom is from the normal availability, and an industry comparison, about the old target, goes.
+    None where every sentence names that target: nothing of the LLM's words would be left, and the
+    heuristics' proposal, in their words, takes its place (``SloAgent._on_the_steps``)."""
+    bound = baseline_bound(entry)
+    target = _number(proposal.get("target"))
+    if bound is None or target is None or target > 1.0 or round(target, 4) <= bound:
+        return dict(proposal)
+    reasoning = without_sentences_naming(str(proposal.get("reasoning", "")), target)
+    if not reasoning:
+        return None
+    normal = 1.0 - float(entry["baseline_error_rate"])  # type: ignore[arg-type]
+    kept = {key: value for key, value in proposal.items() if key != "industry_comparison"}
+    return {
+        **kept, "target": bound, "reasoning": reasoning,
+        **({"headroom_pct": round((normal - bound) / normal * 100, 1)} if normal > 0 else {}),
+    }
+
+
+# A number in a reasoning, and whether it's a percentage: "99.95%", "99.95 percent", "0.9995".
+_NUMBER = re.compile(r"(\d+(?:\.\d+)?)\s?(%|percent)?")
+
+
+def without_sentences_naming(reasoning: str, target: float) -> str:
+    """The reasoning without each sentence that states ``target``, as written or to the 4 places its card
+    would show, as a percentage (99.95%) or as a fraction (0.9995)."""
+    targets = (target, round(target, 4))
+    parts = _SENTENCE_BREAK.split(reasoning.strip())
+    kept: list[str] = []
+    for i in range(0, len(parts), 2):  # sentence, then the space after it
+        sentence = parts[i]
+        named = any(
+            abs((float(digits) / 100 if percent else float(digits)) - stated) < 1e-9
+            for digits, percent in _NUMBER.findall(sentence) for stated in targets
+        )
+        if sentence and not named:
+            kept.extend([sentence, parts[i + 1] if i + 1 < len(parts) else ""])
+    return "".join(kept).strip()
 
 
 def bound_words(entry: Mapping[str, object]) -> str:

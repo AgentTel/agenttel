@@ -99,7 +99,7 @@ async def test_slo_reason_valid_schema():
                 "service": "payment-service",
                 "operation": "POST /api/payments",
                 "type": "availability",
-                "target": 0.999,
+                "target": 0.995,  # within the operation's normal 99.8% (test_slo_proposal_baseline_bound.py)
                 "baseline": 0.998,
                 "headroom_pct": 10.0,
                 "reasoning": "High traffic critical service",
@@ -118,7 +118,7 @@ async def test_slo_reason_valid_schema():
     proposals = analysis["proposals"]
     assert len(proposals) == 1
     assert proposals[0]["service"] == "payment-service"
-    assert proposals[0]["target"] == 0.999
+    assert proposals[0]["target"] == 0.995
     assert proposals[0]["confidence"] == 0.9
 
 
@@ -301,7 +301,7 @@ async def test_slo_reason_dict_format():
                 "service": "payment-service",
                 "operation": "POST /api/payments",
                 "type": "availability",
-                "target": 0.9995,
+                "target": 0.9975,  # within the operation's normal 99.8% (test_slo_proposal_baseline_bound.py)
                 "baseline": 0.998,
                 "headroom_pct": 5.0,
                 "reasoning": "Tight availability SLO",
@@ -320,7 +320,7 @@ async def test_slo_reason_dict_format():
     proposals = analysis["proposals"]
     assert len(proposals) == 1
     assert proposals[0]["type"] == "availability"
-    assert proposals[0]["target"] == 0.9995
+    assert proposals[0]["target"] == 0.9975
     assert proposals[0]["confidence"] == 0.92
 
 
