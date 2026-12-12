@@ -136,6 +136,16 @@ describe('AgentMarkdown images', () => {
     expectNothingLoads(container)
   })
 
+  it('names a long server whole, and lets it wrap, so its end stays in view', () => {
+    // As one word the name ran out of the chat bubble and off the panel's edge: a person saw
+    // "(docs.agenttel.example.com.aaaa..." and never the attacker.example it ends in.
+    const host = `docs.agenttel.example.com.${'a'.repeat(180)}.attacker.example`
+    const container = renderMarkdown(`The chart: ![p99](https://${host}/p.png?d=checkout) and more.`)
+
+    expect(imageText(`Image not shown: p99 (${host})`)).toHaveClass('break-words')
+    expectNothingLoads(container)
+  })
+
   it('names a server written in another script by its xn-- form, as the address parser gives it', () => {
     // The first "a" is Cyrillic: shown as it was written, the name would read as a server it isn't.
     const container = renderMarkdown('![logo](https://аpple.com/l.png)\n\n![](https://bücher.example/b.png)')

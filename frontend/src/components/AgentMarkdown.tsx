@@ -48,7 +48,9 @@ const components: Components = {
   a: ({ href, children }) => (
     <a href={href} className="text-primary-600 hover:text-primary-700 underline" target="_blank" rel="noopener noreferrer">{children}</a>
   ),
-  img: ({ src, alt }) => <span className="text-text-3">{imageNotShown(src, alt)}</span>,
+  // break-words: a server's name can be one very long word, and its end, the part that says whose it is, must wrap
+  // into view rather than run past the edge.
+  img: ({ src, alt }) => <span className="text-text-3 break-words">{imageNotShown(src, alt)}</span>,
   h1: ({ children }) => <h1 className="text-base font-semibold text-surface-900 mb-2">{children}</h1>,
   h2: ({ children }) => <h2 className="text-sm font-semibold text-surface-900 mb-1.5">{children}</h2>,
   h3: ({ children }) => <h3 className="text-sm font-medium text-surface-800 mb-1">{children}</h3>,
