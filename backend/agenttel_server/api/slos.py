@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 from ulid import ULID
 
 from agenttel_server.agents.memory import memory_for
@@ -37,6 +37,7 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+from agenttel_server.models.service import capped_name
 from agenttel_server.models.slo import (
     CompositeSloDef,
     CorrectionWindow,
@@ -321,7 +322,12 @@ async def list_slos(
 # asked for: a read with a 150,000-character name fails.
 MAX_NAME_LENGTH = 512
 _SloName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH)]
-_OperationName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_LENGTH)]
+# The service and operation an SLO reads are cut as ingest cuts the names it stores (capped_name), so the
+# SLO reads the data ingest keeps for them.
+_ServiceName = Annotated[_SloName, AfterValidator(capped_name)]
+_OperationName = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_LENGTH), AfterValidator(capped_name),
+]
 
 
 class CreateSloRequest(BaseModel):
@@ -333,7 +339,7 @@ class CreateSloRequest(BaseModel):
     server-managed. The target and window are checked in the route (else 422).
     """
     name: _SloName
-    service_name: _SloName
+    service_name: _ServiceName
     operation_name: _OperationName | None = None
     slo_type: SloType
     target: float

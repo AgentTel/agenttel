@@ -13,55 +13,21 @@ Design notes
   objects are drop-in replacements for the raw dicts that agents use today.
 - The model's own words (reasoning, recommendations, summaries) are ``ModelWords``:
   stored and shown to the person who decides, so no link or image in them keeps a
-  URL (``without_links``). A model steered by text in the telemetry can write one.
+  URL (``without_links``, models/words.py). A model steered by text in the telemetry
+  can write one.
 """
 
 from __future__ import annotations
 
-import re
+import json
 from typing import Annotated, ClassVar
 
-from pydantic import AfterValidator, BaseModel, Field, NonNegativeInt
+from pydantic import BaseModel, BeforeValidator, Field, NonNegativeInt
 
-# ---------------------------------------------------------------------------
-# The model's words: links keep their text, images their alt text, no URL stays
-# ---------------------------------------------------------------------------
+from agenttel_server.models.words import NoLinks
 
-# A link's or image's destination: anything up to its closing parenthesis, with one level of
-# parentheses inside it ("https://host/a_(b)"), and its title.
-_DESTINATION = r"\((?:[^()]|\([^()]*\))*\)"
-# [text](url), [text][ref]; with a "!" before it, an image: ![alt](url), ![alt][ref]. The text has no
-# brackets of its own, so an image inside a link goes first: [![alt](img)](url) -> [alt](url) -> alt.
-_LINK = re.compile(r"!?\[([^\[\]]*)\](?:" + _DESTINATION + r"|\[[^\[\]]*\])")
-# A reference definition, "[ref]: url ...", on a line of its own.
-_DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*\S.*(?:\n|$)", re.MULTILINE)
-# <scheme:...>, a link in Markdown (and in Slack), and the space before it.
-_AUTOLINK = re.compile(r" ?<[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^<>\s]*>")
-# A bare URL, which GitHub-flavoured Markdown shows as a link, and the space before it.
-_BARE_URL = re.compile(r" ?(?<![\w.])(?:https?://|www\.)[^\s<>]*", re.IGNORECASE)
-_TRAILING = ".,:;!?'\")]*_~"  # punctuation after a URL is the sentence's, not the URL's
-
-
-def _keep_trailing(match: re.Match[str]) -> str:
-    url = match.group(0)
-    return url[len(url.rstrip(_TRAILING)):]
-
-
-def without_links(text: str) -> str:
-    """The model's words with no URL a person could follow or a page could load: a link keeps its
-    text, an image its alt text, and a reference definition, an autolink or a bare URL goes. Words
-    without any of them are returned as they came."""
-    plain = text
-    while True:
-        once = _LINK.sub(r"\1", plain)
-        if once == plain:
-            break
-        plain = once
-    plain = _BARE_URL.sub(_keep_trailing, _AUTOLINK.sub("", _DEFINITION.sub("", plain)))
-    return plain if plain == text else plain.strip()
-
-
-ModelWords = Annotated[str, AfterValidator(without_links)]
+# The model's words: links keep their text, images their alt text, and no URL stays (models/words.py).
+ModelWords = NoLinks
 
 # ---------------------------------------------------------------------------
 # SLO Agent — reason() LLM response
@@ -146,11 +112,32 @@ class ErrorBudgetReasonResponse(BaseModel):
 # Custom agents — reason() LLM response
 # ---------------------------------------------------------------------------
 
+def _words(value: object) -> object:
+    """A field the reply left null as no words, and a number or list as its JSON: the rest of the reply is kept."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, default=str)
+
+
+def _confidence(value: object) -> float | None:
+    """A confidence the reply gave as a number, or a number in a string; anything else as none."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+_CustomWords = Annotated[ModelWords, BeforeValidator(_words)]
+
+
 class CustomAgentAnalysis(BaseModel):
     """What a custom agent's LLM call returns (agents/custom/agent.py). Its recommendation goes into
-    the action's description, and all of it into the action's params: only these keys are kept."""
+    the action's description, and all of it into the action's params: only these keys are kept. A
+    null or a number in one of them, or a confidence that isn't a number, keeps the rest."""
 
-    analysis: ModelWords = ""
-    root_cause: ModelWords = ""
-    recommendation: ModelWords = ""
-    confidence: float | None = None
+    analysis: _CustomWords = ""
+    root_cause: _CustomWords = ""
+    recommendation: _CustomWords = ""
+    confidence: Annotated[float | None, BeforeValidator(_confidence)] = None
