@@ -34,8 +34,20 @@ LEGACY_PERSON_AGENT_ID = "user"
 # the one case where the run never writes a row of its own, even before run_logged existed.
 NOT_RUNNING_SUFFIX = " isn't running, so the action wasn't carried out"
 
-_SERVICE_KEYS = ("service", "service_name")
-_OPERATION_KEYS = ("operation", "operation_name")
+# A latency proposal waiting for hours with requests (is_latency_wait): a skip whose input_data has
+# the SLO agent's marker (agents/slo/agent.py, _waiting_entry).
+LATENCY_WAIT_ACTION = "skip_slo_proposal"
+LATENCY_WAIT_MARKER = "hourly_readings"
+# What ends a wait (ends_latency_wait): a proposal whose input_data.slo_type is this, or a skip of it.
+PROPOSAL_ACTION = "propose_slo"
+LATENCY_SLO_TYPE = "latency"
+# A request to create an SLO through the action gate (agents/slo/tools.py): one of latency ends a wait too
+# while it waits for a person (storage.latency_wait_ends); turned down or closed, the agent goes on waiting.
+CREATE_SLO_ACTION = "create_slo"
+
+# Where an action's params name its service and operation, the first that is text and not blank.
+SERVICE_KEYS = ("service", "service_name")
+OPERATION_KEYS = ("operation", "operation_name")
 
 _OUTCOMES: dict[str, AuditOutcome] = {
     "executed": "executed",
@@ -179,6 +191,29 @@ def reads_done(agent_id: str, status: str, output_data: Mapping[str, object]) ->
     return not stands_in_for_run(agent_id, status, output_data) or outcome_of(status, output_data) == "executed"
 
 
+def is_latency_wait(action_type: str, input_data: Mapping[str, object]) -> bool:
+    """A latency proposal the SLO agent waits to make until its operation has enough hours with
+    requests for a normal p99, rather than one it skipped (stopped serving, can't be met): recorded
+    as a skip, with the operation's ``hourly_readings`` so far. storage.audit_activity applies the same
+    rule in SQL."""
+    return action_type == LATENCY_WAIT_ACTION and LATENCY_WAIT_MARKER in input_data
+
+
+def ends_latency_wait(action_type: str, input_data: Mapping[str, object]) -> bool:
+    """A latency decision on an operation that isn't a wait (is_latency_wait), after which its latency
+    proposal no longer waits for hours with requests: a proposal of a latency SLO (input_data.slo_type
+    "latency"; a proposal naming no type is availability's, the agent's default), or a real skip of one:
+    slo_type "latency" (the cap leaves nothing, or it stopped serving with only latency missing), or none
+    (it stopped serving with neither type, so the skip is of an SLO of either). A skip of availability
+    alone says nothing of latency. storage.audit_activity applies the same rule in SQL."""
+    slo_type = input_data.get("slo_type")
+    if action_type == PROPOSAL_ACTION:
+        return slo_type == LATENCY_SLO_TYPE
+    if action_type != LATENCY_WAIT_ACTION or is_latency_wait(action_type, input_data):
+        return False
+    return slo_type is None or slo_type == LATENCY_SLO_TYPE
+
+
 def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
     """Whether an audit row stands for an action carried out, refused or only recorded (the
     activity counts): not a request waiting for approval, and not a decision unless it
@@ -195,8 +230,8 @@ def _service_and_operation(
     """The first service and operation named in the action's params (or its output)."""
     service = operation = None
     for data in datas:
-        service = service or _first_text(data, _SERVICE_KEYS)
-        operation = operation or _first_text(data, _OPERATION_KEYS)
+        service = service or _first_text(data, SERVICE_KEYS)
+        operation = operation or _first_text(data, OPERATION_KEYS)
     return service, operation
 
 

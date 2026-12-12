@@ -1,6 +1,6 @@
 import { createColumnHelper } from '@tanstack/react-table'
 import { useSearchParams } from 'react-router-dom'
-import type { AuditActorKind, AuditEntryInfo } from '../api/client'
+import { isLatencyWait, type AuditActorKind, type AuditEntryInfo } from '../api/client'
 import { useAuditLog } from '../hooks/useAudit'
 import { formatCount, formatWhen } from '../lib/format'
 import { spanLabel } from './report/words'
@@ -18,7 +18,7 @@ const ACTOR_OPTIONS: { value: ActorFilter; label: string }[] = [
   { value: 'person', label: 'People' },
 ]
 
-/** Keyed by string: "skipped" arrives with the record-only policy ("Off: record only"). */
+/** Keyed by string: "skipped" arrives with the record-only policy ("Off: record only"), a latency wait's too. */
 const OUTCOME_WORD: Record<string, string> = {
   executed: 'Done',
   pending: 'Asked you',
@@ -30,11 +30,16 @@ const OUTCOME_WORD: Record<string, string> = {
 /** Outcomes that need a look stand out by weight: colour means SLO state only. */
 const NOTABLE = new Set(['pending', 'failed'])
 
-/** The outcome in words: the server's detail when it has one ("Rejected by sam"), else the outcome. */
+/**
+ * The outcome in words: the server's detail when it has one ("Rejected by sam"), else the outcome. A latency wait
+ * isn't gated by policy, so one only recorded under record-only reads Done, as it does under a policy that acts:
+ * "Recorded only" says nothing was done, and the agent did wait.
+ */
 function outcomeText(entry: AuditEntryInfo): string {
   if (entry.routine) return 'Routine'
   if (entry.outcome_detail) return entry.outcome_detail
-  return (entry.outcome && OUTCOME_WORD[entry.outcome]) || entry.status
+  const outcome = entry.outcome === 'skipped' && isLatencyWait(entry) ? 'executed' : entry.outcome
+  return (outcome && OUTCOME_WORD[outcome]) || entry.status
 }
 
 const col = createColumnHelper<AuditEntryInfo>()
