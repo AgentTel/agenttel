@@ -102,6 +102,43 @@ describe('AgentMarkdown images', () => {
     expectNothingLoads(container)
   })
 
+  it('shows an image the same way in a heading, a table, a list, a quote and a footnote', () => {
+    const container = renderMarkdown(
+      [
+        '# ![heading](https://h.example/h.png)',
+        '| chart |\n|---|\n| ![cell](https://t.example/t.png) |',
+        '- ![item](https://l.example/l.png)\n  1. ![nested](https://n.example/n.png)',
+        '> ![quoted](https://q.example/q.png)',
+        'See the note.[^1]\n\n[^1]: ![note](https://f.example/f.png)',
+      ].join('\n\n'),
+    )
+
+    expect(imageText('Image not shown: heading (h.example)').closest('h1')).not.toBeNull()
+    expect(imageText('Image not shown: cell (t.example)').closest('td')).not.toBeNull()
+    expect(imageText('Image not shown: item (l.example)').closest('ul')).not.toBeNull()
+    expect(imageText('Image not shown: nested (n.example)').closest('ol')).not.toBeNull()
+    expect(imageText('Image not shown: quoted (q.example)').closest('blockquote')).not.toBeNull()
+    expect(imageText('Image not shown: note (f.example)').closest('section')).not.toBeNull()
+    expectNothingLoads(container)
+  })
+
+  it('names a server written in another script by its xn-- form, as the address parser gives it', () => {
+    // The first "a" is Cyrillic: shown as it was written, the name would read as a server it isn't.
+    const container = renderMarkdown('![logo](https://аpple.com/l.png)\n\n![](https://bücher.example/b.png)')
+
+    imageText('Image not shown: logo (xn--pple-43d.com)')
+    imageText('Image not shown (xn--bcher-kva.example)')
+    expectNothingLoads(container)
+  })
+
+  it('shows an address that starts with // as a relative one, with no domain', () => {
+    const container = renderMarkdown('![badge](//cdn.example/b.png)')
+
+    imageText('Image not shown: badge')
+    expectNothingLoads(container)
+    expect(container.innerHTML).not.toContain('cdn.example')
+  })
+
   it('shows an image inside a link as text inside it, and keeps the link as it is', () => {
     const container = renderMarkdown('[![build](https://img.example/b.svg)](https://ci.example/run/1)')
 
