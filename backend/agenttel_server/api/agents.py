@@ -1142,20 +1142,6 @@ async def analyze_service(body: AnalyzeServiceRequest) -> dict:
 
 
 @router.get(
-    "/error-budget-agent/zone-distribution",
-    summary="Error Budget zone distribution",
-)
-async def error_budget_zone_distribution() -> dict:
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
-
-    zones = agent.memory.get("zone_counts") or {"green": 0, "yellow": 0, "orange": 0, "red": 0}
-    budgets = agent.memory.get("service_budgets") or []
-    return {"data": {"zones": zones, "service_budgets": budgets}, "error": None}
-
-
-@router.get(
     "/error-budget-agent/freeze-status",
     summary="Error Budget freeze status",
 )
@@ -1183,65 +1169,6 @@ async def unfreeze_service(service: str, user: UserResponse = Depends(require_op
     from agenttel_server.api.error_budget import manual_unfreeze
 
     return await manual_unfreeze(service, user.username)
-
-
-@router.post(
-    "/error-budget-agent/what-if",
-    summary="What-if scenario calculator",
-)
-async def error_budget_what_if(body: dict) -> dict:
-    service = body.get("service", "")
-    assumed_error_rate = body.get("assumed_error_rate", 0.01)
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
-
-    # Simplified calculation
-    budget_remaining = 0.5
-    current_burn_rate = 0.5
-    target = 0.999
-    scenario_burn_rate = assumed_error_rate / max(1.0 - target, 0.0001)
-
-    return {
-        "data": {
-            "service": service,
-            "current_burn_rate": current_burn_rate,
-            "scenario_burn_rate": scenario_burn_rate,
-            "current_budget_remaining": budget_remaining,
-            "current_forecast_hours": 72.0 if current_burn_rate < 1.0 else None,
-            "scenario_forecast_hours": 48.0 if scenario_burn_rate < 2.0 else 12.0,
-            "scenario_zone": "orange" if scenario_burn_rate > 1.5 else "yellow",
-        },
-        "error": None,
-    }
-
-
-@router.get(
-    "/error-budget-agent/attribution/treemap",
-    summary="Burn attribution treemap data",
-)
-async def error_budget_treemap(service: str | None = Query(None)) -> dict:
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
-
-    attributions = agent.memory.get("burn_attributions") or []
-    if service:
-        attributions = [a for a in attributions if a.get("service") == service]
-
-    total_burn = sum(a.get("burn_contribution", 0) for a in attributions)
-    nodes = []
-    for a in attributions:
-        share = round(a.get("burn_contribution", 0) / max(total_burn, 0.0001), 4)
-        nodes.append({
-            "service": a.get("service", ""),
-            "operation": a.get("operation", ""),
-            "burn_share": share,
-            "burn_rate": a.get("burn_rate", 0),
-            "error_rate": a.get("error_rate", 0),
-        })
-    nodes.sort(key=lambda n: n["burn_share"], reverse=True)
-    return {"data": {"nodes": nodes, "total_burn": total_burn, "total_operations": len(nodes)}, "error": None}
 
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from agenttel_server.agents.registry import agent_registry
@@ -244,27 +244,6 @@ async def service_forecast(service: str) -> dict:
     result["service"] = service
 
     return {"data": result, "error": None}
-
-
-@router.get("/attribution/treemap")
-async def attribution_treemap(service: object = Query(None)) -> dict:
-    from agenttel_server.agents.error_budget.attribution import build_attribution_treemap
-
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
-
-    attributions = agent.memory.get("burn_attributions") or []
-    if not isinstance(attributions, list):
-        attributions = []
-    if service:
-        attributions = [a for a in attributions if isinstance(a, dict) and a.get("service") == service]
-
-    nodes = build_attribution_treemap(attributions)
-    total_burn = sum(float(a.get("burn_contribution", 0) or 0) for a in attributions)
-    total_operations = len(nodes)
-
-    return {"data": {"nodes": nodes, "total_burn": total_burn, "total_operations": total_operations}, "error": None}
 
 
 @router.put("/services/{service}/thresholds", dependencies=_operator)
