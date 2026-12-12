@@ -25,13 +25,16 @@ from agenttel_server.agents.slo.baselines import (
     exclude_incident_windows,
 )
 from agenttel_server.agents.slo.benchmarks import (
+    AVAILABILITY_FLOOR,
     LOW_AVAILABILITY,
+    MAX_AVAILABILITY_TARGET,
     compare_target_to_industry,
     get_benchmark_for_tier,
     heuristic_availability_target,
     heuristic_latency_target,
     latency_target_ms,
     nines_label,
+    snap_availability_target,
 )
 from agenttel_server.agents.slo.correlation import correlate_incidents_with_budgets
 from agenttel_server.agents.slo.formatting import (
@@ -165,12 +168,22 @@ _SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
-    """The target a baseline supports with proposal headroom: availability
-    allows 3x the baseline error rate (kept within 90 % to 99.99 %: to 4 places anything
-    higher is 100 %, which no target can be), latency 1.35x the baseline p99."""
+    """The target a recommendation or a risk warning suggests for a baseline, with proposal headroom:
+    latency 1.35x the baseline p99; availability what 3x the baseline error rate leaves, rounded down
+    onto the agent's steps (``snap_availability_target``: over 99% to 0.01 points, at or under it to a
+    0.5-point step, so 3 x 0.40% suggests 98.5%, never 98.8%) and kept within 90 % to 99.99 %
+    (anything higher is 100 %, which no target can be)."""
     if slo_type == "availability":
-        return min(round(max(1.0 - baseline * 3, 0.9), 4), 0.9999)
+        return max(AVAILABILITY_FLOOR, snap_availability_target(1.0 - baseline * 3))
     return latency_target_ms(baseline * 1.35)
+
+
+def _availability_fits(target: float, baseline: float) -> bool:
+    """Whether an availability target still fits a baseline that got worse, decided as before
+    suggestions were rounded onto the steps: what 3x the baseline error rate leaves, to the nearest
+    4 places within 90 % to 99.99 %, is at least the target. A 98.75% target fits an average of
+    0.40%, which leaves 98.8%, though the step a suggestion rounds down to, 98.5%, is under it."""
+    return min(round(max(1.0 - baseline * 3, AVAILABILITY_FLOOR), 4), MAX_AVAILABILITY_TARGET) >= target
 
 
 def _optional_float(value: object) -> float | None:
@@ -1953,7 +1966,8 @@ class SloAgent(BaseAgent):
                     pass
 
             # The target the new baseline supports, with the same headroom as a
-            # proposal: 3x the error rate, or 1.35x the p99.
+            # proposal: 3x the error rate, rounded down onto the agent's steps, or
+            # 1.35x the p99.
             suggested = _target_for_baseline(slo_type, float(shift["current_avg"]))
             left: float | None = None
             if slo_type == "latency":
@@ -2011,7 +2025,12 @@ class SloAgent(BaseAgent):
                         # (_past_the_cap), so what's suggested still leaves at least half the budget.
                         suggested = min(suggested, latency_target_ms(cap))
                         stricter = suggested < existing.target
-                if stricter or suggested == existing.target:
+                fits = (
+                    _availability_fits(existing.target, float(shift["current_avg"]))
+                    if slo_type == "availability"
+                    else stricter or suggested == existing.target
+                )
+                if fits:
                     continue  # worse, but the target still fits the new baseline
                 if left is not None and left >= ROOMY_BUDGET_LEFT:
                     continue  # the budget says it fits, whatever the p99 did

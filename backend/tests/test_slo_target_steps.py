@@ -17,9 +17,10 @@ other gives way to the heuristics' proposal: 98.71% under a cap of 99.88%, 99% o
 10,000 requests, which support 98.71%, where the step under that, 98.5%, isn't the most, or 99.9% on
 a background-tier sample that supports 99.35%, over the tier's 99%, where the ceiling holds the target.
 
-A target from a baseline doesn't rest on a sample, and is rounded as before: the heuristics' to the
-nearest 4 places over 99%, and a suggestion from a shifted baseline allows 3 times its error rate, to
-4 places.
+A proposal's target from a baseline doesn't rest on a sample, and is rounded as before: to the nearest
+4 places over 99%. A recommendation's or a warning's suggested target from a shifted baseline allows 3
+times the week's average error rate, rounded down onto the same steps, between 90% and 99.99%: an
+average of 0.40% or 0.43% suggests 98.5%, never 98.8% or 98.71%.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from agenttel_server.agents.slo.benchmarks import (
     AVAILABILITY_FLOOR,
     get_benchmark_for_tier,
     heuristic_availability_target,
+    on_the_steps,
     snap_availability_target,
 )
 from agenttel_server.agents.slo.sample import cap_to_sample, error_rate_upper_bound, sample_fields
@@ -241,20 +243,6 @@ def test_a_target_from_a_baseline_is_rounded_as_it_was(baseline, tier, target):
     assert heuristic_availability_target(0.0, baseline, 0.0, tier)[0] == target
 
 
-@pytest.mark.parametrize(("baseline", "suggested"), [
-    (0.004, 0.988),  # 3 x 0.40% allows 1.2%
-    (0.00334, 0.99),
-    (0.001, 0.997),
-    (0.00667, 0.98),
-    (0.0, 0.9999),
-    (0.05, 0.9),
-])
-def test_a_suggested_target_from_a_baseline_shift_is_as_it_was(baseline, suggested):
-    """A recommendation's or a warning's suggested availability target allows 3 times the week's
-    average error rate, to 4 places, between 90% and 99.99%: no sample is behind it."""
-    assert _target_for_baseline("availability", baseline) == suggested
-
-
 def test_a_target_from_a_sample_rounds_down_where_one_from_a_baseline_rounds_to_the_nearest():
     """0.05% failing, with a critical tier's 7.5% headroom, leaves 99.946%: as what a sample supports
     at 95% that's 99.94%, never over it; as a baseline it's 99.95%, as before."""
@@ -263,6 +251,43 @@ def test_a_target_from_a_sample_rounds_down_where_one_from_a_baseline_rounds_to_
 
     assert (from_a_sample, from_a_baseline) == (0.9994, 0.9995)
     assert from_a_sample <= supported
+
+
+# --- a suggestion from a shifted baseline ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("baseline", "suggested"), [
+    (0.004, 0.985),  # 3 x 0.40% allows 1.2%, leaving 98.8%: the step under it, never 98.8%
+    (0.0043, 0.985),  # leaves 98.71%
+    (0.00334, 0.985),  # leaves 98.998%: rounded down, never up to 99%
+    (0.00667, 0.975),  # leaves 97.999%, not 98%
+    (0.0033, 0.9901),  # leaves 99.01%: over 99%, to 0.01 points
+    (0.00041, 0.9987),  # leaves 99.877%: rounded down to 0.01 points, not to 99.88%
+    (0.001, 0.997),
+    (0.03, 0.91),
+    (0.0334, 0.9),  # leaves 89.98%, under the 90% an SLO accepts: held to it
+    (0.05, 0.9),
+    (0.0, 0.9999),  # leaves 100%, which leaves no budget: held to 99.99%
+    (0.000001, 0.9999),
+])
+def test_a_suggested_target_from_a_baseline_shift_is_rounded_down_onto_the_steps(baseline, suggested):
+    """A recommendation's or a warning's suggested availability target allows 3 times the week's
+    average error rate, rounded down onto the agent's steps, between 90% and 99.99%."""
+    assert _target_for_baseline("availability", baseline) == suggested
+
+
+def test_no_suggested_target_from_a_baseline_shift_is_off_the_steps_or_over_what_it_allows():
+    """Every average error rate from 0% to 6%, 0.0003 points apart: the suggestion is on the steps,
+    between 90% and 99.99%, never over what 3 times the rate allows, and the highest step that isn't."""
+    for i in range(20_001):
+        baseline = i * 0.000003
+        suggested = _target_for_baseline("availability", baseline)
+        allows = round((1.0 - 3 * baseline) * 10_000, 6)  # in 0.01-point units, as the steps count
+        units = round(suggested * 10_000)
+        assert on_the_steps(suggested) and suggested == units / 10_000, baseline
+        assert units <= max(allows, 9_000), baseline
+        next_step = units + (1 if units >= 9_900 else 50)
+        assert units == 9_999 or (units == 9_000 and allows < 9_000) or next_step > allows, baseline
 
 
 # --- 98.71% ------------------------------------------------------------------------------------------
