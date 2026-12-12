@@ -449,15 +449,16 @@ def held_to_the_baseline(proposal: Mapping[str, object], entry: Mapping[str, obj
     """An LLM's availability proposal no higher than ``baseline_bound``. One at or under it, to 4 places
     as its card shows it, is the LLM's own as it wrote it, as is one with no baseline (the sample's rules
     hold it) or what isn't a target (none, or over 1, for Accept to refuse). One over it is lowered to it:
-    its reasoning is the LLM's less each sentence that names the target it no longer proposes, its
-    headroom is from the normal availability, and an industry comparison, about the old target, goes.
-    None where every sentence names that target: nothing of the LLM's words would be left, and the
-    heuristics' proposal, in their words, takes its place (``SloAgent._on_the_steps``)."""
+    its reasoning is the LLM's less each sentence about the target it no longer proposes
+    (``without_sentences_about``), its headroom is from the normal availability, and an industry
+    comparison, about the old target, goes. None where every sentence is about that target: nothing of
+    the LLM's words would be left, and the heuristics' proposal, in their words, takes its place
+    (``SloAgent._on_the_steps``)."""
     bound = baseline_bound(entry)
     target = _number(proposal.get("target"))
     if bound is None or target is None or target > 1.0 or round(target, 4) <= bound:
         return dict(proposal)
-    reasoning = without_sentences_naming(str(proposal.get("reasoning", "")), target)
+    reasoning = without_sentences_about(str(proposal.get("reasoning", "")), target)
     if not reasoning:
         return None
     normal = 1.0 - float(entry["baseline_error_rate"])  # type: ignore[arg-type]
@@ -468,23 +469,39 @@ def held_to_the_baseline(proposal: Mapping[str, object], entry: Mapping[str, obj
     }
 
 
-# A number in a reasoning, and whether it's a percentage: "99.95%", "99.95 percent", "0.9995".
-_NUMBER = re.compile(r"(\d+(?:\.\d+)?)\s?(%|percent)?")
+# A number in a reasoning: "99.95" of "99.95%", "0.9995", "21.6" of "21.6 minutes".
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A length of time, as a downtime is given: "21.6 minutes", "4.4 hours", "21m 36s".
+_DURATION = re.compile(r"\d\s?(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b", re.IGNORECASE)
+# Words that make a figure in the same sentence one about a target: a budget, a downtime, a headroom.
+_ROOM = re.compile(r"budget|downtime|headroom", re.IGNORECASE)
+# Nines: "three nines", "an extra nine".
+_NINES = re.compile(r"\bnines?\b", re.IGNORECASE)
 
 
-def without_sentences_naming(reasoning: str, target: float) -> str:
-    """The reasoning without each sentence that states ``target``, as written or to the 4 places its card
-    would show, as a percentage (99.95%) or as a fraction (0.9995)."""
-    targets = (target, round(target, 4))
+def without_sentences_about(reasoning: str, target: float) -> str:
+    """The reasoning without each sentence that says what holds only of ``target``: one stating it or its
+    error budget (1 − target), as written or to the 4 places its card would show, as a percentage (99.95%,
+    0.05%), a fraction (0.9995) or a bare percentage (99.95); one giving a figure for a budget, a downtime
+    or a headroom, or a length of time, as a downtime is given ("Error budget: 21.6 minutes/month"); and
+    one counting nines. Any of them would be untrue of a lower target."""
+    shown = round(target, 4)
+    figures = (target, shown, 1.0 - target, 1.0 - shown)
+
+    def about_it(sentence: str) -> bool:
+        numbers = [float(digits) for digits in _NUMBER.findall(sentence)]
+        return (
+            any(abs(read - figure) < 1e-9 for number in numbers for read in (number, number / 100) for figure in figures)
+            or (bool(numbers) and _ROOM.search(sentence) is not None)
+            or _DURATION.search(sentence) is not None
+            or _NINES.search(sentence) is not None
+        )
+
     parts = _SENTENCE_BREAK.split(reasoning.strip())
     kept: list[str] = []
     for i in range(0, len(parts), 2):  # sentence, then the space after it
         sentence = parts[i]
-        named = any(
-            abs((float(digits) / 100 if percent else float(digits)) - stated) < 1e-9
-            for digits, percent in _NUMBER.findall(sentence) for stated in targets
-        )
-        if sentence and not named:
+        if sentence and not about_it(sentence):
             kept.extend([sentence, parts[i + 1] if i + 1 < len(parts) else ""])
     return "".join(kept).strip()
 

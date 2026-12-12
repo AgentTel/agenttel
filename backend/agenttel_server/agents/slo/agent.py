@@ -1215,7 +1215,7 @@ class SloAgent(BaseAgent):
         the agent's steps, over a cap that isn't the most its sample supports, or over a tier's ceiling
         that is at or under what the sample supports. One on a baseline error rate is held to the
         tier's ceiling and the normal availability, as the heuristics' is (``sample.held_to_the_baseline``):
-        lowered to that, or the heuristics' in its place where every sentence of its reasoning names the
+        lowered to that, or the heuristics' in its place where every sentence of its reasoning is about the
         target it had. With no heuristics' proposal for that operation there's none, and the next look is
         the heuristics' too. What's kept of the LLM's is marked as its (``_BY_MODEL``), for
         ``_with_agent_target``."""

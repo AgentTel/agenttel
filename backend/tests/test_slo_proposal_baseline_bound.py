@@ -9,9 +9,10 @@ achieves 99.98%, so a person could accept a target the operation's own normal sp
     model's availability target, baseline error rate known (the SDK's, or the SLI's after a day)
         ├─ at most min(tier ceiling, normal availability) ──▶ the model's, as it wrote it
         └─ over it ──▶ lowered to it, to 4 places rounded down (``sample.baseline_bound``)
-              ├─ its reasoning kept, less any sentence naming the target it no longer proposes
+              ├─ its reasoning kept, less any sentence about the target it no longer proposes:
+              │    stating it or its budget, a budget, downtime or headroom figure, or nines
               ├─ headroom from the normal; its industry comparison, about the old target, goes
-              └─ every sentence names it ──▶ the heuristics' proposal, in their words, instead
+              └─ every sentence is about it ──▶ the heuristics' proposal, in their words, instead
     no baseline: the sample's rules (test_slo_proposal_sample_bound.py); latency: unchanged
 """
 
@@ -143,6 +144,43 @@ async def test_with_every_sentence_about_the_old_target_the_heuristics_card_take
     assert proposal["target"] == 0.999
     assert proposal["reasoning"].startswith("Availability SLO based on normal error rate 0.02%")
     assert "99.95" not in proposal["reasoning"] and "0.9995" not in proposal["reasoning"]
+
+
+@pytest.mark.parametrize("about_the_old_target", [
+    "Propose a target of 99.95 for this route.",  # the target as a bare percentage
+    "That is a 0.05% error budget.",  # its error budget
+    "That allows 0.05% of requests to fail.",
+    "Error budget: 21.6 minutes/month.",  # a downtime, as the prompt's example gives one
+    "That is about 22 minutes a month.",
+    "That allows about 4.4 hours of downtime a year.",
+    "Allowed downtime is 21m 36s a month.",
+    "It leaves 6% headroom.",  # a headroom
+    "At the normal rate it leaves 60% of the budget.",  # what's left of its budget
+    "Three and a half nines suit a checkout.",  # nines
+])
+def test_a_lowered_target_keeps_no_sentence_about_the_old_one(about_the_old_target):
+    """What a sentence says of the old target's budget, downtime, headroom or nines is untrue of the
+    target the card proposes: it goes too, not only a sentence stating the old target."""
+    reasoning = f"Normal availability is 99.98%. {about_the_old_target} Variance is low across the week."
+
+    held = sample.held_to_the_baseline(_models(0.9995, reasoning), _operation())
+
+    assert held is not None and held["target"] == 0.999
+    assert held["reasoning"] == "Normal availability is 99.98%. Variance is low across the week."
+
+
+async def test_a_lowered_target_in_the_prompts_own_shape_keeps_only_what_is_still_true(monkeypatch):
+    """The analysis prompt's example reasoning, for 99.95% on an operation at 99.98%: the target, its
+    headroom and its budget's minutes go, and what the operation does stays."""
+    reasoning = (
+        "Checkout with 0.02% error rate. Baseline availability is 99.98%. Setting target at 99.95% gives "
+        "0.03% headroom. Error budget: 21.6 minutes/month."
+    )
+    proposal = _availability(await _proposals(monkeypatch, _models(0.9995, reasoning)))
+
+    assert proposal["target"] == 0.999
+    assert proposal["reasoning"].startswith("Checkout with 0.02% error rate. Baseline availability is 99.98%.")
+    assert "21.6" not in proposal["reasoning"] and "headroom" not in proposal["reasoning"]
 
 
 async def test_latency_and_what_isnt_a_target_are_left_as_they_were(monkeypatch):
