@@ -35,7 +35,8 @@ It publishes five ports, all on `127.0.0.1`: 3000 (web app), 4318 (ingest), 8000
 The backup service writes a `pg_dump` of the database to `./backups` in your clone: the first once
 AgentTel has set up its database schema, then about once a day. The folder and each dump can be read
 only by their owner. It deletes dumps older than 7 days, and keeps the newest whatever its age.
-`docker compose logs postgres-backup` shows each backup and any that failed.
+`docker compose logs postgres-backup` shows each backup and any that failed. To take one now or
+restore one, see [Back up, restore, upgrade](#back-up-restore-upgrade).
 
 **2. Sign in.** The first start creates an `admin` account and prints its generated password once:
 
@@ -43,9 +44,11 @@ only by their owner. It deletes dumps older than 7 days, and keeps the newest wh
 docker compose logs backend | grep -A6 "created the admin account"
 ```
 
-Open http://localhost:3000 and sign in as `admin`. Lost the password?
-`docker compose exec backend agenttel reset-password admin` prints a new one. To choose it yourself,
-set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to `docker-compose.yml` before the first start.
+Open http://localhost:3000 and sign in as `admin`. That log can keep the password until the backend
+container is recreated, so change it once you're in: the key icon next to **Sign out**. Lost the
+password? `docker compose exec backend agenttel reset-password admin` prints a new one. To choose it
+yourself, set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to `docker-compose.yml` before the
+first start.
 Sign-up is off: add teammates under **Settings → Team**.
 
 **3. Review the proposals.** The SLO agent proposes an availability SLO for a demo operation once its
@@ -73,8 +76,10 @@ data. With `--rmi local` added, it also removes the images it built: the backend
 the web app, the traffic generator and PostgreSQL. The images it pulled, such as Redis and ClickHouse,
 stay, since other projects may use them.
 
-**`down` leaves the database dumps in `./backups`.** A dump holds the JWT secret and the ClickHouse
-ingest and reader passwords ([SECURITY.md](SECURITY.md#store-passwords)), so delete them by hand:
+**`down` leaves the database dumps in `./backups`.** A dump holds the ClickHouse ingest and reader
+passwords, your notification channels' secrets in clear, the saved LLM key, and the JWT secret that
+decrypts it unless you set `JWT_SECRET_KEY` yourself ([SECURITY.md](SECURITY.md#store-passwords)),
+so delete them by hand:
 
 ```bash
 find backups -name 'agenttel-*.sql.gz*' -delete
@@ -161,13 +166,59 @@ AgentTel sends no usage data. While it runs, its backend connects out only where
 LLM provider, your notification channels, MCP servers if you turn those on, and AWS Secrets Manager
 if you give a setting as a secret's ARN ([SECURITY.md](SECURITY.md#secrets)). Your data stays in
 the stack you run: spans, logs and metrics in ClickHouse, the default telemetry store, and SLOs,
-decisions, settings and the audit log in PostgreSQL, for as long as your retention settings say:
-[what retention does](ROADMAP.md#retention-on-your-own-install).
+decisions, settings and the audit log in PostgreSQL. Your retention settings decide how long
+telemetry, the audit log and notification history stay:
+[what retention does](ROADMAP.md#retention-on-your-own-install). Services, operations, SLOs,
+decisions, agent memory and user accounts stay until you remove the volumes.
+
+AgentTel stores span attributes and log text without redacting them, and anyone signed in, a viewer
+too, can read span attributes in **Traces**, including any `Authorization` header or token in a URL
+that your instrumentation records. To keep those out, remove or mask them before they reach
+AgentTel, for example with the OpenTelemetry Collector's attributes or redaction processor:
+[handling sensitive data](https://opentelemetry.io/docs/security/handling-sensitive-data/).
 
 On a fresh install on a Mac with Docker Desktop, the stack used about 750 MiB of memory 10 minutes
 after the demo traffic stopped, which had run for 50 minutes. That's the sum of `docker stats` for
 every running service except the backup service. With the demo traffic running, the whole stack used
 about 870 MiB 2 minutes after it was healthy and about 730 MiB 8 minutes later.
+
+## Back up, restore, upgrade
+
+To back up now, outside the daily schedule:
+
+```bash
+docker compose exec -T postgres-backup /usr/local/bin/backup.sh
+```
+
+To restore a dump, stop the services that write to the database, load the dump, then recreate the
+services: the backend and ingest read their secrets from the database when they start, and the demo
+traffic generator reads its ingest key only at start. Leave out `--profile demo` if you don't run
+the demo traffic.
+
+```bash
+docker compose stop backend ingest
+gunzip -c backups/agenttel-YYYYMMDD-HHMMSS.sql.gz |
+  docker compose exec -T postgres psql -U agenttel -d agenttel
+docker compose --profile demo up -d --force-recreate
+```
+
+Everything in PostgreSQL comes from the dump, accounts, ingest keys and the JWT secret included, so
+a new install's own admin password stops working and the dump's accounts sign in instead.
+Telemetry in ClickHouse isn't in any backup: restored into a new install, SLO budgets start over
+from that install's first data.
+
+To upgrade, back up, note the commit you're on, then pull and rebuild:
+
+```bash
+docker compose exec -T postgres-backup /usr/local/bin/backup.sh
+git rev-parse HEAD
+git pull
+docker compose --profile demo up -d --build
+```
+
+The backend updates both databases' schemas when it starts. To go back, `git checkout` the commit
+you noted and restore the dump you took before upgrading, as above, adding `--build` to the last
+command.
 
 ## Known limits
 
@@ -185,6 +236,13 @@ about 870 MiB 2 minutes after it was healthy and about 730 MiB 8 minutes later.
 - **Freezes are advisory.** A freeze is a recorded decision. It doesn't stop a deploy, because
   AgentTel has no CI/CD integration.
 - **A service can't be deleted yet.**
+- **Sign-in is basic.** There's no SSO, MFA or lockout after failed sign-ins. A login token stays
+  valid for its 60 minutes even after signing out or a password change. API keys work until
+  deleted, and ingest keys until revoked. Deactivating a user cuts off their sign-ins and API keys
+  at once.
+- **Point uptime checks at `/health/ready`, not `/health`.** `/health/ready` answers 503 when
+  PostgreSQL is down, while `/health`, which Docker's health check uses, still answers 200. Neither
+  checks ClickHouse.
 - **Logs are stored but can't be searched.** There are no host or container metrics.
 - **Images are built on your machine,** from your clone, and we haven't timed a first build.
 

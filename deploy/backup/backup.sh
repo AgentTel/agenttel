@@ -18,12 +18,14 @@
 # isn't kept either (the backend creates them on its first start), and
 # --if-due doesn't count one that an older release kept.
 #
-# Restore (from host):
-#   gunzip -c ./backups/agenttel-YYYYMMDD-HHMMSS.sql.gz | \
-#     docker exec -i agenttel-postgres-1 psql -U agenttel -d agenttel
+# Restore (from the clone, with the backend and ingest stopped; README.md's
+# "Back up, restore, upgrade" has every step):
+#   gunzip -c backups/agenttel-YYYYMMDD-HHMMSS.sql.gz | \
+#     docker compose exec -T postgres psql -U agenttel -d agenttel
 #
-# (Note: restore against a live DB requires SET agenttel.allow_destructive='on'
-# at the start of the dump if it contains DROPs.)
+# The dump drops the drop guard's event trigger before its tables and creates
+# it again at the end (deploy/postgres-init/10-block-destructive-ddl.sql), so a
+# restore needs no agenttel.allow_destructive.
 
 set -eu
 # busybox ash and bash both support pipefail: a failing pg_dump fails the pipe.

@@ -79,6 +79,11 @@ AgentTel is pre-1.0, so settings and APIs can change.
   the raw spans.
 - **A failed request that's fast counts as fast** in a latency SLO, so a fail-fast outage can improve
   latency. Keep an availability SLO alongside it.
+- **Fast burns can page late at low traffic.** A page needs at least 5 bad requests in its long
+  window and 2 in its short one. In simulated 15x burns on a 99.9% SLO at 10 to 30 requests a
+  minute, half the pages came within about an hour, as they would without those floors. On a 99.99%
+  SLO, half took over 2.5 hours at 30 requests a minute and over 5 hours at 10; at 100 a minute,
+  about an hour.
 - **Sampled spans can clear the low-traffic floors.** Sampling weights count as requests, so one slow
   span at 1% sampling can fire an alert.
 - **An operation that serves nothing counts every span.** A budget counts an operation's SERVER and
@@ -100,7 +105,8 @@ AgentTel is pre-1.0, so settings and APIs can change.
 
 - **Images are built on your machine,** from your clone (`up --build`), and we haven't timed a first
   build or measured its memory. Our timing for the first proposal starts after the images are built:
-  on a laptop with Docker Desktop, the demo's first proposals came about 3 minutes after `up`.
+  on a laptop with Docker Desktop, the demo's first proposal came five and a half minutes after its
+  traffic started, and 8 minutes after the backend was ready.
 - **Ports are bound to `127.0.0.1`, with no TLS.** The stack publishes 3000, 4318, 8000, 5433 and 6380,
   and `up` fails if another program holds one. To reach AgentTel from another machine, change the port
   mappings and put your own TLS in front.

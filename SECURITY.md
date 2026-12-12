@@ -36,9 +36,12 @@ Settings. Installs upgrading from a version that used a placeholder secret
 are migrated automatically: the key is decrypted with the old placeholder and
 re-encrypted with the new secret.
 
-Anyone who can read the database can read the generated JWT secret, so treat
-database access and backups as sensitive. To keep the secret outside the
-database, set `JWT_SECRET_KEY` yourself (for example `openssl rand -hex 32`).
+Anyone who can read the database, or a dump of it, can read the generated JWT
+secret and with it decrypt the saved LLM key, so treat database access and
+backups as sensitive. To keep the secret outside the database, set
+`JWT_SECRET_KEY` yourself in `.env` (for example `openssl rand -hex 32`).
+Notification channel secrets are stored unencrypted: Slack webhook URLs,
+webhook headers and signing secrets, and an email channel's SMTP password.
 
 **AWS Secrets Manager.** `JWT_SECRET_KEY` and `LLM_API_KEY` can be a Secrets
 Manager ARN (`arn:aws:secretsmanager:…`), and so can `DATABASE_URL`,
@@ -93,9 +96,11 @@ host. `docker compose down -v` leaves them there, so delete them by hand when
 you want them gone. A `pg_dump` backup holds no store password, so it restores into any
 install through `docker compose exec -T postgres psql`, and that install keeps
 its own passwords. Anything connecting to Postgres over the network needs the
-password of the install it connects to. A dump does hold the JWT secret, and the
-passwords of the ClickHouse ingest and reader users, so keep it as carefully as
-the database. A copied Postgres volume is different: it keeps the password it was
+password of the install it connects to. A dump does hold the passwords of the
+ClickHouse ingest and reader users, notification channel secrets, and the
+generated JWT secret, which decrypts the saved LLM key, so keep it as carefully
+as the database. [README.md](README.md#back-up-restore-upgrade) has the steps to
+restore one. A copied Postgres volume is different: it keeps the password it was
 made with, and without its password file `secrets-init` falls back to the old
 default and the backend can't log in. Keep the password somewhere safe if you
 copy volumes, and set `POSTGRES_PASSWORD` to it on the new machine.
