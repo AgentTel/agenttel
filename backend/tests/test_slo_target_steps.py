@@ -346,7 +346,7 @@ async def test_an_llms_target_off_the_steps_gives_way_to_the_heuristics(
 @pytest.mark.parametrize(("requests", "failed", "llm_target", "target"), [
     (4_000, 0, 0.995, 0.995),
     (100_000, 1_600, 0.98, 0.98),
-    (4_000, 0, 0.99355, 0.9936),  # to 4 places, as every card shows a target
+    (4_000, 0, 0.99555, 0.9956),  # to 4 places, as every card shows a target
 ])
 async def test_an_llms_target_on_the_steps_is_its_own(monkeypatch, requests, failed, llm_target, target):
     _answering(monkeypatch, _llm_availability(llm_target))

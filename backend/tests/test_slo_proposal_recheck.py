@@ -715,7 +715,9 @@ async def test_a_models_availability_target_over_todays_bound_is_not_held(
     ({"baseline_error_rate": 0.0042}, 0.996, False),  # over the normal of 99.58%
     ({"baseline_error_rate": 0.003}, 0.995, False),  # over 99.4%, which leaves half the budget at 0.3%
     ({"baseline_error_rate": 0.003}, 0.994, True),
-    ({"baseline_error_rate": 0.003}, 0.991, True),
+    ({"baseline_error_rate": 0.003}, 0.991, True),  # at the floor: 99.1% allows 3 x 0.3%
+    ({"baseline_error_rate": 0.003}, 0.9909, False),  # under it
+    ({"sli_requests": 10_000, "sli_errors": 0}, 0.99, False),  # under the standard tier's 99.5%, the floor here
     ({"sli_requests": 10_000, "sli_errors": 0}, 0.999, True),  # a sample that supports more, on the steps
     ({"sli_requests": 10_000, "sli_errors": 20}, 0.998, False),  # a sample that now supports less
     ({"sli_requests": 10_000, "sli_errors": 0}, 0.9871, False),  # off the agent's steps
@@ -780,3 +782,24 @@ async def test_the_hold_lets_go_once_the_agents_own_moves_over_five_percent(
     else:
         assert (after.proposed_target, after.previous_target, after.agent_target) == (own, 0.992, None)
         assert MODEL_SAID not in after.reasoning
+
+
+async def test_a_held_target_under_todays_floor_gives_way(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """The model's 99.1% stands at 0.3%: it allows 3 times the rate, the floor here, under the standard
+    tier's 99.5%. The rate falls to 0.29%: the agent's own moves from 99.4% to 99.42%, less than 5% of its
+    budget, but 3 times the rate is now allowed by 99.13%, over the card's 99.1%, which a new card's floor
+    no longer lets stand. The card takes the agent's own."""
+    card = await _models_card(
+        heuristic_slo_agent, monkeypatch, memory_telemetry_store, _models_availability(0.991), error_rate=0.003,
+    )
+    assert (card.proposed_target, card.agent_target) == (0.991, 0.994)
+
+    await storage.record_metrics(SERVICE, OPERATION, {"error_rate": 0.0029, "baseline_error_rate": 0.0029})
+    _hours_pass(monkeypatch, 1)
+    await _cycle(heuristic_slo_agent)
+
+    own = heuristic_availability_target(0.0029, 0.0029, 0.0, "standard")[0]
+    assert own == 0.9942 and not target_moved(SloType.AVAILABILITY, 0.994, own)
+    moved = await _card()
+    assert (moved.proposed_target, moved.previous_target, moved.agent_target) == (own, 0.991, None)
+    assert MODEL_SAID not in moved.reasoning

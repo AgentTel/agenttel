@@ -5,21 +5,27 @@ budget at the operation's normal error rate, never over its tier's ceiling (99.9
 standard, 99% background: ``benchmarks.half_budget_target``), and a target resting on a sample already
 holds a model to the same ceiling (``sample.stands_on_the_steps``). On a baseline nothing held the model
 but 99.99%: 99.95% stood on a standard-tier operation, and 99.99% on one that normally achieves 99.98%,
-so a person could accept a target the operation's own normal spends the budget of.
+so a person could accept a target the operation's own normal spends the budget of. Nor did anything
+hold it from below: a 50% target, or 95% on a critical-tier operation, stood, and would never burn.
 
     model's availability target, baseline error rate known (the SDK's, or the SLI's after a day)
+        ├─ under the floor: the tier's lowest typical target, or where it's lower, the target that
+        │    allows 3 times the normal error rate (two thirds of the budget left) ──▶ the heuristics'
+        │    proposal, in their words, instead (``agent._model_floor``)
         ├─ at most min(tier ceiling, the target leaving half the budget) ──▶ the model's, as it wrote it
         └─ over it ──▶ lowered to it (``sample.baseline_bound``)
               ├─ its reasoning kept, less any sentence about the target it no longer proposes:
               │    stating it or its budget, a budget, downtime or headroom figure, or nines
               ├─ headroom from the normal; its industry comparison, about the old target, goes
               └─ every sentence is about it ──▶ the heuristics' proposal, in their words, instead
-    no baseline: the sample's rules (test_slo_proposal_sample_bound.py); latency: unchanged
+    no baseline: the sample's rules (test_slo_proposal_sample_bound.py), and the floor from the sample's
+    95% upper bound; latency: unchanged
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -256,3 +262,59 @@ async def test_at_0_3_percent_with_every_sentence_about_the_old_target_the_agent
     assert proposal["target"] == 0.994
     assert proposal["reasoning"].startswith("Availability SLO based on normal error rate 0.30%")
     assert "agent_target" not in proposal  # the agent's own card
+
+
+@pytest.mark.parametrize(("tier", "error_rate", "models", "own"), [
+    ("standard", 0.003, 0.5, 0.994),  # under anything an SLO accepts
+    ("critical", 0.003, 0.95, 0.994),  # under 99.1%, which allows 3 x 0.3%, under the tier's 99.9%
+    ("critical", 0.0002, 0.95, 0.9996),  # under the critical tier's lowest typical target, 99.9%
+    ("standard", 0.003, 0.9909, 0.994),  # just under 99.1%
+    ("background", 0.0002, 0.949, 0.99),  # under the background tier's 95%
+])
+async def test_a_models_target_under_the_floor_gives_the_agents_own_proposal(
+    monkeypatch, caplog, tier, error_rate, models, own,
+):
+    """Looser than the tier's range and than any target the agent would suggest for that rate, it would
+    seldom spend its budget, and so never hold deploys: the agent's own proposal, its target and its
+    words, is made instead, and the log says so as for any model target that can't stand."""
+    caplog.set_level(logging.INFO, logger="agenttel_server.agents.slo.agent")
+    proposal = _availability(await _proposals(
+        monkeypatch, _models(models), tier=tier, baseline_error_rate=error_rate,
+    ))
+
+    assert proposal["target"] == own
+    assert proposal["reasoning"].startswith(f"Availability SLO based on normal error rate {error_rate:.2%}")
+    assert MODEL_SAID not in proposal["reasoning"]
+    assert "agent_target" not in proposal
+    assert any("can't stand as the agent's rules hold it" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(("tier", "error_rate", "models"), [
+    ("standard", 0.003, 0.991),  # at the floor: 3 x 0.3% allowed, two thirds of the budget left
+    ("standard", 0.003, 0.992),
+    ("standard", 0.003, 0.994),  # at the bound
+    ("critical", 0.0002, 0.999),  # at the critical tier's lowest typical target
+    ("background", 0.0002, 0.95),
+])
+async def test_a_models_target_between_the_floor_and_the_bound_is_the_models(monkeypatch, tier, error_rate, models):
+    proposal = _availability(await _proposals(
+        monkeypatch, _models(models), tier=tier, baseline_error_rate=error_rate,
+    ))
+
+    assert proposal["target"] == models
+    assert proposal["reasoning"].startswith(MODEL_SAID)
+
+
+def test_on_a_sample_a_models_target_under_the_floor_gives_the_agents_own():
+    """No baseline, 10,000 requests with none failed, critical tier: at most 0.0451% fail, at 95%. The
+    floor is 99.86%, which allows 3 times that, and the agent's own leaves half the budget at it: 99.9%.
+    The model's 95%, on the agent's steps and under what the sample supports, stood."""
+    entry = {
+        **_operation(tier="critical", baseline_error_rate=None), "sli_requests": 10_000, "sli_errors": 0,
+        "sli_error_rate": 0.0, "missing_types": ["availability"],
+    }
+    [proposal] = SloAgent()._on_the_steps([_models(0.95)], [entry])
+
+    assert proposal["target"] == 0.999
+    assert proposal["reasoning"].startswith("Availability SLO based on 0 failed of 10,000 requests")
+    assert "by_model" not in proposal
