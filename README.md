@@ -184,6 +184,8 @@ about 870 MiB 2 minutes after it was healthy and about 730 MiB 8 minutes later.
 
 ## Back up, restore, upgrade
 
+Leave out `--profile demo` in the commands below if you don't run the demo traffic.
+
 To back up now, outside the daily schedule:
 
 ```bash
@@ -192,8 +194,7 @@ docker compose exec -T postgres-backup /usr/local/bin/backup.sh
 
 To restore a dump, stop the services that write to the database, load the dump, then recreate the
 services: the backend and ingest read their secrets from the database when they start, and the demo
-traffic generator reads its ingest key only at start. Leave out `--profile demo` if you don't run
-the demo traffic.
+traffic generator reads its ingest key only at start.
 
 ```bash
 docker compose stop backend ingest
