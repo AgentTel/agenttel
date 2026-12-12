@@ -7,6 +7,26 @@ export interface AgentMarkdownProps {
   className?: string
 }
 
+// The model writes this markdown, and an image in it can point anywhere. An <img> would have the viewer's browser
+// fetch that address as soon as the text shows, and the address can carry what the model read. So an image is
+// never loaded: it reads as text naming its alt and the server it's on.
+function imageNotShown(src: string | undefined, alt: string | undefined): string {
+  const label = alt?.trim() ? `Image not shown: ${alt.trim()}` : 'Image not shown'
+  const host = hostname(src)
+  return host ? `${label} (${host})` : label
+}
+
+// The server an image's address names, or '' for one that names none: a data: URI, a relative address or one that
+// doesn't parse. react-markdown has already emptied any address whose scheme isn't http(s), irc(s), mailto or xmpp.
+function hostname(src: string | undefined): string {
+  if (!src) return ''
+  try {
+    return new URL(src).hostname
+  } catch {
+    return ''
+  }
+}
+
 const components: Components = {
   p: ({ children }) => <p className="text-sm text-surface-700 mb-2 last:mb-0">{children}</p>,
   strong: ({ children }) => <strong className="font-semibold text-surface-900">{children}</strong>,
@@ -23,6 +43,7 @@ const components: Components = {
   a: ({ href, children }) => (
     <a href={href} className="text-primary-600 hover:text-primary-700 underline" target="_blank" rel="noopener noreferrer">{children}</a>
   ),
+  img: ({ src, alt }) => <span className="text-text-3">{imageNotShown(src, alt)}</span>,
   h1: ({ children }) => <h1 className="text-base font-semibold text-surface-900 mb-2">{children}</h1>,
   h2: ({ children }) => <h2 className="text-sm font-semibold text-surface-900 mb-1.5">{children}</h2>,
   h3: ({ children }) => <h3 className="text-sm font-medium text-surface-800 mb-1">{children}</h3>,
