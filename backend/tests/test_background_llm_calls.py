@@ -536,3 +536,24 @@ async def test_an_all_green_cycle_keeps_no_answer(model, clock, memory_telemetry
     assert model.calls == 1
     assert MODEL_SAID in reasoned[0]
     assert MODEL_SAID not in reasoned[1]
+
+
+@pytest.mark.parametrize("stop", ["switched off", "record-only", "token budget spent"])
+async def test_what_stops_a_call_stops_the_last_answer(stop, model, clock, memory_telemetry_store, monkeypatch):
+    """The cycle after an ask, with the same decisions, gives the rules' answer once the agent may not ask:
+    as it would with no answer kept."""
+    agent, slo = _agent(), await _slo()
+    reasoned = _reasoned(agent)
+    await _cycles(agent, clock, slo, [0.40])
+    assert MODEL_SAID in reasoned[-1]
+
+    if stop == "switched off":
+        monkeypatch.setattr(settings, "llm_background_agents_enabled", False)
+    elif stop == "record-only":
+        agent.config = AgentConfig(policy="record-only")
+    else:
+        _spend_the_days_budget()
+    await _cycles(agent, clock, slo, [0.4003])
+
+    assert model.calls == 1
+    assert MODEL_SAID not in reasoned[-1]

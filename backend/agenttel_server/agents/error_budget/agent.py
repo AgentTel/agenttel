@@ -112,7 +112,8 @@ BUDGET_MAX_AGE = timedelta(minutes=5)
 # asked: the services shown it, or for one of them its zone, a freeze starting or ending, whether a
 # freeze needs asking for or can be lifted, or its budget, by a point or more. Otherwise, once an hour.
 # In between, its last answer is about the same decisions and stands, opening with each service's budget
-# as it is now; with none to keep (the call failed, or its reply couldn't be read), the rules' answer.
+# as it is now; with none to keep (the call failed, or its reply couldn't be read), the rules' answer. A
+# cycle that may not ask (no key, switched off, record-only, its token budget spent) keeps no answer either.
 ASK_LLM_AGAIN_AFTER = timedelta(hours=1)
 ASK_LLM_ON_BUDGET_MOVE = 0.01  # of the budget: one percentage point
 
@@ -733,28 +734,35 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         }
 
         analysis = heuristic_result
-        if needs_llm and self._llm_due(asking):
+        if needs_llm:
+            # What stops a call (no key, switched off, record-only, its token budget) stops the last answer too:
+            # the rules answer, as they would with none kept.
             try:
                 llm = get_provider_for_scope("background")
-                response = await llm.analyze(
-                    system_prompt=ERROR_BUDGET_SYSTEM,
-                    data=enriched_data,
-                    question=BUDGET_ANALYSIS_PROMPT,
-                )
-            except LLMDisabledError as e:  # nothing was asked: no key, switched off, record-only, budget or pause
-                log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
-            except Exception as e:  # asked, with no answer to use: not again until something changes
-                self._asked_llm(_Asked(asking, None, openings))
+            except Exception as e:
                 log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
             else:
-                validated = parse_and_validate(response.content, ErrorBudgetReasonResponse)
-                self._asked_llm(_Asked(asking, validated, openings))
-                if validated:
-                    analysis = _budgets_decide(heuristic_result, validated)
-        elif needs_llm:
-            kept = self._asked_llm_by_tenant[get_tenant_id()].kept_answer(openings)
-            if kept is not None:
-                analysis = _budgets_decide(heuristic_result, kept)
+                if self._llm_due(asking):
+                    try:
+                        response = await llm.analyze(
+                            system_prompt=ERROR_BUDGET_SYSTEM,
+                            data=enriched_data,
+                            question=BUDGET_ANALYSIS_PROMPT,
+                        )
+                    except LLMDisabledError as e:  # nothing was asked: the pause after failed calls
+                        log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
+                    except Exception as e:  # asked, with no answer to use: not again until something changes
+                        self._asked_llm(_Asked(asking, None, openings))
+                        log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
+                    else:
+                        validated = parse_and_validate(response.content, ErrorBudgetReasonResponse)
+                        self._asked_llm(_Asked(asking, validated, openings))
+                        if validated:
+                            analysis = _budgets_decide(heuristic_result, validated)
+                else:
+                    kept = self._asked_llm_by_tenant[get_tenant_id()].kept_answer(openings)
+                    if kept is not None:
+                        analysis = _budgets_decide(heuristic_result, kept)
 
         analysis["active_freezes"] = active_freezes
         analysis["sli_sets"] = observations.get("sli_sets", {})
