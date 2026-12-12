@@ -318,3 +318,27 @@ def test_on_a_sample_a_models_target_under_the_floor_gives_the_agents_own():
     assert proposal["target"] == 0.999
     assert proposal["reasoning"].startswith("Availability SLO based on 0 failed of 10,000 requests")
     assert "by_model" not in proposal
+
+
+@pytest.mark.parametrize(("models", "made"), [
+    (0.993, 0.993),  # under 99.4%, which allows 3 times the measured 0.2%: over the floor all the same
+    (0.992, 0.992),
+    (0.9919, 0.9919),  # at the floor
+    (0.991, 0.9946),  # under it: the agent's own
+])
+async def test_on_a_sample_the_floor_reads_the_upper_bound_not_the_measured_rate(monkeypatch, models, made):
+    """No baseline, 100 failed of 50,000 requests, standard tier: 0.2% measured, at most 0.2674% at 95%.
+    The floor is read from the rate the agent's own target rests on, the bound: 99.19%, which allows 3
+    times it (99.198%, rounded down onto the steps). The agent's own leaves half the budget at it, 99.46%."""
+    proposal = _availability(await _proposals(
+        monkeypatch, _models(models), baseline_error_rate=None, error_rate=0.002,
+        sli_requests=50_000, sli_errors=100, sli_error_rate=0.002,
+    ))
+
+    assert proposal["target"] == made
+    if made == models:
+        assert proposal["reasoning"].startswith(MODEL_SAID)
+        assert proposal["agent_target"] == 0.9946
+    else:
+        assert proposal["reasoning"].startswith("Availability SLO based on 100 failed of 50,000 requests")
+        assert "agent_target" not in proposal
