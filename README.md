@@ -199,9 +199,11 @@ traffic generator reads its ingest key only at start.
 ```bash
 docker compose stop backend ingest
 gunzip -c backups/agenttel-YYYYMMDD-HHMMSS.sql.gz |
-  docker compose exec -T postgres psql -U agenttel -d agenttel
+  docker compose exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U agenttel -d agenttel
 docker compose --profile demo up -d --force-recreate
 ```
+
+If `psql` exits non-zero, nothing was restored: the database is as it was.
 
 Everything in PostgreSQL comes from the dump, accounts, ingest keys and the JWT secret included, so
 a new install's own admin password stops working and the dump's accounts sign in instead.

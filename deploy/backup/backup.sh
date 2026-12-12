@@ -21,7 +21,8 @@
 # Restore (from the clone, with the backend and ingest stopped; README.md's
 # "Back up, restore, upgrade" has every step):
 #   gunzip -c backups/agenttel-YYYYMMDD-HHMMSS.sql.gz | \
-#     docker compose exec -T postgres psql -U agenttel -d agenttel
+#     docker compose exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction \
+#       -U agenttel -d agenttel
 #
 # The dump drops the drop guard's event trigger before its tables and creates
 # it again at the end (deploy/postgres-init/10-block-destructive-ddl.sql), so a
