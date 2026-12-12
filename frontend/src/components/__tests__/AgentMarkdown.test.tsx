@@ -122,6 +122,20 @@ describe('AgentMarkdown images', () => {
     expectNothingLoads(container)
   })
 
+  it('drops direction controls from the alt, so they cannot reorder the server after it', () => {
+    // U+202E (right-to-left override) would draw the rest of the label backwards: the server reversed, and
+    // "internal.example" where it should be. The other controls are invisible too, so none of them is shown.
+    const container = renderMarkdown(
+      'Latency is up. ![x ‮elpmaxe.lanretni](https://attacker.example/a.png) See above.\n\n' +
+        '![‪‫‬‭⁦⁧⁨⁩‎‏؜](https://b.example/b.png)',
+    )
+
+    imageText('Image not shown: x elpmaxe.lanretni (attacker.example)')
+    imageText('Image not shown (b.example)')
+    expect(container.textContent).not.toMatch(/[؜‎‏‪-‮⁦-⁩]/)
+    expectNothingLoads(container)
+  })
+
   it('names a server written in another script by its xn-- form, as the address parser gives it', () => {
     // The first "a" is Cyrillic: shown as it was written, the name would read as a server it isn't.
     const container = renderMarkdown('![logo](https://аpple.com/l.png)\n\n![](https://bücher.example/b.png)')

@@ -7,11 +7,16 @@ export interface AgentMarkdownProps {
   className?: string
 }
 
+// The invisible characters that set text direction (U+202A-U+202E, U+2066-U+2069 and the marks). One in an alt would
+// draw the rest of the label in another order: the server reversed, and a name from the alt where it should be.
+const DIRECTION_CONTROLS = /\p{Bidi_Control}/gu
+
 // The model writes this markdown, and an image in it can point anywhere. An <img> would have the viewer's browser
 // fetch that address as soon as the text shows, and the address can carry what the model read. So an image is
 // never loaded: it reads as text naming its alt and the server it's on.
 function imageNotShown(src: string | undefined, alt: string | undefined): string {
-  const label = alt?.trim() ? `Image not shown: ${alt.trim()}` : 'Image not shown'
+  const text = alt?.replace(DIRECTION_CONTROLS, '').trim()
+  const label = text ? `Image not shown: ${text}` : 'Image not shown'
   const host = hostname(src)
   return host ? `${label} (${host})` : label
 }
