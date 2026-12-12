@@ -357,9 +357,10 @@ class SloProposal(BaseModel):
     target_edited: bool = False
     # A target the model proposed: the agent's own target for the same operation and type on the data
     # the card was made from, as its re-check works one out. The re-check keeps the model's target, and
-    # its reasoning, until the agent's own on today's data moves more than 5 % from this (``target_moved``):
-    # until the data move. None on the agent's own cards, and once a re-check gives a card the agent's
-    # own target. Internal: the API doesn't serve it (``exclude``).
+    # its reasoning, while the agent's own on today's data hasn't moved more than 5 % from this
+    # (``target_moved``) and the rules a new card's target meets would leave the model's as it is: until
+    # the data move. None on the agent's own cards, and once a re-check gives a card the agent's own
+    # target. Internal: the proposals API doesn't serve it (``exclude``).
     agent_target: float | None = Field(default=None, exclude=True)
     # Who last changed its status, and when: a person's username (accept, snooze,
     # dismiss, restore), or AGENT_DECIDER when the agent did (the daily re-check

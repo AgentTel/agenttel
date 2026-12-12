@@ -11,9 +11,10 @@
         ├─ a target the agent worked out ──▶ today's: proposed_target, headroom_pct, reasoning;
         │    previous_target = the old target when it moved more than 5 %, else cleared
         ├─ a target the model proposed (``agent_target``, the agent's own when the card was made)
-        │    ├─ the agent's own hasn't moved more than 5 % ──▶ kept, with its reasoning: nothing in
+        │    ├─ the agent's own hasn't moved more than 5 %, and the rules a new card's target
+        │    │    meets still let it stand (``stands``) ──▶ kept, with its reasoning: nothing in
         │    │    the data is new, so only the evidence is refreshed
-        │    └─ it has: the data moved ──▶ today's, as above, and agent_target cleared
+        │    └─ otherwise the data moved ──▶ today's, as above, and agent_target cleared
         ├─ observed_baseline, data_hours, provisional (under 24 h), met_pct, risk
         ├─ the observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
@@ -136,6 +137,8 @@ def recheck_update(
     provisional: bool,
     now: datetime,
     window: SliBucket | None = None,
+    *,
+    stands: bool = True,
 ) -> dict[str, object]:
     """The fields a re-check sets on ``proposal`` (JSON-shaped, for the action's params).
 
@@ -147,14 +150,18 @@ def recheck_update(
 
     A target a person set is kept. So is one the model proposed while ``fresh``'s target, the agent's
     own today, hasn't moved more than 5 % (``target_moved``) from the agent's own when the card was made
-    (``agent_target``): with nothing new in the data, the agent's rules and the model's give two answers
-    to one question, and a card a person may be weighing doesn't swap one for the other. A kept
-    availability target the model proposed says what it leaves today, as the agent's own does. Once it
-    has moved, the data have, and the card takes ``fresh`` as any other does.
+    (``agent_target``), and the rules every new card's target meets would leave it as it is on today's
+    data (``stands``: ``SloAgent._still_stands``): with nothing new in the data, the agent's rules and
+    the model's give two answers to one question, and a card a person may be weighing doesn't swap one
+    for the other. A kept availability target says what it leaves today, as the agent's own does. Once
+    either has changed, the data have moved, and the card takes ``fresh`` as any other does.
     """
     slo_type = proposal.slo_type
     baseline = float(fresh["baseline"])  # type: ignore[arg-type]
-    held = proposal.agent_target is not None and not target_moved(slo_type, proposal.agent_target, float(fresh["target"]))  # type: ignore[arg-type]
+    held = (
+        proposal.agent_target is not None and stands
+        and not target_moved(slo_type, proposal.agent_target, float(fresh["target"]))  # type: ignore[arg-type]
+    )
     if proposal.target_edited or held:
         # A person chose this target, or the model did and the data haven't moved: keep it, and say how
         # it fares on today's data.
@@ -248,5 +255,5 @@ def apply_update(proposal: SloProposal, update: Mapping[str, object], now: datet
     """
     if not (proposal.status == "snoozed" and proposal.snoozed_until is not None and proposal.snoozed_until <= now):
         update = {key: value for key, value in update.items() if key not in STATUS_FIELDS}
-    # agent_target isn't in a dump (the API doesn't serve it): an update that says nothing of it keeps it.
+    # agent_target isn't in a dump (the proposals API doesn't serve it): an update that says nothing of it keeps it.
     return SloProposal.model_validate({**proposal.model_dump(), "agent_target": proposal.agent_target, **update})

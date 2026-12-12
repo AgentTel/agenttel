@@ -6,8 +6,8 @@ Create Date: 2026-12-12
 
 slo_proposals gains agent_target: for a proposal whose target the model proposed, the target the agent's
 own rules give the same operation and type on the data it was made from. The SLO agent's re-check keeps
-the model's target until the agent's own on the latest data moves more than 5% from it, rather than
-replacing it with nothing new in the data. Nullable and additive: the agent's own proposals have none,
+the model's target until the agent's own on the latest data moves more than 5% from it, or the rules a
+new card's target meets would change the model's, rather than replacing it with nothing new in the data. Nullable and additive: the agent's own proposals have none,
 and so does every proposal saved before this revision, as nothing recorded what the agent would have
 proposed then; those are re-checked as before. An older image ignores it. The storage bootstrap has the
 same ADD COLUMN IF NOT EXISTS for a database that doesn't run Alembic.

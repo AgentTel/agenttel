@@ -78,6 +78,7 @@ from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.agents.slo.sample import (
     MIN_AVAILABILITY_TARGET,
     availability_sample,
+    baseline_bound,
     bound_words,
     cap_provisional,
     cap_to_sample,
@@ -583,6 +584,37 @@ def _with_availability_note(
     return {**proposal, "reasoning": f"{without_verdict(str(proposal.get('reasoning', '')))} {note}".strip()}
 
 
+def _still_stands(
+    proposal: SloProposal,
+    entry: Mapping[str, object],
+    today: Mapping[str, object],
+    window: SliBucket | None,
+    history: list[Mapping[str, object]],
+    now: datetime,
+) -> bool:
+    """Whether the rules every new card's target meets leave ``proposal``'s as it is on today's data, as
+    they left the model's when its card was made: a threshold's cap and floor (``with_threshold_floor``,
+    which holds every threshold, new or re-checked); an availability target's bound on a baseline
+    (``sample.baseline_bound``), or on a sample its steps and what the sample supports
+    (``stands_on_the_steps``, ``supported_availability``). The re-check holds a target the model
+    proposed only while they do (``recheck.recheck_update``): where they'd change it, the data moved."""
+    target = proposal.proposed_target
+    if proposal.slo_type == SloType.LATENCY:
+        kept = with_threshold_floor(
+            {"type": SloType.LATENCY.value, "target": target, "baseline": today.get("baseline")},
+            window, history, now, proposal.latency_objective,
+            known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
+        )
+        return _optional_float(kept.get("target")) == target
+    bound = baseline_bound(entry)
+    supported = supported_availability(entry)
+    return (
+        stands_on_the_steps({"target": target}, entry)
+        and (bound is None or round(target, 4) <= bound)
+        and (supported is None or target <= supported)
+    )
+
+
 def share_fields(slo_type: SloType, target: float, window: SliBucket | None) -> dict[str, object]:
     """A proposal's observed share, and the window it read, as JSON-shaped fields."""
     share = observed_share(slo_type, target, window)
@@ -1063,8 +1095,9 @@ class SloAgent(BaseAgent):
         """A proposal the LLM made (``_on_the_steps`` marks it) with ``agent_target``: the agent's own
         target for the same operation and type on the same data, worked out as its re-check works one
         out (``_todays_own``, then the threshold floor). The re-check keeps the LLM's target, and its
-        reasoning, until that one moves (``recheck.recheck_update``). Without a target of the agent's own
-        for it there's none, and the agent's own proposals carry none."""
+        reasoning, until that one moves or a new card's rules would change the LLM's
+        (``recheck.recheck_update``). Without a target of the agent's own for it there's none, and the
+        agent's own proposals carry none."""
         if not proposal.get(_BY_MODEL):
             return proposal
         proposal = {key: value for key, value in proposal.items() if key != _BY_MODEL}
@@ -1711,13 +1744,17 @@ class SloAgent(BaseAgent):
                 known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
             )
             today = _with_availability_note(today, _optional_float(today.get("baseline")), window, now)
+            # A target the model proposed is held only while a new card's rules would let it stand.
+            stands = proposal.agent_target is None or _still_stands(proposal, entry, today, window, history, now)
             rechecks.append({
                 "proposal_id": proposal.id,
                 "service": proposal.service_name,
                 "operation": proposal.operation_name,
                 "slo_type": proposal.slo_type.value,
                 "from_target": proposal.proposed_target,
-                "update": recheck_update(proposal, today, history, hours, is_provisional(entry, hours), now, window),
+                "update": recheck_update(
+                    proposal, today, history, hours, is_provisional(entry, hours), now, window, stands=stands,
+                ),
             })
         if not rechecks:
             return []

@@ -22,7 +22,7 @@ import pytest
 from ulid import ULID
 
 from agenttel_server.agents.slo import agent as slo_agent_module
-from agenttel_server.agents.slo.agent import SloAgent
+from agenttel_server.agents.slo.agent import SloAgent, _still_stands
 from agenttel_server.agents.slo.benchmarks import (
     heuristic_availability_target,
     heuristic_latency_target,
@@ -648,3 +648,78 @@ async def test_only_a_models_card_carries_agent_target_in_its_action(
         assert availability["agent_target"] == 0.999
     else:
         assert "agent_target" not in availability
+
+
+# --- a target a new card's rules would change isn't held: the data moved --------------------------------
+
+
+async def test_a_models_threshold_the_floor_would_raise_is_not_held(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """The model's 105 ms stands when the card is made: its requests take 100 ms. Then 100 of them take
+    108 ms, and leaving half the budget takes 109 ms. The agent's own 110 ms doesn't move, but the
+    model's 105 ms no longer stands under the floor every threshold is held to, new or re-checked: the
+    data moved, and the card takes the agent's own."""
+    monkeypatch.setattr(
+        slo_agent_module, "get_provider_for_scope",
+        lambda *_a, **_k: _Model(_models_availability(0.998), _models_latency(105.0)),
+    )
+    await _sdk_operation()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2_000, at=_ago(minutes=30))
+    await _cycle(heuristic_slo_agent)
+    card = await _card(SloType.LATENCY)
+    assert (card.proposed_target, card.agent_target) == (105.0, 110.0)
+
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=108.0, at=_ago(minutes=20))
+    _hours_pass(monkeypatch, 25)
+    await _cycle(heuristic_slo_agent)
+
+    moved = await _card(SloType.LATENCY)
+    assert moved.rechecked_at is not None
+    assert not target_moved(SloType.LATENCY, 105.0, 110.0)  # under 5%: no previous target, as for any card
+    assert (moved.proposed_target, moved.previous_target, moved.agent_target) == (110.0, None, None)
+    assert MODEL_SAID not in moved.reasoning
+
+
+async def test_a_models_availability_target_over_todays_normal_is_not_held(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """Normal availability 99.6%: the model's 99.6% is at the bound, the agent's own 99.56%. The normal
+    falls to 99.58%: the agent's own moves less than 5% of its budget, but the model's 99.6% is now over
+    the normal, which the bound on a new card never allows. The card takes the agent's own."""
+    card = await _models_card(
+        heuristic_slo_agent, monkeypatch, memory_telemetry_store, _models_availability(0.996), error_rate=0.004,
+    )
+    made_own = heuristic_availability_target(0.004, 0.004, 0.0, "standard")[0]
+    assert (card.proposed_target, card.agent_target) == (0.996, made_own)
+
+    await storage.record_metrics(SERVICE, OPERATION, {"error_rate": 0.0042, "baseline_error_rate": 0.0042})
+    _hours_pass(monkeypatch, 1)
+    await _cycle(heuristic_slo_agent)
+
+    own = heuristic_availability_target(0.0042, 0.0042, 0.0, "standard")[0]
+    assert not target_moved(SloType.AVAILABILITY, made_own, own)  # the agent's own alone wouldn't release it
+    moved = await _card()
+    assert (moved.proposed_target, moved.previous_target, moved.agent_target) == (own, 0.996, None)
+    assert MODEL_SAID not in moved.reasoning
+
+
+@pytest.mark.parametrize(("entry", "target", "stands"), [
+    ({"baseline_error_rate": 0.0002}, 0.999, True),  # at the standard tier's ceiling, under the normal
+    ({"baseline_error_rate": 0.0042}, 0.996, False),  # over the normal of 99.58%
+    ({"sli_requests": 10_000, "sli_errors": 0}, 0.999, True),  # a sample that supports more, on the steps
+    ({"sli_requests": 10_000, "sli_errors": 20}, 0.998, False),  # a sample that now supports less
+    ({"sli_requests": 10_000, "sli_errors": 0}, 0.9871, False),  # off the agent's steps
+])
+def test_a_models_availability_target_stands_while_a_new_cards_rules_let_it(entry, target, stands):
+    proposal = _proposal(SloType.AVAILABILITY, target, agent_target=0.999)
+    entry = {"service": "s", "operation": "o", "tier": "standard", **entry}
+    assert _still_stands(proposal, entry, {}, None, [], datetime.now(timezone.utc)) is stands
+
+
+@pytest.mark.parametrize(("target", "stands"), [(150.0, True), (250.0, False)])
+def test_a_models_threshold_over_the_cap_doesnt_stand(target, stands):
+    """Twice the normal p99 of 100 ms caps every threshold: 250 ms would come down to 200 ms."""
+    proposal = _proposal(SloType.LATENCY, target, agent_target=110.0)
+    entry = {"service": "s", "operation": "o", "baseline_latency_p99_ms": 100.0}
+    assert _still_stands(proposal, entry, {"baseline": 100.0}, None, [], datetime.now(timezone.utc)) is stands
