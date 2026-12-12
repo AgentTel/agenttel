@@ -17,12 +17,12 @@ export interface AcceptDialogProps {
 }
 
 /**
- * Bulk accept asks first and lists what it creates. Risky operations come
- * first and stay unticked unless the person ticks them.
+ * Bulk accept asks first and lists what it creates. Risky and provisional operations
+ * come first and stay unticked unless the person ticks them.
  */
 export function AcceptDialog({ open, onOpenChange, items, filtered, leftOut = 0 }: AcceptDialogProps) {
   const actions = useDecisionActions()
-  const risky = items.filter(i => i.risk === 'risky' || i.risk == null)
+  const risky = items.filter(i => i.risk === 'risky' || i.risk === 'provisional' || i.risk == null)
   const ready = items.filter(i => !risky.includes(i))
   const [ticked, setTicked] = useState<Set<string>>(() => new Set(ready.map(i => i.key)))
   const chosen = items.filter(i => ticked.has(i.key))

@@ -398,10 +398,11 @@ class SloProposalResponse(BaseModel):
         "more than 5% (latency: the target; availability: the error budget, 1 - target)",
         examples=[0.999],
     )
-    risk: Literal["roomy", "tight", "risky"] = Field(
+    risk: Literal["roomy", "tight", "risky", "provisional"] = Field(
         "risky",
         description="roomy: met in >= 99% of past hours with half the error budget left at the "
-        "observed rate; tight: met in >= 95%; risky: otherwise, or under 24 hours of data",
+        "observed rate; tight: met in >= 95%; risky: otherwise; "
+        "provisional: under 24 h of data, with more than 10% of the budget left",
     )
     met_pct: float | None = Field(
         None,

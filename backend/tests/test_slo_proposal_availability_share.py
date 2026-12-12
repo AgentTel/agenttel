@@ -122,7 +122,8 @@ def test_the_mocks_bad_afternoon_reads_roomy_today_and_tight_on_real_requests():
     (0.99101, 100.0, 336.0, True, ProposalRisk.TIGHT),  # just over 10%
     (0.991, 100.0, 336.0, True, ProposalRisk.RISKY),  # exactly 10%
     (0.98, 100.0, 336.0, True, ProposalRisk.RISKY),  # spent
-    (1.0, 100.0, 23.9, True, ProposalRisk.RISKY),  # under 24 h
+    (1.0, 100.0, 23.9, True, ProposalRisk.PROVISIONAL),  # under 24 h, more than 10% left
+    (0.991, 100.0, 23.9, True, ProposalRisk.RISKY),  # under 24 h, 10% left
     (1.0, None, 336.0, True, ProposalRisk.ROOMY),  # no full hour to backtest, and real counts
 ])
 def test_availability_and_latency_read_one_chip_rule(share, met, hours, enough, risk):
@@ -136,7 +137,8 @@ def test_availability_and_latency_read_one_chip_rule(share, met, hours, enough, 
     (0.999, 98.0, 336.0, ProposalRisk.TIGHT),
     (0.999, 90.0, 336.0, ProposalRisk.RISKY),
     (0.991, 100.0, 336.0, ProposalRisk.RISKY),  # 10% left
-    (0.999, 100.0, 23.9, ProposalRisk.RISKY),
+    (0.999, 100.0, 23.9, ProposalRisk.PROVISIONAL),  # under 24 h, 90% left
+    (0.991, 100.0, 23.9, ProposalRisk.RISKY),  # under 24 h, 10% left
     (0.999, None, 336.0, ProposalRisk.RISKY),
 ])
 def test_with_no_counts_the_chip_keeps_todays_rule(baseline, met, hours, risk):
@@ -269,7 +271,7 @@ async def test_a_young_operation_names_its_real_span(store):
     assert share_fields(SloType.AVAILABILITY, 0.99, window)["observed_share_from"] == window.start.isoformat()
 
 
-async def test_under_24_hours_reads_risky_however_it_looks(store):
+async def test_under_24_hours_reads_provisional_however_it_looks(store):
     await _measured_normal()
     for h in range(5):
         await write_traffic(store, SERVICE, OPERATION, requests=100_000, at=_ago(hours=h, minutes=1))
@@ -281,7 +283,7 @@ async def test_under_24_hours_reads_risky_however_it_looks(store):
         {"history_start": _ago(hours=5).isoformat()}, {KEY: []}, {KEY: window}, datetime.now(timezone.utc),
     )
 
-    assert judged["observed_share"] == 1.0 and judged["risk"] == "risky"
+    assert judged["observed_share"] == 1.0 and judged["risk"] == "provisional"
     assert judged["reasoning"] == "r 99% leaves 100% of the budget over the last 4 hours."
 
 
@@ -525,7 +527,9 @@ async def test_a_day_on_with_no_counts_the_chip_is_todays_rule(heuristic_slo_age
     stored = await storage.get_slo_proposal(card.id)
     assert stored.rechecked_at is not None
     assert stored.observed_share is None
-    assert stored.met_pct is None and stored.risk == ProposalRisk.RISKY  # no hour to backtest, as before
+    # No hour to backtest, and with no counts under 24 h of data: the budget left at the measured rate decides
+    assert stored.met_pct is None and stored.data_hours < 24
+    assert stored.risk == (ProposalRisk.RISKY if stored.observed_budget_left <= 0.1 else ProposalRisk.PROVISIONAL)
 
 
 async def test_a_target_a_person_chose_waits_for_its_daily_check_and_is_kept(heuristic_slo_agent, store):
@@ -908,7 +912,7 @@ def test_under_a_day_doesnt_read_as_a_day(since, words):
         {"history_start": window.start.isoformat()}, {}, {KEY: window}, NOW,
     )
     assert judged["reasoning"] == f"r 99% leaves 100% of the budget over {words}."
-    assert judged["data_hours"] < 24 and judged["risk"] == "risky" and judged["provisional"]
+    assert judged["data_hours"] < 24 and judged["risk"] == "provisional" and judged["provisional"]
 
 
 def test_a_day_of_data_is_a_day():
@@ -927,7 +931,7 @@ def test_a_day_of_data_is_a_day():
 
 
 @pytest.mark.parametrize(("since", "hours", "provisional", "risk"), [
-    (timedelta(hours=23, minutes=59, seconds=59, milliseconds=900), 23.9999, True, "risky"),
+    (timedelta(hours=23, minutes=59, seconds=59, milliseconds=900), 23.9999, True, "provisional"),
     (timedelta(hours=24), 24.0, False, "roomy"),
     (timedelta(hours=24, seconds=1), 24.0002, False, "roomy"),
 ])
@@ -1007,7 +1011,7 @@ def test_a_proposal_in_its_first_minutes_says_less_than_1_hour_and_counts_them()
     )
     assert judged["reasoning"] == "r 99.9% leaves 100% of the budget over less than 1 hour, but 230 requests are too few to judge a budget by."
     assert judged["data_hours"] == 0.05
-    assert judged["provisional"] and judged["risk"] == "risky"
+    assert judged["provisional"] and judged["risk"] == "provisional"
     assert strip_floor_note(judged["reasoning"]) == "r"
 
 
@@ -1022,7 +1026,7 @@ def test_a_new_proposal_on_23_hours_isnt_roomy():
     )
     assert judged["reasoning"] == "r 99% leaves 100% of the budget over the last 23 hours."
     assert judged["data_hours"] == pytest.approx(23.4, abs=0.1)
-    assert judged["risk"] == "risky"
+    assert judged["risk"] == "provisional"
 
 
 async def test_a_recheck_on_23_hours_isnt_roomy(heuristic_slo_agent, memory_telemetry_store):
@@ -1034,7 +1038,7 @@ async def test_a_recheck_on_23_hours_isnt_roomy(heuristic_slo_agent, memory_tele
 
     update = action.params["rechecks"][0]["update"]
     assert update["data_hours"] == pytest.approx(23.3, abs=0.1)
-    assert update["risk"] == "risky"
+    assert update["risk"] == "provisional"
     assert update["reasoning"].endswith("leaves 100% of the budget over the last 23 hours.")
 
 

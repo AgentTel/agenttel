@@ -4,7 +4,7 @@ import { formatBudgetLeft, formatDataSpan, formatHours, formatMs, formatObjectiv
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
 import { DecisionCard } from '@/ui/DecisionCard'
-import { Pill, type PillTone } from '@/ui/Pill'
+import { Pill, type PillDot, type PillTone } from '@/ui/Pill'
 import { StatusPill } from '@/ui/Pill'
 import { useWriteAccess } from '@/ui/WriteAccess'
 import { parseObjective, shareSpan, useSloPreview, useSloRules } from '../slo/sloForm'
@@ -12,10 +12,12 @@ import { alertName } from '../slo/sloText'
 import { opLabel, sloCount, useDecisionActions, type TargetChanges } from './useDecisionActions'
 import { useAgentNames, type ProposalItem } from './useDecisionQueue'
 
-const RISK: Record<SloProposalRisk, { label: string; tone: PillTone }> = {
-  roomy: { label: 'Roomy', tone: 'ok' },
-  tight: { label: 'Tight', tone: 'warn' },
-  risky: { label: 'Risky', tone: 'bad' },
+// Provisional wears Warming up's tone and dot: under a day of data is a state to wait out, not a worry
+const RISK: Record<SloProposalRisk, { label: string; tone: PillTone; dot: PillDot }> = {
+  roomy: { label: 'Roomy', tone: 'ok', dot: 'solid' },
+  tight: { label: 'Tight', tone: 'warn', dot: 'solid' },
+  risky: { label: 'Risky', tone: 'bad', dot: 'solid' },
+  provisional: { label: 'Provisional', tone: 'wu', dot: 'hollow' },
 }
 
 /**
@@ -24,8 +26,8 @@ const RISK: Record<SloProposalRisk, { label: string; tone: PillTone }> = {
  */
 export function riskRule(p: Pick<SloProposalInfo, 'observed_share'>): string {
   return p.observed_share != null
-    ? 'Roomy: at least half the error budget left on recent traffic, with enough requests to judge. Tight: less than that. Risky: 10% or less, or under 24 h of data.'
-    : 'Roomy: within target in 99% of past hours or more, with at least half the error budget left. Tight: within target in 95% of past hours or more. Risky: less, or 10% of the budget or less, or under 24 h of data.'
+    ? 'Roomy: at least half the error budget left on recent traffic, with enough requests to judge. Tight: less than that. Risky: 10% or less. Provisional: under 24 h of data, with more than 10% of the budget left.'
+    : 'Roomy: within target in 99% of past hours or more, with at least half the error budget left. Tight: within target in 95% of past hours or more. Risky: less, or 10% of the budget or less. Provisional: under 24 h of data, with more than 10% of the budget left.'
 }
 
 /** The rule behind a card's overall word: that of the proposal which set it. */
@@ -34,10 +36,12 @@ export function itemRiskRule(item: Pick<ProposalItem, 'proposals' | 'risk'>): st
 }
 
 export function RiskPill({ risk, rule }: { risk: SloProposalRisk; rule: string }) {
-  const { label, tone } = RISK[risk]
+  const { label, tone, dot } = RISK[risk]
   return (
     <span title={rule}>
-      <Pill tone={tone}>{label}</Pill>
+      <Pill tone={tone} dot={dot}>
+        {label}
+      </Pill>
     </span>
   )
 }

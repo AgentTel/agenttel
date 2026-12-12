@@ -1256,7 +1256,7 @@ export interface SloBudgetHistory {
 export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed' | 'expired'
 
 /** How likely a proposed target is to hold. */
-export type SloProposalRisk = 'roomy' | 'tight' | 'risky'
+export type SloProposalRisk = 'roomy' | 'tight' | 'risky' | 'provisional'
 
 /** How often the agent re-checks a waiting proposal (`recheck_every`). */
 export type SloProposalRecheck = 'hourly' | 'daily'
@@ -1305,7 +1305,8 @@ export interface SloProposalInfo {
   previous_target?: number | null
   /**
    * With a share, of either kind: roomy with half the budget left on it and enough requests, risky at 10% or less, else tight.
-   * Without: roomy when met in >= 99% of past hours with half the budget left, tight at >= 95%, else risky. Under 24 h of data is risky.
+   * Without: roomy when met in >= 99% of past hours with half the budget left, tight at >= 95%, else risky.
+   * Under 24 h of data: provisional with more than 10% of the budget left, risky with 10% or less; with no budget left to read, as above.
    */
   risk?: SloProposalRisk
   /** Share of past hours (percent) the target would have held in; null without a full hour of data. */

@@ -109,6 +109,7 @@ export function DecisionQueue({ service, agentId, tools = false, empty }: Decisi
                         { value: 'risky', label: 'Risky' },
                         { value: 'tight', label: 'Tight' },
                         { value: 'roomy', label: 'Roomy' },
+                        { value: 'provisional', label: 'Provisional' },
                       ]}
                     />
                   )}
