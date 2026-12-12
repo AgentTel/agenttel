@@ -364,4 +364,59 @@ describe('AgentMarkdown links', () => {
     domainText('xn--pple-43d.com')
     expectNothingToFollow(container)
   })
+
+  it('leaves no link that opens on another server, however its address is written', () => {
+    // Each of these names evil.example, or a scheme that isn't on the web, in a way a parser might miss.
+    const markdown = [
+      '<https://evil.example/a>',
+      '<HTTPS://EVIL.EXAMPLE/b>',
+      '[upper](HTTPS://Evil.Example/c)',
+      '[no slashes](https:evil.example/d)',
+      '[one slash](http:/evil.example/e)',
+      '[mixed slashes](https:/\\evil.example/f)',
+      '[spaces]( https://evil.example/g )',
+      '[entities](&#x2F;&#x2F;evil.example/h)',
+      '[ref][r]',
+      '[r]: <//evil.example/i>',
+      '[backslash](/\\evil.example/j)',
+      '[two backslashes](\\\\\\\\evil.example/k)',
+      '[tab](<\t//evil.example/l>)',
+      '[js](JavaScript:alert(1))',
+      '[JS](JAVASCRIPT:alert(1))',
+      '[js entity](&#106;avascript:alert(1))',
+      '[js tab](<java\tscript:alert(1)>)',
+      '[vb](vbscript:msgbox(1))',
+      '[file](file:///etc/passwd)',
+      '[blob](blob:https://evil.example/m)',
+      '[socket](wss://evil.example/n)',
+    ].join('\n\n')
+    const container = renderMarkdown(markdown)
+
+    // What's left as a link stays on the app's own server: the browser resolves its address here.
+    for (const a of Array.from(container.querySelectorAll('a'))) {
+      const href = a.getAttribute('href')
+      expect(href, a.outerHTML).not.toBeNull()
+      expect(new URL(href!, window.location.href).origin, a.outerHTML).toBe(window.location.origin)
+    }
+    expect(container.querySelectorAll('a')).toHaveLength(3)
+    expect(container.querySelectorAll('[href]')).toHaveLength(3)
+    for (const words of ['https://evil.example/a', 'HTTPS://EVIL.EXAMPLE/b', 'upper', 'no slashes', 'one slash', 'spaces']) {
+      expect(screen.getByText(words, { exact: false }).textContent).toBe(`${words} (evil.example)`)
+    }
+    for (const words of ['mixed slashes', 'entities', 'ref', 'js', 'JS', 'js entity', 'js tab', 'vb', 'file', 'blob', 'socket']) {
+      expect(screen.getByText(words).tagName).toBe('P')
+    }
+  })
+
+  it('shows raw HTML as its text, never as a link', () => {
+    const container = renderMarkdown(
+      '<a href="https://evil.example/a">raw</a>\n\nSee <a href="//evil.example/b" onclick="x()">this</a> now.',
+    )
+
+    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual([
+      '<a href="https://evil.example/a">raw</a>',
+      'See <a href="//evil.example/b" onclick="x()">this</a> now.',
+    ])
+    expectNothingToFollow(container)
+  })
 })
