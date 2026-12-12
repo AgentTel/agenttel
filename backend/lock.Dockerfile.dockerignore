@@ -1,0 +1,6 @@
+# The lock build reads these four files only.
+*
+!requirements.in
+!requirements-dev.in
+!requirements.txt
+!requirements-dev.txt
