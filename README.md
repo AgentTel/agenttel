@@ -45,10 +45,10 @@ docker compose logs backend | grep -A6 "created the admin account"
 ```
 
 Open http://localhost:3000 and sign in as `admin`. That log can keep the password until the backend
-container is recreated, so change it once you're in: the key icon next to **Sign out**. Lost the
-password? `docker compose exec backend agenttel reset-password admin` prints a new one. To choose it
-yourself, set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to `docker-compose.yml` before the
-first start.
+container is recreated, so change it once you're in: **Change password** is the key icon at the
+bottom of the sidebar. Lost the password? `docker compose exec backend agenttel reset-password admin`
+prints a new one. To choose it yourself, set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to
+`docker-compose.yml` before the first start.
 Sign-up is off: add teammates under **Settings → Team**.
 
 **3. Review the proposals.** The SLO agent proposes an availability SLO for a demo operation once its
@@ -77,9 +77,9 @@ the web app, the traffic generator and PostgreSQL. The images it pulled, such as
 stay, since other projects may use them.
 
 **`down` leaves the database dumps in `./backups`.** A dump holds the ClickHouse ingest and reader
-passwords, your notification channels' secrets in clear, the saved LLM key, and the JWT secret that
-decrypts it unless you set `JWT_SECRET_KEY` yourself ([SECURITY.md](SECURITY.md#store-passwords)),
-so delete them by hand:
+passwords, your notification channels' secrets in clear, and the saved LLM key and, unless you set
+`JWT_SECRET_KEY` yourself, the JWT secret that decrypts it
+([SECURITY.md](SECURITY.md#store-passwords)), so delete them by hand:
 
 ```bash
 find backups -name 'agenttel-*.sql.gz*' -delete
@@ -168,8 +168,8 @@ if you give a setting as a secret's ARN ([SECURITY.md](SECURITY.md#secrets)). Yo
 the stack you run: spans, logs and metrics in ClickHouse, the default telemetry store, and SLOs,
 decisions, settings and the audit log in PostgreSQL. Your retention settings decide how long
 telemetry, the audit log and notification history stay:
-[what retention does](ROADMAP.md#retention-on-your-own-install). Services, operations, SLOs,
-decisions, agent memory and user accounts stay until you remove the volumes.
+[what retention does](ROADMAP.md#retention-on-your-own-install). Retention doesn't remove services,
+operations, SLOs, decisions, agent memory or user accounts.
 
 AgentTel stores span attributes and log text without redacting them, and anyone signed in, a viewer
 too, can read span attributes in **Traces**, including any `Authorization` header or token in a URL
