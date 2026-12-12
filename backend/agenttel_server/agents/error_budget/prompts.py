@@ -149,10 +149,10 @@ Return ONLY the JSON object, no markdown fences or extra text.
 ## Few-Shot Example
 
 Given: payment-service, whose `opening` in budget_decisions is \
-"payment-service's budget is down to 15.0% left: deploy fixes only.", with a \
-max_burn_rate of 2.5 and an accelerating trend, "POST /api/charge" as its top \
-burner (78% in attributions), and a forecast that it runs out in 3.6 days at \
-the current burn.
+"payment-service's budget is down to 15.0% left (measured over 1.1 of 30 \
+days): deploy fixes only.", with a max_burn_rate of 2.5 and an accelerating \
+trend, "POST /api/charge" as its top burner (78% in attributions), and a \
+forecast that it runs out in 3.6 days at the current burn.
 
 Expected assessment:
 {
@@ -161,12 +161,12 @@ Expected assessment:
   "can_lift_freeze": false,
   "deployment_recommendation": "Investigate the POST /api/charge errors \
 first: the budget runs out in about 3.6 days at this burn.",
-  "reasoning": "payment-service's budget is down to 15.0% left: deploy fixes \
-only. It is burning at 2.5× over the last hour, faster than an hour ago, and \
-POST /api/charge spent 78% of the budget used over the last hour. It runs out \
-in about 3.6 days at this burn. Recommend immediate \
-investigation of the charge endpoint, with only reliability fixes deployed \
-meanwhile.",
+  "reasoning": "payment-service's budget is down to 15.0% left (measured over \
+1.1 of 30 days): deploy fixes only. It is burning at 2.5× over the last hour, \
+faster than an hour ago, and POST /api/charge spent 78% of the budget used \
+over the last hour. It runs out in about 3.6 days at this burn. Recommend \
+immediate investigation of the charge endpoint, with only reliability fixes \
+deployed meanwhile.",
   "forecast_summary": "Runs out in 3.6 days at the current burn",
   "top_burn_contributor": "POST /api/charge (78% of the budget used over the \
 last hour)"

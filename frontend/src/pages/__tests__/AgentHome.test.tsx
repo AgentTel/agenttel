@@ -703,6 +703,20 @@ describe("Home's deploy advice, the agent page's answer", () => {
     expect(answer.parentElement).toHaveTextContent("tightest is checkout: 40.0% of budget left · won't run out this window")
   })
 
+  // The figure says what it covers while its SLO's history is shorter than its window, as the agent's messages do
+  it.each([
+    ['1.1 of 30 days', 26.4, '17.7% of budget left (measured over 1.1 of 30 days)'],
+    ['18 hours of 30 days', 18.2, '17.7% of budget left (measured over 18 hours of 30 days)'],
+    ['the whole window', null, '17.7% of budget left'],
+  ])('says what the budget left covers: %s', async (_, hours, fact) => {
+    api.listSlos.mockResolvedValue([slo({ budget_remaining: 0.177, budget_covered_from: hours === null ? null : ago(hours * 3_600_000) })])
+    insights([budget({ zone: 'orange', min_budget_remaining: 17.7 })])
+    renderHome()
+    const answer = await within(await card('Error Budget Agent')).findByText('Deploy fixes only to checkout')
+    expect(answer.parentElement).toHaveTextContent(`${fact} · won't run out this window`)
+    if (hours === null) expect(answer.parentElement).not.toHaveTextContent('measured over')
+  })
+
   it('answers for the service with the least left when several share the worst zone', async () => {
     insights([
       budget({ service: 'accounts', zone: 'orange', min_budget_remaining: 20 }),

@@ -37,7 +37,7 @@ from __future__ import annotations
 import math
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol
 
@@ -127,6 +127,53 @@ def format_budget_left(fraction: float) -> str:
     if fraction <= 0:
         return "0%"
     return f"{Decimal(min(fraction, 1.0) * 100).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
+
+
+def _round_half_up(value: float) -> int:
+    """A non-negative figure to a whole number, a half rounding up, as Math.round does on the screens."""
+    return int(Decimal(value).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def coverage_span(covered_from: datetime | None, window_days: int, at: datetime) -> str | None:
+    """How much of its window a budget measured from ``covered_from`` to ``at`` covers, as the SLO page
+    writes it (format.ts historyAmount and formatCoverage's rule): "1.1 of 30 days", "18 hours of 30
+    days", "15 minutes of 7 days", "1 of 30 days" from 23.7 hours. A day or more to one decimal, 10 days
+    or more whole, a half rounding up, as there. None with no start, and when the span, as rounded for
+    reading, is the whole window: nothing worth saying. Both suites read the same cases
+    (frontend/src/lib/__tests__/coverage-span-cases.json)."""
+    if covered_from is None:
+        return None
+    # Whole milliseconds, as a Date holds them on the screens; a time saved without a zone is UTC
+    start, end = (t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in (covered_from, at))
+    ms = max(0, (end - start) // timedelta(milliseconds=1))
+    hours = ms / 3_600_000
+    days = 0.0
+    if hours < 1:
+        minutes = max(1, _round_half_up(ms / 60_000))
+        amount = f"{minutes} {'minute' if minutes == 1 else 'minutes'}"
+    elif _round_half_up(hours) < 24:
+        whole = _round_half_up(hours)
+        amount = f"{whole} {'hour' if whole == 1 else 'hours'}"
+    else:
+        exact = hours / 24
+        rounded = Decimal(exact).quantize(Decimal(1) if exact >= 9.95 else Decimal("0.1"), rounding=ROUND_HALF_UP)
+        days = float(rounded)
+        # "4.5", "1" for 1.0, as a number reads there; days share the window's unit
+        amount = str(int(rounded)) if rounded == rounded.to_integral_value() else str(rounded)
+    if days >= window_days:
+        return None
+    return f"{amount} of {window_days} {'day' if window_days == 1 else 'days'}"
+
+
+# What follows "{left} left" in a message whose budget covers less than its SLO's window (coverage_span).
+MEASURED_OVER = " (measured over {span})"
+
+
+def measured_over(span: str | None) -> str:
+    """The words a budget left is followed by when it covers less than its SLO's window: " (measured over
+    1.1 of 30 days)" for "Its budget is down to 17.7% left (measured over 1.1 of 30 days)"; "" over the
+    whole window, or with no span."""
+    return MEASURED_OVER.format(span=span) if span else ""
 
 
 def format_window(hours: float) -> str:

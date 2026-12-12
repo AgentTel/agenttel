@@ -91,7 +91,7 @@ from agenttel_server.platform.context import get_tenant_id, in_dry_run
 from agenttel_server.platform.llm.killswitch import LLMDisabledError
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import CURRENT, sli_window
-from agenttel_server.platform.slo.windows import burn_or_none, burn_words
+from agenttel_server.platform.slo.windows import burn_or_none, burn_words, measured_over
 from agenttel_server.platform.slo.zones import (
     DEFAULT_LINES,
     OVERRIDE_PREFIX,
@@ -128,8 +128,10 @@ ASK_LLM_ON_BUDGET_MOVE = 0.01  # of the budget: one percentage point
 
 # A lift that rests on a change in what the service's SLOs count goes to a person: its title, and why,
 # when they now count only what it serves, or every span again. {left} to one decimal, as the lift's
-# notice has it. The SLOs that changed are named by what they're on, unless every SLO of the service now
-# counts only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
+# notice has it, and {measured} the span that budget covers when it's less than its SLO's window, as the
+# notice has it too (handlers.budget_measured). The SLOs that changed are named by what they're on,
+# unless every SLO of the service now counts only what it serves. Once a sentence names an operation, it
+# ends with the service's name, not "it".
 # The agent's own lift is decided with the same question; lifted, its row reads its notice, and only recorded,
 # refused by its policy, or run once the freeze had ended, the budget it was decided on (lift_budget).
 LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
@@ -139,40 +141,40 @@ LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
 # (freeze_budget).
 FREEZE_ASK_TITLE = "Record a deployment freeze on {service}?"
 LIFT_ASK_SERVED = (
-    "Its budget reads {left}% left, but since the freeze its SLOs count only the requests {service} serves, "
+    "Its budget reads {left}% left{measured}, but since the freeze its SLOs count only the requests {service} serves, "
     "so the {left}% may leave out the failures that froze it."
 )
 LIFT_ASK_SERVED_SOME = (
-    "Its budget reads {left}% left, but since the freeze its SLOs for {subjects} count only the requests it "
+    "Its budget reads {left}% left{measured}, but since the freeze its SLOs for {subjects} count only the requests it "
     "serves, so the {left}% may leave out the failures that froze {service}."
 )
 # {lookback}: "90 days", "1 day". An SLO on the whole service: the service hasn't served.
 LIFT_ASK_EVERY_SPAN_SERVICE = (
-    "Its budget reads {left}% left, but {service} hasn't served a request in {lookback}, so its SLOs "
+    "Its budget reads {left}% left{measured}, but {service} hasn't served a request in {lookback}, so its SLOs "
     "count every span again, and its successful calls may hide the failures that froze it."
 )
 LIFT_ASK_EVERY_SPAN = (
-    "Its budget reads {left}% left, but {operation} hasn't served a request in {lookback}, so its SLOs "
+    "Its budget reads {left}% left{measured}, but {operation} hasn't served a request in {lookback}, so its SLOs "
     "count every span again, and its successful calls may hide the failures that froze {service}."
 )
 # {operations}: up to three names, then "and 2 more" (_up_to_three).
 LIFT_ASK_EVERY_SPAN_SEVERAL = (
-    "Its budget reads {left}% left, but {operations} haven't served a request in {lookback}, so their SLOs "
+    "Its budget reads {left}% left{measured}, but {operations} haven't served a request in {lookback}, so their SLOs "
     "count every span again, and their successful calls may hide the failures that froze {service}."
 )
 # An SLO that set the zone when it froze reads no data now: its operation stopped serving.
 LIFT_ASK_STOPPED = (
-    "Its budget reads {left}% left, but {operation} served no requests in its SLO's window, so the failures "
+    "Its budget reads {left}% left{measured}, but {operation} served no requests in its SLO's window, so the failures "
     "that froze {service} aren't counted any more."
 )
 # {operations}: up to three names, then "and 2 more" (_up_to_three).
 LIFT_ASK_STOPPED_SEVERAL = (
-    "Its budget reads {left}% left, but {operations} served no requests in their SLOs' windows, so the "
+    "Its budget reads {left}% left{measured}, but {operations} served no requests in their SLOs' windows, so the "
     "failures that froze {service} aren't counted any more."
 )
 # An SLO on the whole service.
 LIFT_ASK_STOPPED_SERVICE = (
-    "Its budget reads {left}% left, but {service} served no requests in its SLO's window, so the failures "
+    "Its budget reads {left}% left{measured}, but {service} served no requests in its SLO's window, so the failures "
     "that froze it aren't counted any more."
 )
 WHOLE_SERVICE = "the whole service"
@@ -199,6 +201,19 @@ def _up_to_three(items: list[str]) -> str:
 def _days(n: int) -> str:
     """"1 day", "90 days"."""
     return f"{n} day" if n == 1 else f"{n} days"
+
+
+def _span_of(source: Mapping[str, object]) -> str | None:
+    """How much of its SLO's window the budget of a service's summary, assessment or zone covers
+    (``budget_span``: "1.1 of 30 days"), when it's less; else None."""
+    span = source.get("budget_span")
+    return span if isinstance(span, str) and span else None
+
+
+def _span(source: Mapping[str, object]) -> dict[str, object]:
+    """That span, for a decision's params (``budget_span``, handlers.budget_measured): only when there is one."""
+    span = _span_of(source)
+    return {"budget_span": span} if span else {}
 
 
 def _percent(fraction: float) -> str:
@@ -484,6 +499,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "tightest_slo_id": sb.tightest_slo_id,
                 "tightest_burn_rate": sb.tightest_burn_rate,
                 "tightest_window_days": sb.window_days,
+                # How much of that window its budget covers, when it's less: its messages say so
+                "budget_span": sb.budget_span,
                 "forecast_slo_name": sb.forecast_slo_name,
                 "forecast_remaining": sb.forecast_remaining,
                 "forecast_burn_rate": sb.forecast_burn_rate,
@@ -716,7 +733,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         openings = {
             str(a["service"]): reasoning_opening(
                 str(a["service"]), float(a["min_budget_remaining"]), str(a["zone"]),
-                frozen=a["service"] in frozen, lifts=bool(a["can_lift_freeze"]),
+                frozen=a["service"] in frozen, lifts=bool(a["can_lift_freeze"]), span=_span_of(a),
             )
             for a in heuristic_result["service_assessments"] if a["service"] in shown
         }
@@ -783,6 +800,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             str(s["service"]): {
                 "zone": str(s.get("zone", "green")),
                 "budget_remaining": float(s.get("min_budget_remaining", 1.0)),
+                **_span(s),
             }
             for s in summaries
         }
@@ -872,6 +890,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "min_budget_remaining": min_remaining,
                 # The SLO with that least budget left, and its own burn
                 "tightest_slo_id": summary.get("tightest_slo_id"),
+                # How much of its window that budget covers, when it's less: every message quoting it says so
+                **_span(summary),
                 "tightest_burn_rate": burn_or_none(summary.get("tightest_burn_rate")),
                 "avg_burn_rate": burn_or_none(summary.get("avg_burn_rate")),
                 "max_burn_rate": max_burn,
@@ -1027,6 +1047,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "service": svc,
                             "zone": zone,
                             "budget_remaining": min_remaining,
+                            **_span(assessment),
                             "burn_rate": burn,
                             "sustained_cycles": count,
                             "reasoning": reasoning,
@@ -1056,6 +1077,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "service": svc,
                     "zone": zone,
                     "budget_remaining": min_remaining,
+                    **_span(assessment),
                     "burn_rate": max_burn,
                     "reasoning": reasoning,
                     "policy": policy,
@@ -1082,6 +1104,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "zone": zone,
                         "severity": severity,
                         "budget_remaining": min_remaining,
+                        **_span(assessment),
                         "burn_rate": burn,
                         "recommendation": recommendation,
                         "reasoning": reasoning,
@@ -1204,7 +1227,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             # The budgets' own zones first: an LLM's assessments leave out services it wasn't shown.
             zone_info = service_zones.get(deploy_svc) if isinstance(service_zones, dict) else None
             assessment = (
-                {"zone": zone_info.get("zone", "green"), "min_budget_remaining": zone_info.get("budget_remaining", 1.0)}
+                {
+                    "zone": zone_info.get("zone", "green"), "min_budget_remaining": zone_info.get("budget_remaining", 1.0),
+                    **_span(zone_info),
+                }
                 if isinstance(zone_info, dict)
                 else next((a for a in assessments if isinstance(a, dict) and str(a.get("service", "")) == deploy_svc), None)
             )
@@ -1229,6 +1255,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "zone": str(assessment.get("zone", "green")),
                     "severity": "high",
                     "budget_remaining": deploy_budget_remaining,
+                    **_span(assessment),
                     "burn_rate": float(corr.get("burn_rate_after", 0)),
                     "recommendation": f"Consider rolling back {deploy_svc} v{deploy_ver}",
                     "reasoning": (
@@ -1310,7 +1337,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 params={**params, "freeze_id": freeze.id, **({"slo_id": froze_on} if froze_on else named)},
                 tenant_id=get_tenant_id(),
             )
-        why = self._lift_ask_words(svc, left, change, counted)
+        why = self._lift_ask_words(svc, left, change, counted, span=_span_of(params))
         if why is None or await self._lift_already_asked(freeze.id):
             return None
         return AgentAction(
@@ -1327,37 +1354,45 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     @staticmethod
     def _lift_ask_words(
-        svc: str, left: float, change: SetChange, counted: Mapping[str, Mapping[str, object]],
+        svc: str, left: float, change: SetChange, counted: Mapping[str, Mapping[str, object]], *,
+        span: str | None = None,
     ) -> str | None:
         """Why a lift goes to a person: an SLO that set the zone stopped serving, SLOs now count only what it
         serves, or every span again over the lookback the store used, named by what they're on. None until
-        a budget says that lookback (one saved before the rule)."""
+        a budget says that lookback (one saved before the rule). ``span``: how much of its window the budget
+        covers when that's less, said after its figure as the lift's notice says it ("Its budget reads 35.0%
+        left (measured over 2.5 of 30 days), but …")."""
         figure = f"{left:.1f}"
+        measured = measured_over(span)
         if change.stopped:
             # What failed isn't counted at all: that says more than any change of set beside it.
             if None in change.stopped:
-                return LIFT_ASK_STOPPED_SERVICE.format(left=figure, service=svc)
+                return LIFT_ASK_STOPPED_SERVICE.format(left=figure, measured=measured, service=svc)
             stopped = [str(op) for op in change.stopped]
             if len(stopped) == 1:
-                return LIFT_ASK_STOPPED.format(left=figure, operation=stopped[0], service=svc)
-            return LIFT_ASK_STOPPED_SEVERAL.format(left=figure, operations=_up_to_three(stopped), service=svc)
+                return LIFT_ASK_STOPPED.format(left=figure, measured=measured, operation=stopped[0], service=svc)
+            return LIFT_ASK_STOPPED_SEVERAL.format(
+                left=figure, measured=measured, operations=_up_to_three(stopped), service=svc,
+            )
         if change.to_served:
             if all(entry["set"] == SliSet.SERVED.value for entry in counted.values() if entry.get("set_matters", True)):
-                return LIFT_ASK_SERVED.format(left=figure, service=svc)
+                return LIFT_ASK_SERVED.format(left=figure, measured=measured, service=svc)
             subjects = _and([operation or WHOLE_SERVICE for operation in change.to_served])
-            return LIFT_ASK_SERVED_SOME.format(left=figure, subjects=subjects, service=svc)
+            return LIFT_ASK_SERVED_SOME.format(left=figure, measured=measured, subjects=subjects, service=svc)
         if change.lookback_days is None:
             logger.info("Not lifting %s's freeze yet: what its SLOs count changed, and no budget says over how long", svc)
             return None
         lookback = _days(change.lookback_days)
         # The whole service not serving means none of its operations does.
         if None in change.to_all:
-            return LIFT_ASK_EVERY_SPAN_SERVICE.format(left=figure, service=svc, lookback=lookback)
+            return LIFT_ASK_EVERY_SPAN_SERVICE.format(left=figure, measured=measured, service=svc, lookback=lookback)
         operations = [str(op) for op in change.to_all]
         if len(operations) == 1:
-            return LIFT_ASK_EVERY_SPAN.format(left=figure, operation=operations[0], lookback=lookback, service=svc)
+            return LIFT_ASK_EVERY_SPAN.format(
+                left=figure, measured=measured, operation=operations[0], lookback=lookback, service=svc,
+            )
         return LIFT_ASK_EVERY_SPAN_SEVERAL.format(
-            left=figure, operations=_up_to_three(operations), lookback=lookback, service=svc,
+            left=figure, measured=measured, operations=_up_to_three(operations), lookback=lookback, service=svc,
         )
 
     async def _lift_already_asked(self, freeze_id: str) -> bool:
@@ -1827,8 +1862,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         lifted = await self._lift_only(action, freeze.id)
         if lifted is None:  # it ended, or was replaced, since it was read just now
             return await lift_found_nothing(self.id, action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
-        if now is not None:  # the lift's notification gives the budget it lifted on
-            action.params = {**action.params, "budget_remaining": now.min_budget_remaining}
+        if now is not None:  # the lift's notification gives the budget it lifted on, and the span that covers
+            kept = {key: value for key, value in action.params.items() if key != "budget_span"}
+            action.params = {**kept, "budget_remaining": now.min_budget_remaining, **_span({"budget_span": now.budget_span})}
         if action.approved_by:
             action.description = LIFT_ASK_APPROVED.format(service=svc, approver=action.approved_by)
         return await execute_lift_freeze(self.id, action, names_its_freeze=True, already_lifted=lifted)

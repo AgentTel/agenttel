@@ -700,6 +700,22 @@ describe('DecisionQueue: deciding', () => {
     for (const hidden of ['agent_target', '0.9871']) expect(card).not.toHaveTextContent(hidden)
   })
 
+  // The "Why" row says it after the budget left, as the agent's notices do: "… 90.0% left (measured over 1.1 of 30 days)"
+  it('hides the span the budget a request was decided on covers, which its reason says', async () => {
+    const ask: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-span', action_type: 'lift_deploy_freeze', description: 'Lift the deployment freeze on checkout?',
+      reasoning: "Its budget reads 90.0% left (measured over 1.1 of 30 days), but checkout hasn't served a request in 7 days.",
+      params: { service: 'checkout', budget_remaining: 0.9, budget_span: '1.1 of 30 days' },
+    }
+    setup({ proposals: [], approvals: [ask] })
+    renderQueue()
+    const card = await screen.findByRole('article', { name: 'Lift the deployment freeze on checkout?' })
+    await user().click(within(card).getByRole('button', { name: 'Evidence' }))
+    expect(card).toHaveTextContent('budget_remaining')
+    expect(card).not.toHaveTextContent('budget_span')
+    expect(within(card).getAllByText(/1\.1 of 30 days/)).toHaveLength(1) // in the reason, not again as a param
+  })
+
   it('hides the SLO a freeze names for its rows, and shows the one a request about an SLO names', async () => {
     const freeze: ApprovalInfo = {
       ...APPROVAL, id: 'ap-freeze', action_type: 'enforce_deployment_freeze', description: 'Record a deployment freeze on checkout?',

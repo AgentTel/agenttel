@@ -1,5 +1,5 @@
 import type { ErrorBudgetServiceStatus, SloInfo } from '@/api/client'
-import { formatBudgetLeft, formatHours } from '@/lib/format'
+import { formatBudgetLeft, formatHours, measuredOver } from '@/lib/format'
 import type { VerdictTone } from './Verdict'
 
 /**
@@ -64,7 +64,10 @@ export interface DeployAnswer {
   worst: ErrorBudgetServiceStatus
   /** Its tightest SLO, when the SLO list has it. */
   slo: SloInfo | undefined
-  /** "76.3% of budget left", then when it runs out. With several services safe, it names the tightest. */
+  /**
+   * "76.3% of budget left", "17.7% of budget left (measured over 1.1 of 30 days)" while its SLO's history is
+   * shorter than its window, then when it runs out. With several services safe, it names the tightest.
+   */
   facts: string[]
 }
 
@@ -72,15 +75,17 @@ export interface DeployAnswer {
  * The answer, from services worst first (`worstFirst`); null when the agent has judged
  * none, as while every budget warms up: no budget, no verdict.
  */
-export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[]): DeployAnswer | null {
+export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[], now: Date = new Date()): DeployAnswer | null {
   const worst = budgets[0]
   if (!worst) return null
   const zone = zoneOf(worst)
   const allSafe = budgets.every(b => zoneOf(b) === 'green')
   const several = allSafe && budgets.length > 1
   const slo = tightest(slos, worst.service)
-  // The same number as the service's budget cell: its tightest SLO's, formatted the same way
+  // The same number as the service's budget cell: its tightest SLO's, formatted the same way, and over
+  // that SLO's history when it covers less than its window, as the agent's messages say it
   const left = slo ? formatBudgetLeft(slo.budget_remaining) : formatBudgetLeft(worst.min_budget_remaining / 100)
+  const over = slo ? measuredOver(slo.budget_covered_from, slo.window_days, now) : ''
   return {
     tone: TONE[zone],
     headline: several ? `Safe to deploy all ${budgets.length} services` : worst.headline,
@@ -88,6 +93,6 @@ export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[
     worst,
     slo,
     // "All 3 services" with one number: say whose it is, the one with the least left
-    facts: [`${several ? `tightest is ${worst.service}: ` : ''}${left} of budget left`, runsOut(slo)].filter((f): f is string => !!f),
+    facts: [`${several ? `tightest is ${worst.service}: ` : ''}${left} of budget left${over}`, runsOut(slo)].filter((f): f is string => !!f),
   }
 }

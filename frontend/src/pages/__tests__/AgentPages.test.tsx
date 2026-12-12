@@ -590,6 +590,23 @@ describe('Error Budget agent page', () => {
     expect(screen.getByText('No freezes recorded.')).toBeInTheDocument()
   })
 
+  // The figure says what it covers while its SLO's history is shorter than its window, as the agent's messages do
+  it.each([
+    ['1.1 of 30 days', 26.4, '17.7% of budget left (measured over 1.1 of 30 days)'],
+    ['18 hours of 30 days', 18.2, '17.7% of budget left (measured over 18 hours of 30 days)'],
+    ['the whole window', null, '17.7% of budget left'],
+  ])('says what the budget left in its answer covers: %s', async (_, hours, fact) => {
+    const covered = hours === null ? null : new Date(Date.now() - hours * 3_600_000).toISOString()
+    setup({
+      slos: [slo({ budget_remaining: 0.177, budget_covered_from: covered })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'orange', min_budget_remaining: 17.7 })] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent(fact))
+    if (hours === null) expect(verdict).not.toHaveTextContent('measured over')
+  })
+
   it('says hold, and records the freeze the agent asked for, with Undo', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const calls = setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }), approvals: [FREEZE] })
