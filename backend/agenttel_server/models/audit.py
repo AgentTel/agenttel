@@ -74,9 +74,10 @@ class AuditPage(BaseModel):
 
 class AuditActivityCount(BaseModel):
     """How many audit rows in a range stand for one kind of action carried out, refused or
-    only recorded (storage.audit_activity): by actor, action type, outcome and the service
-    and operation the action was about. Rows waiting for approval and approval decisions
-    aren't counted, except a decision that stands in for a run that wrote no row of its own."""
+    only recorded (storage.audit_activity): by actor, action type, outcome, the service and
+    operation the action was about, and the latency decision it is, if any. Rows waiting for
+    approval and approval decisions aren't counted, except a decision that stands in for a run
+    that wrote no row of its own."""
 
     actor_kind: ActorKind
     actor: str
@@ -84,7 +85,26 @@ class AuditActivityCount(BaseModel):
     outcome: AuditOutcome  # executed, failed, denied or skipped
     service: str | None = None
     operation: str | None = None
+    # Latency proposals waiting for hours with requests, recorded as skips (audit_facts.is_latency_wait)
+    latency_wait: bool = False
+    # Latency proposals and real skips of latency SLOs, which end a wait (audit_facts.ends_latency_wait)
+    ends_latency_wait: bool = False
     count: int
+    last_at: datetime  # the newest of these rows: which of an operation's latency decisions came last
+
+
+class LatencyWaitEnd(BaseModel):
+    """What ends an operation's latency waits beyond its audit rows (storage.latency_wait_ends): a request
+    to propose a latency SLO on it made in a range, one to create a latency SLO made in the range that still
+    waited for a person at its end, a latency SLO made on it in the range, and a latency SLO it has at the
+    range's end."""
+
+    service: str
+    operation: str | None = None
+    # The newest of those requests, or latency SLO made, in the range (removed since or not); None when there is none
+    last_at: datetime | None = None
+    # A latency SLO on it made before the range's end and not removed by then: it isn't waiting to be proposed one
+    has_slo: bool = False
 
 
 # --- GET /api/audit/summary ----------------------------------------------------------------------
@@ -125,6 +145,10 @@ class ActivityGroup(BaseModel):
     actor_label: str  # "SLO agent", "AgentTel", a username, "Someone"
     action_label: str  # "Proposed an SLO"; "Would have proposed an SLO" for skipped rows
     action_types: list[str]  # the action types merged under the label (the UI's stable key)
+    # The latency proposals still waiting for hours with requests at the range's end ("Waiting to propose
+    # a latency SLO"), grouped apart from the skips of the same type: the UI's key for their own sentence.
+    # A wait isn't gated by policy, so one only recorded under record-only is here too (outcomes.skipped)
+    latency_wait: bool = False
     routine: bool = False
     count: int  # executed + failed + denied (never skipped)
     outcomes: ActivityOutcomes

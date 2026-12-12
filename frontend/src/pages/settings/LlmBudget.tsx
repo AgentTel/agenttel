@@ -86,6 +86,11 @@ export function CostAlertBanner({ currentSpend, budget }: { currentSpend: number
 // Budget Configuration Card
 // ---------------------------------------------------------------------------
 
+/** The budget's fields, with the ring the app's other fields draw on keyboard focus: 2 px of accent on the field's edge. */
+const FIELD =
+  'w-full py-2 text-sm border border-surface-300 rounded-md bg-[var(--color-card-bg,#ffffff)] text-[var(--color-text-primary)] ' +
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent'
+
 export function BudgetConfigCard({ budget, currentSpend }: { budget: LlmBudget; currentSpend: number }) {
   const setBudget = useSetLlmBudget()
   const [showEdit, setShowEdit] = useState(false)
@@ -177,7 +182,7 @@ export function BudgetConfigCard({ budget, currentSpend }: { budget: LlmBudget; 
                 step={10}
                 value={editBudget}
                 onChange={e => setEditBudget(Number(e.target.value))}
-                className="w-full pl-7 pr-3 py-2 text-sm border border-surface-300 rounded-md bg-[var(--color-card-bg,#ffffff)] text-[var(--color-text-primary)] focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
+                className={`${FIELD} pl-7 pr-3`}
               />
             </div>
           </div>
@@ -192,7 +197,7 @@ export function BudgetConfigCard({ budget, currentSpend }: { budget: LlmBudget; 
                 max={100}
                 value={editThreshold}
                 onChange={e => setEditThreshold(Number(e.target.value))}
-                className="w-full pr-8 pl-3 py-2 text-sm border border-surface-300 rounded-md bg-[var(--color-card-bg,#ffffff)] text-[var(--color-text-primary)] focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
+                className={`${FIELD} pr-8 pl-3`}
               />
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-surface-400">%</span>
             </div>

@@ -18,7 +18,13 @@ from typing import Any
 
 from agenttel_server.models.agent import AgentConfig
 from agenttel_server.models.approval import ApprovalCount, ApprovalRequest, ApprovalStatus
-from agenttel_server.models.audit import AuditActivityCount, AuditEntry, AuditPage, AuditQuery
+from agenttel_server.models.audit import (
+    AuditActivityCount,
+    AuditEntry,
+    AuditPage,
+    AuditQuery,
+    LatencyWaitEnd,
+)
 from agenttel_server.models.deployment import DeployFreeze, Deployment
 from agenttel_server.models.incident import Incident
 from agenttel_server.models.notification import NotificationChannel, NotificationRecord
@@ -1287,6 +1293,9 @@ class PostgresStorage(StorageBackend):
 
     async def audit_activity(self, start: datetime, end: datetime) -> list[AuditActivityCount]:
         return await self._audit.audit_activity(self.db, get_tenant_id(), start, end)
+
+    async def latency_wait_ends(self, start: datetime, end: datetime) -> list[LatencyWaitEnd]:
+        return await self._audit.latency_wait_ends(self.db, get_tenant_id(), start, end)
 
     # ------------------------------------------------------------------
     # Notification channels

@@ -95,13 +95,25 @@ body {
 /* Numbers that line up in columns */
 .num, td, th { font-variant-numeric: tabular-nums; }
 
-/* A control's focus ring where the browser doesn't take focus()'s focusVisible and lib/focus.ts's takesFocus marks it
-   [data-focus-visible] instead. Every :focus-visible rule of the app's own also matches that (postcss.config.js); this
-   stands in for the browser's own ring, for a control with none of its own: outline: auto, as the browser draws it on
-   :focus-visible. With no specificity, any outline rule of the app's wins over it, as it does over the browser's. */
-:where([data-focus-visible]) {
-  outline: auto 1px;
-  outline-color: -webkit-focus-ring-color;
+/* The focus ring of a control with none of its own: the design system's, 2 px of accent 2 px out, where the browser
+   would draw its own. Like every :focus-visible rule of the app's, it also matches [data-focus-visible]
+   (postcss.config.js), which lib/focus.ts's takesFocus puts on a control instead where the browser doesn't take
+   focus()'s focusVisible. With no specificity, any outline rule of the app's wins over it, as it did over the browser's
+   ring: a ring of the control's own, or outline-none. A ring of its own that leaves its offset out takes this one's
+   2 px, so one that sits on the control's edge says so (focus-visible:outline-offset-0).
+   In the base layer, after Tailwind's preflight, whose :-moz-focusring { outline: auto } draws the browser's ring in
+   Firefox with a pseudo-class's specificity, which beats :where(). The second rule has the same specificity and comes
+   after it, so Firefox draws the design system's ring too; the utilities come later still, so a class of the app's
+   wins over it as it did over preflight's. */
+@layer base {
+  :where(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  :-moz-focusring {
+    outline: 2px solid var(--accent);
+  }
 }
 
 /* Sidebar content offset — reset to zero on mobile where sidebar is an overlay */

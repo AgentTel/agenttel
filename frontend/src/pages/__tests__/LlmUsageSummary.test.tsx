@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import postcss from 'postcss';
+import tailwindcss from 'tailwindcss';
+import tailwindConfig from '../../../tailwind.config.js';
 import { render } from '../../test/utils';
 import type { LlmUsageByAgent, LlmUsageSummary } from '../../hooks/useLlmUsage';
 
@@ -48,6 +51,21 @@ function summary(fields: Partial<LlmUsageSummary>): LlmUsageSummary {
 const SOME = summary({ total_calls: 1284, successful_calls: 1276, failed_calls: 8, success_rate: 99.4, total_tokens: 2_100_000, total_cost_usd: 3.12, month_to_date_calls: 1284, month_to_date_cost_usd: 3.12 });
 const row = (agent_id: string, call_count: number, total_tokens: number, total_cost_usd: number): LlmUsageByAgent => ({ agent_id, call_count, total_tokens, total_cost_usd });
 const mode = (m: string, extra = {}) => ({ status: { mode: m, ...extra } });
+
+/** What a class list declares, rule by rule, in the CSS the app's Tailwind (its own theme) makes of it. */
+async function classRules(className: string): Promise<Record<string, string>[]> {
+  const tailwind = tailwindcss({ ...tailwindConfig, content: [{ raw: `<input class="${className}">`, extension: 'html' }] });
+  const css = (await postcss([tailwind]).process('@tailwind utilities;', { from: undefined })).css;
+  const rules: Record<string, string>[] = [];
+  postcss.parse(css).walkRules((rule) => {
+    const declared: Record<string, string> = { selector: rule.selector };
+    rule.walkDecls((decl) => {
+      declared[decl.prop] = decl.value;
+    });
+    rules.push(declared);
+  });
+  return rules;
+}
 
 beforeEach(() => {
   getLlmBudget.mockReset();
@@ -156,6 +174,32 @@ describe('Settings → LLM usage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(opener).toHaveFocus());
   });
+
+  it('gives the budget’s two fields the ring the other fields have, on keyboard focus: 2 px of accent on the edge, no shadow ring', async () => {
+    vi.stubEnv('VITE_SHOW_HIDDEN', 'true'); // the budget is hidden
+    getLlmBudget.mockResolvedValue({ monthly_budget_usd: 100, alert_threshold_pct: 80 });
+    usage.summary = SOME;
+    const user = userEvent.setup();
+    render(<LlmUsage />);
+    (await screen.findByRole('button', { name: 'Configure budget' })).focus();
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog', { name: 'Configure Budget' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus());
+    const [budget, threshold] = within(dialog).getAllByRole('spinbutton');
+    // Tab, from the dialog's Close, to each field in turn
+    for (const field of [budget!, threshold!]) {
+      await user.tab();
+      expect(field).toHaveFocus();
+      const rules = await classRules(field.className);
+      // What its classes draw on focus: one outline, with every part of it set, so none of the design system's ring
+      // for a control with none of its own (2 px out) is left under it
+      const onFocus = Object.assign({}, ...rules.filter((rule) => /:focus/.test(rule.selector!)));
+      delete onFocus.selector;
+      expect(onFocus).toEqual({ 'outline-style': 'solid', 'outline-width': '2px', 'outline-offset': '0px', 'outline-color': 'var(--accent)' });
+      // No ring drawn as a shadow, on focus or ever
+      expect(rules.flatMap(Object.keys).filter((prop) => prop === 'box-shadow' || prop.startsWith('--tw-ring'))).toEqual([]);
+    }
+  }, 30_000);
 
   it('keeps the budget hidden', () => {
     usage.summary = SOME;

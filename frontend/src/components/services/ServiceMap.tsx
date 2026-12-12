@@ -408,7 +408,7 @@ function Panel({
           const go = () => (svc && isService(svc) ? onOpen(other) : onSelect(other))
           return (
             <li key={`${e.source}->${e.target}`} className="flex justify-between gap-2 py-[3px] text-text-2">
-              <button type="button" onClick={go} className="truncate text-left text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              <button type="button" onClick={go} className="truncate text-left text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent">
                 {other}
               </button>
               <span className="whitespace-nowrap tabular-nums text-text-3">
@@ -549,7 +549,7 @@ function NoEdges({
             <button
               type="button"
               onClick={() => onOpen(n.id)}
-              className="inline-flex items-center gap-2 rounded-full border border-line bg-surface py-1 pl-2 pr-3 text-[13px] text-text hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              className="inline-flex items-center gap-2 rounded-full border border-line bg-surface py-1 pl-2 pr-3 text-[13px] text-text hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
             >
               <StatusPill status={isStatus(n.status) ? n.status : 'no_data'} />
               {n.id}

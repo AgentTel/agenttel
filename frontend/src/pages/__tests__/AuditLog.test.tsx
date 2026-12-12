@@ -15,7 +15,7 @@ vi.mock('../../api/client', async (importOriginal) => {
 });
 
 import { AuditLog } from '../AuditLog';
-import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS, POLICY_REFUSED, STORED_AS_THE_AGENTS } from './auditRows';
+import { LATENCY_WAITS, LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS, POLICY_REFUSED, STORED_AS_THE_AGENTS } from './auditRows';
 
 function entry(over: Partial<AuditEntryInfo>): AuditEntryInfo {
   return {
@@ -283,6 +283,20 @@ describe('Audit log: what each row says happened', () => {
       ['Error Budget agent', 'Tried to lift a freeze', 'Denied by policy'],
     ]);
     for (const why of screen.getAllByText('Denied by policy')) expect(why).toHaveClass('text-text-3');
+  });
+
+  it('reads a latency wait as done under every policy: a wait isn\'t gated by policy, so only recorded it\'s still done', async () => {
+    expect(await cells(LATENCY_WAITS)).toEqual([
+      ['SLO agent', 'Waiting to propose a latency SLO', 'Done'],
+      ['SLO agent', 'Waiting to propose a latency SLO', 'Done'],
+      // Every other row only recorded reads as it did: nothing was done
+      ['SLO agent', 'Would have skipped proposing an SLO', 'Recorded only'],
+      ['SLO agent', 'Would have proposed an SLO', 'Recorded only'],
+      // A wait refused or failed reads as it does under a policy that acts
+      ['SLO agent', 'Tried to skip proposing an SLO', 'Denied by policy'],
+      ['SLO agent', 'Tried to skip proposing an SLO', 'Failed'],
+    ]);
+    for (const done of screen.getAllByText('Done')) expect(done).toHaveClass('text-text-3');
   });
 
   it('names the approver of a decision stored as the agent\'s; a rejection stored then stays the agent\'s', async () => {
