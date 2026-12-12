@@ -10,13 +10,19 @@ from __future__ import annotations
 import ast
 import re
 import sys
-from importlib.metadata import distributions
+from importlib.metadata import PackageNotFoundError, distribution, distributions
 from pathlib import Path
 
+from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 BACKEND = Path(__file__).resolve().parents[1]
+# Each lock and the list it's compiled from.
+LOCKS = (("requirements.in", "requirements.txt"), ("requirements-dev.in", "requirements-dev.txt"))
+# What the image copies and runs: everything these import has to come from requirements.txt.
+IMAGE_CODE = ("agenttel_server", "alembic", "scripts")
 
 # Installed for the tests only: never in the image.
 TEST_ONLY = {
@@ -41,7 +47,9 @@ def _lock(name: str) -> dict[str, tuple[Requirement, frozenset[str]]]:
         hashes = frozenset(o.removeprefix("--hash=") for o in options if o.startswith("--hash=sha256:"))
         assert len(hashes) == len(options), f"{name}: {entry[:80]} has an option other than --hash"
         parsed = Requirement(requirement)
-        pins[canonicalize_name(parsed.name)] = (parsed, hashes)
+        key = canonicalize_name(parsed.name)
+        assert key not in pins, f"{name} pins {parsed.name} twice"
+        pins[key] = (parsed, hashes)
     return pins
 
 
@@ -56,8 +64,20 @@ def _pinned_version(requirement: Requirement) -> str | None:
     return None
 
 
+def _applies(marker: Marker | None, extras: frozenset[str] = frozenset()) -> bool:
+    """Whether a marker holds on this platform, for any of the extras asked for."""
+    return marker is None or any(marker.evaluate({"extra": extra}) for extra in extras or {""})
+
+
+def _run_commands(dockerfile: Path) -> list[str]:
+    """The shell commands in a Dockerfile's RUN instructions, continuation lines joined."""
+    text = re.sub(r"\\\n", " ", dockerfile.read_text())
+    runs = [line.strip()[len("RUN"):] for line in text.splitlines() if re.match(r"\s*RUN\s", line)]
+    return [command.strip() for run in runs for command in re.split(r"&&|\|\||;", run)]
+
+
 def test_every_package_in_the_locks_is_pinned_with_its_hashes():
-    for name in ("requirements.txt", "requirements-dev.txt"):
+    for _, name in LOCKS:
         pins = _lock(name)
         assert pins, f"{name} pins nothing"
         loose = [str(r) for r, _ in pins.values() if _pinned_version(r) is None or r.url]
@@ -67,8 +87,8 @@ def test_every_package_in_the_locks_is_pinned_with_its_hashes():
 
 
 def test_the_locks_pin_what_they_are_compiled_from():
-    """An edit to a .in file with no new lock is caught here."""
-    for source, lock in (("requirements.in", "requirements.txt"), ("requirements-dev.in", "requirements-dev.txt")):
+    """A package added to a .in file, or a range moved past its pin, with no new lock is caught here."""
+    for source, lock in LOCKS:
         pins = _lock(lock)
         for wanted in _sources(source):
             name = canonicalize_name(wanted.name)
@@ -77,6 +97,43 @@ def test_the_locks_pin_what_they_are_compiled_from():
             assert wanted.specifier.contains(version, prereleases=True), (
                 f"{lock} pins {wanted.name} {version}, outside {source}'s {wanted.specifier}"
             )
+
+
+def test_each_lock_holds_what_its_list_needs_and_nothing_more():
+    """A package dropped from a .in file, an extra added to one, or an entry added to a lock by
+    hand, with no new lock, is caught here. It follows each list through the requirements of the
+    packages installed here, on this platform, so it first checks they are the versions locked: in
+    the plugins' job, that also catches their requirements moving a locked package."""
+    for source, lock in LOCKS:
+        pins = _lock(lock)
+        here = {name for name, (pin, _) in pins.items() if _applies(pin.marker)}
+        needed: set[str] = set()
+        drifted: dict[str, str | None] = {}
+        seen: set[tuple[str, frozenset[str]]] = set()
+        todo = [(canonicalize_name(r.name), frozenset(r.extras)) for r in _sources(source) if _applies(r.marker)]
+        while todo:
+            name, extras = todo.pop()
+            if (name, extras) in seen:
+                continue
+            seen.add((name, extras))
+            needed.add(name)
+            if name not in pins:
+                continue
+            try:
+                installed = distribution(name)
+            except PackageNotFoundError:
+                drifted[name] = None
+                continue
+            if Version(installed.version) != Version(_pinned_version(pins[name][0]) or "0"):
+                drifted[name] = installed.version
+                continue
+            for text in installed.requires or ():
+                requirement = Requirement(text)
+                if _applies(requirement.marker, extras):
+                    todo.append((canonicalize_name(requirement.name), frozenset(requirement.extras)))
+        assert drifted == {}, f"installed here at other versions than {lock} pins: {drifted}"
+        assert sorted(here - needed) == [], f"{lock} pins packages {source} doesn't need"
+        assert sorted(needed - pins.keys()) == [], f"{source} needs packages {lock} doesn't pin"
 
 
 def test_a_package_in_both_locks_has_the_same_pin_and_hashes():
@@ -98,18 +155,19 @@ def test_test_tools_are_not_in_the_runtime_lock():
 
 
 def _imports(path: Path) -> set[str]:
-    """Modules a file imports when it runs (not under `if TYPE_CHECKING:`)."""
+    """Modules a file imports when it runs (not under `if TYPE_CHECKING:`). `from a import b`
+    counts as a.b, since b may be a module that another package than a's own installs."""
     found: set[str] = set()
 
     def visit(node: ast.AST) -> None:
-        if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+        if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING"):
             for child in node.orelse:
                 visit(child)
             return
         if isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            found.add(node.module)
+            found.update(node.module if a.name == "*" else f"{node.module}.{a.name}" for a in node.names)
         for child in ast.iter_child_nodes(node):
             visit(child)
 
@@ -142,26 +200,42 @@ def _provided_by(module: str, providers: dict[str, set[str]]) -> set[str]:
     return set()
 
 
-def test_the_server_imports_only_what_the_runtime_lock_installs():
-    """The image installs requirements.txt alone: a module the server needs from anything else,
+def test_an_import_is_read_as_the_module_it_loads(tmp_path):
+    source = tmp_path / "module.py"
+    source.write_text(
+        "from typing import TYPE_CHECKING\n"
+        "from opentelemetry import sdk\n"
+        "if TYPE_CHECKING:\n"
+        "    import pytest\n"
+        "if not TYPE_CHECKING:\n"
+        "    import docker\n"
+    )
+    assert _imports(source) == {"typing.TYPE_CHECKING", "opentelemetry.sdk", "docker"}
+    assert "opentelemetry-sdk" in _provided_by("opentelemetry.sdk", _providers())
+
+
+def test_the_image_code_imports_only_what_the_runtime_lock_installs():
+    """The image installs requirements.txt alone: a module its code needs from anything else,
     a test tool included, would be missing there."""
     runtime = _lock("requirements.txt").keys()
     providers = _providers()
     outside: dict[str, list[str]] = {}
-    for path in sorted((BACKEND / "agenttel_server").rglob("*.py")):
-        for module in _imports(path):
-            top = module.split(".")[0]
-            if top in sys.stdlib_module_names or top == "agenttel_server":
-                continue
-            if not _provided_by(module, providers) & runtime:
-                outside.setdefault(module, []).append(str(path.relative_to(BACKEND)))
-    assert outside == {}, f"imported by the server but not installed by requirements.txt: {outside}"
+    for root in IMAGE_CODE:
+        for path in sorted((BACKEND / root).rglob("*.py")):
+            for module in _imports(path):
+                top = module.split(".")[0]
+                if top in sys.stdlib_module_names or top in ("agenttel_server", "scripts"):
+                    continue
+                if not _provided_by(module, providers) & runtime:
+                    outside.setdefault(module, []).append(str(path.relative_to(BACKEND)))
+    assert outside == {}, f"imported by the image's code but not installed by requirements.txt: {outside}"
 
 
 def test_the_image_installs_the_runtime_lock_with_hashes():
-    dockerfile = (BACKEND / "Dockerfile").read_text()
-    installs = [line for line in dockerfile.splitlines() if re.match(r"RUN\s+pip install", line)]
+    """Every pip install in the image, however it's written, takes requirements.txt and its hashes."""
+    commands = _run_commands(BACKEND / "Dockerfile")
+    installs = [c for c in commands if re.search(r"\bpip3?\s+install\b", c)]
     assert installs, "the Dockerfile installs nothing with pip"
-    for line in installs:
-        assert "--require-hashes" in line and "-r requirements.txt" in line, line
-        assert "requirements-dev" not in line, line
+    for command in installs:
+        assert "--require-hashes" in command.split() and re.search(r"-r\s+requirements\.txt\b", command), command
+        assert "requirements-dev" not in command, command
