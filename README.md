@@ -48,10 +48,14 @@ Open http://localhost:3000 and sign in as `admin`. Lost the password?
 set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to `docker-compose.yml` before the first start.
 Sign-up is off: add teammates under **Settings → Team**.
 
-**3. Review the proposals.** Within a few minutes the SLO agent proposes availability SLOs for the
-demo operations where the data supports them. Those first proposals rest on minutes of traffic, so
-they're provisional, and the agent re-checks waiting proposals daily. Latency SLOs follow once an
-operation has 5 hours with requests, about 5 hours in. All of them wait for you under **Decisions**.
+**3. Review the proposals.** The SLO agent proposes an availability SLO for a demo operation once its
+requests show what target they support: the first after about 5 minutes, half of the eight within the
+hour, and `POST /login` (which fails 1% of its requests) and `POST /payments` (which fails in bursts,
+below) within about two and a half hours. `POST /cart` and `POST /checkout` fail about 0.5% of theirs,
+right at the 99.5% line for their tier, so theirs usually wait for a day of data. Latency SLOs come
+once an operation has 5 hours with requests, about 5 hours in. They wait for you under **Decisions**,
+and on its first day an availability proposal is re-checked every hour, so its target can rise as
+requests come in.
 Accept a few, then open **SLOs** to see their budgets and burn rates. Starting 15 minutes in, and every
 20 minutes after that, `POST /payments` fails a quarter of its requests for 3 minutes, so an SLO you
 accepted on it burns budget. The Error Budget agent stays quiet at first: budget zones, warnings and
@@ -87,14 +91,14 @@ Without `--profile demo`, `docker compose up -d --build` starts AgentTel with no
 | Screen | What's on it |
 |--------|--------------|
 | **Home** | The agents and what they're doing, beside a setup checklist that stays until data, services and SLOs exist and a budget has 24 hours of history. Then Decide, Observe and Action tabs take its place |
-| **Decisions** | What the agents need from you. A proposal shows its targets and, one click away, the evidence: the baseline, the budget left at that target, the agent's reasoning and, unless the proposal rests on only the operation's first few minutes of traffic, how long the traffic behind it ran. You can accept it, change the target, or say not now |
+| **Decisions** | What the agents need from you. A proposal shows its targets and, one click away, the evidence: the baseline, the budget left at that target, the agent's reasoning and how long the traffic behind it ran. You can accept it, change the target, or say not now |
 | **SLOs** | Each SLO's budget, burn rate and status |
 | **Services** | Your services as a list, or as a map built from your traces |
 | **Traces** | All, slow and error traces |
 | **Report** | A reliability report over a time span |
 | **Agents** | A page for each built-in agent, listed in the sidebar: an overview, its decisions, its activity and its settings |
 | **Settings** | General, Team, Connect your app (ingest keys), Agent policies, LLM, LLM usage, Notifications (Slack, webhook and email channels) and Audit log |
-| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it writes no answer: it replies with the data it found for your question, such as service health, error rates and p99 latency |
+| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it answers from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app and whether it's safe to deploy a service |
 
 The **SLO agent** proposes availability and latency SLOs where the data supports them, then tracks
 budgets and burn rates and alerts when a budget burns too fast.
@@ -128,10 +132,10 @@ the port mappings in `docker-compose.yml`.
 The [AgentTel SDK](https://github.com/AgentTel/agenttel-sdk) is optional. It sends the same spans
 plus `agenttel.*` attributes, and the agents use them for:
 
-- **Service tier.** With no LLM key, it sets the ceiling on a proposed availability target: 99.99%
-  for critical, 99.9% for standard, 99% for background. With an LLM, an operation's first proposals
-  come from the model, which is given the tier as guidance, and their only ceiling is 99.99%.
-  Without the SDK a service is standard.
+- **Service tier.** It sets the ceiling on a proposed availability target: 99.99% for critical,
+  99.9% for standard, 99% for background. With an LLM, an operation's first proposals come from the
+  model, which is given the tier as guidance and held to the same ceiling. Without the SDK a service
+  is standard.
 - **Baselines** (`agenttel.baseline.*`). An operation with one doesn't wait for 50 spans, and its
   proposals aren't marked provisional.
 - **Declared dependencies** of a service.

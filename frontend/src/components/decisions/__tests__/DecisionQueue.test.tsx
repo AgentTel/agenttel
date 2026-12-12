@@ -668,6 +668,22 @@ describe('DecisionQueue: deciding', () => {
     expect(within(card).getAllByText('release is out')).toHaveLength(1)
   })
 
+  // Where a policy makes propose_slo wait for a person: the agent's own target beside the model's is the
+  // re-check's, not the person's
+  it("hides a model's proposal's agent_target, and shows its target", async () => {
+    const ask: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-propose', action_type: 'propose_slo', description: 'Propose an availability SLO for checkout?',
+      params: { service: 'checkout', target: 0.9995, agent_target: 0.9871 },
+    }
+    setup({ proposals: [], approvals: [ask] })
+    renderQueue()
+    const card = await screen.findByRole('article', { name: 'Propose an availability SLO for checkout?' })
+    await user().click(within(card).getByRole('button', { name: 'Evidence' }))
+    expect(within(card).getByText('target')).toBeInTheDocument()
+    expect(card).toHaveTextContent('0.9995')
+    for (const hidden of ['agent_target', '0.9871']) expect(card).not.toHaveTextContent(hidden)
+  })
+
   it('hides the SLO a freeze names for its rows, and shows the one a request about an SLO names', async () => {
     const freeze: ApprovalInfo = {
       ...APPROVAL, id: 'ap-freeze', action_type: 'enforce_deployment_freeze', description: 'Record a deployment freeze on checkout?',

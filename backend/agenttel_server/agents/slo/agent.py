@@ -25,13 +25,16 @@ from agenttel_server.agents.slo.baselines import (
     exclude_incident_windows,
 )
 from agenttel_server.agents.slo.benchmarks import (
+    AVAILABILITY_FLOOR,
     LOW_AVAILABILITY,
+    MAX_AVAILABILITY_TARGET,
     compare_target_to_industry,
     get_benchmark_for_tier,
     heuristic_availability_target,
     heuristic_latency_target,
     latency_target_ms,
     nines_label,
+    snap_availability_target,
 )
 from agenttel_server.agents.slo.correlation import correlate_incidents_with_budgets
 from agenttel_server.agents.slo.formatting import (
@@ -78,10 +81,12 @@ from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.agents.slo.sample import (
     MIN_AVAILABILITY_TARGET,
     availability_sample,
+    baseline_bound,
     bound_words,
     cap_provisional,
     cap_to_sample,
     error_rate_upper_bound,
+    held_to_the_baseline,
     is_provisional,
     ready_for_proposal,
     sample_decides,
@@ -163,12 +168,22 @@ _SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
-    """The target a baseline supports with proposal headroom: availability
-    allows 3x the baseline error rate (kept within 90 % to 99.99 %: to 4 places anything
-    higher is 100 %, which no target can be), latency 1.35x the baseline p99."""
+    """The target a recommendation or a risk warning suggests for a baseline, with proposal headroom:
+    latency 1.35x the baseline p99; availability what 3x the baseline error rate leaves, rounded down
+    onto the agent's steps (``snap_availability_target``: over 99% to 0.01 points, at or under it to a
+    0.5-point step, so 3 x 0.40% suggests 98.5%, never 98.8%) and kept within 90 % to 99.99 %
+    (anything higher is 100 %, which no target can be)."""
     if slo_type == "availability":
-        return min(round(max(1.0 - baseline * 3, 0.9), 4), 0.9999)
+        return max(AVAILABILITY_FLOOR, snap_availability_target(1.0 - baseline * 3))
     return latency_target_ms(baseline * 1.35)
+
+
+def _availability_fits(target: float, baseline: float) -> bool:
+    """Whether an availability target still fits a baseline that got worse, decided as before
+    suggestions were rounded onto the steps: what 3x the baseline error rate leaves, to the nearest
+    4 places within 90 % to 99.99 %, is at least the target. A 98.75% target fits an average of
+    0.40%, which leaves 98.8%, though the step a suggestion rounds down to, 98.5%, is under it."""
+    return min(round(max(1.0 - baseline * 3, AVAILABILITY_FLOOR), 4), MAX_AVAILABILITY_TARGET) >= target
 
 
 def _optional_float(value: object) -> float | None:
@@ -183,6 +198,8 @@ def _optional_float(value: object) -> float | None:
 
 # What an operation gets proposed: each by itself, as whatever the other has come to.
 PROPOSED_TYPES = (SloType.AVAILABILITY, SloType.LATENCY)
+# On a proposal the LLM made, from ``_on_the_steps`` until ``_with_agent_target`` gives it ``agent_target``.
+_BY_MODEL = "by_model"
 
 
 def _skip_stamp(service: object, operation: object) -> str:
@@ -580,6 +597,37 @@ def _with_availability_note(
     return {**proposal, "reasoning": f"{without_verdict(str(proposal.get('reasoning', '')))} {note}".strip()}
 
 
+def _still_stands(
+    proposal: SloProposal,
+    entry: Mapping[str, object],
+    today: Mapping[str, object],
+    window: SliBucket | None,
+    history: list[Mapping[str, object]],
+    now: datetime,
+) -> bool:
+    """Whether the rules every new card's target meets leave ``proposal``'s as it is on today's data, as
+    they left the model's when its card was made: a threshold's cap and floor (``with_threshold_floor``,
+    which holds every threshold, new or re-checked); an availability target's bound on a baseline
+    (``sample.baseline_bound``), or on a sample its steps and what the sample supports
+    (``stands_on_the_steps``, ``supported_availability``). The re-check holds a target the model
+    proposed only while they do (``recheck.recheck_update``): where they'd change it, the data moved."""
+    target = proposal.proposed_target
+    if proposal.slo_type == SloType.LATENCY:
+        kept = with_threshold_floor(
+            {"type": SloType.LATENCY.value, "target": target, "baseline": today.get("baseline")},
+            window, history, now, proposal.latency_objective,
+            known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
+        )
+        return _optional_float(kept.get("target")) == target
+    bound = baseline_bound(entry)
+    supported = supported_availability(entry)
+    return (
+        stands_on_the_steps({"target": target}, entry)
+        and (bound is None or round(target, 4) <= bound)
+        and (supported is None or target <= supported)
+    )
+
+
 def share_fields(slo_type: SloType, target: float, window: SliBucket | None) -> dict[str, object]:
     """A proposal's observed share, and the window it read, as JSON-shaped fields."""
     share = observed_share(slo_type, target, window)
@@ -964,13 +1012,14 @@ class SloAgent(BaseAgent):
                 OperationKey(str(p.get("service", "")), str(p.get("operation", "")) or None)
                 for p in proposals if _slo_type(p.get("type")) == SloType.AVAILABILITY
             )
-            proposals = [
-                self._with_evidence(
-                    p, entries.get((p.get("service"), p.get("operation"))) or {}, histories_now,
-                    (counts or {}) if _slo_type(p.get("type")) == SloType.AVAILABILITY else windows, now,
-                )
-                for p in proposals
-            ]
+            evidenced: list[dict[str, object]] = []
+            for p in proposals:
+                entry = entries.get((p.get("service"), p.get("operation"))) or {}
+                read = (counts or {}) if _slo_type(p.get("type")) == SloType.AVAILABILITY else windows
+                evidenced.append(self._with_agent_target(
+                    self._with_evidence(p, entry, histories_now, read, now), entry, histories_now, read, now,
+                ))
+            proposals = evidenced
             # One that leaves nothing even at the cap can't be met under normal circumstances: not
             # offered, and said where a person will see it (skip_slo_proposal). A re-check of one
             # already pending keeps it, with what it says.
@@ -1047,6 +1096,43 @@ class SloAgent(BaseAgent):
             # Every operation, for decide()'s daily re-check of waiting proposals.
             "services": services_data,
         }
+
+    def _with_agent_target(
+        self,
+        proposal: dict[str, object],
+        entry: dict[str, object],
+        histories: dict[OperationKey, list[dict]],
+        windows: Mapping[OperationKey, SliBucket],
+        now: datetime,
+    ) -> dict[str, object]:
+        """A proposal the LLM made (``_on_the_steps`` marks it) with ``agent_target``: the agent's own
+        target for the same operation and type on the same data, worked out as its re-check works one
+        out (``_todays_own``, then the threshold floor). The re-check keeps the LLM's target, and its
+        reasoning, until that one moves or a new card's rules would change the LLM's
+        (``recheck.recheck_update``). Without a target of the agent's own for it there's none, and the
+        agent's own proposals carry none."""
+        if not proposal.get(_BY_MODEL):
+            return proposal
+        proposal = {key: value for key, value in proposal.items() if key != _BY_MODEL}
+        own = self._todays_own(entry, _slo_type(proposal.get("type")), histories)
+        if own is None:
+            return proposal
+        key = OperationKey(str(proposal.get("service", "")), str(proposal.get("operation", "")) or None)
+        own = with_threshold_floor(
+            own, windows.get(key), histories.get(key, []), now, DEFAULT_LATENCY_OBJECTIVE,
+            known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
+        )
+        return {**proposal, "agent_target": float(own["target"])}  # type: ignore[arg-type]
+
+    def _todays_own(
+        self, entry: Mapping[str, object] | None, slo_type: SloType, histories: Mapping[OperationKey, list[dict]],
+    ) -> dict[str, object] | None:
+        """The agent's own proposal of this type for an operation on today's data, as the heuristics make a
+        new card's, before the threshold floor. None with no entry for it in today's metrics, no target
+        from them, or for latency no normal p99 to cap a target at."""
+        if not entry or (slo_type == SloType.LATENCY and _hours_short_of_a_normal(entry, histories) is not None):
+            return None
+        return next((p for p in self._heuristic_proposals([dict(entry)]) if _slo_type(p.get("type")) == slo_type), None)
 
     def _with_evidence(
         self,
@@ -1173,17 +1259,25 @@ class SloAgent(BaseAgent):
         """An LLM's proposals, with the heuristics' availability proposal, in their words, in place of
         one whose target can't stand where it rests on a sample (``sample.stands_on_the_steps``): off
         the agent's steps, over a cap that isn't the most its sample supports, or over a tier's ceiling
-        that is at or under what the sample supports. With no heuristics' proposal for that operation
-        there's none, and the next look is the heuristics' too."""
+        that is at or under what the sample supports. One on a baseline error rate is held to the
+        tier's ceiling and the normal availability, as the heuristics' is (``sample.held_to_the_baseline``):
+        lowered to that, or the heuristics' in its place where every sentence of its reasoning is about the
+        target it had. With no heuristics' proposal for that operation there's none, and the next look is
+        the heuristics' too. What's kept of the LLM's is marked as its (``_BY_MODEL``), for
+        ``_with_agent_target``."""
         entries = {(e["service"], e["operation"]): e for e in asked}
         kept: list[dict[str, object]] = []
         for proposal in proposals:
             entry = entries.get((proposal.get("service"), proposal.get("operation")))
-            if entry is None or _slo_type(proposal.get("type")) != SloType.AVAILABILITY or stands_on_the_steps(proposal, entry):
-                kept.append(proposal)
+            if entry is None or _slo_type(proposal.get("type")) != SloType.AVAILABILITY:
+                kept.append({**proposal, _BY_MODEL: True})
+                continue
+            held = held_to_the_baseline(proposal, entry) if stands_on_the_steps(proposal, entry) else None
+            if held is not None:
+                kept.append({**held, _BY_MODEL: True})
                 continue
             logger.info(
-                "An LLM's availability target %s for %s %s can't stand on the agent's steps: the heuristics' proposal instead",
+                "An LLM's availability target %s for %s %s can't stand as the agent's rules hold it: the heuristics' proposal instead",
                 proposal.get("target"), proposal.get("service"), proposal.get("operation"),
             )
             kept.extend(p for p in self._heuristic_proposals([entry]) if _slo_type(p.get("type")) == SloType.AVAILABILITY)
@@ -1460,7 +1554,8 @@ class SloAgent(BaseAgent):
             response = await llm.analyze(
                 system_prompt=SLO_ANALYSIS_SYSTEM,
                 data={
-                    "proposals": asked,
+                    # As they were asked about before agent_target: it's the re-check's, not this question's.
+                    "proposals": [{key: value for key, value in p.items() if key != "agent_target"} for p in asked],
                     # For the prompt's duplicate and consistency checks: the SLOs on the same services.
                     "existing_slos": [
                         {
@@ -1546,6 +1641,8 @@ class SloAgent(BaseAgent):
                     "observed_share_from": p.get("observed_share_from"),
                     "observed_share_days": p.get("observed_share_days"),
                     "risk": p.get("risk", "risky"),
+                    # A target the LLM proposed: the agent's own beside it, for the re-check.
+                    **({"agent_target": p["agent_target"]} if p.get("agent_target") is not None else {}),
                 },
                 tenant_id=get_tenant_id(),
             )
@@ -1609,13 +1706,9 @@ class SloAgent(BaseAgent):
         ):
             entries[(str(entry.get("service")), str(entry.get("operation")))] = entry
         histories = self._histories_by_tenant.get(tenant_id, {})
+        # With no normal p99 to cap today's latency target at, there's no new one to give it (``_todays_own``).
         fresh_targets = {
-            p.id: [
-                fresh for fresh in self._heuristic_proposals([entry]) if fresh["type"] == p.slo_type.value
-            ] if (entry := entries.get((p.service_name, p.operation_name)))
-            # With no normal p99 to cap today's latency target at, there's no new one to give it.
-            and not (p.slo_type == SloType.LATENCY and _hours_short_of_a_normal(entry, histories) is not None)
-            else []
+            p.id: [own] if (own := self._todays_own(entries.get((p.service_name, p.operation_name)), p.slo_type, histories)) else []
             for p in due
         }
         looked_at = self._no_counts_looked_at.get(tenant_id, {})
@@ -1664,13 +1757,17 @@ class SloAgent(BaseAgent):
                 known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
             )
             today = _with_availability_note(today, _optional_float(today.get("baseline")), window, now)
+            # A target the model proposed is held only while a new card's rules would let it stand.
+            stands = proposal.agent_target is None or _still_stands(proposal, entry, today, window, history, now)
             rechecks.append({
                 "proposal_id": proposal.id,
                 "service": proposal.service_name,
                 "operation": proposal.operation_name,
                 "slo_type": proposal.slo_type.value,
                 "from_target": proposal.proposed_target,
-                "update": recheck_update(proposal, today, history, hours, is_provisional(entry, hours), now, window),
+                "update": recheck_update(
+                    proposal, today, history, hours, is_provisional(entry, hours), now, window, stands=stands,
+                ),
             })
         if not rechecks:
             return []
@@ -1869,7 +1966,8 @@ class SloAgent(BaseAgent):
                     pass
 
             # The target the new baseline supports, with the same headroom as a
-            # proposal: 3x the error rate, or 1.35x the p99.
+            # proposal: 3x the error rate, rounded down onto the agent's steps, or
+            # 1.35x the p99.
             suggested = _target_for_baseline(slo_type, float(shift["current_avg"]))
             left: float | None = None
             if slo_type == "latency":
@@ -1927,7 +2025,12 @@ class SloAgent(BaseAgent):
                         # (_past_the_cap), so what's suggested still leaves at least half the budget.
                         suggested = min(suggested, latency_target_ms(cap))
                         stricter = suggested < existing.target
-                if stricter or suggested == existing.target:
+                fits = (
+                    _availability_fits(existing.target, float(shift["current_avg"]))
+                    if slo_type == "availability"
+                    else stricter or suggested == existing.target
+                )
+                if fits:
                     continue  # worse, but the target still fits the new baseline
                 if left is not None and left >= ROOMY_BUDGET_LEFT:
                     continue  # the budget says it fits, whatever the p99 did

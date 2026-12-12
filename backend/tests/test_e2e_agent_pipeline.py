@@ -129,7 +129,7 @@ async def test_slo_agent_e2e_full_cycle():
                 "service": "payment-service",
                 "operation": "POST /api/payments",
                 "type": "availability",
-                "target": 0.999,
+                "target": 0.995,  # within the operation's normal 99.8% (test_slo_proposal_baseline_bound.py)
                 "baseline": 0.998,
                 "headroom_pct": 10.0,
                 "reasoning": "High-traffic critical endpoint",
@@ -145,7 +145,7 @@ async def test_slo_agent_e2e_full_cycle():
         assert "proposals" in analysis
         proposals = analysis["proposals"]
         assert len(proposals) == 1
-        assert proposals[0]["target"] == 0.999
+        assert proposals[0]["target"] == 0.995
 
         # -- decide (mocked LLM) --
         llm_decision = {
@@ -160,7 +160,7 @@ async def test_slo_agent_e2e_full_cycle():
         assert len(actions) >= 1, "decide() should produce at least one action"
         assert actions[0].action_type == "propose_slo"
         assert actions[0].params["service"] == "payment-service"
-        assert actions[0].params["target"] == 0.999
+        assert actions[0].params["target"] == 0.995
 
         # -- act --
         executed = []

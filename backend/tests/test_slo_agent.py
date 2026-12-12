@@ -176,7 +176,7 @@ async def test_reason_proposes_slos_via_llm():
             "service": "payment-service",
             "operation": "POST /api/payments",
             "type": "availability",
-            "target": 0.999,
+            "target": 0.995,  # within the operation's normal 99.8% (test_slo_proposal_baseline_bound.py)
             "baseline": 0.998,
             "headroom_pct": 10.0,
             "reasoning": "High traffic critical service",
@@ -193,7 +193,7 @@ async def test_reason_proposes_slos_via_llm():
     assert "proposals" in analysis
     proposals = analysis["proposals"]
     assert len(proposals) == 1
-    assert proposals[0]["target"] == 0.999
+    assert proposals[0]["target"] == 0.995
     mock_llm.analyze.assert_called_once()
 
 

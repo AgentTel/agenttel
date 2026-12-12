@@ -140,6 +140,7 @@ slo_proposals = Table(
     Column("observed_share", Float, nullable=True),
     Column("observed_share_from", DateTime(timezone=True), nullable=True),
     Column("observed_share_days", Integer, nullable=True),
+    Column("agent_target", Float, nullable=True),
 )
 
 # ------------------------------------------------------------------
