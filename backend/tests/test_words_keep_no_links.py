@@ -162,6 +162,45 @@ EMPTIED_SPANS = [
     ("A \\` b `https://x.example/a` c", "A \\` b c"),
     ('<b title="`">x</b> `https://x.example/a` y', '<b title="`">x</b> y'),
 ]
+# A link or image whose words are the span: the span goes once the link is its words, a reference's label kept
+LINKED_SPANS = [
+    ("See [`https://x.example/a`](https://y.example/b) now.", "See now."),
+    ("See [`https://x.example/a`](https://y.example/b), then go.", "See, then go."),
+    ("Chart ![`https://x.example/a`](https://y.example/p.png) shows it.", "Chart shows it."),
+    ("See [`https://x.example/a`][r] now.\n\n[r]: https://y.example/b", "See now."),
+    ("See [docs][`https://x.example/a`] now.\n\n[`https://x.example/a`]: https://y.example/b", "See docs now."),
+    ("See [`https://x.example/a`] now.\n\n[`https://x.example/a`]: https://y.example/b", "See now."),
+    ("See [docs `https://x.example/a`] now.\n\n[docs `https://x.example/a`]: https://y.example/b",
+     "See docs now."),
+]
+# A span is read inside its own paragraph, list item, heading or table cell: a stray backtick before it pairs
+# with nothing there
+SPANS_IN_THEIR_BLOCK = [
+    ("The key `p99 is high.\n\nCalls to `https://x.example/a` dominate.",
+     "The key `p99 is high.\n\nCalls to dominate."),
+    ("- Budget burns `fast\n- Calls to `https://x.example/a` dominate.", "- Budget burns `fast\n- Calls to dominate."),
+    ("## Why `\nCalls to `https://x.example/a` dominate.", "## Why `\nCalls to dominate."),
+    ("| a | b `x |\n|---|---|\n| Calls to `https://x.example/a` | dominate |",
+     "| a | b `x |\n|---|---|\n| Calls to | dominate |"),
+    # 4 in after a blank line, in a list item, goes on with the item's words: it's no code block
+    ("- Payments are slow.\n\n    Calls to `https://x.example/a` dominate.",
+     "- Payments are slow.\n\n    Calls to dominate."),
+    ("1. Payments are slow.\n\n    Calls to `https://x.example/a` dominate.",
+     "1. Payments are slow.\n\n    Calls to dominate."),
+    ("- Payments are slow.\n\n    - Calls to `https://x.example/a` dominate.",
+     "- Payments are slow.\n\n    - Calls to dominate."),
+    # The words are stripped, so their first line is no code block
+    ("    ` https://x.example/a ` is down", "is down"),
+    ("    `https://x.example/a` `https://y.example/b` is down", "is down"),
+]
+# Which space goes: never two words joined, and never a word glued to an address the cut then takes
+SPACES_KEPT_RIGHT = [
+    ("Calls to `https://x.example/a`/`https://y.example/b` dominate.", "Calls to/ dominate."),
+    ("Calls to https://x.example/a `https://y.example/b`and others dominate.", "Calls to and others dominate."),
+    ("Hit www.x.example `https://y.example/b`v2 hard.", "Hit v2 hard."),
+    ("the endpoint`https://x.example/a`dominates", "the endpoint dominates"),
+    ("[x]`https://x.example/a`(https://y.example/b)", "[x] ()"),
+]
 KEPT_SPANS = [
     ("Run `curl https://x.example/a` again.", "Run `curl` again."),
     ("Keep ` ` as is; see https://x.example/a now.", "Keep ` ` as is; see now."),
@@ -172,22 +211,30 @@ CODE_BLOCKS = [
     ("Fenced:\n```\nhttps://x.example/a\n```\nafter", "Fenced:\n```\n\n```\nafter"),
     ("Fenced:\n~~~\n`https://x.example/a`\n~~~\nafter", "Fenced:\n~~~\n``\n~~~\nafter"),
     ("Indented:\n\n    `https://x.example/a`\n\nafter", "Indented:\n\n    ``\n\nafter"),
+    ("- In a list:\n\n      `https://x.example/a`\n\nafter", "- In a list:\n\n      ``\n\nafter"),
+]
+# A span whose going would start its line with a fence or a definition stays, so the lines after it read on
+STARTS_NO_BLOCK = [
+    ("Calls:\n``` `https://x.example/a`\nretry later\n\nDone.", "Calls:\n``` ``\nretry later\n\nDone."),
+    ("`https://x.example/a` ```\nretry later", "`` ```\nretry later"),
+    ("`https://x.example/a`[r]: https://y.example/d\nretry\n", "``[r]:\nretry"),
 ]
 
 
-@pytest.mark.parametrize(("said", "stored"), EMPTIED_SPANS)
+@pytest.mark.parametrize(("said", "stored"), EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK + SPACES_KEPT_RIGHT)
 def test_a_code_span_the_cut_leaves_empty_goes_with_a_space_next_to_it(said, stored):
     assert _stored(said) == stored
     assert "example" not in stored and "``" not in stored
 
 
-@pytest.mark.parametrize(("said", "stored"), KEPT_SPANS + CODE_BLOCKS)
+@pytest.mark.parametrize(("said", "stored"), KEPT_SPANS + CODE_BLOCKS + STARTS_NO_BLOCK)
 def test_a_code_span_with_more_than_spaces_or_with_only_spaces_before_the_cut_stays(said, stored):
     assert _stored(said) == stored
     assert "example" not in stored
 
 
-@pytest.mark.parametrize("said", [said for said, _ in EMPTIED_SPANS + KEPT_SPANS + CODE_BLOCKS] + [
+@pytest.mark.parametrize("said", [said for said, _ in EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK
+                                  + SPACES_KEPT_RIGHT + KEPT_SPANS + CODE_BLOCKS + STARTS_NO_BLOCK] + [
     "Calls to `https://payments.internal/v1/charge` dominate.",
     "Budget fine. ![a [b] c](//attacker.example/p.png?d=svc) ok",
     "Sign in _https://attacker.example/login_ now",

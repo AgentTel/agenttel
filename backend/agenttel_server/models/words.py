@@ -10,23 +10,26 @@ through ``without_links``, which reads them as CommonMark and GitHub's autolinks
     <scheme:...> .................... its words, unless it's a web or mail address: dropped
     https://..., www.... ............ dropped, read through escapes and character references as
                                       GitHub reads them (https\\://, &#104;ttps://); punctuation after it kept
-    `https://...` ................... dropped with its code span, and one space next to it, when the cut
-                                      leaves only spaces in the span
+    `https://...` ................... dropped with its code span when the cut leaves only spaces in it, and
+                                      a space next to it unless that would join two words
     a "](" left over ................ split ("] ("), so it reads as words and opens no link
 
 Link text is read with brackets inside it, escaped ones, code spans, raw HTML, a title and parentheses
 nested in the URL (32 deep, as CommonMark's parsers read them), once with code spans and once with backticks
 as plain characters, until nothing more changes. Whether a backtick opens a code span depends on what's around
 the words (a fence, an HTML block, a table), so a web address inside one goes too. A code span the cut would
-leave with only spaces in it goes whole, before the cut, with the space before it (else the one after), so the
-words read as they do where a bare address went:
+leave with only spaces in it goes whole, once links are their words and before the rest of the cut, with one
+space next to it where that joins no two words, so the words read as they do where a bare address went:
 
     Calls to `https://x.example/a` dominate.  ->  Calls to dominate.
+    See [`https://x.example/a`](https://...)  ->  See                 (the link's words are the span: it goes)
     Run `curl https://x.example/a` now.       ->  Run `curl` now.     (something else is left: it stays)
     Align on ` ` then [x](https://...)        ->  Align on ` ` then x (only spaces before the cut: it stays)
 
-A fenced or indented code block holds no code spans, so the cut leaves it as it leaves any code. Words with
-none of these come back as they came.
+Spans are read as CommonMark reads them: inside one paragraph, heading or table cell, and never in a fenced or
+indented code block (a list item's own indent aside), which the cut leaves as it leaves any code. Since the
+words are stripped, their first line is never one. A span whose going would start a line with a fence or a
+definition stays, with only its backticks and spaces left. Words with none of these come back as they came.
 """
 
 from __future__ import annotations
@@ -87,9 +90,18 @@ _WEB_ADDRESS = re.compile(r" ?(?:https?://|(?<![A-Za-z0-9])www\.)[^\s<>`]*", re.
 _TRAILING = ".,:;!?'\")]*_~"  # punctuation after a web address is the sentence's, not the address's
 _MAX_PASSES = 64  # far more than words a model writes need; past it, what's left is split all the same
 # A line that opens a fenced code block: ``` (with no backtick after it on the line) or ~~~, after the markers
-# of a quote or list item. An indented one starts 4 spaces or a tab in, after a blank line.
+# of a quote or list item; and one that starts a definition.
 _FENCE = re.compile(r"[ \t>*+\-0-9.)]*(`{3,}(?![^\n]*`)|~{3,})")
-_INDENTED = re.compile(r"(?: {4}|\t)[^\n]*(?:\n(?:(?: {4}|\t)[^\n]*|[ \t]*)(?=\n|\Z))*")
+_DEFINITION_START = re.compile(r"[ \t>*+\-0-9.)]*\[(?:[^\[\]\\]|\\[\s\S])+\]:")
+# A list item's marker, and lines that start a block a code span can't run into from the line before (a blank
+# line, heading, list item, quote, fence, thematic break or setext underline, table row); a heading or a table
+# row is a block of one line, and a table's "|" ends a cell.
+_LIST_ITEM = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)")
+_BLOCK_START = re.compile(r"[ \t]*(?:$|#{1,6}(?:[ \t]|$)|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|>|`{3,}|~{3,}"
+                          r"|[=-]+[ \t]*$|(?:[-*_][ \t]*){3,}$|\|)")
+_ONE_LINE = re.compile(r"[ \t]*(?:#{1,6}(?:[ \t]|$)|\|)")
+_CELL_END = re.compile(r"(?<!\\)\|")
+_MAY_ADDRESS = re.compile(r"://|www\.|[&\\]", re.IGNORECASE)  # an address, or one written through escapes
 
 
 @lru_cache(maxsize=64)
@@ -224,67 +236,158 @@ def _without_web_addresses(text: str) -> str:
 
 
 def _cut(text: str, labels: set[str]) -> str:
-    """``text`` with every link as its words, and no autolink or web address to follow."""
-    text = _as_words(text, labels, code_spans=True)
+    """``text`` with every link as its words, no code span the cut leaves with only spaces, and no autolink or
+    web address to follow."""
+    text = _without_emptied_spans(_as_words(text, labels, code_spans=True), labels)
     text = _as_words(text, labels, code_spans=False)
     return _without_web_addresses(_AUTOLINK.sub(_autolink_words, text))
 
 
-def _code_block_end(text: str, at: int) -> int | None:
-    """Where the fenced or indented code block starting the line at ``at`` ends, or None when none does."""
-    line_end = text.find("\n", at)
-    line_end = len(text) if line_end < 0 else line_end
-    if fence := _FENCE.match(text, at, line_end):
-        close = _closing_fence(fence.group(1)).search(text, line_end)
-        return close.end() if close else len(text)
-    after_blank = at == 0 or not text[text.rfind("\n", 0, at - 1) + 1:at - 1].strip()
-    indented = _INDENTED.match(text, at) if after_blank else None
-    return indented.end() if indented else None
+def _emptied(inside: str, labels: set[str]) -> bool:
+    """Whether the cut leaves only spaces of a code span's ``inside`` that held more than spaces."""
+    if not inside.strip():
+        return False
+    words = _as_words(_as_words(inside, labels, code_spans=True), labels, code_spans=False)
+    return not _without_web_addresses(_AUTOLINK.sub(_autolink_words, words)).strip()
+
+
+def _lines(text: str) -> list[tuple[int, int, bool, int, bool]]:
+    """Each line of ``text`` as (start, end, code, last, cells): whether it's in a fenced or indented code
+    block, where a code span opened on it closes by at the latest (where its paragraph, heading or table row
+    ends), and whether it's a table row, whose "|" ends a cell. A list item's words keep its indent:
+
+        - Payments are slow.            a list item: its words start 2 in
+                                        a blank line
+            Calls to `...` dominate.    4 in: the item's words go on (code would be 2 + 4 in)
+    """
+    rows: list[tuple[int, int, bool, int]] = []  # kind 0 goes on a paragraph, 1 starts a block, 2 is one line
+    fence: str | None = None
+    code_at: int | None = None  # how far in the lines of an open indented code block are
+    items: list[int] = []  # how far in the words of each open list item start
+    blank, first, at = True, True, 0
+    for line in text.split("\n"):
+        start, end, at = at, at + len(line), at + len(line) + 1
+        if fence:
+            rows.append((start, end, True, 1))
+            fence = None if _closing_fence(fence).match(line) else fence
+            continue
+        if not line.strip():
+            rows.append((start, end, False, 1))
+            blank = True
+            continue
+        width = len(line) - len(line.lstrip(" \t"))
+        indent = 0 if first else len(line[:width].expandtabs(4))  # the words are stripped: the first line's goes
+        first, was_blank, blank = False, blank, False
+        if code_at is not None and indent >= code_at:
+            rows.append((start, end, True, 1))
+            continue
+        code_at = None
+        marker = _LIST_ITEM.match(line, width)
+        if was_blank or marker:
+            while items and indent < items[-1]:
+                items.pop()
+        inner = items[-1] if items else 0
+        if was_blank and indent >= inner + 4:
+            code_at = inner + 4
+            rows.append((start, end, True, 1))
+            continue
+        if marker:
+            rest = line[marker.end():]
+            gap = len(rest) - len(rest.lstrip(" \t"))
+            items.append(indent + marker.end() - width + (gap if 0 < gap <= 4 else 1))
+        if opening := _FENCE.match(line):
+            fence = opening.group(1)
+            rows.append((start, end, True, 1))
+            continue
+        rows.append((start, end, False, 2 if _ONE_LINE.match(line) else 1 if _BLOCK_START.match(line) else 0))
+    lines: list[tuple[int, int, bool, int, bool]] = []
+    last = len(text)
+    for k in range(len(rows) - 1, -1, -1):
+        start, end, code, kind = rows[k]
+        if code or kind == 2 or k == len(rows) - 1 or rows[k + 1][2] or rows[k + 1][3]:
+            last = end
+        lines.append((start, end, code, last, kind == 2 and text[start:end].lstrip(" \t").startswith("|")))
+    return lines[::-1]
 
 
 def _code_spans(text: str) -> list[tuple[int, int, int]]:
-    """Each code span in ``text`` as (start, end, backticks), read as ``_as_words`` reads them, with a fenced
-    or indented code block passed over whole: what's in one is code, not spans."""
-    spans, i, n = [], 0, len(text)
-    while i < n:
-        if (i == 0 or text[i - 1] == "\n") and (block := _code_block_end(text, i)) is not None:
-            i = max(block, i + 1)
+    """Each code span in ``text`` as (start, end, backticks), read as CommonMark reads them: past escapes, with
+    an autolink or raw HTML read whole, closed by a run of as many backticks in the same paragraph, heading or
+    table cell, and none in a code block: what's in one is code, not spans."""
+    spans, i = [], 0
+    for start, end, code, last, cells in _lines(text):
+        if code or i > end:
             continue
-        char = text[i]
-        if char == "\\" and i + 1 < n and text[i + 1] in _ESCAPABLE:
-            i += 2
-            continue
-        if char == "`":
-            run = _BACKTICKS.match(text, i).end() - i  # type: ignore[union-attr]
-            close = _closing(run).search(text, i + run)
-            if close:
-                spans.append((i, close.end(), run))
-            i = close.end() if close else i + run
-            continue
-        whole = _BEFORE_BRACKETS.match(text, i) if char == "<" else None
-        i = whole.end() if whole else i + 1
+        i = max(i, start)
+        while i < end:
+            char = text[i]
+            if char == "\\" and i + 1 < end and text[i + 1] in _ESCAPABLE:
+                i += 2
+                continue
+            if char == "`":
+                run = _BACKTICKS.match(text, i).end() - i  # type: ignore[union-attr]
+                limit = last
+                if cells:
+                    limit = cell.start() if (cell := _CELL_END.search(text, i + run, end)) else end
+                close = _closing(run).search(text, i + run, limit)
+                if close:
+                    spans.append((i, close.end(), run))
+                i = close.end() if close else i + run
+                continue
+            whole = _BEFORE_BRACKETS.match(text, i, last) if char == "<" else None
+            i = whole.end() if whole else i + 1
     return spans
 
 
-def _without_emptied_spans(text: str, labels: set[str]) -> str:
-    """``text`` with no code span the cut would leave with only spaces in it, each gone with one space next
-    to it: the one before, else the one after, unless the span before took it.
+def _may_address(kept: str, before: bool) -> bool:
+    """Whether the words at the end of ``kept``, back to a space, may hold a web address (``before``: whether
+    those kept before it did), which would run on into words joined to it."""
+    space = max(kept.rfind(" "), kept.rfind("\n"), kept.rfind("\t"))
+    return bool(_MAY_ADDRESS.search(kept, space + 1)) or (space < 0 and before)
 
-        Calls to `https://x.example/a` dominate.      `https://x.example/a` is down.
-                ^------------------------^                ^---------------------^
-               the space before goes with it            no space before: the one after
+
+def _without_emptied_spans(text: str, labels: set[str]) -> str:
+    """``text`` with no code span the cut would leave with only spaces in it, each gone with one space next to
+    it, so no two spaces are left where one was and no two words are joined:
+
+        Calls to `https://x.example/a` dominate.   the space before goes with it
+        `https://x.example/a` is down              first on its line: the space after
+        to `https://x.example/a`v2 now             stuck to the word after it: no space goes
+        endpoint`https://x.example/a`dominates     stuck to words on both sides: a space in its place
+
+    A span whose going would start its line with a fence or a definition stays, so the lines after it read
+    as they did.
     """
-    kept, at = [], 0
+    kept: list[str] = []
+    at, n = 0, len(text)
+    tail = ""  # the last character kept
+    address = False  # whether the words kept last, back to a space, may hold a web address
+    head: str | None = ""  # what's kept of the current line, while it's short enough to start a fence or definition
     for start, end, run in _code_spans(text):
-        inside = text[start + run:end - run]
-        if not inside.strip() or _cut(inside, labels).strip():
-            continue  # only spaces before the cut, or something left after it: the span stays
-        if start > at and text[start - 1] == " ":
-            start -= 1
-        elif text.startswith(" ", end):
-            end += 1
-        kept.append(text[at:start])
-        at = end
+        if not _emptied(text[start + run:end - run], labels):
+            continue
+        piece, put = text[at:start], ""
+        before, after = piece[-1:] or tail, text[end:end + 1]
+        stuck = bool(after) and not after.isspace()  # what follows would join what's before
+        if before == " " and piece:
+            if not (after.isalnum() or stuck and _may_address(piece[:-1], address)):
+                piece = piece[:-1]
+        elif not before or before.isspace():
+            end += after == " "
+        elif stuck and ((before.isalnum() and after.isalnum()) or (before == "]" and after in "([")
+                        or _may_address(piece, address)):
+            put = " "
+        newline = piece.rfind("\n")
+        line = piece[newline + 1:] + put if newline >= 0 else None if head is None else head + piece + put
+        line = line if line is not None and len(line) <= 2048 else None
+        if line is not None:
+            line_end = text.find("\n", end)
+            rest = text[end:line_end if line_end >= 0 else n]
+            if _FENCE.match(line + rest) or _DEFINITION_START.match(line + rest):
+                continue
+        kept += [piece, put]
+        tail, head, at = put or piece[-1:] or tail, line, end
+        address = not put and _may_address(piece, address)
     if not kept:
         return text
     kept.append(text[at:])
@@ -316,7 +419,7 @@ def without_links(text: str) -> str:
         before = work
         work, found = _without_definitions(work)
         labels |= found
-        work = _cut(_without_emptied_spans(work, labels), labels)
+        work = _cut(work, labels)
         if work == before:
             break
     else:  # not settled: what can still open a link is a definition, an autolink or a web address, or a "]("
