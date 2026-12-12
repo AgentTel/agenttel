@@ -165,7 +165,11 @@ describe('SLO list', () => {
     slosResult = { data: [], isLoading: false, isError: false, refetch: vi.fn() }
     renderList()
     expect(screen.getByText('No SLOs yet')).toBeInTheDocument()
-    expect(screen.getByText(/proposes SLOs for your entry operations/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'The SLO agent proposes an availability SLO for each of your entry operations once its requests show what target they support, and a latency SLO once it has 5 hours with requests. You can also create one by hand.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('shows loading and error states', () => {

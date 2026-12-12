@@ -15,6 +15,7 @@ from ulid import ULID
 from agenttel_server.agents.memory import memory_for
 from agenttel_server.agents.slo.budget import compute_composite_budget, compute_status_history
 from agenttel_server.agents.slo.handlers import forget_removed_slos
+from agenttel_server.agents.slo.recheck import recheck_cadence
 from agenttel_server.api.schemas import (
     SloBadRequestsEnvelope,
     SloBreakdownEnvelope,
@@ -105,6 +106,12 @@ logger = logging.getLogger(__name__)
 def _finite(value: float) -> float | None:
     """A saved number as JSON and agent memory can hold it: non-finite values are null."""
     return value if math.isfinite(value) else None
+
+
+def proposal_data(proposal: SloProposal) -> dict:
+    """A proposal as the API returns it, wherever it does: its fields, and how often the agent
+    re-checks it while it waits (``recheck_every``), so a screen says it and works out nothing."""
+    return {**proposal.model_dump(), "recheck_every": recheck_cadence(proposal).value}
 
 
 def _no_data_budget(slo: SloDefinition) -> SloBudget:
@@ -796,7 +803,7 @@ async def snooze_proposal(
 ) -> dict:
     proposal = await _proposal_in(proposal_id, ("pending", "snoozed"))
     await _snooze(proposal, timedelta(days=(body or SnoozeProposalBody()).days), user.username)
-    return {"data": proposal.model_dump(), "error": None}
+    return {"data": proposal_data(proposal), "error": None}
 
 
 @router.post(
@@ -810,7 +817,7 @@ async def snooze_proposal(
 async def dismiss_proposal(proposal_id: str, user: UserResponse = Depends(require_operator)) -> dict:
     proposal = await _proposal_in(proposal_id, ("pending", "snoozed"))
     await _dismiss(proposal, user.username)
-    return {"data": proposal.model_dump(), "error": None}
+    return {"data": proposal_data(proposal), "error": None}
 
 
 @router.post(
@@ -834,7 +841,7 @@ async def restore_proposal(proposal_id: str, user: UserResponse = Depends(requir
         proposal, user.username, action_type="restore_slo_proposal",
         previous_status=previous_status, rejection_note=rejection_note,
     )
-    return {"data": proposal.model_dump(), "error": None}
+    return {"data": proposal_data(proposal), "error": None}
 
 
 @router.patch(
@@ -859,7 +866,7 @@ async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
 
     await _set_target(proposal, body.proposed_target, body.objective)
     await storage.save_slo_proposal(proposal)
-    return {"data": proposal.model_dump(), "error": None}
+    return {"data": proposal_data(proposal), "error": None}
 
 
 async def _set_target(proposal: SloProposal, target: float, objective: float | None = None) -> None:
@@ -970,7 +977,7 @@ async def list_proposals(
         sort_order=pagination.sort_order,
     )
     return PaginatedResponse(
-        data=[p.model_dump() for p in proposals],
+        data=[proposal_data(p) for p in proposals],
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,

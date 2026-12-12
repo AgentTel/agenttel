@@ -1261,6 +1261,9 @@ export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed' 
 /** How likely a proposed target is to hold. */
 export type SloProposalRisk = 'roomy' | 'tight' | 'risky'
 
+/** How often the agent re-checks a waiting proposal (`recheck_every`). */
+export type SloProposalRecheck = 'hourly' | 'daily'
+
 /** One proposed target (availability or latency) for one operation. */
 export interface SloProposalInfo {
   id: string
@@ -1294,8 +1297,13 @@ export interface SloProposalInfo {
   provisional?: boolean
   /** Hours of data behind the numbers. */
   data_hours?: number
-  /** The agent's last daily re-check; null until the first one. */
+  /** The agent's last re-check; null until the first one. */
   rechecked_at?: string | null
+  /**
+   * How often the agent re-checks it while it waits for a person, as the API works it out: hourly for an availability
+   * proposal on under 24 hours of data whose target the agent set, daily otherwise. A screen says it, never works it out.
+   */
+  recheck_every: SloProposalRecheck
   /** The target before the last re-check, only when that re-check moved it more than 5%. */
   previous_target?: number | null
   /**

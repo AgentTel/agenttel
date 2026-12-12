@@ -325,6 +325,13 @@ class ProposalRisk(str, Enum):
     RISKY = "risky"  # otherwise, or under 24 hours of data
 
 
+class RecheckCadence(str, Enum):
+    """How often the SLO agent re-checks a proposal while it waits for a person (agents/slo/recheck.py)."""
+
+    HOURLY = "hourly"  # availability on under 24 hours of data, its target the agent's
+    DAILY = "daily"  # everything else
+
+
 class SloProposal(BaseModel):
     """An SLO proposed by an agent, awaiting approval. One proposal is one target
     (availability or latency) for one operation."""

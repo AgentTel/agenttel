@@ -30,7 +30,7 @@ export function SloAgentDetail() {
         {
           term: 'Proposals',
           detail:
-            'An availability and a latency SLO for each entry operation with traffic. Under 24 hours of data a proposal is marked provisional, and waiting proposals are re-checked daily.',
+            'An availability and a latency SLO for each entry operation with traffic. Under 24 hours of data a proposal is marked provisional. The agent re-checks waiting proposals daily, and availability ones under 24 hours of data hourly, unless you changed the target.',
         },
         { term: 'Burn alerts', detail: <BurnAlertRules agentId={agentId} /> },
       ]}
@@ -107,7 +107,11 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
         tone="info"
         headline={`${summary.covered_operations} of ${summary.total_operations} operation${summary.total_operations === 1 ? ' has' : 's have'} an SLO`}
         facts={proposalCount ? [`${proposalCount} proposal${proposalCount === 1 ? '' : 's'} would cover ${ops} more`] : undefined}
-        detail={provisional ? 'Some proposals are provisional: they rest on under 24 hours of data, and the agent re-checks them daily.' : undefined}
+        detail={
+          provisional
+            ? 'Some proposals are provisional: they rest on under 24 hours of data. The agent re-checks availability ones hourly, unless you changed the target, and latency ones daily.'
+            : undefined
+        }
         staleSince={staleSince}
       >
         <ul aria-label="Coverage by service" className="m-0 flex list-none flex-wrap gap-1.5 p-0">

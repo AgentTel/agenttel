@@ -14,7 +14,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from agenttel_server.models.audit import ActivityGroup, AuditOutcome, AuditSummaryMeta
 from agenttel_server.models.drill import RequestPage, ServiceBreakdown, SloBreakdown
 from agenttel_server.models.report import Report
-from agenttel_server.models.slo import SloBudgetHistory, SloBudgetStep, SloPreview, SloSeries
+from agenttel_server.models.slo import (
+    RecheckCadence,
+    SloBudgetHistory,
+    SloBudgetStep,
+    SloPreview,
+    SloSeries,
+)
 
 T = TypeVar("T")
 
@@ -378,7 +384,13 @@ class SloProposalResponse(BaseModel):
     )
     data_hours: float = Field(0.0, description="Hours of data behind the numbers", examples=[99.2])
     rechecked_at: OptionalTimestamp = Field(
-        None, description="The agent's last daily re-check; null until the first one",
+        None, description="The agent's last re-check; null until the first one",
+    )
+    recheck_every: RecheckCadence = Field(
+        ...,
+        description="How often the agent re-checks it while it waits for a person: hourly for an "
+        "availability proposal on under 24 hours of data whose target the agent set, daily otherwise",
+        examples=["hourly", "daily"],
     )
     previous_target: float | None = Field(
         None,

@@ -271,6 +271,57 @@ describe('Home on first run', () => {
   })
 })
 
+describe('when Home says the first SLOs come', () => {
+  // An availability SLO waits for its requests to show a target, a latency one for 5 hours with requests
+  const ABOUT_MINUTES = /about 2 minutes|within 2 minutes/
+
+  it('says it in the checklist and on the SLO Agent card while Home waits for data', async () => {
+    renderHome()
+    const step = (await screen.findByText('SLOs proposed')).closest('li')!
+    expect(step).toHaveTextContent(
+      "The SLO Agent proposes an availability SLO once an operation's requests show what target they support, and a latency SLO once it has 5 hours with requests.",
+    )
+    const sloCard = await card('SLO Agent')
+    expect(
+      await within(sloCard).findByText(
+        "Once spans arrive, this agent measures each operation's errors and p99 latency, then proposes a starting SLO for it. Availability SLOs come once an operation's requests show what target they support, latency ones after 5 hours with requests.",
+      ),
+    ).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(ABOUT_MINUTES)
+  })
+
+  it('says it in the checklist and on the SLO Agent card while the agent studies the traffic', async () => {
+    api.verifyTelemetry.mockResolvedValue(ARRIVING)
+    renderHome()
+    const step = (await screen.findByText('SLOs proposed')).closest('li')!
+    expect(step).toHaveTextContent('The SLO Agent is studying the traffic. First proposals come once the requests show what targets they support.')
+    const sloCard = await card('SLO Agent')
+    expect(await within(sloCard).findByText('Studying the traffic from 3 services.')).toBeInTheDocument()
+    expect(within(sloCard).getByText('First proposals come once the requests show what targets they support.')).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(ABOUT_MINUTES)
+  })
+})
+
+describe("the setup panel's line under its heading", () => {
+  // The same line in every state, with no time to set up given while Home waits for data
+  it.each([
+    ['while Home waits for data', WAITING, [] as SloInfo[], '0 of 4 done'],
+    ['as spans arrive', ARRIVING, [], '2 of 4 done'],
+    ['once SLOs are proposed', PROPOSED, [], '2 of 4 done'],
+    ['while budgets warm up', SET_UP, WARMING_SLOS, '3 of 4 done'],
+  ])('reads "This list updates by itself." %s', async (_, verify, slos, done) => {
+    api.verifyTelemetry.mockResolvedValue(verify)
+    api.listSlos.mockResolvedValue(slos)
+    renderHome()
+    const panel = await card('Set up AgentTel')
+    expect(await within(panel).findByText(done)).toBeInTheDocument()
+    const line = within(panel).getByText(/updates by itself/)
+    expect(line.tagName).toBe('P')
+    expect(line.textContent).toBe('This list updates by itself.')
+    expect(panel).not.toHaveTextContent('About 5 minutes')
+  })
+})
+
 describe('Home\'s agent cards, before and without their data', () => {
   it('show a skeleton while loading, never "none" or zero', async () => {
     api.verifyTelemetry.mockReturnValue(never())
@@ -542,7 +593,7 @@ describe('Home when the server can only partly answer', () => {
     expect(screen.queryByText(/The SLO Agent is studying the traffic/)).not.toBeInTheDocument()
     expect(screen.getByText('2 of 4 done')).toBeInTheDocument()
     expect(await screen.findByText(/Couldn't load whether it has proposed any yet/)).toBeInTheDocument()
-    expect(screen.queryByText('First proposals in about 2 minutes.')).not.toBeInTheDocument()
+    expect(screen.queryByText('First proposals come once the requests show what targets they support.')).not.toBeInTheDocument()
   })
 
   it('stays on proposed when the count goes null, using the queue\'s list if it has one', async () => {

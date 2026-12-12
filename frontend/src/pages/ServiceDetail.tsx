@@ -665,7 +665,7 @@ function SlosTab({
       >
         {pending
           ? 'The SLO agent has proposals for this service.'
-          : 'The SLO agent proposes SLOs for entry operations once it has seen about 2 minutes of traffic.'}
+          : 'The SLO agent proposes an availability SLO for each of your entry operations once its requests show what target they support, and a latency SLO once it has 5 hours with requests.'}
       </EmptyState>
     )
   }

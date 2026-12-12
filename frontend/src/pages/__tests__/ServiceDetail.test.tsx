@@ -598,6 +598,18 @@ describe('Service page', () => {
     expect(screen.getByText('1 at risk · 1 healthy')).toBeInTheDocument()
   })
 
+  it('says when the SLO agent proposes SLOs for a service with none and nothing waiting', () => {
+    slosResult = { data: [], isLoading: false, isError: false, refetch: vi.fn() }
+    proposalsResult = { data: [], isLoading: false, isError: false }
+    renderAt('/services/checkout?tab=slos')
+    expect(screen.getByText('No SLOs for checkout')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'The SLO agent proposes an availability SLO for each of your entry operations once its requests show what target they support, and a latency SLO once it has 5 hours with requests.',
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('says when the SLOs failed to load, instead of "none"', () => {
     slosResult = { isLoading: false, isError: true, refetch: vi.fn() }
     renderAt('/services/checkout?tab=slos')

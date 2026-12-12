@@ -43,7 +43,7 @@ export function SloAgentCard({ agent }: SloAgentCardProps) {
         <p className="font-medium text-text">Waiting for data.</p>
         <p className="mt-0.5 text-text-2">
           Once spans arrive, this agent measures each operation&apos;s errors and p99 latency, then proposes a starting SLO for it.
-          That usually takes about 2 minutes.
+          Availability SLOs come once an operation&apos;s requests show what target they support, latency ones after 5 hours with requests.
         </p>
       </>
     )
@@ -52,7 +52,7 @@ export function SloAgentCard({ agent }: SloAgentCardProps) {
       <>
         <p className="font-medium text-text">Studying the traffic from {formatCountOf(v.services_found ?? v.services_count, 'service')}.</p>
         <p className="mt-0.5 text-text-2">
-          {proposalsUnknown(v) ? "Couldn't load whether it has proposed any yet." : 'First proposals in about 2 minutes.'}
+          {proposalsUnknown(v) ? "Couldn't load whether it has proposed any yet." : 'First proposals come once the requests show what targets they support.'}
         </p>
       </>
     )

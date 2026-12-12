@@ -75,7 +75,12 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
   )
 
   if (stage === 'waiting') {
-    steps.push({ id: 'slos', title: 'SLOs proposed', state: 'todo', detail: 'The SLO Agent proposes targets about 2 minutes after it sees traffic.' })
+    steps.push({
+      id: 'slos',
+      title: 'SLOs proposed',
+      state: 'todo',
+      detail: "The SLO Agent proposes an availability SLO once an operation's requests show what target they support, and a latency SLO once it has 5 hours with requests.",
+    })
   } else if (stage === 'arriving') {
     steps.push({
       id: 'slos',
@@ -83,7 +88,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
       state: 'now',
       detail: proposalsUnknown(v)
         ? "Couldn't load whether any are proposed. This list tries again by itself."
-        : 'The SLO Agent is studying the traffic. Proposals usually arrive within 2 minutes.',
+        : 'The SLO Agent is studying the traffic. First proposals come once the requests show what targets they support.',
       body:
         v.spans_per_second != null ? (
           <LiveLine tone="ok">
@@ -204,9 +209,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
           <i key={i} className={cn('h-1 rounded-full', i < done ? 'bg-ok' : i === done ? 'bg-accent' : 'bg-surface-2')} />
         ))}
       </div>
-      <p className="mb-2 text-[13px] text-text-2">
-        {stage === 'waiting' ? 'About 5 minutes. This list updates by itself.' : 'This list updates by itself.'}
-      </p>
+      <p className="mb-2 text-[13px] text-text-2">This list updates by itself.</p>
       <SetupChecklist label="Setup steps" steps={steps} />
       {mode === 'rules' && (
         <p className="flex items-start gap-2 border-t border-line pb-3 pt-2.5 text-[12.5px] text-text-2">

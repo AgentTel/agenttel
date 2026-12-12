@@ -574,8 +574,8 @@ function ArrivalLine({
           )}
         </LiveLine>
         <p className="mt-2 max-w-[720px] text-[13px] text-text-2">
-          Next: the SLO agent proposes SLOs{target ? ` for ${target}` : ''} after about 2 minutes of traffic; they&apos;ll wait for
-          you in{' '}
+          Next: the SLO agent proposes availability SLOs{target ? ` for ${target}` : ''} once your requests show what targets they
+          support, and latency SLOs after 5 hours with requests; they&apos;ll wait for you in{' '}
           <Link to="/decisions" className="text-accent-text hover:underline">
             Decisions
           </Link>
