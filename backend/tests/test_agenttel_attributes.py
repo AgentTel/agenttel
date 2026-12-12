@@ -237,7 +237,8 @@ def test_the_registry_defines_the_names_read_for_genai():
     ("internal", "background"),
     ("experimental", "background"),
     ("INTERNAL", "background"),
-    ("something-else", "something-else"),  # lookups give an unknown tier their own default
+    ("something-else", "standard"),  # a tier the platform has no targets for is standard
+    ("platinum", "standard"),
 ])
 def test_tiers_map_to_the_ones_the_platform_has(sent, reads):
     assert service_tier(sent) == reads

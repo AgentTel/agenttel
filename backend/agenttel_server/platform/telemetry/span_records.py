@@ -8,6 +8,7 @@
       │               finite and at most MAX_SAMPLE_WEIGHT
       │ kind ........ OTel name (SERVER, CLIENT, ...) from a number, SPAN_KIND_* or any case; UNSPECIFIED when absent
       │ operation ... SERVER span named with a raw path + http.route → "METHOD route"
+      │ names ....... service and operation names cut to 256 characters (capped_name)
       │ attributes .. agenttel.* resource keys apply to the span unless it sets its own;
       │               registry types for known keys; ≤ 128 per span; values over 4 KB cut
       │ events ...... ≤ 128 per span
@@ -33,6 +34,7 @@ from typing import Any
 from ulid import ULID
 
 from agenttel_server.models.attribute_registry import ATTRIBUTE_TYPES
+from agenttel_server.models.service import capped_name
 from agenttel_server.models.telemetry_store import SpanRecord, kept_from
 from agenttel_server.platform.telemetry.errors import otel_status_code, span_is_error
 
@@ -283,8 +285,8 @@ def build_span_records(
             trace_id=str(span.get("trace_id") or span_id),
             span_id=span_id,
             parent_span_id=str(span.get("parent_span_id") or ""),
-            service_name=service,
-            operation_name=operation_name(span),
+            service_name=capped_name(service),
+            operation_name=capped_name(operation_name(span)),
             span_kind=span_kind(span.get("span_kind")),
             start_time=start,
             end_time=end,

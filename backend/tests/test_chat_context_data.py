@@ -2,17 +2,19 @@
 
     the Decisions page ── GET /api/approvals (pending) ──────────────┐ one decision each
                       └── GET /api/slos/proposals?status=pending ───┘
-    the chat ──────────── "PENDING APPROVALS:" + "SLO PROPOSALS:" lines, the same reads, one line each
+    the chat ──────────── "pending_approvals" + "slo_proposals", the same reads, one record each
 
 A fresh install has only SLO proposals waiting, so "Any pending approvals?" read nothing while the
 sidebar said 8 decisions. And Python 3.12 writes a str enum in an f-string by its name, so a
 proposal read "SloType.AVAILABILITY target=0.999". Without a key the reply was this context too; it
-is one sentence now (test_chat_answers.py).
+is one sentence now (test_chat_answers.py). The model gets the context as one fenced JSON block
+(test_telemetry_text_is_data.py).
 """
 
 from __future__ import annotations
 
 import enum
+import json
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -29,6 +31,7 @@ from agenttel_server.models.incident import Incident, Severity
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.llm.prompting import fenced_json
 
 # Words from every part of the context: services, SLOs, incidents, operations, agents, approvals.
 EVERYTHING = "Any pending approvals? How are the SLO budgets, incidents, service latency and agents?"
@@ -76,19 +79,10 @@ def _our_enums() -> list[type[enum.Enum]]:
     return found
 
 
-def _section(text: str, header: str) -> list[str]:
-    """The lines under one heading of the context ("SLO PROPOSALS:"), [] when it isn't there."""
-    lines = text.splitlines()
-    starts = [i for i, line in enumerate(lines) if line == header]
-    assert len(starts) <= 1, f"{header} is in the context {len(starts)} times"
-    if not starts:
-        return []
-    body: list[str] = []
-    for line in lines[starts[0] + 1:]:
-        if not line.startswith("  "):
-            break
-        body.append(line)
-    return body
+def _context(prompt: str) -> dict:
+    """The context in a prompt: its one fenced JSON block, read back."""
+    assert prompt.count("```") == 2, prompt
+    return json.loads(prompt.split("```json\n", 1)[1].split("\n```", 1)[0])
 
 
 def _proposal(service: str, operation: str, slo_type: SloType = SloType.AVAILABILITY, status: str = "pending") -> SloProposal:
@@ -99,9 +93,12 @@ def _proposal(service: str, operation: str, slo_type: SloType = SloType.AVAILABI
     )
 
 
-def _line(p: SloProposal) -> str:
+def _record(p: SloProposal) -> dict:
     """A proposal as the context lists it."""
-    return f"  {p.service_name}/{p.operation_name}: {p.slo_type.value} target={p.proposed_target} ({p.status})"
+    return {
+        "service": p.service_name, "operation": p.operation_name, "type": p.slo_type.value,
+        "target": p.proposed_target, "status": p.status,
+    }
 
 
 def _request(description: str, status: ApprovalStatus = ApprovalStatus.PENDING) -> ApprovalRequest:
@@ -138,16 +135,18 @@ async def test_no_enum_reads_as_its_class_and_member_name(ask, all_agents):
 
     everything, slos_only = await ask(EVERYTHING), await ask(SLOS_QUESTION)
 
-    for heading in ("SERVICES:", "SLOs:", "SLO PROPOSALS:", "INCIDENTS:", "OPERATIONS (checkout):", "AGENTS:", "PENDING APPROVALS:"):
-        assert heading in everything  # every part of it is read here
-    assert "PENDING APPROVALS:" not in slos_only  # its proposals come from the SLO part's own list
-    for context in (everything, slos_only):
-        written = [f"{cls.__name__}." for cls in _our_enums() if f"{cls.__name__}." in context]
-        assert written == [], context
-        assert "SloType." not in context
-        assert _section(context, "SLO PROPOSALS:") == [
-            "  checkout/POST /pay: latency target=250.0 (pending)",
-            "  checkout/POST /pay: availability target=0.999 (pending)",
+    assert list(_context(everything)) == [  # every part of it is read here
+        "services", "slos", "slo_proposals", "incidents", "operations", "agents", "pending_approvals",
+    ]
+    assert list(_context(everything)["operations"]) == ["checkout"]
+    assert "pending_approvals" not in _context(slos_only)  # its proposals come from the SLO part's own list
+    for prompt in (everything, slos_only):
+        written = [f"{cls.__name__}." for cls in _our_enums() if f"{cls.__name__}." in prompt]
+        assert written == [], prompt
+        assert "SloType." not in prompt
+        assert _context(prompt)["slo_proposals"] == [
+            {"service": "checkout", "operation": "POST /pay", "type": "latency", "target": 250.0, "status": "pending"},
+            {"service": "checkout", "operation": "POST /pay", "type": "availability", "target": 0.999, "status": "pending"},
         ]
 
 
@@ -171,18 +170,21 @@ async def test_the_approvals_context_counts_what_the_decisions_page_counts(ask, 
     await storage.save_approval(_request("An approved freeze", ApprovalStatus.APPROVED))
 
     page = await _decisions_page_count(client)
-    context = await ask(DECISIONS_QUESTION)
+    prompt = await ask(DECISIONS_QUESTION)
 
     assert page == 14
-    requests, proposals = _section(context, "PENDING APPROVALS:"), _section(context, "SLO PROPOSALS:")
+    context = _context(prompt)
+    requests, proposals = context.get("pending_approvals", []), context.get("slo_proposals", [])
     assert len(requests) + len(proposals) == page
-    assert sorted(requests) == sorted(f"  [high] freeze_deploys: {d} (by error-budget-agent)" for d in asked)
+    assert sorted(requests, key=lambda r: r["description"]) == [
+        {"risk": "high", "action": "freeze_deploys", "description": d, "agent": "error-budget-agent"} for d in sorted(asked)
+    ]
     assert len(proposals) == len(waiting)
     for p in waiting:
-        assert _line(p) in proposals
+        assert _record(p) in proposals
     for operation in ("GET /accepted", "GET /snoozed", "GET /dismissed"):
-        assert operation not in context
-    assert "An approved freeze" not in context
+        assert operation not in prompt
+    assert "An approved freeze" not in prompt
 
 
 async def test_asked_about_slos_and_decisions_the_proposals_are_listed_once(ask, client: AsyncClient):
@@ -197,11 +199,11 @@ async def test_asked_about_slos_and_decisions_the_proposals_are_listed_once(ask,
 
     page = await _decisions_page_count(client)
     for question in (SLO_DECISIONS_QUESTION, "Which SLO proposals are pending?"):
-        listed = _section(await ask(question), "SLO PROPOSALS:")  # one heading
+        listed = _context(await ask(question))["slo_proposals"]  # one list
 
         # Every pending one, newest first, then the decided ones among the latest 5, newest first.
-        assert listed == [_line(p) for p in (*reversed(waiting), rejected, approved)]
-        assert len([line for line in listed if line.endswith("(pending)")]) == page == 7
+        assert listed == [_record(p) for p in (*reversed(waiting), rejected, approved)]
+        assert len([p for p in listed if p["status"] == "pending"]) == page == 7
 
 
 async def test_another_tenants_decisions_never_reach_the_chat(ask, client: AsyncClient, as_role):
@@ -221,17 +223,19 @@ async def test_another_tenants_decisions_never_reach_the_chat(ask, client: Async
     page = await _decisions_page_count(client, viewer)
     assert page == 1
     for question in (DECISIONS_QUESTION, SLO_DECISIONS_QUESTION):
-        context = await ask(question, viewer)
+        prompt = await ask(question, viewer)
 
-        assert _section(context, "SLO PROPOSALS:") == ["  ours/GET /mine: availability target=0.999 (pending)"]
-        assert _section(context, "PENDING APPROVALS:") == []
+        assert _context(prompt)["slo_proposals"] == [
+            {"service": "ours", "operation": "GET /mine", "type": "availability", "target": 0.999, "status": "pending"},
+        ]
+        assert "pending_approvals" not in _context(prompt)
         for theirs_text in ("their-service", "/theirs", "Their freeze"):
-            assert theirs_text not in context
+            assert theirs_text not in prompt
 
 
 async def test_an_operations_error_rate_is_written_as_a_percent(ask):
     """error_rate is a fraction: 0.002 of requests failing is 0.200 %, which the context wrote as 0.002 %.
-    The prompt is otherwise the one it was."""
+    The prompt is the question, the context as fenced JSON, then how to answer."""
     await storage.save_service(Service(name="checkout", tier="critical"))
     await storage.save_operation(Operation(
         name="POST /pay", service_name="checkout", latency_p50_ms=45.0, latency_p99_ms=180.0, error_rate=0.002, throughput_rpm=120.0,
@@ -242,9 +246,11 @@ async def test_an_operations_error_rate_is_written_as_a_percent(ask):
 
     context, _, _ = await chat_module._gather_context(question)
     assert prompt == (
-        f"User question: {question}\n\nCurrent platform data:\n{context}\n\n"
+        f"User question: {question}\n\nCurrent platform data:\n{fenced_json(context)}\n\n"
         "Answer the user's question based on the data above. If the data doesn't contain\n"
         "enough information, say what's missing and suggest what the user should do\n"
         '(e.g. "seed demo data", "start the SLO agent").'
     )
-    assert _section(context, "OPERATIONS (checkout):") == ["  POST /pay: p50=45ms, p99=180ms, err=0.200%, rpm=120"]
+    assert context["operations"]["checkout"] == [
+        {"name": "POST /pay", "p50": "45ms", "p99": "180ms", "error_rate": "0.200%", "rpm": "120"},
+    ]
