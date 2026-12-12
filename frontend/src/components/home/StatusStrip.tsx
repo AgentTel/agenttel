@@ -80,7 +80,7 @@ export function StatusStrip({ stage, v, slos, agents, decisions, decisionsFailed
               // storage blocked: hidden until the next visit
             }
           }}
-          className="grid h-5 w-5 place-items-center rounded-full hover:bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="grid h-5 w-5 place-items-center rounded-full hover:bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
         >
           <X className="h-3 w-3" aria-hidden="true" />
         </button>

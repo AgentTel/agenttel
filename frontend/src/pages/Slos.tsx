@@ -16,6 +16,8 @@ type SortId = (typeof SORTS)[number]
 const FIELD =
   'h-control rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-text ' +
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
+/** A select's ring sits on its edge; the search field's sits 2 px in, as Tailwind's preflight has every search field's. */
+const SELECT = `${FIELD} focus-visible:outline-offset-0`
 
 /** Every SLO, worst first; filters and sort live in the URL so a link shows the same list. */
 export function Slos() {
@@ -109,7 +111,7 @@ export function Slos() {
             aria-label="Filter SLOs by operation or service"
             className={cn(FIELD, 'w-full sm:w-64')}
           />
-          <select value={service} onChange={e => setParam('service', e.target.value)} aria-label="Service" className={FIELD}>
+          <select value={service} onChange={e => setParam('service', e.target.value)} aria-label="Service" className={SELECT}>
             <option value="">All services</option>
             {services.map(name => (
               <option key={name} value={name}>
@@ -117,7 +119,7 @@ export function Slos() {
               </option>
             ))}
           </select>
-          <select value={type} onChange={e => setParam('type', e.target.value)} aria-label="Type" className={FIELD}>
+          <select value={type} onChange={e => setParam('type', e.target.value)} aria-label="Type" className={SELECT}>
             <option value="">Availability and latency</option>
             <option value="availability">Availability</option>
             <option value="latency">Latency</option>
