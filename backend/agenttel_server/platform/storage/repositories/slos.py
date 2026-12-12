@@ -633,8 +633,8 @@ class SloRepository:
                   created_at, updated_at, status, snoozed_until,
                   provisional, data_hours, rechecked_at, previous_target, risk, met_pct,
                   target_edited, decided_by, decided_at, slo_id,
-                  latency_objective, observed_share, observed_share_from, observed_share_days)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  latency_objective, observed_share, observed_share_from, observed_share_days, agent_target)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  snoozed_until=excluded.snoozed_until,
@@ -656,6 +656,7 @@ class SloRepository:
                  observed_share=excluded.observed_share,
                  observed_share_from=excluded.observed_share_from,
                  observed_share_days=excluded.observed_share_days,
+                 agent_target=excluded.agent_target,
                  updated_at=NOW()
                WHERE slo_proposals.tenant_id = excluded.tenant_id AND slo_proposals.status <> 'expired'""",
             (
@@ -686,6 +687,7 @@ class SloRepository:
                 proposal.observed_share,
                 proposal.observed_share_from,
                 proposal.observed_share_days,
+                proposal.agent_target,
             ),
         )
         await db.commit()
@@ -873,6 +875,7 @@ class SloRepository:
             observed_share_from=r.get("observed_share_from"),
             observed_share_days=r.get("observed_share_days"),
             closed_reason=r.get("closed_reason"),
+            agent_target=r.get("agent_target"),
         )
 
     # ------------------------------------------------------------------

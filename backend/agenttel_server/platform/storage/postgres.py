@@ -804,6 +804,9 @@ ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS latency_objective DOUBLE PREC
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share DOUBLE PRECISION;
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_from TIMESTAMPTZ;
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_days INTEGER;
+-- A target the model proposed: the agent's own on the same data, which the re-check holds it to until
+-- the data move. NULL on the agent's own proposals, and on those saved before it.
+ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS agent_target DOUBLE PRECISION;
 """ + USERS_EMAIL_INDEX
 
 

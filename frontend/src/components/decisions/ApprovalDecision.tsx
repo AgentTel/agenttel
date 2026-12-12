@@ -18,9 +18,10 @@ function actionName(actionType: string) {
  * what each SLO counted, and which freeze a lift is about. The "Why" row says what they mean. A freeze's
  * or budget warning's slo_id too (SERVICE_WIDE_ACTIONS): it only places its rows on an SLO's drill-down.
  * And the note a person's freeze or lift through the chat's tool keeps of the reason they gave, for its
- * rows on an SLO's drill-down: the reason row shows it already.
+ * rows on an SLO's drill-down: the reason row shows it already. And a proposal's agent_target, the agent's
+ * own target beside the model's, which only its re-check reads.
  */
-const NOT_SHOWN = new Set(['sli_sets', 'recorded_sli_sets', 'freeze_id', 'note'])
+const NOT_SHOWN = new Set(['sli_sets', 'recorded_sli_sets', 'freeze_id', 'note', 'agent_target'])
 
 function shown(actionType: string, key: string) {
   return !NOT_SHOWN.has(key) && !(key === 'slo_id' && SERVICE_WIDE_ACTIONS.has(actionType))
