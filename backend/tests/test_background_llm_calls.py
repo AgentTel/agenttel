@@ -29,7 +29,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import RECORDED_ONLY_STATUS, AgentAction, AgentConfig, AgentStatus
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
-from agenttel_server.platform.context import dry_run
+from agenttel_server.platform.context import dry_run, get_tenant_id, set_tenant_id
 from agenttel_server.platform.llm import base as llm_base
 from agenttel_server.platform.llm import usage_tracker
 from agenttel_server.platform.llm.base import LLMProvider, LLMResponse, get_provider_for_scope
@@ -141,6 +141,35 @@ def _spend_the_days_budget() -> None:
 def _steady(left: float, cycles: int) -> list[float]:
     """A budget that holds, with the small moves a re-measure gives it: under a tenth of a point."""
     return [left + 0.0003 * (i % 3) for i in range(cycles)]
+
+
+def _reasoned(agent: ErrorBudgetAgent) -> list[str]:
+    """What each of the agent's cycles reasoned from here on, as decide() gets it, as text."""
+    reasoned: list[str] = []
+    reason = agent.reason
+
+    async def reasoning(observations):
+        analysis = await reason(observations)
+        reasoned.append(json.dumps(analysis, default=str))
+        return analysis
+
+    agent.reason = reasoning
+    return reasoned
+
+
+@pytest.fixture
+def tracker_clock(monkeypatch) -> Clock:
+    """The usage tracker's clock, which counts tokens by the hour and the day."""
+    clock = Clock()
+    clock.at = datetime(2026, 3, 2, 1, 30, tzinfo=timezone.utc)
+
+    class TrackerClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.at
+
+    monkeypatch.setattr(usage_tracker, "datetime", TrackerClock)
+    return clock
 
 
 async def test_a_steady_yellow_service_asks_once_an_hour(model, clock, memory_telemetry_store):
@@ -423,3 +452,87 @@ def test_a_budget_of_zero_is_no_limit(model, monkeypatch):
         assert get_provider_for_scope("background") is llm_base._provider
     finally:
         usage_tracker.set_current_agent("unknown")
+
+
+def test_the_days_budget_refuses_on_its_own(model, tracker_clock):
+    """A day's tokens, spent over hours that each stayed within the hour's budget."""
+    usage_tracker.set_current_agent(AGENT_ID)
+    try:
+        for _ in range(settings.llm_budget_per_agent_daily // settings.llm_budget_per_agent_hourly):
+            assert get_provider_for_scope("background") is llm_base._provider
+            usage_tracker.record_llm_call(AGENT_ID, settings.llm_budget_per_agent_hourly, 0)
+            tracker_clock.at += timedelta(hours=1)
+
+        from agenttel_server.platform.llm.base import LLMBudgetSpentError
+
+        with pytest.raises(LLMBudgetSpentError):  # a new hour, with none of its tokens used
+            get_provider_for_scope("background")
+    finally:
+        usage_tracker.set_current_agent("unknown")
+
+
+def test_a_spent_budget_is_logged_again_the_next_hour(model, tracker_clock, caplog):
+    from agenttel_server.platform.llm.base import LLMBudgetSpentError
+
+    usage_tracker.set_current_agent(AGENT_ID)
+    try:
+        with caplog.at_level(logging.WARNING, logger=usage_tracker.logger.name):
+            for _ in range(2):
+                usage_tracker.record_llm_call(AGENT_ID, settings.llm_budget_per_agent_hourly, 0)
+                for _ in range(3):
+                    with pytest.raises(LLMBudgetSpentError):
+                        get_provider_for_scope("background")
+                tracker_clock.at += timedelta(hours=1)
+    finally:
+        usage_tracker.set_current_agent("unknown")
+
+    assert len([r for r in caplog.records if "exceeded hourly token budget" in r.getMessage()]) == 2
+
+
+async def test_a_record_only_reactive_cycle_leaves_its_caller_free_to_ask(model, clock, memory_telemetry_store):
+    """An event runs a record-only agent's reactive cycle inside another agent's cycle: once it's over, that
+    agent's own calls aren't refused."""
+    agent, slo = _agent("record-only"), await _slo()
+    await _cycles(agent, clock, slo, [0.40])
+    usage_tracker.set_current_agent("slo-agent")
+    try:
+        await agent.run_reactive_cycle()
+
+        assert get_provider_for_scope("background") is llm_base._provider
+    finally:
+        usage_tracker.set_current_agent("unknown")
+
+
+async def test_each_tenant_is_asked_about_its_own_services(model, clock, memory_telemetry_store):
+    """Two tenants with the same service at the same budget: each is asked once, about its own."""
+    agent = _agent()
+    await _cycles(agent, clock, await _slo(), _steady(0.40, 3))
+    assert model.calls == 1
+
+    tenant = get_tenant_id()
+    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    try:
+        await _cycles(agent, clock, await _slo(), _steady(0.40, 3))
+    finally:
+        set_tenant_id(tenant)
+
+    assert model.calls == 2
+
+
+async def test_a_budget_recovering_a_point_asks(model, clock, memory_telemetry_store):
+    agent, slo = _agent(), await _slo()
+
+    await _cycles(agent, clock, slo, [0.40, 0.405, 0.41])
+
+    assert model.calls == 2
+
+
+async def test_an_all_green_cycle_keeps_no_answer(model, clock, memory_telemetry_store):
+    agent, slo = _agent(), await _slo()
+    reasoned = _reasoned(agent)
+
+    await _cycles(agent, clock, slo, [0.40, 0.90])
+
+    assert model.calls == 1
+    assert MODEL_SAID in reasoned[0]
+    assert MODEL_SAID not in reasoned[1]
