@@ -110,7 +110,14 @@ const { toastDone, toastFailed } = vi.hoisted(() => ({ toastDone: vi.fn(), toast
 vi.mock('@/ui/toast', async importOriginal => ({ ...(await importOriginal<typeof import('@/ui/toast')>()), toastDone, toastFailed }))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [] }) }))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
-vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
+// Each chart's option, as the page hands it to ECharts: nothing is drawn
+const { drawn } = vi.hoisted(() => ({ drawn: [] as unknown[] }))
+vi.mock('echarts-for-react/lib/core', () => ({
+  default: ({ option }: { option?: unknown }) => {
+    drawn.push(option)
+    return null
+  },
+}))
 
 import { SloDetail } from '../SloDetail'
 
@@ -161,6 +168,7 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
 
 beforeEach(() => {
   vi.restoreAllMocks()
+  drawn.length = 0
   recommendations = []
   agentParams = {}
   vi.spyOn(api, 'getAgentInsights').mockImplementation(async () => ({ agent: { config: { params: agentParams } }, recommendations }) as unknown as SloAgentInsights)
@@ -613,6 +621,33 @@ describe('SLO page', () => {
     expect(screen.getByText('always the 30-day SLO window')).toBeInTheDocument()
     expect(screen.getByText('· the burn-down always shows the 30-day window')).toBeInTheDocument()
     expect(historyRange).toHaveBeenCalledWith({ from: 'now-30d', to: 'now' })
+  })
+
+  it("marks where the budget turns At risk at its service's own line, and says it in the answer row", () => {
+    /** The At risk lines on the charts drawn, each once: "name @ value". */
+    const marks = () => [
+      ...new Set(
+        drawn
+          .flatMap(option => (option as { series?: { markLine?: { data?: { name?: string; yAxis?: number }[] } }[] } | null)?.series ?? [])
+          .flatMap(series => series.markLine?.data ?? [])
+          .filter(line => line.name?.startsWith('At risk'))
+          .map(line => `${line.name} @ ${line.yAxis}`),
+      ),
+    ]
+    withBudget({ budget_remaining: 0.35, burn_rate: 0.4, sli: 0.99, status: 'at_risk', status_reason: 'low_budget', at_risk_line: 0.4 })
+    const { unmount } = renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getAllByText('40% or less of the budget left').length).toBeGreaterThan(0)
+    expect(within(answer).getByText('At risk: 40% or less of the budget is left.')).toBeInTheDocument()
+    expect(marks()).toEqual(['At risk at 40% or less @ 0.4'])
+    unmount()
+
+    // A budget measured before it kept its line: the Error Budget agent's default
+    drawn.length = 0
+    withBudget({ budget_remaining: 0.22, burn_rate: 0.4, sli: 0.99, status: 'at_risk', status_reason: 'low_budget' })
+    renderPage()
+    expect(within(screen.getByRole('region', { name: 'Answer' })).getByText('At risk: 25% or less of the budget is left.')).toBeInTheDocument()
+    expect(marks()).toEqual(['At risk at 25% or less @ 0.25'])
   })
 
   it('keeps a drawn chart when a refresh fails', () => {

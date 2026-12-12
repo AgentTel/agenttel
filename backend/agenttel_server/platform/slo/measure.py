@@ -19,7 +19,10 @@
                           by walking the SLO's hourly counts forward at that row's burn and
                           volume (windows.WindowWalk). One read, batched, for firing SLOs only
         slo_status ─────▶ budget.status + status_reason + firing_alert: one word
-                          for every screen (status.py); the saved row keeps
+                          for every screen (status.py), at_risk at or under the
+                          Error Budget agent's yellow line for the SLO's service,
+                          read once per call (zones.zone_book) and kept as
+                          budget.at_risk_line; the saved row keeps
                           status_since while the status holds. No data with nothing
                           counted before corrections and spans its rule left out is
                           stopped_serving, not no_requests
@@ -73,6 +76,7 @@ from agenttel_server.platform.slo.windows import (
     needed_windows,
     shown_burn,
 )
+from agenttel_server.platform.slo.zones import ZoneLines, zone_book
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -261,13 +265,15 @@ async def measure_slos(
     readings = await _readings(tenant_id, slos, now)
     store_start = getattr(telemetry_store, "started_at", None)
     cut = await history_cut(now)
+    # The Error Budget agent's lines, a service's own included: at_risk where its zone turns orange.
+    book = await zone_book(tenant_id)
     statuses: dict[str, SloStatus] = {}
     for slo in slos:
         reading = readings.get(slo.id)
         if reading is None:  # _readings logged why
             continue
         try:
-            statuses[slo.id] = _measured(slo, reading, store_start, cut, now)
+            statuses[slo.id] = _measured(slo, reading, store_start, cut, now, book.lines(slo.service_name))
         except Exception:
             logger.warning("SLO %s could not be measured: its last budget stays", slo.id, exc_info=True)
     await _with_forecasts(tenant_id, slos, statuses, readings, now)
@@ -398,8 +404,9 @@ async def _store_answers() -> bool:
 
 def _measured(
     slo: SloDefinition, reading: SloReading, store_start: datetime | None, cut: datetime | None, now: datetime,
+    lines: ZoneLines,
 ) -> SloStatus:
-    budget = window_budget(slo, reading)
+    budget = window_budget(slo, reading).model_copy(update={"at_risk_line": lines.yellow})
     history_start = warm_up_start(reading.first_request, store_start, cut)
     if budget.has_data and history_start is not None and history_start > now - WARMUP:
         budget = budget.model_copy(update={"warming_up": True, "warming_up_until": history_start + WARMUP})

@@ -798,6 +798,10 @@ class StorageBackend(abc.ABC):
         """An agent's keys by tenant: every tenant, or just ``tenant_id``."""
 
     @abc.abstractmethod
+    async def load_agent_memory_prefix(self, agent_id: str, tenant_id: str, prefix: str) -> dict[str, object]:
+        """One tenant's keys of an agent that start with ``prefix``, by key."""
+
+    @abc.abstractmethod
     async def save_agent_memory(self, tenant_id: str, agent_id: str, items: dict[str, object]) -> None: ...
 
     @abc.abstractmethod

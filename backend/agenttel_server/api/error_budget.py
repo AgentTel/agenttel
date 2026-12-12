@@ -15,6 +15,7 @@ from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo.zones import DEFAULT_LINES, override_key
 
 router = APIRouter(prefix="/api/error-budget", tags=["error-budget"])
 _operator = [Depends(require_operator)]
@@ -31,9 +32,9 @@ class UnfreezeRequest(BaseModel):
 
 
 class ThresholdUpdate(BaseModel):
-    green: float = 0.50
-    yellow: float = 0.25
-    orange: float = 0.10
+    green: float = DEFAULT_LINES.green
+    yellow: float = DEFAULT_LINES.yellow
+    orange: float = DEFAULT_LINES.orange
 
 
 async def manual_freeze(service: str, by: str, note: str | None = None) -> dict:
@@ -253,5 +254,5 @@ async def update_zone_thresholds(service: str, body: ThresholdUpdate) -> dict:
         raise HTTPException(404, "Error Budget agent not found")
 
     thresholds = {"green": body.green, "yellow": body.yellow, "orange": body.orange}
-    await agent.memory.set(f"zone_thresholds_{service}", thresholds)
+    await agent.memory.set(override_key(service), thresholds)
     return {"data": {"service": service, "thresholds": thresholds}, "error": None}

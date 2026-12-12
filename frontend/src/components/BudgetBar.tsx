@@ -1,16 +1,21 @@
+import { DEFAULT_AT_RISK_LINE, atRiskMarker, lineText } from './slo/sloText'
 import { Tooltip } from './Tooltip'
 
 export interface BudgetBarProps {
   remaining: number // 0.0 to 1.0
   burnRate: number
   showLabel?: boolean
+  /** Where the budget turns at risk: its service's yellow line (an SLO budget's `at_risk_line`), the agent's default without one. */
+  atRiskLine?: number
 }
 
-export function BudgetBar({ remaining, burnRate, showLabel = true }: BudgetBarProps) {
+export function BudgetBar({ remaining, burnRate, showLabel = true, atRiskLine = DEFAULT_AT_RISK_LINE }: BudgetBarProps) {
   const pct = Math.max(0, Math.min(100, remaining * 100))
-  const color = pct > 50 ? 'bg-green-500' : pct > 20 ? 'bg-yellow-500' : 'bg-red-500'
-  const bgColor = pct > 50 ? 'bg-green-500/10' : pct > 20 ? 'bg-yellow-500/10' : 'bg-red-500/10'
-  const textColor = pct > 50 ? 'text-green-700' : pct > 20 ? 'text-yellow-700' : 'text-red-700'
+  const linePct = Math.max(0, Math.min(100, atRiskLine * 100))
+  // Red at or under the at-risk line, as the SLO's status turns At risk there
+  const color = pct > 50 ? 'bg-green-500' : pct > linePct ? 'bg-yellow-500' : 'bg-red-500'
+  const bgColor = pct > 50 ? 'bg-green-500/10' : pct > linePct ? 'bg-yellow-500/10' : 'bg-red-500/10'
+  const textColor = pct > 50 ? 'text-green-700' : pct > linePct ? 'text-yellow-700' : 'text-red-700'
 
   return (
     <div>
@@ -26,10 +31,10 @@ export function BudgetBar({ remaining, burnRate, showLabel = true }: BudgetBarPr
           style={{ width: `${Math.max(pct, 0) > 0 ? `max(2px, ${pct}%)` : '0%'}` }}
         />
         {/* Threshold markers with tooltips */}
-        <Tooltip content="Below 20%: critical — budget nearly exhausted" side="top">
-          <div className="absolute left-[20%] -top-1 h-[calc(100%+8px)] w-3 -translate-x-1/2 cursor-help">
+        <Tooltip content={atRiskMarker(atRiskLine)} side="top">
+          <div className="absolute -top-1 h-[calc(100%+8px)] w-3 -translate-x-1/2 cursor-help" style={{ left: `${linePct}%` }}>
             <div className="absolute left-1/2 top-1 h-2 w-px border-l border-dashed border-surface-400" />
-            <span className="absolute left-1/2 -translate-x-1/2 -top-3.5 text-[9px] text-surface-500">20%</span>
+            <span className="absolute left-1/2 -translate-x-1/2 -top-3.5 text-[9px] text-surface-500">{lineText(atRiskLine)}</span>
           </div>
         </Tooltip>
         <Tooltip content="Below 50%: elevated risk — monitor burn rate closely" side="top">

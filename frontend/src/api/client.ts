@@ -1023,7 +1023,7 @@ export interface SloInfo {
   budget_low_traffic?: boolean
 }
 
-/** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
+/** healthy; at_risk: a burn alert firing, or 25% or less of the budget left (the Error Budget agent's yellow line, a service's own where it has one: the budget's `at_risk_line`); breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
 export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
   | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'stopped_serving'
@@ -1105,6 +1105,8 @@ export interface SloBudgetInfo {
     status?: SloStatusCode | null
     status_reason?: SloStatusReason | null
     status_since?: string | null
+    /** The budget left at or under which the status reads at_risk: the Error Budget agent's yellow line for the service when it was measured. Null on a budget measured before it was kept: 0.25. */
+    at_risk_line?: number | null
     firing_alert?: FiringBurnAlert | null
     /** Every row of the burn table, measured with firing_alert; null until measured. */
     burn_windows?: BurnWindow[] | null

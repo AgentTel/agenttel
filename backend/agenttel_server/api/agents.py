@@ -43,6 +43,7 @@ from agenttel_server.models.slo import (
 )
 from agenttel_server.platform.context import dry_run
 from agenttel_server.platform.policy import saved_agent_config
+from agenttel_server.platform.slo.status import at_risk_line
 
 logger = logging.getLogger(__name__)
 
@@ -394,7 +395,7 @@ async def _slo_agent_insights(agent: object) -> dict:
             "warming_up": bool(budget and budget.has_data and budget.warming_up),
         }
         budget_list.append(entry)
-        if budget and budget.has_data and budget.budget_remaining < 0.2:
+        if budget and budget.has_data and budget.budget_remaining <= at_risk_line(budget):
             budgets_at_risk += 1
 
     # 4) Summary

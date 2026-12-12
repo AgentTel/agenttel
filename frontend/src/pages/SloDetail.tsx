@@ -15,6 +15,8 @@ import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
 import { SuggestionNote } from '@/components/slo/SuggestionNote'
 import {
   LATENCY_PRECISION,
+  atRiskLine,
+  atRiskMarker,
   budgetHistoryNote,
   burnLinesText,
   runsOutText,
@@ -1041,6 +1043,8 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
   const last = points[points.length - 1]
   const to = last ? Date.parse(last.at) : now.getTime()
   const note = query.data ? budgetHistoryNote(query.data, now) : null
+  // Where the status turns At risk: the service's yellow line, the one the Error Budget agent's zones read
+  const line = atRiskLine(budget)
   const label = `Error budget left of ${sloTitle(slo)}, ${slo.window_days}-day window`
   return (
     <ChartCard
@@ -1066,7 +1070,7 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
           },
         ]}
         // No zones while warming up, so no line for one
-        target={budget?.warming_up ? undefined : { value: 0.2, label: 'At risk under 20%' }}
+        target={budget?.warming_up ? undefined : { value: line, label: atRiskMarker(line) }}
         formatValue={formatBudgetLeft}
         formatAxis={v => `${Math.round(v * 100)}%`}
         yMin={0}

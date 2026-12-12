@@ -92,6 +92,7 @@ from agenttel_server.platform.llm.killswitch import LLMDisabledError
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import CURRENT, sli_window
 from agenttel_server.platform.slo.windows import burn_or_none, burn_words
+from agenttel_server.platform.slo.zones import DEFAULT_LINES, ZoneLines, override_key, zone_lines
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -557,39 +558,19 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 budgets[slo_id] = status.budget
         return budgets
 
-    def _zone_thresholds(self, service: object = None) -> tuple[float, float, float]:
-        """The green, yellow and orange lines, from a service's overrides in agent memory, else the
-        agent's params. At or under the orange line a budget is red."""
-        overrides = None
-        if service:
-            raw = self.memory.get(f"zone_thresholds_{service}")
-            if isinstance(raw, dict):
-                overrides = raw
-
-        if overrides:
-            green = float(overrides.get("green", self._param("zone_green_threshold", 0.50)))
-            yellow = float(overrides.get("yellow", self._param("zone_yellow_threshold", 0.25)))
-            orange = float(overrides.get("orange", self._param("zone_orange_threshold", 0.10)))
-        else:
-            green = self._param("zone_green_threshold", 0.50)
-            yellow = self._param("zone_yellow_threshold", 0.25)
-            orange = self._param("zone_orange_threshold", 0.10)
-        return green, yellow, orange
+    def _zone_thresholds(self, service: object = None) -> ZoneLines:
+        """The green, yellow and orange lines (platform/slo/zones.py), from a service's own lines in agent
+        memory, else the agent's params. At or under the orange line a budget is red. An SLO's status reads
+        the same lines, so it turns at_risk where the zone turns orange."""
+        return zone_lines(self.config.params, self.memory.get(override_key(service)) if service else None)
 
     def _classify_zone(self, budget_remaining: float, service: object = None) -> str:
         """Map budget_remaining to a deployment zone.
 
         Checks per-service threshold overrides from agent memory before
-        falling back to global ``_param()`` values.
+        falling back to the agent's params.
         """
-        green, yellow, orange = self._zone_thresholds(service)
-        if budget_remaining > green:
-            return "green"
-        if budget_remaining > yellow:
-            return "yellow"
-        if budget_remaining > orange:
-            return "orange"
-        return "red"
+        return self._zone_thresholds(service).zone(budget_remaining)
 
     # ------------------------------------------------------------------
     # reason: LLM-powered budget health analysis with heuristic fallback
@@ -1248,7 +1229,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     def _freeze_lift_threshold(self) -> float:
         """The margin over the red line: lifting, closing a request and a new would-have episode wait for it."""
-        return self._param("freeze_lift_threshold", self._param("zone_orange_threshold", 0.10) + 0.05)
+        return self._param("freeze_lift_threshold", self._param("zone_orange_threshold", DEFAULT_LINES.orange) + 0.05)
 
     def _lift_line(self, service: str) -> float:
         """The line ``service``'s freeze lifts over by itself: the lift threshold, or the service's own red
@@ -1958,7 +1939,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 recovery = compute_recovery_scenario(
                     current_remaining=remaining,
                     current_burn_rate=burn,
-                    target_remaining=self._param("zone_orange_threshold", 0.10) + 0.05,
+                    target_remaining=self._param("zone_orange_threshold", DEFAULT_LINES.orange) + 0.05,
                 )
                 await self.memory.set(f"recovery_scenario_{svc}", {
                     "computed_at": now_iso,

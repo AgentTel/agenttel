@@ -273,6 +273,10 @@ class SloBudget(BaseModel):
     status: str | None = None
     status_reason: str | None = None
     status_since: datetime | None = None
+    # The budget left at or under which it reads at_risk: the Error Budget agent's yellow line for its
+    # service as of this measurement (platform/slo/zones.py), so its status and the agent's zone go by
+    # one ladder. None on a budget measured before the line was kept, or measured without it: the default.
+    at_risk_line: float | None = None
     # The most severe firing multiwindow burn alert, or None.
     firing_alert: dict[str, object] | None = None
     # Every row of the burn table as of this measurement, so a row's firing always agrees
