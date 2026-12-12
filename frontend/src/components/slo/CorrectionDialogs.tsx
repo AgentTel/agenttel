@@ -5,6 +5,7 @@ import { Modal } from '@/components/Modal'
 import { useCreateCorrectionWindow, useRemoveCorrectionWindow } from '@/hooks/useSloAgent'
 import { asSentence, formatAtSpan, localInputToIso } from '@/lib/format'
 import { Button } from '@/ui'
+import { DIALOG_MOTION, OVERLAY_MOTION } from '@/ui/motion'
 import { sloTitle } from './sloText'
 
 /** The API wants a reason of at least this many characters, and at most 500. */
@@ -12,7 +13,7 @@ const MIN_REASON = 3
 const MAX_REASON = 500
 
 const FIELD =
-  'h-control w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-text placeholder:text-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
+  'h-control w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-text placeholder:text-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent'
 
 /**
  * Add correction: a time left out of the budget and burn-rate alerts, with a written
@@ -171,7 +172,7 @@ export function RemoveCorrectionDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[200] bg-black/40 data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in" />
+        <Dialog.Overlay className={`fixed inset-0 z-[200] bg-black/40 ${OVERLAY_MOTION}`} />
         <Dialog.Content
           role="alertdialog"
           onOpenAutoFocus={e => {
@@ -183,7 +184,7 @@ export function RemoveCorrectionDialog({
             returnFocus()?.focus()
           }}
           onInteractOutside={e => e.preventDefault()}
-          className="fixed left-1/2 top-1/2 z-[201] max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl bg-[var(--color-card-bg,#ffffff)] p-6 shadow-xl focus:outline-none data-[state=closed]:animate-fade-out data-[state=open]:animate-scale-in"
+          className={`fixed left-1/2 top-1/2 z-[201] max-h-[90vh] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl bg-[var(--color-card-bg,#ffffff)] p-6 shadow-xl focus:outline-none ${DIALOG_MOTION}`}
         >
           <Dialog.Title className="text-lg font-semibold text-[var(--color-text-primary)]">Remove this correction?</Dialog.Title>
           <Dialog.Description className="mt-3 text-[13px] text-text-2">

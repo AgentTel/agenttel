@@ -82,7 +82,7 @@ export function Coverage({ explanation, children }: { explanation: string; child
     <span
       tabIndex={0}
       title={explanation}
-      className="cursor-help border-b border-dotted border-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      className="cursor-help border-b border-dotted border-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
     >
       {children}
       <span className="sr-only">. {explanation}</span>

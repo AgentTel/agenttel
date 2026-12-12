@@ -67,7 +67,8 @@ _BAD_CURSOR = "cursor is not one this endpoint returned"
     "from `from` on). Entries with the same time come by id in the same direction: the highest "
     "id first when newest first, the lowest when oldest first. "
     "An action an agent set to record-only only recorded has outcome `skipped` and reads "
-    "\"Would have …\". "
+    "\"Would have …\", except a latency wait (skip_slo_proposal with input_data.hourly_readings), "
+    "which reads \"Waiting to propose a latency SLO\" as one done does: a wait isn't gated by policy. "
     "Filter by agent, action type, outcome, service, SLO, actor kind and time range (from/to: ISO 8601 "
     "or now, now-15m, now-1h, now-7d; at most 90 days). slo keeps the entries whose input names "
     "that SLO (input_data.slo_id, or an slo_id in input_data.slos) and those that name no SLO, "
@@ -155,7 +156,19 @@ async def list_audit(
     "merge, and `action_types` lists them. `count` is the actions carried out or refused in the "
     "range (`outcomes`: executed, failed, denied); `outcomes.skipped` counts the ones an agent set "
     "to record-only only recorded, which aren't in `count` and group apart under a \"Would have …\" "
-    "label. A group is returned when its count, approvals.asked or outcomes.skipped is above 0. "
+    "label. The SLO agent's latency proposals waiting for hours with requests, recorded as "
+    "skip_slo_proposal with input_data.hourly_readings, group apart from its other skips under "
+    "\"Waiting to propose a latency SLO\", with `latency_wait` true; a wait isn't gated by policy, so "
+    "one only recorded under record-only is in that group too (`outcomes.skipped`), never under "
+    "\"Would have …\". That group counts only the operations still waiting at the end of the range: "
+    "those with no latency SLO at its end whose last latency event in it is a wait, not a latency "
+    "proposal (propose_slo with input_data.slo_type latency, however it ended, only recorded too), a "
+    "skip of a latency SLO that isn't a wait (input_data.slo_type latency, or null for an SLO of either "
+    "type), a request to propose a latency SLO (an approval request for propose_slo with "
+    "params.slo_type latency, whatever its status), a request to create one still waiting for a person "
+    "at the range's end (create_slo with params.slo_type latency, pending then), or a latency SLO made "
+    "on the operation (removed since or not). "
+    "A group is returned when its count, approvals.asked or outcomes.skipped is above 0. "
     "`approvals` counts the requests created in the "
     "range by their status now (asked = approved + rejected + waiting_now + closed, closed being those that closed with nobody deciding). Rows waiting for "
     "approval and approval decisions aren't counted, except a decision whose action's run wrote "
@@ -170,13 +183,15 @@ async def audit_summary(
 ) -> dict:
     activity = await storage.audit_activity(time_range.start, time_range.end)
     approvals = await storage.count_approvals_by_action(time_range.start, time_range.end)
+    wait_ends = await storage.latency_wait_ends(time_range.start, time_range.end)
     registered = agent_registry.list_all()
     agents = [
         ActivityAgent(actor=a.id, actor_label=agent_display_name(a.name), running=a.status == AgentStatus.RUNNING)
         for a in registered
     ]
     groups, routine_left_out = summarize_activity(
-        activity, approvals, agents, {a.id: a.name for a in registered}, include_routine=include_routine,
+        activity, approvals, agents, {a.id: a.name for a in registered},
+        include_routine=include_routine, wait_ends=wait_ends,
     )
     meta = AuditSummaryMeta(from_=time_range.start, to=time_range.end, routine_left_out=routine_left_out, agents=agents)
     return {

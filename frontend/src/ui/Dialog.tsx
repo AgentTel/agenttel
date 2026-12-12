@@ -56,7 +56,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
             </div>
             <RadixDialog.Close
               aria-label="Close"
-              className="-mr-1 grid h-control w-control flex-none place-items-center rounded-lg text-text-3 hover:bg-surface-2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              className="-mr-1 grid h-control w-control flex-none place-items-center rounded-lg text-text-3 hover:bg-surface-2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
             >
               <X size={16} aria-hidden="true" />
             </RadixDialog.Close>

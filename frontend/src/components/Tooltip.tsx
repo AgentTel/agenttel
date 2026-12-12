@@ -78,10 +78,11 @@ export function Tooltip({ content, children, side = 'top', delayDuration = 300 }
         {children}
       </RadixTooltip.Trigger>
       <RadixTooltip.Portal>
+        {/* Under reduced motion no animation once closed, so it's gone as focus moves on (ui/motion.ts says why) */}
         <RadixTooltip.Content
           side={side}
           sideOffset={4}
-          className="z-[300] px-2.5 py-1.5 bg-[var(--tip)] text-[var(--tip-text)] text-xs rounded-md shadow-lg max-w-xs animate-fade-in"
+          className="z-[300] px-2.5 py-1.5 bg-[var(--tip)] text-[var(--tip-text)] text-xs rounded-md shadow-lg max-w-xs animate-fade-in motion-reduce:data-[state=closed]:animate-none"
         >
           {content}
           <RadixTooltip.Arrow className="fill-[var(--tip)]" />

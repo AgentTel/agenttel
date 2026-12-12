@@ -170,7 +170,7 @@ export function ModifyTargetDialog({ open, onClose, slo, returnFocus }: ModifyTa
             autoComplete="off"
             placeholder="For example: retries landed, tighten to 99%"
             aria-invalid={reasonError ? true : undefined}
-            className="h-control w-full rounded-lg border border-line-strong bg-surface px-3 text-text placeholder:text-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            className="h-control w-full rounded-lg border border-line-strong bg-surface px-3 text-text placeholder:text-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
           />
           {reasonError && <p className="mt-1 text-xs text-bad-text">{reasonError}</p>}
         </div>

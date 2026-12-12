@@ -125,7 +125,7 @@ export function ServicesViews() {
             aria-pressed={attention}
             onClick={() => set('attention', attention ? null : '1')}
             className={cn(
-              'inline-flex h-control items-center gap-1.5 rounded-full border px-3 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
+              'inline-flex h-control items-center gap-1.5 rounded-full border px-3 text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent',
               attention ? 'border-accent bg-accent-soft font-medium text-accent-text' : 'border-line-strong bg-surface text-text-2 hover:bg-surface-2',
             )}
           >
@@ -197,7 +197,7 @@ function ViewSwitch({ view }: { view: ServicesView }) {
           onClick={() => pick(v)}
           className={cn(
             'h-[26px] rounded-md px-3 text-xs capitalize',
-            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
+            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent',
             view === v ? 'bg-accent-soft font-medium text-accent-text' : 'text-text-2 hover:text-text',
           )}
         >

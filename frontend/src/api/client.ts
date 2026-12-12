@@ -1394,7 +1394,8 @@ export interface AuditEntryInfo {
    * What happened, as a plain verb: "Lifted a freeze" when done; "Asked to lift a freeze" while it waits
    * on a person; "Approved a request to …" or "Rejected a request to …" on a person's decision; "Tried to
    * lift a freeze" when it failed, ran and did nothing, or policy refused it (outcome_detail says why);
-   * "Would have …" when skipped.
+   * "Would have …" when skipped. The SLO agent's latency waits read "Waiting to propose a latency SLO", done or
+   * skipped: a wait isn't gated by policy.
    */
   action_label?: string
   outcome?: AuditOutcome
@@ -1435,6 +1436,15 @@ export const SERVICE_WIDE_ACTIONS: ReadonlySet<string> = new Set([
 export function isDecision(entry: AuditEntryInfo): boolean {
   const status = entry.status.trim().toLowerCase()
   return (status === 'approved' || status === 'rejected') && Boolean(entry.output_data?.approval_id)
+}
+
+/**
+ * The SLO agent's latency proposal waiting for hours with requests (the backend's audit_facts.is_latency_wait): a
+ * skip_slo_proposal whose input has hourly_readings, 0 too. A wait isn't gated by policy, so it reads the same under
+ * every policy.
+ */
+export function isLatencyWait(entry: AuditEntryInfo): boolean {
+  return entry.action_type === 'skip_slo_proposal' && entry.input_data != null && 'hourly_readings' in entry.input_data
 }
 
 /**
@@ -2480,6 +2490,12 @@ export interface AuditSummaryGroup {
   action_label: string
   /** The action types merged under the label. */
   action_types: string[]
+  /**
+   * The SLO agent's latency proposals still waiting for hours with requests at the range's end ("Waiting to
+   * propose a latency SLO"), grouped apart from the skips of the same type: key their sentence on this. A wait
+   * isn't gated by policy, so the ones only recorded under record-only are here too, in outcomes.skipped.
+   */
+  latency_wait?: boolean
   routine: boolean
   /** executed + failed + denied (never skipped) */
   count: number

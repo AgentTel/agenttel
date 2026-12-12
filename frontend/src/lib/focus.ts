@@ -1,8 +1,8 @@
 /**
  * Where a browser doesn't take focus()'s focusVisible, takesFocus marks the element with this attribute instead, for as
- * long as the ring is to show. Each :focus-visible rule in the app's CSS also matches it (postcss.config.js), and a
- * stand-in for the browser's own ring (styles/index.css) draws it on a control with no ring of its own: either way the
- * element's own ring, not a new one.
+ * long as the ring is to show. Each :focus-visible rule in the app's CSS also matches it (postcss.config.js), the
+ * design system's ring for a control with no ring of its own (styles/index.css) too: either way the ring the element
+ * draws on :focus-visible, not a new one.
  */
 export const RING_ATTRIBUTE = 'data-focus-visible'
 

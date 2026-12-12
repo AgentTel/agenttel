@@ -6,16 +6,37 @@
                                               only record of its run: audit_facts.counts_as_action;
                                               then it counts as the run, the agent's, not the person's)
     storage.count_approvals_by_action(...) ─▶ requests created in the range, by status now
+    storage.latency_wait_ends(from, to) ────▶ what else ends a latency wait, by operation (below)
             │
             ▼
     one group per actor and action label (synonym types merge: "Recorded a freeze"; rows only
-    recorded under record-only read "Would have …", so they group apart from actions taken)
-        count = executed + failed + denied; outcomes.skipped counts the "would have" rows
+    recorded under record-only read "Would have …", so they group apart from actions taken; latency
+    waits read "Waiting to propose a latency SLO", apart from the skips of their type, done or only
+    recorded: a wait isn't gated by policy, so one only recorded is in that group, in outcomes.skipped)
+        count = executed + failed + denied; outcomes.skipped counts the rows only recorded
         approvals.asked = approved + rejected + waiting_now + closed
         routine types left out and counted (by count), unless asked for
 
 Asking is counted only from the approvals table, so the agent loop (which writes a pending
 row) and the action gate (which doesn't) count the same way.
+
+The wait group holds only the operations still waiting at the end of the range, as the Report
+says them ("until each has 5 hours with requests"). Anything that means an operation no longer waits
+for hours ends its wait:
+
+    an operation's latency events in the range, whoever made them:
+        a wait (audit_facts.is_latency_wait), done or only recorded under record-only
+        a latency proposal, or a real skip of a latency SLO, however it ended, only recorded too
+          (audit_facts.ends_latency_wait): one the agent would have made ends a wait as one it made does
+        a request to propose a latency SLO, whatever came of it, or a latency SLO made
+        a request to create a latency SLO still waiting for a person at the range's end (these last two
+          lines: storage.latency_wait_ends; one turned down or closed leaves the agent waiting)
+    it has a latency SLO at the range's end ──▶ its waits are left out, whenever the SLO was made
+    otherwise, the last is a wait ───────────▶ its waits count (the agent says a wait again a week on:
+                                               one subject)
+    otherwise ───────────────────────────────▶ its waits are left out (a proposal or skip that ended
+                                               them counts in its own group)
+    a wait and an end at the same instant: the end is taken as last
 """
 
 from __future__ import annotations
@@ -23,6 +44,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from agenttel_server.models.approval import ApprovalCount, ApprovalStatus
 from agenttel_server.models.audit import (
@@ -32,9 +54,11 @@ from agenttel_server.models.audit import (
     ActivityOutcomes,
     ActivitySubject,
     AuditActivityCount,
+    LatencyWaitEnd,
 )
 from agenttel_server.platform.audit_facts import LEGACY_PERSON_AGENT_ID
 from agenttel_server.platform.audit_labels import (
+    LATENCY_WAIT_LABEL,
     SYSTEM_ACTOR_LABELS,
     action_label_for,
     is_routine,
@@ -73,23 +97,31 @@ def summarize_activity(
     agent_names: Mapping[str, str],
     *,
     include_routine: bool = False,
+    wait_ends: Sequence[LatencyWaitEnd] = (),
 ) -> tuple[list[ActivityGroup], int]:
     """The groups in the order the page shows them, and how many routine actions were
     left out (0 with ``include_routine``).
 
     ``agents``: every registered agent in display order; ``agent_names`` their names by id.
+    ``wait_ends``: what ends a latency wait beyond the audit rows (storage.latency_wait_ends).
     A group is kept when it counts an action, an approval request or an action only recorded.
     """
     groups: dict[tuple[str, str, str], _Group] = {}
 
-    def group(actor_kind: str, actor: str, action_type: str, outcome: str | None = None) -> _Group:
-        label = action_label_for(action_type, outcome)
+    def group(
+        actor_kind: str, actor: str, action_type: str, outcome: str | None = None, latency_wait: bool = False,
+    ) -> _Group:
+        label = action_label_for(action_type, outcome, latency_wait=latency_wait)
         found = groups.setdefault((actor_kind, actor, label), _Group(actor_kind, actor, label))
         found.types.add(action_type)
         return found
 
+    waiting = _still_waiting(activity, wait_ends)
     for row in activity:
-        found = group(row.actor_kind, row.actor, row.action_type, row.outcome)
+        label = action_label_for(row.action_type, row.outcome, latency_wait=row.latency_wait)
+        if label == LATENCY_WAIT_LABEL and (row.service, row.operation) not in waiting:
+            continue
+        found = group(row.actor_kind, row.actor, row.action_type, row.outcome, row.latency_wait)
         setattr(found.outcomes, row.outcome, getattr(found.outcomes, row.outcome) + row.count)
         if row.service:
             found.subjects[(row.service, row.operation)] += row.count
@@ -120,6 +152,7 @@ def summarize_activity(
             actor_label=actor_label,
             action_label=found.label,
             action_types=sorted(found.types),
+            latency_wait=found.label == LATENCY_WAIT_LABEL,
             routine=routine,
             count=found.count,
             outcomes=found.outcomes,
@@ -130,6 +163,36 @@ def summarize_activity(
         result.append(((*_actor_rank(found, actor_label, order), found.actor, -found.count, found.label), view))
     result.sort(key=lambda item: item[0])
     return [view for _, view in result], routine_left_out
+
+
+def _still_waiting(
+    activity: Sequence[AuditActivityCount], wait_ends: Sequence[LatencyWaitEnd] = (),
+) -> set[tuple[str | None, str | None]]:
+    """The (service, operation) with no latency SLO at the range's end whose last latency event in the range
+    is a wait: one later than its last latency proposal, real skip, request or latency SLO made, if any."""
+    last_wait: dict[tuple[str | None, str | None], datetime] = {}
+    last_end: dict[tuple[str | None, str | None], datetime] = {}
+
+    def ended(subject: tuple[str | None, str | None], at: datetime) -> None:
+        last_end[subject] = max(at, last_end.get(subject, at))
+
+    for row in activity:
+        if row.latency_wait:
+            subject = (row.service, row.operation)
+            last_wait[subject] = max(row.last_at, last_wait.get(subject, row.last_at))
+        elif row.ends_latency_wait:
+            ended((row.service, row.operation), row.last_at)
+    has_slo: set[tuple[str | None, str | None]] = set()
+    for end in wait_ends:
+        subject = (end.service, end.operation)
+        if end.has_slo:
+            has_slo.add(subject)
+        if end.last_at is not None:
+            ended(subject, end.last_at)
+    return {
+        subject for subject, at in last_wait.items()
+        if subject not in has_slo and (subject not in last_end or at > last_end[subject])
+    }
 
 
 def _actor_rank(found: _Group, actor_label: str, order: Mapping[str, int]) -> tuple:
