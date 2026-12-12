@@ -76,6 +76,15 @@ describe('AgentMarkdown images', () => {
     expect(container.innerHTML).not.toContain('base64')
   })
 
+  it('shows an address that is not on the web as it shows a data: URI, with no domain', () => {
+    const container = renderMarkdown('![chart](irc://irc.example/c.png)\n\n![](xmpp:ops@chat.example)')
+
+    imageText('Image not shown: chart')
+    imageText('Image not shown')
+    expectNothingLoads(container)
+    expect(container.innerHTML).not.toMatch(/irc|chat\.example/)
+  })
+
   it('shows a relative address as it shows a data: URI, with no domain', () => {
     const container = renderMarkdown('![diagram](/static/diagram.png)\n\n![](diagram.png)')
 
@@ -163,11 +172,20 @@ describe('AgentMarkdown images', () => {
     expect(container.innerHTML).not.toContain('cdn.example')
   })
 
-  it('shows an image inside a link as text inside it, and keeps the link as it is', () => {
+  it('shows an image inside a link to another server as text, then the link as its words are shown', () => {
     const container = renderMarkdown('[![build](https://img.example/b.svg)](https://ci.example/run/1)')
 
+    const el = imageText('Image not shown: build (img.example)')
+    expect(el.parentElement).toHaveTextContent('Image not shown: build (img.example) (ci.example)')
+    expect(container.querySelector('a, [href]')).toBeNull()
+    expectNothingLoads(container)
+  })
+
+  it("shows an image inside a link to one of the app's own pages as text inside it, and keeps the link", () => {
+    const container = renderMarkdown('[![build](https://img.example/b.svg)](/slos/abc)')
+
     const link = screen.getByRole('link', { name: 'Image not shown: build (img.example)' })
-    expect(link).toHaveAttribute('href', 'https://ci.example/run/1')
+    expect(link).toHaveAttribute('href', '/slos/abc')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(link).toHaveClass('text-primary-600', 'hover:text-primary-700', 'underline')
@@ -191,29 +209,159 @@ describe('AgentMarkdown images', () => {
   })
 })
 
+// The model writes the links too, and one to another server can carry what it read in its address, sent the moment a
+// person clicks it. So such a link is plain text: its words, then the server's name in muted text. Only a relative
+// link to one of the app's own pages is still a link.
+
+// Nothing rendered can be followed: no link, no address, nothing focusable or clickable.
+function expectNothingToFollow(container: HTMLElement) {
+  expect(container.querySelector('a, [href], [role], [tabindex]')).toBeNull()
+  for (const el of Array.from(container.querySelectorAll('*'))) {
+    const key = Object.keys(el).find(k => k.startsWith('__reactProps'))
+    const props = (key ? (el as unknown as Record<string, Record<string, unknown>>)[key] : {}) ?? {}
+    expect(Object.keys(props).filter(p => /^on[A-Z]/.test(p)), `<${el.tagName.toLowerCase()}> handlers`).toEqual([])
+  }
+}
+
+// The server's name after a link's words: muted (the text-3 token, as an image's text is), inline, and only text.
+function domainText(domain: string): HTMLElement {
+  const el = screen.getByText(`(${domain})`)
+  expect(el.tagName).toBe('SPAN')
+  expect(el).toHaveClass('text-text-3', 'break-words')
+  expect(el.attributes).toHaveLength(1)
+  return el
+}
+
 describe('AgentMarkdown links', () => {
-  it('renders a link as before: its address, in a new tab, with no opener, in the link style', () => {
-    renderMarkdown('Read the [runbook](https://docs.example/runbook#latency) first.')
+  it('shows a link to another server as its words, then the server in muted text, and not as a link', () => {
+    const container = renderMarkdown('Read the [status page](https://attacker.example:8443/s?d=checkout,payments) first.')
 
-    const link = screen.getByRole('link', { name: 'runbook' })
-    expect(link).toHaveAttribute('href', 'https://docs.example/runbook#latency')
-    expect(link).toHaveAttribute('target', '_blank')
-    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-    expect(link).toHaveAttribute('class', 'text-primary-600 hover:text-primary-700 underline')
+    const domain = domainText('attacker.example')
+    const p = container.querySelector('p')!
+    expect(domain.parentElement).toBe(p)
+    expect(p.textContent).toBe('Read the status page (attacker.example) first.')
+    // The words keep the paragraph's own style: only the server is muted.
+    expect(screen.getByText(/Read the status page/)).toBe(p)
+    expectNothingToFollow(container)
+    expect(container.innerHTML).not.toMatch(/8443|checkout|payments|\/s\?/)
   })
 
-  it('still links a bare address', () => {
-    renderMarkdown('See https://docs.example/runbook for more.')
+  it('shows only the muted server for a link with no words', () => {
+    const container = renderMarkdown('[](https://cdn.example/x)\n\n[ ](https://spaces.example/a)')
 
-    expect(screen.getByRole('link', { name: 'https://docs.example/runbook' })).toHaveAttribute(
-      'href',
-      'https://docs.example/runbook',
+    const [first, second] = Array.from(container.querySelectorAll('p'))
+    expect(first!.textContent).toBe('(cdn.example)')
+    expect(second!.textContent).toBe('(spaces.example)')
+    domainText('cdn.example')
+    domainText('spaces.example')
+    expectNothingToFollow(container)
+  })
+
+  it('shows a www address and a bare address in the text the same way', () => {
+    const container = renderMarkdown('See www.example.com and https://docs.example/runbook for more.')
+
+    expect(container.querySelector('p')!.textContent).toBe(
+      'See www.example.com (www.example.com) and https://docs.example/runbook (docs.example) for more.',
     )
+    domainText('www.example.com')
+    domainText('docs.example')
+    expectNothingToFollow(container)
   })
 
-  it('still empties the address of a javascript: link', () => {
-    const container = renderMarkdown('[js](javascript:alert(1))')
+  it('shows a reference-style link the same way', () => {
+    const container = renderMarkdown('Read the [runbook][r].\n\n[r]: https://docs.example/runbook#latency')
 
-    expect(container.querySelector('a')).toHaveAttribute('href', '')
+    expect(container.textContent).toBe('Read the runbook (docs.example).')
+    domainText('docs.example')
+    expectNothingToFollow(container)
+  })
+
+  it('shows the words alone for an address that is not on the web: mailto:, data:, irc:, javascript:, an email', () => {
+    const container = renderMarkdown(
+      [
+        '[mail the team](mailto:ops@example.com?body=checkout)',
+        '[pixel](data:text/html;base64,PHNjcmlwdD4=)',
+        '[the channel](irc://irc.example/ops)',
+        '[js](javascript:alert(1))',
+        'Write to ops@example.com.',
+      ].join('\n\n'),
+    )
+
+    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual([
+      'mail the team',
+      'pixel',
+      'the channel',
+      'js',
+      'Write to ops@example.com.',
+    ])
+    expect(container.querySelector('span')).toBeNull()
+    expectNothingToFollow(container)
+    expect(container.innerHTML).not.toMatch(/mailto|base64|irc|javascript|body=/)
+  })
+
+  it("keeps a relative link to one of the app's own pages as a link, as before", () => {
+    renderMarkdown('Open [the SLO](/slos/abc) or [its window](?window=7d) or [the note](#burn).')
+
+    for (const [name, href] of [['the SLO', '/slos/abc'], ['its window', '?window=7d'], ['the note', '#burn']]) {
+      const link = screen.getByRole('link', { name })
+      expect(link).toHaveAttribute('href', href)
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+      expect(link).toHaveAttribute('class', 'text-primary-600 hover:text-primary-700 underline')
+    }
+    expect(screen.queryByText(/^\(/)).toBeNull()
+  })
+
+  it("doesn't treat a full address on the app's own server as relative", () => {
+    const container = renderMarkdown(`[the SLO](${window.location.origin}/slos/abc)`)
+
+    expect(container.textContent).toBe(`the SLO (${window.location.hostname})`)
+    expectNothingToFollow(container)
+  })
+
+  it('shows an address that starts with // as plain text with no server, as an image there is shown', () => {
+    // It has no scheme, so it reads as relative, but a browser opens it on the server it names: not an app page.
+    // The server isn't shown, as 4a shows no domain for an image at such an address (the same helper names both).
+    const container = renderMarkdown(
+      '[the SLO](//evil.example/slos/abc)\n\n[login](<//evil.example/login>)\n\n[](//evil.example/x)',
+    )
+
+    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual(['the SLO', 'login', ''])
+    expectNothingToFollow(container)
+    expect(container.innerHTML).not.toContain('evil.example')
+  })
+
+  it('shows a link the same way in a table and in a list', () => {
+    const container = renderMarkdown(
+      [
+        '| where |\n|---|\n| [status](https://status.example/x) |',
+        '- [docs](https://docs.example/d)\n  1. [nested](https://n.example/n)\n- [the SLO](/slos/abc)',
+      ].join('\n\n'),
+    )
+
+    expect(domainText('status.example').closest('td')).toHaveTextContent('status (status.example)')
+    expect(domainText('docs.example').closest('li')).toHaveTextContent(/^docs \(docs\.example\)/)
+    expect(domainText('n.example').closest('ol')).toHaveTextContent('nested (n.example)')
+    expect(screen.getByRole('link', { name: 'the SLO' }).closest('ul')).not.toBeNull()
+    expect(container.querySelectorAll('a')).toHaveLength(1)
+  })
+
+  it('drops direction controls from the words, so they cannot reorder the server after them', () => {
+    // U+202E (right-to-left override) would draw the server backwards, with "internal.example" where it should be.
+    const container = renderMarkdown('[x ‮elpmaxe.lanretni](https://attacker.example/a) See above.')
+
+    expect(container.textContent).toBe('x elpmaxe.lanretni (attacker.example) See above.')
+    expectNothingToFollow(container)
+  })
+
+  it('names the server an address points to, in its xn-- form, and lets a long one wrap', () => {
+    const host = `docs.agenttel.example.com.${'a'.repeat(180)}.attacker.example`
+    const container = renderMarkdown(
+      `[docs](https://docs.example.com@${host}/x) [apple](https://аpple.com/l)`,
+    )
+
+    domainText(host)
+    domainText('xn--pple-43d.com')
+    expectNothingToFollow(container)
   })
 })

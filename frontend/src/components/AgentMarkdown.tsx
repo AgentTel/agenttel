@@ -1,6 +1,7 @@
+import type { ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Components } from 'react-markdown'
+import type { Components, ExtraProps } from 'react-markdown'
 
 export interface AgentMarkdownProps {
   children: string
@@ -21,15 +22,75 @@ function imageNotShown(src: string | undefined, alt: string | undefined): string
   return host ? `${label} (${host})` : label
 }
 
-// The server an image's address names, or '' for one that names none: a data: URI, a relative address or one that
-// doesn't parse. react-markdown has already emptied any address whose scheme isn't http(s), irc(s), mailto or xmpp.
+// The web server an image's or a link's address names, or '' for one that names none: a data:, mailto: or other
+// address that isn't http(s), a relative address or one that doesn't parse. react-markdown has already emptied any
+// address whose scheme isn't http(s), irc(s), mailto or xmpp.
 function hostname(src: string | undefined): string {
   if (!src) return ''
   try {
-    return new URL(src).hostname
+    const url = new URL(src)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname : ''
   } catch {
     return ''
   }
+}
+
+// A relative address that opens one of the app's own pages: it has no scheme, and it resolves to this page's origin.
+// One that starts with // (or that a browser reads so) has no scheme either, but opens on the server it names.
+function isAppPage(href: string | undefined): boolean {
+  if (!href) return false
+  try {
+    new URL(href)
+    return false
+  } catch {
+    // no scheme: relative
+  }
+  try {
+    return new URL(href, window.location.href).origin === window.location.origin
+  } catch {
+    return false
+  }
+}
+
+type MarkdownNode = { type: string; tagName?: string; value?: string; children?: MarkdownNode[] }
+
+// Whether a link has words to show: text that isn't only spaces, or an image, which shows as text.
+function hasWords(node: MarkdownNode | undefined): boolean {
+  if (!node) return false
+  if (node.type === 'text') return !!node.value?.trim()
+  if (node.type === 'element' && node.tagName === 'img') return true
+  return node.children?.some(hasWords) ?? false
+}
+
+// A link's words lose the characters that set text direction, as an image's alt does: one there would draw the
+// server after them in another order.
+function dropDirectionControlsInLinks() {
+  const walk = (node: MarkdownNode, inLink: boolean) => {
+    if (inLink && node.type === 'text' && node.value) node.value = node.value.replace(DIRECTION_CONTROLS, '')
+    const inside = inLink || (node.type === 'element' && node.tagName === 'a')
+    node.children?.forEach(child => walk(child, inside))
+  }
+  return (tree: MarkdownNode) => walk(tree, false)
+}
+
+// The model writes the links too, and one to another server can carry what the model read in its address, sent as
+// soon as a person clicks it. So only a relative link to one of the app's own pages is a link. Any other shows its
+// words as plain text, then the server it names in muted text, and can't be followed.
+function Link({ href, children, node }: { href?: string; children?: ReactNode } & ExtraProps) {
+  if (isAppPage(href)) {
+    return (
+      <a href={href} className="text-primary-600 hover:text-primary-700 underline" target="_blank" rel="noopener noreferrer">{children}</a>
+    )
+  }
+  const words = hasWords(node)
+  const host = hostname(href)
+  return (
+    <>
+      {words && children}
+      {words && host && ' '}
+      {host && <span className="text-text-3 break-words">({host})</span>}
+    </>
+  )
 }
 
 const components: Components = {
@@ -45,9 +106,7 @@ const components: Components = {
   ul: ({ children }) => <ul className="list-disc list-inside text-sm text-surface-700 mb-2 space-y-0.5">{children}</ul>,
   ol: ({ children }) => <ol className="list-decimal list-inside text-sm text-surface-700 mb-2 space-y-0.5">{children}</ol>,
   li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-  a: ({ href, children }) => (
-    <a href={href} className="text-primary-600 hover:text-primary-700 underline" target="_blank" rel="noopener noreferrer">{children}</a>
-  ),
+  a: Link,
   // break-words: a server's name can be one very long word, and its end, the part that says whose it is, must wrap
   // into view rather than run past the edge.
   img: ({ src, alt }) => <span className="text-text-3 break-words">{imageNotShown(src, alt)}</span>,
@@ -73,7 +132,7 @@ const components: Components = {
 export function AgentMarkdown({ children, className = '' }: AgentMarkdownProps) {
   return (
     <div className={className}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[dropDirectionControlsInLinks]} components={components}>
         {children}
       </ReactMarkdown>
     </div>
