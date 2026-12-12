@@ -37,24 +37,19 @@ values() {
                      sub(/^[ \t]+/, "", v); if (n == tolower(name)) print v }'
 }
 
-# one <name> <value>: the header is sent exactly once, with exactly this value.
+# one <name> <values>: the header's values, in order and joined by "|", are exactly these. A header
+# sent twice fails.
 one() {
-  got=$(values "$1")
+  got=$(values "$1" | tr '\n' '|')
+  got="${got%|}"
   if [ "$got" != "$2" ]; then
-    echo "  $1: want \"$2\", got \"$(printf '%s' "$got" | tr '\n' '|')\""
+    echo "  $1: want \"$2\", got \"$got\""
     failed=1
   fi
 }
 
-# has <name> <value>: one of the header's values is this one.
-has() {
-  if ! values "$1" | grep -qxF -- "$2"; then
-    echo "  $1: want a \"$2\", got \"$(values "$1" | tr '\n' '|')\""
-    failed=1
-  fi
-}
-
-# check <path> <status, or "" for any> <Cache-Control value, or "" for none> [curl options...]
+# check <path> <status, or "" for any> <Cache-Control values joined by "|", or "" to leave it
+# unchecked> [curl options...]
 check() {
   path="$1"; want="$2"; cache="$3"; shift 3
   echo "$base$path${want:+ ($want)}"
@@ -64,18 +59,19 @@ check() {
   one Content-Security-Policy "$CSP"
   one X-Frame-Options "SAMEORIGIN"
   one X-Content-Type-Options "nosniff"
-  one X-XSS-Protection "1; mode=block"
+  one X-XSS-Protection "0"
   one Referrer-Policy "strict-origin-when-cross-origin"
   one Permissions-Policy "camera=(), microphone=(), geolocation=()"
   one Server "nginx"
-  if [ -n "$cache" ]; then has Cache-Control "$cache"; fi
+  if [ -n "$cache" ]; then one Cache-Control "$cache"; fi
 }
 
-# Pages and deep links (location /), and a built asset (location /assets/).
+# Pages and deep links (location /), and a built asset (location /assets/): each with its own
+# location's Cache-Control and no other.
 check / 200 "no-cache, no-store, must-revalidate"
 check /decisions 200 "no-cache, no-store, must-revalidate"
 check /slos/an-slo 200 "no-cache, no-store, must-revalidate"
-check "$asset" 200 "public, immutable"
+check "$asset" 200 "max-age=31536000|public, immutable"
 # An error: add_header leaves a header off one unless it says "always".
 check /assets/no-such-file.js 404 ""
 # Answered before nginx picks a location, so it carries only the server block's headers.
