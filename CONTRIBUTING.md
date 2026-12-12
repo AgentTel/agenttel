@@ -72,11 +72,13 @@ runs as `api,worker` and the `ingest` service takes OTLP on 4318.
 compile the locks again from the repository root:
 
 ```bash
-docker build -f backend/lock.Dockerfile -o backend backend
+docker build --no-cache -f backend/lock.Dockerfile -o backend backend
 ```
 
 Versions already locked stay while they still fit. To move a package on, add
-`--build-arg UPGRADE="--upgrade-package <name>"`. Commit the `.in` file and both locks together.
+`--build-arg UPGRADE="--upgrade-package <name>"`. A pin in `requirements-dev.in` also holds back
+the runtime packages it needs: `pytest-httpx==0.36.2` takes httpx 0.28 only, so httpx moves once
+that pin allows it. Commit the `.in` file and both locks together.
 
 ## Test it
 

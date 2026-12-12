@@ -154,6 +154,28 @@ def test_test_tools_are_not_in_the_runtime_lock():
     assert {"testcontainers", "docker", "pytest"} <= dev.keys()
 
 
+def test_one_resolution_of_both_lists_decides_every_version():
+    """CI installs both locks together and tests what they pin, and some test tools hold runtime
+    packages back (pytest-httpx==0.36.2 takes httpx 0.28 only). So an upgrade is resolved for both
+    lists at once, and each lock starts from that: resolved on its own, the runtime lock took httpx
+    0.29, and the dev lock couldn't be compiled against it."""
+    compiles = [c for c in _run_commands(BACKEND / "lock.Dockerfile") if c.startswith("uv pip compile")]
+    upgrading = [c for c in compiles if "$UPGRADE" in c.split()]
+    assert len(upgrading) == 1 and upgrading[0] == compiles[0], compiles
+    assert {"requirements.in", "requirements-dev.in"} <= set(upgrading[0].split()), upgrading[0]
+
+
+def test_the_lock_command_runs_without_the_build_cache():
+    """With the same files and build args, docker replays the compile from its cache and never asks
+    PyPI, so asking for the same upgrade again would quietly keep the old versions."""
+    commands = {(BACKEND / lock).read_text().splitlines()[1].lstrip("#").strip() for _, lock in LOCKS}
+    assert len(commands) == 1, commands
+    command = commands.pop()
+    assert "--no-cache" in command.split(), command
+    for doc in (BACKEND / "lock.Dockerfile", BACKEND.parent / "CONTRIBUTING.md"):
+        assert command in doc.read_text(), f"{doc.name} doesn't give {command}"
+
+
 def _imports(path: Path) -> set[str]:
     """Modules a file imports when it runs (not under `if TYPE_CHECKING:`). `from a import b`
     counts as a.b, since b may be a module that another package than a's own installs."""
