@@ -611,3 +611,17 @@ async def test_a_freeze_starting_anywhere_drops_every_answer_kept(model, clock, 
     await _cycles(agent, clock, slo, [0.2502, 0.2498])
 
     assert model.calls == 4
+
+
+async def test_a_pause_after_failed_calls_isnt_an_ask(model, clock, memory_telemetry_store):
+    """While calls are paused nothing reaches the model, so nothing is kept: the first cycle after the pause asks."""
+    from agenttel_server.platform.llm.killswitch import get_killswitch
+
+    agent, slo = _agent(), await _slo()
+    get_killswitch().trip("other", "the provider is down")
+    await _cycles(agent, clock, slo, _steady(0.40, 3))
+    assert model.calls == 0
+
+    get_killswitch().reset()
+    await _cycles(agent, clock, slo, [0.40])
+    assert model.calls == 1
