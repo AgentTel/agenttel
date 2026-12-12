@@ -40,6 +40,8 @@ Anyone who can read the database, or a dump of it, can read the generated JWT
 secret and with it decrypt the saved LLM key, so treat database access and
 backups as sensitive. To keep the secret outside the database, set
 `JWT_SECRET_KEY` yourself in `.env` (for example `openssl rand -hex 32`).
+Set it before the first start: a secret changed later signs everyone out, and
+the saved LLM key has to be entered again.
 Notification channel secrets are stored unencrypted: Slack webhook URLs,
 webhook headers and signing secrets, and an email channel's SMTP password.
 
