@@ -76,6 +76,9 @@ check "$asset" 200 "max-age=31536000|public, immutable"
 check /assets/no-such-file.js 404 ""
 # Answered before nginx picks a location, so it carries only the server block's headers.
 check / 400 "" -H "Content-Length: abc"
+# A byte range past the end of a page: nginx would answer 416 and send each header twice, so
+# nginx.conf turns byte ranges off (max_ranges 0).
+check / "" "" -H "Range: bytes=99999999-"
 # Each proxied location, whatever it answers: with no backend, nginx's own 502. A new location in
 # nginx.conf gets a line here too.
 check /api/health "" ""
