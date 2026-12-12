@@ -83,15 +83,21 @@ vi.mock('@/hooks/useTopology', () => ({ useTopology: () => ({ data: topology, is
 // The service's deploys: by default one, an hour ago
 let deployments: { id: string; service: string; version: string; deployed_at: string }[]
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: deployments }) }))
-// Each chart's read, by its metric: its points and the plan the server read them with; none, by default
-const { metricsReads, drawnOptions } = vi.hoisted(() => ({
+// Each chart's read, by its metric: its points and the plan the server read them with; none, by default. Or, with
+// liveReads.on, the hook itself: a query of its own for each, read from api.getChartTimeseries
+const { metricsReads, drawnOptions, liveReads } = vi.hoisted(() => ({
   metricsReads: {} as Record<string, { points: { timestamp: string; value: number }[]; meta: Record<string, unknown> | null }>,
   drawnOptions: [] as unknown[],
+  liveReads: { on: false },
 }))
-vi.mock('@/hooks/useMetrics', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/hooks/useMetrics')>()),
-  useRangeTimeseries: (_service: string, _operation: string, metric: string) => ({ data: metricsReads[metric] ?? { points: [], meta: null }, isLoading: false }),
-}))
+vi.mock('@/hooks/useMetrics', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/hooks/useMetrics')>()
+  return {
+    ...actual,
+    useRangeTimeseries: (...args: Parameters<typeof actual.useRangeTimeseries>) =>
+      liveReads.on ? actual.useRangeTimeseries(...args) : { data: metricsReads[args[2]] ?? { points: [], meta: null }, isLoading: false },
+  }
+})
 vi.mock('@/api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('@/api/client')>()
   return {
@@ -99,6 +105,7 @@ vi.mock('@/api/client', async importOriginal => {
     api: {
       ...mod.api,
       listAuditPage: vi.fn(),
+      getChartTimeseries: vi.fn(),
       listErrorTraces: vi.fn(async () => errorSpans),
       listSlowTraces: vi.fn(async () => []),
     },
@@ -895,5 +902,183 @@ describe('Service page charts, drawn at the step the store answered at', () => {
     expect(line('Errors')).toHaveLength(errors)
     expect(breaks('Errors')).toBe(0)
     expect(dots('Errors')).toEqual([])
+  })
+})
+
+describe('Service page charts, a read that fails', () => {
+  /** Each card's reads, by metric. */
+  const READS = { Requests: ['throughput_rpm'], Errors: ['error_rate'], Latency: ['latency_p99_ms', 'latency_p50_ms'] } as const
+  type Title = keyof typeof READS
+  const TITLES = Object.keys(READS) as Title[]
+  const METRICS = TITLES.flatMap(t => [...READS[t]])
+  /** Each chart's name, as the page gives it on its range, for the last hour. */
+  const CHART: Record<Title, RegExp> = { Requests: /^checkout requests per minute/, Errors: /^checkout error rate/, Latency: /^checkout latency P99 and P50/ }
+  /** The reads on their way, by metric, each waiting on the wire until the test answers it. */
+  let wire: Record<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }[]>
+
+  beforeEach(() => {
+    liveReads.on = true
+    wire = {}
+    vi.mocked(api.getChartTimeseries)
+      .mockReset()
+      .mockImplementation((_service, _operation, metric) => new Promise((resolve, reject) => (wire[metric] ??= []).push({ resolve, reject })) as never)
+  })
+  afterEach(() => {
+    liveReads.on = false
+  })
+
+  const card = (title: Title) => screen.getByRole('heading', { level: 3, name: title }).closest('.rounded-token') as HTMLElement
+  const placeholder = (title: Title) => card(title).querySelector<HTMLElement>('[aria-busy="true"]')
+  const failed = (title: Title) => within(card(title)).queryByText(/Couldn't load this chart\. API error: 503/)
+  const retry = (title: Title) => within(card(title)).getByRole('button', { name: 'Try again' })
+  const chart = (title: Title) => within(card(title)).queryByRole('img', { name: CHART[title] })
+  const noData = (title: Title) => within(card(title)).queryByText('No data in this range')
+  const asked = () => vi.mocked(api.getChartTimeseries).mock.calls.map(([, , metric]) => metric)
+  const POINTS = { points: [{ timestamp: new Date(NOW - 10 * 60_000).toISOString(), value: 2 }], meta: null }
+  /** Lets the queries tell the page what they did: TanStack Query tells its observers a moment later. */
+  const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 20))))
+
+  /** Answers the read on its way for each metric: in with a point, or failed. */
+  async function answer(how: Partial<Record<string, 'in' | 'fails'>>) {
+    const metrics = Object.keys(how)
+    await waitFor(() => metrics.forEach(m => expect(wire[m]?.length).toBeGreaterThan(0)))
+    await act(async () => {
+      for (const m of metrics) {
+        const read = wire[m]!.shift()!
+        if (how[m] === 'fails') read.reject(new Error('API error: 503'))
+        else read.resolve(POINTS)
+      }
+    })
+    await settle()
+  }
+  const all = (how: 'in' | 'fails', but: Partial<Record<string, 'in' | 'fails'>> = {}) => ({ ...Object.fromEntries(METRICS.map(m => [m, how])), ...but })
+
+  /** A refresh nobody asked for, as the page's 30 s refetch makes one: every chart read again. */
+  async function refresh(client: QueryClient) {
+    const before = asked().length
+    await act(async () => void client.refetchQueries({ queryKey: ['metrics'] }))
+    await waitFor(() => expect(asked().length).toBe(before + METRICS.length))
+    await settle()
+  }
+
+  it.each([
+    ['Requests', 'throughput_rpm'],
+    ['Errors', 'error_rate'],
+    ['Latency', 'latency_p99_ms'],
+    ['Latency', 'latency_p50_ms'],
+  ] as const)('%s, its %s read failing: the failed state with Try again, never "No data in this range", kept through refreshes nobody asked for until a read succeeds; the other cards draw theirs', async (title, metric) => {
+    const { client } = renderAt()
+    for (const t of TITLES) expect(placeholder(t)).not.toBeNull()
+    await answer(all('in', { [metric]: 'fails' }))
+    expect(failed(title)).toBeInTheDocument()
+    expect(noData(title)).toBeNull()
+    expect(placeholder(title)).toBeNull()
+    expect(chart(title)).toBeNull()
+    const button = retry(title)
+    for (const t of TITLES.filter(t => t !== title)) {
+      expect(failed(t)).toBeNull()
+      expect(chart(t)).toBeInTheDocument()
+    }
+    for (let i = 0; i < 2; i++) {
+      await refresh(client)
+      // On its way: no placeholder, the same failed state and Try again
+      expect(placeholder(title)).toBeNull()
+      expect(failed(title)).toBeInTheDocument()
+      expect(retry(title)).toBe(button)
+      expect(noData(title)).toBeNull()
+      await answer(all('in', { [metric]: 'fails' }))
+      expect(failed(title)).toBeInTheDocument()
+      expect(retry(title)).toBe(button)
+      expect(noData(title)).toBeNull()
+    }
+    await refresh(client)
+    await answer(all('in'))
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toBeInTheDocument()
+  })
+
+  it('every read failing: each card its own failed state and Try again, and none blinks to loading on a refresh nobody asked for', async () => {
+    const { client } = renderAt()
+    await answer(all('fails'))
+    for (const t of TITLES) {
+      expect(failed(t)).toBeInTheDocument()
+      expect(retry(t)).toBeInTheDocument()
+      expect(noData(t)).toBeNull()
+    }
+    await refresh(client)
+    for (const t of TITLES) {
+      expect(placeholder(t)).toBeNull()
+      expect(failed(t)).toBeInTheDocument()
+    }
+    // Requests in, the others failing again
+    await answer(all('fails', { throughput_rpm: 'in' }))
+    expect(chart('Requests')).toBeInTheDocument()
+    expect(failed('Errors')).toBeInTheDocument()
+    expect(failed('Latency')).toBeInTheDocument()
+  })
+
+  it('the Latency card waits for both its reads: P99 in and P50 on its way after a failure keeps the failed state; P50 in brings the chart', async () => {
+    const { client } = renderAt()
+    await answer(all('fails'))
+    await refresh(client)
+    await answer({ latency_p99_ms: 'in' })
+    expect(placeholder('Latency')).toBeNull()
+    expect(failed('Latency')).toBeInTheDocument()
+    await answer({ latency_p50_ms: 'in' })
+    expect(failed('Latency')).toBeNull()
+    expect(chart('Latency')).toBeInTheDocument()
+  })
+
+  it('Try again in one card: its placeholder alone, holding focus, reading again only what failed in it; then its chart, with focus', async () => {
+    const user = userEvent.setup()
+    renderAt()
+    await answer(all('fails', { latency_p99_ms: 'in' }))
+    expect(failed('Latency')).toBeInTheDocument()
+    const before = asked().length
+    await user.click(retry('Latency'))
+    await settle()
+    expect(asked().slice(before)).toEqual(['latency_p50_ms'])
+    expect(placeholder('Latency')).not.toBeNull()
+    expect(placeholder('Latency')).toHaveFocus()
+    expect(failed('Requests')).toBeInTheDocument()
+    expect(failed('Errors')).toBeInTheDocument()
+    await answer({ latency_p50_ms: 'in' })
+    expect(chart('Latency')).toBeInTheDocument()
+    expect(chart('Latency')).toHaveFocus()
+  })
+
+  it('Try again failing again: the failed state back, Try again with focus', async () => {
+    const user = userEvent.setup()
+    renderAt()
+    await answer(all('fails'))
+    await user.click(retry('Errors'))
+    await settle()
+    expect(placeholder('Errors')).toHaveFocus()
+    await answer({ error_rate: 'fails' })
+    expect(placeholder('Errors')).toBeNull()
+    expect(retry('Errors')).toHaveFocus()
+  })
+
+  it('a refresh that fails with the figures in keeps drawing them', async () => {
+    const { client } = renderAt()
+    await answer(all('in'))
+    await refresh(client)
+    await answer(all('fails'))
+    for (const t of TITLES) {
+      expect(failed(t)).toBeNull()
+      expect(chart(t)).toBeInTheDocument()
+    }
+  })
+
+  it('another range after a failure is a first load: each card shows its placeholder, then its figures', async () => {
+    renderAt()
+    await answer(all('fails'))
+    go('/services/checkout?from=now-24h&to=now')
+    for (const t of TITLES) {
+      expect(placeholder(t)).not.toBeNull()
+      expect(failed(t)).toBeNull()
+    }
+    await answer(all('in'))
+    for (const t of TITLES) expect(within(card(t)).getByRole('img', { name: /Last 24 hours/ })).toBeInTheDocument()
   })
 })

@@ -45,7 +45,9 @@ import {
   Tag,
   TimeChart,
   timeChartName,
+  useChartRead,
   worstStatus,
+  type ChartRead,
   type StatusBarSegment,
   type TimeChartDeploy,
 } from '@/ui'
@@ -469,12 +471,34 @@ function readClock(...reads: SeriesRead[]): { now: number | undefined; settleMs:
   return { now: at.length ? Math.min(...at) : undefined, settleMs: settle.length ? Math.max(...settle) : undefined }
 }
 
+/**
+ * What a card drawn from more than one read shows (the Latency card, from P99 and P50), each read's state from its own
+ * useChartRead: a read whose failed state is on screen fails the card, the placeholder while any read loads with none
+ * failed, and Try again reads again only what failed.
+ */
+function chartReads(...reads: ChartRead[]): ChartRead {
+  const failed = reads.filter(r => r.error != null)
+  return {
+    loading: reads.some(r => r.loading),
+    error: failed[0]?.error ?? null,
+    onRetry: () => failed.forEach(r => r.onRetry()),
+  }
+}
+
 function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRangeValue; deploys: TimeChartDeploy[] }) {
   const { resolution, bucketMs: asked } = chartResolution(range.end.getTime() - range.start.getTime())
   const rpm = useRangeTimeseries(name, '', 'throughput_rpm', range, resolution)
   const errors = useRangeTimeseries(name, '', 'error_rate', range, resolution)
   const p99 = useRangeTimeseries(name, '', 'latency_p99_ms', range, resolution)
   const p50 = useRangeTimeseries(name, '', 'latency_p50_ms', range, resolution)
+  // What each card shows of its reads, as on the SLO page (useChartRead): a failed read says so with Try again, never
+  // "No data in this range", and a refresh nobody asked for keeps that on screen until a read succeeds; the placeholder
+  // shows only on a first load (this range's) and on the person's own Try again. Each card on its own
+  const reads = {
+    requests: useChartRead(rpm),
+    errors: useChartRead(errors),
+    latency: chartReads(useChartRead(p99), useChartRead(p50)),
+  }
   // A bucket with no requests is a gap, not a zero
   const perMinute = useMemo(() => points(rpm.data).filter(([, v]) => v > 0), [rpm.data])
   // Each chart's now is when its series were read, as_of from the API: one clock for which bucket is still filling up,
@@ -486,7 +510,9 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
   const common = { from: range.start, to: range.end, deploys, height: 170 }
   // h3 titles, and a placeholder as tall as these charts while they load
   const card = { as: 'h3', height: common.height } as const
-  // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus
+  // Each chart's name on the page's range: its card's placeholder carries it while it holds the chart's focus. The charts
+  // take focus from a script (takesFocus), outside the Tab order, so their card's hand-off after Try again ends on them,
+  // never on the page
   const labels = {
     requests: `${name} requests per minute, ${range.label}`,
     errors: `${name} error rate, ${range.label}`,
@@ -495,34 +521,37 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
 
   return (
     <div className="grid gap-3.5 lg:grid-cols-3">
-      <ChartCard {...card} title="Requests" description="per minute" loading={rpm.isLoading} label={timeChartName(labels.requests, false)}>
+      <ChartCard {...card} title="Requests" description="per minute" {...reads.requests} label={timeChartName(labels.requests, false)}>
         <TimeChart
           {...common}
           {...readClock(rpm.data)}
           bucketMs={chartStep(asked, rpm.data)}
           label={labels.requests}
+          takesFocus
           series={[{ name: 'Requests/min', points: perMinute }]}
           formatValue={formatCount}
           yMin={0}
         />
       </ChartCard>
-      <ChartCard {...card} title="Errors" description="share of requests" loading={errors.isLoading} label={timeChartName(labels.errors, false)}>
+      <ChartCard {...card} title="Errors" description="share of requests" {...reads.errors} label={timeChartName(labels.errors, false)}>
         <TimeChart
           {...common}
           {...readClock(errors.data)}
           bucketMs={chartStep(asked, errors.data)}
           label={labels.errors}
+          takesFocus
           series={[{ name: 'Errors', points: points(errors.data) }]}
           formatValue={v => formatPercent(v)}
           yMin={0}
         />
       </ChartCard>
-      <ChartCard {...card} title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading} label={timeChartName(labels.latency, false)}>
+      <ChartCard {...card} title="Latency" description="P99 and P50" {...reads.latency} label={timeChartName(labels.latency, false)}>
         <TimeChart
           {...common}
           {...readClock(p99.data, p50.data)}
           bucketMs={chartStep(asked, p99.data, p50.data)}
           label={labels.latency}
+          takesFocus
           series={[
             { name: 'P99', points: points(p99.data) },
             { name: 'P50', points: points(p50.data), tone: 'text-3' },
