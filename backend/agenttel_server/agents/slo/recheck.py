@@ -148,8 +148,9 @@ def recheck_update(
     A target a person set is kept. So is one the model proposed while ``fresh``'s target, the agent's
     own today, hasn't moved more than 5 % (``target_moved``) from the agent's own when the card was made
     (``agent_target``): with nothing new in the data, the agent's rules and the model's give two answers
-    to one question, and a card a person may be weighing doesn't swap one for the other. Once it has
-    moved, the data have, and the card takes ``fresh`` as any other does.
+    to one question, and a card a person may be weighing doesn't swap one for the other. A kept
+    availability target the model proposed says what it leaves today, as the agent's own does. Once it
+    has moved, the data have, and the card takes ``fresh`` as any other does.
     """
     slo_type = proposal.slo_type
     baseline = float(fresh["baseline"])  # type: ignore[arg-type]
@@ -158,9 +159,13 @@ def recheck_update(
         # A person chose this target, or the model did and the data haven't moved: keep it, and say how
         # it fares on today's data.
         target = proposal.proposed_target
+        reasoning = tidy_numbers(without_verdict(strip_floor_note(strip_provisional(proposal.reasoning))))
+        if not proposal.target_edited and slo_type == SloType.AVAILABILITY:
+            # The model's, as it was made: what it leaves now, in place of what it left then.
+            reasoning = f"{reasoning} {availability_note(target, baseline, window, now) or ''}".strip()
         update: dict[str, object] = {
             "headroom_pct": headroom_pct(slo_type, baseline, target),
-            "reasoning": tidy_numbers(without_verdict(strip_floor_note(strip_provisional(proposal.reasoning)))),
+            "reasoning": reasoning,
             "previous_target": None,
         }
     else:

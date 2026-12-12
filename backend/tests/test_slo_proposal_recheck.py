@@ -36,6 +36,7 @@ from agenttel_server.platform.llm.base import LLMResponse
 from agenttel_server.platform.slo.proposals import (
     budget_left_at,
     data_hours,
+    headroom_pct,
     history_start,
     met_pct,
     proposal_risk,
@@ -496,7 +497,7 @@ async def test_a_target_a_person_set_on_a_models_card_is_kept(
     stored = await _card()
     assert stored.rechecked_at is not None
     assert (stored.proposed_target, stored.previous_target, stored.target_edited) == (0.997, None, True)
-    assert stored.reasoning.startswith(MODEL_SAID)
+    assert stored.reasoning == MODEL_SAID  # as on main: a person's target gets no note of what it leaves
 
 
 async def test_a_models_latency_threshold_stands_until_the_agents_own_moves(
@@ -576,3 +577,74 @@ def test_the_hold_reads_the_agents_own_target_not_the_cards():
     moved = recheck_update(card, {"target": 0.995, "baseline": 0.996, "headroom_pct": 0.1, "reasoning": "Own."}, [], 48.0, False, now)
     assert (moved["proposed_target"], moved["previous_target"], moved["agent_target"]) == (0.995, None, None)
     assert moved["reasoning"] == "Own."
+
+
+# --- a held card: what it says, what it's held to, and what carries agent_target ----------------------
+
+
+async def test_a_held_availability_card_says_what_its_target_leaves_today(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """A card says what its availability target leaves of the budget on real requests. A held card keeps
+    the model's target, so it says what that target leaves today, as the agent's own card says what its
+    own leaves: not the figure from when it was made, and not nothing. Its headroom is the held target's
+    from today's normal, not the agent's own target's."""
+    card = await _models_card(heuristic_slo_agent, monkeypatch, memory_telemetry_store, _models_availability(0.998))
+    assert card.reasoning.startswith(f"{MODEL_SAID} 99.8% leaves 100% of the budget over less than 1 hour")
+
+    for hours, span in ((1, "the last 1 hour"), (25, "the last 25 hours")):
+        _hours_pass(monkeypatch, hours)
+        await _cycle(heuristic_slo_agent)
+        held = await _card()
+        assert (held.proposed_target, held.agent_target) == (0.998, 0.999)
+        assert held.reasoning.startswith(f"{MODEL_SAID} 99.8% leaves 100% of the budget over {span}")
+        assert held.reasoning.count("of the budget") == 1
+        assert held.headroom_pct == headroom_pct(SloType.AVAILABILITY, 0.9998, 0.998)  # 0.2, not 0.999's 0.1
+
+
+async def test_a_models_latency_threshold_is_held_where_the_floor_raised_the_agents_own(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """5% of requests take 130 ms: the threshold floor raises the agent's own 110 ms to leave half the
+    budget, and agent_target is that raised one, as the re-check works its own out. The model's 150 ms
+    stands at the daily re-check: nothing in the data moved."""
+    monkeypatch.setattr(
+        slo_agent_module, "get_provider_for_scope",
+        lambda *_a, **_k: _Model(_models_availability(0.998), _models_latency(150.0)),
+    )
+    await _sdk_operation()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1_900, at=_ago(minutes=30))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=130.0, at=_ago(minutes=30))
+    await _cycle(heuristic_slo_agent)
+    card = await _card(SloType.LATENCY)
+    assert card.proposed_target == 150.0
+    assert card.agent_target is not None and card.agent_target > 110.0  # raised by the floor, not the bare 110 ms
+
+    _hours_pass(monkeypatch, 25)
+    await _cycle(heuristic_slo_agent)
+    held = await _card(SloType.LATENCY)
+    assert held.rechecked_at is not None
+    assert (held.proposed_target, held.previous_target, held.agent_target) == (150.0, None, card.agent_target)
+    assert held.reasoning.startswith(MODEL_SAID)
+
+
+@pytest.mark.parametrize("by_model", [False, True])
+async def test_only_a_models_card_carries_agent_target_in_its_action(
+    client, heuristic_slo_agent, memory_telemetry_store, monkeypatch, by_model,
+):
+    """propose_slo's params, which its audit row keeps, are what they were for the agent's own card;
+    a card the model made carries agent_target beside them, for the handler to save."""
+    if by_model:
+        monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: _Model(_models_availability(0.998)))
+    await _sdk_operation()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2_000, at=_ago(minutes=30))
+    await _cycle(heuristic_slo_agent)
+
+    rows = (await client.get("/api/audit", params={"limit": 50})).json()["data"]
+    rows = rows.get("entries", rows) if isinstance(rows, dict) else rows
+    proposed = [r.get("input_data") or {} for r in rows if r.get("action_type") == "propose_slo"]
+    [availability] = [params for params in proposed if params.get("slo_type") == "availability"]
+    if by_model:
+        assert availability["agent_target"] == 0.999
+    else:
+        assert "agent_target" not in availability
