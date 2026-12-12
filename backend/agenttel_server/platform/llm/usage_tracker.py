@@ -5,8 +5,10 @@ threading it through every function signature.
 
 Also tracks optimization metrics in process memory: cache hits, skipped
 cycles, heuristic fallbacks, and each agent's tokens per hour and day.
-check_budget() compares those with the LLM_BUDGET_* settings, but nothing
-calls it, so no token budget is enforced.
+check_budget() compares those with the LLM_BUDGET_PER_AGENT_* settings before
+every background call (get_provider_for_scope): an agent past its token budget
+runs on its rules until the hour or the day is over. The counts are this
+process's, for every tenant, as the key they're spent on is the install's.
 """
 
 from __future__ import annotations
@@ -195,10 +197,16 @@ def record_cache_hit(agent_id: str, cache_type: str = "prompt") -> None:
         m.response_cache_hits += 1
 
 
+# The (agent, hour or day) each over-budget warning was logged for: once each, not on every call refused.
+_budget_spent_logged: set[tuple[str, str]] = set()
+
+
 def check_budget(agent_id: str) -> bool:
-    """Check if the agent is within its token budget.
+    """Check if the agent is within its token budget: the tokens its calls used this
+    clock hour and this UTC day, against LLM_BUDGET_PER_AGENT_HOURLY and _DAILY (0 = no limit).
 
     Returns True if the agent can make another LLM call, False if budget is exceeded.
+    The first refusal in each hour or day is logged.
     """
     try:
         from agenttel_server.config import settings
@@ -218,20 +226,24 @@ def check_budget(agent_id: str) -> bool:
         hour_key = now.strftime("%Y-%m-%d-%H")
         hourly_used = m.hourly_tokens.get(hour_key, 0)
         if hourly_used >= hourly_budget:
-            logger.warning(
-                "Agent %s exceeded hourly token budget: %d/%d",
-                agent_id, hourly_used, hourly_budget,
-            )
+            if (agent_id, hour_key) not in _budget_spent_logged:
+                _budget_spent_logged.add((agent_id, hour_key))
+                logger.warning(
+                    "Agent %s exceeded hourly token budget: %d/%d",
+                    agent_id, hourly_used, hourly_budget,
+                )
             return False
 
     if daily_budget > 0:
         day_key = now.strftime("%Y-%m-%d")
         daily_used = m.daily_tokens.get(day_key, 0)
         if daily_used >= daily_budget:
-            logger.warning(
-                "Agent %s exceeded daily token budget: %d/%d",
-                agent_id, daily_used, daily_budget,
-            )
+            if (agent_id, day_key) not in _budget_spent_logged:
+                _budget_spent_logged.add((agent_id, day_key))
+                logger.warning(
+                    "Agent %s exceeded daily token budget: %d/%d",
+                    agent_id, daily_used, daily_budget,
+                )
             return False
 
     return True

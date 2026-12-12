@@ -1,12 +1,13 @@
 """What limits LLM spend, as the docs say it, is what the code does.
 
-No token or cost budget is enforced: ``check_budget()`` has no caller, and the ``LLM_BUDGET_*``
-settings limit nothing. What does limit the agents' calls is the switch in Settings → LLM, the
-killswitch's pause, and the agents calling only when there is something to ask. The docs said
-budgets were enforced, and a model router that picks a cheaper model, and described a log line the
-code never writes. If a check here fails because a budget is now enforced, say so where the last two
-tests look: the settings' comments, the usage tracker and the optimization endpoint, and the docs
-(read only where they are in the checkout).
+Each agent's background calls count against its token budget, ``LLM_BUDGET_PER_AGENT_HOURLY`` and
+``_DAILY``: ``get_provider_for_scope("background")`` calls ``check_budget()``, and nothing else does.
+Nothing caps cost. What else limits the agents' calls is the switch in Settings → LLM, record-only,
+the killswitch's pause, and the agents calling only when there is something to ask. The docs once
+said budgets were enforced when nothing checked them, and a model router that picks a cheaper model,
+and described a log line the code never writes. If a check here fails because what limits spend
+changed, say so where the last two tests look: the settings' comments, the usage tracker and the
+optimization endpoint, and the docs (read only where they are in the checkout).
 """
 
 from __future__ import annotations
@@ -44,10 +45,10 @@ def _calls_and_reads() -> tuple[list[str], dict[str, list[str]]]:
     return calls, reads
 
 
-def test_nothing_enforces_a_token_budget():
+def test_only_background_calls_check_a_token_budget():
     calls, reads = _calls_and_reads()
 
-    assert calls == []
+    assert calls == ["platform/llm/base.py"]  # get_provider_for_scope("background")
     assert reads == {
         "llm_budget_per_agent_hourly": ["platform/llm/usage_tracker.py"],
         "llm_budget_per_agent_daily": ["platform/llm/usage_tracker.py"],
@@ -69,9 +70,15 @@ def test_the_code_claims_no_budget_it_doesnt_keep():
     config = (PACKAGE / "config.py").read_text()
 
     assert "alert at 80% budget usage" not in config
-    assert "which nothing enforces" in config
-    assert "no token budget is enforced" in usage_tracker.__doc__
+    assert "which nothing enforces" not in config
+    assert "checked before\n    # each call (usage_tracker.check_budget())" in config
+    assert "Nothing reads the alert threshold." in config
+    assert "before\nevery background call (get_provider_for_scope)" in usage_tracker.__doc__
     assert "budget" not in get_optimization_stats.__doc__  # its stats hold none
+    # The defaults the docs, the changelog and .env.example give.
+    fields = type(settings).model_fields
+    assert (fields["llm_budget_per_agent_hourly"].default, fields["llm_budget_per_agent_daily"].default) == (50_000, 500_000)
+    assert "# LLM_BUDGET_PER_AGENT_HOURLY=50000\n# LLM_BUDGET_PER_AGENT_DAILY=500000\n" in (ROOT / "backend" / ".env.example").read_text()
 
 
 @pytest.mark.skipif(not (DOCS / "guides").is_dir(), reason="the docs are not in this checkout")
@@ -81,11 +88,15 @@ def test_the_docs_say_what_limits_spend():
     troubleshooting = (DOCS / "guides" / "troubleshooting.md").read_text()
     patterns = (DOCS / "internals" / "patterns.md").read_text()
 
-    assert "### 5.9 What Limits LLM Spend\n\nNothing caps tokens or cost." in architecture
+    assert "### 5.9 What Limits LLM Spend\n\nEach agent's background calls count against a token budget" in architecture
+    assert "Nothing caps cost, `LLM_BUDGET_ALERT_THRESHOLD` is read by nothing" in architecture
     assert "check_budget(agent_id)` is called before each LLM invocation" not in architecture
-    assert "### What limits LLM spend\n\nNo setting caps tokens or cost" in configuration
+    assert "### What limits LLM spend\n\n| Variable |" in configuration
+    assert "| `LLM_BUDGET_PER_AGENT_HOURLY` | int | `50000` |" in configuration
+    assert "| `LLM_BUDGET_PER_AGENT_DAILY` | int | `500000` |" in configuration
+    assert "No setting caps cost." in configuration
     assert "ai-model-integration.md#59-what-limits-llm-spend" in configuration
-    assert "LLM_BUDGET_" not in configuration
+    assert "LLM_BUDGET_ALERT_THRESHOLD" not in configuration  # it limits nothing
     assert "Token budget exceeded" not in troubleshooting  # a log line nothing writes
     # No model router: every call uses the one configured model.
     for doc in (architecture, patterns):
