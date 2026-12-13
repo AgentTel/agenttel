@@ -465,3 +465,48 @@ test.describe('the panel’s timed lists', () => {
     for (const r of measured) expect(Math.abs(r.wordsLeft - r.timeLeft - 54)).toBeLessThan(0.5)
   })
 })
+
+test.describe('the SLO page’s charts with deploys on them', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 640, 'the top bar’s theme button shows from 640 px')
+
+  // Each chart measures its plot after it draws, to pick its deploys' labels: a theme flipped mid-page once set that
+  // going round without end, and React put the page's error in place of the charts
+  test('draw on as the theme flips, light to dark and back', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', e => errors.push(e.message))
+    await answerApi(page)
+    const now = Date.now()
+    await page.route(
+      url => url.pathname === '/api/deployments',
+      route =>
+        route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify(
+            ok(
+              [
+                ['1.0.0', 6 * HOUR],
+                ['0.10.1', 30 * HOUR],
+                ['0.10.0', 2 * DAY],
+              ].map(([version, ago], i) => ({
+                id: `deploy-${i}`,
+                service: 'checkout',
+                version,
+                deployed_at: new Date(now - Number(ago)).toISOString(),
+                source: 'api',
+              })),
+            ),
+          ),
+        }),
+    )
+    await page.goto(`/slos/${SLO_ID}`)
+    await chartsSettled(page, 5)
+    const theme = page.getByRole('button', { name: /^Theme: / })
+    for (const want of ['Dark mode', 'Light mode']) {
+      for (let i = 0; i < 3 && !(await theme.getAttribute('aria-label'))?.startsWith(`Theme: ${want}.`); i++) await theme.click()
+      await expect(theme).toHaveAttribute('aria-label', new RegExp(`^Theme: ${want}\\.`))
+      await expect(page.locator('html')).toHaveClass(want === 'Dark mode' ? /\bdark\b/ : /^(?!.*\bdark\b)/)
+      await chartsSettled(page, 5)
+      expect(errors).toEqual([])
+    }
+  })
+})

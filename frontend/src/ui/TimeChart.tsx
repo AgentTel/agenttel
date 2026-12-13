@@ -1452,6 +1452,11 @@ function useAlignedPlot(): { padLeftPx: number; drawn: (plotLeft: number | null)
   return { padLeftPx, drawn }
 }
 
+/** Two measures of a plot's room or a line's place in it are the same: both unknown, or within a redraw's rounding. */
+function sameSpot(a: number | undefined, b: number | undefined): boolean {
+  return a == null || b == null ? a === b : Math.abs(a - b) < SAME_INSET_PX
+}
+
 /** How far below the plot's top the line at `value` on the y axis is drawn; undefined until it's laid out. */
 function lineDepth(chart: Pick<EChartsType, 'convertToPixel'>, value: number, plot: PlotBox): number | undefined {
   try {
@@ -1584,11 +1589,13 @@ export function TimeChart({
     if (!option || !hasDeploys || !chart || chart.isDisposed()) return
     const plot = measurePlot(chart, start, end)
     if (!plot) return
+    // Set only what moved: an update asked for here, even one that changes nothing, makes React draw again at once,
+    // and while the theme's new colours wait their turn each such draw builds the option anew, so it never ends
     const inset = chart.getWidth() - (plot.right - plot.left) - padLeftPx
-    setPlotInsetPx(prev => (prev != null && Math.abs(prev - inset) < SAME_INSET_PX ? prev : inset))
+    if (!sameSpot(plotInsetPx, inset)) setPlotInsetPx(inset)
     const depth = targetValue == null ? undefined : lineDepth(chart, targetValue, plot)
-    setTargetDepthPx(prev => (prev != null && depth != null && Math.abs(prev - depth) < SAME_INSET_PX ? prev : depth))
-  }, [option, hasDeploys, chart, start, end, padLeftPx, targetValue])
+    if (!sameSpot(targetDepthPx, depth)) setTargetDepthPx(depth)
+  }, [option, hasDeploys, chart, start, end, padLeftPx, targetValue, plotInsetPx, targetDepthPx])
 
   if (!option) {
     // A whole range with no data stays a figure, nothing on it to pick. On a chart a reader picks on, it's where focus
