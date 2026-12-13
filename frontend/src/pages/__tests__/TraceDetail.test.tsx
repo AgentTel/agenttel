@@ -560,6 +560,26 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(panelHeading('POST /pay')).toHaveFocus()
   })
 
+  it.each(closers)(
+    "%s puts focus back on the span's row, scrolling the page to it only after a key",
+    async (_, ring, close) => {
+      const user = userEvent.setup()
+      await tabToSpans(user)
+      await user.keyboard('{ArrowDown}{Enter}')
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      try {
+        await close(user)
+        expect(spanRow('POST /pay')).toHaveFocus()
+        const call = focus.mock.contexts.lastIndexOf(spanRow('POST /pay'))
+        expect(call).toBeGreaterThanOrEqual(0)
+        // A mouse's close leaves the page where it was scrolled to, as before; a key's brings the row into view
+        expect((focus.mock.calls[call]![0] as FocusOptions | undefined)?.preventScroll === true).toBe(!ring)
+      } finally {
+        focus.mockRestore()
+      }
+    },
+  )
+
   it('a click opens and closes a span as before, the panel leaving focus where it was', async () => {
     const user = userEvent.setup()
     renderAt('/traces/trace-abc')

@@ -100,9 +100,14 @@ function OpenSpanPanel({
   }, [headingFocus])
 
   // Its X, or Escape with focus in it: focus back on the span's row, with the ring after a key's close and none after
-  // a pointer's (focusBack, as the drill-down's), then closed. Escape with focus elsewhere on the page only closes it
+  // a pointer's (focusBack, as the drill-down's), then closed. Escape with focus elsewhere on the page only closes it.
+  // A pointer's close doesn't scroll the page to the row: mouse use is as it was, the page staying where it was read
   const dismiss = (by: ClosedBy, fromPanel: boolean) => {
-    if (fromPanel) focusBack(returnFocus?.() ?? null, by)
+    if (fromPanel) {
+      const back = returnFocus?.() ?? null
+      if (by === 'pointer') takesFocus(back, false, { preventScroll: true })
+      else focusBack(back, by)
+    }
     onClose()
   }
   const latestDismiss = useRef(dismiss)
