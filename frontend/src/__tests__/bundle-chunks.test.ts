@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { describe, it, expect } from 'vitest'
 
 /**
@@ -34,15 +35,17 @@ await build({
 `
 
 /** Builds the bundle and returns each JS chunk's source, by file name. */
-function buildChunks(extraEntry = ''): Record<string, string> {
+async function buildChunks(extraEntry = ''): Promise<Record<string, string>> {
   const outDir = mkdtempSync(join(tmpdir(), 'bundle-chunks-'))
   try {
     // In a process of its own, as `npm run build` runs it: Vite's bundler needs Node's globals, not
     // jsdom's, and production picks React's production build. The open-source bundle, with no extension.
-    execFileSync(process.execPath, ['--input-type=module', '-e', BUILD, root, outDir, extraEntry], {
+    // Awaited, not run synchronously: a build can outlast the 60 s Vitest gives a worker to hear back
+    // from the runner, and a blocked worker reports that as an unhandled error, failing the run.
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', BUILD, root, outDir, extraEntry], {
       cwd: root,
       env: { ...process.env, NODE_ENV: 'production', AGENTTEL_EXTENSIONS: '' },
-      stdio: 'pipe',
+      maxBuffer: 64 * 1024 * 1024,
     })
     const assets = join(outDir, 'assets')
     const chunks: Record<string, string> = {}
@@ -89,8 +92,8 @@ function findCycle(graph: Record<string, string[]>): string[] {
 }
 
 describe('the production bundle', () => {
-  it(`has no JS chunk over ${LIMIT_KB} kB`, () => {
-    const chunks = buildChunks()
+  it(`has no JS chunk over ${LIMIT_KB} kB`, async () => {
+    const chunks = await buildChunks()
     expect(Object.keys(chunks).length).toBeGreaterThan(1)
     const large = Object.entries(chunks)
       .map(([name, source]) => [name, Buffer.byteLength(source) / 1000] as const)
@@ -101,9 +104,9 @@ describe('the production bundle', () => {
 
   // A chunk that imports itself through others runs a module before the ones it needs, and the app
   // fails to start. An extension may use the full `echarts-for-react`, which imports all of `echarts`.
-  it('has no cycle of imports between chunks, also with the full echarts-for-react', () => {
+  it('has no cycle of imports between chunks, also with the full echarts-for-react', async () => {
     for (const extraEntry of ['', "export { default } from 'echarts-for-react'"]) {
-      const graph = staticImports(buildChunks(extraEntry))
+      const graph = staticImports(await buildChunks(extraEntry))
       expect(Object.keys(graph).length).toBeGreaterThan(1)
       expect(findCycle(graph)).toEqual([])
     }
