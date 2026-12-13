@@ -576,6 +576,8 @@ async def execute_burn_rate_alert(
                 "severity": entry.get("severity", severity),
                 "burn_rate": entry.get("burn_rate", 0),
                 "budget_remaining": entry.get("budget_remaining", 0),
+                # The span that budget covers, when it's less than the SLO's window (left out over the whole)
+                **measured_over_field(entry["budget_span"] if isinstance(entry.get("budget_span"), str) else None),
                 "alert_window": entry.get("alert_window", {}),
                 "projected_exhaustion_hours": entry.get("projected_exhaustion_hours"),
                 "fired_at": datetime.now(timezone.utc).isoformat(),

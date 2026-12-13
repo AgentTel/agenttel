@@ -44,8 +44,16 @@ from agenttel_server.models.slo import (
 from agenttel_server.platform.context import dry_run
 from agenttel_server.platform.policy import saved_agent_config
 from agenttel_server.platform.slo.status import at_risk_line
+from agenttel_server.platform.slo.windows import coverage_span, measured_over, measured_over_field
 
 logger = logging.getLogger(__name__)
+
+
+def _budget_span(budget: SloBudget | None, window_days: int) -> dict[str, str]:
+    """``budget_span``, how much of its SLO's window ``budget`` covers ("1.1 of 30 days"), for a report's budgets
+    as the SLO agent observes them: only when that's less than the window and the budget has data."""
+    span = coverage_span(budget.covered_from, window_days, budget.computed_at) if budget and budget.has_data else None
+    return {"budget_span": span} if span else {}
 
 
 async def _load_saved_settings() -> None:
@@ -156,13 +164,16 @@ async def get_aggregated_insights(
                 zone = zone_of(agent, sb.min_budget_remaining, service) if sb is not None else None
                 if sb is not None and zone in ("orange", "red"):
                     remaining = sb.min_budget_remaining
+                    # With the span that budget covers when it's less than its SLO's window, in words and in data
                     all_insights.append({
                         "agent": agent_id,
                         "type": "budget_warning",
                         "severity": "critical" if zone == "red" else "high",
                         "service": service,
-                        "summary": f"Error budget at {remaining:.0%} for {service}",
-                        "data": {"budget_remaining": remaining, "burn_rate": sb.max_burn_rate},
+                        "summary": f"Error budget at {remaining:.0%}{measured_over(sb.budget_span)} for {service}",
+                        "data": {
+                            "budget_remaining": remaining, **measured_over_field(sb.budget_span), "burn_rate": sb.max_burn_rate,
+                        },
                     })
 
     # Sort by severity
@@ -758,6 +769,8 @@ async def generate_report(
             "budget_remaining": budget.budget_remaining if budget and budget.has_data else None,
             "burn_rate": budget.burn_rate if budget else None,
             "warming_up": bool(budget and budget.has_data and budget.warming_up),
+            # How much of its window that budget covers, when it's less: with no data, no figure to cover
+            **_budget_span(budget, slo.window_days),
         })
 
     # Call the standalone report generator

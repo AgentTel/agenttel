@@ -164,8 +164,9 @@ async def _gather_context(message: str) -> tuple[dict[str, object], list[str], s
             slo_rows = []
             for slo in slos[:10]:
                 budget = await storage.get_slo_budget(slo.id)
-                # measured_over: the span its budget covers when that's less than its window, else left out
-                span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at) if budget else None
+                # measured_over: the span its budget covers when that's less than its window, else left out; with
+                # no data, no figure to cover
+                span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at) if budget and budget.has_data else None
                 slo_rows.append({
                     "name": slo.name, "statement": slo.statement,
                     # null: no budget data yet
