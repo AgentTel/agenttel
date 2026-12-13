@@ -18,7 +18,23 @@ const lock = JSON.parse(read('../../package-lock.json')) as {
 
 const image = /^FROM node:([\d.]+)-alpine(@sha256:[0-9a-f]{64})? AS build$/m.exec(dockerfile)
 const imageNode = image?.[1]
-const ciNodes = [...ciWorkflow.matchAll(/node-version:\s*"([^"]*)"/g)].map(m => m[1])
+
+/** The `node-version` of each step in a workflow, quoted or not. */
+function nodeVersions(workflow: string): string[] {
+  return [...workflow.matchAll(/node-version:[ \t]*(.*)/g)].map(m =>
+    m[1]
+      .replace(/\s+#.*$/, '')
+      .trim()
+      .replace(/^(['"])(.*)\1$/, '$2'),
+  )
+}
+
+/** How many steps in a workflow set up Node. */
+function setupNodeSteps(workflow: string): number {
+  return [...workflow.matchAll(/uses:\s*['"]?actions\/setup-node@/g)].length
+}
+
+const ciNodes = nodeVersions(ciWorkflow)
 
 type Version = [number, number, number]
 
@@ -26,26 +42,42 @@ function compare(a: Version, b: Version): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
 }
 
-/** One comparator of a semver range, in the forms package-lock.json uses: `>=1.2`, `^1.2.3`, `14`, `*`. */
+/**
+ * One comparator of a semver range: `>=1.2`, `>1`, `<2`, `<=1.2.3`, `^1.2.3`, `~1.2`, `14`, `20.x`, `*`.
+ * A partial version stands for the versions it names: `>18` is `>=19.0.0` and `<=1.2` is `<1.3.0`.
+ */
 function meets(version: Version, comparator: string): boolean {
-  if (comparator === '*') return true
-  const m = /^(>=|\^)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(comparator)
+  if (comparator === '*' || comparator === 'x') return true
+  const m = /^(>=|<=|>|<|\^|~)?v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?$/.exec(comparator)
   if (!m) throw new Error(`unread range: ${comparator}`)
-  const [, op, major, minor, patch] = m
+  const [, op, major, rawMinor, rawPatch] = m
+  const minor = rawMinor === undefined || /^[x*]$/.test(rawMinor) ? undefined : rawMinor
+  const patch = minor === undefined || rawPatch === undefined || /^[x*]$/.test(rawPatch) ? undefined : rawPatch
   const low: Version = [Number(major), Number(minor ?? 0), Number(patch ?? 0)]
-  if (op === '>=') return compare(version, low) >= 0
+  // The first version after the ones the comparator's version (with its caret or tilde) names.
   let high: Version
   if (op === '^') {
     if (low[0] === 0) throw new Error(`unread range: ${comparator}`)
     high = [low[0] + 1, 0, 0]
   } else if (minor === undefined) {
     high = [low[0] + 1, 0, 0]
-  } else if (patch === undefined) {
+  } else if (patch === undefined || op === '~') {
     high = [low[0], low[1] + 1, 0]
   } else {
-    return compare(version, low) === 0
+    high = [low[0], low[1], low[2] + 1]
   }
-  return compare(version, low) >= 0 && compare(version, high) < 0
+  switch (op) {
+    case '>=':
+      return compare(version, low) >= 0
+    case '>':
+      return compare(version, high) >= 0
+    case '<':
+      return compare(version, low) < 0
+    case '<=':
+      return compare(version, high) < 0
+    default:
+      return compare(version, low) >= 0 && compare(version, high) < 0
+  }
 }
 
 function satisfies(version: string, range: string): boolean {
@@ -54,7 +86,7 @@ function satisfies(version: string, range: string): boolean {
   return range.split('||').some(alternative =>
     alternative
       .trim()
-      .replace(/(>=|\^)\s+/g, '$1')
+      .replace(/(>=|<=|>|<|\^|~)\s+/g, '$1')
       .split(/\s+/)
       .filter(Boolean)
       .every(comparator => meets(v, comparator)),
@@ -68,8 +100,26 @@ describe('the Node release the frontend builds on', () => {
   })
 
   it('every CI job sets up the same version as the web image', () => {
-    expect(ciNodes.length).toBeGreaterThanOrEqual(3)
+    expect(ciNodes.length).toBeGreaterThanOrEqual(1)
+    expect(ciNodes.length).toBe(setupNodeSteps(ciWorkflow))
     for (const node of ciNodes) expect(node).toBe(imageNode)
+  })
+
+  it('reads every way a workflow writes the version', () => {
+    const workflow = [
+      '- uses: actions/setup-node@v4',
+      '  with:',
+      '    node-version: "20.20.2"',
+      "- uses: 'actions/setup-node@v4'",
+      '  with:',
+      "    node-version: '20'",
+      '- uses: actions/setup-node@v4',
+      '  with:',
+      '    node-version: 20  # the major only',
+      '- uses: actions/setup-node@v4',
+    ].join('\n')
+    expect(nodeVersions(workflow)).toEqual(['20.20.2', '20', '20'])
+    expect(setupNodeSteps(workflow)).toBe(4)
   })
 
   it('every package in package-lock.json accepts it', () => {
@@ -92,6 +142,16 @@ describe('the Node release the frontend builds on', () => {
     expect(satisfies('20.20.2', '18 || 20 || >=22')).toBe(true)
     expect(satisfies('21.1.0', '18 || 20 || >=22')).toBe(false)
     expect(satisfies('20.20.2', '*')).toBe(true)
-    expect(() => satisfies('20.20.2', '~20.1')).toThrow('unread range')
+    expect(satisfies('20.20.2', '>18')).toBe(true)
+    expect(satisfies('18.0.0', '>18')).toBe(false)
+    expect(satisfies('20.20.2', '>=18 <21')).toBe(true)
+    expect(satisfies('21.0.0', '>=18 <21')).toBe(false)
+    expect(satisfies('20.20.2', '<=20.20.2')).toBe(true)
+    expect(satisfies('20.20.3', '<=20.20.2')).toBe(false)
+    expect(satisfies('20.20.2', '~20.20.1')).toBe(true)
+    expect(satisfies('20.21.0', '~20.20.1')).toBe(false)
+    expect(satisfies('20.20.2', '20.x')).toBe(true)
+    expect(satisfies('21.0.0', '20.x')).toBe(false)
+    expect(() => satisfies('18.5.0', '18 - 22')).toThrow('unread range')
   })
 })
