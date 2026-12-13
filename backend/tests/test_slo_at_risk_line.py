@@ -165,15 +165,18 @@ async def test_the_line_is_saved_and_served_with_the_budget(client, eb_agent, me
     assert (budget["status"], budget["at_risk_line"], budget["budget_remaining"]) == ("at_risk", 0.4, 0.35)
 
 
-async def test_a_yellow_line_put_over_the_green_one_turns_it_at_risk_where_the_zone_turns_orange(
+async def test_a_yellow_line_saved_over_the_green_one_turns_it_at_risk_where_the_zone_turns_orange(
     client, eb_agent, memory_telemetry_store,
 ):
-    """PUT {"yellow": 0.6} leaves green at 50%: 55% left is green to the agent, so healthy; 50% is orange."""
+    """{"yellow": 0.6} with green left at 50%, as PUT .../thresholds saved it before it checked the order:
+    55% left is green to the agent, so healthy; 50% is orange, so at risk. The PUT now refuses those lines
+    and leaves the saved ones as they are."""
     above = await _slo(memory_telemetry_store, bad=450)
-    put = await client.put(f"/api/error-budget/services/{above.service_name}/thresholds", json={"yellow": 0.6})
-    assert put.status_code == 200, put.text
     at = await _slo(memory_telemetry_store, bad=500)
-    await eb_agent.memory.set(f"zone_thresholds_{at.service_name}", {"yellow": 0.6})
+    for slo in (above, at):
+        await eb_agent.memory.set(f"zone_thresholds_{slo.service_name}", {"green": 0.5, "yellow": 0.6, "orange": 0.1})
+    put = await client.put(f"/api/error-budget/services/{above.service_name}/thresholds", json={"yellow": 0.6})
+    assert put.status_code == 422, put.text
 
     budgets = await _measured(above, at)
 
@@ -181,6 +184,68 @@ async def test_a_yellow_line_put_over_the_green_one_turns_it_at_risk_where_the_z
     assert eb_agent._classify_zone(0.55, service=above.service_name) == "green"
     assert (budgets[at.id].budget_remaining, budgets[at.id].status, budgets[at.id].at_risk_line) == (0.5, "at_risk", 0.5)
     assert eb_agent._classify_zone(0.5, service=at.service_name) == "orange"
+
+
+# --- the lines a person saves -----------------------------------------------------------------
+# PUT .../thresholds saves a service's own lines only in order, 0 < orange < yellow < green < 1, so for
+# every line set it saves the at-risk line is its yellow one.
+
+ORDER_DETAIL = "Lines are fractions between 0 and 1, with green above yellow above orange."
+GOOD_LINES = {"green": 0.6, "yellow": 0.4, "orange": 0.2}
+
+OUT_OF_ORDER = {
+    # Every order of 10%, 25% and 50% but the one that is in order
+    "yellow over green": {"green": 0.25, "yellow": 0.5, "orange": 0.1},
+    "orange over yellow": {"green": 0.5, "yellow": 0.1, "orange": 0.25},
+    "orange over green": {"green": 0.25, "yellow": 0.1, "orange": 0.5},
+    "orange over both, yellow over green": {"green": 0.1, "yellow": 0.25, "orange": 0.5},
+    "yellow over both, orange over green": {"green": 0.1, "yellow": 0.5, "orange": 0.25},
+    # Equal lines
+    "green and yellow equal": {"green": 0.4, "yellow": 0.4, "orange": 0.1},
+    "yellow and orange equal": {"green": 0.5, "yellow": 0.2, "orange": 0.2},
+    "all three equal": {"green": 0.3, "yellow": 0.3, "orange": 0.3},
+    # 0 and 1
+    "orange at 0": {"green": 0.5, "yellow": 0.25, "orange": 0.0},
+    "green at 1": {"green": 1.0, "yellow": 0.25, "orange": 0.1},
+    # Outside 0 to 1
+    "orange under 0": {"green": 0.5, "yellow": 0.25, "orange": -0.1},
+    "green over 1": {"green": 1.5, "yellow": 0.25, "orange": 0.1},
+    "percents, not fractions": {"green": 50, "yellow": 25, "orange": 10},
+    "not a number": {"green": "nan", "yellow": 0.25, "orange": 0.1},
+    "infinite": {"green": "inf", "yellow": 0.25, "orange": 0.1},
+    # A line left out is the default's: 50% green under a 60% yellow
+    "only yellow, over the default green": {"yellow": 0.6},
+}
+
+
+@pytest.mark.parametrize("lines", OUT_OF_ORDER.values(), ids=OUT_OF_ORDER.keys())
+async def test_lines_out_of_order_are_a_422_and_nothing_is_saved(client, eb_agent, lines):
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await eb_agent.memory.set(f"zone_thresholds_{service}", GOOD_LINES)
+
+    resp = await client.put(f"/api/error-budget/services/{service}/thresholds", json=lines)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == ORDER_DETAIL
+    assert eb_agent.memory.get(f"zone_thresholds_{service}") == GOOD_LINES
+    assert await storage.load_agent_memory_prefix(AGENT, get_tenant_id(), f"zone_thresholds_{service}") == {
+        f"zone_thresholds_{service}": GOOD_LINES,
+    }
+
+
+@pytest.mark.parametrize("lines", [GOOD_LINES, {"green": 0.99, "yellow": 0.5, "orange": 0.01}, {}], ids=["in order", "near 0 and 1", "the defaults"])
+async def test_lines_in_order_are_saved(client, eb_agent, lines):
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    saved = {"green": 0.5, "yellow": 0.25, "orange": 0.1, **lines}
+
+    resp = await client.put(f"/api/error-budget/services/{service}/thresholds", json=lines)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"] == {"service": service, "thresholds": saved}
+    assert eb_agent.memory.get(f"zone_thresholds_{service}") == saved
+    assert await storage.load_agent_memory_prefix(AGENT, get_tenant_id(), f"zone_thresholds_{service}") == {
+        f"zone_thresholds_{service}": saved,
+    }
 
 
 async def test_an_own_line_that_cant_be_read_still_measures_the_budget(eb_agent, memory_telemetry_store):
@@ -242,8 +307,8 @@ LINE_SETS = {
     "a service's own": ({}, {"green": 0.6, "yellow": 0.4, "orange": 0.2}),
     "a service's own over params": ({"zone_yellow_threshold": 0.3}, {"green": 0.9, "yellow": 0.6, "orange": 0.45}),
     "a service's own, one line": ({"zone_yellow_threshold": 0.3}, {"orange": 0.05}),
-    # Nothing orders the lines: PUT .../thresholds {"yellow": 0.6} keeps green at 0.5. The zone turns
-    # orange at the green line then, and so does the status.
+    # Yellow over green, as lines saved before PUT .../thresholds checked their order can be, and the
+    # agent's params still can: the zone turns orange at the green line then, and so does the status.
     "a service's own yellow over its green": ({}, {"yellow": 0.6}),
     "the params' yellow over their green": ({"zone_yellow_threshold": 0.6}, None),
     "a service's own orange over its yellow": ({}, {"green": 0.6, "yellow": 0.3, "orange": 0.4}),

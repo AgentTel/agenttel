@@ -247,8 +247,16 @@ async def service_forecast(service: str) -> dict:
     return {"data": result, "error": None}
 
 
+# Why a service's own lines were refused: they must read as zones, 0 < orange < yellow < green < 1.
+LINES_OUT_OF_ORDER = "Lines are fractions between 0 and 1, with green above yellow above orange."
+
+
 @router.put("/services/{service}/thresholds", dependencies=_operator)
 async def update_zone_thresholds(service: str, body: ThresholdUpdate) -> dict:
+    # In order, so the at-risk line of every line set saved here is its yellow line (ZoneLines.at_risk_line).
+    # A comparison with NaN is false, so NaN is refused too.
+    if not 0 < body.orange < body.yellow < body.green < 1:
+        raise HTTPException(422, LINES_OUT_OF_ORDER)
     agent = agent_registry.get_agent("error-budget-agent")
     if not agent:
         raise HTTPException(404, "Error Budget agent not found")

@@ -5,8 +5,10 @@
                  > orange ── orange   deploy fixes only  ─┐ the SLO reads at_risk (status.py),
                  else ────── red      hold deploys       ─┘ breached once its budget is spent
 
-So a budget is orange or red at or under ``at_risk_line``: the yellow line, or the green one where a
-person put yellow over green (nothing orders them), as the checks above run in that order.
+So a budget is orange or red at or under ``at_risk_line``: the yellow line, or the green one where yellow
+is over green, as the checks above run in that order. PUT .../thresholds saves a service's own lines only
+in order (0 < orange < yellow < green < 1), so for those the line is the yellow one; yellow can be over green
+only in lines saved before that check and in the agent's params, which nothing orders.
 
 The lines are the agent's params (zone_green_threshold, zone_yellow_threshold, zone_orange_threshold),
 each 50%, 25% or 10% when it isn't set, and a service can have its own
@@ -49,7 +51,8 @@ class ZoneLines(NamedTuple):
     @property
     def at_risk_line(self) -> float:
         """The budget left at or under which the zone is orange or red: the yellow line, or the green one
-        where it's lower."""
+        where it's lower (only in lines saved before PUT .../thresholds checked their order, or in the
+        agent's params)."""
         return min(self.green, self.yellow)
 
 
