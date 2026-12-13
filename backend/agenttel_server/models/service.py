@@ -31,14 +31,30 @@ def is_entry_span(span_kind: str, parent_span_id: str | None) -> bool:
     A key with no deciding spans counts all its spans. The stores' SQL says the same."""
     return is_deciding_span(span_kind) or (span_kind == ENTRY_ROOT_SPAN_KIND and not parent_span_id)
 
-# The SDK's tiers the platform has no targets for. They'd fall through to standard's.
+# The tiers the platform has targets for, and the SDK's others, which run as background.
+SERVICE_TIERS = ("critical", "standard", "background")
 _TIER_ALIASES = {"internal": "background", "experimental": "background"}
+
+# The most characters a service or operation name keeps at ingest. Names are written by whoever
+# sends telemetry and reach every prompt the agents send. Longer ones are cut, as OpenTelemetry cuts
+# an attribute value over its length limit (each character counts as 1, the value is cut to at most
+# the limit) and as Datadog cuts service and operation names (100 characters) and resource names
+# (5,000). POST /api/deployments takes a service name of at most 256 too.
+MAX_NAME_CHARS = 256
 
 
 def service_tier(tier: str) -> str:
-    """The platform's name for a tier the SDK sent: critical, standard or background."""
+    """The platform's name for a tier the SDK sent: critical, standard or background. Any other is
+    standard, the tier of a service that names none."""
     key = tier.strip().lower()
-    return _TIER_ALIASES.get(key, key)
+    key = _TIER_ALIASES.get(key, key)
+    return key if key in SERVICE_TIERS else "standard"
+
+
+def capped_name(name: str) -> str:
+    """A service or operation name as ingest stores it: its first MAX_NAME_CHARS characters, cut
+    between characters (never inside one's bytes). A name that fits is returned unchanged."""
+    return name if len(name) <= MAX_NAME_CHARS else name[:MAX_NAME_CHARS]
 
 
 class Operation(BaseModel):
@@ -127,7 +143,8 @@ class Service(BaseModel):
     @field_validator("tier")
     @classmethod
     def _platform_tier(cls, tier: str) -> str:
-        """A row saved before internal and experimental read as background reads the same."""
+        """A tier the platform has, as service_tier names it. A row saved before then reads the same:
+        internal and experimental as background, any other tier as standard."""
         return service_tier(tier)
 
 

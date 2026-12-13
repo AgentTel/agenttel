@@ -24,6 +24,7 @@ from agenttel_server.models.otlp import (
     OtlpResource,
     OtlpResourceMetrics,
 )
+from agenttel_server.models.service import capped_name
 from agenttel_server.models.telemetry_store import MetricPoint, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_stats import ingest_stats
@@ -270,7 +271,8 @@ def _dedup_token(tenant_id: str, points: Sequence[MetricPoint]) -> str:
 def _metric_points(
     rows: list[tuple[str, str, str, float, str]], now: datetime,
 ) -> tuple[list[MetricPoint], int]:
-    """Rows as metric points, and how many were older than the raw retention."""
+    """Rows as metric points, and how many were older than the raw retention. Service and operation
+    names are cut as span ingest cuts them (capped_name)."""
     oldest = kept_from(settings.retention_raw_days, now)  # None: kept forever
     points: list[MetricPoint] = []
     rejected = 0
@@ -280,7 +282,7 @@ def _metric_points(
             rejected += 1
             continue
         points.append(MetricPoint(
-            service_name=service_name, operation_name=operation_name, metric_name=metric_name,
+            service_name=capped_name(service_name), operation_name=capped_name(operation_name), metric_name=metric_name,
             timestamp=now if when > now + FUTURE_TOLERANCE else when, value=value,
         ))
     return points, rejected

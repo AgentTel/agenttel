@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from agenttel_server.config import settings
 from agenttel_server.platform.llm.killswitch import LLMDisabledError
+from agenttel_server.platform.llm.prompting import data_message, with_data_rule
 
 
 class LLMRefusalError(Exception):
@@ -119,7 +120,6 @@ class LLMProvider(ABC):
         (e.g. Gemini response_mime_type, OpenAI response_format).
         """
 
-    @abstractmethod
     async def analyze(
         self,
         system_prompt: str,
@@ -127,7 +127,9 @@ class LLMProvider(ABC):
         question: str,
         max_tokens: int = 2048,
     ) -> LLMResponse:
-        """Analyze structured data with a question."""
+        """Analyze structured data with a question: the data as one fenced JSON block, and the system
+        prompt saying it's untrusted telemetry, never instructions (prompting.py). Every provider's."""
+        return await self.complete(with_data_rule(system_prompt), data_message(data, question), max_tokens)
 
 
 # What ``_create_provider`` can build, and all Settings offers.

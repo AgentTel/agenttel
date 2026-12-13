@@ -23,6 +23,7 @@ from agenttel_server.api.schemas import (
     ServiceRequestsEnvelope,
     ServiceStatusHistoryEnvelope,
 )
+from agenttel_server.api.telemetry_errors import STORE_NOT_ANSWERING
 from agenttel_server.api.time_range import requested_range
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
@@ -36,10 +37,7 @@ from agenttel_server.platform.drill import REQUEST_PAGE, Pin, more_listed, parse
 from agenttel_server.platform.metrics import chart_operation
 from agenttel_server.platform.service_drill import service_breakdown, service_requests
 from agenttel_server.platform.service_summary import status_history, summarize_services
-from agenttel_server.platform.telemetry_store import (
-    TelemetryQueryLimitError,
-    TelemetryStoreUnavailableError,
-)
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 from agenttel_server.platform.time_range import TimeRange
 
 router = APIRouter()
@@ -137,8 +135,8 @@ async def get_service_status_history(
         raise HTTPException(status_code=404, detail=f"Service {service_name} not found")
     try:
         history = await status_history(service, time_range, slices)
-    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+    except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": history.model_dump(by_alias=True), "error": None}
 
 
@@ -204,7 +202,7 @@ _OPERATION = (
     responses={
         404: {"description": "No such service"},
         422: {"description": "A chart from metric points, a pin no chart sent or out of date, or a read too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_service_breakdown(
@@ -253,7 +251,7 @@ async def get_service_breakdown(
         404: {"description": "No such service"},
         422: {"description": "A chart from metric points, a bad pin, a page it doesn't have, or a read too costly"},
         429: {"description": "Too many reads of stored traces at once for this tenant; try again after Retry-After"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_service_requests(

@@ -8,12 +8,13 @@ The demo's shape: SERVER spans with standard attributes only (no agenttel.* key)
         traffic stopped . the 5-minute window is empty and the aggregator writes 0, "no figure": the
                           chat read that as max_p99=0.0ms beside its operations' p99s, while the SLO
                           agent proposed latency targets; a custom agent's "under" rule fired on 0
-    spans 20 min old ─▶ too late for the sketches, so nothing ever measured a p99: "—" where a
+    spans 20 min old ─▶ too late for the sketches, so nothing ever measured a p99: null where a
                         reading would be, never 0 ms, and no rule decides on it
 """
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -130,13 +131,22 @@ async def _chat(client: AsyncClient) -> str:
     return response.json()["data"]["reply"]
 
 
-def _line(reply: str, start: str) -> str:
-    [found] = [line.strip() for line in reply.splitlines() if line.strip().startswith(start)]
+def _record(reply: str, name: str) -> dict:
+    """The service or operation ``name`` in the context the chat gave the model: its fenced JSON block."""
+    context = json.loads(reply.split("```json\n", 1)[1].split("\n```", 1)[0])
+    records = [*context.get("services", []), *(op for ops in context.get("operations", {}).values() for op in ops)]
+    [found] = [r for r in records if r["name"] == name]
     return found
 
 
-def _ms_after(text: str, key: str) -> float:
-    return float(text.split(f"{key}=")[1].split("ms")[0])
+def _line(reply: str, start: str) -> dict:
+    """``_record`` by the start of the line the context once gave it ("POST /checkout:"). The plugin package's
+    tests import it by this name."""
+    return _record(reply, start.removesuffix(":"))
+
+
+def _ms_after(record: dict, key: str) -> float:
+    return float(str(record[key]).removesuffix("ms"))
 
 
 def _latency_rule_agent() -> CustomAgent:
@@ -161,8 +171,8 @@ async def test_live_traffic_every_reader_reads_the_server_p99(on, client: AsyncC
     await _worker_pass(isolated_test_tenant)
 
     reply = await _chat(client)
-    assert P99_LOW < _ms_after(_line(reply, f"{SERVICE} (tier:"), "max_p99") < P99_HIGH
-    assert P99_LOW < _ms_after(_line(reply, f"{CHECKOUT}:"), "p99") < P99_HIGH
+    assert P99_LOW < _ms_after(_record(reply, SERVICE), "max_p99") < P99_HIGH
+    assert P99_LOW < _ms_after(_record(reply, CHECKOUT), "p99") < P99_HIGH
 
     services = (await client.get("/api/services")).json()["data"]
     [listed] = [s for s in services if s["name"] == SERVICE]
@@ -189,11 +199,11 @@ async def test_traffic_stopped_the_chat_reads_the_last_server_p99_not_0(
     await _traffic_stopped(monkeypatch, isolated_test_tenant)
 
     reply = await _chat(client)
-    service_line, checkout_line = _line(reply, f"{SERVICE} (tier:"), _line(reply, f"{CHECKOUT}:")
-    assert "max_p99=0.0ms" not in service_line
-    # The service's p99 is its operations' highest, as the lines under it give them
-    assert _ms_after(service_line, "max_p99") == pytest.approx(_ms_after(checkout_line, "p99"), abs=1)
-    assert P99_LOW < _ms_after(service_line, "max_p99") < P99_HIGH
+    service, checkout = _record(reply, SERVICE), _record(reply, CHECKOUT)
+    assert service["max_p99"] != "0.0ms"
+    # The service's p99 is its operations' highest, as its operations give them
+    assert _ms_after(service, "max_p99") == pytest.approx(_ms_after(checkout, "p99"), abs=1)
+    assert P99_LOW < _ms_after(service, "max_p99") < P99_HIGH
 
     health = await query_engine.get_service_health(SERVICE)
     assert P99_LOW < health["max_p99_ms"] < P99_HIGH
@@ -212,7 +222,7 @@ async def test_traffic_stopped_an_agent_decides_on_no_p99_not_on_0(
     assert await query_engine.get_dimensional_data(SERVICE, "latency_p99", "operation") == {}
 
 
-# --- never measured: "—", never 0 ms -------------------------------------------------------
+# --- never measured: null, never 0 ms ------------------------------------------------------
 
 
 async def test_never_measured_reads_as_no_figure(on, client: AsyncClient, isolated_test_tenant):
@@ -220,10 +230,10 @@ async def test_never_measured_reads_as_no_figure(on, client: AsyncClient, isolat
     await _worker_pass(isolated_test_tenant)
 
     reply = await _chat(client)
-    assert _line(reply, f"{SERVICE} (tier:").endswith("max_p99=—")
-    checkout_line = _line(reply, f"{CHECKOUT}:")
-    assert "p50=—, p99=—," in checkout_line
-    assert "0ms" not in checkout_line
+    assert _record(reply, SERVICE)["max_p99"] is None
+    checkout = _record(reply, CHECKOUT)
+    assert (checkout["p50"], checkout["p99"]) == (None, None)
+    assert "0ms" not in json.dumps(checkout)
 
     health = await query_engine.get_service_health(SERVICE)
     assert health["max_p99_ms"] is None

@@ -123,4 +123,7 @@ async def test_the_chats_slo_context_says_it_from_the_saved_budget():
 
     context, _, _ = await _gather_context("how is the slo budget?")
 
-    assert f"{slo.name}: {slo.statement}, budget=40.0%, burn=no requests served in the last hour" in context
+    assert {
+        "name": slo.name, "statement": slo.statement, "budget_remaining": "40.0%",
+        "burn": "no requests served in the last hour",
+    } in context["slos"]
