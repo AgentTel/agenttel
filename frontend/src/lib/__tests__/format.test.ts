@@ -1,5 +1,6 @@
-import { afterEach, describe, it, expect, vi } from 'vitest'
-import { asSentence, formatCountOf, formatNames, formatTimestampFull, localInputToIso } from '../format'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import dayjs from 'dayjs'
+import { asSentence, formatCountOf, formatNames, formatRelativeTime, formatTimestampFull, localInputToIso } from '../format'
 
 describe('localInputToIso', () => {
   it('turns a datetime-local value (local time) into a UTC timestamp', () => {
@@ -566,5 +567,74 @@ describe('asSentence', () => {
     expect(asSentence('OpenAI rejected the API key')).toBe('OpenAI rejected the API key.')
     expect(asSentence('OpenAI rejected the API key.')).toBe('OpenAI rejected the API key.')
     expect(asSentence('Still failing?')).toBe('Still failing?')
+  })
+})
+
+describe('formatRelativeTime never rounds up to the next unit', () => {
+  // Under an hour reads in minutes ("51 minutes ago"), under a day in hours, then days
+  const NOW = new Date(2026, 10, 11, 12, 0).getTime() // Wed 11 Nov 2026, 12:00 local
+  const S = 1000
+  const MIN = 60 * S
+  const H = 60 * MIN
+  const DAY = 24 * H
+  const ago = (ms: number) => new Date(NOW - ms).toISOString()
+  /** `ms` short of a whole number of calendar months or years before NOW, as dayjs counts them. */
+  const before = (n: number, unit: 'month' | 'year', ms = 0) => new Date(dayjs(NOW).subtract(n, unit).valueOf() + ms).toISOString()
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: NOW }))
+  afterEach(() => vi.useRealTimers())
+
+  it.each([
+    ['29 s', 'just now', 29 * S],
+    ['45 s', 'a few seconds ago', 45 * S],
+    ['59 s', 'a few seconds ago', 59 * S + 999],
+    ['60 s', 'a minute ago', 60 * S],
+    ['89 s', 'a minute ago', 89 * S],
+    ['90 s', 'a minute ago', 90 * S],
+    ['1 min 59 s', 'a minute ago', 2 * MIN - S],
+    ['2 min', '2 minutes ago', 2 * MIN],
+    ['51 min', '51 minutes ago', 51 * MIN],
+    ['59 min', '59 minutes ago', 59 * MIN],
+    ['59 min 59 s', '59 minutes ago', H - S],
+    ['60 min', 'an hour ago', H],
+    ['90 min', 'an hour ago', 90 * MIN],
+    ['1 h 59 min', 'an hour ago', 2 * H - MIN],
+    ['2 h', '2 hours ago', 2 * H],
+    ['23 h 59 min', '23 hours ago', DAY - MIN],
+    ['24 h', 'a day ago', DAY],
+    ['36 h', 'a day ago', 36 * H],
+    ['47 h 59 min', 'a day ago', 2 * DAY - MIN],
+    ['48 h', '2 days ago', 2 * DAY],
+    ['26 days', '26 days ago', 26 * DAY],
+    ['30 days', '30 days ago', 30 * DAY],
+    ['31 days', 'a month ago', 31 * DAY],
+    ['45 days', 'a month ago', 45 * DAY],
+  ])('%s ago reads "%s"', (_, text, ms) => {
+    expect(formatRelativeTime(ago(ms))).toBe(text)
+  })
+
+  it.each([
+    ['a minute short of 2 months', 'a month ago', 2, 'month', MIN],
+    ['2 months', '2 months ago', 2, 'month', 0],
+    ['a minute short of a year', '11 months ago', 1, 'year', MIN],
+    ['a year', 'a year ago', 1, 'year', 0],
+    ['a minute short of 2 years', 'a year ago', 2, 'year', MIN],
+    ['2 years', '2 years ago', 2, 'year', 0],
+  ] as const)('%s ago reads "%s", in calendar months and years as dayjs counts them', (_, text, n, unit, short) => {
+    expect(formatRelativeTime(before(n, unit, short))).toBe(text)
+  })
+
+  it.each([
+    ['51 min', 'in 51 minutes', 51 * MIN],
+    ['90 min', 'in an hour', 90 * MIN],
+    ['23 h 59 min', 'in 23 hours', DAY - MIN],
+    ['47 h 59 min', 'in a day', 2 * DAY - MIN],
+  ])('reads a time %s ahead the same way, "%s"', (_, text, ms) => {
+    expect(dayjs(NOW + ms).fromNow()).toBe(text)
+  })
+
+  it('reads the same where a page asks dayjs from now to a time', () => {
+    expect(dayjs().to(dayjs(ago(51 * MIN)))).toBe('51 minutes ago')
+    expect(dayjs().to(dayjs(ago(DAY - MIN)))).toBe('23 hours ago')
   })
 })
