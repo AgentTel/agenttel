@@ -1215,6 +1215,98 @@ describe('deploy labels', () => {
       window.ResizeObserver = realObserver
     }
   })
+
+  it('keeps two labels exactly as far apart as their half widths and 6 px, and one a little nearer', () => {
+    // 40 px labels at a pixel a minute: 46 px between their lines is enough, 45.9 isn't
+    const apart = (minutes: number) => [0, minutes].map(m => ({ at: T0 + m * MINUTE, widthPx: 40 }))
+    expect(clearDeployLabels(apart(46), 1 / MINUTE).size).toBe(2)
+    expect([...clearDeployLabels(apart(45.9), 1 / MINUTE)]).toEqual([1])
+  })
+
+  it('of deploys at the same time, keeps the label of the one that comes last', () => {
+    const list = [0, 0, 0].map(() => ({ at: T0, widthPx: 30 }))
+    expect([...clearDeployLabels(list, 1)]).toEqual([2])
+  })
+
+  it('measures a label in its own 10 px font: about 0.6 of it a character, with no canvas to measure on', () => {
+    expect(labelWidthPx('1.0.0', 10)).toBeCloseTo(30)
+    expect(labelWidthPx('0.10.1', 10)).toBeCloseTo(36)
+  })
+
+  describe('across the plot', () => {
+    // Two 30 px labels ("1.0.0" and "1.0.1") need 36 px between their lines; a range of 1000 minutes
+    const pair = (minutes: number): TimeChartData => ({
+      from: T0,
+      to: T0 + 1000 * MINUTE,
+      bucketMs: MINUTE,
+      now: T0 + 5000 * MINUTE,
+      series: [{ name: 'SLI', points: [[T0, 99.5], [T0 + MINUTE, 99.5]] }],
+      deploys: [
+        { at: T0 + 100 * MINUTE, label: '1.0.0' },
+        { at: T0 + (100 + minutes) * MINUTE, label: '1.0.1' },
+      ],
+    })
+    const kept = (minutes: number, layout: Parameters<typeof buildTimeChartOption>[2]) =>
+      shown(buildTimeChartOption(pair(minutes), PALETTE, layout)).map((m: any) => m.name)
+
+    it('as drawn: the chart’s width less the room added before its labels and the room beside the plot', () => {
+      // 1100 px less 40 added and 60 beside it: a pixel a minute
+      const layout = { widthPx: 1100, padLeftPx: 40, plotInsetPx: 60 }
+      expect(kept(36, layout)).toEqual(['1.0.0', '1.0.1'])
+      expect(kept(35, layout)).toEqual(['1.0.1'])
+    })
+
+    it('before it is drawn: the room beside the plot taken as its margins and about what "99.95%" takes', () => {
+      // 1068 px less 4 and 16 of margins and 48 of y axis
+      expect(kept(36, { widthPx: 1068 })).toEqual(['1.0.0', '1.0.1'])
+      expect(kept(35, { widthPx: 1068 })).toEqual(['1.0.1'])
+    })
+  })
+
+  it('keeps the same labels on charts lined up with others, measured from the plot each draws, whatever its own y axis takes', () => {
+    const realObserver = window.ResizeObserver
+    const observers: ((width: number) => void)[] = []
+    window.ResizeObserver = class {
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      observe() {
+        observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    // 50 px of y labels on the percentage's axis, 20 on the count's; both plots end at 520 on the 560 px chart
+    const LABELS: Record<number, number> = { 1: 50, 500: 20 }
+    charts.plotOf = (option: any) => ({ left: option.grid.left + (LABELS[option.yAxis.max] ?? 0), right: 520, top: 12, bottom: 160 })
+    // Two 30 px labels 9.1 minutes apart over 2 hours: 35.3 px on the 466 px plots both draw, too close
+    const deploys = [
+      { at: FROM + 30 * MIN, label: '1.0.0' },
+      { at: FROM + 39.1 * MIN, label: '1.0.1' },
+    ]
+    const one = (name: string, yMax: number) => (
+      <TimeChart key={name} label={name} series={[{ name, points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} yMax={yMax} deploys={deploys} />
+    )
+    const lastOf = (yMax: number): any => [...charts.options].reverse().find((o: any) => o.yAxis.max === yMax)
+    try {
+      render(
+        <ThemeProvider>
+          <AlignedTimeCharts>
+            {one('SLI', 1)}
+            {one('Errors', 500)}
+          </AlignedTimeCharts>
+        </ThemeProvider>,
+      )
+      act(() => observers.forEach(o => o(560)))
+      expect(lastOf(500).grid.left).toBe(4 + 30)
+      expect(shown(lastOf(1)).map((m: any) => m.name)).toEqual(['1.0.1'])
+      expect(shown(lastOf(500)).map((m: any) => m.name)).toEqual(['1.0.1'])
+    } finally {
+      window.ResizeObserver = realObserver
+      charts.plotOf = null
+    }
+  })
 })
 
 // ---------------------------------------------------------------------------

@@ -475,7 +475,7 @@ const X_AXIS_PX = 22
 const LINE_LABEL_PX = 14
 /** Right of the plot. */
 const GRID_RIGHT = 16
-/** The y axis's labels and their margin, left of the plot: about what "99.95%" takes. */
+/** The y axis's labels and their margin, left of the plot, until it's drawn: about what "99.95%" takes. */
 const Y_AXIS_PX = 48
 /** A deploy's version, above its line. */
 const DEPLOY_LABEL_FONT_PX = 10
@@ -505,6 +505,11 @@ export interface TimeChartLayout {
   tipByBucket?: boolean
   /** Room left of the y axis's labels, so the plot starts where another chart's does (AlignedTimeCharts). */
   padLeftPx?: number
+  /**
+   * How much narrower than the chart its plot was last drawn, less padLeftPx: the y axis's labels and the margins. Until
+   * it's drawn, an estimate.
+   */
+  plotInsetPx?: number
 }
 
 export function buildTimeChartOption(
@@ -674,7 +679,8 @@ export function buildTimeChartOption(
       })
     }
     // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
-    const plotWidthPx = layout.widthPx ? layout.widthPx - GRID_LEFT - (layout.padLeftPx ?? 0) - GRID_RIGHT - Y_AXIS_PX : 0
+    const insetPx = layout.plotInsetPx ?? GRID_LEFT + GRID_RIGHT + Y_AXIS_PX
+    const plotWidthPx = layout.widthPx ? layout.widthPx - (layout.padLeftPx ?? 0) - insetPx : 0
     const versioned = clearDeployLabels(
       deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) })),
       plotWidthPx > 0 && to > from ? plotWidthPx / (to - from) : null,
@@ -1371,6 +1377,8 @@ interface AxisGroup {
 const AxisGroupContext = createContext<AxisGroup | null>(null)
 /** Plots this close start at the same x. */
 const SAME_PX = 0.01
+/** Room beside the plot this close to what deploys' labels were measured with is the same, give or take a redraw's rounding. */
+const SAME_INSET_PX = 0.5
 
 /**
  * Time charts stacked on a page, so a band on each lines up: every chart inside gives its y axis the room
@@ -1490,6 +1498,8 @@ export function TimeChart({
   // A chart a reader picks on has the tooltip on the bucket a click would pick
   const tipByBucket = !!onSelect && buckets.length > 0
   const { padLeftPx, drawn } = useAlignedPlot()
+  // The room beside the plot as last drawn, so deploys' labels are measured across the plot itself
+  const [plotInsetPx, setPlotInsetPx] = useState<number | undefined>(undefined)
   const option = useMemo(
     () =>
       empty
@@ -1497,9 +1507,9 @@ export function TimeChart({
         : buildTimeChartOption(
             { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs },
             palette,
-            { widthPx, heightPx: height, tipByBucket, padLeftPx },
+            { widthPx, heightPx: height, tipByBucket, padLeftPx, plotInsetPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx, plotInsetPx],
   )
   const pick = usePicking({
     label,
@@ -1533,6 +1543,17 @@ export function TimeChart({
       if (left != null) drawn(left)
     }
   }, [drawn, chart, option, start])
+
+  // Where the plot was drawn, for a chart with deploys: the labels it keeps are picked again if it isn't where they
+  // were measured for. Deploys' labels don't move the plot, so the next draw finds it where it was
+  const hasDeploys = !!deploys?.length
+  useLayoutEffect(() => {
+    if (!option || !hasDeploys || !chart || chart.isDisposed()) return
+    const plot = measurePlot(chart, start, end)
+    if (!plot) return
+    const inset = chart.getWidth() - (plot.right - plot.left) - padLeftPx
+    setPlotInsetPx(prev => (prev != null && Math.abs(prev - inset) < SAME_INSET_PX ? prev : inset))
+  }, [option, hasDeploys, chart, start, end, padLeftPx])
 
   if (!option) {
     // A whole range with no data stays a figure, nothing on it to pick. On a chart a reader picks on, it's where focus
