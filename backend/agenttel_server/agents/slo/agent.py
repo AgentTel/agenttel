@@ -2398,7 +2398,11 @@ class SloAgent(BaseAgent):
             if slo_id:
                 budget = await storage.get_slo_budget(slo_id)
                 if budget:
-                    return {"status": "ok", "budget": budget.model_dump()}
+                    slo = await storage.get_slo(slo_id)
+                    # Beside its budget left, the span that covers when it's less than the window (left out over the
+                    # whole): with no data, no figure to cover
+                    span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at) if slo and budget.has_data else None
+                    return {"status": "ok", "budget": {**budget.model_dump(), **measured_over_field(span)}}
 
             if service:
                 slos = await storage.list_slos(service_name=service)
@@ -2412,8 +2416,11 @@ class SloAgent(BaseAgent):
                             "slo_type": slo.slo_type.value,
                             "target": slo.target,
                             "budget_remaining": b.budget_remaining,
-                            # How much of its window that budget covers, when it's less (left out over the whole)
-                            **measured_over_field(coverage_span(b.covered_from, slo.window_days, b.computed_at)),
+                            # How much of its window that budget covers, when it's less (left out over the whole):
+                            # with no data, no figure to cover
+                            **measured_over_field(
+                                coverage_span(b.covered_from, slo.window_days, b.computed_at) if b.has_data else None,
+                            ),
                             "burn_rate": b.burn_rate,
                             "budget_minutes_remaining": b.budget_minutes_remaining,
                             "has_data": b.has_data,

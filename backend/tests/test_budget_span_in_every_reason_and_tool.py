@@ -23,7 +23,12 @@ from agenttel_server.agents.error_budget.tools import (
     _tool_get_budget_status,
 )
 from agenttel_server.agents.slo.agent import SloAgent
-from agenttel_server.agents.slo.tools import SLOComplianceInput, _tool_get_slo_compliance
+from agenttel_server.agents.slo.tools import (
+    SLOBudgetStatusInput,
+    SLOComplianceInput,
+    _tool_get_slo_compliance,
+)
+from agenttel_server.agents.slo.tools import _tool_get_budget_status as _slo_budget_status
 from agenttel_server.data.storage import storage
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
@@ -215,6 +220,37 @@ async def test_the_budget_status_of_one_slo_gives_the_span_beside_its_budget(
 
     assert answer["budget"].get("measured_over") == span
     assert ("measured_over" in answer["budget"]) is (span is not None)
+
+
+@pytest.mark.parametrize(("history", "span", "_measured_words"), SPANS)
+async def test_the_slo_agents_budget_status_of_one_slo_gives_the_span_beside_its_budget(
+    history, span, _measured_words, monkeypatch, memory_telemetry_store,
+):
+    slo = await _slo()
+    await _measured(slo, 0.042, 3.1, history)
+    _answered_by(monkeypatch, SloAgent())
+
+    output = await _slo_budget_status(SLOBudgetStatusInput(slo_id=slo.id), CONTEXT)
+
+    assert output.budget is not None
+    assert output.budget.get("measured_over") == span
+    assert ("measured_over" in output.budget) is (span is not None)
+
+
+@pytest.mark.parametrize("asked", ["one SLO", "its service"])
+@pytest.mark.parametrize("agent", [ErrorBudgetAgent, SloAgent], ids=["the Error Budget agent", "the SLO agent"])
+async def test_a_budget_with_no_data_gives_no_span_in_either_agents_budget_status(agent, asked, memory_telemetry_store):
+    """No data: no figure for a span to cover, however the budget status is asked for."""
+    quiet = await _slo(operation="GET /quiet")
+    await _measured(quiet, 1.0, None, DAY_AND_A_BIT, has_data=False)
+
+    if asked == "one SLO":
+        answer = await agent().handle_message(_message("budget_status", slo_id=quiet.id))
+        assert "measured_over" not in answer["budget"]
+    else:
+        answer = await agent().handle_message(_message("budget_status", service=SERVICE))
+        [entry] = answer["budgets"]
+        assert "measured_over" not in entry
 
 
 # --- the budget report's per-SLO entries ----------------------------------------------------------------
