@@ -380,7 +380,11 @@ class SloProposalResponse(BaseModel):
         None, description="While snoozed: when the proposal comes back as pending (re-checked)",
     )
     provisional: bool = Field(
-        True, description="Under 24 hours of data behind it (and no baseline from the SDK)",
+        True,
+        description=(
+            "Made on under 24 hours of data and no baseline (the server's or the SDK's). "
+            "A card made on a baseline never has it, and a card that loses it doesn't get it back."
+        ),
     )
     data_hours: float = Field(0.0, description="Hours of data behind the numbers", examples=[99.2])
     rechecked_at: OptionalTimestamp = Field(

@@ -1290,7 +1290,10 @@ export interface SloProposalInfo {
   status: string
   /** While snoozed: when it comes back as pending (re-checked). */
   snoozed_until?: string | null
-  /** Under 24 hours of data behind it (and no baseline from the SDK). */
+  /**
+   * Made on under 24 hours of data and no baseline (the server's or the SDK's). A card made on a
+   * baseline never has it, and a card that loses it doesn't get it back.
+   */
   provisional?: boolean
   /** Hours of data behind the numbers. */
   data_hours?: number

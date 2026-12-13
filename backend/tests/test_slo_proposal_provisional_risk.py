@@ -238,6 +238,14 @@ async def test_the_api_describes_each_risk(client):
     assert schema["properties"]["risk"]["description"] == API_RISK
 
 
+async def test_the_api_says_a_card_that_loses_the_provisional_flag_doesnt_get_it_back(client):
+    schema = (await client.get("/openapi.json")).json()["components"]["schemas"]["SloProposalResponse"]
+    assert schema["properties"]["provisional"]["description"] == (
+        "Made on under 24 hours of data and no baseline (the server's or the SDK's). "
+        "A card made on a baseline never has it, and a card that loses it doesn't get it back."
+    )
+
+
 # --- a card made on a baseline --------------------------------------------------------------------
 # A baseline card is a card made when its operation already had a baseline: the server's computed one
 # or the SDK's (has_history). It isn't provisional (the flag), so it has no re-check note, and a card

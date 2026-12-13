@@ -354,7 +354,9 @@ class SloProposal(BaseModel):
     status: str = "pending"
     snoozed_until: datetime | None = None
     # What the proposal rests on, refreshed by the agent's daily re-check.
-    provisional: bool = True  # made on under 24 hours of data and no baseline (the server's or the SDK's)
+    # Made on under 24 hours of data and no baseline (the server's or the SDK's); a card that loses it
+    # doesn't get it back
+    provisional: bool = True
     data_hours: float = 0.0  # hours of data behind the numbers
     rechecked_at: datetime | None = None  # the last daily re-check
     # The target before the last re-check, when it moved the target more than 5 %.
