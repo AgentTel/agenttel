@@ -762,6 +762,8 @@ describe('Trace detail, All spans from the keyboard', () => {
       expect((focus.mock.calls[call]![0] as FocusOptions | undefined)?.preventScroll).not.toBe(true)
       await user.keyboard('{ArrowUp}')
       expect(spanRow('step 198')).toHaveFocus()
+      // Brought into view clear of the fixed top bar, as SloDetail scrolls its chart in under it
+      for (const row of rows()) expect(row).toHaveClass('scroll-mt-14')
     } finally {
       focus.mockRestore()
     }

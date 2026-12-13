@@ -305,8 +305,9 @@ export function TraceDetail() {
                     onFocus={() => setSpanInFocus(spanKey(span))}
                     onKeyDown={e => onRowKeyDown(e, index, span)}
                     onClick={() => handleSpanClick(span)}
-                    // The app's focus ring inside the row that has focus from the keyboard, apart from the selected span's edge
-                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
+                    // The app's focus ring inside the row that has focus from the keyboard, apart from the selected span's edge;
+                    // a row a key brings into view comes in clear of the fixed top bar, as SloDetail's charts do
+                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer scroll-mt-14 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
                       // An error span keeps its tint when it's the one selected
                       isError
                         ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)]'
