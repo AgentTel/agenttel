@@ -67,6 +67,19 @@ NO_TELEMETRY = (
 NOTHING = "Nothing needs you right now."
 NONE_BURNING = "No SLO burns above 1×, the sustainable rate, over the last 1 h."
 NO_BUDGETS = "No budgets yet. Accept an SLO proposal to start one."
+# The Error Budget agent's page's verdict while budgets warm up, and when none can set a zone, as sentences
+
+
+def warming_up(services: str, starts: str) -> str:
+    return (
+        f"Budgets warming up for {services}: no deploy advice yet. "
+        f"A few hours of data swing too much to judge; advice and warnings start {starts}."
+    )
+
+
+def none_to_judge(services: str) -> str:
+    return f"No budgets to judge yet for {services}: too few slow or failed requests, or under 24 h of history."
+
 
 # A fresh install, as the README's quick start leaves it: 3 services and 8 availability proposals waiting.
 FRESH = [
@@ -543,10 +556,11 @@ async def test_deploying_with_no_budget_to_go_by(ask, all_agents):
     assert await ask("Is it safe to deploy accounts?") == NO_BUDGETS
     # Under 24 h of history: its page's answer while budgets warm up
     await _budget("storefront", 0.9, warming_up=True)
-    assert await ask("Is it safe to deploy storefront?") == "Budgets warming up"
+    # With no time to go by: after a day's data
+    assert await ask("Is it safe to deploy storefront?") == warming_up("storefront", "after 24 hours of data")
     # Too few bad requests to set a zone: its page's answer when no budget can
     await _budget("search", 0.2, low_traffic=True)
-    assert await ask("Is it safe to deploy search?") == "No budgets to judge yet"
+    assert await ask("Is it safe to deploy search?") == none_to_judge("search")
     # A frozen one, with no SLO: hold, as its page reads a freeze
     await storage.save_service(Service(name="payments", tier="standard"))
     await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
@@ -594,11 +608,102 @@ async def test_a_deploy_question_naming_several_services_gets_the_one_that_needs
     assert await ask("Is it safe to deploy storefront and accounts?") == "Safe to deploy storefront"
     assert await ask("Is it safe to deploy accounts and inventory?") == NO_BUDGETS
     await _budget("ledger", 0.9, warming_up=True)
-    assert await ask("Is it safe to deploy accounts and ledger?") == "Budgets warming up"
+    # Only the ones warming up are named: accounts has no SLO
+    assert await ask("Is it safe to deploy accounts and ledger?") == warming_up("ledger", "after 24 hours of data")
 
     # A frozen one holds, whatever its budget
     await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
     assert await ask("Is it safe to deploy search and payments?") == "Hold deploys to payments"
+
+
+def _from_now(**delta) -> datetime:
+    return datetime.now(timezone.utc) + timedelta(**delta)
+
+
+async def _warming(service: str, until: datetime | None, operation: str = "POST /pay") -> SloDefinition:
+    await storage.save_service(Service(name=service, tier="standard"))
+    slo = await save_slo(SloType.AVAILABILITY, 0.999, service, operation)
+    await storage.save_slo_budget(
+        SloBudget(slo_id=slo.id, budget_remaining=0.9, burn_rate=0.5, warming_up=True, warming_up_until=until),
+    )
+    return slo
+
+
+async def test_warming_up_says_when_advice_starts_in_whole_hours_rounded_up(ask, all_agents):
+    await _warming("checkout", _from_now(hours=1, minutes=1))
+    assert await ask("Is it safe to deploy checkout?") == warming_up("checkout", "in about 2 hours")
+
+    await _warming("storefront", _from_now(hours=22, minutes=30))
+    assert await ask("Can I deploy storefront?") == warming_up("storefront", "in about 23 hours")
+
+
+async def test_warming_up_under_an_hour_says_so(ask, all_agents):
+    await _warming("checkout", _from_now(minutes=30))
+    assert await ask("Is it safe to deploy checkout?") == warming_up("checkout", "in under an hour")
+
+
+async def test_warming_up_goes_by_the_earliest_end_among_the_services_named(ask, all_agents):
+    await _warming("checkout", _from_now(hours=5, minutes=30))
+    await _warming("checkout", _from_now(hours=2, minutes=10), operation="GET /orders")  # its earlier SLO
+    await _warming("storefront", _from_now(hours=3, minutes=40))
+    await _warming("search", _from_now(minutes=20))  # not named: no say
+
+    assert await ask("Is it safe to deploy checkout?") == warming_up("checkout", "in about 3 hours")
+    assert await ask("Is it safe to deploy storefront?") == warming_up("storefront", "in about 4 hours")
+    assert await ask("Is it safe to deploy storefront and checkout?") == warming_up("storefront and checkout", "in about 3 hours")
+    # One with no time beside one with a time: the time goes
+    await _warming("ledger", None)
+    assert await ask("Is it safe to deploy ledger and storefront?") == warming_up("ledger and storefront", "in about 4 hours")
+
+
+async def test_the_services_are_listed_as_the_question_names_them_past_three_as_more(ask, all_agents):
+    for service in ("cart", "ledger", "orders", "payments"):
+        await _warming(service, None)
+    await _budget("search", 0.2, low_traffic=True)
+    await _budget("accounts", 0.3, low_traffic=True)
+    await storage.save_service(Service(name="inventory", tier="standard"))  # no SLO
+
+    assert await ask("Can I deploy payments, cart, orders and ledger?") == warming_up(
+        "payments, cart, orders and 1 more", "after 24 hours of data",
+    )
+    # Warming up decides beside a budget too few requests leave without a zone, and names only the ones warming up
+    assert await ask("Can I deploy search and ledger?") == warming_up("ledger", "after 24 hours of data")
+    # With none warming up: those with an SLO, as named
+    assert await ask("Is it safe to deploy search, inventory and accounts?") == none_to_judge("search and accounts")
+
+
+async def test_a_service_the_agent_judges_still_answers_beside_one_warming_up(ask, all_agents):
+    await _budget("checkout", 0.05)
+    await _budget("storefront", 0.9)
+    await _warming("ledger", _from_now(hours=3))
+
+    assert await ask("Is it safe to deploy ledger and storefront?") == "Safe to deploy storefront"
+    assert await ask("Is it safe to deploy ledger and checkout?") == "Hold deploys to checkout"
+    await storage.start_deploy_freeze("ledger", reason="release train", started_by="alice")
+    assert await ask("Is it safe to deploy ledger?") == "Hold deploys to ledger"
+
+
+@pytest.mark.parametrize(("left", "starts"), [
+    (timedelta(hours=1, minutes=1), "in about 2 hours"),
+    (timedelta(hours=1, microseconds=1), "in about 2 hours"),
+    (timedelta(hours=2), "in about 2 hours"),
+    (timedelta(hours=23, minutes=59), "in about 24 hours"),
+    (timedelta(minutes=59, seconds=59), "in under an hour"),
+    (timedelta(minutes=1), "in under an hour"),
+    (timedelta(0), "in under an hour"),
+    (-timedelta(minutes=5), "in under an hour"),  # ended, until the budget is measured again
+    # One hour exactly: the sentence has no singular form for it yet
+    (timedelta(hours=1), "in about 1 hours"),
+])
+def test_when_advice_starts_rounds_up_to_the_hour(left, starts):
+    now = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)
+    assert chat_module._advice_starts(now + left, now) == starts
+    # A time without a zone is UTC's
+    assert chat_module._advice_starts((now + left).replace(tzinfo=None), now) == starts
+
+
+def test_with_no_time_advice_starts_after_a_days_data():
+    assert chat_module._advice_starts(None, datetime.now(timezone.utc)) == "after 24 hours of data"
 
 
 async def test_the_deploy_answer_reads_the_zone_with_the_agents_lines_for_the_service(ask, client: AsyncClient, all_agents):

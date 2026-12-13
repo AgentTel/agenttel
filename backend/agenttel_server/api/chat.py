@@ -21,9 +21,10 @@ then says where to test the key.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter
@@ -339,8 +340,18 @@ CONNECT_APP = (
     "Point an OpenTelemetry exporter at the ingest service with your ingest key. Settings → Connect your app has both."
 )
 NO_BUDGETS = "No budgets yet. Accept an SLO proposal to start one."
-BUDGETS_WARMING_UP = "Budgets warming up"
-NO_BUDGETS_TO_JUDGE = "No budgets to judge yet"
+# The page's verdict with no zone, as sentences: its headline for the services named, then its detail. Advice
+# starts in whole hours rounded up, from the earliest end of warming up among those services' SLOs.
+BUDGETS_WARMING_UP = (
+    "Budgets warming up for {services}: no deploy advice yet. "
+    "A few hours of data swing too much to judge; advice and warnings start {starts}."
+)
+ADVICE_STARTS_IN = "in about {n} hours"
+ADVICE_STARTS_SOON = "in under an hour"
+ADVICE_STARTS_AFTER_A_DAY = "after 24 hours of data"
+NO_BUDGETS_TO_JUDGE = (
+    "No budgets to judge yet for {services}: too few slow or failed requests, or under 24 h of history."
+)
 BUILT_IN_RULES = (
     "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
@@ -643,8 +654,9 @@ async def _deploy(message: str) -> str | None:
     it (deployAdvice.ts, worstFirst): the headline of the one that needs care first (policy.deploy_headline),
     by its zone, a frozen one's being to hold deploys, then by the least budget left; with every one safe,
     that it's safe to deploy them all. Services it can't judge yet have no say there. With none it can judge,
-    what its card and page say then. None when the question names none of the tenant's services while it
-    has SLOs: there's no one answer to give."""
+    its page's verdict then, as sentences naming the services: warming up, those warming up, and when advice
+    starts (_advice_starts); otherwise those with an SLO. None when the question names none of the tenant's
+    services while it has SLOs: there's no one answer to give."""
     slos = await storage.list_slos()
     named = _named_services(message, [s.name for s in await storage.list_services()])
     if not named:
@@ -670,4 +682,28 @@ async def _deploy(message: str) -> str | None:
         return deploy_headline(worst, zone, frozen=worst in frozen)
     if not own:
         return NO_BUDGETS
-    return BUDGETS_WARMING_UP if warming_up_services(own, budgets) else NO_BUDGETS_TO_JUDGE
+    warming = warming_up_services(own, budgets)
+    if warming:
+        # As the SLO list gives budget_warming_up_until: measured and warming up
+        ends = [
+            to_utc(b.warming_up_until) for slo in own
+            if slo.service_name in warming
+            and (b := budgets.get(slo.id)) and b.has_data and b.warming_up and b.warming_up_until
+        ]
+        return BUDGETS_WARMING_UP.format(
+            services=_list_of([s for s in named if s in warming]),
+            starts=_advice_starts(min(ends, default=None), datetime.now(timezone.utc)),
+        )
+    with_slos = {slo.service_name for slo in own}
+    return NO_BUDGETS_TO_JUDGE.format(services=_list_of([s for s in named if s in with_slos]))
+
+
+def _advice_starts(until: datetime | None, now: datetime) -> str:
+    """When deploy advice starts, from the end of warming up: in whole hours rounded up ("in about 2 hours"
+    at 1 h 1 min), under an hour as such, and with no end to go by, after a day's data."""
+    if until is None:
+        return ADVICE_STARTS_AFTER_A_DAY
+    left = (to_utc(until) - now).total_seconds()
+    if left < 3600:
+        return ADVICE_STARTS_SOON
+    return ADVICE_STARTS_IN.format(n=math.ceil(left / 3600))
