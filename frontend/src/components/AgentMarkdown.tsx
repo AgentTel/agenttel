@@ -8,8 +8,9 @@ export interface AgentMarkdownProps {
   className?: string
 }
 
-// The invisible characters that set text direction (U+202A-U+202E, U+2066-U+2069 and the marks). One in an alt would
-// draw the rest of the label in another order: the server reversed, and a name from the alt where it should be.
+// The invisible characters that set text direction (U+202A-U+202E, U+2066-U+2069 and the marks U+200E, U+200F and
+// U+061C). One in an alt would draw the rest of the label in another order: the server reversed, and a name from the
+// alt where it should be.
 const DIRECTION_CONTROLS = /\p{Bidi_Control}/gu
 
 // The model writes this markdown, and an image in it can point anywhere. An <img> would have the viewer's browser
@@ -89,15 +90,15 @@ function serverInWords(node: MarkdownNode | undefined): string {
   return scheme || server.includes('.') ? server : ''
 }
 
-// A link's words lose the characters that set text direction, as an image's alt does: one there would draw the
-// server after them in another order.
-function dropDirectionControlsInLinks() {
-  const walk = (node: MarkdownNode, inLink: boolean) => {
-    if (inLink && node.type === 'text' && node.value) node.value = node.value.replace(DIRECTION_CONTROLS, '')
-    const inside = inLink || (node.type === 'element' && node.tagName === 'a')
-    node.children?.forEach(child => walk(child, inside))
+// All the text loses the characters that set text direction, as an image's alt does: one anywhere, in a link's words
+// or in the text before it, would draw the server after it in another order. Raw HTML is shown as its text, so it
+// loses them too.
+function dropDirectionControls() {
+  const walk = (node: MarkdownNode) => {
+    if ((node.type === 'text' || node.type === 'raw') && node.value) node.value = node.value.replace(DIRECTION_CONTROLS, '')
+    node.children?.forEach(walk)
   }
-  return (tree: MarkdownNode) => walk(tree, false)
+  return walk
 }
 
 // The model writes the links too, and one to another server can carry what the model read in its address, sent as
@@ -161,7 +162,7 @@ const components: Components = {
 export function AgentMarkdown({ children, className = '' }: AgentMarkdownProps) {
   return (
     <div className={className}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[dropDirectionControlsInLinks]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[dropDirectionControls]} components={components}>
         {children}
       </ReactMarkdown>
     </div>

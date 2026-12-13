@@ -436,6 +436,33 @@ describe('AgentMarkdown links', () => {
     expectNothingToFollow(container)
   })
 
+  it('drops direction controls from all the text, so text before a link cannot reorder its domain', () => {
+    // U+202E before the link would draw the words and the server after it backwards, with "internal.example"
+    // where "attacker.example" should be. Each control is removed wherever it is written.
+    const controls = '‎‏؜‪‫‬‭‮⁦⁧⁨⁩'
+    const container = renderMarkdown(
+      [
+        'Read ‮the [elpmaxe.lanretni](https://attacker.example/a) runbook.',
+        `# Head${controls}ing`,
+        `- item ${controls}one\n\n| cell |\n|---|\n| a${controls}b |`,
+        `> quo${controls}te **bo${controls}ld** _it${controls}alic_ \`co${controls}de\``,
+        `\`\`\`\nblock${controls}\n\`\`\``,
+        `<b>raw${controls}</b> [ok](/slos/abc${controls}) ![alt](https://img.example/a.png)`,
+        `See the note.[^1]\n\n[^1]: Foot${controls}note.`,
+      ].join('\n\n'),
+    )
+
+    expect(container.textContent).not.toMatch(/[؜‎‏‪-‮⁦-⁩]/)
+    expect(container.querySelector('p')!.textContent).toBe('Read the elpmaxe.lanretni (attacker.example) runbook.')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Heading')
+    expect(container.querySelector('td')!.textContent).toBe('ab')
+    expect(container.querySelector('blockquote')!.textContent!.trim()).toBe('quote bold italic code')
+    expect(container.querySelector('pre')!.textContent).toBe('block\n')
+    expect(screen.getByText(/raw/).textContent).toMatch(/^<b>raw<\/b> /)
+    expect(screen.getByText(/Footnote\./)).toBeInTheDocument()
+    expectNothingLoads(container)
+  })
+
   it('names the server an address points to, in its xn-- form, and lets a long one wrap', () => {
     const host = `docs.agenttel.example.com.${'a'.repeat(180)}.attacker.example`
     const container = renderMarkdown(
