@@ -312,10 +312,14 @@ def test_a_recheck_doesnt_make_a_card_made_on_a_baseline_provisional(made_provis
     assert (update["data_hours"], update["provisional"], update["risk"]) == (23.0, provisional, risk)
 
 
+@pytest.mark.parametrize("baseline_at_the_recheck", ["sdk", "none"])
 async def test_the_agent_keeps_a_card_made_on_the_sdks_baseline_unflagged_through_a_recheck(
-    heuristic_slo_agent, memory_telemetry_store,
+    heuristic_slo_agent, memory_telemetry_store, baseline_at_the_recheck,
 ):
-    """The agent's own cycle: cards made on the SDK's baseline under a day of the store's data, and their re-check."""
+    """The agent's own cycle: cards made on the SDK's baseline under a day of the store's data, and their re-check.
+
+    none: by the re-check the server has figures of its own, without a day of readings, which go, so the
+    operation shows no baseline that day; the cards were still made on one, so they stay unflagged."""
     await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, {"baseline_error_rate": 0.0005, "baseline_latency_p99_ms": 120.0})
     for h in range(6):
@@ -332,6 +336,10 @@ async def test_the_agent_keeps_a_card_made_on_the_sdks_baseline_unflagged_throug
         assert p.data_hours < 24
         p.rechecked_at = datetime.now(timezone.utc) - timedelta(hours=25)
         await storage.save_slo_proposal(p)
+    if baseline_at_the_recheck == "none":
+        await storage.record_metrics(
+            SERVICE, OPERATION, {"computed_baseline_error_rate": 0.0005, "computed_baseline_latency_p99_ms": 120.0},
+        )
 
     await heuristic_slo_agent.run_cycle()
     for p in made:
