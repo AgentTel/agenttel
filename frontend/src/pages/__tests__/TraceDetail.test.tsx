@@ -692,6 +692,46 @@ describe('Trace detail, All spans from the keyboard', () => {
     },
   )
 
+  // React gives focus back to the element that had it before a commit, once the commit is done (react-dom's
+  // restoreSelection), before the page's own fix-up runs
+  it('the spans in a new order, the row React moves losing focus as a browser drops it, focus stays with its span', async () => {
+    const user = userEvent.setup()
+    const client = newClient()
+    await tabToSpans(user, client)
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    // A browser takes focus from a node moved in the page (DOM's remove steps, then HTML's focus fixup); jsdom keeps it
+    let dropped = 0
+    const dropFocus = (node: Node) => {
+      const active = document.activeElement
+      if (node.isConnected && active instanceof HTMLElement && node.contains(active)) {
+        dropped += 1
+        active.blur()
+      }
+    }
+    const { insertBefore, appendChild } = Node.prototype
+    const moves = [
+      vi.spyOn(Node.prototype, 'insertBefore').mockImplementation(function <T extends Node>(this: Node, node: T, child: Node | null) {
+        dropFocus(node)
+        return insertBefore.call(this, node, child) as T
+      }),
+      vi.spyOn(Node.prototype, 'appendChild').mockImplementation(function <T extends Node>(this: Node, node: T) {
+        dropFocus(node)
+        return appendChild.call(this, node) as T
+      }),
+    ]
+    try {
+      const [root, pay, paint] = TRACE.spans
+      answer = { status: 200, body: { data: traceOf([pay!, paint!, root!]), error: null } }
+      await act(() => client.refetchQueries())
+      await waitFor(() => expect(rows()[0]).toHaveTextContent('POST /pay'))
+    } finally {
+      for (const move of moves) move.mockRestore()
+    }
+    expect(dropped).toBeGreaterThan(0)
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    expect(tabStops()).toEqual(['-1', '-1', '0'])
+  })
+
   it('with one span, its row is the Tab stop and the keys keep focus on it', async () => {
     answer = { status: 200, body: { data: traceOf([TRACE.spans[0]!]), error: null } }
     const user = userEvent.setup()
