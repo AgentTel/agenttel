@@ -207,9 +207,9 @@ describe('Reliability report', () => {
     expect(screen.getByText('Loading the report…')).toBeInTheDocument();
     unmount();
 
-    getReport.mockRejectedValueOnce(new Error('Telemetry store unavailable'));
+    getReport.mockRejectedValueOnce(new Error("The telemetry store isn't answering."));
     render(<ReliabilityReport />);
-    expect(await screen.findByText('Telemetry store unavailable')).toBeInTheDocument();
+    expect(await screen.findByText("The telemetry store isn't answering.")).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByLabelText('Verdict')).toBeInTheDocument();
   });

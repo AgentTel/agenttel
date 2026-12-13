@@ -5,6 +5,7 @@ import { useAuth } from '../auth/useAuth'
 import { isHidden } from '../lib/hidden-features'
 import { useDocumentTitle } from '../lib/pageTitle'
 import { Banner } from '@/ui/Banner'
+import { clearSignedOutAfter, formatLifetime, readSignedOutAfter } from '../auth/signedOut'
 
 export function Login() {
   const { login, signupEnabled, firstRun } = useAuth()
@@ -17,6 +18,11 @@ export function Login() {
   const [loading, setLoading] = useState(false)
   const [shaking, setShaking] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
+  // A sign-in that ran out in this tab is told once: a reload, or the next sign-in, doesn't tell it again
+  const [signedOutAfter] = useState(readSignedOutAfter)
+  useEffect(() => {
+    clearSignedOutAfter()
+  }, [])
   // The tab says what the page is for: "Sign in · AgentTel"
   useDocumentTitle('Sign in')
 
@@ -62,6 +68,12 @@ export function Login() {
           }`}
           style={shaking ? { animation: 'shake 0.5s ease-in-out' } : undefined}
         >
+          {signedOutAfter !== null && (
+            <Banner tone="info" title={`You were signed out after ${formatLifetime(signedOutAfter)}.`}>
+              Sign in again to go back to where you were.
+            </Banner>
+          )}
+
           {error && (
             <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md px-4 py-3 text-sm text-red-700 dark:text-red-400" role="alert">
               {error}

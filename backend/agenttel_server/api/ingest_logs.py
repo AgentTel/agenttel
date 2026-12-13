@@ -23,6 +23,7 @@ from agenttel_server.middleware.ingest_auth import IngestionContext, verify_inge
 from agenttel_server.models.deployment import DeploymentSource
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.otlp import ExportLogsServiceRequest, OtlpKeyValue, OtlpResource
+from agenttel_server.models.service import capped_name
 from agenttel_server.models.telemetry import old_attribute_used
 from agenttel_server.models.telemetry_store import LogRecord, kept_from
 from agenttel_server.platform.context import get_tenant_id
@@ -39,11 +40,11 @@ router = APIRouter(route_class=OtlpRoute)
 
 
 def _extract_service_name(resource: OtlpResource) -> str:
-    """Pull ``service.name`` from OTLP resource attributes."""
+    """Pull ``service.name`` from OTLP resource attributes, cut as span ingest cuts it (capped_name)."""
     for kv in resource.attributes:
         if kv.key == "service.name":
             v = kv.value
-            return v.string_value or str(v.int_value or "")
+            return capped_name(v.string_value or str(v.int_value or ""))
     return ""
 
 

@@ -637,7 +637,11 @@ async def test_a_reallocation_is_recommended_once_per_episode(memory_telemetry_s
 
     def analysis(zone: str) -> dict:
         return {
-            "service_assessments": [{"service": "needy", "zone": zone, "min_budget_remaining": 0.05}],
+            "service_assessments": [
+                {"service": "needy", "zone": zone, "min_budget_remaining": 0.05},
+                # Budget moves only from a service the budgets know.
+                {"service": "rich", "zone": "green", "min_budget_remaining": 0.9},
+            ],
             "reallocation_recommendations": [{"from_service": "rich", "to_service": "needy", "reasoning": "r"}],
         }
 

@@ -1,9 +1,43 @@
 import dayjs from 'dayjs'
+import type { PluginFunc } from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 
-dayjs.extend(relativeTime)
+/**
+ * A relative time never rounds up to the next unit. Under an hour reads in minutes ("51 minutes ago"), under a day in
+ * hours, then days. Each unit's count is taken down (Math.floor), and a unit is used only once a whole one has passed:
+ * under a minute is "a few seconds", 1 min 59 s "a minute", 59 min 59 s "59 minutes", 1 h 59 min "an hour",
+ * 23 h 59 min "23 hours", 47 h 59 min "a day". Days run to 30; from 31, which is a calendar month or more, the count is
+ * dayjs's calendar months, then calendar years. The same for future times ("in 51 minutes").
+ *
+ * The plugin reads a count of 1 with the step before it ("1 minutes" is "a minute"), so "a month" and "a year" have no
+ * range of their own: they're read when the month or year count is 1. `r` is the most the step's count reaches, in
+ * the unit of the last `d` above it.
+ */
+const neverRoundsUp = {
+  rounding: Math.floor,
+  thresholds: [
+    { l: 's', r: 59, d: 'second' },
+    { l: 'm', r: 119 },
+    { l: 'mm', r: 59, d: 'minute' },
+    { l: 'h', r: 119 },
+    { l: 'hh', r: 23, d: 'hour' },
+    { l: 'd', r: 47 },
+    { l: 'dd', r: 30, d: 'day' },
+    { l: 'M', r: 30 },
+    { l: 'MM', r: 11, d: 'month' },
+    { l: 'y', r: 11 },
+    { l: 'yy', d: 'year' },
+  ],
+}
 
-/** Relative time: "3 min ago", "2 hours ago", "just now" */
+// dayjs installs a plugin once, with the options of the first extend, and other modules extend relativeTime with
+// none. Extending it here first makes theirs no-ops; if one ran first, installing it again under another function
+// puts these options in place of the defaults, for every relative time dayjs writes.
+dayjs.extend(relativeTime, neverRoundsUp)
+const relativeTimeNeverRoundsUp: PluginFunc = (_, c, d) => relativeTime(neverRoundsUp, c, d)
+dayjs.extend(relativeTimeNeverRoundsUp)
+
+/** Relative time: "3 minutes ago", "2 hours ago", "just now"; never rounded up to the next unit. */
 export function formatRelativeTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime()
   if (diff < 30_000) return 'just now'

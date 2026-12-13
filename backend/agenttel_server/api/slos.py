@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 from ulid import ULID
 
 from agenttel_server.agents.memory import memory_for
@@ -30,6 +30,7 @@ from agenttel_server.api.schemas import (
     SloRemovedEnvelope,
     SloSeriesEnvelope,
 )
+from agenttel_server.api.telemetry_errors import STORE_NOT_ANSWERING
 from agenttel_server.api.time_range import requested_range
 from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.auth.models import UserResponse
@@ -37,6 +38,7 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+from agenttel_server.models.service import capped_name
 from agenttel_server.models.slo import (
     CompositeSloDef,
     CorrectionWindow,
@@ -321,7 +323,12 @@ async def list_slos(
 # asked for: a read with a 150,000-character name fails.
 MAX_NAME_LENGTH = 512
 _SloName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH)]
-_OperationName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_LENGTH)]
+# The service and operation an SLO reads are cut as ingest cuts the names it stores (capped_name), so the
+# SLO reads the data ingest keeps for them.
+_ServiceName = Annotated[_SloName, AfterValidator(capped_name)]
+_OperationName = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_LENGTH), AfterValidator(capped_name),
+]
 
 
 class CreateSloRequest(BaseModel):
@@ -333,7 +340,7 @@ class CreateSloRequest(BaseModel):
     server-managed. The target and window are checked in the route (else 422).
     """
     name: _SloName
-    service_name: _SloName
+    service_name: _ServiceName
     operation_name: _OperationName | None = None
     slo_type: SloType
     target: float
@@ -361,7 +368,8 @@ class SloPreviewRequest(CreateSloRequest):
     "latency; `objective` is latency's share of requests to be under the target, from 0.9 to 0.999, "
     "99% unless given, and a 422 on availability; `window_days` is 7, 28, 30 or 90; `name` and `service_name` are stripped and can't "
     "be empty (else 422); `operation_name` is stripped, and blank means the whole service, which "
-    "a new latency SLO can't be (else 422); each is at most 512 characters (else 422). "
+    "a new latency SLO can't be (else 422); each is at most 512 characters (else 422), and a service or "
+    "operation name over 256 characters is cut to 256, as ingest cuts it. "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
     "SLO ids share one format. `created_by` is set to the authenticated "
     "user, not whatever the client sent. If measuring fails the budget starts as "
@@ -451,7 +459,7 @@ def _preview_of(slo: SloDefinition, status: SloStatus) -> SloPreview:
     responses={
         404: {"description": "No SLO with that `slo_id`"},
         422: {"description": "The definition is out of range, or the read too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def preview_slo(body: SloPreviewRequest) -> dict:
@@ -459,7 +467,7 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
     try:
         status = (await measure_slos(get_tenant_id(), [slo])).get(slo.id)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     if status is None:  # logged by measure_slos: the store answered, but this SLO couldn't be read
         raise HTTPException(status_code=503, detail="This SLO couldn't be measured just now")
     return {"data": _preview_of(slo, status).model_dump(), "error": None}
@@ -1017,7 +1025,7 @@ async def list_proposals(
     "can't answer, 422 when it refuses the read as too costly.",
     responses={
         422: {"description": "The range is bad, or too costly for the telemetry store"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_range)) -> dict:
@@ -1027,7 +1035,7 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     try:
         series = await chart_series(get_tenant_id(), slo, time_range)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": series.model_dump(by_alias=True), "error": None}
 
 
@@ -1052,7 +1060,7 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     "it can't answer.",
     responses={
         422: {"description": "The SLO's saved window_days can't be read, or the read is too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_budget_history(slo_id: str) -> dict:
@@ -1063,7 +1071,7 @@ async def get_slo_budget_history(slo_id: str) -> dict:
     try:
         history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": history.model_dump(), "error": None}
 
 
@@ -1115,7 +1123,7 @@ def _check_readable_window(slo: SloDefinition) -> None:
         404: {"description": "No such SLO"},
         422: {"description": "A pin no chart sent, a chart out of date, or a read too costly for the telemetry store"},
         429: {"description": "A bucket still filling, with the tenant's reads of stored traces all taken; try again after Retry-After"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_breakdown(
@@ -1172,7 +1180,7 @@ async def get_slo_breakdown(
         404: {"description": "No such SLO"},
         422: {"description": "A pin no chart sent, a page or operation the list doesn't have, or a read too costly"},
         429: {"description": "Too many reads of stored traces at once for this tenant; try again after Retry-After"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_bad_requests(
@@ -1232,7 +1240,7 @@ async def get_slo_bad_requests(
     responses={
         404: {"description": "No such SLO"},
         422: {"description": "A point the history doesn't have, a history out of date, or a read too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_budget_step(
@@ -1316,7 +1324,7 @@ async def get_status_history(
         sli_data, step, resolution, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
         held_from = await covered_from(start, now)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
 
     result = compute_status_history(slo, sli_data, start, end, step, held_from, as_of=now, resolution=resolution)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}

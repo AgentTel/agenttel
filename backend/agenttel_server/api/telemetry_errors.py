@@ -26,6 +26,9 @@ from agenttel_server.platform.telemetry_store.base import (
 )
 
 RETRY_AFTER_SECONDS = "5"
+# What the telemetry store's 503 says, everywhere it is sent: this module's handler, and the routes that answer the
+# store not answering themselves (report, services, slos)
+STORE_NOT_ANSWERING = "The telemetry store isn't answering."
 
 
 def _error(status: int, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -37,7 +40,7 @@ async def _unavailable(request: Request, exc: Exception) -> JSONResponse:
         {"Retry-After": RETRY_AFTER_SECONDS}
         if request.url.path.startswith(INGEST_PATH_PREFIXES) else None
     )
-    return _error(503, "Telemetry store unavailable; try again shortly", headers)
+    return _error(503, STORE_NOT_ANSWERING, headers)
 
 
 async def _query_limit(request: Request, exc: Exception) -> JSONResponse:
