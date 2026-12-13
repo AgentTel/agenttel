@@ -697,16 +697,15 @@ async def test_a_service_the_agent_judges_still_answers_beside_one_warming_up(as
 
 
 @pytest.mark.parametrize(("left", "starts"), [
-    (timedelta(hours=1, minutes=1), "in about 2 hours"),
+    (timedelta(hours=1), "in about an hour"),
     (timedelta(hours=1, microseconds=1), "in about 2 hours"),
+    (timedelta(hours=1, minutes=1), "in about 2 hours"),
     (timedelta(hours=2), "in about 2 hours"),
     (timedelta(hours=23, minutes=59), "in about 24 hours"),
     (timedelta(minutes=59, seconds=59), "in under an hour"),
     (timedelta(minutes=1), "in under an hour"),
     (timedelta(0), "in under an hour"),
     (-timedelta(minutes=5), "in under an hour"),  # ended, until the budget is measured again
-    # One hour exactly: the sentence has no singular form for it yet
-    (timedelta(hours=1), "in about 1 hours"),
 ])
 def test_when_advice_starts_rounds_up_to_the_hour(left, starts):
     now = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)

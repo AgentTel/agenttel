@@ -347,6 +347,7 @@ BUDGETS_WARMING_UP = (
     "A few hours of data swing too much to judge; advice and warnings start {starts}."
 )
 ADVICE_STARTS_IN = "in about {n} hours"
+ADVICE_STARTS_IN_AN_HOUR = "in about an hour"
 ADVICE_STARTS_SOON = "in under an hour"
 ADVICE_STARTS_AFTER_A_DAY = "after 24 hours of data"
 NO_BUDGETS_TO_JUDGE = (
@@ -700,10 +701,12 @@ async def _deploy(message: str) -> str | None:
 
 def _advice_starts(until: datetime | None, now: datetime) -> str:
     """When deploy advice starts, from the end of warming up: in whole hours rounded up ("in about 2 hours"
-    at 1 h 1 min), under an hour as such, and with no end to go by, after a day's data."""
+    at 1 h 1 min), "in about an hour" at exactly one, under an hour as such, and with no end to go by,
+    after a day's data."""
     if until is None:
         return ADVICE_STARTS_AFTER_A_DAY
     left = (to_utc(until) - now).total_seconds()
     if left < 3600:
         return ADVICE_STARTS_SOON
-    return ADVICE_STARTS_IN.format(n=math.ceil(left / 3600))
+    hours = math.ceil(left / 3600)
+    return ADVICE_STARTS_IN_AN_HOUR if hours == 1 else ADVICE_STARTS_IN.format(n=hours)
