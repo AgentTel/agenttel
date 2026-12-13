@@ -421,15 +421,15 @@ export function clearDeployLabels(deploys: { at: number; widthPx: number }[], px
 let textMeasure: OffscreenCanvasRenderingContext2D | null | undefined
 
 /**
- * A label's width in pixels, in ECharts' default font at this size. Without a canvas to measure on (jsdom), about
- * 0.6 of the font size a character.
+ * A label's width in pixels, in ECharts' default font at this size and weight. Without a canvas to measure on (jsdom),
+ * about 0.6 of the font size a character.
  */
-export function labelWidthPx(text: string, fontPx: number): number {
+export function labelWidthPx(text: string, fontPx: number, fontWeight?: number): number {
   if (textMeasure === undefined) {
     textMeasure = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d')
   }
   if (!textMeasure) return text.length * fontPx * 0.6
-  textMeasure.font = `${fontPx}px sans-serif`
+  textMeasure.font = `${fontWeight ? `${fontWeight} ` : ''}${fontPx}px sans-serif`
   return textMeasure.measureText(text).width
 }
 
@@ -513,8 +513,17 @@ const DEPLOY_LABEL_GAP_PX = 6
 const TARGET_LABEL_FONT_PX = 11
 const TARGET_LABEL_DISTANCE_PX = 5
 const TARGET_LABEL_PADDING_PX = 1
+/** A line of a label's words at 10 or 11 px, with a little to spare. */
+const LABEL_LINE_PX = 13
 /** How far above its line the target's label reaches: its distance, its padding and its words' line. */
-const TARGET_LABEL_RISE_PX = TARGET_LABEL_DISTANCE_PX + 2 * TARGET_LABEL_PADDING_PX + 13
+const TARGET_LABEL_RISE_PX = TARGET_LABEL_DISTANCE_PX + 2 * TARGET_LABEL_PADDING_PX + LABEL_LINE_PX
+/** A line's figure at its last point ("21.0%"): right-aligned this far past the point, its words' bottom this far above it. */
+const END_LABEL_FONT_PX = 11
+const END_LABEL_FONT_WEIGHT = 600
+const END_LABEL_DISTANCE_PX = 8
+const END_LABEL_RISE_PX = 4
+/** The least room between the target's label and a line's figure. */
+const END_LABEL_GAP_PX = 2
 /**
  * The target's words are stroked this wide in the plot's background colour before they're filled: half of it, 2.5 px,
  * shows round the letters as a halo, so a series crossing the label is hidden only under them.
@@ -565,6 +574,19 @@ export interface TimeChartLayout {
   targetDepthPx?: number
 }
 
+/** A label's room in the plot: across from the plot's left end, down from the target's line. */
+interface LabelBox {
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+/** Two labels' boxes meet, or come nearer than the gaps across and down. */
+function boxesMeet(a: LabelBox, b: LabelBox, gapX: number, gapY: number): boolean {
+  return a.left < b.right + gapX && b.left < a.right + gapX && a.top < b.bottom + gapY && b.top < a.bottom + gapY
+}
+
 export function buildTimeChartOption(
   data: TimeChartData,
   palette: ChartPalette,
@@ -584,6 +606,8 @@ export function buildTimeChartOption(
   const allTimes: number[] = []
   const allValues: number[] = []
   const partialTimes = new Set<number>()
+  // Each line's figure at its last point, where it's drawn: the line's time and value there, and its width
+  const endFigures: { at: number; value: number; widthPx: number }[] = []
 
   data.series.forEach((s, i) => {
     const id = `s${i}`
@@ -619,16 +643,23 @@ export function buildTimeChartOption(
     })
 
     const common = { name: s.name, smooth: false, showSymbol: false, connectNulls: false, itemStyle: { color }, z: SERIES_Z }
+    // At the solid line's last point: an unfinished bucket's dashed segment, or a point on its own, has none
+    const lastLine = lineRuns[lineRuns.length - 1]
+    const lineEnd = lastLine?.[lastLine.length - 1]
+    if (s.endLabel && lineEnd) {
+      endFigures.push({ at: lineEnd[0], value: lineEnd[1], widthPx: labelWidthPx(s.endLabel, END_LABEL_FONT_PX, END_LABEL_FONT_WEIGHT) })
+    }
     const endLabel = s.endLabel
       ? {
           show: true,
           formatter: () => s.endLabel as string,
           color: palette.text,
-          fontSize: 11,
-          fontWeight: 600,
+          fontSize: END_LABEL_FONT_PX,
+          fontWeight: END_LABEL_FONT_WEIGHT,
           align: 'right' as const,
           verticalAlign: 'bottom' as const,
-          offset: [0, -4] as [number, number],
+          distance: END_LABEL_DISTANCE_PX,
+          offset: [0, -END_LABEL_RISE_PX] as [number, number],
         }
       : undefined
     series.push({ ...common, id, type: 'line', data: line, lineStyle: { color, width: 1.5 }, endLabel })
@@ -715,26 +746,72 @@ export function buildTimeChartOption(
     // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
     const measuredDeploys = deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) }))
     const versioned = clearDeployLabels(measuredDeploys, pxPerMs)
-    // Above its line, near the plot's top, the target's label reaches out of the plot into the deploys' labels: where one
-    // of theirs is over it, it goes under its line
-    let targetBelow = !!data.target?.labelBelow
-    if (data.target && !targetBelow && pxPerMs != null && layout.targetDepthPx != null && layout.targetDepthPx < TARGET_LABEL_RISE_PX) {
-      const right = plotWidthPx - TARGET_LABEL_DISTANCE_PX
-      const left = right - labelWidthPx(data.target.label, TARGET_LABEL_FONT_PX) - 2 * TARGET_LABEL_PADDING_PX
-      targetBelow = measuredDeploys.some((d, i) => {
-        const x = (d.at - from) * pxPerMs
-        return versioned.has(i) && x + d.widthPx / 2 + DEPLOY_LABEL_GAP_PX > left && x - d.widthPx / 2 - DEPLOY_LABEL_GAP_PX < right
-      })
-    }
     // The target's label sits above its line at the plot's right end, or at its start where a series has an end label,
-    // or under it (targetBelow). Its box, in the plot's background colour, is drawn here with the lines, under the series;
-    // its words over the series, on their own below
-    const side = targetAtStart ? 'Start' : 'End'
+    // or under it where the page puts it there. Where
+    // something else's words would meet it on that side, it goes to the other side of its line: a deploy's version over
+    // the plot's top, as it reaches out of the plot above its line near the top, or a line's figure at its last point.
+    // Where a figure would meet it on both sides, it keeps its side and moves along its line, left of the figure
+    let targetBelow = !!data.target?.labelBelow
+    let targetInsetPx = TARGET_LABEL_DISTANCE_PX
+    if (data.target) {
+      const target = data.target
+      const widthPx = labelWidthPx(target.label, TARGET_LABEL_FONT_PX) + 2 * TARGET_LABEL_PADDING_PX
+      const boxAt = (below: boolean, insetPx: number): LabelBox => ({
+        left: targetAtStart ? insetPx : plotWidthPx - insetPx - widthPx,
+        right: targetAtStart ? insetPx + widthPx : plotWidthPx - insetPx,
+        top: below ? TARGET_LABEL_DISTANCE_PX : -TARGET_LABEL_RISE_PX,
+        bottom: below ? TARGET_LABEL_RISE_PX : -TARGET_LABEL_DISTANCE_PX,
+      })
+      // The deploys' versions shown, all over the plot's top
+      const versions: LabelBox[] = []
+      if (pxPerMs != null && layout.targetDepthPx != null) {
+        const top = -layout.targetDepthPx
+        measuredDeploys.forEach((d, i) => {
+          const x = (d.at - from) * pxPerMs
+          if (versioned.has(i)) versions.push({ left: x - d.widthPx / 2, right: x + d.widthPx / 2, top: -Infinity, bottom: top })
+        })
+      }
+      // The lines' figures, measured by the y axis's set ends; across the whole plot until its width is known
+      const pxPerUnit = plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null
+      const figures: LabelBox[] =
+        pxPerUnit == null
+          ? []
+          : endFigures.map(f => {
+              const right = pxPerMs == null ? null : (f.at - from) * pxPerMs + END_LABEL_DISTANCE_PX
+              const bottom = (target.value - f.value) * pxPerUnit - END_LABEL_RISE_PX
+              return { left: right == null ? -Infinity : right - f.widthPx, right: right ?? Infinity, top: bottom - LABEL_LINE_PX, bottom }
+            })
+      const clear = (box: LabelBox) =>
+        !versions.some(v => boxesMeet(box, v, DEPLOY_LABEL_GAP_PX, 0)) && !figures.some(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
+      // How far from the plot's right end the label ends, on this side of its line, to clear every figure there
+      const leftOfFigures = (below: boolean): number | null => {
+        let insetPx = TARGET_LABEL_DISTANCE_PX
+        for (let k = 0; k <= figures.length; k++) {
+          const box = boxAt(below, insetPx)
+          const met = figures.filter(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
+          if (!met.length) return insetPx > TARGET_LABEL_DISTANCE_PX && box.left >= 0 ? insetPx : null
+          insetPx = plotWidthPx - Math.min(...met.map(f => f.left)) + END_LABEL_GAP_PX
+          if (!Number.isFinite(insetPx)) return null
+        }
+        return null
+      }
+      const side = !!target.labelBelow
+      const places: [below: boolean, insetPx: number | null][] = [
+        [side, TARGET_LABEL_DISTANCE_PX],
+        [!side, TARGET_LABEL_DISTANCE_PX],
+        [side, leftOfFigures(side)],
+        [!side, leftOfFigures(!side)],
+      ]
+      const place = places.find((p): p is [boolean, number] => p[1] != null && clear(boxAt(p[0], p[1])))
+      if (place) [targetBelow, targetInsetPx] = place
+    }
+    // Its box, in the plot's background colour, is drawn here with the lines, under the series; its words over the
+    // series, on their own below
     const targetLabel = {
       formatter: '{b}',
-      position: `inside${side}${targetBelow ? 'Bottom' : 'Top'}` as const,
+      position: `inside${targetAtStart ? 'Start' : 'End'}${targetBelow ? 'Bottom' : 'Top'}` as const,
       fontSize: TARGET_LABEL_FONT_PX,
-      distance: TARGET_LABEL_DISTANCE_PX,
+      distance: [targetInsetPx, TARGET_LABEL_DISTANCE_PX],
       padding: [TARGET_LABEL_PADDING_PX, 2],
     }
     if (data.target) {

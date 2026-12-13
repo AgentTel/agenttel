@@ -1352,6 +1352,82 @@ describe('deploy labels', () => {
     })
   })
 
+  describe('the target’s label beside a line’s end figure', () => {
+    // The Error budget chart, 600 px by 190: its plot about 532 px across and 152 px down, 0 to 100% left, "At risk
+    // under 20%" on its line, the budget's figure at the line's end
+    const budget = (left: number, layout: Parameters<typeof buildTimeChartOption>[2] = { widthPx: 600, heightPx: 190 }): any =>
+      buildTimeChartOption(
+        {
+          readings: true,
+          from: day(0),
+          to: day(29),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [
+            {
+              name: 'Budget left',
+              points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), i < 26 ? 0.6 : left]),
+              endLabel: `${(left * 100).toFixed(1)}%`,
+            },
+          ],
+          target: { value: 0.2, label: 'At risk under 20%' },
+          yMin: 0,
+          yMax: 1,
+          yInterval: 0.25,
+        },
+        PALETTE,
+        layout,
+      )
+    /** The label's box; its words go where it goes. */
+    const targetLabel = (option: any) => {
+      const box = option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+      const words = byId(option, 'target').markLine.data[0].label
+      expect(words.position).toBe(box.position)
+      expect(words.distance).toEqual(box.distance)
+      return box
+    }
+
+    it('draws the end figure right-aligned 8 px past the line’s last point, 4 px above it, as the target’s label allows for', () => {
+      expect(budget(0.6).series[0].endLabel).toMatchObject({ align: 'right', verticalAlign: 'bottom', distance: 8, offset: [0, -4], fontSize: 11, fontWeight: 600 })
+    })
+
+    it('stays above its line, 5 px from the plot’s right end, where the figure is clear of it', () => {
+      // Far above the line, and well under it: "5.0%" sits on its point, 23 px under the line
+      for (const left of [0.6, 0.05]) expect(targetLabel(budget(left)), String(left)).toMatchObject({ position: 'insideEndTop', distance: [5, 5] })
+    })
+
+    it('goes under its line where the figure, just above or just under the line, would meet it above', () => {
+      for (const left of [0.21, 0.2, 0.19]) expect(targetLabel(budget(left)), String(left)).toMatchObject({ position: 'insideEndBottom', distance: [5, 5] })
+    })
+
+    it('where the figure would meet it on both sides of its line, stays above it and moves along it, left of the figure', () => {
+      // "13.0%", 11 px under the line, reaches above and below it; 33 px wide, ending 8 px past the plot's right end
+      const label = targetLabel(budget(0.13))
+      expect(label.position).toBe('insideEndTop')
+      // Ends 2 px clear of where the figure starts: 532 + 8 - 33 - 2 from the plot's left end
+      expect(label.distance).toEqual([27, 5])
+    })
+
+    it('stays where it was where the chart’s width isn’t known yet, or the y axis has no set ends to measure by', () => {
+      expect(targetLabel(budget(0.13, { heightPx: 190 })).position).toBe('insideEndTop')
+      expect(targetLabel(budget(0.13, { heightPx: 190 })).distance).toEqual([5, 5])
+      const free = buildTimeChartOption(
+        {
+          readings: true,
+          from: day(0),
+          to: day(29),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [{ name: 'Budget left', points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), 0.21]), endLabel: '21.0%' }],
+          target: { value: 0.2, label: 'At risk under 20%' },
+        },
+        PALETTE,
+        { widthPx: 600, heightPx: 190 },
+      )
+      expect(targetLabel(free)).toMatchObject({ position: 'insideEndTop', distance: [5, 5] })
+    })
+  })
+
   it('keeps the same labels on charts lined up with others, measured from the plot each draws, whatever its own y axis takes', () => {
     const realObserver = window.ResizeObserver
     const observers: ((width: number) => void)[] = []
