@@ -164,12 +164,16 @@ describe('AgentMarkdown images', () => {
     expectNothingLoads(container)
   })
 
-  it('shows an address that starts with // as a relative one, with no domain', () => {
-    const container = renderMarkdown('![badge](//cdn.example/b.png)')
+  it('names the server of an address that starts with //, as that address leaves the app', () => {
+    const container = renderMarkdown(
+      `![badge](//cdn.example/b.png?d=checkout)\n\n![](//cdn.example/x.png)\n\n![own](//${window.location.host}/a.png)`,
+    )
 
-    imageText('Image not shown: badge')
+    imageText('Image not shown: badge (cdn.example)')
+    imageText('Image not shown (cdn.example)')
+    imageText(`Image not shown: own (${window.location.hostname})`)
     expectNothingLoads(container)
-    expect(container.innerHTML).not.toContain('cdn.example')
+    expect(container.innerHTML).not.toMatch(/b\.png|checkout/)
   })
 
   it('shows an image inside a link to another server as text, then the link as its words are shown', () => {
@@ -246,6 +250,17 @@ describe('AgentMarkdown links', () => {
     expect(container.innerHTML).not.toMatch(/8443|checkout|payments|\/s\?/)
   })
 
+  it('shows a domain in muted parentheses, with words before it or without', () => {
+    const container = renderMarkdown('[the runbook](https://docs.example/r)\n\n[](https://cdn.example/x)')
+
+    const [first, second] = Array.from(container.querySelectorAll('p'))
+    expect(first!.textContent).toBe('the runbook (docs.example)')
+    expect(second!.textContent).toBe('(cdn.example)')
+    expect(domainText('docs.example').parentElement).toBe(first)
+    expect(domainText('cdn.example').parentElement).toBe(second)
+    expectNothingToFollow(container)
+  })
+
   it('shows only the muted server for a link with no words', () => {
     const container = renderMarkdown('[](https://cdn.example/x)\n\n[ ](https://spaces.example/a)')
 
@@ -276,14 +291,18 @@ describe('AgentMarkdown links', () => {
     expectNothingToFollow(container)
   })
 
-  it('shows the words alone for an address that is not on the web: mailto:, data:, irc:, javascript:, an email', () => {
+  it('shows a domain only for an http or https address: any other scheme shows the words alone', () => {
     const container = renderMarkdown(
       [
         '[mail the team](mailto:ops@example.com?body=checkout)',
         '[pixel](data:text/html;base64,PHNjcmlwdD4=)',
         '[the channel](irc://irc.example/ops)',
+        '[the secure channel](ircs://irc.example/ops)',
+        '[chat](xmpp:ops@chat.example)',
+        '[files](ftp://files.example/f)',
         '[js](javascript:alert(1))',
         'Write to ops@example.com.',
+        '[http://irc.example/ops](irc://irc.example/ops)',
       ].join('\n\n'),
     )
 
@@ -291,12 +310,16 @@ describe('AgentMarkdown links', () => {
       'mail the team',
       'pixel',
       'the channel',
+      'the secure channel',
+      'chat',
+      'files',
       'js',
       'Write to ops@example.com.',
+      'http://irc.example/ops',
     ])
     expect(container.querySelector('span')).toBeNull()
     expectNothingToFollow(container)
-    expect(container.innerHTML).not.toMatch(/mailto|base64|irc|javascript|body=/)
+    expect(container.innerHTML).not.toMatch(/mailto|base64|irc:|ircs|xmpp|ftp|chat\.example|files\.example|javascript|body=/)
   })
 
   it("keeps a relative link to one of the app's own pages as a link, as before", () => {
@@ -312,23 +335,43 @@ describe('AgentMarkdown links', () => {
     expect(screen.queryByText(/^\(/)).toBeNull()
   })
 
-  it("doesn't treat a full address on the app's own server as relative", () => {
-    const container = renderMarkdown(`[the SLO](${window.location.origin}/slos/abc)`)
+  it("shows a full address as words and domain, even on the app's own server", () => {
+    const { host, hostname, origin } = window.location
+    const container = renderMarkdown(
+      `[the SLO](${origin}/slos/abc)\n\n[its window](//${host}/slos/abc?window=7d)\n\n[](//${host}/slos)`,
+    )
 
-    expect(container.textContent).toBe(`the SLO (${window.location.hostname})`)
+    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual([
+      `the SLO (${hostname})`,
+      `its window (${hostname})`,
+      `(${hostname})`,
+    ])
     expectNothingToFollow(container)
   })
 
-  it('shows an address that starts with // as plain text with no server, as an image there is shown', () => {
-    // It has no scheme, so it reads as relative, but a browser opens it on the server it names: not an app page.
-    // The server isn't shown, as 4a shows no domain for an image at such an address (the same helper names both).
+  it('names the server of an address that starts with //, as that address leaves the app', () => {
+    // It has no scheme, but it isn't relative: a browser opens it on the server it names.
     const container = renderMarkdown(
-      '[the SLO](//evil.example/slos/abc)\n\n[login](<//evil.example/login>)\n\n[](//evil.example/x)',
+      [
+        '[the SLO](//evil.example/slos/abc?d=checkout)',
+        '[login](<//evil.example/login>)',
+        '[](//evil.example/x)',
+        '[entities](&#x2F;&#x2F;evil.example/h)',
+        '[ref][r]',
+        '[r]: <//evil.example/i>',
+      ].join('\n\n'),
     )
 
-    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual(['the SLO', 'login', ''])
+    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual([
+      'the SLO (evil.example)',
+      'login (evil.example)',
+      '(evil.example)',
+      'entities (evil.example)',
+      'ref (evil.example)',
+    ])
+    expect(screen.getAllByText('(evil.example)')).toHaveLength(5)
     expectNothingToFollow(container)
-    expect(container.innerHTML).not.toContain('evil.example')
+    expect(container.innerHTML).not.toMatch(/slos|\/login|checkout/)
   })
 
   it('shows a link the same way in a table and in a list', () => {
@@ -400,10 +443,11 @@ describe('AgentMarkdown links', () => {
     }
     expect(container.querySelectorAll('a')).toHaveLength(3)
     expect(container.querySelectorAll('[href]')).toHaveLength(3)
-    for (const words of ['https://evil.example/a', 'HTTPS://EVIL.EXAMPLE/b', 'upper', 'no slashes', 'one slash', 'spaces']) {
+    for (const words of ['https://evil.example/a', 'HTTPS://EVIL.EXAMPLE/b', 'upper', 'no slashes', 'one slash', 'spaces', 'entities', 'ref']) {
       expect(screen.getByText(words, { exact: false }).textContent).toBe(`${words} (evil.example)`)
     }
-    for (const words of ['mixed slashes', 'entities', 'ref', 'js', 'JS', 'js entity', 'js tab', 'vb', 'file', 'blob', 'socket']) {
+    expect(screen.getAllByText('(evil.example)')).toHaveLength(8)
+    for (const words of ['mixed slashes', 'js', 'JS', 'js entity', 'js tab', 'vb', 'file', 'blob', 'socket']) {
       expect(screen.getByText(words).tagName).toBe('P')
     }
   })

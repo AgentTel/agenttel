@@ -22,31 +22,34 @@ function imageNotShown(src: string | undefined, alt: string | undefined): string
   return host ? `${label} (${host})` : label
 }
 
-// The web server an image's or a link's address names, or '' for one that names none: a data:, mailto: or other
-// address that isn't http(s), a relative address or one that doesn't parse. react-markdown has already emptied any
-// address whose scheme isn't http(s), irc(s), mailto or xmpp.
+// The web server an image's or a link's address names, or '' for one that names none: a relative address, a data:,
+// mailto: or other address that isn't http(s), or one that doesn't parse. An address that starts with // takes this
+// page's scheme and leaves the app for the server it names. react-markdown has already emptied any address whose
+// scheme isn't http(s), irc(s), mailto or xmpp.
 function hostname(src: string | undefined): string {
-  if (!src) return ''
+  if (!src || isRelative(src)) return ''
   try {
-    const url = new URL(src)
+    const url = hasScheme(src) ? new URL(src) : new URL(src, window.location.href)
     return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname : ''
   } catch {
     return ''
   }
 }
 
-// A relative address that opens one of the app's own pages: it has no scheme, and it resolves to this page's origin.
-// One that starts with // (or that a browser reads so) has no scheme either, but opens on the server it names.
-function isAppPage(href: string | undefined): boolean {
-  if (!href) return false
+// Whether an address starts with a scheme, as a browser reads it: after any leading spaces and control characters,
+// and with tabs and line breaks removed.
+function hasScheme(src: string): boolean {
+  let start = 0
+  while (start < src.length && src.charCodeAt(start) <= 0x20) start++
+  return /^[a-z][a-z\d+.-]*:/i.test(src.slice(start).replace(/[\t\n\r]/g, ''))
+}
+
+// A relative address: it has no scheme and doesn't start with // (or with what a browser reads as //), so it opens
+// on the app's own server. Read against pages on two other servers, it lands on each page's own server.
+function isRelative(href: string | undefined): boolean {
+  if (!href || hasScheme(href)) return false
   try {
-    new URL(href)
-    return false
-  } catch {
-    // no scheme: relative
-  }
-  try {
-    return new URL(href, window.location.href).origin === window.location.origin
+    return ['one.invalid', 'two.invalid'].every(host => new URL(href, `https://${host}/`).host === host)
   } catch {
     return false
   }
@@ -74,10 +77,10 @@ function dropDirectionControlsInLinks() {
 }
 
 // The model writes the links too, and one to another server can carry what the model read in its address, sent as
-// soon as a person clicks it. So only a relative link to one of the app's own pages is a link. Any other shows its
+// soon as a person clicks it. So only a relative link, to one of the app's own pages, is a link. Any other shows its
 // words as plain text, then the server it names in muted text, and can't be followed.
 function Link({ href, children, node }: { href?: string; children?: ReactNode } & ExtraProps) {
-  if (isAppPage(href)) {
+  if (isRelative(href)) {
     return (
       <a href={href} className="text-primary-600 hover:text-primary-700 underline" target="_blank" rel="noopener noreferrer">{children}</a>
     )
