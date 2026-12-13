@@ -1047,6 +1047,18 @@ describe('Service page charts, a read that fails', () => {
     expect(chart('Latency')).toHaveFocus()
   })
 
+  it.each(TITLES)('%s, Try again that brings the figures: focus goes from Try again to the placeholder, then to the chart', async title => {
+    const user = userEvent.setup()
+    renderAt()
+    await answer(all('fails'))
+    await user.click(retry(title))
+    await settle()
+    expect(placeholder(title)).toHaveFocus()
+    await answer(Object.fromEntries(READS[title].map(m => [m, 'in'])))
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toHaveFocus()
+  })
+
   it('Try again failing again: the failed state back, Try again with focus', async () => {
     const user = userEvent.setup()
     renderAt()
