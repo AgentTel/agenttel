@@ -138,9 +138,10 @@ def test_a_clean_sample_decides_at_the_tiers_lowest_typical_target(tier, floor, 
 def test_a_sample_decides_below_the_floor_once_its_target_is_measured_to_a_step():
     """Below the tier's range a card waits until the target from the bound is within one 0.5-point step
     of the target from the measured rate: until then, the target would say how few requests there were."""
-    assert sample_decides(_entry(10_000, 160)) is True  # 1.6%: 97.5% by the bound, 98% by the rate
-    assert sample_decides(_entry(1_000, 16)) is False  # below 99.5%, but 96.5% by the bound against 98%
-    assert sample_decides(_entry(150, 3)) is False  # 92% against 97.5%
+    assert sample_decides(_entry(100_000, 1_600)) is True  # 1.6%: 96.5% by the bound and by the rate
+    assert sample_decides(_entry(10_000, 160)) is False  # 95.5% by the bound against 96.5%
+    assert sample_decides(_entry(1_000, 16)) is False  # below 99.5%, but 93.5% by the bound against 96.5%
+    assert sample_decides(_entry(150, 3)) is False  # 90% against 96%
     assert sample_decides(_entry(61, 1)) is False  # 1 in 61 could be a 99.9% operation
     assert sample_decides(_entry(1_000, 5)) is False  # 0.5%, right on the line: can't tell yet
 

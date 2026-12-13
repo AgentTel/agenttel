@@ -465,8 +465,8 @@ async def test_a_type_looked_at_hourly_and_one_still_asked_about_dont_make_two_c
 async def test_an_llm_is_kept_to_what_it_was_asked(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
     """Twice each type made two cards; an operation nobody saw got a risky card of its own."""
     llm = _says(
-        _AVAILABILITY,
-        {**_AVAILABILITY, "target": 0.98},  # the same subject again
+        {**_AVAILABILITY, "target": 0.9995},  # over the critical tier's lowest typical 99.9%, so the model's own
+        {**_AVAILABILITY, "target": 0.9992},  # the same subject again
         {**_AVAILABILITY, "operation": "GET /ghost"},  # nobody saw it
         {**_AVAILABILITY, "service": "elsewhere"},
     )
@@ -477,7 +477,7 @@ async def test_an_llm_is_kept_to_what_it_was_asked(heuristic_slo_agent, memory_t
     await _cycles(heuristic_slo_agent, 1)
 
     [card] = await storage.list_slo_proposals("pending")
-    assert (card.service_name, card.operation_name, card.slo_type, card.proposed_target) == (SERVICE, OPERATION, SloType.AVAILABILITY, 0.99)
+    assert (card.service_name, card.operation_name, card.slo_type, card.proposed_target) == (SERVICE, OPERATION, SloType.AVAILABILITY, 0.9995)
 
 
 async def test_an_llm_cant_get_past_a_skip_by_answering_about_something_else(heuristic_slo_agent, memory_telemetry_store, monkeypatch):

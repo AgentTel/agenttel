@@ -49,8 +49,8 @@ OPERATIONS = [
 ]
 # Whose availability 1,000 spans decide at 95% (agents/slo/sample.py): none failed of 1,000 support
 # 99.55%, at or over the standard tier's 99.5%. 1% failing could still be a 99.5% operation. 2% is
-# below it, but its target from the bound (96%) is two 0.5-point steps under the target from its
-# measured rate (97.5%), so those wait for more requests.
+# below it, but its target from the bound (92.5%) is seven 0.5-point steps under the target from its
+# measured rate (96%), so those wait for more requests.
 DECIDED = {("catalog-svc", "GET /health")}
 
 

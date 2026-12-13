@@ -403,7 +403,7 @@ async def test_an_operation_serving_with_the_sdks_baselines_proposes_from_them_a
         server_baselines=False,
     )
 
-    assert [(p["type"], p["baseline"], p["target"]) for p in analysis["proposals"]] == [("availability", 0.999, 0.9989)]
+    assert [(p["type"], p["baseline"], p["target"]) for p in analysis["proposals"]] == [("availability", 0.999, 0.998)]
     assert [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]] == [("latency", 120.0)]  # the cap: 2 x 60 ms
 
 

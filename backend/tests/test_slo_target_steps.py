@@ -1,5 +1,5 @@
 """Every availability target the SLO agent gives an operation whose target rests on a sample is on
-its usual steps, and none is above what that sample supports. A target from a baseline is as it was.
+its usual steps, and none is above what that sample supports. The agent's own from a baseline is on them too.
 
 The steps are ``heuristic_availability_target``'s: over 99%, 4 places (99.61%), under the tier's
 ceiling for a proposal; at or under 99%, a 0.5-point step (97.5%, 98%, 98.5%), never under 90%. With
@@ -13,14 +13,15 @@ onto them, ``snap_availability_target``:
 An LLM's own target stands where its words are true (``sample.stands_on_the_steps``): on the steps
 at or under the cap and the tier's ceiling, kept as it wrote it; or over a cap that is the most the
 sample supports to 0.01 points and under the ceiling, lowered to it, "the most that … support". Any
-other gives way to the heuristics' proposal: 98.71% under a cap of 99.88%, 99% over 96 failed of
-10,000 requests, which support 98.71%, where the step under that, 98.5%, isn't the most, or 99.9% on
-a background-tier sample that supports 99.35%, over the tier's 99%, where the ceiling holds the target.
+other gives way to the heuristics' proposal: 98.71% under a cap of 99.88%, 99% over 1,600 failed of
+100,000 requests, which support 98.26%, where the step under that, 98%, isn't the most, or 99.9% on
+a background-tier sample that supports 99.54%, over the tier's 99%, where the ceiling holds the target.
 
-A proposal's target from a baseline doesn't rest on a sample, and is rounded as before: to the nearest
-4 places over 99%. A recommendation's or a warning's suggested target from a shifted baseline allows 3
-times the week's average error rate, rounded down onto the same steps, between 90% and 99.99%: an
-average of 0.40% or 0.43% suggests 98.5%, never 98.8% or 98.71%.
+A proposal's target from a baseline doesn't rest on a sample: the heuristics' leaves half the budget
+at its error rate, rounded down onto the same steps, as one from a sample does at the sample's bound.
+A recommendation's or a warning's suggested target from a shifted baseline allows 3 times the week's
+average error rate, rounded down onto the same steps, between 90% and 99.99%: an average of 0.40% or
+0.43% suggests 98.5%, never 98.8% or 98.71%.
 """
 
 from __future__ import annotations
@@ -228,28 +229,29 @@ def test_no_target_the_agent_gives_is_off_the_steps_or_over_what_the_sample_supp
     assert 0.9871 not in on_cards
 
 
-# --- a target from a baseline, as it was -------------------------------------------------------------
+# --- a target from a baseline ------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("baseline", "tier", "target"), [
-    (0.0005, "critical", 0.9995),  # 99.946% to the nearest 4 places
-    (0.0043, "standard", 0.9953),  # 99.527%
-    (0.0021, "standard", 0.9977),
-    (0.0211, "standard", 0.975),  # a 97.89% baseline proposes 97.5%
+    (0.0005, "critical", 0.999),  # 1 - 2 x 0.05%: half the budget left at the normal rate
+    (0.0043, "standard", 0.9914),  # 99.14%
+    (0.0021, "standard", 0.9958),  # 99.58%
+    (0.0211, "standard", 0.955),  # a 97.89% baseline proposes 95.5%: 95.78%, rounded down to a 0.5-point step
 ])
-def test_a_target_from_a_baseline_is_rounded_as_it_was(baseline, tier, target):
-    """The steps are for a target resting on a sample: one from a baseline is rounded to the nearest 4
-    places over 99%, as before."""
+def test_a_target_from_a_baseline_leaves_half_the_budget_rounded_down(baseline, tier, target):
+    """The heuristics' target from a baseline is on the steps a sample's is, rounded down, so never
+    leaving less than half the budget at the normal rate. It was rounded to the nearest 4 places."""
     assert heuristic_availability_target(0.0, baseline, 0.0, tier)[0] == target
 
 
-def test_a_target_from_a_sample_rounds_down_where_one_from_a_baseline_rounds_to_the_nearest():
-    """0.05% failing, with a critical tier's 7.5% headroom, leaves 99.946%: as what a sample supports
-    at 95% that's 99.94%, never over it; as a baseline it's 99.95%, as before."""
-    from_a_sample, supported = heuristic_availability_target(0.0005, None, 0.0, "critical")
-    from_a_baseline, _ = heuristic_availability_target(0.0, 0.0005, 0.0, "critical")
+def test_a_target_from_a_sample_and_one_from_a_baseline_round_down_alike():
+    """0.027% failing: 99.946% leaves half the budget, 99.94% to the steps, whether the rate is what a
+    sample supports at 95% or a baseline. A baseline's was rounded to the nearest, 99.95%, which would
+    leave less than half."""
+    from_a_sample, supported = heuristic_availability_target(0.00027, None, 0.0, "critical")
+    from_a_baseline, _ = heuristic_availability_target(0.0, 0.00027, 0.0, "critical")
 
-    assert (from_a_sample, from_a_baseline) == (0.9994, 0.9995)
+    assert (from_a_sample, from_a_baseline) == (0.9994, 0.9994)
     assert from_a_sample <= supported
 
 
@@ -290,44 +292,44 @@ def test_no_suggested_target_from_a_baseline_shift_is_off_the_steps_or_over_what
         assert units == 9_999 or (units == 9_000 and allows < 9_000) or next_step > allows, baseline
 
 
-# --- 98.71% ------------------------------------------------------------------------------------------
+# --- 98.26% ------------------------------------------------------------------------------------------
 
 
-async def test_an_llms_99_over_a_sample_of_98_71_gives_way_to_the_heuristics_98_5(monkeypatch):
-    """96 failed of 10,000 standard-tier requests support 98.711%, and are below 99.5%: the sample
-    decides it. The LLM is told 98.5% is the most on the steps. Its 99% can't come down to 98.71%,
-    off the steps, nor to 98.5% as "the most that … support": the card is the heuristics' 98.5%, in
-    their words."""
+async def test_an_llms_99_over_a_sample_of_98_26_gives_way_to_the_heuristics_96_5(monkeypatch):
+    """1,600 failed of 100,000 standard-tier requests support 98.26%, and are below 99.5%: the sample
+    decides it. The LLM is told 98% is the most on the steps. Its 99% can't come down to 98.26%, off
+    the steps, nor to 98% as "the most that … support": the card is the heuristics' 96.5%, which
+    leaves half the budget at the 1.74% the sample allows, in their words."""
     llm = _answering(monkeypatch, _llm_availability(0.99))
 
-    [proposal] = _availability(await _proposals(_operation(10_000, 96)))
+    [proposal] = _availability(await _proposals(_operation(100_000, 1_600)))
 
-    assert 0.9871 <= 1 - error_rate_upper_bound(96, 10_000) < 0.9872
-    assert proposal["target"] == 0.985
+    assert 0.9826 <= 1 - error_rate_upper_bound(1_600, 100_000) < 0.9827
+    assert proposal["target"] == 0.965
     assert proposal["reasoning"].startswith(
-        "Availability SLO based on 96 failed of 10,000 requests: at 95% confidence the error rate is at most 1.29%. "
+        "Availability SLO based on 1,600 failed of 100,000 requests: at 95% confidence the error rate is at most 1.74%. "
         "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step."
     )
     assert FROM_THE_LLM not in proposal["reasoning"] and "Lowered" not in proposal["reasoning"]
     [asked] = llm.sent["operations"]
-    assert asked["sample"]["max_availability"] == 0.985
+    assert asked["sample"]["max_availability"] == 0.98
 
 
-async def test_the_heuristics_give_the_same_sample_98_5(heuristics_only):
-    [proposal] = _availability(await _proposals(_operation(10_000, 96)))
+async def test_the_heuristics_give_the_same_sample_96_5(heuristics_only):
+    [proposal] = _availability(await _proposals(_operation(100_000, 1_600)))
 
-    assert proposal["target"] == 0.985
+    assert proposal["target"] == 0.965
     assert "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step." in (
         proposal["reasoning"]
     )
 
 
 @pytest.mark.parametrize(("requests", "failed", "tier", "llm_target", "target"), [
-    (4_000, 0, "standard", 0.9871, 0.9987),  # under the cap, 99.88%, but off the steps
-    (20_000, 20, "standard", 0.9871, 0.998),
-    (10_000, 96, "standard", 0.9849, 0.985),  # under the cap, 98.5%, off the steps
-    (700, 0, "background", 0.97123, 0.99),  # 97.12% to 4 places
-    (10_000, 160, "standard", 0.99, 0.975),  # over a cap of 97.5% where 97.98% is supported
+    (4_000, 0, "standard", 0.9871, 0.9977),  # under the cap, 99.88%, but off the steps
+    (20_000, 20, "standard", 0.9871, 0.9964),
+    (100_000, 1_600, "standard", 0.9799, 0.965),  # under the cap, 98%, off the steps
+    (700, 0, "background", 0.97123, 0.985),  # 97.12% to 4 places
+    (100_000, 1_600, "standard", 0.99, 0.965),  # over a cap of 98% where 98.26% is supported
 ])
 async def test_an_llms_target_off_the_steps_gives_way_to_the_heuristics(
     monkeypatch, requests, failed, tier, llm_target, target,
@@ -343,8 +345,8 @@ async def test_an_llms_target_off_the_steps_gives_way_to_the_heuristics(
 
 @pytest.mark.parametrize(("requests", "failed", "llm_target", "target"), [
     (4_000, 0, 0.995, 0.995),
-    (10_000, 96, 0.98, 0.98),
-    (4_000, 0, 0.99355, 0.9936),  # to 4 places, as every card shows a target
+    (100_000, 1_600, 0.98, 0.98),
+    (4_000, 0, 0.99555, 0.9956),  # to 4 places, as every card shows a target
 ])
 async def test_an_llms_target_on_the_steps_is_its_own(monkeypatch, requests, failed, llm_target, target):
     _answering(monkeypatch, _llm_availability(llm_target))
@@ -361,11 +363,12 @@ async def test_an_llms_target_on_the_steps_is_its_own(monkeypatch, requests, fai
 
 @pytest.mark.parametrize(("requests", "failed", "tier", "target"), [
     (182, 0, "standard", None),  # the QA's card: held, 1 - U is 97.56%
-    (5_337, 8, "standard", 0.9961),  # by the time it was accepted: 1 - U is 99.648%
-    (1_000, 16, "standard", None),  # held: 96.5% from the bound against 98% from the measured rate
-    (10_000, 160, "standard", 0.975),  # 1 - U is 97.98%, and the measured rate's target 98%
+    (5_337, 8, "standard", 0.9929),  # by the time it was accepted: 1 - U is 99.648%
+    (1_000, 16, "standard", None),  # held: 93.5% from the bound against 96.5% from the measured rate
+    (10_000, 160, "standard", None),  # held: 95.5% from the bound against 96.5%
     (700, 0, "standard", None),  # held: a clean standard sample decides at 901
-    (700, 0, "background", 0.99),  # the background ceiling
+    (700, 0, "background", 0.985),  # 1 - U is 99.35%: 98.5% leaves half the budget at the bound
+    (1_000, 0, "background", 0.99),  # the background ceiling
 ])
 async def test_the_qas_numbers_under_the_steps(heuristics_only, requests, failed, tier, target):
     proposals = _availability(await _proposals(_operation(requests, failed, tier=tier)))
@@ -403,15 +406,15 @@ async def test_an_llms_target_on_clean_requests_comes_down_to_what_they_support(
 
 
 async def test_an_llms_999_over_the_background_ceiling_gives_way_to_the_heuristics_99(monkeypatch):
-    """0 failed of 700 background-tier requests support 99.357%, over the background tier's 99%. The
-    LLM is told 99% is the most, and its 99.9% becomes the heuristics' 99%, not 99.35%."""
+    """0 failed of 1,000 background-tier requests support 99.54%, over the background tier's 99%. The
+    LLM is told 99% is the most, and its 99.9% becomes the heuristics' 99%, not 99.54%."""
     llm = _answering(monkeypatch, _llm_availability(0.999))
 
-    [proposal] = _availability(await _proposals(_operation(700, 0, tier="background")))
+    [proposal] = _availability(await _proposals(_operation(1_000, 0, tier="background")))
 
     assert proposal["target"] == 0.99
     assert proposal["reasoning"].startswith(
-        "Availability SLO based on 0 failed of 700 requests: at 95% confidence the error rate is at most 0.65%. "
+        "Availability SLO based on 0 failed of 1,000 requests: at 95% confidence the error rate is at most 0.46%. "
         "The target allows that much, capped at the background tier maximum."
     )
     assert FROM_THE_LLM not in proposal["reasoning"] and "Lowered" not in proposal["reasoning"]
@@ -423,7 +426,7 @@ async def test_an_llms_999_over_the_background_ceiling_gives_way_to_the_heuristi
     (10_000, "background", 0.995, 0.99),  # under the 99.95% the sample supports, over the 99% ceiling
     (72_000, "standard", 0.9995, 0.999),  # under the 99.99% the sample supports, over the 99.9% ceiling
     (72_000, "standard", 1.0, 0.999),
-    (60_000, "critical", 1.0, 0.9999),  # the sample supports the ceiling itself: the ceiling holds it too
+    (100_000, "critical", 1.0, 0.9999),  # the sample supports the ceiling itself: the ceiling holds it too
 ])
 async def test_an_llms_target_over_its_tiers_ceiling_gives_way_to_the_heuristics(
     monkeypatch, requests, tier, llm_target, target,
@@ -455,7 +458,7 @@ async def test_an_llms_target_at_its_tiers_ceiling_is_its_own(monkeypatch):
 
 async def test_a_recheck_lowers_a_card_onto_a_step(heuristic_slo_agent, memory_telemetry_store):
     """A pending 99% on a first day whose requests so far, 96 failed of 10,000, support 98.71%: the
-    hourly re-check brings it to 98.5%."""
+    hourly re-check brings it to 97%, which leaves half the budget at the 1.29% they allow."""
     await seed_operation(history=False)
     await write_traffic(
         memory_telemetry_store, SERVICE, OPERATION, requests=10_000, errors=96,
@@ -473,5 +476,5 @@ async def test_a_recheck_lowers_a_card_onto_a_step(heuristic_slo_agent, memory_t
 
     stored = await storage.get_slo_proposal(card.id)
     assert stored.rechecked_at is not None
-    assert stored.proposed_target == 0.985
+    assert stored.proposed_target == 0.97
     assert "96 failed of 10,000 requests" in stored.reasoning

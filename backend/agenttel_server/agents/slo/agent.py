@@ -93,6 +93,7 @@ from agenttel_server.agents.slo.sample import (
     sample_fields,
     stands_on_the_steps,
     supported_availability,
+    tier_floor,
 )
 from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
@@ -168,11 +169,12 @@ _SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
-    """The target a recommendation or a risk warning suggests for a baseline, with proposal headroom:
-    latency 1.35x the baseline p99; availability what 3x the baseline error rate leaves, rounded down
-    onto the agent's steps (``snap_availability_target``: over 99% to 0.01 points, at or under it to a
-    0.5-point step, so 3 x 0.40% suggests 98.5%, never 98.8%) and kept within 90 % to 99.99 %
-    (anything higher is 100 %, which no target can be)."""
+    """The target a recommendation or a risk warning suggests for a baseline: latency 1.35x the
+    baseline p99; availability what 3x the baseline error rate leaves (a proposal's leaves half the
+    budget instead, 1 - 2x: ``benchmarks.half_budget_target``), rounded down onto the agent's steps
+    (``snap_availability_target``: over 99% to 0.01 points, at or under it to a 0.5-point step, so
+    3 x 0.40% suggests 98.5%, never 98.8%) and kept within 90 % to 99.99 % (anything higher is
+    100 %, which no target can be)."""
     if slo_type == "availability":
         return max(AVAILABILITY_FLOOR, snap_availability_target(1.0 - baseline * 3))
     return latency_target_ms(baseline * 1.35)
@@ -184,6 +186,32 @@ def _availability_fits(target: float, baseline: float) -> bool:
     4 places within 90 % to 99.99 %, is at least the target. A 98.75% target fits an average of
     0.40%, which leaves 98.8%, though the step a suggestion rounds down to, 98.5%, is under it."""
     return min(round(max(1.0 - baseline * 3, AVAILABILITY_FLOOR), 4), MAX_AVAILABILITY_TARGET) >= target
+
+
+def _model_floor(entry: Mapping[str, object]) -> float:
+    """The lowest availability target of a model's that stands for an operation: its tier's lowest
+    typical target (``sample.tier_floor``: 99.9% critical, 99.5% standard, 95% background), or where it's
+    lower, the target the agent suggests for the operation's error rate (``_target_for_baseline``: one
+    that allows 3 times it, rounded down onto the steps, so at least two thirds of the budget left at
+    that rate, never under 90%). The rate is the one the agent's own target rests on: the baseline's,
+    or with none the sample's 95% upper bound. A model's target under both is looser than the tier's
+    range and than any target the agent would suggest: a 50% target, or 95% on a critical-tier
+    operation, would seldom spend its budget, so no freeze would come. The agent's own target, which
+    leaves half the budget, is never under it. With no rate to read, the 90% an SLO accepts."""
+    rate = _optional_float(entry.get("baseline_error_rate"))
+    if rate is None:
+        sample = availability_sample(entry)
+        if sample is None:
+            return MIN_AVAILABILITY_TARGET
+        rate = error_rate_upper_bound(sample[1], sample[0])
+    return min(tier_floor(str(entry.get("tier", "standard"))), _target_for_baseline(SloType.AVAILABILITY.value, rate))
+
+
+def _under_the_floor(proposal: Mapping[str, object], entry: Mapping[str, object]) -> bool:
+    """Whether an availability proposal's target, to 4 places as its card shows it, is under
+    ``_model_floor``. What isn't a target (none, or over 1, for Accept to refuse) isn't."""
+    target = _optional_float(proposal.get("target"))
+    return target is not None and target <= 1.0 and round(target, 4) < _model_floor(entry)
 
 
 def _optional_float(value: object) -> float | None:
@@ -609,8 +637,9 @@ def _still_stands(
     they left the model's when its card was made: a threshold's cap and floor (``with_threshold_floor``,
     which holds every threshold, new or re-checked); an availability target's bound on a baseline
     (``sample.baseline_bound``), or on a sample its steps and what the sample supports
-    (``stands_on_the_steps``, ``supported_availability``). The re-check holds a target the model
-    proposed only while they do (``recheck.recheck_update``): where they'd change it, the data moved."""
+    (``stands_on_the_steps``, ``supported_availability``), and its floor (``_model_floor``). The
+    re-check holds a target the model proposed only while they do (``recheck.recheck_update``): where
+    they'd change it, the data moved."""
     target = proposal.proposed_target
     if proposal.slo_type == SloType.LATENCY:
         kept = with_threshold_floor(
@@ -625,6 +654,7 @@ def _still_stands(
         stands_on_the_steps({"target": target}, entry)
         and (bound is None or round(target, 4) <= bound)
         and (supported is None or target <= supported)
+        and not _under_the_floor({"target": target}, entry)
     )
 
 
@@ -1260,11 +1290,12 @@ class SloAgent(BaseAgent):
         one whose target can't stand where it rests on a sample (``sample.stands_on_the_steps``): off
         the agent's steps, over a cap that isn't the most its sample supports, or over a tier's ceiling
         that is at or under what the sample supports. One on a baseline error rate is held to the
-        tier's ceiling and the normal availability, as the heuristics' is (``sample.held_to_the_baseline``):
-        lowered to that, or the heuristics' in its place where every sentence of its reasoning is about the
-        target it had. With no heuristics' proposal for that operation there's none, and the next look is
-        the heuristics' too. What's kept of the LLM's is marked as its (``_BY_MODEL``), for
-        ``_with_agent_target``."""
+        tier's ceiling and the target that leaves half the budget at the normal error rate, as the
+        heuristics' is (``sample.held_to_the_baseline``): lowered to that, or the heuristics' in its place
+        where every sentence of its reasoning is about the target it had. One under the floor
+        (``_model_floor``) gives way to the heuristics' too. With no heuristics' proposal for that
+        operation there's none, and the next look is the heuristics' too. What's kept of the LLM's is
+        marked as its (``_BY_MODEL``), for ``_with_agent_target``."""
         entries = {(e["service"], e["operation"]): e for e in asked}
         kept: list[dict[str, object]] = []
         for proposal in proposals:
@@ -1273,7 +1304,7 @@ class SloAgent(BaseAgent):
                 kept.append({**proposal, _BY_MODEL: True})
                 continue
             held = held_to_the_baseline(proposal, entry) if stands_on_the_steps(proposal, entry) else None
-            if held is not None:
+            if held is not None and not _under_the_floor(held, entry):
                 kept.append({**held, _BY_MODEL: True})
                 continue
             logger.info(
@@ -1327,9 +1358,11 @@ class SloAgent(BaseAgent):
     ) -> list[dict[str, object]]:
         """Fallback heuristic when LLM is unavailable.
 
-        Uses dynamic headroom based on variance and adds industry comparison
-        context instead of fixed 3x headroom: for an availability target, only
-        where it rests on a baseline.
+        An availability target leaves half its error budget at the normal error
+        rate, or with no baseline at the rate its sample supports
+        (``benchmarks.half_budget_target``); a latency target uses dynamic
+        headroom based on variance. Adds industry comparison context: for an
+        availability target, only where it rests on a baseline.
         """
         proposals: list[dict[str, object]] = []
         for entry in operations:
@@ -1396,8 +1429,8 @@ class SloAgent(BaseAgent):
                 )
                 if rests_on_sample:
                     # What set the target, of the bound's availability (normal_avail): a 0.5-point step
-                    # under it, the tier's maximum, the 99% the heuristics go no lower than over 99%, or
-                    # the variance-adjusted headroom.
+                    # under it, the tier's maximum, or the half of the budget it leaves at the bound
+                    # (benchmarks.half_budget_target), which these words call headroom.
                     if normal_avail <= LOW_AVAILABILITY:
                         shaping = "with variance-adjusted headroom, rounded down to a 0.5-point step"
                     elif avail_target >= get_benchmark_for_tier(tier)["availability_target"]:
@@ -1965,9 +1998,8 @@ class SloAgent(BaseAgent):
                 except (ValueError, TypeError):
                     pass
 
-            # The target the new baseline supports, with the same headroom as a
-            # proposal: 3x the error rate, rounded down onto the agent's steps, or
-            # 1.35x the p99.
+            # The target the new baseline supports: what 3x the error rate leaves,
+            # rounded down onto the agent's steps, or 1.35x the p99.
             suggested = _target_for_baseline(slo_type, float(shift["current_avg"]))
             left: float | None = None
             if slo_type == "latency":
