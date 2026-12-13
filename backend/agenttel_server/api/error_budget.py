@@ -247,16 +247,26 @@ async def service_forecast(service: str) -> dict:
     return {"data": result, "error": None}
 
 
-# Why a service's own lines were refused: they must read as zones, 0 < orange < yellow < green < 1.
+# Why a service's own lines were refused: they must read as zones, 0 < orange < yellow < green < 1. The 422 names
+# the lines it checked after it.
 LINES_OUT_OF_ORDER = "Lines are fractions between 0 and 1, with green above yellow above orange."
 
 
-@router.put("/services/{service}/thresholds", dependencies=_operator)
+# The PUT replaces a service's lines in full: a line left out takes its default, not the line saved before.
+@router.put(
+    "/services/{service}/thresholds",
+    dependencies=_operator,
+    description=f"A line left out takes its default: green {DEFAULT_LINES.green}, yellow {DEFAULT_LINES.yellow}, "
+    f"orange {DEFAULT_LINES.orange}.",
+)
 async def update_zone_thresholds(service: str, body: ThresholdUpdate) -> dict:
     # In order, so the at-risk line of every line set saved here is its yellow line (ZoneLines.at_risk_line).
     # A comparison with NaN is false, so NaN is refused too.
     if not 0 < body.orange < body.yellow < body.green < 1:
-        raise HTTPException(422, LINES_OUT_OF_ORDER)
+        # The lines as checked, a line left out at its default, each as Python writes a float: 0.25, 0.1
+        raise HTTPException(
+            422, f"{LINES_OUT_OF_ORDER} Got green {body.green}, yellow {body.yellow}, orange {body.orange}."
+        )
     agent = agent_registry.get_agent("error-budget-agent")
     if not agent:
         raise HTTPException(404, "Error Budget agent not found")

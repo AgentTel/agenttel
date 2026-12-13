@@ -193,43 +193,92 @@ async def test_a_yellow_line_saved_over_the_green_one_turns_it_at_risk_where_the
 ORDER_DETAIL = "Lines are fractions between 0 and 1, with green above yellow above orange."
 GOOD_LINES = {"green": 0.6, "yellow": 0.4, "orange": 0.2}
 
+# Each with the lines the 422 names as checked: as Python writes them, a line left out at its default
 OUT_OF_ORDER = {
     # Every order of 10%, 25% and 50% but the one that is in order
-    "yellow over green": {"green": 0.25, "yellow": 0.5, "orange": 0.1},
-    "orange over yellow": {"green": 0.5, "yellow": 0.1, "orange": 0.25},
-    "orange over green": {"green": 0.25, "yellow": 0.1, "orange": 0.5},
-    "orange over both, yellow over green": {"green": 0.1, "yellow": 0.25, "orange": 0.5},
-    "yellow over both, orange over green": {"green": 0.1, "yellow": 0.5, "orange": 0.25},
+    "yellow over green": ({"green": 0.25, "yellow": 0.5, "orange": 0.1}, "green 0.25, yellow 0.5, orange 0.1"),
+    "orange over yellow": ({"green": 0.5, "yellow": 0.1, "orange": 0.25}, "green 0.5, yellow 0.1, orange 0.25"),
+    "orange over green": ({"green": 0.25, "yellow": 0.1, "orange": 0.5}, "green 0.25, yellow 0.1, orange 0.5"),
+    "orange over both, yellow over green": ({"green": 0.1, "yellow": 0.25, "orange": 0.5}, "green 0.1, yellow 0.25, orange 0.5"),
+    "yellow over both, orange over green": ({"green": 0.1, "yellow": 0.5, "orange": 0.25}, "green 0.1, yellow 0.5, orange 0.25"),
     # Equal lines
-    "green and yellow equal": {"green": 0.4, "yellow": 0.4, "orange": 0.1},
-    "yellow and orange equal": {"green": 0.5, "yellow": 0.2, "orange": 0.2},
-    "all three equal": {"green": 0.3, "yellow": 0.3, "orange": 0.3},
+    "green and yellow equal": ({"green": 0.4, "yellow": 0.4, "orange": 0.1}, "green 0.4, yellow 0.4, orange 0.1"),
+    "yellow and orange equal": ({"green": 0.5, "yellow": 0.2, "orange": 0.2}, "green 0.5, yellow 0.2, orange 0.2"),
+    "all three equal": ({"green": 0.3, "yellow": 0.3, "orange": 0.3}, "green 0.3, yellow 0.3, orange 0.3"),
     # 0 and 1
-    "orange at 0": {"green": 0.5, "yellow": 0.25, "orange": 0.0},
-    "green at 1": {"green": 1.0, "yellow": 0.25, "orange": 0.1},
+    "orange at 0": ({"green": 0.5, "yellow": 0.25, "orange": 0.0}, "green 0.5, yellow 0.25, orange 0.0"),
+    "green at 1": ({"green": 1.0, "yellow": 0.25, "orange": 0.1}, "green 1.0, yellow 0.25, orange 0.1"),
     # Outside 0 to 1
-    "orange under 0": {"green": 0.5, "yellow": 0.25, "orange": -0.1},
-    "green over 1": {"green": 1.5, "yellow": 0.25, "orange": 0.1},
-    "percents, not fractions": {"green": 50, "yellow": 25, "orange": 10},
-    "not a number": {"green": "nan", "yellow": 0.25, "orange": 0.1},
-    "infinite": {"green": "inf", "yellow": 0.25, "orange": 0.1},
-    # A line left out is the default's: 50% green under a 60% yellow
-    "only yellow, over the default green": {"yellow": 0.6},
+    "orange under 0": ({"green": 0.5, "yellow": 0.25, "orange": -0.1}, "green 0.5, yellow 0.25, orange -0.1"),
+    "green over 1": ({"green": 1.5, "yellow": 0.25, "orange": 0.1}, "green 1.5, yellow 0.25, orange 0.1"),
+    "percents, not fractions": ({"green": 50, "yellow": 25, "orange": 10}, "green 50.0, yellow 25.0, orange 10.0"),
+    "not a number": ({"green": "nan", "yellow": 0.25, "orange": 0.1}, "green nan, yellow 0.25, orange 0.1"),
+    "infinite": ({"green": "inf", "yellow": 0.25, "orange": 0.1}, "green inf, yellow 0.25, orange 0.1"),
+    # A line left out takes its default: 50% green under a 60% yellow, 10% orange
+    "only yellow, over the default green": ({"yellow": 0.6}, "green 0.5, yellow 0.6, orange 0.1"),
+    # The default yellow and orange over a 20% green
+    "only green, under the default yellow": ({"green": 0.2}, "green 0.2, yellow 0.25, orange 0.1"),
+    # The default yellow under a 30% orange
+    "green and orange, orange over the default yellow": ({"green": 0.6, "orange": 0.3}, "green 0.6, yellow 0.25, orange 0.3"),
 }
 
 
-@pytest.mark.parametrize("lines", OUT_OF_ORDER.values(), ids=OUT_OF_ORDER.keys())
-async def test_lines_out_of_order_are_a_422_and_nothing_is_saved(client, eb_agent, lines):
+@pytest.mark.parametrize(("lines", "checked"), OUT_OF_ORDER.values(), ids=OUT_OF_ORDER.keys())
+async def test_lines_out_of_order_are_a_422_naming_the_lines_it_checked_and_nothing_is_saved(client, eb_agent, lines, checked):
     service = f"svc-{uuid.uuid4().hex[:8]}"
     await eb_agent.memory.set(f"zone_thresholds_{service}", GOOD_LINES)
 
     resp = await client.put(f"/api/error-budget/services/{service}/thresholds", json=lines)
 
     assert resp.status_code == 422, resp.text
-    assert resp.json()["detail"] == ORDER_DETAIL
+    assert resp.json()["detail"] == f"{ORDER_DETAIL} Got {checked}."
     assert eb_agent.memory.get(f"zone_thresholds_{service}") == GOOD_LINES
     assert await storage.load_agent_memory_prefix(AGENT, get_tenant_id(), f"zone_thresholds_{service}") == {
         f"zone_thresholds_{service}": GOOD_LINES,
+    }
+
+
+async def test_the_422_says_what_lines_must_be_and_names_the_lines_it_checked_a_line_left_out_at_its_default(client, eb_agent):
+    resp = await client.put(f"/api/error-budget/services/svc-{uuid.uuid4().hex[:8]}/thresholds", json={"yellow": 0.6})
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == (
+        "Lines are fractions between 0 and 1, with green above yellow above orange. Got green 0.5, yellow 0.6, orange 0.1."
+    )
+
+
+# Values that aren't numbers keep FastAPI's own 422: its list of what failed, each naming the field
+NOT_NUMBERS = {
+    "a word": ({"green": "half", "yellow": 0.25, "orange": 0.1}, "green"),
+    "null": ({"green": 0.5, "yellow": None, "orange": 0.1}, "yellow"),
+    "a list": ({"green": 0.5, "yellow": 0.25, "orange": [0.1]}, "orange"),
+}
+
+
+@pytest.mark.parametrize(("lines", "field"), NOT_NUMBERS.values(), ids=NOT_NUMBERS.keys())
+async def test_values_that_arent_numbers_keep_fastapis_own_422_and_nothing_is_saved(client, eb_agent, lines, field):
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await eb_agent.memory.set(f"zone_thresholds_{service}", GOOD_LINES)
+
+    resp = await client.put(f"/api/error-budget/services/{service}/thresholds", json=lines)
+
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert isinstance(detail, list)
+    assert [e["loc"] for e in detail] == [["body", field]]
+    assert ORDER_DETAIL not in resp.text
+    assert eb_agent.memory.get(f"zone_thresholds_{service}") == GOOD_LINES
+
+
+async def test_the_routes_description_says_a_line_left_out_takes_its_default(client):
+    schema = (await client.get("/openapi.json")).json()
+    put = schema["paths"]["/api/error-budget/services/{service}/thresholds"]["put"]
+
+    assert put["description"] == "A line left out takes its default: green 0.5, yellow 0.25, orange 0.1."
+    # The defaults it names are the ones a line left out takes
+    body = put["requestBody"]["content"]["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
+    assert {k: v["default"] for k, v in schema["components"]["schemas"][body]["properties"].items()} == {
+        "green": 0.5, "yellow": 0.25, "orange": 0.1,
     }
 
 
