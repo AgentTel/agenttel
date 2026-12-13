@@ -177,10 +177,11 @@ that your instrumentation records. To keep those out, remove or mask them before
 AgentTel, for example with the OpenTelemetry Collector's attributes or redaction processor:
 [handling sensitive data](https://opentelemetry.io/docs/security/handling-sensitive-data/).
 
-On a fresh install on a Mac with Docker Desktop, the stack used about 750 MiB of memory 10 minutes
-after the demo traffic stopped, which had run for 50 minutes. That's the sum of `docker stats` for
-every running service except the backup service. With the demo traffic running, the whole stack used
-about 870 MiB 2 minutes after it was healthy and about 730 MiB 8 minutes later.
+On a fresh install on a Mac with Docker Desktop, with the demo traffic running, the stack used about
+770 MiB of memory 2 minutes after it was healthy, about 870 MiB 8 minutes later and about 1.1 GiB
+after 50 minutes. Ten minutes after the traffic stopped it still used about 1.1 GiB, about 600 MiB of
+it ClickHouse. With the app open in a browser and an app sending its own spans, it used about 1.7 GiB.
+Each figure is the sum of `docker stats` for every running service except the backup service.
 
 ## Back up, restore, upgrade
 
