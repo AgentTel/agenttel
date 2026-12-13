@@ -99,9 +99,10 @@ function OpenSpanPanel({
     if (headingFocus) takesFocus(heading.current, true, { preventScroll: true })
   }, [headingFocus])
 
-  // Its X, or Escape with focus in it: focus back on the span's row, with the ring after a key's close and none after
-  // a pointer's (focusBack, as the drill-down's), then closed. Escape with focus elsewhere on the page only closes it.
-  // A pointer's close doesn't scroll the page to the row: mouse use is as it was, the page staying where it was read
+  // Escape closes the span panel wherever focus is. Focus goes back to the span's row only when it was inside the
+  // panel; otherwise it stays where it was. A click on the panel's X puts focus on the span's row, with no ring and no
+  // scroll: mouse use is as it was, the page staying where it was read. A key's close, Escape or Enter or Space on the
+  // X, gives the row its ring (focusBack, as the drill-down's)
   const dismiss = (by: ClosedBy, fromPanel: boolean) => {
     if (fromPanel) {
       const back = returnFocus?.() ?? null
