@@ -30,6 +30,7 @@ from agenttel_server.api.schemas import (
     SloRemovedEnvelope,
     SloSeriesEnvelope,
 )
+from agenttel_server.api.telemetry_errors import STORE_NOT_ANSWERING
 from agenttel_server.api.time_range import requested_range
 from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.auth.models import UserResponse
@@ -451,7 +452,7 @@ def _preview_of(slo: SloDefinition, status: SloStatus) -> SloPreview:
     responses={
         404: {"description": "No SLO with that `slo_id`"},
         422: {"description": "The definition is out of range, or the read too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def preview_slo(body: SloPreviewRequest) -> dict:
@@ -459,7 +460,7 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
     try:
         status = (await measure_slos(get_tenant_id(), [slo])).get(slo.id)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     if status is None:  # logged by measure_slos: the store answered, but this SLO couldn't be read
         raise HTTPException(status_code=503, detail="This SLO couldn't be measured just now")
     return {"data": _preview_of(slo, status).model_dump(), "error": None}
@@ -1017,7 +1018,7 @@ async def list_proposals(
     "can't answer, 422 when it refuses the read as too costly.",
     responses={
         422: {"description": "The range is bad, or too costly for the telemetry store"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_range)) -> dict:
@@ -1027,7 +1028,7 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     try:
         series = await chart_series(get_tenant_id(), slo, time_range)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": series.model_dump(by_alias=True), "error": None}
 
 
@@ -1052,7 +1053,7 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     "it can't answer.",
     responses={
         422: {"description": "The SLO's saved window_days can't be read, or the read is too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_budget_history(slo_id: str) -> dict:
@@ -1063,7 +1064,7 @@ async def get_slo_budget_history(slo_id: str) -> dict:
     try:
         history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": history.model_dump(), "error": None}
 
 
@@ -1115,7 +1116,7 @@ def _check_readable_window(slo: SloDefinition) -> None:
         404: {"description": "No such SLO"},
         422: {"description": "A pin no chart sent, a chart out of date, or a read too costly for the telemetry store"},
         429: {"description": "A bucket still filling, with the tenant's reads of stored traces all taken; try again after Retry-After"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_breakdown(
@@ -1172,7 +1173,7 @@ async def get_slo_breakdown(
         404: {"description": "No such SLO"},
         422: {"description": "A pin no chart sent, a page or operation the list doesn't have, or a read too costly"},
         429: {"description": "Too many reads of stored traces at once for this tenant; try again after Retry-After"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_bad_requests(
@@ -1232,7 +1233,7 @@ async def get_slo_bad_requests(
     responses={
         404: {"description": "No such SLO"},
         422: {"description": "A point the history doesn't have, a history out of date, or a read too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_slo_budget_step(
@@ -1316,7 +1317,7 @@ async def get_status_history(
         sli_data, step, resolution, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
         held_from = await covered_from(start, now)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
 
     result = compute_status_history(slo, sli_data, start, end, step, held_from, as_of=now, resolution=resolution)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}

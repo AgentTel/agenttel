@@ -9,12 +9,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from agenttel_server.api.schemas import ReportEnvelope
+from agenttel_server.api.telemetry_errors import STORE_NOT_ANSWERING
 from agenttel_server.api.time_range import requested_range_7d
 from agenttel_server.platform.report import build_report
-from agenttel_server.platform.telemetry_store import (
-    TelemetryQueryLimitError,
-    TelemetryStoreUnavailableError,
-)
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 from agenttel_server.platform.time_range import TimeRange
 
 router = APIRouter()
@@ -38,11 +36,11 @@ router = APIRouter()
     "no_data), then met, each group by service, then operation; `services` by status, worst "
     "first, then name. A read writes nothing. 503 when the telemetry store can't answer.",
     response_model=ReportEnvelope,
-    responses={503: {"description": "Telemetry store unavailable"}},
+    responses={503: {"description": STORE_NOT_ANSWERING}},
 )
 async def get_report(time_range: TimeRange = Depends(requested_range_7d)) -> dict:
     try:
         report = await build_report(time_range)
-    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+    except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": report.model_dump(by_alias=True), "error": None}
