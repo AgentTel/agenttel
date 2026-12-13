@@ -733,11 +733,17 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         shown = {str(s["service"]) for s in filtered_summaries}
         frozen = set(active_freezes) if isinstance(active_freezes, list) else set()
         # With what its reasoning opens, word for word: the budget left and deploy advice as its notices give
-        # them, for the LLM to copy rather than work out or round.
+        # them, for the LLM to copy rather than work out or round. A service in green whose burn a deploy looks
+        # like the cause of is warned about it (_deploy_warnings), so its opening gives no advice, as that warning's
+        # doesn't.
+        warned = {
+            str(c.get("deploy_service", "")) for c in deploy_correlations if isinstance(c, dict) and c.get("is_likely_cause")
+        }
         openings = {
             str(a["service"]): reasoning_opening(
                 str(a["service"]), float(a["min_budget_remaining"]), str(a["zone"]),
                 frozen=a["service"] in frozen, lifts=bool(a["can_lift_freeze"]), span=_span_of(a),
+                deploy_warning=a["service"] in warned,
             )
             for a in heuristic_result["service_assessments"] if a["service"] in shown
         }
@@ -1257,10 +1263,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             deploy_budget_remaining = float(assessment.get("min_budget_remaining", 1.0))
             deploy_zone = str(assessment.get("zone", "green"))
             # Every freeze, lift and warning reason ends with its zone's advice. A deploy's warning opens as the others
-            # do, with its budget and that advice, then says what the deploy did to the burn
+            # do, with its budget and that advice, then says what the deploy did to the burn. In green it gives none:
+            # "safe to deploy" beside "Consider rolling back" contradicts itself
             opening = reasoning_opening(
                 deploy_svc, deploy_budget_remaining, deploy_zone, frozen=deploy_svc in active_freezes, lifts=False,
-                span=_span_of(assessment),
+                span=_span_of(assessment), deploy_warning=True,
             )
             actions.append(AgentAction(
                 id=str(ULID()),

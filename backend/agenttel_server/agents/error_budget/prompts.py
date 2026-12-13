@@ -46,7 +46,9 @@ person reads it: never by its colour.
 | red     | < 10%           | hold deploys (a freeze)        |
 
 A frozen service's advice is to hold deploys, whatever its zone, until its \
-freeze lifts.
+freeze lifts. A service whose budget is safe to deploy on, but whose burn a \
+deploy looks like the cause of, gets no deploy advice: its `opening` gives \
+none, since advice to deploy beside a rollback contradicts itself.
 
 ## Key Principles
 1. **Budget is the currency of innovation.** Teams with healthy budgets \

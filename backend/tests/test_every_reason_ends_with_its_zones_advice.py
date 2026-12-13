@@ -5,6 +5,12 @@ deploy headline, so a lift into green reads as that headline does:
 
 The other zones keep theirs ("deploy with care", "deploy fixes only", "hold deploys"), and a frozen service's
 advice is to hold deploys until its freeze lifts.
+
+A warning about a deploy in green gives none, in its reason, its notice or an LLM's opening: "safe to deploy" beside
+"Consider rolling back" contradicts itself.
+
+    checkout's budget is down to 80.0% left (measured over 1.1 of 30 days). Deploy correlation: ...
+    Its budget is down to 80.0% left. Consider rolling back checkout v1.2.3.
 """
 
 from __future__ import annotations
@@ -132,15 +138,44 @@ async def test_every_freeze_lift_and_warning_reason_with_no_llm_ends_its_budget_
 @pytest.mark.parametrize(("span", "measured"), [
     ("1.1 of 30 days", " (measured over 1.1 of 30 days)"), (None, ""),
 ], ids=["1.1 of 30 days", "the whole window"])
-def test_a_warning_in_green_ends_its_budget_with_greens_advice(span, measured):
+def test_a_warning_about_a_deploy_in_green_gives_no_advice_in_its_notice(span, measured):
     params = {
         "service": SERVICE, "zone": "green", "budget_remaining": 0.8, "recommendation": "Consider rolling back checkout v1.2.3",
+        "deploy_correlation": {"deploy_service": SERVICE, "deploy_version": "1.2.3"},
         **({"budget_span": span} if span else {}),
     }
 
     assert warning_notice(params, frozen=False) == (
         "Budget warning on checkout",
-        f"Its budget is down to 80.0% left{measured}: safe to deploy. Consider rolling back checkout v1.2.3.",
+        f"Its budget is down to 80.0% left{measured}. Consider rolling back checkout v1.2.3.",
+    )
+
+
+@pytest.mark.parametrize(("zone", "left", "frozen", "body"), [
+    ("yellow", 0.4, False, "Its budget is down to 40.0% left: deploy with care. Consider rolling back checkout v1.2.3."),
+    ("orange", 0.166, False, "Its budget is down to 16.6% left: deploy fixes only. Consider rolling back checkout v1.2.3."),
+    ("red", 0.042, False, "Its budget is down to 4.2% left: hold deploys. Consider rolling back checkout v1.2.3."),
+    ("green", 0.8, True, "Its budget is down to 80.0% left: hold deploys. Consider rolling back checkout v1.2.3."),
+], ids=["yellow", "orange", "red", "frozen"])
+def test_a_warning_about_a_deploy_in_any_other_zone_keeps_its_advice(zone, left, frozen, body):
+    params = {
+        "service": SERVICE, "zone": zone, "budget_remaining": left, "recommendation": "Consider rolling back checkout v1.2.3",
+        "deploy_correlation": {"deploy_service": SERVICE, "deploy_version": "1.2.3"},
+    }
+
+    assert warning_notice(params, frozen=frozen)[1] == body
+
+
+def test_an_opening_about_a_deploy_in_green_gives_no_advice():
+    assert reasoning_opening(SERVICE, 0.8, "green", frozen=False, lifts=False, span="1.1 of 30 days", deploy_warning=True) == (
+        "checkout's budget is down to 80.0% left (measured over 1.1 of 30 days)."
+    )
+    # Frozen, its advice is to hold deploys; in another zone it keeps that zone's
+    assert reasoning_opening(SERVICE, 0.8, "green", frozen=True, lifts=False, deploy_warning=True) == (
+        "checkout's budget is down to 80.0% left: hold deploys."
+    )
+    assert reasoning_opening(SERVICE, 0.4, "yellow", frozen=False, lifts=False, deploy_warning=True) == (
+        "checkout's budget is down to 40.0% left: deploy with care."
     )
 
 
@@ -155,7 +190,7 @@ DEPLOY_CORRELATION = {
 ], ids=["1.1 of 30 days", "the whole window"])
 @pytest.mark.parametrize("assessed", [False, True], ids=["no assessments", "beside its assessment"])
 @pytest.mark.parametrize(("zone", "left", "frozen", "opening"), [
-    ("green", 0.8, False, "checkout's budget is down to 80.0% left{measured}: safe to deploy."),
+    ("green", 0.8, False, "checkout's budget is down to 80.0% left{measured}."),
     ("yellow", 0.4, False, "checkout's budget is down to 40.0% left{measured}: deploy with care."),
     ("orange", 0.166, False, "checkout's budget is down to 16.6% left{measured}: deploy fixes only."),
     ("red", 0.042, False, "checkout's budget is down to 4.2% left{measured}: hold deploys."),
@@ -164,7 +199,8 @@ DEPLOY_CORRELATION = {
 async def test_a_deploys_warning_reason_ends_its_budget_with_its_zones_advice(
     zone, left, frozen, opening, assessed, span, measured, budget_agent, memory_telemetry_store,
 ):
-    """A warning about a deploy opens with its budget and its zone's advice, then what the deploy did to the burn."""
+    """A warning about a deploy opens with its budget and its zone's advice, then what the deploy did to the burn. In
+    green it gives no advice."""
     budget = {"zone": zone, "budget_remaining": left, **({"budget_span": span} if span else {})}
     assessment = {
         "service": SERVICE, "zone": zone, "min_budget_remaining": left, "needs_freeze": False, "can_lift_freeze": False,
@@ -182,3 +218,39 @@ async def test_a_deploys_warning_reason_ends_its_budget_with_its_zones_advice(
     assert warning.params["reasoning"] == (
         f"{opening.format(measured=measured)} Deploy correlation: burn rate went from 0.5000 to 4.0000 after deploy"
     )
+
+
+class _Watching:
+    """A provider that keeps what the agent shows it, and fails, so the heuristics' answer stands."""
+
+    def __init__(self) -> None:
+        self.shown: list[dict] = []
+
+    async def analyze(self, system_prompt, data, question, max_tokens=2048):
+        self.shown.append(data)
+        raise RuntimeError("no LLM in this test")
+
+
+@pytest.mark.parametrize(("history", "_span", "measured"), SPANS)
+@pytest.mark.parametrize(("likely", "opening"), [
+    (True, "checkout's budget is down to 80.0% left{measured}."),
+    (False, "checkout's budget is down to 80.0% left{measured}: safe to deploy."),
+], ids=["a deploy looks like the cause", "no deploy looks like the cause"])
+async def test_an_llm_is_given_no_advice_for_a_service_in_green_warned_about_a_deploy(
+    likely, opening, history, _span, measured, budget_agent, memory_telemetry_store, monkeypatch,
+):
+    watching = _Watching()
+    monkeypatch.setattr(budget_agent_module, "get_provider_for_scope", lambda *_a, **_k: watching)
+    monkeypatch.setattr(
+        budget_agent_module, "correlate_burn_with_deploys",
+        lambda _history, _deploys: [{**DEPLOY_CORRELATION, "is_likely_cause": likely}],
+    )
+    await _measured(await _slo(), 0.8, 0.5, history)
+    observations = await budget_agent.observe()
+    observations["deploy_events"] = [{"service": SERVICE, "version": "1.2.3"}]
+    observations["burn_history"] = {SERVICE: [{"burn_rate": 4.0}]}
+
+    await budget_agent.reason(observations)
+
+    [shown] = watching.shown
+    assert shown["budget_decisions"][SERVICE]["opening"] == opening.format(measured=measured)
