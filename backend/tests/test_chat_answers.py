@@ -67,9 +67,9 @@ NO_TELEMETRY = (
 NOTHING = "Nothing needs you right now."
 NONE_BURNING = "No SLO burns above 1×, the sustainable rate, over the last 1 h."
 NO_BUDGETS = "No budgets yet. Accept an SLO proposal to start one."
+
+
 # The Error Budget agent's page's verdict while budgets warm up, and when none can set a zone, as sentences
-
-
 def warming_up(services: str, starts: str) -> str:
     return (
         f"Budgets warming up for {services}: no deploy advice yet. "
@@ -654,6 +654,19 @@ async def test_warming_up_goes_by_the_earliest_end_among_the_services_named(ask,
     # One with no time beside one with a time: the time goes
     await _warming("ledger", None)
     assert await ask("Is it safe to deploy ledger and storefront?") == warming_up("ledger and storefront", "in about 4 hours")
+
+
+async def test_warming_up_goes_only_by_the_ends_of_measured_budgets(ask, all_agents):
+    await _warming("checkout", _from_now(hours=4, minutes=30))
+    # checkout's second SLO has no measured budget: its end has no say
+    slo = await save_slo(SloType.AVAILABILITY, 0.999, "checkout", "GET /orders")
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=0.9, burn_rate=0.5, has_data=False, warming_up=True,
+        warming_up_until=_from_now(minutes=10),
+    ))
+    await _budget("search", 0.2, has_data=False)
+
+    assert await ask("Is it safe to deploy checkout and search?") == warming_up("checkout", "in about 5 hours")
 
 
 async def test_the_services_are_listed_as_the_question_names_them_past_three_as_more(ask, all_agents):
