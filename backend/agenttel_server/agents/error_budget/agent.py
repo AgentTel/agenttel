@@ -97,6 +97,7 @@ from agenttel_server.platform.slo.windows import (
     coverage_span,
     measured_over,
     measured_over_field,
+    measured_over_inside,
 )
 from agenttel_server.platform.slo.zones import (
     DEFAULT_LINES,
@@ -2162,12 +2163,14 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     self._classify_zone(budget.budget_remaining, service=slo.service_name if slo else None)
                     if budget.drives_zones else None
                 )
+                # Beside its budget left, the span that covers when it's less than the window (left out over the whole)
+                span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at) if slo and budget.has_data else None
                 return {
                     "status": "ok",
                     "slo_id": slo_id,
                     "slo_name": slo.name if slo else slo_id,
                     "zone": zone,
-                    "budget": budget.model_dump(),
+                    "budget": {**budget.model_dump(), **measured_over_field(span)},
                 }
             return {"status": "not_found", "error": f"No budget for SLO {slo_id}"}
 
@@ -2187,6 +2190,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "target": slo.target,
                         "statement": slo.statement,
                         "budget_remaining": b.budget_remaining if b.has_data else None,
+                        # The span that budget covers, when it's less than the window: with no data, no figure to cover
+                        **measured_over_field(
+                            coverage_span(b.covered_from, slo.window_days, b.computed_at) if b.has_data else None,
+                        ),
                         "burn_rate": b.burn_rate,
                         "firing_alert": b.firing_alert,
                         "has_data": b.has_data,
@@ -2282,26 +2289,29 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         )
         forecast_summary = str(fc.get("summary", ""))
 
+        # The budget left says the span it covers when that's less than its window: inside the brackets it
+        # already sits in, after a comma, else after the figure
+        measured = measured_over(sb.budget_span)
         if zone == "red":
             reason = (
-                f"Budget critically low ({min_remaining * 100:.1f}% remaining){measured_over(sb.budget_span)} "
+                f"Budget critically low ({min_remaining * 100:.1f}% remaining{measured_over_inside(sb.budget_span)}) "
                 f"-- deployment freeze pending. {forecast_summary}"
             )
         elif zone == "orange":
             reason = (
-                f"Budget at {min_remaining * 100:.1f}% -- "
+                f"Budget at {min_remaining * 100:.1f}%{measured} -- "
                 f"bug fixes only, approval required. {forecast_summary}"
             )
         elif zone == "yellow":
             reason = (
-                f"Budget at {min_remaining * 100:.1f}% -- "
+                f"Budget at {min_remaining * 100:.1f}%{measured} -- "
                 f"deploy with approval. {forecast_summary}"
             )
         elif fc.get("is_critical"):
-            reason = f"Budget at {min_remaining * 100:.1f}%. {forecast_summary}"
+            reason = f"Budget at {min_remaining * 100:.1f}%{measured}. {forecast_summary}"
         else:
             reason = (
-                f"Budget healthy at {min_remaining * 100:.1f}% -- "
+                f"Budget healthy at {min_remaining * 100:.1f}%{measured} -- "
                 f"deploy freely"
             )
 
@@ -2336,6 +2346,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "slo_id": slo.id,
                     "slo_name": slo.name,
                     "budget_remaining": b.budget_remaining,
+                    # Its own span, when it's less than its window: with no data, no figure to cover
+                    **measured_over_field(spans[slo.id] if b.has_data else None),
                     "burn_rate": b.burn_rate,
                     "has_data": b.has_data,
                     "low_traffic": b.low_traffic,

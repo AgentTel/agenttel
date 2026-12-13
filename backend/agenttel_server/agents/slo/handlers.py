@@ -32,6 +32,7 @@ from agenttel_server.platform.slo.windows import (
     format_burn,
     format_window,
     measured_over,
+    measured_over_field,
 )
 from agenttel_server.ws.events import event_bus
 
@@ -530,6 +531,8 @@ async def execute_burn_rate_alert(
                 "operation": entry.get("operation", ""),
                 "burn_rate": entry.get("burn_rate", 0),
                 "budget_remaining": entry.get("budget_remaining", 0),
+                # The span that budget covers, when it's less than the SLO's window (left out over the whole)
+                **measured_over_field(entry["budget_span"] if isinstance(entry.get("budget_span"), str) else None),
                 "severity": entry.get("severity", severity),
                 "alert_window": entry.get("alert_window", {}),
             },

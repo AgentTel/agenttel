@@ -36,7 +36,7 @@ class ErrorBudgetStatusInput(BaseModel):
     slo_id: str = Field(default="")
 
 
-class ErrorBudgetEntry(BaseModel):
+class ErrorBudgetEntry(MeasuredOver):
     slo_id: str = ""
     slo_name: str = ""
     slo_type: str = ""
@@ -81,7 +81,7 @@ class ErrorBudgetStatusOutput(BaseModel):
             zone_label = zone_labels.get(b.zone, b.zone) or "not setting a zone"
             evidence.append(
                 f"Error budget for {b.slo_name}: {zone_label}, "
-                f"{b.budget_remaining:.0%} remaining, "
+                f"{b.budget_remaining:.0%} remaining{measured_over(b.measured_over)}, "
                 + (
                     f"consuming budget {burn_words(b.burn_rate)} faster than sustainable"
                     if b.burn_rate is not None else burn_words(None, served_none=b.served_none_last_hour)
@@ -192,9 +192,12 @@ class DeploySafetyOutput(MeasuredOver):
             )
             summary_text = f"Deploy is safe for {self.service}."
         else:
+            # One answer gives the span once, after its first budget figure: the reason's, when it gives one
+            said = bool(self.measured_over) and f"measured over {self.measured_over}" in self.reason
             left = (
                 "" if self.budget_remaining is None
-                else f" Error budget has {self.budget_remaining:.0%} remaining{measured_over(self.measured_over)}."
+                else f" Error budget has {self.budget_remaining:.0%} remaining"
+                f"{'' if said else measured_over(self.measured_over)}."
             )
             evidence_text = f"Deploy is blocked for {self.service} because {self.reason}.{left}"
             summary_text = f"Deploy is blocked for {self.service}: {self.reason}"

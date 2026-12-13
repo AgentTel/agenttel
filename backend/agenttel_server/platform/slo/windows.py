@@ -176,6 +176,16 @@ def measured_over(span: str | None) -> str:
     return MEASURED_OVER.format(span=span) if span else ""
 
 
+# The same span when the budget figure already sits in brackets: it goes inside them, after a comma.
+MEASURED_OVER_INSIDE = ", measured over {span}"
+
+
+def measured_over_inside(span: str | None) -> str:
+    """The words a budget left already in brackets is followed by inside them: ", measured over 1.1 of 30 days"
+    for "(4.2% remaining, measured over 1.1 of 30 days)"; "" over the whole window, or with no span."""
+    return MEASURED_OVER_INSIDE.format(span=span) if span else ""
+
+
 def measured_over_field(span: str | None) -> dict[str, object]:
     """That span in data a tool or the model reads rather than words: ``{"measured_over": "1.1 of 30 days"}``,
     beside the budget left it's of; nothing over the whole window, so the field is left out."""

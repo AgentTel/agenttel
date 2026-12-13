@@ -41,7 +41,13 @@ from agenttel_server.platform.slo.definition import (
     with_definition,
 )
 from agenttel_server.platform.slo.status import burn_severity
-from agenttel_server.platform.slo.windows import burn_or_none, burn_words, measured_over
+from agenttel_server.platform.slo.windows import (
+    burn_or_none,
+    burn_words,
+    coverage_span,
+    measured_over,
+    measured_over_inside,
+)
 
 # ---------------------------------------------------------------------------
 # Tool 1: get_budget_status
@@ -286,7 +292,7 @@ class SLOComplianceServiceBreakdown(BaseModel):
     trend: str = "stable"
 
 
-class SLOComplianceRisk(BaseModel):
+class SLOComplianceRisk(MeasuredOver):
     slo_id: str = ""
     slo_name: str = ""
     service: str = ""
@@ -499,6 +505,8 @@ async def _tool_get_slo_compliance(
                 operation=slo.operation_name or "",
                 burn_rate=b.burn_rate or 0.0,
                 budget_remaining=b.budget_remaining,
+                # The span that budget covers, when it's less than its window
+                measured_over=coverage_span(b.covered_from, slo.window_days, b.computed_at),
             ))
         by_service.setdefault(slo.service_name, []).append({
             "slo_id": slo.id,
@@ -847,7 +855,7 @@ class ForecastBreachOutput(BaseModel):
                 time_str = f"{f.hours_to_breach:.1f}h" if f.hours_to_breach > 1 else f"{f.hours_to_breach * 60:.0f}min"
                 evidence.append(
                     f"SLO forecast: {f.slo_name} will breach in {time_str} "
-                    f"(burn rate {f.burn_rate:.1f}x, {f.budget_remaining_pct:.1f}% budget left){measured_over(f.measured_over)}"
+                    f"(burn rate {f.burn_rate:.1f}x, {f.budget_remaining_pct:.1f}% budget left{measured_over_inside(f.measured_over)})"
                 )
                 if f.risk_level in ("critical", "breached"):
                     critical_count += 1

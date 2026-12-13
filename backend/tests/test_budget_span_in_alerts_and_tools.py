@@ -206,7 +206,8 @@ async def test_the_breach_forecast_says_what_each_budget_covers(history, span, m
     assert forecast.measured_over == span
     assert ("measured_over" in output.model_dump()["forecasts"][0]) is (span is not None)
     [line] = output.to_synthesis().evidence
-    assert line == f"SLO forecast: {slo.name} will breach in 30.0h (burn rate 2.0x, 17.7% budget left){measured}"
+    inside = f", measured over {span}" if span else ""
+    assert line == f"SLO forecast: {slo.name} will breach in 30.0h (burn rate 2.0x, 17.7% budget left{inside})"
 
 
 async def test_the_breach_forecast_gives_no_span_without_a_figure(monkeypatch):
@@ -231,7 +232,8 @@ async def test_the_deploy_check_says_what_the_budget_covers(history, span, measu
 
     answer = await ErrorBudgetAgent().handle_message(_message("can_deploy", service=SERVICE))
 
-    assert answer["reason"].startswith(f"Budget critically low (4.2% remaining){measured} -- deployment freeze pending.")
+    inside = f", measured over {span}" if span else ""
+    assert answer["reason"].startswith(f"Budget critically low (4.2% remaining{inside}) -- deployment freeze pending.")
     assert answer.get("measured_over") == span
     assert ("measured_over" in answer) is (span is not None)
 
@@ -257,7 +259,9 @@ async def test_the_deploy_tool_says_what_the_budget_covers(history, span, measur
     assert output.measured_over == span
     assert ("measured_over" in output.model_dump()) is (span is not None)
     [line] = output.to_synthesis().evidence
-    assert line.endswith(f" Error budget has 4% remaining{measured}.")
+    # Its reason gives the first budget figure and the span with it: the answer gives the span once
+    assert line.endswith(" Error budget has 4% remaining.")
+    assert line.count("measured over") == (1 if span else 0)
 
 
 @pytest.mark.parametrize(("span", "measured"), WORDS)
@@ -359,7 +363,8 @@ async def test_the_deploy_check_says_the_span_in_its_slos_own_window(window_days
 
     answer = await ErrorBudgetAgent().handle_message(_message("can_deploy", service=SERVICE))
 
-    assert answer["reason"].startswith(f"Budget critically low (4.2% remaining){measured} -- deployment freeze pending.")
+    inside = f", measured over {span}" if span else ""
+    assert answer["reason"].startswith(f"Budget critically low (4.2% remaining{inside}) -- deployment freeze pending.")
     assert answer["measured_over"] == span
 
 
@@ -402,8 +407,9 @@ async def test_the_deploy_tool_says_what_the_budget_covers_in_every_zone(
     [line] = output.to_synthesis().evidence
     if output.can_deploy:
         assert line == f"Deploy is safe for checkout. Error budget is healthy with {left:.0%} remaining{measured}."
-    else:
-        assert line.endswith(f" Error budget has {left:.0%} remaining{measured}.")
+    else:  # red: its reason gives the span after the first budget figure, so the answer's own figure doesn't
+        assert line.endswith(f" Error budget has {left:.0%} remaining.")
+        assert line.count("measured over") == (1 if span else 0)
 
 
 async def test_the_budget_reports_span_is_of_the_least_budget_that_sets_a_zone(monkeypatch, memory_telemetry_store):
