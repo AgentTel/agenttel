@@ -620,6 +620,115 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(copy).toHaveFocus()
   })
 
+  // Escape closes the span panel wherever focus is. Focus goes back to the span's row only when it was inside the
+  // panel; otherwise it stays where it was
+  const insidePanel: [string, () => HTMLElement][] = [
+    ['its heading', () => panelHeading('POST /pay')],
+    ['its Copy Span ID button', () => screen.getByRole('button', { name: /Copy Span ID/ })],
+    ['its View as JSON button', () => screen.getByRole('button', { name: 'View as JSON' })],
+  ]
+
+  it.each(insidePanel)("Escape with focus inside the panel, on %s, closes it and puts focus back on the span's row", async (_, inPanel) => {
+    const user = userEvent.setup()
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    await user.click(spanRow('POST /pay'))
+    act(() => inPanel().focus())
+    expect(panel()).toContainElement(document.activeElement as HTMLElement)
+    await user.keyboard('{Escape}')
+    expect(panel()).toBeNull()
+    expect(spanRow('POST /pay')).toHaveFocus()
+    // A key's close: the row draws its ring
+    expect(spanRow('POST /pay')).toHaveAttribute(RING_ATTRIBUTE)
+  })
+
+  const outsidePanel: [string, (user: User) => Promise<HTMLElement>][] = [
+    ['another row of All spans', async user => {
+      await user.tab({ shift: true })
+      await user.keyboard('{ArrowDown}')
+      return spanRow('render')
+    }],
+    ["the page's back button", async () => {
+      const back = screen.getByTitle('Back to Traces')
+      act(() => back.focus())
+      return back
+    }],
+    ['nothing, the page itself', async () => {
+      act(() => (document.activeElement as HTMLElement).blur())
+      return document.body
+    }],
+  ]
+
+  it.each(outsidePanel)('Escape with focus outside the panel, on %s, closes it and focus stays where it was', async (_, moveFocus) => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(panelHeading('POST /pay')).toHaveFocus()
+    const there = await moveFocus(user)
+    expect(document.activeElement).toBe(there)
+    expect(panel()).not.toContainElement(there)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    try {
+      await user.keyboard('{Escape}')
+      expect(panel()).toBeNull()
+      expect(document.activeElement).toBe(there)
+      expect(focus).not.toHaveBeenCalled()
+    } finally {
+      focus.mockRestore()
+    }
+    expect(spanRow('POST /pay')).not.toHaveFocus()
+    expect(spanRow('POST /pay')).toHaveAttribute('aria-selected', 'false')
+  })
+
+  // A click on the panel's X puts focus on the span's row, with no ring and no scroll
+  const openedThen: [string, (user: User) => Promise<void>, (user: User, x: HTMLElement) => Promise<void>][] = [
+    ['opened by a click', user => user.click(spanRow('POST /pay')), (user, x) => user.click(x)],
+    ['opened from the keyboard', async user => {
+      await user.tab()
+      await user.tab()
+      await user.keyboard('{ArrowDown}{Enter}')
+    }, (user, x) => user.click(x)],
+    // Safari's click, and Firefox's on macOS, doesn't focus the button: focus is elsewhere on the page as the X is clicked
+    ['opened by a click, focus then on another row, and the click on the X leaving focus there', async user => {
+      await user.click(spanRow('POST /pay'))
+      act(() => spanRow('render').focus())
+    }, async (_, x) => {
+      fireEvent.click(x, { detail: 1 })
+    }],
+  ]
+
+  it.each(openedThen)("%s, a click on the panel's X puts focus on the span's row, with no ring and no scroll", async (_, open, clickX) => {
+    const user = userEvent.setup()
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    await open(user)
+    expect(panelHeading('POST /pay')).toBeInTheDocument()
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    const scrolls = [vi.spyOn(window, 'scrollTo').mockImplementation(() => {}), vi.spyOn(window, 'scrollBy').mockImplementation(() => {})]
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    const scrolledTo = [window.scrollX, window.scrollY]
+    try {
+      await clickX(user, screen.getByRole('button', { name: 'Close span detail' }))
+      expect(panel()).toBeNull()
+      expect(spanRow('POST /pay')).toHaveFocus()
+      // No ring: none asked of the browser (focusVisible false), and no attribute standing in for it
+      const call = focus.mock.contexts.lastIndexOf(spanRow('POST /pay'))
+      expect(call).toBeGreaterThanOrEqual(0)
+      expect(focus.mock.calls[call]![0]).toMatchObject({ preventScroll: true, focusVisible: false })
+      expect(spanRow('POST /pay')).not.toHaveAttribute(RING_ATTRIBUTE)
+      expect(document.querySelector(`[${RING_ATTRIBUTE}]`)).toBeNull()
+      // No scroll: the page stays where it was
+      expect(scrollIntoView).not.toHaveBeenCalled()
+      for (const scroll of scrolls) expect(scroll).not.toHaveBeenCalled()
+      expect([window.scrollX, window.scrollY]).toEqual(scrolledTo)
+    } finally {
+      focus.mockRestore()
+      for (const scroll of scrolls) scroll.mockRestore()
+      delete (Element.prototype as Partial<Element>).scrollIntoView
+    }
+  })
+
   it('a refetch keeps focus on its row, and the Tab stop with it', async () => {
     const user = userEvent.setup()
     const client = newClient()
