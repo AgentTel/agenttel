@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
+import dayjs from 'dayjs'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
 import { lengthWords } from '@/lib/drillWords'
 import { takesFocus } from '@/lib/focus'
@@ -1380,6 +1381,168 @@ describe('deploy labels', () => {
     } finally {
       window.ResizeObserver = realObserver
       charts.plotOf = null
+    }
+  })
+})
+
+describe('a deploy in the tooltip', () => {
+  const DAY = 24 * H
+  const MINUTE = 60_000
+  const day = (d: number) => T0 + d * DAY
+  const ninetyDays = (deploys: { at: number; label: string }[], layout: Parameters<typeof buildTimeChartOption>[2] = {}): any =>
+    buildTimeChartOption(
+      {
+        from: day(0),
+        to: day(90),
+        bucketMs: DAY,
+        now: day(1000),
+        series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): ChartPoint => [day(i), 99.5]) }],
+        deploys,
+      },
+      PALETTE,
+      layout,
+    )
+  /** The tooltip on the point at `t`, as ECharts hands it over; with no value, a point with no data. */
+  const tipOn = (option: any, t: number, value: number | null = 99.5): string =>
+    option.tooltip.formatter([{ seriesId: value == null ? 'gaps' : 's0', seriesName: 'SLI', value: [t, value], color: PALETTE.accent, axisValue: t }])
+  /** The tooltip's deploy rows, as they read. */
+  const rows = (html: string): string[] =>
+    [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('div')]
+      .map(d => d.textContent ?? '')
+      .filter(text => text.startsWith('Deploy '))
+  const names = (html: string) => rows(html).map(r => r.split(' · ')[0])
+  const row = (version: string, t: number) => `Deploy ${version} · ${dayjs(t).format('D MMM HH:mm')}`
+
+  it('lists a deploy under the point nearest its time, within half a bucket before or after the point', () => {
+    const option = ninetyDays([
+      // In the bucket before the point it's nearest
+      { at: day(80.7), label: '0.9.2' },
+      // Early in its own bucket
+      { at: day(83.2), label: '0.9.3' },
+      // Half a bucket from two points: under both
+      { at: day(85.5), label: '0.10.0' },
+    ])
+    const under = (d: number) => names(tipOn(option, day(d)))
+    expect(under(80)).toEqual([])
+    expect(under(81)).toEqual(['Deploy 0.9.2'])
+    expect(under(82)).toEqual([])
+    expect(under(83)).toEqual(['Deploy 0.9.3'])
+    expect(under(84)).toEqual([])
+    expect(under(85)).toEqual(['Deploy 0.10.0'])
+    expect(under(86)).toEqual(['Deploy 0.10.0'])
+  })
+
+  it('reads each row "Deploy {version} · {D MMM HH:mm}", at the deploy’s own time, in local time', () => {
+    const at = day(80.7) + 13 * MINUTE
+    const html = tipOn(ninetyDays([{ at, label: '0.9.2' }]), day(81))
+    expect(rows(html)).toEqual([row('0.9.2', at)])
+    expect(rows(html)[0]).toMatch(/^Deploy 0\.9\.2 · \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$/)
+  })
+
+  it('shows the rows on a point with no data too', () => {
+    const at = day(80.7)
+    const html = tipOn(ninetyDays([{ at, label: '0.9.2' }]), day(81), null)
+    expect(html).toContain('No data')
+    expect(rows(html)).toEqual([row('0.9.2', at)])
+  })
+
+  it('escapes a deploy’s version', () => {
+    const html = tipOn(ninetyDays([{ at: day(81), label: '<b>1.0</b>' }]), day(81))
+    expect(rows(html)).toEqual([row('<b>1.0</b>', day(81))])
+    expect(html).not.toContain('<b>')
+  })
+
+  it('takes in the pixel a deploy’s line is drawn on, either side of the half bucket', () => {
+    // 900 px across 90 days: 10 px a day, so a pixel is 2.4 hours
+    const layout = { widthPx: 960, plotInsetPx: 60 }
+    const pixel = (90 * DAY) / 900
+    const option = ninetyDays(
+      [
+        { at: day(80.5) + 0.9 * pixel, label: 'in' },
+        { at: day(80.5) + 1.1 * pixel, label: 'out' },
+      ],
+      layout,
+    )
+    expect(names(tipOn(option, day(80)))).toEqual(['Deploy in'])
+    expect(names(tipOn(option, day(81)))).toEqual(['Deploy in', 'Deploy out'])
+  })
+
+  describe('on a chart whose tooltip is on the bucket under the pointer', () => {
+    const layout = { widthPx: 960, plotInsetPx: 60, tipByBucket: true }
+    const pixel = (90 * DAY) / 900
+
+    it('lists the deploys in that bucket, and those whose line is within a pixel of its edges', () => {
+      const option = ninetyDays(
+        [
+          { at: day(79.6), label: 'before' },
+          { at: day(80) - 0.9 * pixel, label: 'at its start' },
+          { at: day(80.7), label: 'late in it' },
+          { at: day(81) + 0.9 * pixel, label: 'at its end' },
+          { at: day(81.4), label: 'after' },
+        ],
+        layout,
+      )
+      expect(names(tipOn(option, day(80)))).toEqual(['Deploy at its start', 'Deploy late in it', 'Deploy at its end'])
+      expect(names(tipOn(option, day(80), null))).toEqual(['Deploy at its start', 'Deploy late in it', 'Deploy at its end'])
+    })
+  })
+
+  // What ECharts does with a pointer on a deploy's line: a chart that snaps its tooltip to the nearest point puts it on
+  // the point nearest the pointer; the Errors chart, which a reader picks buckets on, on the bucket under the pointer.
+  // The pointer is anywhere on the 1 px line, drawn on the pixel grid: up to a pixel either side of the deploy's time
+  describe('hovering each deploy’s line names its version', () => {
+    const NOW = Date.UTC(2026, 11, 13, 2, 36)
+    const edge = (daysAgo: number) => Math.floor(NOW / DAY) * DAY - daysAgo * DAY
+    // Six deploys in ten days, one at a bucket's edge and two a minute either side of one
+    const SIX = [
+      { at: NOW - 9.5 * DAY, label: '0.9.2' },
+      { at: edge(8) - MINUTE, label: '0.9.3' },
+      { at: edge(6), label: '0.10.0' },
+      { at: edge(4) + MINUTE, label: '0.9.3' },
+      { at: NOW - 0.9 * DAY, label: '0.10.1' },
+      { at: NOW - 0.25 * DAY, label: '1.0.0' },
+    ]
+    // As the SLO page draws them: the series' range on the step's grid, a point at every bucket
+    const page = (days: number, bucketMs: number) => {
+      const from = Math.floor((NOW - days * DAY) / bucketMs) * bucketMs
+      const at: number[] = []
+      for (let t = from; t < NOW; t += bucketMs) at.push(t)
+      return { from, to: NOW, bucketMs, now: NOW, deploys: SIX, at }
+    }
+    const CHARTS = [
+      { name: 'SLI', tipByBucket: false, extra: { target: { value: 0.99, label: 'Target 99.00%' }, yMin: 0.98, yMax: 1 } },
+      { name: 'Burn rate', tipByBucket: false, extra: { lines: [{ value: 1, label: '1×' }], yMin: 0 } },
+      { name: 'Errors', tipByBucket: true, extra: { yMin: 0, yWhole: true } },
+    ]
+    for (const [range, days, bucketMs, count] of [
+      ['90-day', 90, DAY, 6],
+      ['24-hour', 1, 15 * MINUTE, 2],
+    ] as const) {
+      for (const chart of CHARTS) {
+        it(`on the ${range} ${chart.name} chart (${count} of ${count})${days > 1 ? ', a deploy at a bucket’s edge included' : ''}`, () => {
+          const p = page(days, bucketMs)
+          const widthPx = 600
+          const plotPx = 540
+          const option = buildTimeChartOption(
+            { ...chart.extra, from: p.from, to: p.to, bucketMs, now: p.now, deploys: p.deploys, series: [{ name: chart.name, points: p.at.map((t): ChartPoint => [t, 0.995]) }] },
+            PALETTE,
+            { widthPx, plotInsetPx: widthPx - plotPx, tipByBucket: chart.tipByBucket },
+          ) as any
+          const buckets = chartBuckets({ series: [], from: p.from, to: p.to, bucketMs })
+          const msPerPx = (p.to - p.from) / plotPx
+          const inRange = SIX.filter(d => d.at >= p.from && d.at <= p.to)
+          expect(inRange).toHaveLength(count)
+          for (const d of inRange) {
+            for (const px of [-1, -0.5, 0, 0.5, 1]) {
+              const pointer = d.at + px * msPerPx
+              const snapped = chart.tipByBucket
+                ? (buckets[bucketUnder(buckets, pointer)] as { at: number }).at
+                : p.at.reduce((a, b) => (Math.abs(b - pointer) < Math.abs(a - pointer) ? b : a))
+              expect(rows(tipOn(option, snapped, 0.995)), `${d.label} at ${px} px`).toContain(row(d.label, d.at))
+            }
+          }
+        })
+      }
     }
   })
 })

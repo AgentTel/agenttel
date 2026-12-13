@@ -444,6 +444,11 @@ export function formatAxisTime(ms: number): string {
   return d.second() ? d.format('HH:mm:ss') : d.format('HH:mm')
 }
 
+/** A time to the minute, in the browser's local time: "12 Nov 14:20". */
+function atMinute(t: number): string {
+  return dayjs(t).format('D MMM HH:mm')
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 }
@@ -487,6 +492,11 @@ const TARGET_LABEL_DISTANCE_PX = 5
 const TARGET_LABEL_PADDING_PX = 1
 /** How far above its line the target's label reaches: its distance, its padding and its words' line. */
 const TARGET_LABEL_RISE_PX = TARGET_LABEL_DISTANCE_PX + 2 * TARGET_LABEL_PADDING_PX + 13
+/**
+ * A deploy's line is a pixel wide, drawn on the pixel grid: a pointer anywhere on it can be up to this far from the
+ * deploy's time.
+ */
+const DEPLOY_LINE_HOVER_PX = 1
 
 /**
  * How many x-axis ticks to ask for at this width. ECharts picks the interval from the
@@ -608,6 +618,11 @@ export function buildTimeChartOption(
 
   const { min: yMinBound, max: yMaxBound } = yBounds(allValues, data.target?.value, data.yMin, data.yMax)
 
+  // The x axis's scale across the plot as it was drawn: until it's drawn, its room beside the plot estimated
+  const insetPx = layout.plotInsetPx ?? GRID_LEFT + GRID_RIGHT + Y_AXIS_PX
+  const plotWidthPx = layout.widthPx ? layout.widthPx - (layout.padLeftPx ?? 0) - insetPx : 0
+  const pxPerMs = plotWidthPx > 0 && to > from ? plotWidthPx / (to - from) : null
+
   // Marks ride on the first series that draws something
   const anchor =
     series.find(s => s.type === 'line' && Array.isArray(s.data) && s.data.length > 0) ?? series[0]
@@ -662,9 +677,6 @@ export function buildTimeChartOption(
       plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
     )
     // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
-    const insetPx = layout.plotInsetPx ?? GRID_LEFT + GRID_RIGHT + Y_AXIS_PX
-    const plotWidthPx = layout.widthPx ? layout.widthPx - (layout.padLeftPx ?? 0) - insetPx : 0
-    const pxPerMs = plotWidthPx > 0 && to > from ? plotWidthPx / (to - from) : null
     const measuredDeploys = deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) }))
     const versioned = clearDeployLabels(measuredDeploys, pxPerMs)
     // Above its line, near the plot's top, the target's label reaches out of the plot into the deploys' labels: where one
@@ -726,11 +738,25 @@ export function buildTimeChartOption(
 
   // The tooltip the chart puts on a bucket snaps to the nearest point any series has, which over a gap is
   // another bucket's. A point with no value at each bucket that has none, drawn nowhere, keeps it on its own
+  const buckets = layout.tipByBucket ? chartBuckets(data) : []
   if (layout.tipByBucket) {
-    const buckets = chartBuckets(data)
     const held = new Set(allTimes.map(t => bucketUnder(buckets, t)))
     const empty = buckets.filter((_, i) => !held.has(i))
     if (empty.length) series.push({ id: 'gaps', type: 'line', data: empty.map((b): DataPt => [b.at, null]), showSymbol: false, silent: true })
+  }
+
+  // The tooltip lists a deploy under the point nearest its time: within half a bucket before or after the point the
+  // pointer snaps to, so hovering a deploy's line always names it, whichever side of its bucket's middle it is. On a
+  // chart whose tooltip is on the bucket under the pointer, the pointer snaps to that bucket's point from anywhere in
+  // the bucket, so it lists the deploys in the bucket. Either way give or take the pixel a deploy's line is drawn on
+  const slackMs = pxPerMs ? DEPLOY_LINE_HOVER_PX / pxPerMs : 0
+  const deploysUnder = (at: number): { at: number; label: string }[] => {
+    if (buckets.length) {
+      const near = buckets.reduce((a, b) => (Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a))
+      return deploys.filter(d => d.at >= near.from - slackMs && d.at < near.to + slackMs)
+    }
+    const half = Math.max(bucketMs, 0) / 2 + slackMs
+    return deploys.filter(d => Math.abs(d.at - at) <= half)
   }
 
   const tooltipFormatter = (raw: TooltipComponentFormatterCallbackParams): string => {
@@ -762,13 +788,13 @@ export function buildTimeChartOption(
     }
     if (t == null) return ''
     const head = (text: string) => `<div style="margin-bottom:4px;font-size:11px;color:${palette.text3}">${text}</div>`
-    if (!rows.length) return head(`${escapeHtml(dayjs(t).format('D MMM HH:mm'))} · ${NO_DATA}`)
     const at = t
-    const deployRows = deploys
-      .filter(d => d.at >= at && d.at < at + Math.max(bucketMs, 1))
-      .map(d => `<div style="margin-top:4px;font-size:11px;color:${palette.accent}">Deploy ${escapeHtml(d.label)}</div>`)
+    const deployRows = deploysUnder(at).map(
+      d => `<div style="margin-top:4px;font-size:11px;color:${palette.accent}">Deploy ${escapeHtml(d.label)} · ${escapeHtml(atMinute(d.at))}</div>`,
+    )
+    if (!rows.length) return head(`${escapeHtml(atMinute(at))} · ${NO_DATA}`) + deployRows.join('')
     const when = data.readings
-      ? escapeHtml(dayjs(at).format('D MMM HH:mm'))
+      ? escapeHtml(atMinute(at))
       : escapeHtml(formatBucket(at, bucketMs)) + (partialTimes.has(at) ? ` · ${IN_PROGRESS}` : '')
     return head(when) + rows.join('') + deployRows.join('')
   }

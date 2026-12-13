@@ -28,11 +28,11 @@ const slo = {
 const ok = (data: unknown) => ({ data, error: null, meta: { timestamp: new Date().toISOString() } })
 
 /**
- * Buckets over the last 7 days, an hour each by default, with a slow afternoon three days ago whose p99 reaches 11 s.
- * The buckets `idle` gives had no requests.
+ * Buckets over the last 7 days, or `days`, an hour each by default, with a slow afternoon three days ago whose p99
+ * reaches 11 s. The buckets `idle` gives had no requests.
  */
-function series(now: number, step = HOUR, idle: (start: number) => boolean = () => false) {
-  const from = Math.floor((now - 7 * DAY) / step) * step
+function series(now: number, step = HOUR, idle: (start: number) => boolean = () => false, days = 7) {
+  const from = Math.floor((now - days * DAY) / step) * step
   const slow = Math.floor((now - 3 * DAY) / step) * step
   const buckets = []
   for (let t = from; t < now; t += step) {
@@ -507,6 +507,95 @@ test.describe('the SLO page’s charts with deploys on them', () => {
       await expect(page.locator('html')).toHaveClass(want === 'Dark mode' ? /\bdark\b/ : /^(?!.*\bdark\b)/)
       await chartsSettled(page, 5)
       expect(errors).toEqual([])
+    }
+  })
+
+  test('hovering each deploy’s line names its version and time, on the 90-day and 24-hour SLI, Burn rate and Errors charts', async ({
+    page,
+  }) => {
+    const MINUTE = 60_000
+    const now = Date.now()
+    const edge = (daysAgo: number) => Math.floor(now / DAY) * DAY - daysAgo * DAY
+    // Six deploys in ten days: one at a bucket's edge on the 90-day charts, and two a minute either side of one
+    const deploys: [string, number][] = [
+      ['0.9.2', now - 9.5 * DAY],
+      ['0.9.3', edge(8) - MINUTE],
+      ['0.10.0', edge(6)],
+      ['0.9.3', edge(4) + MINUTE],
+      ['0.10.1', now - 0.9 * DAY],
+      ['1.0.0', now - 0.25 * DAY],
+    ]
+    await answerApi(page)
+    // After answerApi's, so these answer first: an availability SLO, read over the page's range, in days over 90 days
+    // and in quarter hours over 24 hours
+    const availability = { ...slo, slo_type: 'availability', target: 0.99, objective: 0.99, threshold_ms: null, bad_noun: 'errors' }
+    await page.route(
+      url => url.pathname.startsWith(`/api/slos/${SLO_ID}/`) || url.pathname === '/api/deployments',
+      async route => {
+        const url = new URL(route.request().url())
+        const json = (body: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(ok(body)) })
+        if (url.pathname === '/api/deployments') {
+          return json(deploys.map(([version, at], i) => ({ id: `deploy-${i}`, service: 'checkout', version, deployed_at: new Date(at).toISOString(), source: 'api' })))
+        }
+        if (url.pathname === `/api/slos/${SLO_ID}/budget`) {
+          return json({
+            slo: availability,
+            service_frozen: false,
+            budget: { budget_remaining: 0.4, burn_rate: 0.8, status: 'healthy', sli: 0.993, p99_ms: 640, warming_up: false, burn_windows: [] },
+          })
+        }
+        if (url.pathname === `/api/slos/${SLO_ID}/series`) {
+          const days = url.searchParams.get('from') === 'now-90d' ? 90 : 1
+          return json(series(Date.now(), days === 90 ? DAY : 15 * MINUTE, undefined, days))
+        }
+        return route.fallback()
+      },
+    )
+    // "9 Dec 23:59", as the page's clock reads it (UTC here)
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+    const two = (n: number) => String(n).padStart(2, '0')
+    const when = (t: number) => {
+      const d = new Date(t)
+      return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`
+    }
+
+    for (const [range, count] of [
+      ['now-90d', 6],
+      ['now-24h', 2],
+    ] as const) {
+      await page.goto(`/slos/${SLO_ID}?from=${range}&to=now`)
+      // Error budget left, Availability (SLI), Burn rate and Errors
+      await chartsSettled(page, 4)
+      for (const chart of [
+        page.getByRole('img', { name: /^SLI of / }),
+        page.getByRole('img', { name: /^Burn rate of / }),
+        page.getByRole('application', { name: /^Errors of / }),
+      ]) {
+        await chart.scrollIntoViewIfNeeded()
+        // Where ECharts draws each deploy's line across the page, from the chart's own scale
+        const drawn = chart.locator('[_echarts_instance_]')
+        const lines = await drawn.evaluate(async (el, times) => {
+          const setup = '/src/lib/echarts-setup.ts'
+          const { echarts } = await import(/* @vite-ignore */ setup)
+          const instance = echarts.getInstanceByDom(el)
+          const box = el.getBoundingClientRect()
+          const { min, max } = instance.getOption().xAxis[0]
+          return {
+            y: box.top + box.height / 2,
+            xs: times.filter(t => t >= min && t <= max).map(t => [t, box.left + instance.convertToPixel({ xAxisIndex: 0 }, t)]),
+          }
+        }, deploys.map(([, at]) => at))
+        expect(lines.xs).toHaveLength(count)
+        for (const [at, x] of lines.xs as [number, number][]) {
+          const [version] = deploys.find(([, t]) => t === at) ?? []
+          // Anywhere on the line, a pixel wide
+          for (const dx of [-0.5, 0, 0.5]) {
+            await page.mouse.move(x + dx, lines.y)
+            await expect(chart.getByText(`Deploy ${version} · ${when(at)}`), `${version} at ${dx} px`).toBeVisible()
+          }
+        }
+        await page.mouse.move(0, 0)
+      }
     }
   })
 })

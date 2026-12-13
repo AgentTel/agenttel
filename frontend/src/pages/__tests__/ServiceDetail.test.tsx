@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import dayjs from 'dayjs'
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import type {
@@ -855,13 +856,15 @@ describe('Service page charts, drawn at the step the store answered at', () => {
     }
   })
 
-  it('names the hour the store answered on hover, and a deploy 40 minutes into it', () => {
-    deployments = [{ id: 'd2', service: 'checkout', version: 'v2.4.0', deployed_at: iso(hour(14) + 40 * MIN) }]
+  it('names the hour the store answered on hover, and a deploy 40 minutes into it under the point nearest its time, the next hour’s', () => {
+    const deployed = hour(14) + 40 * MIN
+    deployments = [{ id: 'd2', service: 'checkout', version: 'v2.4.0', deployed_at: iso(deployed) }]
     serve(FROM, TO, H, answer(FROM, TO, 3600, 3600))
     renderAt(PAST_DAY)
     for (const chart of CHARTS) {
       expect(tipAt(chart, hour(14))).toContain(formatBucket(hour(14), H))
-      expect(tipAt(chart, hour(14))).toContain('Deploy v2.4.0')
+      expect(tipAt(chart, hour(14))).not.toContain('Deploy v2.4.0')
+      expect(tipAt(chart, hour(15))).toContain(`Deploy v2.4.0 · ${dayjs(deployed).format('D MMM HH:mm')}`)
     }
   })
 
