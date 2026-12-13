@@ -36,7 +36,7 @@ router = APIRouter()
     "no_data), then met, each group by service, then operation; `services` by status, worst "
     "first, then name. A read writes nothing. 503 when the telemetry store can't answer.",
     response_model=ReportEnvelope,
-    responses={503: {"description": "Telemetry store unavailable"}},
+    responses={503: {"description": STORE_NOT_ANSWERING}},
 )
 async def get_report(time_range: TimeRange = Depends(requested_range_7d)) -> dict:
     try:

@@ -91,3 +91,17 @@ def test_the_store_down_503_says_one_sentence_from_one_constant():
     for module in api.glob("*.py"):
         if module.name != "telemetry_errors.py":
             assert STORE_NOT_ANSWERING not in module.read_text(), module.name
+
+
+def test_every_openapi_503_says_the_store_isnt_answering():
+    """Every route that documents a 503 describes it with the sentence the 503 sends."""
+    from agenttel_server.main import app
+
+    described = {
+        (method, path): answers["503"]["description"]
+        for path, operations in app.openapi()["paths"].items()
+        for method, operation in operations.items()
+        if "503" in (answers := operation.get("responses", {}))
+    }
+    assert len(described) >= 9
+    assert set(described.values()) == {"The telemetry store isn't answering."}, described

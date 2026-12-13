@@ -202,7 +202,7 @@ _OPERATION = (
     responses={
         404: {"description": "No such service"},
         422: {"description": "A chart from metric points, a pin no chart sent or out of date, or a read too costly"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_service_breakdown(
@@ -251,7 +251,7 @@ async def get_service_breakdown(
         404: {"description": "No such service"},
         422: {"description": "A chart from metric points, a bad pin, a page it doesn't have, or a read too costly"},
         429: {"description": "Too many reads of stored traces at once for this tenant; try again after Retry-After"},
-        503: {"description": "Telemetry store unavailable"},
+        503: {"description": STORE_NOT_ANSWERING},
     },
 )
 async def get_service_requests(
