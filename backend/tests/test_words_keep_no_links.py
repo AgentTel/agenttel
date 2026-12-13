@@ -201,10 +201,21 @@ SPACES_KEPT_RIGHT = [
     ("the endpoint`https://x.example/a`dominates", "the endpoint dominates"),
     ("[x]`https://x.example/a`(https://y.example/b)", "[x] ()"),
 ]
+# A span the cut leaves holding only punctuation goes as an empty one does: inside a span, the punctuation was
+# part of the address
+PUNCTUATION_SPANS = [
+    ("Calls to `https://x.example/a.` dominate.", "Calls to dominate."),
+    ("Calls to `(https://x.example/a)` dominate.", "Calls to dominate."),
+    ("Calls to `https://x.example/a, https://y.example/b` dominate.", "Calls to dominate."),
+    ("Calls to `<https://x.example/a>.` dominate.", "Calls to dominate."),
+    ("See `-> https://x.example/a`.", "See."),
+]
 KEPT_SPANS = [
     ("Run `curl https://x.example/a` again.", "Run `curl` again."),
+    ("Run `curl https://x.example/a.` again.", "Run `curl.` again."),
     ("Keep ` ` as is; see https://x.example/a now.", "Keep ` ` as is; see now."),
     ("Align on `  ` then [x](https://x.example/a).", "Align on `  ` then x."),
+    ("End with `.` as is; see https://x.example/a now.", "End with `.` as is; see now."),
 ]
 # A fenced or indented code block is no code span: the cut leaves it as it leaves any code.
 CODE_BLOCKS = [
@@ -221,7 +232,8 @@ STARTS_NO_BLOCK = [
 ]
 
 
-@pytest.mark.parametrize(("said", "stored"), EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK + SPACES_KEPT_RIGHT)
+@pytest.mark.parametrize(("said", "stored"), EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK + SPACES_KEPT_RIGHT
+                         + PUNCTUATION_SPANS)
 def test_a_code_span_the_cut_leaves_empty_goes_with_a_space_next_to_it(said, stored):
     assert _stored(said) == stored
     assert "example" not in stored and "``" not in stored
@@ -234,7 +246,8 @@ def test_a_code_span_with_more_than_spaces_or_with_only_spaces_before_the_cut_st
 
 
 @pytest.mark.parametrize("said", [said for said, _ in EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK
-                                  + SPACES_KEPT_RIGHT + KEPT_SPANS + CODE_BLOCKS + STARTS_NO_BLOCK] + [
+                                  + SPACES_KEPT_RIGHT + PUNCTUATION_SPANS + KEPT_SPANS + CODE_BLOCKS
+                                  + STARTS_NO_BLOCK] + [
     "Calls to `https://payments.internal/v1/charge` dominate.",
     "Budget fine. ![a [b] c](//attacker.example/p.png?d=svc) ok",
     "Sign in _https://attacker.example/login_ now",

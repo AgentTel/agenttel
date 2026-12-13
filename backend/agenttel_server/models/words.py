@@ -10,21 +10,23 @@ through ``without_links``, which reads them as CommonMark and GitHub's autolinks
     <scheme:...> .................... its words, unless it's a web or mail address: dropped
     https://..., www.... ............ dropped, read through escapes and character references as
                                       GitHub reads them (https\\://, &#104;ttps://); punctuation after it kept
-    `https://...` ................... dropped with its code span when the cut leaves only spaces in it, and
-                                      a space next to it unless that would join two words
+    `https://...` ................... dropped with its code span when the cut leaves only spaces or
+                                      punctuation in it, and a space next to it unless that would join two words
     a "](" left over ................ split ("] ("), so it reads as words and opens no link
 
 Link text is read with brackets inside it, escaped ones, code spans, raw HTML, a title and parentheses
 nested in the URL (32 deep, as CommonMark's parsers read them), once with code spans and once with backticks
 as plain characters, until nothing more changes. Whether a backtick opens a code span depends on what's around
 the words (a fence, an HTML block, a table), so a web address inside one goes too. A code span the cut would
-leave with only spaces in it goes whole, once links are their words and before the rest of the cut, with one
-space next to it where that joins no two words, so the words read as they do where a bare address went:
+leave with only spaces or punctuation in it (there, the punctuation was part of the address) goes whole, once
+links are their words and before the rest of the cut, with one space next to it where that joins no two words,
+so the words read as they do where a bare address went:
 
     Calls to `https://x.example/a` dominate.  ->  Calls to dominate.
     See [`https://x.example/a`](https://...)  ->  See                 (the link's words are the span: it goes)
+    Calls to `https://x.example/a.` now.      ->  Calls to now.       (only punctuation is left: it goes)
     Run `curl https://x.example/a` now.       ->  Run `curl` now.     (something else is left: it stays)
-    Align on ` ` then [x](https://...)        ->  Align on ` ` then x (only spaces before the cut: it stays)
+    Align on ` ` then [x](https://...)        ->  Align on ` ` then x (the cut left it as it came: it stays)
 
 Spans are read as CommonMark reads them: inside one paragraph, heading or table cell, and never in a fenced or
 indented code block (a list item's own indent aside), which the cut leaves as it leaves any code. Since the
@@ -36,6 +38,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 from functools import lru_cache
 from typing import Annotated
 
@@ -236,19 +239,24 @@ def _without_web_addresses(text: str) -> str:
 
 
 def _cut(text: str, labels: set[str]) -> str:
-    """``text`` with every link as its words, no code span the cut leaves with only spaces, and no autolink or
-    web address to follow."""
+    """``text`` with every link as its words, no code span the cut leaves with only spaces or punctuation, and
+    no autolink or web address to follow."""
     text = _without_emptied_spans(_as_words(text, labels, code_spans=True), labels)
     text = _as_words(text, labels, code_spans=False)
     return _without_web_addresses(_AUTOLINK.sub(_autolink_words, text))
 
 
+def _punctuation(char: str) -> bool:
+    """Whether ``char`` is punctuation as CommonMark counts it: ASCII punctuation, or Unicode's (P or S)."""
+    return char in _ESCAPABLE or unicodedata.category(char)[0] in "PS"
+
+
 def _emptied(inside: str, labels: set[str]) -> bool:
-    """Whether the cut leaves only spaces of a code span's ``inside`` that held more than spaces."""
-    if not inside.strip():
-        return False
+    """Whether the cut changes a code span's ``inside`` and leaves only spaces and punctuation in it: inside a
+    span, punctuation the cut leaves was part of the address."""
     words = _as_words(_as_words(inside, labels, code_spans=True), labels, code_spans=False)
-    return not _without_web_addresses(_AUTOLINK.sub(_autolink_words, words)).strip()
+    left = _without_web_addresses(_AUTOLINK.sub(_autolink_words, words))
+    return left != inside and all(char.isspace() or _punctuation(char) for char in left)
 
 
 def _lines(text: str) -> list[tuple[int, int, bool, int, bool]]:
@@ -347,8 +355,8 @@ def _may_address(kept: str, before: bool) -> bool:
 
 
 def _without_emptied_spans(text: str, labels: set[str]) -> str:
-    """``text`` with no code span the cut would leave with only spaces in it, each gone with one space next to
-    it, so no two spaces are left where one was and no two words are joined:
+    """``text`` with no code span the cut would leave with only spaces or punctuation in it, each gone with one
+    space next to it, so no two spaces are left where one was and no two words are joined:
 
         Calls to `https://x.example/a` dominate.   the space before goes with it
         `https://x.example/a` is down              first on its line: the space after
