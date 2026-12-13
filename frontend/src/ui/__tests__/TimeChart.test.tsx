@@ -1182,7 +1182,7 @@ describe('deploy labels', () => {
       const option = buildTimeChartOption(ninetyDays(), palette, { widthPx: 720, heightPx: 190 }) as any
       const [target] = option.series[0].markLine.data
       expect(target.name).toBe('Target 99.00%')
-      expect(target.label).toMatchObject({ formatter: '{b}', color: palette.text3, backgroundColor: palette.surface })
+      expect(target.label).toMatchObject({ formatter: '{b}', color: palette.text3, backgroundColor: palette.surface, padding: [1, 2] })
     }
   })
 
@@ -1347,28 +1347,36 @@ describe('deploy labels', () => {
     // 50 px of y labels on the percentage's axis, 20 on the count's; both plots end at 520 on the 560 px chart
     const LABELS: Record<number, number> = { 1: 50, 500: 20 }
     charts.plotOf = (option: any) => ({ left: option.grid.left + (LABELS[option.yAxis.max] ?? 0), right: 520, top: 12, bottom: 160 })
-    // Two 30 px labels 9.1 minutes apart over 2 hours: 35.3 px on the 466 px plots both draw, too close
-    const deploys = [
+    // Two 30 px labels over 2 hours, on the 466 px plots both draw
+    const apart = (minutes: number) => [
       { at: FROM + 30 * MIN, label: '1.0.0' },
-      { at: FROM + 39.1 * MIN, label: '1.0.1' },
+      { at: FROM + (30 + minutes) * MIN, label: '1.0.1' },
     ]
+    let deploys = apart(0)
     const one = (name: string, yMax: number) => (
       <TimeChart key={name} label={name} series={[{ name, points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} yMax={yMax} deploys={deploys} />
     )
     const lastOf = (yMax: number): any => [...charts.options].reverse().find((o: any) => o.yAxis.max === yMax)
+    const page = () => (
+      <ThemeProvider>
+        <AlignedTimeCharts>
+          {one('SLI', 1)}
+          {one('Errors', 500)}
+        </AlignedTimeCharts>
+      </ThemeProvider>
+    )
     try {
-      render(
-        <ThemeProvider>
-          <AlignedTimeCharts>
-            {one('SLI', 1)}
-            {one('Errors', 500)}
-          </AlignedTimeCharts>
-        </ThemeProvider>,
-      )
+      // 9.1 minutes apart is 35.3 px, too close; 9.5 is 36.9 px, enough
+      deploys = apart(9.1)
+      const { rerender } = render(page())
       act(() => observers.forEach(o => o(560)))
       expect(lastOf(500).grid.left).toBe(4 + 30)
       expect(shown(lastOf(1)).map((m: any) => m.name)).toEqual(['1.0.1'])
       expect(shown(lastOf(500)).map((m: any) => m.name)).toEqual(['1.0.1'])
+      deploys = apart(9.5)
+      rerender(page())
+      expect(shown(lastOf(1)).map((m: any) => m.name)).toEqual(['1.0.0', '1.0.1'])
+      expect(shown(lastOf(500)).map((m: any) => m.name)).toEqual(['1.0.0', '1.0.1'])
     } finally {
       window.ResizeObserver = realObserver
       charts.plotOf = null
