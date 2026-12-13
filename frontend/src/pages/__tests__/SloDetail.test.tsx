@@ -676,8 +676,8 @@ describe('SLO page', () => {
     expect(series?.markLine?.data?.find(l => l.name === 'At risk at 25% or less')?.label?.position).toBe('insideStartTop')
   })
 
-  it("names the burn-down's empty start away from the At risk label when the SLO is new", () => {
-    // Five days of history in a 30-day window, on a 40% line: the label sits in the hatched start, under its middle
+  it(`puts the burn-down's "No data" in the half of the plot away from the At risk line, labelled at its start, when the SLO is new`, () => {
+    // Five days of history in a 30-day window, on a 40% line: the line is under the plot's middle, so the top
     burnDownQuery = {
       data: {
         slo_id: 'slo-1', window_days: 30, step_seconds: 21_600, covered_from: new Date(NOW - 5 * 86_400_000).toISOString(),

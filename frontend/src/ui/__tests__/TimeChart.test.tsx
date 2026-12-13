@@ -743,7 +743,7 @@ describe('readings and extra lines', () => {
     expect(target(unlabelled)?.label?.position).toBe('insideEndTop')
   })
 
-  it("names a gap in the other half of the plot from a target labelled at its start, so the two never meet", () => {
+  it(`on a chart whose target label sits at the line's start, puts a gap's "No data" in the half of the plot away from the line: the top when the line is under the plot's middle, otherwise the bottom`, () => {
     // Readings only over the range's last 5 hours of 25: a gap from its start, under the target's label
     const gapped = (target: TimeChartData['target'], endLabel: string | null = '30.0%', yMax = 1) =>
       buildTimeChartOption(
@@ -758,11 +758,15 @@ describe('readings and extra lines', () => {
     // The line under the plot's middle, its label above it: the gap is named at its top
     expect(noData(gapped({ value: 0.4, label: 'At risk at 40% or less' }))).toBe('insideTop')
     expect(noData(gapped({ value: 0.45, label: 'At risk at 45% or less', labelBelow: true }))).toBe('insideTop')
-    // The line at or over the middle: at its bottom
+    // Otherwise, the line at or over the middle: at its bottom
     expect(noData(gapped({ value: 0.5, label: 'At risk at 50% or less' }))).toBe('insideBottom')
     expect(noData(gapped({ value: 0.6, label: 'At risk at 60% or less', labelBelow: true }))).toBe('insideBottom')
-    // The middle of the plot, not of 0 to 1
+    // The plot's middle, not the middle of 0 to 1
     expect(noData(gapped({ value: 0.6, label: 'At risk at 60% or less' }, '30.0%', 2))).toBe('insideTop')
+    // At the middle boundary: just under it the top, at it the bottom
+    expect(noData(gapped({ value: 0.4999, label: 'At risk at 49.99% or less' }))).toBe('insideTop')
+    expect(noData(gapped({ value: 0.9999, label: 'At risk at 99.99% or less' }, '30.0%', 2))).toBe('insideTop')
+    expect(noData(gapped({ value: 1, label: 'At risk at 100% or less' }, '30.0%', 2))).toBe('insideBottom')
     // With the target's label at the line's end, or no target, the gap is named in its middle
     expect(noData(gapped({ value: 0.4, label: 'At risk at 40% or less' }, null))).toBe('inside')
     expect(noData(gapped(undefined))).toBe('inside')

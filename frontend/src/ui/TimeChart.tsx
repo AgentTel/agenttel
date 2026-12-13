@@ -565,7 +565,8 @@ export function buildTimeChartOption(
     const range = to - from
     // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
     const targetAtStart = data.target != null && data.series.some(s => s.endLabel)
-    // There it can sit in a gap: the gap is named in the other half of the plot from the line, not in its middle
+    // On a chart whose target label sits at the line's start, a gap's "No data" goes in the half of the plot away
+    // from the line: the top when the line is under the plot's middle, otherwise the bottom
     const noDataAt =
       targetAtStart && data.target && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound
         ? (data.target.value - yMinBound) / (yMaxBound - yMinBound) >= 0.5 ? 'insideBottom' : 'insideTop'
