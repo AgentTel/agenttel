@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
@@ -994,7 +994,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         closing += await self._lift_requests_to_close(service_zones if isinstance(service_zones, dict) else {})
 
         if not assessments:
-            return [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones)]
+            return [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones, active_freezes)]
 
         actions: list[AgentAction] = closing
         # Read now, as an SLO can be removed while the run is on its way here, and once: a lift is about the freeze
@@ -1191,7 +1191,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     if self.memory.get(key) is not None:
                         await self.memory.set(key, None)
 
-        actions.extend(await self._deploy_warnings(deploy_correlations, assessments, service_zones))
+        actions.extend(await self._deploy_warnings(deploy_correlations, assessments, service_zones, active_freezes))
 
         # --- Budget report: at most once an hour, or at once when a zone, the set
         # of SLOs or a breach changed (agents/report_cadence.py) ---
@@ -1220,10 +1220,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     async def _deploy_warnings(
         self, deploy_correlations: list[object], assessments: list[object], service_zones: object,
+        active_freezes: Collection[object] = (),
     ) -> list[AgentAction]:
         """Budget warnings for deploys that look like the cause of a burn. They rest on the budgets,
         so they don't wait on an assessment. They name no SLO: their rows name the deploy and the
-        service's burn, its fastest SLO's every 5 minutes, which isn't any one SLO's."""
+        service's burn, its fastest SLO's every 5 minutes, which isn't any one SLO's. ``active_freezes``: the
+        services frozen now, whose advice is to hold deploys."""
         actions: list[AgentAction] = []
         # --- Deploy-correlated budget warnings ---
         for corr in deploy_correlations:
@@ -1253,6 +1255,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             if self.cadence_stamp(stamp):
                 continue
             deploy_budget_remaining = float(assessment.get("min_budget_remaining", 1.0))
+            deploy_zone = str(assessment.get("zone", "green"))
+            # Every freeze, lift and warning reason ends with its zone's advice. A deploy's warning opens as the others
+            # do, with its budget and that advice, then says what the deploy did to the burn
+            opening = reasoning_opening(
+                deploy_svc, deploy_budget_remaining, deploy_zone, frozen=deploy_svc in active_freezes, lifts=False,
+                span=_span_of(assessment),
+            )
             actions.append(AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
@@ -1264,14 +1273,14 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 ),
                 params={
                     "service": deploy_svc,
-                    "zone": str(assessment.get("zone", "green")),
+                    "zone": deploy_zone,
                     "severity": "high",
                     "budget_remaining": deploy_budget_remaining,
                     **_span(assessment),
                     "burn_rate": float(corr.get("burn_rate_after", 0)),
                     "recommendation": f"Consider rolling back {deploy_svc} v{deploy_ver}",
                     "reasoning": (
-                        f"Deploy correlation: burn rate went from "
+                        f"{opening} Deploy correlation: burn rate went from "
                         f"{corr.get('burn_rate_before', 0):.4f} to "
                         f"{corr.get('burn_rate_after', 0):.4f} after deploy"
                     ),

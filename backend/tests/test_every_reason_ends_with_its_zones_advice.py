@@ -142,3 +142,43 @@ def test_a_warning_in_green_ends_its_budget_with_greens_advice(span, measured):
         "Budget warning on checkout",
         f"Its budget is down to 80.0% left{measured}: safe to deploy. Consider rolling back checkout v1.2.3.",
     )
+
+
+DEPLOY_CORRELATION = {
+    "is_likely_cause": True, "deploy_service": SERVICE, "deploy_version": "1.2.3", "deployed_at": "2026-11-15T01:00:00+00:00",
+    "correlation_confidence": 0.8, "burn_rate_change": 3.5, "burn_rate_before": 0.5, "burn_rate_after": 4.0,
+}
+
+
+@pytest.mark.parametrize(("span", "measured"), [
+    ("1.1 of 30 days", " (measured over 1.1 of 30 days)"), (None, ""),
+], ids=["1.1 of 30 days", "the whole window"])
+@pytest.mark.parametrize("assessed", [False, True], ids=["no assessments", "beside its assessment"])
+@pytest.mark.parametrize(("zone", "left", "frozen", "opening"), [
+    ("green", 0.8, False, "checkout's budget is down to 80.0% left{measured}: safe to deploy."),
+    ("yellow", 0.4, False, "checkout's budget is down to 40.0% left{measured}: deploy with care."),
+    ("orange", 0.166, False, "checkout's budget is down to 16.6% left{measured}: deploy fixes only."),
+    ("red", 0.042, False, "checkout's budget is down to 4.2% left{measured}: hold deploys."),
+    ("green", 0.8, True, "checkout's budget is down to 80.0% left{measured}: hold deploys."),
+], ids=["green", "yellow", "orange", "red", "frozen"])
+async def test_a_deploys_warning_reason_ends_its_budget_with_its_zones_advice(
+    zone, left, frozen, opening, assessed, span, measured, budget_agent, memory_telemetry_store,
+):
+    """A warning about a deploy opens with its budget and its zone's advice, then what the deploy did to the burn."""
+    budget = {"zone": zone, "budget_remaining": left, **({"budget_span": span} if span else {})}
+    assessment = {
+        "service": SERVICE, "zone": zone, "min_budget_remaining": left, "needs_freeze": False, "can_lift_freeze": False,
+        "reasoning": "r", **({"budget_span": span} if span else {}),
+    }
+
+    actions = await budget_agent.decide({
+        "service_assessments": [assessment] if assessed else [],
+        "active_freezes": [SERVICE] if frozen else [],
+        "deploy_correlations": [DEPLOY_CORRELATION],
+        "service_zones": {SERVICE: budget},
+    })
+
+    [warning] = [a for a in actions if a.action_type == "budget_warning" and "deploy_correlation" in a.params]
+    assert warning.params["reasoning"] == (
+        f"{opening.format(measured=measured)} Deploy correlation: burn rate went from 0.5000 to 4.0000 after deploy"
+    )
