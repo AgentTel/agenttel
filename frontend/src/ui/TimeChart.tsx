@@ -400,6 +400,39 @@ export function clearLineLabels(values: number[], pxPerUnit: number | null): Set
   return kept
 }
 
+/**
+ * Which deploys keep a label, by their index: the latest always, then each, going back, whose label clears the last
+ * one kept. A label is centred on its line, `widthPx` wide; `pxPerMs` is the x axis's scale. Without a scale to
+ * measure by, all of them. Every deploy keeps its line either way.
+ */
+export function clearDeployLabels(deploys: { at: number; widthPx: number }[], pxPerMs: number | null): Set<number> {
+  if (pxPerMs == null) return new Set(deploys.map((_, i) => i))
+  const kept = new Set<number>()
+  let right: { at: number; widthPx: number } | null = null
+  const latestFirst = deploys.map((d, i) => ({ ...d, i })).sort((a, b) => b.at - a.at || b.i - a.i)
+  for (const d of latestFirst) {
+    if (right && (right.at - d.at) * pxPerMs < (right.widthPx + d.widthPx) / 2 + DEPLOY_LABEL_GAP_PX) continue
+    kept.add(d.i)
+    right = d
+  }
+  return kept
+}
+
+let textMeasure: OffscreenCanvasRenderingContext2D | null | undefined
+
+/**
+ * A label's width in pixels, in ECharts' default font at this size. Without a canvas to measure on (jsdom), about
+ * 0.6 of the font size a character.
+ */
+export function labelWidthPx(text: string, fontPx: number): number {
+  if (textMeasure === undefined) {
+    textMeasure = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d')
+  }
+  if (!textMeasure) return text.length * fontPx * 0.6
+  textMeasure.font = `${fontPx}px sans-serif`
+  return textMeasure.measureText(text).width
+}
+
 function defaultFormat(v: number): string {
   return Math.abs(v) >= 100 ? String(Math.round(v)) : String(Number(v.toFixed(2)))
 }
@@ -440,6 +473,14 @@ const GRID_LEFT = 4
 const X_AXIS_PX = 22
 /** A line's label sits on it: another line nearer than this would draw over it. */
 const LINE_LABEL_PX = 14
+/** Right of the plot. */
+const GRID_RIGHT = 16
+/** The y axis's labels and their margin, left of the plot: about what "99.95%" takes. */
+const Y_AXIS_PX = 48
+/** A deploy's version, above its line. */
+const DEPLOY_LABEL_FONT_PX = 10
+/** The least room between two deploys' labels. */
+const DEPLOY_LABEL_GAP_PX = 6
 
 /**
  * How many x-axis ticks to ask for at this width. ECharts picks the interval from the
@@ -613,7 +654,15 @@ export function buildTimeChartOption(
         name: data.target.label,
         yAxis: data.target.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
-        label: { formatter: '{b}', position: `inside${side}${data.target.labelBelow ? 'Bottom' : 'Top'}` as const, color: palette.text3, fontSize: 11 },
+        label: {
+          formatter: '{b}',
+          position: `inside${side}${data.target.labelBelow ? 'Bottom' : 'Top'}` as const,
+          color: palette.text3,
+          fontSize: 11,
+          // The plot's background behind the words, so a deploy's line crossing them doesn't run through them
+          backgroundColor: palette.surface,
+          padding: [1, 2],
+        },
       })
     }
     for (const l of data.lines ?? []) {
@@ -624,14 +673,20 @@ export function buildTimeChartOption(
         label: { show: labelled.has(l.value), formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
       })
     }
-    for (const d of deploys) {
+    // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
+    const plotWidthPx = layout.widthPx ? layout.widthPx - GRID_LEFT - (layout.padLeftPx ?? 0) - GRID_RIGHT - Y_AXIS_PX : 0
+    const versioned = clearDeployLabels(
+      deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) })),
+      plotWidthPx > 0 && to > from ? plotWidthPx / (to - from) : null,
+    )
+    deploys.forEach((d, i) => {
       lines.push({
         name: d.label,
         xAxis: d.at,
         lineStyle: { color: palette.accent, type: 'solid', width: 1, opacity: 0.8 },
-        label: { formatter: '{b}', position: 'end', color: palette.accent, fontSize: 10, distance: 3 },
+        label: { show: versioned.has(i), formatter: '{b}', position: 'end', color: palette.accent, fontSize: DEPLOY_LABEL_FONT_PX, distance: 3 },
       })
-    }
+    })
     anchor.markLine = {
       silent: true,
       animation: false,
@@ -697,7 +752,7 @@ export function buildTimeChartOption(
     // Labels stay inside the chart (ECharts 6's replacement for containLabel)
     grid: {
       top: deploys.length ? 22 : 12,
-      right: 16,
+      right: GRID_RIGHT,
       bottom: GRID_BOTTOM,
       left: GRID_LEFT + (layout.padLeftPx ?? 0),
       outerBoundsMode: 'same',

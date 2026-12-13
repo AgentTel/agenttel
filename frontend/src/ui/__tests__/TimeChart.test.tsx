@@ -8,9 +8,11 @@ import {
   AlignedTimeCharts,
   TimeChart,
   buildTimeChartOption,
+  clearDeployLabels,
   clearLineLabels,
   gapRanges,
   hasChartData,
+  labelWidthPx,
   measurePlot,
   yBounds,
   type ChartPalette,
@@ -1039,6 +1041,179 @@ describe('line labels', () => {
     )
     const marks = option.series.flatMap((s: any) => s.markLine?.data ?? [])
     expect(marks.map((m: any) => m.label.show)).toEqual([true, true, true])
+  })
+})
+
+describe('deploy labels', () => {
+  const MINUTE = 60_000
+  const DAY = 24 * H
+  afterEach(() => {
+    cleanup()
+    charts.options = []
+  })
+  const day = (d: number) => T0 + d * DAY
+  // Six deploys in ten days, as the issue has them, on a 90-day chart
+  const CLUSTER = [
+    { at: day(80), label: '0.9.2' },
+    { at: day(81.5), label: '0.9.3' },
+    { at: day(83), label: '0.10.0' },
+    { at: day(85), label: '0.9.3' },
+    { at: day(87), label: '0.10.1' },
+    { at: day(89), label: '1.0.0' },
+  ]
+  const ninetyDays = (deploys = CLUSTER, from = day(0), to = day(90)): TimeChartData => ({
+    from,
+    to,
+    bucketMs: DAY,
+    now: day(1000),
+    series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): ChartPoint => [day(i), 99.5]) }],
+    target: { value: 99, label: 'Target 99.00%' },
+    deploys,
+  })
+  const deployMarks = (option: any) => option.series[0].markLine.data.filter((m: any) => m.xAxis != null)
+  const shown = (option: any) => deployMarks(option).filter((m: any) => m.label.show !== false)
+  /** Where each shown label is across the chart, centred on its line, from the axis's scale at this plot width. */
+  const spans = (option: any, plotPx: number) => {
+    const { min, max } = option.xAxis
+    return shown(option)
+      .map((m: any) => {
+        const x = ((m.xAxis - min) / (max - min)) * plotPx
+        const w = labelWidthPx(m.name, m.label.fontSize)
+        return [x - w / 2, x + w / 2] as const
+      })
+      .sort((a: readonly number[], b: readonly number[]) => a[0]! - b[0]!)
+  }
+
+  it('keeps one label for deploys too close to tell apart: the latest', () => {
+    // 100 px wide labels a minute apart, at a pixel a minute
+    const close = [0, 1, 2].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(close, 1 / MINUTE)]).toEqual([2])
+  })
+
+  it('keeps every label of deploys well spaced', () => {
+    const spaced = [0, 200, 400].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(spaced, 1 / MINUTE)].sort()).toEqual([0, 1, 2])
+  })
+
+  it('in a cluster beside a deploy on its own, keeps the latest of the cluster and the one on its own', () => {
+    const list = [0, 300, 301, 302].map(m => ({ at: T0 + m * MINUTE, widthPx: 40 }))
+    expect([...clearDeployLabels(list, 1 / MINUTE)].sort()).toEqual([0, 3])
+  })
+
+  it('measures from the labels’ own widths: wide labels need more room than narrow ones the same distance apart', () => {
+    const apart = (widthPx: number) => [0, 60].map(m => ({ at: T0 + m * MINUTE, widthPx }))
+    expect(clearDeployLabels(apart(40), 1 / MINUTE).size).toBe(2)
+    expect(clearDeployLabels(apart(80), 1 / MINUTE).size).toBe(1)
+  })
+
+  it('keeps the latest by its time, whatever the order the deploys come in', () => {
+    const list = [5, 0, 2].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(list, 1 / MINUTE)]).toEqual([0])
+  })
+
+  it('keeps one label for deploys at the same time', () => {
+    const list = [0, 0].map(m => ({ at: T0 + m * MINUTE, widthPx: 30 }))
+    expect(clearDeployLabels(list, 1).size).toBe(1)
+  })
+
+  it('keeps them all with no scale to measure by', () => {
+    const close = [0, 1, 2].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(close, null)].sort()).toEqual([0, 1, 2])
+  })
+
+  it('on a 90-day chart with six deploys in ten days, draws every marker line and no two labels over each other', () => {
+    const option = buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+    const marks = deployMarks(option)
+    // Every deploy keeps its line, drawn as before
+    expect(marks.map((m: any) => [m.xAxis, m.name])).toEqual(CLUSTER.map(d => [d.at, d.label]))
+    for (const m of marks) expect(m.lineStyle).toMatchObject({ color: PALETTE.accent, type: 'solid', width: 1 })
+    // The latest keeps its label; some of the cluster's are left out, and those shown clear each other
+    const labelled = shown(option)
+    expect(labelled.map((m: any) => m.name)).toContain('1.0.0')
+    expect(labelled.length).toBeLessThan(CLUSTER.length)
+    // Across the plot: the chart's width less the room its axes take
+    const at = spans(option, 720 - 4 - 16 - 48)
+    for (let i = 1; i < at.length; i++) expect(at[i]![0]).toBeGreaterThan(at[i - 1]![1])
+  })
+
+  it('still names every deploy in the tooltip, at each one’s day', () => {
+    const option = buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+    for (const d of CLUSTER) {
+      const start = Math.floor((d.at - T0) / DAY) * DAY + T0
+      const html: string = option.tooltip.formatter([
+        { seriesId: 's0', seriesName: 'SLI', value: [start, 99.5], color: PALETTE.accent, axisValue: start },
+      ])
+      expect(html).toContain(`Deploy ${d.label}`)
+    }
+  })
+
+  it('reads as before on a 24-hour chart with one or two deploys', () => {
+    const day1 = (deploys: { at: number; label: string }[]) =>
+      buildTimeChartOption(
+        { from: at(0), to: at(24), bucketMs: H, now: at(1000), series: [{ name: 'SLI', points: points(range(0, 23)) }], deploys },
+        PALETTE,
+        { widthPx: 720, heightPx: 190 },
+      ) as any
+    const two = day1([
+      { at: at(5), label: 'v2.3.1' },
+      { at: at(9), label: 'v2.3.2' },
+    ])
+    expect(shown(two).map((m: any) => m.name)).toEqual(['v2.3.1', 'v2.3.2'])
+    for (const m of deployMarks(two)) expect(m.label).toMatchObject({ formatter: '{b}', position: 'end', color: PALETTE.accent, fontSize: 10 })
+    expect(shown(day1([{ at: at(12), label: 'v2.3.1' }]))).toHaveLength(1)
+  })
+
+  it('measures again at another width or range: a wider chart, or a shorter range, keeps more labels', () => {
+    const narrow = shown(buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 720 })).length
+    const wide = shown(buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 2000 })).length
+    expect(wide).toBeGreaterThan(narrow)
+    const twelveDays = shown(buildTimeChartOption(ninetyDays(CLUSTER, day(79), day(91)), PALETTE, { widthPx: 720 })).length
+    expect(twelveDays).toBe(CLUSTER.length)
+  })
+
+  it('puts the plot’s background behind the target’s label, in light and dark, so a deploy line doesn’t run through it', () => {
+    const DARK: ChartPalette = { ...PALETTE, surface: '#15181d', text3: '#8a93a1' }
+    for (const palette of [PALETTE, DARK]) {
+      const option = buildTimeChartOption(ninetyDays(), palette, { widthPx: 720, heightPx: 190 }) as any
+      const [target] = option.series[0].markLine.data
+      expect(target.name).toBe('Target 99.00%')
+      expect(target.label).toMatchObject({ formatter: '{b}', color: palette.text3, backgroundColor: palette.surface })
+    }
+  })
+
+  it('in the chart, labels again as its width changes and as its range does', () => {
+    const realObserver = window.ResizeObserver
+    const observers: ((width: number) => void)[] = []
+    window.ResizeObserver = class {
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      observe() {
+        observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    try {
+      const chart = (data: TimeChartData) => (
+        <ThemeProvider>
+          <TimeChart label="SLI of Checkout availability, last 90 days" {...data} />
+        </ThemeProvider>
+      )
+      const { rerender } = render(chart(ninetyDays()))
+      act(() => observers.forEach(o => o(720)))
+      const narrow = shown(last(charts.options)).length
+      expect(narrow).toBeLessThan(CLUSTER.length)
+      act(() => observers.forEach(o => o(2000)))
+      expect(shown(last(charts.options)).length).toBeGreaterThan(narrow)
+      act(() => observers.forEach(o => o(720)))
+      expect(shown(last(charts.options))).toHaveLength(narrow)
+      rerender(chart(ninetyDays(CLUSTER, day(79), day(91))))
+      expect(shown(last(charts.options))).toHaveLength(CLUSTER.length)
+    } finally {
+      window.ResizeObserver = realObserver
+    }
   })
 })
 
