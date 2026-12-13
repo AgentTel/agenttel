@@ -272,27 +272,39 @@ describe('AgentMarkdown links', () => {
     expectNothingToFollow(container)
   })
 
-  it('leaves the domain out when the words are a web address on the server that would show', () => {
+  it('leaves the domain out when the words name the same server as the address', () => {
     const container = renderMarkdown(
       [
         'See www.example.com and https://docs.example/runbook for more.',
-        '[https://docs.example:8443/runbook#latency](https://docs.example/runbook?d=checkout)',
+        '[https://docs.example/runbook#latency](https://docs.example/runbook?d=checkout)',
         '[**status.example.com/checkout**](https://status.example.com/checkout)',
         '[HTTP://www.example.org](http://www.example.org/)',
+        '[//docs.example/x](//docs.example/x)',
+        '[WWW.EXAMPLE.COM](http://WWW.EXAMPLE.COM)',
+        '[localhost](http://localhost/)',
+        '[HTTPS://EVIL.EXAMPLE/b](https://evil.example/b)',
+        '[//Docs.Example](https://docs.example/)',
+        '[checkout/runbook](https://checkout/runbook)',
       ].join('\n\n'),
     )
 
     expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual([
       'See www.example.com and https://docs.example/runbook for more.',
-      'https://docs.example:8443/runbook#latency',
+      'https://docs.example/runbook#latency',
       'status.example.com/checkout',
       'HTTP://www.example.org',
+      '//docs.example/x',
+      'WWW.EXAMPLE.COM',
+      'localhost',
+      'HTTPS://EVIL.EXAMPLE/b',
+      '//Docs.Example',
+      'checkout/runbook',
     ])
     expect(screen.queryByText(/^\(/)).toBeNull()
     expectNothingToFollow(container)
   })
 
-  it('keeps the domain when the words name another server, or the same server in other letters', () => {
+  it('keeps the domain when the words name another server, the same one in lookalike letters, or more than the server', () => {
     const host = `docs.example.com.${'a'.repeat(40)}.attacker.example`
     const container = renderMarkdown(
       [
@@ -301,8 +313,16 @@ describe('AgentMarkdown links', () => {
         `[docs.example.com](https://${host}/)`,
         '[https://аpple.com/l](https://аpple.com/l)',
         '[bücher.example](https://bücher.example/)',
-        '[HTTPS://EVIL.EXAMPLE/b](https://evil.example/b)',
+        '[ｗｗｗ.example.com](https://www.example.com/)',
+        '[ＷＷＷ.EXAMPLE.COM](https://ＷＷＷ.EXAMPLE.COM/)',
+        '[Kube.example](https://kube.example/)',
         '[https://docs.example.com@attacker.example/x](https://docs.example.com@attacker.example/x)',
+        '[ops@docs.example](https://docs.example/)',
+        '[//ops@docs.example/x](//docs.example/x)',
+        '[docs.example:8443/runbook](https://docs.example:8443/runbook)',
+        '[docs.example?d=1](https://docs.example/?d=1)',
+        '[///docs.example](https://docs.example/)',
+        '[ftp://docs.example/x](https://docs.example/x)',
         '[the runbook](https://docs.example/runbook)',
       ].join('\n\n'),
     )
@@ -313,12 +333,20 @@ describe('AgentMarkdown links', () => {
       `docs.example.com (${host})`,
       'https://аpple.com/l (xn--pple-43d.com)',
       'bücher.example (xn--bcher-kva.example)',
-      'HTTPS://EVIL.EXAMPLE/b (evil.example)',
+      'ｗｗｗ.example.com (www.example.com)',
+      'ＷＷＷ.EXAMPLE.COM (www.example.com)',
+      'Kube.example (kube.example)',
       'https://docs.example.com@attacker.example/x (attacker.example)',
+      'ops@docs.example (docs.example)',
+      '//ops@docs.example/x (docs.example)',
+      'docs.example:8443/runbook (docs.example)',
+      'docs.example?d=1 (docs.example)',
+      '///docs.example (docs.example)',
+      'ftp://docs.example/x (docs.example)',
       'the runbook (docs.example)',
     ])
     domainText('xn--pple-43d.com')
-    domainText('evil.example')
+    domainText('kube.example')
     expectNothingToFollow(container)
   })
 
@@ -511,11 +539,11 @@ describe('AgentMarkdown links', () => {
     }
     expect(container.querySelectorAll('a')).toHaveLength(3)
     expect(container.querySelectorAll('[href]')).toHaveLength(3)
-    for (const words of ['HTTPS://EVIL.EXAMPLE/b', 'upper', 'no slashes', 'one slash', 'spaces', 'entities', 'ref']) {
+    for (const words of ['upper', 'no slashes', 'one slash', 'spaces', 'entities', 'ref']) {
       expect(screen.getByText(words, { exact: false }).textContent).toBe(`${words} (evil.example)`)
     }
-    expect(screen.getAllByText('(evil.example)')).toHaveLength(7)
-    for (const words of ['https://evil.example/a', 'mixed slashes', 'js', 'JS', 'js entity', 'js tab', 'vb', 'file', 'blob', 'socket']) {
+    expect(screen.getAllByText('(evil.example)')).toHaveLength(6)
+    for (const words of ['https://evil.example/a', 'HTTPS://EVIL.EXAMPLE/b', 'mixed slashes', 'js', 'JS', 'js entity', 'js tab', 'vb', 'file', 'blob', 'socket']) {
       expect(screen.getByText(words).tagName).toBe('P')
     }
   })
