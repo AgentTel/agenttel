@@ -105,7 +105,7 @@ AgentTel is pre-1.0, so settings and APIs can change.
 
 - **Images are built on your machine,** from your clone (`up --build`), and we haven't timed a first
   build or measured its memory. Our timing for the first proposal starts after the images are built:
-  on a laptop with Docker Desktop, the demo's first proposal came about 6 minutes after its traffic
+  on a Mac with Docker Desktop, the demo's first proposal came about 6 minutes after its traffic
   started.
 - **Ports are bound to `127.0.0.1`, with no TLS.** The stack publishes 3000, 4318, 8000, 5433 and 6380,
   and `up` fails if another program holds one. To reach AgentTel from another machine, change the port
