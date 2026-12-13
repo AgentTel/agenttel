@@ -1,6 +1,7 @@
-import { createContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, startTransition, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { sendHeld } from '../components/decisions/held'
+import { currentPage, forgetPlace, keepPlace, ranOutAfter, takeReturnPath } from './signedOut'
 
 const TOKEN_KEY = 'agenttel_token'
 
@@ -70,6 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => {
     const stored = localStorage.getItem(TOKEN_KEY)
     if (stored && isTokenExpired(stored)) {
+      // The sign-in ran out while the app was closed: the sign-in page says so, and signing in comes back here
+      keepPlace(stored, location.pathname + location.search + location.hash)
       localStorage.removeItem(TOKEN_KEY)
       return null
     }
@@ -104,6 +107,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { cancelled = true }
   }, [])
 
+  // Another tab dropped the shared token after its own request was refused: if this tab's sign-in ran out too, this
+  // tab's sign-in page says so, and signing in comes back to this page. A sign-in in another tab ends that
+  useEffect(() => {
+    if (!token) return
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== TOKEN_KEY) return
+      const stored = localStorage.getItem(TOKEN_KEY)
+      if (stored === null) {
+        if (ranOutAfter(token) !== null) keepPlace(token, currentPage())
+      } else if (stored !== token) {
+        forgetPlace()
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [token])
+
   // Redirect to /login if auth is enabled and user is not authenticated
   useEffect(() => {
     if (authEnabled === null) return  // still loading
@@ -132,8 +152,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const accessToken: unknown = data?.access_token
     if (typeof accessToken !== 'string' || !accessToken) throw new Error('Login failed')
     localStorage.setItem(TOKEN_KEY, accessToken)
-    setToken(accessToken)
-    navigate('/', { replace: true })
+    // Back to the page a login that ended was on, if it's one of this app's. The router changes the page in a
+    // transition: the token lands in the same one, or the sign-in page's own redirect to "/" would win
+    const target = takeReturnPath() ?? '/'
+    startTransition(() => {
+      setToken(accessToken)
+      navigate(target, { replace: true })
+    })
   }, [navigate])
 
   const signup = useCallback(async (name: string, email: string, password: string, team: string) => {
@@ -159,6 +184,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const data = await res.json().catch(() => null)
     const accessToken: unknown = data?.access_token
     if (typeof accessToken !== 'string' || !accessToken) throw new Error(SIGNUP_FAILED)
+    forgetPlace()
     localStorage.setItem(TOKEN_KEY, accessToken)
     setToken(accessToken)
   }, [])
@@ -167,6 +193,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Decisions still inside their Undo window go now, while the token still works:
     // their first requests start before it's cleared
     void sendHeld()
+    // Signing out isn't a sign-in running out: the sign-in page says nothing, and keeps no page to go back to
+    forgetPlace()
     localStorage.removeItem(TOKEN_KEY)
     setToken(null)
     navigate('/', { replace: true })

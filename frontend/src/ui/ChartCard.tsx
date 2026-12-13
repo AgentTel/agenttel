@@ -115,7 +115,7 @@ export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function Cha
         {error ? (
           <p className="flex items-center justify-center text-center text-[13px] text-text-2" style={{ height }}>
             <span>
-              Couldn&apos;t load this chart. {error.message}{' '}
+              Couldn&apos;t load this chart. {asSentence(error.message)}{' '}
               <button type="button" onClick={onRetry} className={RETRY}>
                 Try again
               </button>
@@ -128,6 +128,15 @@ export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function Cha
     </Card>
   )
 })
+
+/**
+ * The server's message, read as a sentence: if it doesn't end in . ! or ?, a full stop is added, so the failed state
+ * reads "Couldn't load this chart. API error: 500. Try again". A message with no words gets none.
+ */
+function asSentence(message: string): string {
+  const said = message.trimEnd()
+  return said === '' || /[.!?]$/.test(said) ? said : `${said}.`
+}
 
 /**
  * Try again, the failed state's one control: the design system's ring, as the app's other buttons have it, never the

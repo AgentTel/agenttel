@@ -8,6 +8,7 @@
       │               finite and at most MAX_SAMPLE_WEIGHT
       │ kind ........ OTel name (SERVER, CLIENT, ...) from a number, SPAN_KIND_* or any case; UNSPECIFIED when absent
       │ operation ... SERVER span named with a raw path + http.route → "METHOD route"
+      │ names ....... service and operation names cut to 256 characters (capped_name), counted as truncated
       │ attributes .. agenttel.* resource keys apply to the span unless it sets its own;
       │               registry types for known keys; ≤ 128 per span; values over 4 KB cut
       │ events ...... ≤ 128 per span
@@ -33,6 +34,7 @@ from typing import Any
 from ulid import ULID
 
 from agenttel_server.models.attribute_registry import ATTRIBUTE_TYPES
+from agenttel_server.models.service import MAX_NAME_CHARS, capped_name
 from agenttel_server.models.telemetry_store import SpanRecord, kept_from
 from agenttel_server.platform.telemetry.errors import otel_status_code, span_is_error
 
@@ -60,7 +62,7 @@ class BuildResult:
 
     records: list[SpanRecord] = field(default_factory=list)
     rejected: int = 0  # older than the raw retention: reported as OTLP partial success
-    truncated: int = 0  # attributes or events dropped or cut
+    truncated: int = 0  # names, attributes or events dropped or cut
     invalid_weights: int = 0  # a sampling threshold or SampleRate we couldn't use
 
 
@@ -277,14 +279,17 @@ def build_span_records(
             events = events[:MAX_EVENTS]
         weight, weight_ok = sample_weight(span)
         result.invalid_weights += not weight_ok
+        operation = operation_name(span)
+        # A cut name is counted with the cut attributes: two names that share their first 256 characters are one.
+        truncated += (len(service) > MAX_NAME_CHARS) + (len(operation) > MAX_NAME_CHARS)
         result.truncated += truncated
         span_id = str(span.get("span_id") or ULID())
         result.records.append(SpanRecord(
             trace_id=str(span.get("trace_id") or span_id),
             span_id=span_id,
             parent_span_id=str(span.get("parent_span_id") or ""),
-            service_name=service,
-            operation_name=operation_name(span),
+            service_name=capped_name(service),
+            operation_name=capped_name(operation),
             span_kind=span_kind(span.get("span_kind")),
             start_time=start,
             end_time=end,

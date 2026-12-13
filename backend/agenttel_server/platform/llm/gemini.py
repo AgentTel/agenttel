@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 
 from google import genai
@@ -62,13 +61,3 @@ class GeminiProvider(LLMProvider):
             model=self._model,
             usage=usage_dict,
         )
-
-    async def analyze(
-        self,
-        system_prompt: str,
-        data: dict[str, object],
-        question: str,
-        max_tokens: int = 2048,
-    ) -> LLMResponse:
-        user_message = f"Data:\n```json\n{json.dumps(data, default=str)}\n```\n\nQuestion: {question}"
-        return await self.complete(system_prompt, user_message, max_tokens)
