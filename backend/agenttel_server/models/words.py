@@ -43,7 +43,6 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
-from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Annotated
 
@@ -116,6 +115,9 @@ _OPENING_FENCE = re.compile(r"[ \t]*(?:(?:>|(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]))[ 
 # A line holding only list or heading markers, after any quote markers ("-", "1.", "#", "> -"): an item or heading
 # with no words in it.
 _MARKERS_ONLY = re.compile(r"[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)[ \t>]*)*(?:#{1,6}(?=[ \t]|$)[ \t#]*)?")
+# Where the cut took line breaks, which lines it changed is worked out over each line and each shift it may have
+# moved by; past this many pairs of those, the time would show
+_ALIGNED = 200_000
 
 
 @lru_cache(maxsize=64)
@@ -423,19 +425,69 @@ def _without_emptied_spans(text: str, labels: set[str]) -> str:
     return "".join(kept)
 
 
-def _changed_lines(before: str, after: str) -> set[int]:
-    """Which lines of ``after`` aren't lines of ``before`` kept as they were, in order."""
+def _origins(before: str, after: str) -> list[int] | None:
+    """For each line of ``after``, what the cut made of ``before``, the line of ``before`` it was; or None where
+    that isn't known.
+
+    A definition goes with its whole lines; one at the end of the words leaves an empty line in place of its
+    first. Apart from those, the cut puts in no line break and takes one only where a link or code span ran over
+    two lines. So where ``after`` has as many lines as the definitions leave, each is the line it was.
+    """
+    count = before.count("\n") + 1
+    taken = bytearray(count)  # the lines of ``before`` the definitions take
+    line, at = 0, 0
+    for definition in _DEFINITION.finditer(before):
+        if not definition.group("label").strip():
+            continue
+        line, at = line + before.count("\n", at, definition.start()), definition.start()
+        breaks = definition.group(0).count("\n")
+        first = line + (not definition.group(0).endswith("\n"))  # at the end of the words, its first line stays
+        taken[first:first + breaks] = b"\x01" * breaks
+    origins = [k for k in range(count) if not taken[k]]
+    return origins if len(origins) == after.count("\n") + 1 else None
+
+
+def _changed_lines(before: str, after: str, origins: list[int] | None) -> set[int]:
+    """Which lines of ``after``, what the cut made of ``before``, aren't lines of ``before`` kept as they were.
+
+    Each line is compared with the line it was (``origins``). Where that isn't known, the cut took line breaks,
+    so each line of ``after`` is the line of ``before`` as many lines on as were taken above it: a shift from 0
+    up to the lines taken in all, never falling from one line to the next. Of those shifts, the ones that keep
+    the most lines as they were are taken. Past ``_ALIGNED`` pairs of a line and a shift to weigh, only a line
+    found nowhere in ``before`` counts as changed, so a line that may have come that way stays.
+    """
     old, new = before.split("\n"), after.split("\n")
+    if origins is not None:
+        return {k for k, line in enumerate(new) if line != old[origins[k]]}
     head = 0
     while head < min(len(old), len(new)) and old[head] == new[head]:
         head += 1
     tail = 0
     while tail < min(len(old), len(new)) - head and old[-1 - tail] == new[-1 - tail]:
         tail += 1
-    # Past 200 lines, a line repeated in more than 1 in 100 of them is matched only next to other matches, which
-    # keeps the time near linear.
-    matcher = SequenceMatcher(None, old[head:len(old) - tail], new[head:len(new) - tail])
-    return {head + k for tag, _, _, j1, j2 in matcher.get_opcodes() if tag != "equal" for k in range(j1, j2)}
+    old, new = old[head:len(old) - tail], new[head:len(new) - tail]
+    taken = len(old) - len(new)
+    if taken < 0 or len(new) * (taken + 1) > _ALIGNED:
+        came = set(old)
+        return {head + k for k, line in enumerate(new) if line not in came}
+    kept = [0] * (taken + 1)  # by the shift of the last line so far: the most lines kept as they were
+    back: list[list[int]] = []  # by line, then by its shift: the shift of the line before it
+    for k, line in enumerate(new):
+        most, shifted, before_it, now = -1, 0, [], []
+        for shift in range(taken + 1):
+            if kept[shift] > most:
+                most, shifted = kept[shift], shift
+            before_it.append(shifted)
+            now.append(most + (line == old[k + shift]))
+        kept = now
+        back.append(before_it)
+    shift = kept.index(max(kept))
+    changed = set()
+    for k in range(len(new) - 1, -1, -1):
+        if new[k] != old[k + shift]:
+            changed.add(head + k)
+        shift = back[k][shift]
+    return changed
 
 
 @lru_cache(maxsize=16)
@@ -453,8 +505,8 @@ def _without_emptied_lines(before: str, after: str) -> str:
     """``after``, what the cut made of ``before``, with no line the cut left holding only a list or heading
     marker (the whole line goes), and no code block the cut left holding nothing but spaces and backticks (it
     goes with its fences; where it stood between two lines of words a blank line keeps them apart, and of two
-    blank lines around it one goes). A line or block that came that way stays, and a marker in a code block is
-    code:
+    blank lines around it one goes; so does one the cut left with no line inside). A line or block that came that
+    way stays, even where the same line or block comes again, and a marker in a code block is code:
 
         Hot endpoints:               Hot endpoints:
         - `https://x.example/a`  ->  (both lines go)
@@ -486,15 +538,18 @@ def _without_emptied_lines(before: str, after: str) -> str:
             continue
         quotes = _prefix(lines[numbered[0]]).count(">") if fenced else 0
         inside = [k for k in numbered if not rows[k][4]]
-        if inside and all(_BLANK_CODE.fullmatch(_quote_markers(quotes).sub("", lines[k], count=1)) for k in inside):
+        if all(_BLANK_CODE.fullmatch(_quote_markers(quotes).sub("", lines[k], count=1)) for k in inside):
             emptied[numbered[0]] = (range(numbered[0], numbered[-1] + 1), inside)
     if not markers and not emptied:
         return after
-    changed = _changed_lines(before, after)
+    origins = _origins(before, after)
+    changed = _changed_lines(before, after, origins)
     gone = markers & changed
     blanked: set[int] = set()  # where a gone block leaves a blank line
     for first, (span, inside) in emptied.items():
-        if not changed.isdisjoint(inside):
+        # the cut changed a line inside it, or took one (a definition) from it
+        took = origins is not None and origins[span[-1]] - origins[first] > len(span) - 1
+        if took or not changed.isdisjoint(inside):
             gone.update(span)
             above, below = span.start - 1, span.stop
             if above >= 0 and below < len(lines):

@@ -20,6 +20,7 @@ and the names an SLO is created on (cut as ingest cuts them, so it reads the dat
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from datetime import datetime, timezone
 from unittest.mock import patch
@@ -239,6 +240,14 @@ KEPT_LINES = [
     ("- Retry https://x.example/a", "- Retry"),
     ("# Why https://x.example/a\nbody", "# Why\nbody"),
     ("```\n- https://x.example/a\n```", "```\n-\n```"),
+    # Where the same line comes again, the one the cut emptied goes and the one that came that way stays
+    ("- https://x.example/a\nSee https://y.example/b\n-\nEnd https://z.example/c", "See\n-\nEnd"),
+    ("# https://x.example/a\nSee https://y.example/b\n#\nEnd https://z.example/c", "See\n#\nEnd"),
+    ("[r]: https://q.example/d\n- https://x.example/a\nSee https://y.example/b\n-\nEnd https://z.example/c",
+     "See\n-\nEnd"),
+    ("See [x](\nhttps://q.example/d)\n- https://x.example/a\nSee https://y.example/b\n-\nEnd https://z.example/c",
+     "See x\nSee\n-\nEnd"),
+    ("\n".join("- https://x.example/a" if k % 2 == 0 else "-" for k in range(400)), "\n".join(["-"] * 200)),
 ]
 # A fenced or indented code block is no code span. One the cut leaves holding nothing but spaces and backticks
 # goes, its fences with it, and the words around it stay apart as they were
@@ -253,14 +262,21 @@ EMPTIED_BLOCKS = [
     # Read as it was read before the cut left the lines above it blank
     ("https://x.example/a\n\n    `https://y.example/b`\n\nafter", "after"),
     ("    `https://x.example/a`\n\n    `https://y.example/b`\n\nafter", "after"),
+    # A definition the cut takes from it leaves it with nothing inside
+    ("Fenced:\n```\n[r]: https://x.example/a\n```\nafter", "Fenced:\n\nafter"),
 ]
 # A block left holding more stays, and so does one that came empty
 CODE_BLOCKS = [
     ("Fenced:\n```\ncurl https://x.example/a\n```\nafter", "Fenced:\n```\ncurl\n```\nafter"),
     ("Fenced:\n```\n\n```\nsee https://x.example/a", "Fenced:\n```\n\n```\nsee"),
+    ("Fenced:\n```\n```\nsee https://x.example/a", "Fenced:\n```\n```\nsee"),
+    ("Fenced:\n```\n[r]: https://x.example/a\n```\n```\n```\nafter", "Fenced:\n\n```\n```\nafter"),
     ("Indented:\n\n    `curl https://x.example/a`\n\nafter", "Indented:\n\n    `curl`\n\nafter"),
     # A line that only looks like a fence opens no block, so its words stay
     ("1.```Calls to\nhttps://x.example/a", "1.```Calls to"),
+    # Where an empty block comes again, the one the cut emptied goes and the one that came empty stays
+    ("Intro https://w.example/w\n```\nhttps://x.example/a\n```\nSee https://y.example/b\n```\n\n```\n"
+     "End https://z.example/c", "Intro\n\nSee\n```\n\n```\nEnd"),
 ]
 # A span whose going would start its line with a fence or a definition stays, so the lines after it read on
 STARTS_NO_BLOCK = [
@@ -297,6 +313,19 @@ def test_a_line_that_came_holding_only_a_marker_or_holds_more_or_is_code_stays(s
 def test_a_code_block_the_cut_leaves_holding_only_spaces_and_backticks_goes_with_its_fences(said, stored):
     assert _stored(said) == stored
     assert "`" not in stored and "~~~" not in stored
+
+
+@pytest.mark.parametrize("links", [0, 1, 20])
+def test_a_long_why_takes_time_in_step_with_its_length(links):
+    """Which lines the cut changed is found line by line, also where links over two lines leave fewer of them."""
+    said = "See [x](\nhttps://q.example/d)\n" * links + "\n".join(
+        "- https://x.example/a" if k % 2 == 0 else f"w{k}" for k in range(20_000))
+
+    started = time.perf_counter()
+    stored = _stored(said)
+
+    assert time.perf_counter() - started < 3
+    assert stored == "See x\n" * links + "\n".join(f"w{k}" for k in range(1, 20_000, 2))
 
 
 @pytest.mark.parametrize("said", [said for said, _ in EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK
