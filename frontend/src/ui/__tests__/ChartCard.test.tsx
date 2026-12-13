@@ -79,6 +79,30 @@ describe('ChartCard', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledOnce()
   })
+
+  // The server's message is read as a sentence: if it doesn't end in . ! or ?, the card adds a full stop
+  it.each([
+    ['in none of . ! or ?: a full stop added', 'API error: 500', "Couldn't load this chart. API error: 500. Try again"],
+    ['in a full stop: kept as it is', "The telemetry store isn't answering.", "Couldn't load this chart. The telemetry store isn't answering. Try again"],
+    ['in !: kept as it is', 'Too many reads at once!', "Couldn't load this chart. Too many reads at once! Try again"],
+    ['in ?: kept as it is', 'Is the telemetry store up?', "Couldn't load this chart. Is the telemetry store up? Try again"],
+  ])('reads the server’s message as a sentence, one ending %s', (_, message, says) => {
+    render(
+      <ChartCard title="Errors" description="15 min buckets" loading={false} error={new Error(message)} onRetry={vi.fn()}>
+        {chart}
+      </ChartCard>,
+    )
+    expect(screen.getByRole('button', { name: 'Try again' }).parentElement).toHaveTextContent(says, { normalizeWhitespace: false })
+  })
+
+  it('adds no full stop of its own to a message with no words', () => {
+    render(
+      <ChartCard title="Errors" description="15 min buckets" loading={false} error={new Error('')} onRetry={vi.fn()}>
+        {chart}
+      </ChartCard>,
+    )
+    expect(screen.getByRole('button', { name: 'Try again' }).parentElement?.textContent).not.toMatch(/\.\s*\./)
+  })
 })
 
 // UX (R7 answers 2): the chart keeps focus across its own reload. The placeholder takes focus only when the chart had
