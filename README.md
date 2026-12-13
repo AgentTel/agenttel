@@ -224,7 +224,8 @@ docker compose --profile demo up -d --build
 
 The backend updates both databases' schemas when it starts. To go back, `git checkout` the commit
 you noted and restore the dump you took before upgrading, as above, adding `--build` to the last
-command.
+command. If that restore stops on an error, the database is still the upgraded one: go back to the
+newer code with `git checkout -` and run `docker compose --profile demo up -d --build` again.
 
 ## Known limits
 
