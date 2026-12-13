@@ -13,6 +13,7 @@ through ``without_links``, which reads them as CommonMark and GitHub's autolinks
     `https://...` ................... dropped with its code span when the cut leaves only spaces or
                                       punctuation in it, and a space next to it unless that would join two words
     a "](" left over ................ split ("] ("), so it reads as words and opens no link
+    a list item or heading .......... dropped whole when the cut leaves only its marker on its line
 
 Link text is read with brackets inside it, escaped ones, code spans, raw HTML, a title and parentheses
 nested in the URL (32 deep, as CommonMark's parsers read them), once with code spans and once with backticks
@@ -39,6 +40,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Annotated
 
@@ -105,6 +107,9 @@ _BLOCK_START = re.compile(r"[ \t]*(?:$|#{1,6}(?:[ \t]|$)|(?:[-+*]|[0-9]{1,9}[.)]
 _ONE_LINE = re.compile(r"[ \t]*(?:#{1,6}(?:[ \t]|$)|\|)")
 _CELL_END = re.compile(r"(?<!\\)\|")
 _MAY_ADDRESS = re.compile(r"://|www\.|[&\\]", re.IGNORECASE)  # an address, or one written through escapes
+# A line holding only list or heading markers, after any quote markers ("-", "1.", "#", "> -"): an item or heading
+# with no words in it.
+_MARKERS_ONLY = re.compile(r"[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)[ \t>]*)*(?:#{1,6}(?=[ \t]|$)[ \t#]*)?")
 
 
 @lru_cache(maxsize=64)
@@ -402,6 +407,38 @@ def _without_emptied_spans(text: str, labels: set[str]) -> str:
     return "".join(kept)
 
 
+def _changed_lines(before: str, after: str) -> set[int]:
+    """Which lines of ``after`` aren't lines of ``before`` kept as they were, in order."""
+    old, new = before.split("\n"), after.split("\n")
+    head = 0
+    while head < min(len(old), len(new)) and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(old), len(new)) - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    # Past 200 lines, a line repeated in more than 1 in 100 of them is matched only next to other matches, which
+    # keeps the time near linear.
+    matcher = SequenceMatcher(None, old[head:len(old) - tail], new[head:len(new) - tail])
+    return {head + k for tag, _, _, j1, j2 in matcher.get_opcodes() if tag != "equal" for k in range(j1, j2)}
+
+
+def _without_emptied_lines(before: str, after: str) -> str:
+    """``after``, what the cut made of ``before``, with no line the cut left holding only a list or heading
+    marker: the whole line goes. A line that came that way, or one in a code block, stays.
+
+        Hot endpoints:               Hot endpoints:
+        - `https://x.example/a`  ->  (both lines go)
+        - https://y.example/b
+    """
+    lines = after.split("\n")
+    markers = {k for k, line in enumerate(lines) if line.strip(" \t>") and _MARKERS_ONLY.fullmatch(line)}
+    if not markers or after == before:
+        return after
+    code = {k for k, (_, _, in_code, _, _) in enumerate(_lines(after)) if in_code}
+    gone = (markers - code) & _changed_lines(before, after)
+    return "\n".join(line for k, line in enumerate(lines) if k not in gone) if gone else after
+
+
 def _split_link_openings(text: str) -> str:
     """Every "](" whose "]" isn't escaped, split as "] (": nothing left can open a link."""
     out, at = [], 0
@@ -427,7 +464,7 @@ def without_links(text: str) -> str:
         before = work
         work, found = _without_definitions(work)
         labels |= found
-        work = _cut(work, labels)
+        work = _without_emptied_lines(before, _cut(work, labels))
         if work == before:
             break
     else:  # not settled: what can still open a link is a definition, an autolink or a web address, or a "]("

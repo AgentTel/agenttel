@@ -217,6 +217,29 @@ KEPT_SPANS = [
     ("Align on `  ` then [x](https://x.example/a).", "Align on `  ` then x."),
     ("End with `.` as is; see https://x.example/a now.", "End with `.` as is; see now."),
 ]
+# A line the cut leaves holding only a list or heading marker goes, the whole line with it, whether a code span
+# or a bare address was on it
+MARKER_LINES = [
+    ("Hot endpoints:\n- `https://payments.internal/v1/charge`\n- `https://payments.internal/v1/refund`",
+     "Hot endpoints:"),
+    ("#`https://x.example/a`\nbody", "body"),
+    ("Hot endpoints:\n- https://x.example/a\n- https://y.example/b", "Hot endpoints:"),
+    ("Steps:\n* https://x.example/a\n* Retry.", "Steps:\n* Retry."),
+    ("Steps:\n1. https://x.example/a\n\nRetry.", "Steps:\n\nRetry."),
+    ("Steps:\n2) `https://x.example/a.`\n\nRetry.", "Steps:\n\nRetry."),
+    ("# https://x.example/a\nbody", "body"),
+    ("## <https://x.example/a>\nbody", "body"),
+    ("- [](https://x.example/a)\n- Retry.", "- Retry."),
+    ("> - https://x.example/a\n> - Retry.", "> - Retry."),
+    ("- Payments:\n  - https://x.example/a\n- Retry.", "- Payments:\n- Retry."),
+]
+# A line that came holding only a marker, or that holds words too, stays; so does a marker in a code block
+KEPT_LINES = [
+    ("Steps:\n-\n- https://x.example/a\n- Retry.", "Steps:\n-\n- Retry."),
+    ("- Retry https://x.example/a", "- Retry"),
+    ("# Why https://x.example/a\nbody", "# Why\nbody"),
+    ("```\n- https://x.example/a\n```", "```\n-\n```"),
+]
 # A fenced or indented code block is no code span: the cut leaves it as it leaves any code.
 CODE_BLOCKS = [
     ("Fenced:\n```\nhttps://x.example/a\n```\nafter", "Fenced:\n```\n\n```\nafter"),
@@ -245,9 +268,19 @@ def test_a_code_span_with_more_than_spaces_or_with_only_spaces_before_the_cut_st
     assert "example" not in stored
 
 
+@pytest.mark.parametrize(("said", "stored"), MARKER_LINES)
+def test_a_line_the_cut_leaves_holding_only_a_list_or_heading_marker_goes(said, stored):
+    assert _stored(said) == stored
+
+
+@pytest.mark.parametrize(("said", "stored"), KEPT_LINES)
+def test_a_line_that_came_holding_only_a_marker_or_holds_more_or_is_code_stays(said, stored):
+    assert _stored(said) == stored
+
+
 @pytest.mark.parametrize("said", [said for said, _ in EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK
-                                  + SPACES_KEPT_RIGHT + PUNCTUATION_SPANS + KEPT_SPANS + CODE_BLOCKS
-                                  + STARTS_NO_BLOCK] + [
+                                  + SPACES_KEPT_RIGHT + PUNCTUATION_SPANS + KEPT_SPANS + MARKER_LINES + KEPT_LINES
+                                  + CODE_BLOCKS + STARTS_NO_BLOCK] + [
     "Calls to `https://payments.internal/v1/charge` dominate.",
     "Budget fine. ![a [b] c](//attacker.example/p.png?d=svc) ok",
     "Sign in _https://attacker.example/login_ now",
