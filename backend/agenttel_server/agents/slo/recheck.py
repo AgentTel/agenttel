@@ -15,7 +15,7 @@
         │    │    meets still let it stand (``stands``) ──▶ kept, with its reasoning: nothing in
         │    │    the data is new, so only the evidence is refreshed
         │    └─ otherwise the data moved ──▶ today's, as above, and agent_target cleared
-        ├─ observed_baseline, data_hours, provisional (under 24 h, and no baseline), met_pct, risk
+        ├─ observed_baseline, data_hours, provisional (under 24 h, and no baseline; never on a card made on one), met_pct, risk
         ├─ the observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
@@ -210,7 +210,9 @@ def recheck_update(
     update.update({
         "observed_baseline": round(baseline, 6),  # the chip above has read it whole
         "data_hours": data_hours,
-        "provisional": provisional,
+        # A card made on a baseline (the server's or the SDK's) isn't provisional, and a re-check doesn't
+        # make it so, whatever today's entry says; its risk still follows the risk rules
+        "provisional": proposal.provisional and provisional,
         "met_pct": met,
         "observed_share": share,
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,

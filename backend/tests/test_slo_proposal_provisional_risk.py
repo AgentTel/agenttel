@@ -6,8 +6,10 @@
         latency or no measured availability)                say under a day
     24 h or more                                        ──▶ as before: roomy, tight or risky
 
-The re-check note on a card follows the provisional flag, not the risk: a card anchored on a
-baseline (the server's or the SDK's) isn't provisional, and a re-check doesn't make it so.
+The re-check note on a card follows the provisional flag, not the risk. A card made on a baseline
+(made when its operation already had one: the server's computed one or the SDK's) isn't provisional,
+so it has no re-check note, and a re-check doesn't make it provisional. Its chip still follows the
+risk rules.
 
 Before, every proposal on under 24 h of data read risky, so a new operation's first card wore the
 red chip whatever its budget said.
@@ -20,13 +22,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from ulid import ULID
 
-from agenttel_server.agents.slo.agent import SloAgent
-from agenttel_server.agents.slo.recheck import evidence_update
+from agenttel_server.agents.slo.agent import SloAgent, _with_sli_normals
+from agenttel_server.agents.slo.recheck import evidence_update, recheck_update
+from agenttel_server.agents.slo.sample import is_provisional
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.slo.proposals import proposal_risk, risk_of
-from tests.sli_traffic import OPERATION, SERVICE, seed_operation
+from tests.sli_traffic import OPERATION, SERVICE, seed_operation, write_traffic
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
 KEY = OperationKey(SERVICE, OPERATION)
@@ -208,17 +211,19 @@ async def test_the_api_names_provisional_among_the_risks(client):
     assert "risky: otherwise, or under 24 hours of data" not in risk["description"]
 
 
+@pytest.mark.parametrize(("errors", "risk"), [(0, "provisional"), (90, "risky")])
 @pytest.mark.parametrize("provisional", [True, False])
-def test_a_recheck_keeps_a_baseline_card_without_the_provisional_flag(provisional):
+def test_a_recheck_keeps_a_baseline_card_without_the_provisional_flag(provisional, errors, risk):
     """A card made on a baseline (provisional False under a day) has no re-check note to show, and a
-    re-check on under a day of the store's own data doesn't give it one; a provisional card keeps it."""
+    re-check on under a day of the store's own data doesn't give it one; a provisional card keeps it.
+    Either way the chip follows the risk rules."""
     proposal = SloProposal(
         id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
         slo_type=SloType.AVAILABILITY, proposed_target=0.99, reasoning="r", observed_baseline=1.0, headroom_pct=1.0,
         created_at=NOW - timedelta(hours=3), provisional=provisional, data_hours=3.0, risk=ProposalRisk.PROVISIONAL, met_pct=100.0,
     )
-    update = evidence_update(proposal, _window(10_000, 0, timedelta(hours=23)), NOW)
-    assert (update["data_hours"], update["risk"], update["provisional"]) == (23.0, "provisional", provisional)
+    update = evidence_update(proposal, _window(10_000, errors, timedelta(hours=23)), NOW)
+    assert (update["data_hours"], update["risk"], update["provisional"]) == (23.0, risk, provisional)
 
 
 API_RISK = (
@@ -231,3 +236,105 @@ API_RISK = (
 async def test_the_api_describes_each_risk(client):
     schema = (await client.get("/openapi.json")).json()["components"]["schemas"]["SloProposalResponse"]
     assert schema["properties"]["risk"]["description"] == API_RISK
+
+
+# --- a card made on a baseline --------------------------------------------------------------------
+# A baseline card is a card made when its operation already had a baseline: the server's computed one
+# or the SDK's (has_history). It isn't provisional (the flag), so it has no re-check note, and a
+# re-check doesn't make it provisional. Its chip still follows the risk rules.
+
+
+def _entry(baseline: str) -> dict[str, object]:
+    """An operation 23 h into the store's data, as observe() hands it on once its SLI normals are in.
+
+    server       the server's computed baseline, with the day of readings that keeps it
+    sdk          the SDK's own (agenttel.baseline.*), with no day of readings for the server's
+    sdk latency  the SDK's latency one alone
+    none         the server's figures without a day of readings, which go: no baseline
+    """
+    entry: dict[str, object] = {
+        "service": SERVICE, "operation": OPERATION, "history_start": (NOW - timedelta(hours=23)).isoformat(),
+    }
+    server = {"computed_baseline_error_rate": 0.0005, "baseline_error_rate": 0.0005,
+              "computed_baseline_latency_p99_ms": 120.0, "baseline_latency_p99_ms": 120.0}
+    normals: dict[str, float] = {}
+    if baseline == "server":
+        entry.update(server)
+        normals = {"error_rate": 0.0005, "latency_p99_ms": 120.0}
+    elif baseline == "sdk":
+        entry.update(baseline_error_rate=0.0005, baseline_latency_p99_ms=120.0)
+    elif baseline == "sdk latency":
+        entry.update(baseline_latency_p99_ms=120.0)
+    else:
+        entry.update(server)
+    _with_sli_normals(entry, normals)
+    return entry
+
+
+CARD = {"service": SERVICE, "operation": OPERATION, "type": "availability", "target": 0.99, "baseline": 1.0, "reasoning": "r"}
+# 23 h of requests: all good leaves the whole budget (Provisional under a day), 0.9% bad leaves 10% (Risky)
+CHIPS = [(0, "provisional"), (90, "risky")]
+
+
+@pytest.mark.parametrize(("errors", "risk"), CHIPS)
+@pytest.mark.parametrize("baseline", ["server", "sdk", "sdk latency"])
+def test_a_card_made_on_a_baseline_isnt_provisional_and_its_chip_follows_the_risk_rules(baseline, errors, risk):
+    judged = SloAgent()._with_evidence(CARD, _entry(baseline), {}, {KEY: _window(10_000, errors, timedelta(hours=23))}, NOW)
+    assert (judged["data_hours"], judged["provisional"], judged["risk"]) == (23.0, False, risk)
+
+
+@pytest.mark.parametrize(("errors", "risk"), CHIPS)
+def test_a_card_made_with_no_baseline_is_provisional_and_its_chip_is_the_same(errors, risk):
+    judged = SloAgent()._with_evidence(CARD, _entry("none"), {}, {KEY: _window(10_000, errors, timedelta(hours=23))}, NOW)
+    assert (judged["data_hours"], judged["provisional"], judged["risk"]) == (23.0, True, risk)
+
+
+@pytest.mark.parametrize(("errors", "risk"), CHIPS)
+@pytest.mark.parametrize(("made_provisional", "baseline_today", "provisional"), [
+    (False, "server", False),  # made on a baseline the operation still has
+    (False, "sdk", False),
+    (False, "none", False),  # made on a baseline the operation doesn't show today: still not provisional
+    (True, "none", True),  # made with none, and none yet under a day
+    (True, "sdk", False),  # made with none, and a baseline since
+])
+def test_a_recheck_doesnt_make_a_card_made_on_a_baseline_provisional(made_provisional, baseline_today, provisional, errors, risk):
+    """The re-check with a target from today's data; evidence_update, the one with nothing new to propose,
+    is above."""
+    proposal = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=SloType.AVAILABILITY, proposed_target=0.99, reasoning="r", observed_baseline=1.0, headroom_pct=1.0,
+        created_at=NOW - timedelta(hours=3), provisional=made_provisional, data_hours=3.0, risk=ProposalRisk.PROVISIONAL,
+        met_pct=100.0,
+    )
+    today = is_provisional(_entry(baseline_today), 23.0)
+    fresh = {"target": 0.99, "baseline": 1.0, "headroom_pct": 1.0, "reasoning": "r"}
+    update = recheck_update(proposal, fresh, [], 23.0, today, NOW, _window(10_000, errors, timedelta(hours=23)))
+    assert (update["data_hours"], update["provisional"], update["risk"]) == (23.0, provisional, risk)
+
+
+async def test_the_agent_keeps_a_card_made_on_the_sdks_baseline_unflagged_through_a_recheck(
+    heuristic_slo_agent, memory_telemetry_store,
+):
+    """The agent's own cycle: cards made on the SDK's baseline under a day of the store's data, and their re-check."""
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, {"baseline_error_rate": 0.0005, "baseline_latency_p99_ms": 120.0})
+    for h in range(6):
+        await write_traffic(
+            memory_telemetry_store, SERVICE, OPERATION, requests=1_000, errors=0, latency_ms=100.0,
+            at=datetime.now(timezone.utc) - timedelta(hours=h, minutes=1),
+        )
+
+    await heuristic_slo_agent.run_cycle()
+    made = await storage.list_slo_proposals("pending")
+    assert {p.slo_type for p in made} == {SloType.AVAILABILITY, SloType.LATENCY}
+    for p in made:
+        assert (p.provisional, p.risk, p.rechecked_at) == (False, ProposalRisk.PROVISIONAL, None)
+        assert p.data_hours < 24
+        p.rechecked_at = datetime.now(timezone.utc) - timedelta(hours=25)
+        await storage.save_slo_proposal(p)
+
+    await heuristic_slo_agent.run_cycle()
+    for p in made:
+        stored = await storage.get_slo_proposal(p.id)
+        assert stored.rechecked_at > p.rechecked_at
+        assert (stored.provisional, stored.risk) == (False, ProposalRisk.PROVISIONAL)
