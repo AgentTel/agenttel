@@ -938,20 +938,23 @@ describe('Service page charts, a read that fails', () => {
   /** Lets the queries tell the page what they did: TanStack Query tells its observers a moment later. */
   const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 20))))
 
-  /** Answers the read on its way for each metric: in with a point, or failed. */
-  async function answer(how: Partial<Record<string, 'in' | 'fails'>>) {
+  /** How a read is answered: in with a point, failed with "API error: 503", or failed with a message of its own. */
+  type Answer = 'in' | 'fails' | { fails: string }
+  /** Answers the read on its way for each metric. */
+  async function answer(how: Partial<Record<string, Answer>>) {
     const metrics = Object.keys(how)
     await waitFor(() => metrics.forEach(m => expect(wire[m]?.length).toBeGreaterThan(0)))
     await act(async () => {
       for (const m of metrics) {
         const read = wire[m]!.shift()!
-        if (how[m] === 'fails') read.reject(new Error('API error: 503'))
-        else read.resolve(POINTS)
+        const said = how[m]
+        if (said === 'in') read.resolve(POINTS)
+        else read.reject(new Error(said === 'fails' || said == null ? 'API error: 503' : said.fails))
       }
     })
     await settle()
   }
-  const all = (how: 'in' | 'fails', but: Partial<Record<string, 'in' | 'fails'>> = {}) => ({ ...Object.fromEntries(METRICS.map(m => [m, how])), ...but })
+  const all = (how: 'in' | 'fails', but: Partial<Record<string, Answer>> = {}) => ({ ...Object.fromEntries(METRICS.map(m => [m, how])), ...but })
 
   /** A refresh nobody asked for, as the page's 30 s refetch makes one: every chart read again. */
   async function refresh(client: QueryClient) {
@@ -1092,5 +1095,36 @@ describe('Service page charts, a read that fails', () => {
     }
     await answer(all('in'))
     for (const t of TITLES) expect(within(card(t)).getByRole('img', { name: /Last 24 hours/ })).toBeInTheDocument()
+  })
+
+  // A chart drawn from more than one read shows its failed state when any of its reads fails; when the messages differ,
+  // the first read's message shows (P99's)
+  it.each([
+    ['API error: 503', 'API error: 500'],
+    ['API error: 500', 'API error: 503'],
+  ])('the Latency card, its P99 read failing with %s and its P50 read with %s: the failed state, with the first read’s message, P99’s', async (p99Says, p50Says) => {
+    renderAt()
+    await answer(all('in', { latency_p99_ms: { fails: p99Says }, latency_p50_ms: { fails: p50Says } }))
+    const says = retry('Latency').parentElement!
+    expect(says).toHaveTextContent(`Couldn't load this chart. ${p99Says}`)
+    expect(says).not.toHaveTextContent(p50Says)
+    expect(chart('Latency')).toBeNull()
+    expect(noData('Latency')).toBeNull()
+  })
+
+  it('the Latency card, only its P50 read failing: the failed state with its message and Try again, though P99 came in', async () => {
+    renderAt()
+    await answer(all('in', { latency_p50_ms: { fails: 'API error: 500' } }))
+    expect(retry('Latency').parentElement).toHaveTextContent("Couldn't load this chart. API error: 500")
+    expect(chart('Latency')).toBeNull()
+    expect(noData('Latency')).toBeNull()
+    expect(chart('Requests')).toBeInTheDocument()
+    expect(chart('Errors')).toBeInTheDocument()
+  })
+
+  it('each chart takes focus from a script, as on the SLO page: outside the Tab order', async () => {
+    renderAt()
+    await answer(all('in'))
+    for (const t of TITLES) expect(chart(t)).toHaveAttribute('tabindex', '-1')
   })
 })

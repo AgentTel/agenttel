@@ -473,8 +473,9 @@ function readClock(...reads: SeriesRead[]): { now: number | undefined; settleMs:
 
 /**
  * What a card drawn from more than one read shows (the Latency card, from P99 and P50), each read's state from its own
- * useChartRead: a read whose failed state is on screen fails the card, the placeholder while any read loads with none
- * failed, and Try again reads again only what failed.
+ * useChartRead: a chart drawn from more than one read shows its failed state when any of its reads fails, and when the
+ * messages differ, the first read's message shows (P99's); the placeholder while any read loads with none failed, and
+ * Try again reads again only what failed.
  */
 function chartReads(...reads: ChartRead[]): ChartRead {
   const failed = reads.filter(r => r.error != null)
