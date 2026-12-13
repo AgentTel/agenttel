@@ -244,6 +244,7 @@ newer code with `git checkout -` and run `docker compose --profile demo up -d --
 - **Freezes are advisory.** A freeze is a recorded decision. It doesn't stop a deploy, because
   AgentTel has no CI/CD integration.
 - **A service can't be deleted yet.**
+- **A sign-in lasts 60 minutes; set `JWT_EXPIRE_MINUTES` to change it.**
 - **Sign-in is basic.** There's no SSO, MFA or lockout after failed sign-ins. A login token stays
   valid for its 60 minutes even after signing out or a password change. API keys work until
   deleted, and ingest keys until revoked. Deactivating a user cuts off their sign-ins and API keys
