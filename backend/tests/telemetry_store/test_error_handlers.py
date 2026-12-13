@@ -62,7 +62,10 @@ async def test_store_errors_map_to_http_answers():
         read = await client.get("/api/traces-down")
         assert read.status_code == 503 and "retry-after" not in read.headers
         assert read.json() == {"data": None, "error": "The telemetry store isn't answering."}
-        assert (await client.get("/api/too-expensive")).status_code == 422
+        too_expensive = await client.get("/api/too-expensive")  # a query limit is its own 422, not the store's 503
+        assert too_expensive.status_code == 422 and too_expensive.json() == {
+            "data": None, "error": "Query too expensive for the telemetry store; narrow the time range or filters",
+        }
         bad = await client.get("/api/over-limit")
         assert bad.status_code == 400 and bad.json()["error"] == "limit must be between 1 and 100"
 
