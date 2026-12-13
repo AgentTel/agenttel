@@ -214,6 +214,10 @@ a new install's own admin password stops working and the dump's accounts sign in
 Telemetry in ClickHouse isn't in any backup: restored into a new install, SLO budgets start over
 from that install's first data.
 
+The demo's quickstart key is made again at start, so Connect your app lists the dump's one as Revoked
+beside the new one. Waiting proposals are re-checked against the new install's data, so their targets
+can change.
+
 To upgrade, back up, note the commit you're on, then pull and rebuild:
 
 ```bash
