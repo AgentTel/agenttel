@@ -401,8 +401,9 @@ class SloProposalResponse(BaseModel):
     risk: Literal["roomy", "tight", "risky", "provisional"] = Field(
         "risky",
         description="roomy: met in >= 99% of past hours with half the error budget left at the "
-        "observed rate; tight: met in >= 95%; risky: otherwise; "
-        "provisional: under 24 h of data, with more than 10% of the budget left",
+        "observed rate; tight: met in >= 95%; risky: after 24 h of data, anything else, and at any age "
+        "10% of the budget left or less; provisional: under 24 h of data, with more than 10% of the budget "
+        "left or none to read",
     )
     met_pct: float | None = Field(
         None,

@@ -323,7 +323,7 @@ class ProposalRisk(str, Enum):
     ROOMY = "roomy"  # met in ≥ 99 % of past hours, half the budget left at the observed rate
     TIGHT = "tight"  # met in ≥ 95 % of past hours
     RISKY = "risky"  # otherwise, or 10 % of the budget left or less at any age
-    PROVISIONAL = "provisional"  # under 24 hours of data, with more than 10 % of the budget left
+    PROVISIONAL = "provisional"  # under 24 hours of data, with more than 10 % of the budget left or none to read
 
 
 class RecheckCadence(str, Enum):

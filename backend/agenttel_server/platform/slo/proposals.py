@@ -11,8 +11,8 @@
         └─▶ availability_note        what an availability target leaves on it, in a sentence
     met_pct + budget left at the observed share + data_hours + enough to judge ──▶ proposal_risk
         risky   the budget nearly spent on that share (10% or less), at any age, whatever met_pct says
-        provisional   under 24 h of data with more than 10% left, whatever met_pct says; with no
-                budget left to read, the rules below decide, as on a day of data
+        provisional   under 24 h of data with more than 10% left or no budget left to read,
+                whatever met_pct says
         either kind, with a share: it decides over the hourly backtest
                 roomy with at least half the budget left and enough requests to judge, otherwise tight
         else    roomy: met_pct ≥ 99 and at least half left. tight: met_pct ≥ 95. risky: otherwise
@@ -325,7 +325,7 @@ def proposal_risk(
     left = budget_left_as_read(objective, share)
     if left is not None and left <= NEARLY_SPENT:
         return ProposalRisk.RISKY
-    if left is not None and hours < FULL_DAY_HOURS:
+    if hours < FULL_DAY_HOURS:
         return ProposalRisk.PROVISIONAL
     if share_decides and left is not None:
         return ProposalRisk.ROOMY if left >= ROOMY_BUDGET_LEFT and enough_requests else ProposalRisk.TIGHT

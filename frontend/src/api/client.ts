@@ -1304,9 +1304,10 @@ export interface SloProposalInfo {
   /** The target before the last re-check, only when that re-check moved it more than 5%. */
   previous_target?: number | null
   /**
-   * With a share, of either kind: roomy with half the budget left on it and enough requests, risky at 10% or less, else tight.
-   * Without: roomy when met in >= 99% of past hours with half the budget left, tight at >= 95%, else risky.
-   * Under 24 h of data: provisional with more than 10% of the budget left, risky with 10% or less; with no budget left to read, as above.
+   * With a share, of either kind: roomy with half the budget left on it and enough requests, else tight.
+   * Without: roomy when met in >= 99% of past hours with half the budget left, tight at >= 95%;
+   * risky: after 24 h of data, anything else, and at any age 10% of the budget left or less;
+   * provisional: under 24 h of data, with more than 10% of the budget left or none to read
    */
   risk?: SloProposalRisk
   /** Share of past hours (percent) the target would have held in; null without a full hour of data. */
