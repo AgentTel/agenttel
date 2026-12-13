@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { api, type AgentInfo, type SloProposalInfo, type SloProposalRisk } from '../../../api/client'
+import { formatWhen } from '../../../lib/format'
 import { StatusPill } from '@/ui/Pill'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { DecisionQueue } from '../DecisionQueue'
@@ -73,6 +74,7 @@ const op = (name: string) => `checkout · ${name}`
 const riskChips = () => within(screen.getByRole('group', { name: 'Risk' }))
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -121,6 +123,34 @@ describe('Provisional: under 24 h of data, with more than 10% of the budget left
     expect(anchored).toHaveTextContent(/Data\s*23 h of traffic/)
     expect(anchored).not.toHaveTextContent('provisional: under 24 h')
     expect(anchored).not.toHaveTextContent('re-checks it daily')
+  })
+
+  // The Re-checked row shows on every waiting card, made on a baseline or provisional: it says when the
+  // card was last re-checked, or that it hasn't been yet
+  it('shows the Re-checked row on every waiting card: when it was last re-checked, or that it hasn’t been yet', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-04T15:00:00Z'))
+    const at = '2026-12-04T12:30:00Z'
+    setup([
+      proposal({ id: 'a', operation_name: 'GET /a', provisional: true }),
+      proposal({ id: 'b', operation_name: 'GET /b', provisional: false }),
+      proposal({ id: 'c', operation_name: 'GET /c', provisional: true, rechecked_at: at }),
+      proposal({ id: 'd', operation_name: 'GET /d', provisional: false, rechecked_at: at }),
+    ])
+    const u = userEvent.setup()
+    const [a, b, c, d] = await Promise.all(['GET /a', 'GET /b', 'GET /c', 'GET /d'].map(name => screen.findByRole('article', { name: op(name) })))
+    for (const article of [a!, b!, c!, d!]) await u.click(within(article).getByRole('button', { name: 'Evidence' }))
+
+    const row = (detail: string) => new RegExp(`Re-checked\\s*${detail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+    for (const article of [a!, b!]) expect(article).toHaveTextContent(row('Not yet. The agent re-checks waiting proposals daily.'))
+    for (const article of [c!, d!]) {
+      expect(article).toHaveTextContent(row(formatWhen(at)))
+      expect(article).not.toHaveTextContent('Not yet.')
+    }
+    // A card made on a baseline, re-checked: no re-check note, and its chip as its risk says
+    expect(d).not.toHaveTextContent('provisional: under 24 h')
+    expect(within(d!).getByText('Provisional')).toBeInTheDocument()
+    expect(c).toHaveTextContent('provisional: under 24 h, so the agent re-checks it daily')
   })
 
   // The backtest path also covers a card with no budget to read; a share always has one
