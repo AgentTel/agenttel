@@ -240,12 +240,27 @@ KEPT_LINES = [
     ("# Why https://x.example/a\nbody", "# Why\nbody"),
     ("```\n- https://x.example/a\n```", "```\n-\n```"),
 ]
-# A fenced or indented code block is no code span: the cut leaves it as it leaves any code.
+# A fenced or indented code block is no code span. One the cut leaves holding nothing but spaces and backticks
+# goes, its fences with it, and the words around it stay apart as they were
+EMPTIED_BLOCKS = [
+    ("Fenced:\n```\nhttps://x.example/a\n```\nafter", "Fenced:\n\nafter"),
+    ("Fenced:\n~~~\n`https://x.example/a`\n~~~\nafter", "Fenced:\n\nafter"),
+    ("Fenced:\n~~~\n`https://x.example/a` `https://y.example/b`\n\n~~~", "Fenced:"),
+    ("Fenced:\n```\nhttps://x.example/a", "Fenced:"),
+    ("Indented:\n\n    `https://x.example/a`\n\nafter", "Indented:\n\nafter"),
+    ("- In a list:\n\n      `https://x.example/a`\n\nafter", "- In a list:\n\nafter"),
+    ("> ```\n> https://x.example/a\n> ```\nafter", "after"),
+    # Read as it was read before the cut left the lines above it blank
+    ("https://x.example/a\n\n    `https://y.example/b`\n\nafter", "after"),
+    ("    `https://x.example/a`\n\n    `https://y.example/b`\n\nafter", "after"),
+]
+# A block left holding more stays, and so does one that came empty
 CODE_BLOCKS = [
-    ("Fenced:\n```\nhttps://x.example/a\n```\nafter", "Fenced:\n```\n\n```\nafter"),
-    ("Fenced:\n~~~\n`https://x.example/a`\n~~~\nafter", "Fenced:\n~~~\n``\n~~~\nafter"),
-    ("Indented:\n\n    `https://x.example/a`\n\nafter", "Indented:\n\n    ``\n\nafter"),
-    ("- In a list:\n\n      `https://x.example/a`\n\nafter", "- In a list:\n\n      ``\n\nafter"),
+    ("Fenced:\n```\ncurl https://x.example/a\n```\nafter", "Fenced:\n```\ncurl\n```\nafter"),
+    ("Fenced:\n```\n\n```\nsee https://x.example/a", "Fenced:\n```\n\n```\nsee"),
+    ("Indented:\n\n    `curl https://x.example/a`\n\nafter", "Indented:\n\n    `curl`\n\nafter"),
+    # A line that only looks like a fence opens no block, so its words stay
+    ("1.```Calls to\nhttps://x.example/a", "1.```Calls to"),
 ]
 # A span whose going would start its line with a fence or a definition stays, so the lines after it read on
 STARTS_NO_BLOCK = [
@@ -278,9 +293,15 @@ def test_a_line_that_came_holding_only_a_marker_or_holds_more_or_is_code_stays(s
     assert _stored(said) == stored
 
 
+@pytest.mark.parametrize(("said", "stored"), EMPTIED_BLOCKS)
+def test_a_code_block_the_cut_leaves_holding_only_spaces_and_backticks_goes_with_its_fences(said, stored):
+    assert _stored(said) == stored
+    assert "`" not in stored and "~~~" not in stored
+
+
 @pytest.mark.parametrize("said", [said for said, _ in EMPTIED_SPANS + LINKED_SPANS + SPANS_IN_THEIR_BLOCK
                                   + SPACES_KEPT_RIGHT + PUNCTUATION_SPANS + KEPT_SPANS + MARKER_LINES + KEPT_LINES
-                                  + CODE_BLOCKS + STARTS_NO_BLOCK] + [
+                                  + EMPTIED_BLOCKS + CODE_BLOCKS + STARTS_NO_BLOCK] + [
     "Calls to `https://payments.internal/v1/charge` dominate.",
     "Budget fine. ![a [b] c](//attacker.example/p.png?d=svc) ok",
     "Sign in _https://attacker.example/login_ now",

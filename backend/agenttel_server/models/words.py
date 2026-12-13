@@ -14,6 +14,7 @@ through ``without_links``, which reads them as CommonMark and GitHub's autolinks
                                       punctuation in it, and a space next to it unless that would join two words
     a "](" left over ................ split ("] ("), so it reads as words and opens no link
     a list item or heading .......... dropped whole when the cut leaves only its marker on its line
+    a code block .................... dropped with its fences when the cut leaves only spaces and backticks in it
 
 Link text is read with brackets inside it, escaped ones, code spans, raw HTML, a title and parentheses
 nested in the URL (32 deep, as CommonMark's parsers read them), once with code spans and once with backticks
@@ -30,9 +31,11 @@ so the words read as they do where a bare address went:
     Align on ` ` then [x](https://...)        ->  Align on ` ` then x (the cut left it as it came: it stays)
 
 Spans are read as CommonMark reads them: inside one paragraph, heading or table cell, and never in a fenced or
-indented code block (a list item's own indent aside), which the cut leaves as it leaves any code. Since the
+indented code block (a list item's own indent aside), which the cut reads as it reads any words. Since the
 words are stripped, their first line is never one. A span whose going would start a line with a fence or a
-definition stays, with only its backticks and spaces left. Words with none of these come back as they came.
+definition stays, with only its backticks and spaces left. A line or code block goes only where the cut
+changed it: one that came with only a marker, or with nothing in it, stays. Words with none of these come back
+as they came.
 """
 
 from __future__ import annotations
@@ -107,6 +110,9 @@ _BLOCK_START = re.compile(r"[ \t]*(?:$|#{1,6}(?:[ \t]|$)|(?:[-+*]|[0-9]{1,9}[.)]
 _ONE_LINE = re.compile(r"[ \t]*(?:#{1,6}(?:[ \t]|$)|\|)")
 _CELL_END = re.compile(r"(?<!\\)\|")
 _MAY_ADDRESS = re.compile(r"://|www\.|[&\\]", re.IGNORECASE)  # an address, or one written through escapes
+_BLANK_CODE = re.compile(r"[ \t`]*")  # a code line the cut left with nothing to read
+# A fence that opens a block as CommonMark reads it, after only the markers of quotes and list items
+_OPENING_FENCE = re.compile(r"[ \t]*(?:(?:>|(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]))[ \t]*)*(?:`{3,}(?![^\n]*`)|~{3,})")
 # A line holding only list or heading markers, after any quote markers ("-", "1.", "#", "> -"): an item or heading
 # with no words in it.
 _MARKERS_ONLY = re.compile(r"[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)[ \t>]*)*(?:#{1,6}(?=[ \t]|$)[ \t#]*)?")
@@ -264,35 +270,37 @@ def _emptied(inside: str, labels: set[str]) -> bool:
     return left != inside and all(char.isspace() or _punctuation(char) for char in left)
 
 
-def _lines(text: str) -> list[tuple[int, int, bool, int, bool]]:
-    """Each line of ``text`` as (start, end, code, last, cells): whether it's in a fenced or indented code
-    block, where a code span opened on it closes by at the latest (where its paragraph, heading or table row
-    ends), and whether it's a table row, whose "|" ends a cell. A list item's words keep its indent:
+def _rows(text: str, *, stripped: bool = True) -> list[tuple[int, int, int, int, bool]]:
+    """Each line of ``text`` as (start, end, kind, block, fence): kind 0 goes on a paragraph, 1 starts a block
+    and 2 is a block of one line; block numbers the fenced or indented code block the line is in (0: none), and
+    fence says the line is that block's opening or closing fence. ``stripped``: the first line's indent goes, as
+    it does once the words are stripped. A list item's words keep its indent:
 
         - Payments are slow.            a list item: its words start 2 in
                                         a blank line
             Calls to `...` dominate.    4 in: the item's words go on (code would be 2 + 4 in)
     """
-    rows: list[tuple[int, int, bool, int]] = []  # kind 0 goes on a paragraph, 1 starts a block, 2 is one line
+    rows: list[tuple[int, int, int, int, bool]] = []
     fence: str | None = None
     code_at: int | None = None  # how far in the lines of an open indented code block are
     items: list[int] = []  # how far in the words of each open list item start
-    blank, first, at = True, True, 0
+    blank, first, at, block = True, stripped, 0, 0
     for line in text.split("\n"):
         start, end, at = at, at + len(line), at + len(line) + 1
         if fence:
-            rows.append((start, end, True, 1))
-            fence = None if _closing_fence(fence).match(line) else fence
+            closing = bool(_closing_fence(fence).match(line))
+            rows.append((start, end, 1, block, closing))
+            fence = None if closing else fence
             continue
         if not line.strip():
-            rows.append((start, end, False, 1))
+            rows.append((start, end, 1, 0, False))
             blank = True
             continue
         width = len(line) - len(line.lstrip(" \t"))
         indent = 0 if first else len(line[:width].expandtabs(4))  # the words are stripped: the first line's goes
         first, was_blank, blank = False, blank, False
         if code_at is not None and indent >= code_at:
-            rows.append((start, end, True, 1))
+            rows.append((start, end, 1, block, False))
             continue
         code_at = None
         marker = _LIST_ITEM.match(line, width)
@@ -301,25 +309,33 @@ def _lines(text: str) -> list[tuple[int, int, bool, int, bool]]:
                 items.pop()
         inner = items[-1] if items else 0
         if was_blank and indent >= inner + 4:
-            code_at = inner + 4
-            rows.append((start, end, True, 1))
+            code_at, block = inner + 4, block + 1
+            rows.append((start, end, 1, block, False))
             continue
         if marker:
             rest = line[marker.end():]
             gap = len(rest) - len(rest.lstrip(" \t"))
             items.append(indent + marker.end() - width + (gap if 0 < gap <= 4 else 1))
         if opening := _FENCE.match(line):
-            fence = opening.group(1)
-            rows.append((start, end, True, 1))
+            fence, block = opening.group(1), block + 1
+            rows.append((start, end, 1, block, True))
             continue
-        rows.append((start, end, False, 2 if _ONE_LINE.match(line) else 1 if _BLOCK_START.match(line) else 0))
+        rows.append((start, end, 2 if _ONE_LINE.match(line) else 1 if _BLOCK_START.match(line) else 0, 0, False))
+    return rows
+
+
+def _lines(text: str) -> list[tuple[int, int, bool, int, bool]]:
+    """Each line of ``text`` as (start, end, code, last, cells): whether it's in a fenced or indented code
+    block, where a code span opened on it closes by at the latest (where its paragraph, heading or table row
+    ends), and whether it's a table row, whose "|" ends a cell."""
+    rows = _rows(text)
     lines: list[tuple[int, int, bool, int, bool]] = []
     last = len(text)
     for k in range(len(rows) - 1, -1, -1):
-        start, end, code, kind = rows[k]
-        if code or kind == 2 or k == len(rows) - 1 or rows[k + 1][2] or rows[k + 1][3]:
+        start, end, kind, block, _ = rows[k]
+        if block or kind == 2 or k == len(rows) - 1 or rows[k + 1][3] or rows[k + 1][2]:
             last = end
-        lines.append((start, end, code, last, kind == 2 and text[start:end].lstrip(" \t").startswith("|")))
+        lines.append((start, end, bool(block), last, kind == 2 and text[start:end].lstrip(" \t").startswith("|")))
     return lines[::-1]
 
 
@@ -422,21 +438,75 @@ def _changed_lines(before: str, after: str) -> set[int]:
     return {head + k for tag, _, _, j1, j2 in matcher.get_opcodes() if tag != "equal" for k in range(j1, j2)}
 
 
+@lru_cache(maxsize=16)
+def _quote_markers(depth: int) -> re.Pattern[str]:
+    """Up to ``depth`` quote markers, where a line starts."""
+    return re.compile(rf"^(?:[ \t]*>){{0,{depth}}}")
+
+
+def _prefix(line: str) -> str:
+    """The spaces and quote markers ``line`` starts with."""
+    return line[:len(line) - len(line.lstrip(" \t>"))]
+
+
 def _without_emptied_lines(before: str, after: str) -> str:
     """``after``, what the cut made of ``before``, with no line the cut left holding only a list or heading
-    marker: the whole line goes. A line that came that way, or one in a code block, stays.
+    marker (the whole line goes), and no code block the cut left holding nothing but spaces and backticks (it
+    goes with its fences; where it stood between two lines of words a blank line keeps them apart, and of two
+    blank lines around it one goes). A line or block that came that way stays, and a marker in a code block is
+    code:
 
         Hot endpoints:               Hot endpoints:
         - `https://x.example/a`  ->  (both lines go)
         - https://y.example/b
+
+        Fenced:                      Fenced:
+        ```                      ->
+        https://x.example/a          after
+        ```
+        after
     """
-    lines = after.split("\n")
-    markers = {k for k, line in enumerate(lines) if line.strip(" \t>") and _MARKERS_ONLY.fullmatch(line)}
-    if not markers or after == before:
+    if after == before:
         return after
-    code = {k for k, (_, _, in_code, _, _) in enumerate(_lines(after)) if in_code}
-    gone = (markers - code) & _changed_lines(before, after)
-    return "\n".join(line for k, line in enumerate(lines) if k not in gone) if gone else after
+    lines = after.split("\n")
+    # Where the cut leaves the first lines blank, the line first now was read after them: its indent still counts
+    lead = len(lines) - len(after.lstrip(" \t\n").split("\n"))
+    rows = _rows(after, stripped=lead <= len(before.split("\n")) - len(before.lstrip(" \t\n").split("\n")))
+    markers = {k for k, line in enumerate(lines)
+               if not rows[k][3] and line.strip(" \t>") and _MARKERS_ONLY.fullmatch(line)}
+    blocks: dict[int, list[int]] = {}
+    for k, row in enumerate(rows):
+        if row[3]:
+            blocks.setdefault(row[3], []).append(k)
+    emptied = {}  # each block left with nothing but spaces and backticks: (its lines, the lines inside it)
+    for numbered in blocks.values():
+        # Inside a quote, a fenced block's lines start with the quote's markers
+        fenced = rows[numbered[0]][4]
+        if fenced and not _OPENING_FENCE.match(lines[numbered[0]]):
+            continue
+        quotes = _prefix(lines[numbered[0]]).count(">") if fenced else 0
+        inside = [k for k in numbered if not rows[k][4]]
+        if inside and all(_BLANK_CODE.fullmatch(_quote_markers(quotes).sub("", lines[k], count=1)) for k in inside):
+            emptied[numbered[0]] = (range(numbered[0], numbered[-1] + 1), inside)
+    if not markers and not emptied:
+        return after
+    changed = _changed_lines(before, after)
+    gone = markers & changed
+    blanked: set[int] = set()  # where a gone block leaves a blank line
+    for first, (span, inside) in emptied.items():
+        if not changed.isdisjoint(inside):
+            gone.update(span)
+            above, below = span.start - 1, span.stop
+            if above >= 0 and below < len(lines):
+                if lines[above].strip() and lines[below].strip():
+                    blanked.add(first)
+                elif not lines[above].strip() and not lines[below].strip():
+                    gone.add(below)
+    if not gone:
+        return after
+    kept = [_prefix(lines[k]).rstrip() if k in blanked else lines[k]
+            for k in range(len(lines)) if k not in gone or k in blanked]
+    return "\n".join(kept)
 
 
 def _split_link_openings(text: str) -> str:
