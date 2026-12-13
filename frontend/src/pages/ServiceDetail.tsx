@@ -627,6 +627,7 @@ function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailIn
               windowDays={slo.window_days}
               noDataText={noDataText(slo)}
               coveredFrom={slo.budget_covered_from}
+              spanInTabOrder={false}
             />
           )
         },

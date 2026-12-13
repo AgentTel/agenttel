@@ -17,6 +17,12 @@ export interface BudgetCellProps {
   coveredFrom?: string | null
   /** The time the span is measured to; now by default. */
   now?: Date
+  /**
+   * Whether the span is a Tab stop, for its explanation on focus; true by default. The SLOs list, the service
+   * page and the report pass false: their rows keep the Tab stops they had, and the explanation stays on hover
+   * and for screen readers.
+   */
+  spanInTabOrder?: boolean
   className?: string
 }
 
@@ -35,7 +41,9 @@ const TONE: Record<SloStatusCode, { fill: string; value: string }> = {
  * history is shorter than its window says the span it covers, in short units
  * ("measured over 1.1 of 30 d"), with the SLO page's explanation on hover and focus.
  */
-export function BudgetCell({ status, remaining, windowDays, warmingUpHours, noDataText, coveredFrom, now, className }: BudgetCellProps) {
+export function BudgetCell({
+  status, remaining, windowDays, warmingUpHours, noDataText, coveredFrom, now, spanInTabOrder = true, className,
+}: BudgetCellProps) {
   const noData = status === 'no_data' || remaining == null
   const tone = TONE[noData ? 'no_data' : status]
   const width = noData ? 0 : Math.max(0, Math.min(1, remaining)) * 100
@@ -71,7 +79,7 @@ export function BudgetCell({ status, remaining, windowDays, warmingUpHours, noDa
       <span className="whitespace-nowrap text-xs text-text-3">
         {measured && explanation ? (
           <>
-            <Coverage explanation={explanation}>{`measured over ${measured}`}</Coverage>
+            <Coverage explanation={explanation} inTabOrder={spanInTabOrder}>{`measured over ${measured}`}</Coverage>
             {window}
           </>
         ) : (

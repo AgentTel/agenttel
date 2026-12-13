@@ -75,12 +75,14 @@ export function Metric({ label, value, compare, tone, detail }: MetricProps) {
 
 /**
  * A short-history note: grey, not amber, because short history is a fact,
- * not a fault. The full explanation is on hover and focus.
+ * not a fault. The full explanation is on hover and focus. `inTabOrder` false
+ * leaves it out of the Tab order, as in a table whose rows are Tab stops of
+ * their own: the explanation stays on hover and for screen readers.
  */
-export function Coverage({ explanation, children }: { explanation: string; children: ReactNode }) {
+export function Coverage({ explanation, inTabOrder = true, children }: { explanation: string; inTabOrder?: boolean; children: ReactNode }) {
   return (
     <span
-      tabIndex={0}
+      tabIndex={inTabOrder ? 0 : undefined}
       title={explanation}
       className="cursor-help border-b border-dotted border-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
     >

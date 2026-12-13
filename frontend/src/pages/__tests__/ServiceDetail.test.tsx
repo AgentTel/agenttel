@@ -538,6 +538,7 @@ describe('Service page', () => {
     } else {
       const text = within(payments).getByText(span)
       expect(text).toHaveClass('cursor-help', 'border-dotted')
+      expect(text).not.toHaveAttribute('tabindex') // not a Tab stop: the row keeps the ones it had
       expect(text).toHaveAttribute('title', expect.stringMatching(/^The telemetry store holds .+ of history for this SLO\. Older requests aren't counted\.$/))
       expect(payments).toHaveTextContent(new RegExp(`${span.replace('.', '\\.')}\\. .* · at risk`)) // the span, then its screen-reader text, then the status
     }

@@ -76,6 +76,7 @@ export function useSloColumns(): ColumnDef<SloInfo, unknown>[] {
               windowDays={slo.window_days}
               noDataText={noDataText(slo)}
               coveredFrom={slo.budget_covered_from}
+              spanInTabOrder={false}
             />
           )
         },

@@ -149,6 +149,16 @@ describe('BudgetCell', () => {
     expect(screen.queryByText(`of ${windowDays} d`)).toBeNull()
   })
 
+  // In a table whose rows are Tab stops of their own, the span isn't one: its explanation stays on hover and for screen readers
+  it('keeps the span out of the Tab order where it is asked to, with its explanation', () => {
+    render(<BudgetCell status="healthy" remaining={0.749} windowDays={30} coveredFrom={since(26.4)} now={NOW} spanInTabOrder={false} />)
+    const text = screen.getByText('measured over 1.1 of 30 d')
+    expect(text).not.toHaveAttribute('tabindex')
+    expect(text).toHaveClass('cursor-help', 'border-dotted')
+    expect(text).toHaveAttribute('title', "The telemetry store holds 1.1 days of history for this SLO. Older requests aren't counted.")
+    expect(text).toHaveTextContent("measured over 1.1 of 30 d. The telemetry store holds 1.1 days of history for this SLO. Older requests aren't counted.")
+  })
+
   it('says the span before at risk and breached', () => {
     const { container, rerender } = render(<BudgetCell status="at_risk" remaining={0.142} windowDays={30} coveredFrom={since(26.4)} now={NOW} />)
     expect(container).toHaveTextContent(/measured over 1\.1 of 30 d\..* · at risk$/)

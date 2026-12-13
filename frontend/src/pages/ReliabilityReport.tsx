@@ -530,6 +530,7 @@ function sloColumns(days: string[], to: string) {
             windowDays={s.window_days}
             noDataText={rowNoDataText(s)}
             coveredFrom={s.budget_covered_from}
+            spanInTabOrder={false}
           />
         )
       },
