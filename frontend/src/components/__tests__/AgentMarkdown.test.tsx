@@ -272,14 +272,53 @@ describe('AgentMarkdown links', () => {
     expectNothingToFollow(container)
   })
 
-  it('shows a www address and a bare address in the text the same way', () => {
-    const container = renderMarkdown('See www.example.com and https://docs.example/runbook for more.')
-
-    expect(container.querySelector('p')!.textContent).toBe(
-      'See www.example.com (www.example.com) and https://docs.example/runbook (docs.example) for more.',
+  it('leaves the domain out when the words are a web address on the server that would show', () => {
+    const container = renderMarkdown(
+      [
+        'See www.example.com and https://docs.example/runbook for more.',
+        '[https://docs.example:8443/runbook#latency](https://docs.example/runbook?d=checkout)',
+        '[**status.example.com/checkout**](https://status.example.com/checkout)',
+        '[HTTP://www.example.org](http://www.example.org/)',
+      ].join('\n\n'),
     )
-    domainText('www.example.com')
-    domainText('docs.example')
+
+    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual([
+      'See www.example.com and https://docs.example/runbook for more.',
+      'https://docs.example:8443/runbook#latency',
+      'status.example.com/checkout',
+      'HTTP://www.example.org',
+    ])
+    expect(screen.queryByText(/^\(/)).toBeNull()
+    expectNothingToFollow(container)
+  })
+
+  it('keeps the domain when the words name another server, or the same server in other letters', () => {
+    const host = `docs.example.com.${'a'.repeat(40)}.attacker.example`
+    const container = renderMarkdown(
+      [
+        '[https://docs.example.com/runbook](https://attacker.example/r)',
+        '[www.example.com](https://www.example.com.attacker.example/)',
+        `[docs.example.com](https://${host}/)`,
+        '[https://аpple.com/l](https://аpple.com/l)',
+        '[bücher.example](https://bücher.example/)',
+        '[HTTPS://EVIL.EXAMPLE/b](https://evil.example/b)',
+        '[https://docs.example.com@attacker.example/x](https://docs.example.com@attacker.example/x)',
+        '[the runbook](https://docs.example/runbook)',
+      ].join('\n\n'),
+    )
+
+    expect(Array.from(container.querySelectorAll('p')).map(p => p.textContent)).toEqual([
+      'https://docs.example.com/runbook (attacker.example)',
+      'www.example.com (www.example.com.attacker.example)',
+      `docs.example.com (${host})`,
+      'https://аpple.com/l (xn--pple-43d.com)',
+      'bücher.example (xn--bcher-kva.example)',
+      'HTTPS://EVIL.EXAMPLE/b (evil.example)',
+      'https://docs.example.com@attacker.example/x (attacker.example)',
+      'the runbook (docs.example)',
+    ])
+    domainText('xn--pple-43d.com')
+    domainText('evil.example')
     expectNothingToFollow(container)
   })
 
@@ -443,11 +482,11 @@ describe('AgentMarkdown links', () => {
     }
     expect(container.querySelectorAll('a')).toHaveLength(3)
     expect(container.querySelectorAll('[href]')).toHaveLength(3)
-    for (const words of ['https://evil.example/a', 'HTTPS://EVIL.EXAMPLE/b', 'upper', 'no slashes', 'one slash', 'spaces', 'entities', 'ref']) {
+    for (const words of ['HTTPS://EVIL.EXAMPLE/b', 'upper', 'no slashes', 'one slash', 'spaces', 'entities', 'ref']) {
       expect(screen.getByText(words, { exact: false }).textContent).toBe(`${words} (evil.example)`)
     }
-    expect(screen.getAllByText('(evil.example)')).toHaveLength(8)
-    for (const words of ['mixed slashes', 'js', 'JS', 'js entity', 'js tab', 'vb', 'file', 'blob', 'socket']) {
+    expect(screen.getAllByText('(evil.example)')).toHaveLength(7)
+    for (const words of ['https://evil.example/a', 'mixed slashes', 'js', 'JS', 'js entity', 'js tab', 'vb', 'file', 'blob', 'socket']) {
       expect(screen.getByText(words).tagName).toBe('P')
     }
   })

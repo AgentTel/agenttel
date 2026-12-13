@@ -65,6 +65,30 @@ function hasWords(node: MarkdownNode | undefined): boolean {
   return node.children?.some(hasWords) ?? false
 }
 
+// A link's words as plain text, or null when an image is among them.
+function plainText(node: MarkdownNode): string | null {
+  if (node.type === 'text') return node.value ?? ''
+  if (node.type === 'element' && node.tagName === 'img') return null
+  let text = ''
+  for (const child of node.children ?? []) {
+    const part = plainText(child)
+    if (part === null) return null
+    text += part
+  }
+  return text
+}
+
+// The server a link's words name, as they write it, when the words are a web address: "www.example.com" names
+// www.example.com and "https://docs.example/runbook" names docs.example. Words without http:// or https:// count
+// only when the server has a dot in it. '' when the words aren't such an address, or name anything before an @.
+function serverInWords(node: MarkdownNode | undefined): string {
+  const words = node ? plainText(node)?.trim() : undefined
+  const match = words ? /^(https?:\/\/)?([^\s/?#@:\\]+)(?::\d*)?(?:[/?#]\S*)?$/i.exec(words) : null
+  if (!match) return ''
+  const [, scheme, server = ''] = match
+  return scheme || server.includes('.') ? server : ''
+}
+
 // A link's words lose the characters that set text direction, as an image's alt does: one there would draw the
 // server after them in another order.
 function dropDirectionControlsInLinks() {
@@ -78,7 +102,8 @@ function dropDirectionControlsInLinks() {
 
 // The model writes the links too, and one to another server can carry what the model read in its address, sent as
 // soon as a person clicks it. So only a relative link, to one of the app's own pages, is a link. Any other shows its
-// words as plain text, then the server it names in muted text, and can't be followed.
+// words as plain text, then the server it names in muted text, and can't be followed. The server is left out when the
+// words are a web address that names it, written the same way: shown twice, it would only repeat them.
 function Link({ href, children, node }: { href?: string; children?: ReactNode } & ExtraProps) {
   if (isRelative(href)) {
     return (
@@ -87,11 +112,12 @@ function Link({ href, children, node }: { href?: string; children?: ReactNode } 
   }
   const words = hasWords(node)
   const host = hostname(href)
+  const domain = host && serverInWords(node) !== host ? host : ''
   return (
     <>
       {words && children}
-      {words && host && ' '}
-      {host && <span className="text-text-3 break-words">({host})</span>}
+      {words && domain && ' '}
+      {domain && <span className="text-text-3 break-words">({domain})</span>}
     </>
   )
 }
