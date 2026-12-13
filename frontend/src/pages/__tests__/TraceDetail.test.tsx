@@ -417,6 +417,9 @@ describe('Trace detail, All spans from the keyboard', () => {
     // With Alt, Shift or the Mac's Command, the keys are the browser's and the page's, not the grid's
     await user.keyboard('{Alt>}{Home}{/Alt}{Shift>}{Home}{/Shift}{Meta>}{ArrowUp}{/Meta}')
     expect(spanRow('render')).toHaveFocus()
+    // And Enter or Space with Ctrl, Alt, Shift or Command opens nothing
+    await user.keyboard('{Control>}{Enter}{/Control}{Control>} {/Control}{Alt>}{Enter}{/Alt}{Shift>} {/Shift}{Meta>}{Enter}{/Meta}')
+    expect(panel()).toBeNull()
     // Moving focus opens and selects nothing
     expect(panel()).toBeNull()
     expect(rows().map(row => row.getAttribute('aria-selected'))).toEqual(['false', 'false', 'false'])
@@ -444,7 +447,16 @@ describe('Trace detail, All spans from the keyboard', () => {
     const user = userEvent.setup()
     await tabToSpans(user)
     await user.keyboard('{ArrowDown}')
-    await user.keyboard(key)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    try {
+      await user.keyboard(key)
+      // The heading takes focus where the panel is, the page not scrolled for it, as the drill-down's heading does
+      const call = focus.mock.contexts.indexOf(panelHeading('POST /pay'))
+      expect(call).toBeGreaterThanOrEqual(0)
+      expect(focus.mock.calls[call]![0]).toMatchObject({ preventScroll: true })
+    } finally {
+      focus.mockRestore()
+    }
     expect(panel()).not.toBeNull()
     expect(panelHeading('POST /pay')).toHaveFocus()
     expect(panelHeading('POST /pay')).toHaveAttribute(RING_ATTRIBUTE)
@@ -505,6 +517,28 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(spanRow('POST /pay').className).not.toContain(EDGE)
   })
 
+  it('Escape that closes it is taken, so nothing else on the page acts on it as well', async () => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{Enter}')
+    expect(panelHeading('GET /checkout')).toHaveFocus()
+    // fireEvent says false when the key's default was prevented
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Escape' })).toBe(false)
+    expect(panel()).toBeNull()
+  })
+
+  it('a click on a row gives it focus, the grid\'s Tab stop from then on', async () => {
+    const user = userEvent.setup()
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    await user.click(spanRow('render'))
+    expect(spanRow('render')).toHaveFocus()
+    expect(tabStops()).toEqual(['-1', '-1', '0'])
+    await user.tab()
+    await user.tab({ shift: true })
+    expect(spanRow('render')).toHaveFocus()
+  })
+
   it('a click opens and closes a span as before, the panel leaving focus where it was', async () => {
     const user = userEvent.setup()
     renderAt('/traces/trace-abc')
@@ -519,7 +553,7 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(panel()).toBeNull()
   })
 
-  it('opened by a click, Escape closes it too, with no ring drawn where focus is', async () => {
+  it('opened by a click, Escape closes it too, moving no focus and asking for no ring', async () => {
     const user = userEvent.setup()
     renderAt('/traces/trace-abc')
     await screen.findByText('Span Waterfall')
