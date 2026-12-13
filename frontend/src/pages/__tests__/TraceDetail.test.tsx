@@ -490,6 +490,35 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(spanRow('GET /checkout')).toHaveAttribute('aria-selected', 'false')
   })
 
+  it('a row with focus draws the 2px accent ring inside its edges; on the selected row the ring stands in for the accent edge, and the tint stays', async () => {
+    // The accent edge goes while the row has focus, the ring drawn in its place; nothing that has focus changes the tint
+    const RING_FOR_EDGE = '[&:focus-visible>td:first-child]:shadow-none'
+    const tintWithFocus = (row: HTMLElement) => [...row.classList].filter(c => c.includes('focus-visible') && /(^|:)bg-/.test(c))
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    // Every row, selected or not, draws the ring with focus
+    for (const row of rows()) expect(row).toHaveClass(...RING)
+    // No span selected: no edge for the ring to stand in for
+    for (const row of rows()) expect(row).not.toHaveClass(RING_FOR_EDGE)
+    // The error span selected, focus on its row: its edge gives way to the ring, its error tint stays
+    await user.keyboard('{ArrowDown}{Enter}')
+    await user.tab({ shift: true })
+    expect(spanRow('POST /pay')).toHaveFocus()
+    expect(spanRow('POST /pay')).toHaveAttribute('aria-selected', 'true')
+    expect(spanRow('POST /pay').className).toContain(EDGE)
+    expect(spanRow('POST /pay')).toHaveClass(...RING, RING_FOR_EDGE)
+    expect(spanRow('POST /pay').className).toContain('var(--bad-soft)')
+    expect(tintWithFocus(spanRow('POST /pay'))).toEqual([])
+    for (const row of [spanRow('GET /checkout'), spanRow('render')]) expect(row).not.toHaveClass(RING_FOR_EDGE)
+    // A span with no error selected: the same, its selected tint staying
+    await user.keyboard('{ArrowUp}{Enter}')
+    expect(spanRow('GET /checkout')).toHaveAttribute('aria-selected', 'true')
+    expect(spanRow('GET /checkout')).toHaveClass('bg-primary-50', ...RING, RING_FOR_EDGE)
+    expect(spanRow('GET /checkout').className).toContain(EDGE)
+    expect(tintWithFocus(spanRow('GET /checkout'))).toEqual([])
+    expect(spanRow('POST /pay')).not.toHaveClass(RING_FOR_EDGE)
+  })
+
   const closers: [string, boolean, (user: User) => Promise<void>][] = [
     ['Escape', true, user => user.keyboard('{Escape}')],
     ['Enter on its X', true, async user => {

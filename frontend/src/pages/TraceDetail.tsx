@@ -305,7 +305,7 @@ export function TraceDetail() {
                     onFocus={() => setSpanInFocus(spanKey(span))}
                     onKeyDown={e => onRowKeyDown(e, index, span)}
                     onClick={() => handleSpanClick(span)}
-                    // The app's focus ring inside the row that has focus from the keyboard, apart from the selected span's edge;
+                    // A row with focus draws the 2px accent ring inside its edges, the app's focus ring, from the keyboard;
                     // a row a key brings into view comes in clear of the fixed top bar, as SloDetail's charts do
                     className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer scroll-mt-14 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
                       // An error span keeps its tint when it's the one selected
@@ -313,8 +313,11 @@ export function TraceDetail() {
                         ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)]'
                         : isSelected ? 'bg-primary-50' : ''
                     } ${
-                      // The selected span's accent edge, as the ui DataTable marks a row, so an error span shows it too
-                      isSelected ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--accent)]' : ''
+                      // The selected span's accent edge, as the ui DataTable marks a row, so an error span shows it too. On the
+                      // selected row the ring stands in for the accent edge, and the tint stays: the edge goes while the ring shows
+                      isSelected
+                        ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--accent)] [&:focus-visible>td:first-child]:shadow-none'
+                        : ''
                     }`}
                   >
                     <td role="gridcell" className="px-4 py-2.5">
