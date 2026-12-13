@@ -10,6 +10,10 @@ import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { SidebarProvider } from '@/components/layout/SidebarContext'
 import { RING_ATTRIBUTE } from '@/lib/focus'
+import postcss from 'postcss'
+import tailwindcss from 'tailwindcss'
+import tailwindConfig from '../../../tailwind.config.js'
+import { focusVisibleAttribute } from '../../../postcss.config.js'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 // The app's own ways into the chat beside the page: the sidebar's count, its agents and its account are other tests'
@@ -519,6 +523,78 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(spanRow('POST /pay')).not.toHaveClass(RING_FOR_EDGE)
   })
 
+  /** The rules a row's classes make in the app's CSS: Tailwind with the app's config, then each :focus-visible rule's copy for [data-focus-visible]. */
+  async function rulesOf(className: string) {
+    const tailwind = tailwindcss({ ...tailwindConfig, content: [{ raw: `<tr class="${className}"></tr>`, extension: 'html' }], corePlugins: { preflight: false } })
+    const css = (await postcss([tailwind, focusVisibleAttribute()]).process('@tailwind utilities;', { from: undefined })).css
+    const rules: postcss.Rule[] = []
+    postcss.parse(css).walkRules(rule => {
+      rules.push(rule)
+    })
+    return rules
+  }
+  const declarations = (rules: postcss.Rule[]) => rules.flatMap(rule => (rule.nodes ?? []).flatMap(node => (node.type === 'decl' ? [node] : [])))
+  // A selector for the element with focus: :focus, :focus-visible, :focus-within, or the attribute standing in for the ring
+  const FOCUSED = /(?<!\\):focus|\[data-focus-visible\]/
+  // A class name, escaped as Tailwind writes it, as .c: the rest of the selector is what decides which rule wins
+  const shape = (selector: string) => selector.replace(/\.(?:\\.|[\w-])+/g, '.c').replace(/\s+/g, '')
+
+  it('in the CSS the app builds, a row with focus draws the 2px accent ring inside its edges; on the selected row the ring stands in for the accent edge, and the tint stays', async () => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(spanRow('POST /pay')).toHaveAttribute('aria-selected', 'true')
+    const selectedError = spanRow('POST /pay').className
+    const notSelected = [spanRow('GET /checkout').className, spanRow('render').className]
+    await user.tab({ shift: true })
+    await user.keyboard('{ArrowUp}{Enter}')
+    expect(spanRow('GET /checkout')).toHaveAttribute('aria-selected', 'true')
+    const selected = spanRow('GET /checkout').className
+    const errorNotSelected = spanRow('POST /pay').className
+
+    // Each row's classes, and the tint it has at all times: an error span's, selected or not, the selected span's, or none
+    const tints: [string, string | null][] = [
+      [selectedError, 'var(--bad-soft)'],
+      [selected, 'var(--p-fill-50)'],
+      [errorNotSelected, 'var(--bad-soft)'],
+      ...notSelected.map(c => [c, null] as [string, null]),
+    ]
+    for (const [className, tint] of tints) {
+      const rules = await rulesOf(className)
+      // The ring: 2px of accent, drawn inside the row's edges, while the row matches :focus-visible or has the attribute
+      const ringRules = rules.filter(rule => !rule.selector.includes('td') && rule.selectors.some(s => /(?<!\\):focus-visible/.test(s)))
+      for (const rule of ringRules) expect(rule.selectors.map(shape)).toEqual(['.c:focus-visible', '.c[data-focus-visible]'])
+      expect(Object.fromEntries(declarations(ringRules).map(d => [d.prop, d.value]))).toEqual({
+        'outline-style': 'solid',
+        'outline-width': '2px',
+        'outline-offset': '-2px',
+        'outline-color': 'var(--accent)',
+      })
+      // The tint stays: no rule for a row or a cell with focus changes a background
+      const focusRules = rules.filter(rule => rule.selectors.some(s => FOCUSED.test(s)))
+      for (const d of declarations(focusRules)) expect(d.prop).not.toMatch(/^(background|--tw-bg-)/)
+      const tinted = declarations(rules.filter(rule => !/(?<!\\):(?!:)[a-z]/.test(rule.selector))).filter(d => d.prop === 'background-color')
+      expect(tinted.map(d => d.value.includes(tint ?? '-'))).toEqual(tint ? [true] : [])
+    }
+
+    for (const className of [selectedError, selected]) {
+      const cellRules = (await rulesOf(className)).filter(rule => rule.selector.includes('td:first-child'))
+      // The accent edge, on the first cell, at all times
+      const edge = cellRules.filter(rule => !FOCUSED.test(rule.selector))
+      expect(edge.map(rule => rule.selectors.map(shape))).toEqual([['.c>td:first-child']])
+      expect(declarations(edge).find(d => d.prop === '--tw-shadow')?.value).toBe('inset 2px 0 0 var(--accent)')
+      // The ring standing in for it: only while the ring shows, never on a focus with no ring (a click's), and with one
+      // more pseudo-class or attribute than the edge's selector, neither marked !important, so it wins over the edge
+      const standIn = cellRules.filter(rule => !edge.includes(rule))
+      expect(standIn.map(rule => rule.selectors.map(shape))).toEqual([['.c:focus-visible>td:first-child', '.c[data-focus-visible]>td:first-child']])
+      expect(declarations(standIn).find(d => d.prop === '--tw-shadow')?.value).toBe('0 0 #0000')
+      for (const d of declarations(cellRules)) expect(d.important).toBeFalsy()
+    }
+    for (const className of [errorNotSelected, ...notSelected]) {
+      expect((await rulesOf(className)).filter(rule => rule.selector.includes('td:first-child'))).toEqual([])
+    }
+  })
+
   const closers: [string, boolean, (user: User) => Promise<void>][] = [
     ['Escape', true, user => user.keyboard('{Escape}')],
     ['Enter on its X', true, async user => {
@@ -668,6 +744,20 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(panel()).toBeNull()
     expect(spanRow('POST /pay')).toHaveFocus()
     // A key's close: the row draws its ring
+    expect(spanRow('POST /pay')).toHaveAttribute(RING_ATTRIBUTE)
+  })
+
+  it("Escape with focus inside the panel puts focus back on the span's row, not on another row All spans' Tab stop has moved to", async () => {
+    const user = userEvent.setup()
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    await user.click(spanRow('POST /pay'))
+    act(() => spanRow('render').focus())
+    expect(tabStops()).toEqual(['-1', '-1', '0'])
+    act(() => panelHeading('POST /pay').focus())
+    await user.keyboard('{Escape}')
+    expect(panel()).toBeNull()
+    expect(spanRow('POST /pay')).toHaveFocus()
     expect(spanRow('POST /pay')).toHaveAttribute(RING_ATTRIBUTE)
   })
 
