@@ -676,6 +676,25 @@ describe('SLO page', () => {
     expect(series?.markLine?.data?.find(l => l.name === 'At risk at 25% or less')?.label?.position).toBe('insideStartTop')
   })
 
+  it("names the burn-down's empty start away from the At risk label when the SLO is new", () => {
+    // Five days of history in a 30-day window, on a 40% line: the label sits in the hatched start, under its middle
+    burnDownQuery = {
+      data: {
+        slo_id: 'slo-1', window_days: 30, step_seconds: 21_600, covered_from: new Date(NOW - 5 * 86_400_000).toISOString(),
+        points: Array.from({ length: 21 }, (_, i) => ({ at: new Date(NOW - (20 - i) * 21_600_000).toISOString(), budget_remaining: 1 - i * 0.0315, partial: false })),
+      },
+    }
+    withBudget({ budget_remaining: 0.37, burn_rate: 3, sli: 0.99, status: 'at_risk', status_reason: 'low_budget', at_risk_line: 0.4 })
+    renderPage()
+
+    type Drawn = { series?: { markArea?: { data?: { name?: string; label?: { show?: boolean; position?: string } }[][] }; markLine?: { data?: { name?: string; label?: { position?: string } }[] } }[] } | null
+    const budgetChart = (drawn as Drawn[]).filter(o => o?.series?.some(s => s.markLine?.data?.some(l => l.name === 'At risk at 40% or less'))).pop()
+    const [series] = budgetChart?.series ?? []
+    expect(series?.markLine?.data?.find(l => l.name === 'At risk at 40% or less')?.label?.position).toBe('insideStartTop')
+    const [gap] = series?.markArea?.data ?? []
+    expect(gap?.[0]).toMatchObject({ name: 'No data', label: { show: true, position: 'insideTop' } })
+  })
+
   it('keeps a drawn chart when a refresh fails', () => {
     seriesQuery = { error: new Error('API error: 503') }
     burnDownQuery = { error: new Error('API error: 503') }

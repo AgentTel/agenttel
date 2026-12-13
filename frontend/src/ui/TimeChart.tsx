@@ -563,6 +563,13 @@ export function buildTimeChartOption(
     const settle = data.settleMs != null && Number.isFinite(data.settleMs) ? data.settleMs : 0
     const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, now, settle)
     const range = to - from
+    // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
+    const targetAtStart = data.target != null && data.series.some(s => s.endLabel)
+    // There it can sit in a gap: the gap is named in the other half of the plot from the line, not in its middle
+    const noDataAt =
+      targetAtStart && data.target && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound
+        ? (data.target.value - yMinBound) / (yMaxBound - yMinBound) >= 0.5 ? 'insideBottom' : 'insideTop'
+        : 'inside'
     anchor.markArea = {
       silent: true,
       animation: false,
@@ -573,7 +580,7 @@ export function buildTimeChartOption(
           name: NO_DATA,
           xAxis: a,
           // Name the gap only where there's room for the words
-          label: { show: range > 0 && (b - a) / range >= 0.12, position: 'inside', color: palette.text3, fontSize: 11 },
+          label: { show: range > 0 && (b - a) / range >= 0.12, position: noDataAt, color: palette.text3, fontSize: 11 },
         },
         { xAxis: b },
       ]),
@@ -587,8 +594,7 @@ export function buildTimeChartOption(
       plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
     )
     if (data.target) {
-      // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
-      const side = data.series.some(s => s.endLabel) ? 'Start' : 'End'
+      const side = targetAtStart ? 'Start' : 'End'
       lines.push({
         name: data.target.label,
         yAxis: data.target.value,
