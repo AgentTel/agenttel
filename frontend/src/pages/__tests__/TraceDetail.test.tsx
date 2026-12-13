@@ -539,6 +539,27 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(spanRow('render')).toHaveFocus()
   })
 
+  it('Enter held on its X closes it, and the key repeating on the row it gives focus back to opens nothing', async () => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{ArrowDown}{Enter}')
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Close span detail' })).toHaveFocus()
+    // Pressed, Enter closes it; held, the key goes on, its repeats (user-event marks none) on the row now with focus
+    await user.keyboard('{Enter>}')
+    expect(panel()).toBeNull()
+    expect(spanRow('POST /pay')).toHaveFocus()
+    fireEvent.keyDown(spanRow('POST /pay'), { key: 'Enter', repeat: true })
+    fireEvent.keyDown(spanRow('POST /pay'), { key: 'Enter', repeat: true })
+    await user.keyboard('{/Enter}')
+    expect(panel()).toBeNull()
+    expect(spanRow('POST /pay')).toHaveFocus()
+    // Space held on a row scrolls nothing either, and opens the span once
+    const opens = [' ', ' ', ' '].map((key, i) => fireEvent.keyDown(spanRow('POST /pay'), { key, repeat: i > 0 }))
+    expect(opens).toEqual([false, false, false])
+    expect(panelHeading('POST /pay')).toHaveFocus()
+  })
+
   it('a click opens and closes a span as before, the panel leaving focus where it was', async () => {
     const user = userEvent.setup()
     renderAt('/traces/trace-abc')

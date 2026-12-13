@@ -137,7 +137,8 @@ export function TraceDetail() {
       takesFocus(spanRows.current?.rows[to], true)
     } else if (!e.ctrlKey && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault()
-      handleSpanClick(span, true)
+      // A key held down opens once: Enter held on the panel's X closes it, and its repeats then land on this row
+      if (!e.repeat) handleSpanClick(span, true)
     }
   }
 
