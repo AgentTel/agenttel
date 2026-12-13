@@ -772,6 +772,32 @@ describe('readings and extra lines', () => {
     expect(noData(gapped(undefined))).toBe('inside')
   })
 
+  it(`on a chart whose target label sits at the line's start and whose bounds are left to the axis, puts a gap's "No data" in the half of the plot away from the line, the plot running over the data and the line`, () => {
+    // Readings only over the range's last 5 hours of 25, and no y bounds given
+    const unbounded = (values: number[], target: number) => {
+      const o = buildTimeChartOption(
+        data({
+          readings: true,
+          from: at(-20),
+          series: [{ name: 'Budget left', points: values.map((v, i) => [at(i), v] as ChartPoint), endLabel: '30.0%' }],
+          target: { value: target, label: 'At risk' },
+        }),
+        PALETTE,
+      )
+      const [first] = (o.series as { markArea: { data: { name: string; label: { position: string } }[][] } }[])[0]!.markArea.data
+      expect(first?.[0]?.name).toBe('No data')
+      return first?.[0]?.label.position
+    }
+    const spread = [0.1, 0.9, 0.5, 0.3, 0.7, 0.3]
+    // The line under the middle of 10% to 90%: the top; at or over it: the bottom
+    expect(unbounded(spread, 0.3)).toBe('insideTop')
+    expect(unbounded(spread, 0.5)).toBe('insideBottom')
+    expect(unbounded(spread, 0.7)).toBe('insideBottom')
+    // A line over the data is at the plot's top, and one under it at its bottom
+    expect(unbounded([0.3, 0.3, 0.3, 0.3, 0.3, 0.3], 0.4)).toBe('insideBottom')
+    expect(unbounded([0.7, 0.7, 0.7, 0.7, 0.7, 0.7], 0.25)).toBe('insideTop')
+  })
+
   it('draws extra lines without stretching the axis to them', () => {
     const o = buildTimeChartOption(data({ lines: [{ value: 6, label: '6×' }], readings: true }), PALETTE)
     expect(seriesOf(o)[0]?.markLine?.data).toEqual([expect.objectContaining({ name: '6×', yAxis: 6 })])

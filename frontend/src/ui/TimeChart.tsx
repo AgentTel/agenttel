@@ -565,11 +565,24 @@ export function buildTimeChartOption(
     const range = to - from
     // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
     const targetAtStart = data.target != null && data.series.some(s => s.endLabel)
+    // Where a bound is left to the axis, the plot runs over the data and the line: their edge stands in for it
+    let plotMin = yMinBound
+    let plotMax = yMaxBound
+    if (targetAtStart && data.target && (plotMin == null || plotMax == null)) {
+      let lo = data.target.value
+      let hi = data.target.value
+      for (const v of allValues) {
+        if (v < lo) lo = v
+        if (v > hi) hi = v
+      }
+      plotMin ??= lo
+      plotMax ??= hi
+    }
     // On a chart whose target label sits at the line's start, a gap's "No data" goes in the half of the plot away
     // from the line: the top when the line is under the plot's middle, otherwise the bottom
     const noDataAt =
-      targetAtStart && data.target && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound
-        ? (data.target.value - yMinBound) / (yMaxBound - yMinBound) >= 0.5 ? 'insideBottom' : 'insideTop'
+      targetAtStart && data.target && plotMin != null && plotMax != null && plotMax > plotMin
+        ? (data.target.value - plotMin) / (plotMax - plotMin) >= 0.5 ? 'insideBottom' : 'insideTop'
         : 'inside'
     anchor.markArea = {
       silent: true,
