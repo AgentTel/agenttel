@@ -37,11 +37,18 @@ describe('the sign-in page after a sign-in ran out', () => {
     expect(noteText()).toBe('You were signed out after 60 minutes. Sign in again to go back to where you were.')
   })
 
+  it('reads a one-minute sign-in in the singular', () => {
+    sessionStorage.setItem(NOTE_KEY, '1')
+    render(<Login />)
+    expect(noteText()).toBe('You were signed out after 1 minute. Sign in again to go back to where you were.')
+  })
+
   it.each([
     ['480', '8 hours'],
     ['120', '2 hours'],
     ['90', '90 minutes'],
     ['1440', '24 hours'],
+    ['1', '1 minute'],
   ])('reads a %s-minute sign-in as "%s"', (kept, words) => {
     sessionStorage.setItem(NOTE_KEY, kept)
     render(<Login />)

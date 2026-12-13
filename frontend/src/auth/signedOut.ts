@@ -44,9 +44,17 @@ export function ranOutAfter(token: string, now: number = Date.now()): number | n
   return minutes >= 1 ? minutes : null
 }
 
-/** A lifetime in words: whole hours past 60 minutes in hours ("8 hours"), anything else in minutes ("60 minutes"). */
+/** `count` of `unit`, in the singular for one ("1 minute") and the plural otherwise ("2 minutes"). */
+function countOf(count: number, unit: 'minute' | 'hour'): string {
+  return `${count} ${unit}${count === 1 ? '' : 's'}`
+}
+
+/**
+ * A lifetime in words: whole hours past 60 minutes in hours ("8 hours"), anything else in minutes ("60 minutes",
+ * "1 minute").
+ */
 export function formatLifetime(minutes: number): string {
-  return minutes > 60 && minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minutes`
+  return minutes > 60 && minutes % 60 === 0 ? countOf(minutes / 60, 'hour') : countOf(minutes, 'minute')
 }
 
 /** A path that is plainly this origin's: one "/" first, never "//" or "/\", nothing a URL parser would drop. */

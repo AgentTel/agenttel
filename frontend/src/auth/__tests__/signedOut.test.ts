@@ -29,6 +29,11 @@ describe('the lifetime, in words', () => {
   ])('%i minutes reads "%s"', (minutes, words) => {
     expect(formatLifetime(minutes)).toBe(words)
   })
+
+  it('reads a lifetime of one in the singular', () => {
+    expect(formatLifetime(1)).toBe('1 minute')
+    expect(formatLifetime(2)).toBe('2 minutes')
+  })
 })
 
 describe('whether a sign-in ran out, from the token itself', () => {
