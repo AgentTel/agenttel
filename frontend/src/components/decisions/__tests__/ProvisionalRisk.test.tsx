@@ -124,10 +124,10 @@ describe('Provisional: under 24 h of data, with more than 10% of the budget left
     expect(article).not.toHaveTextContent('or under 24 h of data')
   })
 
-  it('lists Provisional last in the risk filter, and filters by it', async () => {
+  it('lists the risk filter in the order a card’s word ranks, Provisional between Tight and Roomy, and filters by it', async () => {
     setup([...card('GET /a', 'provisional'), ...card('GET /b', 'roomy'), ...card('GET /c', 'risky'), ...card('GET /d', 'provisional', 'provisional')])
     await screen.findByRole('article', { name: op('GET /a') })
-    expect(riskChips().getAllByRole('button').map(b => b.textContent)).toEqual(['Any risk', 'Risky', 'Tight', 'Roomy', 'Provisional'])
+    expect(riskChips().getAllByRole('button').map(b => b.textContent)).toEqual(['Any risk', 'Risky', 'Tight', 'Provisional', 'Roomy'])
 
     await userEvent.setup().click(riskChips().getByRole('button', { name: 'Provisional' }))
 

@@ -105,11 +105,12 @@ export function DecisionQueue({ service, agentId, tools = false, empty }: Decisi
                       value={risk}
                       onChange={setRisk}
                       options={[
+                        // In the order a card's word ranks (RISK_RANK in useDecisionQueue.ts)
                         { value: 'all', label: 'Any risk' },
                         { value: 'risky', label: 'Risky' },
                         { value: 'tight', label: 'Tight' },
-                        { value: 'roomy', label: 'Roomy' },
                         { value: 'provisional', label: 'Provisional' },
+                        { value: 'roomy', label: 'Roomy' },
                       ]}
                     />
                   )}
