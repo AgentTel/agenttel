@@ -123,12 +123,13 @@ describe('Provisional: under 24 h of data, with more than 10% of the budget left
     expect(anchored).not.toHaveTextContent('re-checks it daily')
   })
 
+  // The backtest path also covers a card with no budget to read; a share always has one
   it('states the rule on both paths: with a share, and on the hourly backtest', async () => {
     expect(riskRule({ observed_share: 0.999 })).toBe(
       'Roomy: at least half the error budget left on recent traffic, with enough requests to judge. Tight: less than that. Risky: 10% or less. Provisional: under 24 h of data, with more than 10% of the budget left.',
     )
     expect(riskRule({ observed_share: null })).toBe(
-      'Roomy: within target in 99% of past hours or more, with at least half the error budget left. Tight: within target in 95% of past hours or more. Risky: less, or 10% of the budget or less. Provisional: under 24 h of data, with more than 10% of the budget left.',
+      'Roomy: within target in 99% of past hours or more, with at least half the error budget left. Tight: within target in 95% of past hours or more. Risky: less, or 10% of the budget or less. Provisional: under 24 h of data, with more than 10% of the budget left or none to read.',
     )
     expect(riskRule({})).toBe(riskRule({ observed_share: null }))
 
