@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -9,6 +9,7 @@ import { ChatPanelProvider } from '@/contexts/ChatPanelContext'
 import { ChatPanelWrapper } from '@/components/ChatPanelWrapper'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { SidebarProvider } from '@/components/layout/SidebarContext'
+import { RING_ATTRIBUTE } from '@/lib/focus'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 // The app's own ways into the chat beside the page: the sidebar's count, its agents and its account are other tests'
@@ -72,9 +73,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderAt(url: string) {
+function renderAt(url: string, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>
         <Routes>
           <Route path="/traces/:traceId" element={<TraceDetail />} />
@@ -86,7 +87,7 @@ function renderAt(url: string) {
 }
 
 const summaryCard = (label: string) => screen.getByText(label, { selector: 'p' }).parentElement!
-const spanRow = (operation: string) => within(screen.getByRole('table')).getByText(operation).closest('tr')!
+const spanRow = (operation: string) => within(screen.getByRole('grid')).getByText(operation).closest('tr')!
 
 describe('Trace detail', () => {
   it('keeps its words', async () => {
@@ -297,9 +298,9 @@ describe('Trace detail, the span panel and the chat: one panel on the right at a
       await close(user)
       expect(chatOpen()).toBe(false)
       expect(spanRow('POST /pay')).toHaveFocus()
-      // Programmatic focus only: the row isn't in the Tab order
-      expect(spanRow('POST /pay')).toHaveAttribute('tabindex', '-1')
-      expect(spanRow('GET /checkout')).not.toHaveAttribute('tabindex')
+      // All spans' one Tab stop is the row focus came back to
+      expect(spanRow('POST /pay')).toHaveAttribute('tabindex', '0')
+      expect(spanRow('GET /checkout')).toHaveAttribute('tabindex', '-1')
     },
   )
 
@@ -332,5 +333,279 @@ describe('Trace detail, the span panel and the chat: one panel on the right at a
     expect(panel()).toBeNull()
     expect(spanRow('POST /pay').className).not.toContain(EDGE)
     expect(chatOpen()).toBe(false)
+  })
+})
+
+describe('Trace detail, All spans from the keyboard', () => {
+  type User = ReturnType<typeof userEvent.setup>
+  const EDGE = 'shadow-[inset_2px_0_0_var(--accent)]'
+  const RING = ['focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:-outline-offset-2', 'focus-visible:outline-accent']
+  const grid = () => screen.getByRole('grid')
+  const rows = () => within(grid()).getAllByRole('row').slice(1)
+  const tabStops = () => rows().map(row => row.getAttribute('tabindex'))
+  const panel = () => screen.queryByRole('button', { name: 'Close span detail' })?.closest('div.fixed') ?? null
+  const panelHeading = (operation: string) => within(panel() as HTMLElement).getByRole('heading', { name: operation })
+  const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  /** The page, then Tab past its back button into All spans. */
+  async function tabToSpans(user: User, client = newClient()) {
+    renderAt('/traces/trace-abc', client)
+    await screen.findByText('Span Waterfall')
+    await user.tab()
+    await user.tab()
+  }
+
+  function traceOf(spans: TraceDetailData['spans']): TraceDetailData {
+    return { ...TRACE, spans, summary: { ...TRACE.summary, span_count: spans.length } }
+  }
+
+  it('is a grid named by its heading, its rows of cells under the column headers', async () => {
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    expect(screen.getByRole('grid', { name: 'All Spans (3)' })).toBeInTheDocument()
+    expect(within(grid()).getAllByRole('columnheader').map(th => th.textContent)).toEqual([
+      'Service', 'Operation', 'Kind', 'Duration', 'Status',
+    ])
+    expect(rows()).toHaveLength(3)
+    for (const row of rows()) expect(within(row).getAllByRole('gridcell')).toHaveLength(5)
+    expect(within(rows()[1]!).getAllByRole('gridcell').map(td => td.textContent)).toEqual([
+      'checkout', 'POST /pay', 'SERVER', '8 ms', 'ERROR',
+    ])
+  })
+
+  it('is one Tab stop, on its first row before any row has had focus', async () => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    expect(tabStops()).toEqual(['0', '-1', '-1'])
+    await user.tab()
+    expect(grid()).not.toContainElement(document.activeElement as HTMLElement)
+    await user.tab({ shift: true })
+    expect(spanRow('GET /checkout')).toHaveFocus()
+  })
+
+  it('Down and Up move between rows, Home and End to the first and last, the row with focus drawing the ring', async () => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{ArrowDown}')
+    expect(spanRow('POST /pay')).toHaveFocus()
+    expect(spanRow('POST /pay')).toHaveAttribute(RING_ATTRIBUTE)
+    expect(spanRow('GET /checkout')).not.toHaveAttribute(RING_ATTRIBUTE)
+    expect(tabStops()).toEqual(['-1', '0', '-1'])
+    // The ring the chat draws on the row it gives focus back to, on every row, selected or not
+    for (const row of rows()) expect(row).toHaveClass(...RING)
+    await user.keyboard('{ArrowDown}')
+    expect(spanRow('render')).toHaveFocus()
+    // The last row: Down goes no further
+    await user.keyboard('{ArrowDown}')
+    expect(spanRow('render')).toHaveFocus()
+    await user.keyboard('{ArrowUp}')
+    expect(spanRow('POST /pay')).toHaveFocus()
+    await user.keyboard('{Home}')
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    expect(spanRow('GET /checkout')).toHaveAttribute(RING_ATTRIBUTE)
+    // The first row: Up goes no further
+    await user.keyboard('{ArrowUp}')
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    await user.keyboard('{End}')
+    expect(spanRow('render')).toHaveFocus()
+    expect(spanRow('render')).toHaveAttribute(RING_ATTRIBUTE)
+    await user.keyboard('{Control>}{Home}{/Control}')
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    await user.keyboard('{Control>}{End}{/Control}')
+    expect(spanRow('render')).toHaveFocus()
+    // With Alt, Shift or the Mac's Command, the keys are the browser's and the page's, not the grid's
+    await user.keyboard('{Alt>}{Home}{/Alt}{Shift>}{Home}{/Shift}{Meta>}{ArrowUp}{/Meta}')
+    expect(spanRow('render')).toHaveFocus()
+    // Moving focus opens and selects nothing
+    expect(panel()).toBeNull()
+    expect(rows().map(row => row.getAttribute('aria-selected'))).toEqual(['false', 'false', 'false'])
+    // Tab leaves from the row last focused, and Shift+Tab comes back to it
+    expect(tabStops()).toEqual(['-1', '-1', '0'])
+    await user.tab()
+    await user.tab({ shift: true })
+    expect(spanRow('render')).toHaveFocus()
+  })
+
+  it('takes its keys from the page: Up, Down, Home, End and Space don\'t scroll it as well', async () => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    // fireEvent says false when the key's default was prevented. Space last, as it opens the span
+    const keys = ['a', 'ArrowDown', 'ArrowUp', 'Home', 'End', ' ']
+    expect(keys.map(key => [key, fireEvent.keyDown(document.activeElement!, { key })])).toEqual([
+      ['a', true], ['ArrowDown', false], ['ArrowUp', false], ['Home', false], ['End', false], [' ', false],
+    ])
+  })
+
+  it.each([
+    ['Enter', '{Enter}'],
+    ['Space', ' '],
+  ])('%s opens the focused span, as a click does, and the panel takes focus on its heading', async (_, key) => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard(key)
+    expect(panel()).not.toBeNull()
+    expect(panelHeading('POST /pay')).toHaveFocus()
+    expect(panelHeading('POST /pay')).toHaveAttribute(RING_ATTRIBUTE)
+    expect(panelHeading('POST /pay')).toHaveClass('focus-visible:outline-2', 'focus-visible:outline-accent')
+    expect(spanRow('POST /pay')).toHaveAttribute('aria-selected', 'true')
+    expect(spanRow('POST /pay').className).toContain(EDGE)
+    expect(spanRow('GET /checkout')).toHaveAttribute('aria-selected', 'false')
+    expect(spanRow('render')).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it('focus and selection read apart: the selected row keeps its edge and aria-selected as focus moves on', async () => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{Enter}')
+    expect(panelHeading('GET /checkout')).toHaveFocus()
+    // Back from the panel to All spans' Tab stop, the row it opened from
+    await user.tab({ shift: true })
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(spanRow('POST /pay')).toHaveFocus()
+    expect(spanRow('POST /pay')).toHaveAttribute(RING_ATTRIBUTE)
+    expect(spanRow('POST /pay')).toHaveAttribute('aria-selected', 'false')
+    expect(spanRow('POST /pay').className).not.toContain(EDGE)
+    expect(spanRow('GET /checkout')).toHaveAttribute('aria-selected', 'true')
+    expect(spanRow('GET /checkout').className).toContain(EDGE)
+    expect(spanRow('GET /checkout')).not.toHaveAttribute(RING_ATTRIBUTE)
+    // Opened again from the keyboard, the panel open already: focus on the new span's heading
+    await user.keyboard('{Enter}')
+    expect(panelHeading('POST /pay')).toHaveFocus()
+    expect(spanRow('POST /pay')).toHaveAttribute('aria-selected', 'true')
+    expect(spanRow('GET /checkout')).toHaveAttribute('aria-selected', 'false')
+  })
+
+  const closers: [string, boolean, (user: User) => Promise<void>][] = [
+    ['Escape', true, user => user.keyboard('{Escape}')],
+    ['Enter on its X', true, async user => {
+      await user.tab()
+      expect(screen.getByRole('button', { name: 'Close span detail' })).toHaveFocus()
+      await user.keyboard('{Enter}')
+    }],
+    ['a click on its X', false, user => user.click(screen.getByRole('button', { name: 'Close span detail' }))],
+  ]
+
+  it.each(closers)("opened from the keyboard, %s closes it, and focus is back on that span's row", async (_, ring, close) => {
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    await user.keyboard('{ArrowDown}')
+    await user.keyboard('{Enter}')
+    expect(panelHeading('POST /pay')).toHaveFocus()
+    await close(user)
+    expect(panel()).toBeNull()
+    expect(spanRow('POST /pay')).toHaveFocus()
+    // The ring after a key's close, none after a pointer's
+    expect(spanRow('POST /pay').hasAttribute(RING_ATTRIBUTE)).toBe(ring)
+    expect(tabStops()).toEqual(['-1', '0', '-1'])
+    // Closed, as its X always has: no span selected
+    expect(spanRow('POST /pay')).toHaveAttribute('aria-selected', 'false')
+    expect(spanRow('POST /pay').className).not.toContain(EDGE)
+  })
+
+  it('a click opens and closes a span as before, the panel leaving focus where it was', async () => {
+    const user = userEvent.setup()
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    await user.click(spanRow('POST /pay'))
+    expect(panel()).not.toBeNull()
+    expect(panelHeading('POST /pay')).not.toHaveFocus()
+    expect(spanRow('POST /pay').className).toContain(EDGE)
+    await user.click(spanRow('render'))
+    expect(panelHeading('render')).not.toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Close span detail' }))
+    expect(panel()).toBeNull()
+  })
+
+  it('opened by a click, Escape closes it too, with no ring drawn where focus is', async () => {
+    const user = userEvent.setup()
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    await user.click(spanRow('POST /pay'))
+    const focused = document.activeElement
+    await user.keyboard('{Escape}')
+    expect(panel()).toBeNull()
+    expect(document.activeElement).toBe(focused)
+    expect(document.querySelector(`[${RING_ATTRIBUTE}]`)).toBeNull()
+  })
+
+  it('Escape something nearer has taken leaves it open', async () => {
+    const user = userEvent.setup()
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    await user.click(spanRow('POST /pay'))
+    // As a menu or a dialog over it takes the key
+    const copy = screen.getByRole('button', { name: /Copy Span ID/ })
+    copy.addEventListener('keydown', e => e.key === 'Escape' && e.preventDefault())
+    act(() => copy.focus())
+    await user.keyboard('{Escape}')
+    expect(panel()).not.toBeNull()
+    expect(copy).toHaveFocus()
+  })
+
+  it('a refetch keeps focus on its row, and the Tab stop with it', async () => {
+    const user = userEvent.setup()
+    const client = newClient()
+    await tabToSpans(user, client)
+    await user.keyboard('{ArrowDown}')
+    // The trace still coming in: a span's duration has grown
+    const grown = TRACE.spans.map(span => (span.span_id === 'paint' ? { ...span, duration_ms: 3 } : span))
+    answer = { status: 200, body: { data: traceOf(grown), error: null } }
+    await act(() => client.refetchQueries())
+    await waitFor(() => expect(spanRow('render').querySelectorAll('td')[3]).toHaveTextContent(/^3 ms$/))
+    expect(spanRow('POST /pay')).toHaveFocus()
+    expect(tabStops()).toEqual(['-1', '0', '-1'])
+  })
+
+  it('a span new to the list leaves focus on the span it was on', async () => {
+    const user = userEvent.setup()
+    const client = newClient()
+    await tabToSpans(user, client)
+    await user.keyboard('{ArrowDown}')
+    const early = { ...TRACE.spans[2]!, id: 'dns', span_id: 'dns', operation_name: 'lookup' }
+    answer = { status: 200, body: { data: traceOf([early, ...TRACE.spans]), error: null } }
+    await act(() => client.refetchQueries())
+    await waitFor(() => expect(rows()).toHaveLength(4))
+    expect(spanRow('POST /pay')).toHaveFocus()
+    expect(tabStops()).toEqual(['-1', '-1', '0', '-1'])
+    await user.keyboard('{ArrowDown}')
+    expect(spanRow('render')).toHaveFocus()
+  })
+
+  it('with one span, its row is the Tab stop and the keys keep focus on it', async () => {
+    answer = { status: 200, body: { data: traceOf([TRACE.spans[0]!]), error: null } }
+    const user = userEvent.setup()
+    await tabToSpans(user)
+    expect(spanRow('GET /checkout')).toHaveFocus()
+    for (const key of ['{ArrowDown}', '{ArrowUp}', '{End}', '{Home}']) {
+      await user.keyboard(key)
+      expect(spanRow('GET /checkout')).toHaveFocus()
+    }
+    await user.keyboard('{Enter}')
+    expect(panelHeading('GET /checkout')).toHaveFocus()
+  })
+
+  it('in a long list, the row a key moves focus to is focused with scrolling left on, to bring it into view', async () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({
+      ...TRACE.spans[2]!, id: `s${i}`, span_id: `s${i}`, operation_name: `step ${i}`,
+    }))
+    answer = { status: 200, body: { data: traceOf(many), error: null } }
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    try {
+      const user = userEvent.setup()
+      await tabToSpans(user)
+      await user.keyboard('{End}')
+      const last = spanRow('step 199')
+      expect(last).toHaveFocus()
+      const call = focus.mock.contexts.lastIndexOf(last)
+      expect(call).toBeGreaterThanOrEqual(0)
+      expect((focus.mock.calls[call]![0] as FocusOptions | undefined)?.preventScroll).not.toBe(true)
+      await user.keyboard('{ArrowUp}')
+      expect(spanRow('step 198')).toHaveFocus()
+    } finally {
+      focus.mockRestore()
+    }
   })
 })
