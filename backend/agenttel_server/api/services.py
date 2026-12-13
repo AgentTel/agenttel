@@ -23,6 +23,7 @@ from agenttel_server.api.schemas import (
     ServiceRequestsEnvelope,
     ServiceStatusHistoryEnvelope,
 )
+from agenttel_server.api.telemetry_errors import STORE_NOT_ANSWERING
 from agenttel_server.api.time_range import requested_range
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
@@ -138,7 +139,7 @@ async def get_service_status_history(
     try:
         history = await status_history(service, time_range, slices)
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": history.model_dump(by_alias=True), "error": None}
 
 

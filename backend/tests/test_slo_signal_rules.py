@@ -581,7 +581,8 @@ async def test_the_history_route_says_a_query_limit_is_a_query_limit(memory_tele
     store.available = False
     monkeypatch.undo()
     for path in ("budget-history", "series?window=1h", "status-history?period=30d"):
-        assert (await client.get(f"/api/slos/{slo.id}/{path}")).status_code == 503, path
+        response = await client.get(f"/api/slos/{slo.id}/{path}")
+        assert (response.status_code, response.json()["detail"]) == (503, "The telemetry store isn't answering."), path
 
 
 async def test_a_series_batch_over_the_limit_is_split(memory_telemetry_store, monkeypatch):

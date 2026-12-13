@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 
-from agenttel_server.api.telemetry_errors import register_telemetry_error_handlers
+from agenttel_server.api import telemetry_errors
+from agenttel_server.api.telemetry_errors import (
+    STORE_NOT_ANSWERING,
+    register_telemetry_error_handlers,
+)
 from agenttel_server.platform.telemetry_store.base import (
     TelemetryQueryLimitError,
     TelemetryRequestError,
@@ -55,7 +61,7 @@ async def test_store_errors_map_to_http_answers():
         assert ingest.status_code == 503 and ingest.headers["retry-after"] == "5"
         read = await client.get("/api/traces-down")
         assert read.status_code == 503 and "retry-after" not in read.headers
-        assert read.json() == {"data": None, "error": "Telemetry store unavailable; try again shortly"}
+        assert read.json() == {"data": None, "error": "The telemetry store isn't answering."}
         assert (await client.get("/api/too-expensive")).status_code == 422
         bad = await client.get("/api/over-limit")
         assert bad.status_code == 400 and bad.json()["error"] == "limit must be between 1 and 100"
@@ -68,3 +74,17 @@ async def test_an_unreadable_ingest_body_is_400_as_otlp_requires():
         assert bad.json()["error"].startswith("Invalid request body: JSON decode error")
         assert (await client.post("/v1/traces", json={"spans": 5})).status_code == 400
         assert (await client.post("/api/slos", json={"spans": 5})).status_code == 422  # other routes unchanged
+
+
+def test_the_store_down_503_says_one_sentence_from_one_constant():
+    """The telemetry store's 503 says "The telemetry store isn't answering." everywhere it is sent: the handler here
+    and the routes that send it themselves (report, services, slos) all read STORE_NOT_ANSWERING."""
+    assert STORE_NOT_ANSWERING == "The telemetry store isn't answering."
+    api = Path(telemetry_errors.__file__).parent
+    for name in ("report.py", "services.py", "slos.py"):
+        source = (api / name).read_text()
+        assert "detail=STORE_NOT_ANSWERING" in source, name
+        assert 'detail="Telemetry store unavailable"' not in source, name
+    for module in api.glob("*.py"):
+        if module.name != "telemetry_errors.py":
+            assert STORE_NOT_ANSWERING not in module.read_text(), module.name

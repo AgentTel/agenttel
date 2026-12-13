@@ -216,6 +216,7 @@ async def test_a_failed_lookup_is_503_and_not_cached(client: AsyncClient, auth_o
         outage.setattr(storage, "get_ingest_key_by_hash", down)
         resp = await _post(client, raw_key)
     assert resp.status_code == 503  # retryable: a 401 would make the exporter drop the data
+    assert "Ingest key lookup unavailable; try again shortly" in resp.text  # not the telemetry store's sentence
     assert resp.headers["Retry-After"] == ingest_auth.STORE_RETRY_AFTER_SEC
 
     assert (await _post(client, raw_key)).status_code == 200

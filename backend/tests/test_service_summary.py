@@ -184,7 +184,8 @@ async def test_a_store_that_cant_answer_gives_unknown_numbers(client: AsyncClien
     [listed] = [s for s in response.json()["data"] if s["name"] == service]
     assert response.status_code == 200 and listed["status"] == "healthy"  # from the saved budget
     assert listed["requests_per_second"] is None and listed["error_rate"] is None and listed["p99_ms"] is None
-    assert (await client.get(f"/api/services/{service}/status-history")).status_code == 503
+    history = await client.get(f"/api/services/{service}/status-history")
+    assert (history.status_code, history.json()["detail"]) == (503, "The telemetry store isn't answering.")
 
 
 async def test_a_strict_read_raises_when_the_store_cant_answer(memory_telemetry_store, monkeypatch):

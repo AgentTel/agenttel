@@ -30,6 +30,7 @@ from agenttel_server.api.schemas import (
     SloRemovedEnvelope,
     SloSeriesEnvelope,
 )
+from agenttel_server.api.telemetry_errors import STORE_NOT_ANSWERING
 from agenttel_server.api.time_range import requested_range
 from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.auth.models import UserResponse
@@ -459,7 +460,7 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
     try:
         status = (await measure_slos(get_tenant_id(), [slo])).get(slo.id)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     if status is None:  # logged by measure_slos: the store answered, but this SLO couldn't be read
         raise HTTPException(status_code=503, detail="This SLO couldn't be measured just now")
     return {"data": _preview_of(slo, status).model_dump(), "error": None}
@@ -1027,7 +1028,7 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     try:
         series = await chart_series(get_tenant_id(), slo, time_range)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": series.model_dump(by_alias=True), "error": None}
 
 
@@ -1063,7 +1064,7 @@ async def get_slo_budget_history(slo_id: str) -> dict:
     try:
         history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": history.model_dump(), "error": None}
 
 
@@ -1316,7 +1317,7 @@ async def get_status_history(
         sli_data, step, resolution, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
         held_from = await covered_from(start, now)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
-        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+        raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
 
     result = compute_status_history(slo, sli_data, start, end, step, held_from, as_of=now, resolution=resolution)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}

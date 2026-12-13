@@ -929,7 +929,7 @@ async def test_an_unavailable_store_is_503_with_or_without_slos(client: AsyncCli
     memory_telemetry_store.available = False
     service = await _service()  # services and no SLOs: the services read can't answer
     response = await client.get("/api/report")
-    assert (response.status_code, response.json()["detail"]) == (503, "Telemetry store unavailable")
+    assert (response.status_code, response.json()["detail"]) == (503, "The telemetry store isn't answering.")
 
     await _slo(service)
     assert (await client.get("/api/report")).status_code == 503
@@ -1049,7 +1049,7 @@ async def test_a_hung_store_answers_503_rather_than_stacking_reports(client: Asy
     resp = await client.get("/api/report", params={"from": (end - timedelta(days=1)).isoformat(), "to": end.isoformat()})
 
     assert resp.status_code == 503
-    assert resp.json()["detail"] == "Telemetry store unavailable"
+    assert resp.json()["detail"] == "The telemetry store isn't answering."
     assert asyncio.get_running_loop().time() - started < 5
 
     for task in holding:
