@@ -3,6 +3,8 @@
  * Includes retry with exponential backoff and request timeout.
  */
 
+import { currentPage, keepPlace } from '../auth/signedOut'
+
 const BASE_URL = '/api'
 
 interface ApiResponse<T> {
@@ -70,8 +72,12 @@ async function fetchWithRetry(url: string, options: LongRequest = {}, retries = 
   }
 }
 
-/** The login is over (a 401, or the live socket's 4001): drop the token and go to sign in. */
+/**
+ * The login is over (a 401, or the live socket's 4001): drop the token and go to sign in. The page it was on is kept
+ * to go back to, and if the token's exp has passed, the sign-in page says the sign-in ran out.
+ */
 export function sendToSignIn(): void {
+  keepPlace(localStorage.getItem('agenttel_token'), currentPage())
   localStorage.removeItem('agenttel_token')
   if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
     window.location.href = '/login'
@@ -193,10 +199,7 @@ async function requestPlain<T>(path: string): Promise<T> {
   const response = await fetchWithRetry(`${BASE_URL}${path}`, { headers: getAuthHeaders() })
   if (!response.ok) {
     if (response.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     throw await responseError(response)
   }

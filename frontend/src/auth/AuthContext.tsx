@@ -1,6 +1,7 @@
 import { createContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { sendHeld } from '../components/decisions/held'
+import { forgetPlace, keepPlace, takeReturnPath } from './signedOut'
 
 const TOKEN_KEY = 'agenttel_token'
 
@@ -70,6 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => {
     const stored = localStorage.getItem(TOKEN_KEY)
     if (stored && isTokenExpired(stored)) {
+      // The sign-in ran out while the app was closed: the sign-in page says so, and signing in comes back here
+      keepPlace(stored, location.pathname + location.search + location.hash)
       localStorage.removeItem(TOKEN_KEY)
       return null
     }
@@ -133,7 +136,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (typeof accessToken !== 'string' || !accessToken) throw new Error('Login failed')
     localStorage.setItem(TOKEN_KEY, accessToken)
     setToken(accessToken)
-    navigate('/', { replace: true })
+    // Back to the page a login that ended was on, if it's one of this app's
+    navigate(takeReturnPath() ?? '/', { replace: true })
   }, [navigate])
 
   const signup = useCallback(async (name: string, email: string, password: string, team: string) => {
@@ -159,6 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const data = await res.json().catch(() => null)
     const accessToken: unknown = data?.access_token
     if (typeof accessToken !== 'string' || !accessToken) throw new Error(SIGNUP_FAILED)
+    forgetPlace()
     localStorage.setItem(TOKEN_KEY, accessToken)
     setToken(accessToken)
   }, [])
@@ -167,6 +172,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Decisions still inside their Undo window go now, while the token still works:
     // their first requests start before it's cleared
     void sendHeld()
+    // Signing out isn't a sign-in running out: the sign-in page says nothing, and keeps no page to go back to
+    forgetPlace()
     localStorage.removeItem(TOKEN_KEY)
     setToken(null)
     navigate('/', { replace: true })
