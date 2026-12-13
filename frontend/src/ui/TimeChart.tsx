@@ -481,6 +481,12 @@ const Y_AXIS_PX = 48
 const DEPLOY_LABEL_FONT_PX = 10
 /** The least room between two deploys' labels. */
 const DEPLOY_LABEL_GAP_PX = 6
+/** The target's label, in its font, and how far it sits from its line and from the plot's right end. */
+const TARGET_LABEL_FONT_PX = 11
+const TARGET_LABEL_DISTANCE_PX = 5
+const TARGET_LABEL_PADDING_PX = 1
+/** How far above its line the target's label reaches: its distance, its padding and its words' line. */
+const TARGET_LABEL_RISE_PX = TARGET_LABEL_DISTANCE_PX + 2 * TARGET_LABEL_PADDING_PX + 13
 
 /**
  * How many x-axis ticks to ask for at this width. ECharts picks the interval from the
@@ -510,6 +516,8 @@ export interface TimeChartLayout {
    * it's drawn, an estimate.
    */
   plotInsetPx?: number
+  /** How far below the plot's top the target's line was last drawn; unknown until it's drawn. */
+  targetDepthPx?: number
 }
 
 export function buildTimeChartOption(
@@ -653,6 +661,23 @@ export function buildTimeChartOption(
       (data.lines ?? []).map(l => l.value),
       plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
     )
+    // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
+    const insetPx = layout.plotInsetPx ?? GRID_LEFT + GRID_RIGHT + Y_AXIS_PX
+    const plotWidthPx = layout.widthPx ? layout.widthPx - (layout.padLeftPx ?? 0) - insetPx : 0
+    const pxPerMs = plotWidthPx > 0 && to > from ? plotWidthPx / (to - from) : null
+    const measuredDeploys = deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) }))
+    const versioned = clearDeployLabels(measuredDeploys, pxPerMs)
+    // Above its line, near the plot's top, the target's label reaches out of the plot into the deploys' labels: where one
+    // of theirs is over it, it goes under its line
+    let targetBelow = !!data.target?.labelBelow
+    if (data.target && !targetBelow && pxPerMs != null && layout.targetDepthPx != null && layout.targetDepthPx < TARGET_LABEL_RISE_PX) {
+      const right = plotWidthPx - TARGET_LABEL_DISTANCE_PX
+      const left = right - labelWidthPx(data.target.label, TARGET_LABEL_FONT_PX) - 2 * TARGET_LABEL_PADDING_PX
+      targetBelow = measuredDeploys.some((d, i) => {
+        const x = (d.at - from) * pxPerMs
+        return versioned.has(i) && x + d.widthPx / 2 + DEPLOY_LABEL_GAP_PX > left && x - d.widthPx / 2 - DEPLOY_LABEL_GAP_PX < right
+      })
+    }
     if (data.target) {
       const side = targetAtStart ? 'Start' : 'End'
       lines.push({
@@ -661,12 +686,13 @@ export function buildTimeChartOption(
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
         label: {
           formatter: '{b}',
-          position: `inside${side}${data.target.labelBelow ? 'Bottom' : 'Top'}` as const,
+          position: `inside${side}${targetBelow ? 'Bottom' : 'Top'}` as const,
           color: palette.text3,
-          fontSize: 11,
+          fontSize: TARGET_LABEL_FONT_PX,
+          distance: TARGET_LABEL_DISTANCE_PX,
           // The plot's background behind the words, so a deploy's line crossing them doesn't run through them
           backgroundColor: palette.surface,
-          padding: [1, 2],
+          padding: [TARGET_LABEL_PADDING_PX, 2],
         },
       })
     }
@@ -678,13 +704,6 @@ export function buildTimeChartOption(
         label: { show: labelled.has(l.value), formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
       })
     }
-    // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
-    const insetPx = layout.plotInsetPx ?? GRID_LEFT + GRID_RIGHT + Y_AXIS_PX
-    const plotWidthPx = layout.widthPx ? layout.widthPx - (layout.padLeftPx ?? 0) - insetPx : 0
-    const versioned = clearDeployLabels(
-      deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) })),
-      plotWidthPx > 0 && to > from ? plotWidthPx / (to - from) : null,
-    )
     deploys.forEach((d, i) => {
       lines.push({
         name: d.label,
@@ -1377,7 +1396,7 @@ interface AxisGroup {
 const AxisGroupContext = createContext<AxisGroup | null>(null)
 /** Plots this close start at the same x. */
 const SAME_PX = 0.01
-/** Room beside the plot this close to what deploys' labels were measured with is the same, give or take a redraw's rounding. */
+/** A plot's room, or a line's place down it, this close to what was measured before is the same, give or take a redraw's rounding. */
 const SAME_INSET_PX = 0.5
 
 /**
@@ -1431,6 +1450,16 @@ function useAlignedPlot(): { padLeftPx: number; drawn: (plotLeft: number | null)
   )
   useEffect(() => () => report?.(id, null), [report, id])
   return { padLeftPx, drawn }
+}
+
+/** How far below the plot's top the line at `value` on the y axis is drawn; undefined until it's laid out. */
+function lineDepth(chart: Pick<EChartsType, 'convertToPixel'>, value: number, plot: PlotBox): number | undefined {
+  try {
+    const y = chart.convertToPixel({ yAxisIndex: 0 }, value)
+    return Number.isFinite(y) ? y - plot.top : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Where the plot starts, from the left of the chart: where the x axis's start is. Null until it's laid out. */
@@ -1500,6 +1529,8 @@ export function TimeChart({
   const { padLeftPx, drawn } = useAlignedPlot()
   // The room beside the plot as last drawn, so deploys' labels are measured across the plot itself
   const [plotInsetPx, setPlotInsetPx] = useState<number | undefined>(undefined)
+  // And how far down it the target's line was drawn, for where its label goes beside the deploys'
+  const [targetDepthPx, setTargetDepthPx] = useState<number | undefined>(undefined)
   const option = useMemo(
     () =>
       empty
@@ -1507,9 +1538,9 @@ export function TimeChart({
         : buildTimeChartOption(
             { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs },
             palette,
-            { widthPx, heightPx: height, tipByBucket, padLeftPx, plotInsetPx },
+            { widthPx, heightPx: height, tipByBucket, padLeftPx, plotInsetPx, targetDepthPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx, plotInsetPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx, plotInsetPx, targetDepthPx],
   )
   const pick = usePicking({
     label,
@@ -1544,16 +1575,20 @@ export function TimeChart({
     }
   }, [drawn, chart, option, start])
 
-  // Where the plot was drawn, for a chart with deploys: the labels it keeps are picked again if it isn't where they
-  // were measured for. Deploys' labels don't move the plot, so the next draw finds it where it was
+  // Where the plot and the target's line were drawn, for a chart with deploys: the labels it keeps, and where the
+  // target's goes, are picked again if they aren't where they were measured for. Neither moves the plot or the line,
+  // so the next draw finds them where they were
   const hasDeploys = !!deploys?.length
+  const targetValue = target?.value
   useLayoutEffect(() => {
     if (!option || !hasDeploys || !chart || chart.isDisposed()) return
     const plot = measurePlot(chart, start, end)
     if (!plot) return
     const inset = chart.getWidth() - (plot.right - plot.left) - padLeftPx
     setPlotInsetPx(prev => (prev != null && Math.abs(prev - inset) < SAME_INSET_PX ? prev : inset))
-  }, [option, hasDeploys, chart, start, end, padLeftPx])
+    const depth = targetValue == null ? undefined : lineDepth(chart, targetValue, plot)
+    setTargetDepthPx(prev => (prev != null && depth != null && Math.abs(prev - depth) < SAME_INSET_PX ? prev : depth))
+  }, [option, hasDeploys, chart, start, end, padLeftPx, targetValue])
 
   if (!option) {
     // A whole range with no data stays a figure, nothing on it to pick. On a chart a reader picks on, it's where focus

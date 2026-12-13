@@ -36,6 +36,8 @@ const charts = vi.hoisted(() => {
     plot: { left: 40, right: 520, top: 12, bottom: 160 },
     /** Where a chart's plot is from its own option, for charts that differ; state.plot without it. */
     plotOf: null as null | ((option: any) => { left: number; right: number; top: number; bottom: number }),
+    /** Where a value is drawn down the plot; without it, the y axis isn't laid out. */
+    yOf: null as null | ((value: number) => number),
     width: 560,
     // How often the plot was looked for
     contains: 0,
@@ -46,7 +48,10 @@ const charts = vi.hoisted(() => {
         isDisposed: () => false,
         getWidth: () => state.width,
         getHeight: () => height,
-        convertToPixel: (_: unknown, v: number) => plot().left + ((v - axis().min) / (axis().max - axis().min)) * (plot().right - plot().left),
+        convertToPixel: (finder: object, v: number) =>
+          'yAxisIndex' in finder
+            ? (state.yOf?.(v) ?? NaN)
+            : plot().left + ((v - axis().min) / (axis().max - axis().min)) * (plot().right - plot().left),
         containPixel: (_: unknown, [x, y]: number[]) => {
           state.contains++
           return x! >= plot().left && x! <= plot().right && y! >= plot().top && y! <= plot().bottom
@@ -1260,6 +1265,68 @@ describe('deploy labels', () => {
       // 1068 px less 4 and 16 of margins and 48 of y axis
       expect(kept(36, { widthPx: 1068 })).toEqual(['1.0.0', '1.0.1'])
       expect(kept(35, { widthPx: 1068 })).toEqual(['1.0.1'])
+    })
+  })
+
+  describe('the target’s label, near the plot’s top', () => {
+    const targetLabel = (option: any) => option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+    const build = (targetDepthPx: number | undefined, deploys = CLUSTER, labelBelow?: boolean) =>
+      buildTimeChartOption({ ...ninetyDays(deploys), target: { value: 99, label: 'Target 99.00%', labelBelow } }, PALETTE, {
+        widthPx: 720,
+        heightPx: 190,
+        targetDepthPx,
+      })
+
+    it('goes under its line where, above it, it would reach out of the plot’s top into the latest deploy’s label', () => {
+      // 19 px down: 5 px above the line, 1 px of padding each side and the words' 13 px line reach a px out of it
+      const option = build(19)
+      expect(shown(option).map((m: any) => m.name)).toContain('1.0.0')
+      expect(targetLabel(option)).toMatchObject({ position: 'insideEndBottom', backgroundColor: PALETTE.surface })
+    })
+
+    it('stays above its line where it has the room, or no deploy’s label is over it, or the chart isn’t drawn yet', () => {
+      expect(targetLabel(build(20)).position).toBe('insideEndTop')
+      // One deploy, at the plot's left end
+      expect(targetLabel(build(4, [{ at: day(5), label: '0.9.2' }])).position).toBe('insideEndTop')
+      expect(targetLabel(build(undefined)).position).toBe('insideEndTop')
+    })
+
+    it('stays under its line where the page puts it there', () => {
+      expect(targetLabel(build(80, CLUSTER, true)).position).toBe('insideEndBottom')
+    })
+
+    it('in the chart, goes under its line once the chart is drawn with the target near the top', () => {
+      const realObserver = window.ResizeObserver
+      const observers: ((width: number) => void)[] = []
+      window.ResizeObserver = class {
+        callback: ResizeObserverCallback
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback
+        }
+        observe() {
+          observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+        }
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+      // The stand-in's plot starts 12 px down: the target 8 px under that
+      charts.yOf = v => (v === 99 ? 20 : 100)
+      try {
+        render(
+          <ThemeProvider>
+            <TimeChart label="SLI of Checkout availability, last 90 days" {...ninetyDays()} />
+          </ThemeProvider>,
+        )
+        act(() => observers.forEach(o => o(560)))
+        expect(targetLabel(last(charts.options)).position).toBe('insideEndBottom')
+        // Further down the plot, back above it
+        charts.yOf = v => (v === 99 ? 60 : 100)
+        act(() => observers.forEach(o => o(720)))
+        expect(targetLabel(last(charts.options)).position).toBe('insideEndTop')
+      } finally {
+        window.ResizeObserver = realObserver
+        charts.yOf = null
+      }
     })
   })
 
