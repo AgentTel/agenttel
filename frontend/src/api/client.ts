@@ -1105,7 +1105,7 @@ export interface SloBudgetInfo {
     status?: SloStatusCode | null
     status_reason?: SloStatusReason | null
     status_since?: string | null
-    /** The budget left at or under which the status reads at_risk: the Error Budget agent's yellow line for the service when it was measured. Null on a budget measured before it was kept: 0.25. */
+    /** The budget left at or under which the status reads at_risk: the Error Budget agent's yellow line for the service when it was measured. Null on a budget measured before the line was kept; read it as 0.25. */
     at_risk_line?: number | null
     firing_alert?: FiringBurnAlert | null
     /** Every row of the burn table, measured with firing_alert; null until measured. */
