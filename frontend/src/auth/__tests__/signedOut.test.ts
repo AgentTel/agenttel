@@ -106,6 +106,13 @@ describe('the page to go back to', () => {
     ['the sign-in page with a query', '/login?next=/slos'],
     ['the sign-in page with a trailing slash', '/login/'],
     ['the sign-up page', '/signup'],
+    ['the sign-in page in capitals', '/LOGIN'],
+    ['the sign-in page, capitalised', '/Login'],
+    ['the sign-in page with an encoded letter', '/%6Cogin'],
+    ['a dot segment before two slashes', '/.//evil.example'],
+    ['a parent segment before two slashes', '/a/..//evil.example'],
+    ['an encoded dot segment before two slashes', '/%2e//evil.example'],
+    ['a dot segment before a backslash', '/./\\evil.example'],
     ['nothing', ''],
   ])('is none for %s', (_name, raw) => {
     expect(safeReturnPath(raw)).toBeNull()

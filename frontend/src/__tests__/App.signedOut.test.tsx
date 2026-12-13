@@ -95,4 +95,13 @@ describe('a sign-in that ran out, through the whole app', () => {
     expect(await screen.findByText('home page')).toBeInTheDocument()
     await waitFor(() => expect(where()).toBe('/'))
   })
+
+  it('a kept page that is not one of this app\'s lands on the default page', async () => {
+    sessionStorage.setItem('agenttel_return_to', '/.//evil.example')
+    openAt('/login')
+    await signIn()
+    expect(await screen.findByText('home page')).toBeInTheDocument()
+    expect(window.location.origin).toBe('http://localhost:3000')
+    await waitFor(() => expect(where()).toBe('/'))
+  })
 })

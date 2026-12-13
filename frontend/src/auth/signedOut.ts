@@ -62,8 +62,8 @@ function isPlainPath(text: string): boolean {
 
 /**
  * `raw` as a page of this app to go back to: a same-origin path with its query and hash, or null. It must be a
- * plain path as written and after each round of decoding (an encoding that doesn't decode is refused), resolve to
- * this origin, and not be the sign-in or sign-up page.
+ * plain path as written, after each round of decoding (an encoding that doesn't decode is refused) and once the
+ * URL parser has resolved it, resolve to this origin, and not be the sign-in or sign-up page.
  */
 export function safeReturnPath(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 2048) return null
@@ -88,8 +88,21 @@ export function safeReturnPath(raw: unknown): string | null {
     return null
   }
   if (url.origin !== origin) return null
-  if (SIGN_IN_PAGES.has(url.pathname.replace(/\/+$/, ''))) return null
+  // The parser resolves dot segments: "/.//host" comes out as "//host", which the browser reads as another origin
+  if (!isPlainPath(url.pathname)) return null
+  if (isSignInPage(url.pathname)) return null
   return `${url.pathname}${url.search}${url.hash}`
+}
+
+/** The sign-in or sign-up page, as the router matches it: in any case, encoded or not, with or without a final "/". */
+function isSignInPage(pathname: string): boolean {
+  let path: string
+  try {
+    path = decodeURIComponent(pathname)
+  } catch {
+    return true
+  }
+  return SIGN_IN_PAGES.has(path.replace(/\/+$/, '').toLowerCase())
 }
 
 function storage(): Storage | null {
