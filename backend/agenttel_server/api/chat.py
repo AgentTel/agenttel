@@ -46,7 +46,12 @@ from agenttel_server.platform.llm.prompting import fenced_json, with_data_rule
 from agenttel_server.platform.llm.resilience import classify_llm_error
 from agenttel_server.platform.report import build_report, pending_subjects, read_decisions
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.slo.windows import burn_words, format_burn
+from agenttel_server.platform.slo.windows import (
+    burn_words,
+    coverage_span,
+    format_burn,
+    measured_over_field,
+)
 from agenttel_server.platform.telemetry.server_values import operation_figure
 from agenttel_server.platform.telemetry_store.series import to_utc
 from agenttel_server.platform.time_range import parse_time_range
@@ -159,10 +164,13 @@ async def _gather_context(message: str) -> tuple[dict[str, object], list[str], s
             slo_rows = []
             for slo in slos[:10]:
                 budget = await storage.get_slo_budget(slo.id)
+                # measured_over: the span its budget covers when that's less than its window, else left out
+                span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at) if budget else None
                 slo_rows.append({
                     "name": slo.name, "statement": slo.statement,
                     # null: no budget data yet
                     "budget_remaining": f"{budget.budget_remaining * 100:.1f}%" if budget else None,
+                    **measured_over_field(span),
                     "burn": burn_words(budget.burn_rate, 2, served_none=budget.served_none_last_hour) if budget else None,
                 })
             context["slos"] = slo_rows

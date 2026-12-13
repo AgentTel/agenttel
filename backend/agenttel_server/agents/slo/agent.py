@@ -152,7 +152,13 @@ from agenttel_server.platform.slo.reads import (
     baseline_windows,
     sli_window,
 )
-from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none
+from agenttel_server.platform.slo.windows import (
+    allowed_bad,
+    burn_or_none,
+    coverage_span,
+    measured_over,
+    measured_over_field,
+)
 from agenttel_server.platform.telemetry.baselines import BASELINE_WINDOW_DAYS
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
@@ -850,6 +856,7 @@ class SloAgent(BaseAgent):
             await storage.save_slo_budget(budget)
             if not budget.has_data:
                 continue  # nothing served in the window: nothing to decide on
+            span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at)
             observations["budgets"].append({  # type: ignore[union-attr]
                 "slo_id": slo.id,
                 "slo_name": slo.name,
@@ -865,6 +872,8 @@ class SloAgent(BaseAgent):
                 "burn_alerts": status.alerts,
                 "warming_up": budget.warming_up,
                 **({"covered_from": status.covered_from.isoformat()} if status.covered_from else {}),
+                # How much of its window the budget covers, when it's less: an alert quoting it says so
+                **({"budget_span": span} if span else {}),
             })
 
         # Every service's status from the budgets just saved; its status_since moves only
@@ -1916,6 +1925,8 @@ class SloAgent(BaseAgent):
                 "slo_type": budget.get("slo_type"),  # its notice names it by operation and type
                 "burn_rate": burn_rate,
                 "budget_remaining": budget.get("budget_remaining", 0),
+                # Said after it in the alert's words while it covers less than the SLO's window
+                **({"budget_span": budget["budget_span"]} if budget.get("budget_span") else {}),
                 "severity": alert["severity"],
                 "alert_window": {
                     "long_window_hours": alert["long_window_hours"],
@@ -2109,6 +2120,8 @@ class SloAgent(BaseAgent):
             return actions
 
         for corr in incident_correlations:
+            # The span its budget covers, when it's less than the SLO's window
+            span = corr.get("budget_span")
             action = AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
@@ -2119,7 +2132,8 @@ class SloAgent(BaseAgent):
                     f"SLO {corr.get('slo_name', '')} on {corr.get('service', '')}. "
                     f"Burn rate: {corr.get('burn_rate_during_incident', 0):.1f}x, "
                     f"Budget remaining: "
-                    f"{float(corr.get('budget_remaining', 0)) * 100:.1f}%."
+                    f"{float(corr.get('budget_remaining', 0)) * 100:.1f}%"
+                    f"{measured_over(span if isinstance(span, str) else None)}."
                 ),
                 params={
                     "incident_id": corr.get("incident_id", ""),
@@ -2133,6 +2147,7 @@ class SloAgent(BaseAgent):
                         "burn_rate_during_incident", 0
                     ),
                     "budget_remaining": corr.get("budget_remaining", 0),
+                    **({"budget_span": span} if span else {}),
                     "estimated_budget_consumed_pct": corr.get(
                         "estimated_budget_consumed_pct", 0
                     ),
@@ -2397,6 +2412,8 @@ class SloAgent(BaseAgent):
                             "slo_type": slo.slo_type.value,
                             "target": slo.target,
                             "budget_remaining": b.budget_remaining,
+                            # How much of its window that budget covers, when it's less (left out over the whole)
+                            **measured_over_field(coverage_span(b.covered_from, slo.window_days, b.computed_at)),
                             "burn_rate": b.burn_rate,
                             "budget_minutes_remaining": b.budget_minutes_remaining,
                             "has_data": b.has_data,

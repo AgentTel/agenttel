@@ -35,6 +35,7 @@ from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.policy import PolicyDecision, policy_engine
 from tests.sli_traffic import OPERATION, SERVICE
 
 CASES = json.loads((Path(__file__).parents[2] / "frontend" / "src" / "lib" / "__tests__" / "coverage-span-cases.json").read_text())
@@ -68,9 +69,18 @@ def test_the_span_reads_as_the_slo_page_writes_it(case):
     assert measured_over(span) == case["label"]
 
 
+@pytest.mark.parametrize("case", CASES["cases"], ids=lambda case: case["name"])
+def test_the_tables_short_form_is_the_same_span_in_a_budget_cells_units(case):
+    """The table's ``short`` (format.ts coverageSpanShort, the budget cell's "1.1 of 30 d", "18 h of 30 d") is the
+    span the agents' messages say, its units shortened: one table, one span, on both sides."""
+    units = {"minute": "min", "minutes": "min", "hour": "h", "hours": "h", "day": "d", "days": "d"}
+    span = case["span"]
+    assert case["short"] == (None if span is None else " ".join(units.get(word, word) for word in span.split(" ")))
+
+
 def test_the_table_has_each_way_a_span_reads():
     spans = [case["span"] for case in CASES["cases"]]
-    assert {"1.1 of 30 days", "18 hours of 30 days"} <= set(spans)  # UX's own two
+    assert {"1.1 of 30 days", "18 hours of 30 days"} <= set(spans)  # a day and a bit, and under a day in hours
     assert None in spans  # the whole window
     assert any(s and "minute" in s for s in spans) and any(s and s.endswith("of 1 day") for s in spans)
 
@@ -245,6 +255,54 @@ async def test_the_opening_an_llm_is_given_says_what_the_budget_covers(
 ])
 def test_reasoning_opens_with_the_span(span, opening):
     assert reasoning_opening(SERVICE, 0.177, "orange", frozen=False, lifts=False, span=span) == opening
+
+
+# --- the agent's own reasoning, with no LLM ----------------------------------------------------------
+
+
+async def _asking(agent: ErrorBudgetAgent) -> None:
+    """``agent`` asks a person before every action."""
+    agent.config = AgentConfig(policy="require-approval")
+    await storage.save_agent_settings(get_tenant_id(), agent.id, agent.config, "test")
+
+
+@pytest.mark.parametrize(("history", "measured"), SPANS)
+async def test_the_agents_own_why_on_a_freeze_opens_with_its_budget_and_what_it_covers(
+    history, measured, registered, memory_telemetry_store,
+):
+    """With no LLM, the Why a person reads on a freeze opens as an LLM's does: the budget, the span it covers when
+    that's less than its window, and the zone's advice. The rest follows as before."""
+    await _asking(registered)
+    await _budget_at(0.042, 3.1, history)
+
+    await _cycles(registered)
+
+    [request] = await approval_workflow.list_pending()
+    assert request.action_type == "enforce_deployment_freeze"
+    assert request.reasoning.startswith(
+        f"checkout's budget is down to 4.2% left{measured}: hold deploys. Max burn rate: 3.10×. Forecast: ",
+    )
+
+
+@pytest.mark.parametrize(("history", "measured"), SPANS)
+@pytest.mark.parametrize(("left", "opening"), [
+    (0.184, "checkout's budget is back to 18.4% left{measured}: deploy fixes only."),
+    (0.9, "checkout's budget is back to 90.0% left{measured}."),  # green: no advice, as an LLM's opening has none
+], ids=["orange", "green"])
+async def test_the_agents_own_why_on_a_lift_opens_with_its_budget_back_and_what_it_covers(
+    left, opening, history, measured, registered, memory_telemetry_store, monkeypatch,
+):
+    """Its policies never ask before a lift it makes by itself, but a policy override can: the Why opens as an
+    LLM's does, its budget back."""
+    monkeypatch.setitem(policy_engine._overrides, "lift_deployment_freeze", PolicyDecision.REQUIRE_APPROVAL)
+    await _budget_at(left, 0.5, history)
+    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=registered.id)
+
+    await _cycles(registered, 1)
+
+    [request] = await approval_workflow.list_pending()
+    assert request.action_type == "lift_deployment_freeze"
+    assert request.reasoning.startswith(f"{opening.format(measured=measured)} Max burn rate: 0.50×. Forecast: ")
 
 
 # --- the "Its budget reads …% left, but …" family ----------------------------------------------------

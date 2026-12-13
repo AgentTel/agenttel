@@ -65,6 +65,8 @@ def correlate_incidents_with_budgets(
                 "operation": b.get("operation", ""),
                 "burn_rate_during_incident": burn_rate,
                 "budget_remaining": budget_remaining,
+                # The span that budget covers, when it's less than the SLO's window
+                **({"budget_span": b["budget_span"]} if b.get("budget_span") else {}),
                 "estimated_budget_consumed_pct": estimated_consumed,
             })
 

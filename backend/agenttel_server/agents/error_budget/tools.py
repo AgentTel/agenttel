@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 import agenttel_server.agents.error_budget.actions  # noqa: F401, E402 — registers this agent's action handlers
 from agenttel_server.models.capabilities import (
     AgentTool,
+    MeasuredOver,
     SynthesisContribution,
     ToolCallContext,
     ToolFailedError,
@@ -24,7 +25,7 @@ from agenttel_server.models.capabilities import (
 )
 from agenttel_server.models.signals import Signal
 from agenttel_server.platform.slo.status import burn_severity
-from agenttel_server.platform.slo.windows import burn_words
+from agenttel_server.platform.slo.windows import burn_words, measured_over
 
 # ---------------------------------------------------------------------------
 # Tool 1: get_budget_status
@@ -170,7 +171,7 @@ class DeploySafetyInput(BaseModel):
     service: str = Field(..., min_length=1)
 
 
-class DeploySafetyOutput(BaseModel):
+class DeploySafetyOutput(MeasuredOver):
     status: str = "ok"
     service: str = ""
     can_deploy: bool = True
@@ -187,11 +188,14 @@ class DeploySafetyOutput(BaseModel):
         elif self.can_deploy:
             evidence_text = (
                 f"Deploy is safe for {self.service}. "
-                f"Error budget is healthy with {self.budget_remaining:.0%} remaining."
+                f"Error budget is healthy with {self.budget_remaining:.0%} remaining{measured_over(self.measured_over)}."
             )
             summary_text = f"Deploy is safe for {self.service}."
         else:
-            left = "" if self.budget_remaining is None else f" Error budget has {self.budget_remaining:.0%} remaining."
+            left = (
+                "" if self.budget_remaining is None
+                else f" Error budget has {self.budget_remaining:.0%} remaining{measured_over(self.measured_over)}."
+            )
             evidence_text = f"Deploy is blocked for {self.service} because {self.reason}.{left}"
             summary_text = f"Deploy is blocked for {self.service}: {self.reason}"
 
@@ -244,7 +248,7 @@ class BudgetReportInput(BaseModel):
     pass
 
 
-class BudgetReportServiceEntry(BaseModel):
+class BudgetReportServiceEntry(MeasuredOver):
     service: str = ""
     slo_count: int = 0
     # None: none of its budgets can set a zone.
@@ -268,7 +272,8 @@ class BudgetReportOutput(BaseModel):
             evidence.append(
                 f"ErrorBudget: {svc.service} -- zone={svc.zone}, "
                 f"min_budget={'none setting a zone' if svc.min_budget_remaining is None else f'{svc.min_budget_remaining:.0%}'}, "
-                f"frozen={svc.is_frozen}"
+                + (f"measured_over={svc.measured_over}, " if svc.measured_over else "")
+                + f"frozen={svc.is_frozen}"
             )
             if svc.zone and zone_priority.get(svc.zone, 0) > zone_priority.get(worst_zone, 0):
                 worst_zone = svc.zone
@@ -367,6 +372,7 @@ async def _tool_check_deploy_safety(
         reason=str(data.get("reason", "")),
         zone=data.get("zone"),
         budget_remaining=data.get("budget_remaining"),
+        measured_over=data.get("measured_over"),
         policy=data.get("policy", {}),
         forecast=data.get("forecast", {}),
     )

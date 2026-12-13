@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 T = TypeVar("T")
 
@@ -273,3 +273,18 @@ class AgentCapabilities(BaseModel):
     tools: list[dict[str, object]]
     tool_count: int
     registered_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class MeasuredOver(BaseModel):
+    """A tool's output, or an entry in one, that gives a budget left: ``measured_over`` is the span that budget
+    covers when that's less than its SLO's window ("1.1 of 30 days"). Its sentences say it after the figure, and
+    its data has the field only then: over the whole window it's left out."""
+
+    measured_over: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _left_out_over_the_whole_window(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("measured_over") is None:
+            data.pop("measured_over", None)
+        return data

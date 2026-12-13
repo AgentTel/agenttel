@@ -91,7 +91,13 @@ from agenttel_server.platform.context import get_tenant_id, in_dry_run
 from agenttel_server.platform.llm.killswitch import LLMDisabledError
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import CURRENT, sli_window
-from agenttel_server.platform.slo.windows import burn_or_none, burn_words, measured_over
+from agenttel_server.platform.slo.windows import (
+    burn_or_none,
+    burn_words,
+    coverage_span,
+    measured_over,
+    measured_over_field,
+)
 from agenttel_server.platform.slo.zones import (
     DEFAULT_LINES,
     OVERRIDE_PREFIX,
@@ -882,6 +888,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             fc = service_forecast(summary)
             forecast_summary = str(fc.get("summary", ""))
             recommendation = zone_recommendation(zone, fc)
+            # The Why a person reads on a freeze or a lift opens as an LLM's does: the budget, the span it covers
+            # when that's less than its window, and the zone's advice ("checkout's budget is down to 4.2% left
+            # (measured over 1.1 of 30 days): hold deploys."), or, lifting, "is back to"
+            opening = reasoning_opening(
+                svc, min_remaining, zone, frozen=svc in active_freezes, lifts=can_lift, span=_span_of(summary),
+            )
 
             assessments.append({
                 "service": svc,
@@ -898,11 +910,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "needs_freeze": needs_freeze,
                 "can_lift_freeze": can_lift,
                 "deployment_recommendation": recommendation,
-                "reasoning": (
-                    f"Budget zone is {zone} with {min_remaining * 100:.1f}% "
-                    f"minimum remaining. Max burn rate: {burn_words(max_burn, 2)}. "
-                    f"Forecast: {forecast_summary}"
-                ),
+                "reasoning": f"{opening} Max burn rate: {burn_words(max_burn, 2)}. Forecast: {forecast_summary}",
             })
 
             if zone == "red":
@@ -2226,6 +2234,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 ),
                 "zone": self._classify_zone(frozen.min_budget_remaining, service=service) if frozen is not None else None,
                 "budget_remaining": frozen.min_budget_remaining if frozen is not None else None,
+                **measured_over_field(frozen.budget_span if frozen is not None else None),
                 "policy": policy,
             }
 
@@ -2272,7 +2281,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
         if zone == "red":
             reason = (
-                f"Budget critically low ({min_remaining * 100:.1f}% remaining) "
+                f"Budget critically low ({min_remaining * 100:.1f}% remaining){measured_over(sb.budget_span)} "
                 f"-- deployment freeze pending. {forecast_summary}"
             )
         elif zone == "orange":
@@ -2300,6 +2309,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             "reason": reason,
             "zone": zone,
             "budget_remaining": min_remaining,
+            **measured_over_field(sb.budget_span),
             "policy": policy,
             "forecast": fc,
         }
@@ -2313,9 +2323,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         # Batch-fetch all budgets in a single query instead of per-SLO N+1
         all_budgets = await storage.get_all_slo_budgets()
         by_service: dict[str, list[dict[str, object]]] = {}
+        # How much of its window each budget covers, when it's less: the service's least budget left says its own
+        spans: dict[str, str | None] = {}
         for slo in all_slos:
             b = all_budgets.get(slo.id)
             if b:
+                spans[slo.id] = coverage_span(b.covered_from, slo.window_days, b.computed_at)
                 entry = {
                     "slo_id": slo.id,
                     "slo_name": slo.name,
@@ -2333,11 +2346,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         for svc_name, entries in by_service.items():
             # Only budgets that can set a zone; a service with none reads as having none.
             remaining_vals = [float(e["budget_remaining"]) for e in entries if e["zone"] is not None]
+            least = min((e for e in entries if e["zone"] is not None), key=lambda e: float(e["budget_remaining"]), default=None)
             is_frozen = svc_name in frozen
             services.append({
                 "service": svc_name,
                 "slo_count": len(entries),
                 "min_budget_remaining": min(remaining_vals) if remaining_vals else None,
+                **measured_over_field(spans.get(str(least["slo_id"])) if least is not None else None),
                 "avg_budget_remaining": sum(remaining_vals) / len(remaining_vals) if remaining_vals else None,
                 "zone": self._classify_zone(min(remaining_vals), service=svc_name) if remaining_vals else None,
                 "is_frozen": is_frozen,

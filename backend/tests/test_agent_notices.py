@@ -895,9 +895,15 @@ async def test_a_burn_alert_from_the_store_names_its_window(client, heuristic_sl
 
     await heuristic_slo_agent.run_cycle()
 
+    # The store holds 5 days of history (seed_operation), so the budget says it's measured over them
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
-    assert (record.subject, record.body) == (ALERT, "Burning at 20× over the last hour, with 0% of its budget left. Severity: critical.")
-    line = "POST /pay availability is burning at 20× over the last hour, with 0% of its budget left. Severity: critical."
+    assert (record.subject, record.body) == (
+        ALERT, "Burning at 20× over the last hour, with 0% of its budget left (measured over 5 of 30 days). Severity: critical.",
+    )
+    line = (
+        "POST /pay availability is burning at 20× over the last hour, with 0% of its budget left "
+        "(measured over 5 of 30 days). Severity: critical."
+    )
     assert await _home_and_service_page(client, "burn_rate_alert") == (
         [("Raised a burn-rate alert", line)], [("Raised a burn-rate alert", line)],
     )
@@ -919,9 +925,12 @@ async def test_a_burn_alert_from_the_store_on_72_hours_with_a_last_hour_that_bur
     assert (action.params["burn_rate"], action.params["alert_window"]["long_window_hours"]) == (0.0, 72)
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
     assert (record.subject, record.body) == (
-        ALERT, "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left. Severity: medium.",
+        ALERT, "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left (measured over 5 of 30 days). Severity: medium.",
     )
-    line = "POST /pay availability is burning at 1.48× over the last 72 hours, with 81.4% of its budget left. Severity: medium."
+    line = (
+        "POST /pay availability is burning at 1.48× over the last 72 hours, with 81.4% of its budget left "
+        "(measured over 5 of 30 days). Severity: medium."
+    )
     assert await _home_and_service_page(client, "burn_rate_alert") == (
         [("Raised a burn-rate alert", line)], [("Raised a burn-rate alert", line)],
     )

@@ -31,6 +31,7 @@ from agenttel_server.platform.slo.windows import (
     format_budget_left,
     format_burn,
     format_window,
+    measured_over,
 )
 from agenttel_server.ws.events import event_bus
 
@@ -45,14 +46,17 @@ ALERT_COUNTED_FROM = 3
 # fast, what's left and how bad. An SLO is named as the screens name it, by its operation on its service
 # and its type, never by its stored name. {burn} is the burn over the long window of the alert that fired,
 # the window the SLO page names its row by ("72 h / 6 h alert"), and {window} that window ("hour", "72
-# hours"): a window that fires always has requests.
+# hours"): a window that fires always has requests. {measured} is the span the budget covers when that's less than
+# the SLO's window, " (measured over 1.1 of 30 days)", else nothing (measured_over).
 ALERT_TITLE = "{operation} on {service} is burning its {kind} budget"
 ALERT_TITLE_SERVICE = "{service} is burning its {kind} budget"
 ALERT_TITLE_COUNTED = "{count} SLOs on {service} are burning their budgets"
-ALERT_BODY = "Burning at {burn} over the last {window}, with {left} of its budget left. Severity: {severity}."
+ALERT_BODY = "Burning at {burn} over the last {window}, with {left} of its budget left{measured}. Severity: {severity}."
 # The body naming the SLO its figures are for, as "Also burning" names the others: under a title that counts
 # them, and as every alert's line in the activity on Home and on the service page, which has no title.
-ALERT_NAMED = "{name} is burning at {burn} over the last {window}, with {left} of its budget left. Severity: {severity}."
+ALERT_NAMED = (
+    "{name} is burning at {burn} over the last {window}, with {left} of its budget left{measured}. Severity: {severity}."
+)
 ALERT_ALSO = " Also burning: {names}"
 
 # The target recommendation (a tighter target would fit) and the risk warning (the target may not hold), in the
@@ -327,9 +331,16 @@ def _named(entry: Mapping[str, object], stored_kinds: Mapping[str, str] | None) 
     return f"{operation or service} {_kind(entry, stored_kinds)}"
 
 
+def _measured(entry: Mapping[str, object]) -> str:
+    """What an alert's budget left is followed by: " (measured over 1.1 of 30 days)" while the budget covers less
+    than its SLO's window (``budget_span``), else nothing, as for an alert decided before alerts carried it."""
+    span = entry.get("budget_span")
+    return measured_over(span if isinstance(span, str) else None)
+
+
 def _figures(entry: Mapping[str, object], severity: str) -> dict[str, str]:
     """The figures an alert's line gives for its worst SLO: the burn over the long window of the alert that
-    fired, that window, the budget left and the severity. An entry decided before it carried its window has
+    fired, that window, the budget left with the span it covers when that's less than its window, and the severity. An entry decided before it carried its window has
     the last hour's burn."""
     fired = entry.get("alert_window")
     fired = fired if isinstance(fired, Mapping) else {}
@@ -340,6 +351,7 @@ def _figures(entry: Mapping[str, object], severity: str) -> dict[str, str]:
         "burn": format_burn(float(rate) if rate is not None else math.nan),  # type: ignore[arg-type]
         "window": format_window(float(hours)),  # type: ignore[arg-type]
         "left": format_budget_left(float(entry.get("budget_remaining", 0))),  # type: ignore[arg-type]
+        "measured": _measured(entry),
         "severity": severity,
     }
 
@@ -491,7 +503,7 @@ async def execute_burn_rate_alert(
         f"{action.params.get('slo_name', 'unknown')}{others}: "
         f"{_burn_clause(burn_rate)}, "
         f"{float(action.params.get('budget_remaining', 0)) * 100:.1f}% "
-        f"budget remaining"
+        f"budget remaining{_measured(action.params)}"
     )
     try:
         kinds = await _stored_kinds(entries)

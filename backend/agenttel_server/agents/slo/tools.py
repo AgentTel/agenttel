@@ -19,6 +19,7 @@ from pydantic import AfterValidator, BaseModel, Field
 import agenttel_server.agents.slo.actions  # noqa: F401, E402 — registers this agent's action handlers
 from agenttel_server.models.capabilities import (
     AgentTool,
+    MeasuredOver,
     SynthesisContribution,
     ToolCallContext,
     ToolFailedError,
@@ -40,7 +41,7 @@ from agenttel_server.platform.slo.definition import (
     with_definition,
 )
 from agenttel_server.platform.slo.status import burn_severity
-from agenttel_server.platform.slo.windows import burn_or_none, burn_words
+from agenttel_server.platform.slo.windows import burn_or_none, burn_words, measured_over
 
 # ---------------------------------------------------------------------------
 # Tool 1: get_budget_status
@@ -51,7 +52,7 @@ class SLOBudgetStatusInput(BaseModel):
     slo_id: str = Field(default="", description="Specific SLO ID to get budget for")
 
 
-class SLOBudgetItem(BaseModel):
+class SLOBudgetItem(MeasuredOver):
     slo_id: str = ""
     slo_name: str = ""
     slo_type: str = ""
@@ -87,7 +88,7 @@ class SLOBudgetStatusOutput(BaseModel):
                 evidence.append(f"SLO: {b.slo_name} -- no data (nothing served in its window)")
                 continue
             evidence.append(
-                f"SLO: {b.slo_name} -- {b.budget_remaining:.0%} remaining, "
+                f"SLO: {b.slo_name} -- {b.budget_remaining:.0%} remaining{measured_over(b.measured_over)}, "
                 + (f"burn {burn_words(b.burn_rate)}" if b.burn_rate is not None else burn_words(None, served_none=b.served_none_last_hour))
             )
             if b.burn_rate is not None:
@@ -817,7 +818,7 @@ class ForecastBreachInput(BaseModel):
     service: str = Field(default="", description="Service name to forecast. Empty = all services.")
 
 
-class ForecastBreachItem(BaseModel):
+class ForecastBreachItem(MeasuredOver):
     slo_name: str = ""
     slo_type: str = ""
     target: float = 0.0
@@ -846,7 +847,7 @@ class ForecastBreachOutput(BaseModel):
                 time_str = f"{f.hours_to_breach:.1f}h" if f.hours_to_breach > 1 else f"{f.hours_to_breach * 60:.0f}min"
                 evidence.append(
                     f"SLO forecast: {f.slo_name} will breach in {time_str} "
-                    f"(burn rate {f.burn_rate:.1f}x, {f.budget_remaining_pct:.1f}% budget left)"
+                    f"(burn rate {f.burn_rate:.1f}x, {f.budget_remaining_pct:.1f}% budget left){measured_over(f.measured_over)}"
                 )
                 if f.risk_level in ("critical", "breached"):
                     critical_count += 1
@@ -945,6 +946,8 @@ async def _tool_forecast_slo_breach(
             target=target,
             burn_rate=burn,
             budget_remaining_pct=remaining_pct,
+            # The span that budget covers, with a figure to cover
+            measured_over=slo.get("measured_over") if remaining_pct is not None else None,
             hours_to_breach=hours,
             risk_level=risk,
         ))

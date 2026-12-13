@@ -176,6 +176,12 @@ def measured_over(span: str | None) -> str:
     return MEASURED_OVER.format(span=span) if span else ""
 
 
+def measured_over_field(span: str | None) -> dict[str, object]:
+    """That span in data a tool or the model reads rather than words: ``{"measured_over": "1.1 of 30 days"}``,
+    beside the budget left it's of; nothing over the whole window, so the field is left out."""
+    return {"measured_over": span} if span else {}
+
+
 def format_window(hours: float) -> str:
     """A burn window's length for "over the last …": "hour" for one hour, else "6 hours", "72 hours", as the
     SLO page's burn rows name them by their long window ("72 h / 6 h alert")."""
