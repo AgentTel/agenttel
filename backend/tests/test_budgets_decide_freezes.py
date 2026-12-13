@@ -277,9 +277,11 @@ async def test_an_llm_is_told_how_its_reasoning_opens(left, started_by, opening,
     assert llm.analyze.call_args.kwargs["data"]["budget_decisions"][SERVICE]["opening"] == opening
 
 
-def test_a_freeze_lifted_back_in_green_opens_with_its_budget_alone():
-    """As a warning in green would end: the agent's page gives green no deploy advice."""
-    assert reasoning_opening(SERVICE, 0.62, "green", frozen=True, lifts=True) == f"{SERVICE}'s budget is back to 62.0% left."
+def test_a_freeze_lifted_back_in_green_ends_its_budget_with_greens_advice():
+    """Every reason ends with its zone's advice: green's is "safe to deploy", from the green deploy headline."""
+    assert reasoning_opening(SERVICE, 0.62, "green", frozen=True, lifts=True) == (
+        f"{SERVICE}'s budget is back to 62.0% left: safe to deploy."
+    )
 
 
 def test_the_reasoning_opens_with_its_notices_words():

@@ -287,7 +287,7 @@ async def test_the_agents_own_why_on_a_freeze_opens_with_its_budget_and_what_it_
 @pytest.mark.parametrize(("history", "measured"), SPANS)
 @pytest.mark.parametrize(("left", "opening"), [
     (0.184, "checkout's budget is back to 18.4% left{measured}: deploy fixes only."),
-    (0.9, "checkout's budget is back to 90.0% left{measured}."),  # green: no advice, as an LLM's opening has none
+    (0.9, "checkout's budget is back to 90.0% left{measured}: safe to deploy."),  # green's advice, as its deploy headline
 ], ids=["orange", "green"])
 async def test_the_agents_own_why_on_a_lift_opens_with_its_budget_back_and_what_it_covers(
     left, opening, history, measured, registered, memory_telemetry_store, monkeypatch,

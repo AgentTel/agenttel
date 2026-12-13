@@ -40,7 +40,7 @@ person reads it: never by its colour.
 
 | `zone`  | Budget Remaining | Deploy Advice                  |
 |---------|-----------------|-------------------------------|
-| green   | > 50%           | none: deploys go ahead         |
+| green   | > 50%           | safe to deploy                 |
 | yellow  | 25 - 50%        | deploy with care               |
 | orange  | 10 - 25%        | deploy fixes only              |
 | red     | < 10%           | hold deploys (a freeze)        |

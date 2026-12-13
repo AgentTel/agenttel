@@ -870,8 +870,8 @@ def _deploy_burned(zone: str, left: float) -> dict[str, object]:
 @pytest.mark.parametrize(("zone", "left", "body"), [
     # under the orange line: the agent's page says to hold deploys
     ("red", 0.03, "Its budget is down to 3.0% left: hold deploys. Consider rolling back checkout v1.2.3."),
-    # green: no advice, since "safe to deploy" beside a deploy to roll back reads wrong
-    ("green", 0.8, "Its budget is down to 80.0% left. Consider rolling back checkout v1.2.3."),
+    # green: every warning ends its budget with its zone's advice, green's being "safe to deploy"
+    ("green", 0.8, "Its budget is down to 80.0% left: safe to deploy. Consider rolling back checkout v1.2.3."),
 ], ids=["below the orange line", "green"])
 async def test_a_warning_about_a_deploy_keeps_the_line_that_names_it(zone, left, body, client, budget_agent):
     await budget_agent.act_on_decided(await budget_agent.decide(_deploy_burned(zone, left)))

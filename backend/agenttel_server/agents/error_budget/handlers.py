@@ -47,11 +47,13 @@ LIFT_BUDGET = "Its budget is back to {left} left{measured}."
 LIFT_GO_AHEAD = "Deploys can go ahead."
 WARNING_TITLE = "Budget warning on {service}"
 WARNING_BUDGET = "Its budget is down to {left} left{measured}"
-# The agent page's deploy advice (deployAdvice.ts), by the zone read from the service's own thresholds: with
-# care from the green line down to the yellow, fixes only from the yellow down to the orange, and hold under
-# the orange line. A frozen service reads as red there, whatever its budget. Green gets none: "safe to deploy"
-# beside a deploy to roll back reads wrong.
-DEPLOY_ADVICE = {"yellow": "deploy with care", "orange": "deploy fixes only", "red": "hold deploys"}
+# The agent page's deploy advice (deployAdvice.ts), by the zone read from the service's own thresholds: safe to
+# deploy above the green line, with care from there down to the yellow, fixes only from the yellow down to the
+# orange, and hold under the orange line. A frozen service reads as red there, whatever its budget. Every freeze,
+# lift and warning reason ends with its zone's advice; green's is "safe to deploy", from the green deploy headline.
+DEPLOY_ADVICE = {
+    "green": "safe to deploy", "yellow": "deploy with care", "orange": "deploy fixes only", "red": "hold deploys",
+}
 # What the reasoning for a service opens with, an LLM's or with none the agent's own, the "Why" a person reads on a
 # freeze or a lift they approve: its notices' words, naming the service (WARNING_BUDGET and a freeze's, or
 # LIFT_BUDGET), never a zone's colour.
@@ -141,11 +143,11 @@ def reasoning_opening(
     """What the reasoning for a service opens with, an LLM's or the agent's own, as its notices word it: its
     budget, then the deploy advice of its zone, a frozen service's being to hold deploys ("checkout's budget is
     down to 4.2% left: hold deploys."). ``lifts``: its budgets lift its freeze (can_lift_freeze), so its budget is back, with the advice
-    of the zone it's back in ("checkout's budget is back to 35.0% left: deploy with care."), and back in green
-    none, as a warning there ends with its budget ("checkout's budget is back to 62.0% left."). One in green
-    and not frozen, shown only when every service is green and the LLM is asked about a forecast or a
-    correlation, has its budget alone too, as a deploy warning there does ("checkout's budget is down to
-    90.0% left."). ``span``: how much of its window the budget covers when that's less (ServiceBudget.budget_span),
+    of the zone it's back in ("checkout's budget is back to 35.0% left: deploy with care."), back in green
+    green's ("checkout's budget is back to 90.0% left: safe to deploy."). One in green and not frozen, shown
+    only when every service is green and the LLM is asked about a forecast or a correlation, ends with green's
+    advice too, as a deploy warning there does ("checkout's budget is down to 90.0% left: safe to deploy.").
+    ``span``: how much of its window the budget covers when that's less (ServiceBudget.budget_span),
     said as its notices say it ("checkout's budget is down to 4.2% left (measured over 1.1 of 30 days): hold
     deploys.")."""
     budget = (REASONING_BACK if lifts else REASONING_DOWN).format(

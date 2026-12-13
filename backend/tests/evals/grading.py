@@ -160,8 +160,8 @@ def _opening(
     and the deploy advice in it: its budget ``left`` as the screens show it, with the span it covers when that's
     less than its SLO's window (``span``, " (measured over 2 of 30 days)"), then the agent page's advice for
     the zone the budgets decided, a frozen service's being to hold deploys. One whose freeze the budgets lift
-    is back to its budget, with the advice of the zone it's back in, and back in green none, as a warning
-    there ends with its budget alone."""
+    is back to its budget, with the advice of the zone it's back in, back in green "safe to deploy", as every
+    reason ends with its zone's advice."""
     measured = measured_over(span)
     if lifts:
         budget, advice = f"{service}'s budget is back to {left} left{measured}", DEPLOY_ADVICE.get(zone)
@@ -231,7 +231,7 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
     "5.0% left (measured over 2 of 30 days)", as each scenario seeds two or three days of spans), and the deploy
     advice of the zone the budgets decided (``DEPLOY_ADVICE``), "hold deploys" for a service frozen
     (``seed.deploy_freezes``). One whose freeze the budgets lift is "back to" its budget, with the advice of
-    the zone it's back in, and none back in green. Case and a curly apostrophe aside, it opens with exactly
+    the zone it's back in, "safe to deploy" back in green. Case and a curly apostrophe aside, it opens with exactly
     those words. And no word of the answer a person reads (``_read_by_a_person``) names a zone by its
     colour, as a whole word, the services' own names aside ("orders-red-api"). An answer that didn't parse
     fails here, as it does at the eval's guard.
