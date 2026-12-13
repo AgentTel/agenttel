@@ -4,7 +4,7 @@ import { useQueries } from '@tanstack/react-query'
 import { api, type FiringBurnAlert, type SloAgentInsights, type SloInfo } from '../api/client'
 import { useAgentInsights } from '../hooks/useAgentInsights'
 import { useSlos } from '../hooks/useSlos'
-import { formatBudgetLeft, formatBurn, formatHours, formatWhen } from '../lib/format'
+import { formatBudgetLeft, formatBurn, formatHours, formatWhen, measuredOver } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
 import { BudgetRow, sloLabel } from '../components/agent-page/BudgetRow'
 import { NextStep, Verdict } from '../components/agent-page/Verdict'
@@ -224,7 +224,7 @@ function BurnAlert({ slo, alert, since }: { slo: SloInfo; alert: FiringBurnAlert
       <p className="m-0 mt-1.5 text-[13px] text-text-2">
         <b className="font-medium text-text">{sloLabel(slo)}</b> is burning {formatBurn(alert.long_burn_rate)} over{' '}
         {formatHours(alert.long_window_hours)} and {formatBurn(alert.short_burn_rate)} over {formatHours(alert.short_window_minutes / 60)}, with{' '}
-        {formatBudgetLeft(slo.budget_remaining)} of the budget left.
+        {formatBudgetLeft(slo.budget_remaining)} of the budget left{measuredOver(slo.budget_covered_from, slo.window_days)}.
       </p>
       <Link to={`/slos/${encodeURIComponent(slo.id)}`} className="mt-1.5 inline-block text-[13px] text-accent-text hover:underline">
         Open SLO

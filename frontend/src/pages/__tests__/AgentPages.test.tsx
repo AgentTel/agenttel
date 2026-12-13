@@ -546,6 +546,21 @@ describe('SLO agent page: alerts and failures', () => {
     expect(screen.queryByText(/GET \/old/)).not.toBeInTheDocument()
   })
 
+  // A budget left measured over less than its SLO's window says its span, as the agents' messages do
+  it.each([
+    ['1.1 of 30 days', 26.4, ' (measured over 1.1 of 30 days)'],
+    ['18 hours of 30 days', 18.2, ' (measured over 18 hours of 30 days)'],
+    ['the whole window', null, ''],
+  ])("gives a burn alert's budget left its span: %s", async (_, hours, measured) => {
+    const coveredFrom = hours === null ? null : new Date(Date.now() - hours * 3_600_000).toISOString()
+    setup({ slos: [slo({ budget_status: 'at_risk', budget_status_reason: 'alert_firing', budget_remaining: 0.08, budget_covered_from: coveredFrom }), SLOS[1]!] })
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    const [alert] = await screen.findAllByRole('heading', { name: 'Burn alert' })
+    const card = alert!.closest('div.rounded-token') as HTMLElement
+    expect(card).toHaveTextContent(`with 8.0% of the budget left${measured}.`)
+    if (!measured) expect(card).not.toHaveTextContent('measured over')
+  })
+
   it('says which provisional proposals the agent re-checks hourly and which daily', async () => {
     setup({ proposals: [proposal({ provisional: true, data_hours: 3 }), proposal({ id: 'p2', slo_type: 'latency', proposed_target: 725, observed_baseline: 659 })] })
     renderAt('/agents/slo-agent', <SloAgentDetail />)
