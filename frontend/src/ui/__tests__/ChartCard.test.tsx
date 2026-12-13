@@ -86,6 +86,8 @@ describe('ChartCard', () => {
     ['in a full stop: kept as it is', "The telemetry store isn't answering.", "Couldn't load this chart. The telemetry store isn't answering. Try again"],
     ['in !: kept as it is', 'Too many reads at once!', "Couldn't load this chart. Too many reads at once! Try again"],
     ['in ?: kept as it is', 'Is the telemetry store up?', "Couldn't load this chart. Is the telemetry store up? Try again"],
+    ['in a full stop and then spaces: read up to its last word, no second full stop', 'API error: 500.  ', "Couldn't load this chart. API error: 500. Try again"],
+    ['in none of . ! or ? and then spaces: read up to its last word, a full stop added', 'API error: 500 ', "Couldn't load this chart. API error: 500. Try again"],
   ])('reads the server’s message as a sentence, one ending %s', (_, message, says) => {
     render(
       <ChartCard title="Errors" description="15 min buckets" loading={false} error={new Error(message)} onRetry={vi.fn()}>
@@ -95,9 +97,12 @@ describe('ChartCard', () => {
     expect(screen.getByRole('button', { name: 'Try again' }).parentElement).toHaveTextContent(says, { normalizeWhitespace: false })
   })
 
-  it('adds no full stop of its own to a message with no words', () => {
+  it.each([
+    ['empty', ''],
+    ['only spaces', '   '],
+  ])('adds no full stop of its own to a message with no words: %s', (_, message) => {
     render(
-      <ChartCard title="Errors" description="15 min buckets" loading={false} error={new Error('')} onRetry={vi.fn()}>
+      <ChartCard title="Errors" description="15 min buckets" loading={false} error={new Error(message)} onRetry={vi.fn()}>
         {chart}
       </ChartCard>,
     )
