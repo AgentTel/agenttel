@@ -67,7 +67,7 @@ export interface TimeChartSeries {
 
 export interface TimeChartTarget {
   value: number
-  /** Drawn inside the plot: "Target 97.89%". */
+  /** Drawn inside the plot at the line's end, or at its start where a series has an endLabel: "Target 97.89%". */
   label: string
   /** Under the line, where the series mostly runs above it. */
   labelBelow?: boolean
@@ -587,11 +587,13 @@ export function buildTimeChartOption(
       plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
     )
     if (data.target) {
+      // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
+      const side = data.series.some(s => s.endLabel) ? 'Start' : 'End'
       lines.push({
         name: data.target.label,
         yAxis: data.target.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
-        label: { formatter: '{b}', position: data.target.labelBelow ? 'insideEndBottom' : 'insideEndTop', color: palette.text3, fontSize: 11 },
+        label: { formatter: '{b}', position: `inside${side}${data.target.labelBelow ? 'Bottom' : 'Top'}` as const, color: palette.text3, fontSize: 11 },
       })
     }
     for (const l of data.lines ?? []) {

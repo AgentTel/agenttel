@@ -721,6 +721,22 @@ describe('readings and extra lines', () => {
     expect(seriesOf(o)[0]?.endLabel?.formatter()).toBe('70.0%')
   })
 
+  it("puts the target's label at the start of its line, above it, away from the end label", () => {
+    const target = (o: ReturnType<typeof buildTimeChartOption>) =>
+      seriesOf(o)[0]?.markLine?.data.find(l => l.name === 'At risk at 25% or less') as unknown as { label?: { position?: string } } | undefined
+    const labelled = buildTimeChartOption(data({ readings: true, target: { value: 0.25, label: 'At risk at 25% or less' } }), PALETTE)
+    expect(target(labelled)?.label?.position).toBe('insideStartTop')
+    // Below the line where asked, still at its start
+    const below = buildTimeChartOption(data({ readings: true, target: { value: 0.25, label: 'At risk at 25% or less', labelBelow: true } }), PALETTE)
+    expect(target(below)?.label?.position).toBe('insideStartBottom')
+    // With no end label there's nothing to meet: the label stays at the end
+    const plain = buildTimeChartOption(
+      data({ series: [{ name: 'Budget left', points: points(range(0, 5), 0.7) }], target: { value: 0.25, label: 'At risk at 25% or less' } }),
+      PALETTE,
+    )
+    expect(target(plain)?.label?.position).toBe('insideEndTop')
+  })
+
   it('draws extra lines without stretching the axis to them', () => {
     const o = buildTimeChartOption(data({ lines: [{ value: 6, label: '6×' }], readings: true }), PALETTE)
     expect(seriesOf(o)[0]?.markLine?.data).toEqual([expect.objectContaining({ name: '6×', yAxis: 6 })])

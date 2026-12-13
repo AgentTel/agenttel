@@ -658,6 +658,24 @@ describe('SLO page', () => {
     expect(marks()).toEqual([])
   })
 
+  it("labels the At risk line at its start, above it, and the budget left at the line's end, so the two never meet", () => {
+    burnDownQuery = {
+      data: {
+        slo_id: 'slo-1', window_days: 30, step_seconds: 21_600, covered_from: null,
+        points: [{ at: new Date(NOW).toISOString(), budget_remaining: 0.22, partial: false }],
+      },
+    }
+    withBudget({ budget_remaining: 0.22, burn_rate: 0.4, sli: 0.99, status: 'at_risk', status_reason: 'low_budget', at_risk_line: 0.25 })
+    renderPage()
+
+    type Drawn = { series?: { endLabel?: { formatter?: () => string; align?: string }; markLine?: { data?: { name?: string; label?: { position?: string } }[] } }[] } | null
+    const budgetChart = (drawn as Drawn[]).filter(o => o?.series?.some(s => s.markLine?.data?.some(l => l.name === 'At risk at 25% or less'))).pop()
+    const [series] = budgetChart?.series ?? []
+    expect(series?.endLabel?.formatter?.()).toBe('22.0%')
+    expect(series?.endLabel?.align).toBe('right')
+    expect(series?.markLine?.data?.find(l => l.name === 'At risk at 25% or less')?.label?.position).toBe('insideStartTop')
+  })
+
   it('keeps a drawn chart when a refresh fails', () => {
     seriesQuery = { error: new Error('API error: 503') }
     burnDownQuery = { error: new Error('API error: 503') }
