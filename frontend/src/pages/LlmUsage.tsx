@@ -114,7 +114,7 @@ export function LlmUsage() {
         {pausedBanner}
         {status?.mode === 'rules' ? (
           <EmptyState title="No LLM calls: agents are running on rules">
-            Add a key in <Link to="/settings/llm" className="text-accent-text hover:underline">LLM</Link> to let them explain their reasoning and answer questions in chat. Calls and spend appear here from the first one.
+            Add a key in <Link to="/settings/llm" className="text-accent-text hover:underline">LLM</Link> to let them explain their reasoning and answer any question in chat. Calls and spend appear here from the first one.
           </EmptyState>
         ) : (
           <EmptyState title="No LLM calls this month">Calls and spend appear here from the first one.</EmptyState>

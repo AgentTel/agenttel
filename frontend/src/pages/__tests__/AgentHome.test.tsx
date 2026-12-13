@@ -174,7 +174,7 @@ describe('Home on first run', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy the OTLP endpoint' }))
     expect(copyWithToast).toHaveBeenLastCalledWith(ENDPOINT, 'OTLP endpoint')
     expect(api.createFirstAppKey).toHaveBeenCalledTimes(1)
-    expect(screen.getByText(/Optional: add an LLM key/)).toBeInTheDocument()
+    expect(screen.getByText('Optional: add an LLM key for written reasoning and answers to any question in chat. The agents and chat work without one.')).toBeInTheDocument()
   })
 
   it('never shows a viewer a key, or makes one', async () => {

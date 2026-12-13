@@ -24,6 +24,7 @@ from agenttel_server.models.agent import (
     RateLimit,
 )
 from agenttel_server.platform.context import in_dry_run
+from agenttel_server.platform.llm.base import reset_agent_records_only, set_agent_records_only
 from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
 if TYPE_CHECKING:
@@ -495,6 +496,8 @@ class BaseAgent(ABC):
 
         import time as _time
         cycle_start = _time.monotonic()
+        # Under record-only nothing it decides runs: no background LLM call (get_provider_for_scope).
+        records_only_token = set_agent_records_only(self.records_only_for_tenant)
 
         try:
             self._emit_log("info", "Cycle started: observing", action_type="observe")
@@ -568,6 +571,8 @@ class BaseAgent(ABC):
                 )
                 self.status = AgentStatus.ERROR
             return []
+        finally:
+            reset_agent_records_only(records_only_token)
 
     async def act_on_decided(self, actions: list[AgentAction]) -> list[AgentAction]:
         """Do with what decide() returned what a cycle does: rate limits, dry run, record-only,
@@ -670,14 +675,25 @@ class BaseAgent(ABC):
         if memory is not None and hasattr(memory, "ensure_loaded"):
             await memory.ensure_loaded()
 
-        observations = await self.observe()
-        if not observations:
-            return []
-        analysis = await self.reason(observations)
-        if not analysis:
-            return []
-        executed = await self.act_on_decided(await self.decide(analysis))
-        await self.learn(executed)
+        # Its LLM calls are its own, as in a scheduled cycle: counted against its token budget, and none
+        # under record-only. An event can arrive from inside another agent's cycle, with that agent's.
+        from agenttel_server.platform.llm.usage_tracker import get_current_agent, set_current_agent
+
+        calling = get_current_agent()
+        set_current_agent(self.id)
+        records_only_token = set_agent_records_only(self.records_only_for_tenant)
+        try:
+            observations = await self.observe()
+            if not observations:
+                return []
+            analysis = await self.reason(observations)
+            if not analysis:
+                return []
+            executed = await self.act_on_decided(await self.decide(analysis))
+            await self.learn(executed)
+        finally:
+            reset_agent_records_only(records_only_token)
+            set_current_agent(calling)
         await self.audit_actions(executed)
         await self.announce_actions(executed)
         return executed

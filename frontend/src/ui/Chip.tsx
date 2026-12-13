@@ -42,7 +42,7 @@ export type AgentMode = 'rules' | 'paused'
 const MODE: Record<AgentMode, { label: string; title: string; tone: ChipProps['tone'] }> = {
   rules: {
     label: 'Rules mode',
-    title: 'Agents run on built-in rules. Add an LLM key to let them explain their reasoning.',
+    title: 'Agents and chat run on built-in rules. Add an LLM key to let them explain their reasoning and answer any question in chat.',
     tone: 'neutral',
   },
   paused: {

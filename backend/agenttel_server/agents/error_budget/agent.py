@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
+from typing import NamedTuple
 
 from ulid import ULID
 
@@ -87,6 +88,7 @@ from agenttel_server.platform.approval import (
     read_ask,
 )
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
+from agenttel_server.platform.llm.killswitch import LLMDisabledError
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import CURRENT, sli_window
 from agenttel_server.platform.slo.windows import burn_or_none, burn_words
@@ -104,6 +106,18 @@ NEEDS_OPERATION_REASON = "This SLO covers a whole service, so it sets no budget.
 
 # A saved budget older than this is measured again before it drives a zone or freeze.
 BUDGET_MAX_AGE = timedelta(minutes=5)
+
+# The budgets are measured again every cycle (30 s by default), so their figures change a little each
+# time. The LLM's answers are kept by what it was told the budgets decide: the services shown it and, for
+# each, its zone, whether it is frozen, and whether a freeze needs asking for or can be lifted. It is asked
+# only when no answer is kept for what they decide now, that answer is an hour old, or a budget moved by a
+# point or more since it; a freeze starting or ending anywhere drops every answer kept. So a budget that a
+# re-measure puts on either side of a zone's line in turn asks once an hour for each side, not each cycle.
+# The answer kept stands, opening with each service's budget as it is now; with none to keep (the call
+# failed, or its reply couldn't be read), the rules' answer. A cycle that may not ask (no key, switched
+# off, record-only, its token budget spent) keeps no answer either.
+ASK_LLM_AGAIN_AFTER = timedelta(hours=1)
+ASK_LLM_ON_BUDGET_MOVE = 0.01  # of the budget: one percentage point
 
 # A lift that rests on a change in what the service's SLOs count goes to a person: its title, and why,
 # when they now count only what it serves, or every span again. {left} to one decimal, as the lift's
@@ -195,6 +209,61 @@ def _asked_freeze(request: ApprovalRequest) -> str | None:
         return None
     named = request.params.get("freeze_id")
     return named if isinstance(named, str) and named else request.ask_freeze_id
+
+
+class _AskedOn(NamedTuple):
+    """What the budgets decided for a service when the LLM was asked about it, and when."""
+
+    zone: str
+    frozen: bool
+    needs_freeze: bool
+    can_lift_freeze: bool
+    budget_remaining: float
+    at: datetime
+
+    def asks_again(self, now: _AskedOn) -> bool:
+        """Whether ``now`` changes what the LLM was asked about, or it was asked an hour or more ago."""
+        return (
+            now.at - self.at >= ASK_LLM_AGAIN_AFTER
+            or (now.zone, now.frozen, now.needs_freeze, now.can_lift_freeze)
+            != (self.zone, self.frozen, self.needs_freeze, self.can_lift_freeze)
+            or round(abs(now.budget_remaining - self.budget_remaining), 6) >= ASK_LLM_ON_BUDGET_MOVE
+        )
+
+
+def _decided(services: Mapping[str, _AskedOn]) -> frozenset[tuple[str, str, bool, bool, bool]]:
+    """What the budgets decided for each service the LLM is shown, without its figures: what answers are kept by."""
+    return frozenset((s, on.zone, on.frozen, on.needs_freeze, on.can_lift_freeze) for s, on in services.items())
+
+
+class _Asked(NamedTuple):
+    """An answer from the LLM (None: it failed, or couldn't be read), what the budgets decided for each
+    service it was asked about, and the opening each service's reasoning was given."""
+
+    services: dict[str, _AskedOn]
+    answer: ErrorBudgetReasonResponse | None
+    openings: dict[str, str]
+
+    def kept_answer(self, openings: Mapping[str, str]) -> ErrorBudgetReasonResponse | None:
+        """The answer, each reasoning opening with its service's budget as it is now (``openings``) where it
+        opened with the one it was given."""
+        if self.answer is None:
+            return None
+        assessments = []
+        for a in self.answer.service_assessments:
+            given, now = self.openings.get(a.service), openings.get(a.service)
+            if given and now and given != now and a.reasoning.startswith(given):
+                a = a.model_copy(update={"reasoning": now + a.reasoning[len(given):]})
+            assessments.append(a)
+        return self.answer.model_copy(update={"service_assessments": assessments})
+
+
+class _Answers(NamedTuple):
+    """A tenant's answers from the LLM, by what the budgets decided when each was asked for (_decided), all
+    under the freezes that were on then (``freezes``)."""
+
+    freezes: frozenset[str]
+    by_decided: dict[frozenset[tuple[str, str, bool, bool, bool]], _Asked]
 
 
 def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
@@ -300,6 +369,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             runtime=runtime,
         )
         self.memory = AgentMemory("error-budget-agent")
+        # By tenant: the LLM's answers, by what reason() asked it about (_answer_kept). In this process
+        # only: after a restart the first cycle asks again.
+        self._asked_llm_by_tenant: dict[str, _Answers] = {}
         coordinator.register_handler(self.id, self.handle_message)
 
         # Initialize reactive event handling
@@ -644,13 +716,17 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         frozen = set(active_freezes) if isinstance(active_freezes, list) else set()
         # With what its reasoning opens, word for word: the budget left and deploy advice as its notices give
         # them, for the LLM to copy rather than work out or round.
+        openings = {
+            str(a["service"]): reasoning_opening(
+                str(a["service"]), float(a["min_budget_remaining"]), str(a["zone"]),
+                frozen=a["service"] in frozen, lifts=bool(a["can_lift_freeze"]),
+            )
+            for a in heuristic_result["service_assessments"] if a["service"] in shown
+        }
         enriched_data["budget_decisions"] = {
             a["service"]: {
                 "zone": a["zone"], "needs_freeze": a["needs_freeze"], "can_lift_freeze": a["can_lift_freeze"],
-                "opening": reasoning_opening(
-                    str(a["service"]), float(a["min_budget_remaining"]), str(a["zone"]),
-                    frozen=a["service"] in frozen, lifts=bool(a["can_lift_freeze"]),
-                ),
+                "opening": openings[str(a["service"])],
             }
             for a in heuristic_result["service_assessments"] if a["service"] in shown
         }
@@ -662,22 +738,46 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             for f in forecasts.values()
         )
         needs_llm = bool(non_green) or has_fast_burn or bool(deploy_correlations) or bool(incident_correlations)
+        # ...and then only when it has no answer kept for what the budgets decide for the services it's shown.
+        now = datetime.now(timezone.utc)
+        freezes = frozenset(frozen)
+        asking = {
+            str(a["service"]): _AskedOn(
+                zone=str(a["zone"]), frozen=a["service"] in frozen, needs_freeze=bool(a["needs_freeze"]),
+                can_lift_freeze=bool(a["can_lift_freeze"]), budget_remaining=float(a["min_budget_remaining"]), at=now,
+            )
+            for a in heuristic_result["service_assessments"] if a["service"] in shown
+        }
 
+        analysis = heuristic_result
         if needs_llm:
+            # What stops a call (no key, switched off, record-only, its token budget) stops the last answer too:
+            # the rules answer, as they would with none kept.
             try:
                 llm = get_provider_for_scope("background")
-                response = await llm.analyze(
-                    system_prompt=ERROR_BUDGET_SYSTEM,
-                    data=enriched_data,
-                    question=BUDGET_ANALYSIS_PROMPT,
-                )
-                validated = parse_and_validate(response.content, ErrorBudgetReasonResponse)
-                analysis = _budgets_decide(heuristic_result, validated) if validated else heuristic_result
             except Exception as e:
                 log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
-                analysis = heuristic_result
-        else:
-            analysis = heuristic_result
+            else:
+                kept = self._answer_kept(asking, freezes)
+                if kept is None:
+                    try:
+                        response = await llm.analyze(
+                            system_prompt=ERROR_BUDGET_SYSTEM,
+                            data=enriched_data,
+                            question=BUDGET_ANALYSIS_PROMPT,
+                        )
+                    except LLMDisabledError as e:  # nothing was asked: the pause after failed calls
+                        log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
+                    except Exception as e:  # asked, with no answer to use: not again until something changes
+                        self._asked_llm(_Asked(asking, None, openings), freezes, now)
+                        log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
+                    else:
+                        validated = parse_and_validate(response.content, ErrorBudgetReasonResponse)
+                        self._asked_llm(_Asked(asking, validated, openings), freezes, now)
+                        if validated:
+                            analysis = _budgets_decide(heuristic_result, validated)
+                elif (answer := kept.kept_answer(openings)) is not None:
+                    analysis = _budgets_decide(heuristic_result, answer)
 
         analysis["active_freezes"] = active_freezes
         analysis["sli_sets"] = observations.get("sli_sets", {})
@@ -711,6 +811,32 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             await self.memory.set("incident_correlation_results", incident_correlations)
 
         return analysis
+
+    def _answer_kept(self, asking: Mapping[str, _AskedOn], freezes: frozenset[str]) -> _Asked | None:
+        """The answer kept for what the budgets decide for the services reason() would show the LLM, if it
+        still stands: under the same freezes, under an hour old, and with no budget a point or more from the one
+        it was given. None: ask."""
+        answers = self._asked_llm_by_tenant.get(get_tenant_id())
+        if answers is None or answers.freezes != freezes:
+            return None
+        asked = answers.by_decided.get(_decided(asking))
+        if asked is None or any(asked.services[service].asks_again(now) for service, now in asking.items()):
+            return None
+        return asked
+
+    def _asked_llm(self, asked: _Asked, freezes: frozenset[str], now: datetime) -> None:
+        """Keep what the LLM was just asked about, and its answer, for _answer_kept, beside the tenant's others
+        from the last hour under the same freezes. A dry run leaves the next real run's alone."""
+        if in_dry_run():
+            return
+        tenant = get_tenant_id()
+        answers = self._asked_llm_by_tenant.get(tenant)
+        kept = {} if answers is None or answers.freezes != freezes else {
+            decided: earlier for decided, earlier in answers.by_decided.items()
+            if all(now - on.at < ASK_LLM_AGAIN_AFTER for on in earlier.services.values())
+        }
+        kept[_decided(asked.services)] = asked
+        self._asked_llm_by_tenant[tenant] = _Answers(freezes, kept)
 
     def _heuristic_analysis(
         self,
