@@ -37,10 +37,7 @@ from agenttel_server.platform.drill import REQUEST_PAGE, Pin, more_listed, parse
 from agenttel_server.platform.metrics import chart_operation
 from agenttel_server.platform.service_drill import service_breakdown, service_requests
 from agenttel_server.platform.service_summary import status_history, summarize_services
-from agenttel_server.platform.telemetry_store import (
-    TelemetryQueryLimitError,
-    TelemetryStoreUnavailableError,
-)
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 from agenttel_server.platform.time_range import TimeRange
 
 router = APIRouter()
@@ -138,7 +135,7 @@ async def get_service_status_history(
         raise HTTPException(status_code=404, detail=f"Service {service_name} not found")
     try:
         history = await status_history(service, time_range, slices)
-    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+    except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail=STORE_NOT_ANSWERING) from None
     return {"data": history.model_dump(by_alias=True), "error": None}
 
