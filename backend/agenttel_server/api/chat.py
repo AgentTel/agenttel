@@ -492,9 +492,9 @@ def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
-def _list_of(items: Sequence[str], most: int = 3) -> str:
-    """"a, b and c"; past ``most``, "a, b, c and 5 more": the Report's listOf."""
-    shown = list(items[:most])
+def _list_of(items: Sequence[str], most: int | None = 3) -> str:
+    """"a, b and c"; past ``most``, "a, b, c and 5 more": the Report's listOf. With ``most`` None, every one."""
+    shown = list(items if most is None else items[:most])
     more = len(items) - len(shown)
     if more > 0:
         return f"{', '.join(shown)} and {more} more"
@@ -656,8 +656,10 @@ async def _deploy(message: str) -> str | None:
     by its zone, a frozen one's being to hold deploys, then by the least budget left; with every one safe,
     that it's safe to deploy them all. Services it can't judge yet have no say there. With none it can judge,
     its page's verdict then, as sentences naming the services: warming up, those warming up, and when advice
-    starts (_advice_starts); otherwise those with an SLO. None when the question names none of the tenant's
-    services while it has SLOs: there's no one answer to give."""
+    starts (_advice_starts); otherwise those with an SLO. Every service it lists is one the question names, and
+    it lists every one, in the question's order: "and N more" is only for services a question didn't name, so
+    one the person asked about is never hidden. None when the question names none of the tenant's services
+    while it has SLOs: there's no one answer to give."""
     slos = await storage.list_slos()
     named = _named_services(message, [s.name for s in await storage.list_services()])
     if not named:
@@ -679,7 +681,7 @@ async def _deploy(message: str) -> str | None:
     if judged:
         zone, _, worst = min(judged, key=lambda j: (-_ZONE_RANK[j[0]], j[1], j[2]))
         if zone == "green" and len(judged) > 1:
-            return deploy_headline(_list_of([s for _, _, s in judged]), "green")
+            return deploy_headline(_list_of([s for _, _, s in judged], most=None), "green")
         return deploy_headline(worst, zone, frozen=worst in frozen)
     if not own:
         return NO_BUDGETS
@@ -692,11 +694,11 @@ async def _deploy(message: str) -> str | None:
             and (b := budgets.get(slo.id)) and b.has_data and b.warming_up and b.warming_up_until
         ]
         return BUDGETS_WARMING_UP.format(
-            services=_list_of([s for s in named if s in warming]),
+            services=_list_of([s for s in named if s in warming], most=None),
             starts=_advice_starts(min(ends, default=None), datetime.now(timezone.utc)),
         )
     with_slos = {slo.service_name for slo in own}
-    return NO_BUDGETS_TO_JUDGE.format(services=_list_of([s for s in named if s in with_slos]))
+    return NO_BUDGETS_TO_JUDGE.format(services=_list_of([s for s in named if s in with_slos], most=None))
 
 
 def _advice_starts(until: datetime | None, now: datetime) -> str:

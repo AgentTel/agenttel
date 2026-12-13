@@ -601,6 +601,12 @@ async def test_a_deploy_question_naming_several_services_gets_the_one_that_needs
     assert await ask("Is it safe to deploy search, orders and payments?") == "Deploy fixes only to orders"
     assert await ask("Is it safe to deploy search and cart?") == "Deploy cart with care"
     assert await ask("Is it safe to deploy storefront and payments?") == "Safe to deploy storefront and payments"
+    # Every one safe: each named, however many
+    await _budget("shipping", 0.9)
+    await _budget("billing", 0.85)
+    assert await ask("Is it safe to deploy shipping, storefront, billing and payments?") == (
+        "Safe to deploy shipping, storefront, billing and payments"
+    )
 
     # With no budget to go by: a service with no SLO has no say beside one the agent judges
     await storage.save_service(Service(name="accounts", tier="standard"))
@@ -669,15 +675,25 @@ async def test_warming_up_goes_only_by_the_ends_of_measured_budgets(ask, all_age
     assert await ask("Is it safe to deploy checkout and search?") == warming_up("checkout", "in about 5 hours")
 
 
-async def test_the_services_are_listed_as_the_question_names_them_past_three_as_more(ask, all_agents):
-    for service in ("cart", "ledger", "orders", "payments"):
+async def test_a_deploy_answer_names_every_service_the_question_names_in_its_order(ask, all_agents):
+    """A service the person asked about is never hidden behind "and N more": that's only for services
+    a question didn't name, and a deploy answer lists only the ones it did."""
+    for service in ("cart", "ledger", "orders", "payments", "billing"):
         await _warming(service, None)
     await _budget("search", 0.2, low_traffic=True)
     await _budget("accounts", 0.3, low_traffic=True)
+    await _budget("profile", 0.3, low_traffic=True)
+    await _budget("reviews", 0.3, low_traffic=True)
     await storage.save_service(Service(name="inventory", tier="standard"))  # no SLO
 
     assert await ask("Can I deploy payments, cart, orders and ledger?") == warming_up(
-        "payments, cart, orders and 1 more", "after 24 hours of data",
+        "payments, cart, orders and ledger", "after 24 hours of data",
+    )
+    assert await ask("Can I deploy billing, payments, cart, orders and ledger?") == warming_up(
+        "billing, payments, cart, orders and ledger", "after 24 hours of data",
+    )
+    assert await ask("Is it safe to deploy reviews, search, inventory, profile and accounts?") == none_to_judge(
+        "reviews, search, profile and accounts",
     )
     # Warming up decides beside a budget too few requests leave without a zone, and names only the ones warming up
     assert await ask("Can I deploy search and ledger?") == warming_up("ledger", "after 24 hours of data")
