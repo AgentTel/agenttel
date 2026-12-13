@@ -448,6 +448,7 @@ describe('AgentMarkdown links', () => {
         `> quo${controls}te **bo${controls}ld** _it${controls}alic_ \`co${controls}de\``,
         `\`\`\`\nblock${controls}\n\`\`\``,
         `<b>raw${controls}</b> [ok](/slos/abc${controls}) ![alt](https://img.example/a.png)`,
+        `<!-- com${controls}ment -->`,
         `See the note.[^1]\n\n[^1]: Foot${controls}note.`,
       ].join('\n\n'),
     )
@@ -459,6 +460,7 @@ describe('AgentMarkdown links', () => {
     expect(container.querySelector('blockquote')!.textContent!.trim()).toBe('quote bold italic code')
     expect(container.querySelector('pre')!.textContent).toBe('block\n')
     expect(screen.getByText(/raw/).textContent).toMatch(/^<b>raw<\/b> /)
+    expect(container.textContent).toContain('<!-- comment -->')
     expect(screen.getByText(/Footnote\./)).toBeInTheDocument()
     expectNothingLoads(container)
   })
