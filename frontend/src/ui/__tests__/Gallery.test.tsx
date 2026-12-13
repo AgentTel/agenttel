@@ -33,10 +33,11 @@ describe('UI gallery', () => {
     expect(screen.getByRole('region', { name: SECTIONS[1]!.title })).toBeInTheDocument()
   })
 
-  it('says in the Rules mode banner what an LLM key adds', () => {
+  it('says in the Rules mode banner what the rules do, chat included, and what an LLM key adds', () => {
     renderGallery('/dev/ui?section=feedback')
     expect(screen.getByRole('region')).toHaveTextContent(
-      'Add an LLM key in Settings to let them explain their reasoning and answer any question in chat.',
+      'Agents propose SLOs, track budgets, warn on burn and answer set questions in chat using built-in rules. ' +
+        'Add an LLM key in Settings to let them explain their reasoning and answer any question in chat.',
     )
   })
 

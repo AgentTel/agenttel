@@ -78,7 +78,10 @@ describe('Button', () => {
 describe('ModeChip', () => {
   it('shows Rules mode and LLM paused, and nothing while the LLM is on', () => {
     const { rerender, container } = render(<ModeChip mode="rules" />)
-    expect(screen.getByRole('button', { name: 'Rules mode' })).toHaveAttribute('title', expect.stringContaining('built-in rules'))
+    expect(screen.getByRole('button', { name: 'Rules mode' })).toHaveAttribute(
+      'title',
+      'Agents and chat run on built-in rules. Add an LLM key to let them explain their reasoning and answer any question in chat.',
+    )
     rerender(<ModeChip mode="paused" />)
     expect(screen.getByRole('button', { name: 'LLM paused' })).toBeInTheDocument()
     rerender(<ModeChip mode={null} />)
