@@ -46,6 +46,8 @@ from agenttel_server.platform.slo.windows import coverage_span
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 DAY_AND_A_BIT = timedelta(hours=26.4)  # "1.1 of 30 days"
+# A week's window: each span is said in its own SLO's window, never in 30 days
+WEEK = pytest.param(7, DAY_AND_A_BIT, "1.1 of 7 days", " (measured over 1.1 of 7 days)", id="1.1 of 7 days")
 # How much history a budget has, the span in data, and what follows its figure in words: None is the whole window
 SPANS = [
     pytest.param(DAY_AND_A_BIT, "1.1 of 30 days", " (measured over 1.1 of 30 days)", id="1.1 of 30 days"),
@@ -59,10 +61,10 @@ WORDS = [
 CONTEXT = ToolCallContext(tenant_id="ignored", caller_agent_id="chat")
 
 
-async def _slo(*, operation: str = OPERATION) -> SloDefinition:
+async def _slo(*, operation: str = OPERATION, window_days: int = 30) -> SloDefinition:
     slo = SloDefinition(
         id=str(uuid.uuid4()), name=f"{SERVICE}-availability-{operation}", service_name=SERVICE,
-        operation_name=operation, slo_type=SloType.AVAILABILITY, target=0.999,
+        operation_name=operation, slo_type=SloType.AVAILABILITY, target=0.999, window_days=window_days,
     )
     await storage.save_slo(slo)
     return slo
@@ -311,3 +313,107 @@ async def test_ask_agents_context_gives_the_span_each_budget_covers(history, spa
         **({"measured_over": span} if span else {}), "burn": "0.50×",
     }
     assert "(measured over" not in str(context)  # a field, not words
+
+
+# --- each span in its own SLO's window, and the paths every zone takes ----------------------------------
+
+
+@pytest.mark.parametrize(("window_days", "history", "span", "measured"), [WEEK])
+async def test_a_burn_alert_from_the_store_says_the_span_in_its_slos_own_window(
+    window_days, history, span, measured, heuristic_slo_agent, memory_telemetry_store,
+):
+    """A week's SLO with less than a day of history: the alert's span is of 7 days, as observe() measured it."""
+    await seed_operation()
+    slo = await _slo(window_days=window_days)
+    now = datetime.now(timezone.utc)
+    for minutes in range(1, 60, 4):
+        await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=20, at=now - timedelta(minutes=minutes))
+
+    [action] = [a for a in await heuristic_slo_agent.run_cycle() if a.action_type == "burn_rate_alert"]
+
+    budget = await storage.get_slo_budget(slo.id)
+    expected = coverage_span(budget.covered_from, 7, budget.computed_at)
+    assert expected is not None and expected.endswith(" of 7 days")
+    assert action.params["budget_span"] == expected
+
+
+@pytest.mark.parametrize(("window_days", "history", "span", "measured"), [WEEK])
+async def test_the_slo_budget_tool_says_the_span_in_its_slos_own_window(
+    window_days, history, span, measured, monkeypatch, memory_telemetry_store,
+):
+    slo = await _slo(window_days=window_days)
+    await _measured(slo, 0.042, 2.0, history)
+    _answered_by(monkeypatch, SloAgent())
+
+    output = await _tool_get_budget_status(SLOBudgetStatusInput(service=SERVICE), CONTEXT)
+
+    [item] = output.budgets
+    assert item.measured_over == span
+    [line] = output.to_synthesis().evidence
+    assert line.startswith(f"SLO: {slo.name} -- 4% remaining{measured}, burn ")
+
+
+@pytest.mark.parametrize(("window_days", "history", "span", "measured"), [WEEK])
+async def test_the_deploy_check_says_the_span_in_its_slos_own_window(window_days, history, span, measured, memory_telemetry_store):
+    await _measured(await _slo(window_days=window_days), 0.042, 3.1, history)
+
+    answer = await ErrorBudgetAgent().handle_message(_message("can_deploy", service=SERVICE))
+
+    assert answer["reason"].startswith(f"Budget critically low (4.2% remaining){measured} -- deployment freeze pending.")
+    assert answer["measured_over"] == span
+
+
+@pytest.mark.parametrize(("window_days", "history", "span", "measured"), [WEEK])
+async def test_the_budget_report_says_the_span_in_its_slos_own_window(
+    window_days, history, span, measured, monkeypatch, memory_telemetry_store,
+):
+    await _measured(await _slo(window_days=window_days), 0.042, 3.1, history)
+    _answered_by(monkeypatch, ErrorBudgetAgent())
+
+    output = await _tool_get_budget_report(BudgetReportInput(), CONTEXT)
+
+    [service] = output.services
+    assert service.measured_over == span
+
+
+@pytest.mark.parametrize(("window_days", "history", "span", "measured"), [WEEK])
+async def test_ask_agents_context_says_the_span_in_its_slos_own_window(window_days, history, span, measured, memory_telemetry_store):
+    slo = await _slo(window_days=window_days)
+    await _measured(slo, 0.958, 0.5, history)
+
+    context, _, _ = await _gather_context("how is the slo budget?")
+
+    [row] = context["slos"]
+    assert (row["name"], row["budget_remaining"], row["measured_over"]) == (slo.name, "95.8%", span)
+
+
+@pytest.mark.parametrize(("history", "span", "measured"), SPANS)
+@pytest.mark.parametrize("left", [0.82, 0.40, 0.22, 0.042], ids=["green", "yellow", "orange", "red"])
+async def test_the_deploy_tool_says_what_the_budget_covers_in_every_zone(
+    left, history, span, measured, monkeypatch, memory_telemetry_store,
+):
+    """Safe or blocked, the deploy tool's sentence on the budget left says its span, whatever the zone."""
+    await _measured(await _slo(), left, 0.1, history)
+    _answered_by(monkeypatch, ErrorBudgetAgent())
+
+    output = await _tool_check_deploy_safety(DeploySafetyInput(service=SERVICE), CONTEXT)
+
+    assert output.measured_over == span
+    [line] = output.to_synthesis().evidence
+    if output.can_deploy:
+        assert line == f"Deploy is safe for checkout. Error budget is healthy with {left:.0%} remaining{measured}."
+    else:
+        assert line.endswith(f" Error budget has {left:.0%} remaining{measured}.")
+
+
+async def test_the_budget_reports_span_is_of_the_least_budget_that_sets_a_zone(monkeypatch, memory_telemetry_store):
+    """A budget still warming up sets no zone, so a service's least budget left, and its span, are of the
+    budgets that do, however little the warming one has left."""
+    await _measured(await _slo(), 0.30, 0.5, DAY_AND_A_BIT)
+    await _measured(await _slo(operation="GET /cart"), 0.01, 3.0, timedelta(hours=18.2), warming_up=True)
+    _answered_by(monkeypatch, ErrorBudgetAgent())
+
+    output = await _tool_get_budget_report(BudgetReportInput(), CONTEXT)
+
+    [service] = output.services
+    assert (service.min_budget_remaining, service.measured_over) == (0.30, "1.1 of 30 days")
