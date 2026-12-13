@@ -20,9 +20,14 @@
 #
 # Restore (from the clone, with the backend and ingest stopped; README.md's
 # "Back up, restore, upgrade" has every step):
+#   gzip -t backups/agenttel-YYYYMMDD-HHMMSS.sql.gz && \
 #   gunzip -c backups/agenttel-YYYYMMDD-HHMMSS.sql.gz | \
 #     docker compose exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction \
 #       -U agenttel -d agenttel
+#
+# gzip -t stops on a dump that is cut short or missing. ON_ERROR_STOP and
+# --single-transaction make the restore all or nothing: if a statement fails,
+# psql exits non-zero and the database is left as it was.
 #
 # The dump drops the drop guard's event trigger before its tables and creates
 # it again at the end (deploy/postgres-init/10-block-destructive-ddl.sql), so a

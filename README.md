@@ -192,18 +192,21 @@ To back up now, outside the daily schedule:
 docker compose exec -T postgres-backup /usr/local/bin/backup.sh
 ```
 
-To restore a dump, stop the services that write to the database, load the dump, then recreate the
-services: the backend and ingest read their secrets from the database when they start, and the demo
-traffic generator reads its ingest key only at start.
+To restore a dump, stop the services that write to the database, check that the dump is whole, load
+it, then recreate the services: the backend and ingest read their secrets from the database when
+they start, and the demo traffic generator reads its ingest key only at start.
 
 ```bash
 docker compose stop backend ingest
+gzip -t backups/agenttel-YYYYMMDD-HHMMSS.sql.gz &&
 gunzip -c backups/agenttel-YYYYMMDD-HHMMSS.sql.gz |
   docker compose exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U agenttel -d agenttel
 docker compose --profile demo up -d --force-recreate
 ```
 
-If `psql` exits non-zero, nothing was restored: the database is as it was.
+If `gzip` or `psql` prints an error, nothing was restored and the database is as it was:
+`gzip -t` stops on a dump that is cut short or missing, and `psql` undoes the whole restore when a
+statement fails.
 
 Everything in PostgreSQL comes from the dump, accounts, ingest keys and the JWT secret included, so
 a new install's own admin password stops working and the dump's accounts sign in instead.
