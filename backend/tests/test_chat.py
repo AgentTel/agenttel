@@ -75,4 +75,4 @@ async def test_the_slo_context_gives_budget_as_a_percent():
 
     context, _, _ = await _gather_context("how is the slo budget?")
 
-    assert "Pay: 99.9% availability, budget=95.8%, burn=0.50×" in context
+    assert {"name": "Pay", "statement": "99.9% availability", "budget_remaining": "95.8%", "burn": "0.50×"} in context["slos"]

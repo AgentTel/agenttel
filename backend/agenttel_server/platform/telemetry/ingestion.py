@@ -66,7 +66,7 @@ class IngestOutcome:
 
     accepted: int = 0
     rejected: int = 0  # older than the raw retention (OTLP partial success)
-    truncated: int = 0  # attributes or events cut or dropped
+    truncated: int = 0  # names, attributes or events cut or dropped
     renamed: int = 0  # operations over the per-service cap, stored as __other__
 
 

@@ -12,8 +12,9 @@ Handlers are thin wrappers around existing handle_message logic.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 import agenttel_server.agents.slo.actions  # noqa: F401, E402 — registers this agent's action handlers
 from agenttel_server.models.capabilities import (
@@ -24,6 +25,7 @@ from agenttel_server.models.capabilities import (
     ToolIntent,
     ToolSideEffect,
 )
+from agenttel_server.models.service import capped_name
 from agenttel_server.models.signals import Signal
 from agenttel_server.models.slo import (
     DEFAULT_LATENCY_OBJECTIVE,
@@ -693,12 +695,16 @@ def create_tools() -> list[AgentTool]:
 # ACTION TOOLS: create_slo, adjust_slo_target
 # ─────────────────────────────────────────────────────────────────
 
+# The service and operation an SLO reads, cut as ingest cuts the names it stores, so it reads the data ingest keeps.
+_Name = Annotated[str, AfterValidator(capped_name)]
+
+
 class CreateSloInput(BaseModel):
-    service: str = Field(default="", description="Service to create SLO for.")
+    service: _Name = Field(default="", description="Service to create SLO for.")
     slo_name: str = Field(default="", description="Name for the new SLO.")
     slo_type: str = Field(default="availability", description="SLO type: availability or latency.")
     target: float = Field(default=0.999, description="Target value (e.g. 0.999 for 99.9%).")
-    operation: str = Field(default="", description="Operation the SLO covers. A latency SLO needs one.")
+    operation: _Name = Field(default="", description="Operation the SLO covers. A latency SLO needs one.")
     objective: float | None = Field(
         default=None, description="Latency SLOs: the share of requests to be under the target, 0.9 to 0.999. 0.99 if left out.",
     )

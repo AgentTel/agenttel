@@ -8,6 +8,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field, computed_field
 
+from agenttel_server.models.words import NoLinks
+
 
 class ApprovalStatus(str, Enum):
     PENDING = "pending"
@@ -58,7 +60,9 @@ class ApprovalRequest(BaseModel):
     action_id: str
     action_type: str
     description: str
-    reasoning: str  # why the agent wants to do this
+    # Why the agent wants to do this: the card in Decisions shows it as Markdown, and the model, a tool's caller or
+    # a telemetry name a template quotes can write it, so it's saved and read with no link or image in it.
+    reasoning: NoLinks
     risk_level: str = "medium"  # "low", "medium", "high"
     params: dict[str, object] = Field(default_factory=dict)  # the action's parameters
     status: ApprovalStatus = ApprovalStatus.PENDING

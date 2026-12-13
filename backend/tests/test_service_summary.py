@@ -30,7 +30,10 @@ from agenttel_server.platform.service_summary import (
     services_traffic,
 )
 from agenttel_server.platform.slo.status import slo_status
-from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+from agenttel_server.platform.telemetry_store import (
+    TelemetryQueryLimitError,
+    TelemetryStoreUnavailableError,
+)
 from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to
 from agenttel_server.platform.time_range import TimeRangeError, parse_time_range
 from tests.sli_traffic import OPERATION, save_slo, seed_operation, write_history, write_traffic
@@ -184,7 +187,29 @@ async def test_a_store_that_cant_answer_gives_unknown_numbers(client: AsyncClien
     [listed] = [s for s in response.json()["data"] if s["name"] == service]
     assert response.status_code == 200 and listed["status"] == "healthy"  # from the saved budget
     assert listed["requests_per_second"] is None and listed["error_rate"] is None and listed["p99_ms"] is None
-    assert (await client.get(f"/api/services/{service}/status-history")).status_code == 503
+    history = await client.get(f"/api/services/{service}/status-history")
+    assert (history.status_code, history.json()["detail"]) == (503, "The telemetry store isn't answering.")
+
+
+async def test_a_status_history_read_the_store_refuses_as_too_costly_is_the_query_limits_422(
+    client: AsyncClient, memory_telemetry_store, monkeypatch,
+):
+    """The 503 is sent only when the store doesn't answer: a read it refuses as too costly gets the query limit's
+    own 422, as on every route."""
+    service = await _service()
+    await _slo(service)
+
+    async def too_costly(*args, **kwargs):
+        raise TelemetryQueryLimitError("too costly")
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_window", too_costly)
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", too_costly)
+
+    history = await client.get(f"/api/services/{service}/status-history")
+
+    assert (history.status_code, history.json()) == (422, {
+        "data": None, "error": "Query too expensive for the telemetry store; narrow the time range or filters",
+    })
 
 
 async def test_a_strict_read_raises_when_the_store_cant_answer(memory_telemetry_store, monkeypatch):

@@ -39,6 +39,7 @@ from agenttel_server.platform.llm.base import (
     get_provider_generation,
 )
 from agenttel_server.platform.llm.killswitch import get_killswitch
+from agenttel_server.platform.llm.prompting import fenced_json
 from agenttel_server.platform.llm.resilience import ResilienceConfig, ResilientLLMProvider
 from agenttel_server.platform.telemetry_store import telemetry_store
 from tests.sli_traffic import save_slo, seed_operation, write_traffic
@@ -708,7 +709,7 @@ async def test_with_no_key_nothing_says_the_llm_didnt_answer(ask):
     assert await ask(WHY) == BUILT_IN_RULES
 
 
-# --- with a key: the model's prompt is the context, as it was ---------------------------------------
+# --- with a key: the model's prompt carries the context, as fenced JSON -----------------------------
 
 
 async def test_with_a_key_the_model_gets_the_context_and_its_reply_is_the_answer(client: AsyncClient, monkeypatch):
@@ -727,7 +728,7 @@ async def test_with_a_key_the_model_gets_the_context_and_its_reply_is_the_answer
     assert resp.json()["data"]["reply"] == "Nothing needs you."
     context, _, _ = await chat_module._gather_context(FOCUS)
     assert sent == [
-        f"User question: {FOCUS}\n\nCurrent platform data:\n{context}\n\n"
+        f"User question: {FOCUS}\n\nCurrent platform data:\n{fenced_json(context)}\n\n"
         "Answer the user's question based on the data above. If the data doesn't contain\n"
         "enough information, say what's missing and suggest what the user should do\n"
         '(e.g. "seed demo data", "start the SLO agent").'
