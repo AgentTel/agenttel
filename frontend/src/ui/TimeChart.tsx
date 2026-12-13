@@ -449,6 +449,29 @@ function atMinute(t: number): string {
   return dayjs(t).format('D MMM HH:mm')
 }
 
+/** The time of a series' point, as the option holds it: [t, v] or { value: [t, v] }. */
+function pointTime(p: unknown): number {
+  const value = Array.isArray(p) ? p : (p as { value?: unknown } | null)?.value
+  return Array.isArray(value) && typeof value[0] === 'number' ? value[0] : NaN
+}
+
+/** The times in a sorted list nearest `t`: one, or two at a tie. */
+function nearestTimes(sorted: number[], t: number): number[] {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if ((sorted[mid] as number) < t) lo = mid + 1
+    else hi = mid
+  }
+  const before = sorted[lo - 1]
+  const after = sorted[lo]
+  if (before == null) return after == null ? [] : [after]
+  if (after == null) return [before]
+  const d = t - before - (after - t)
+  return d < 0 ? [before] : d > 0 ? [after] : [before, after]
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 }
@@ -792,18 +815,28 @@ export function buildTimeChartOption(
     if (empty.length) series.push({ id: 'gaps', type: 'line', data: empty.map((b): DataPt => [b.at, null]), showSymbol: false, silent: true })
   }
 
-  // The tooltip lists a deploy under the point nearest its time: within half a bucket before or after the point the
-  // pointer snaps to, so hovering a deploy's line always names it, whichever side of its bucket's middle it is. On a
-  // chart whose tooltip is on the bucket under the pointer, the pointer snaps to that bucket's point from anywhere in
-  // the bucket, so it lists the deploys in the bucket. Either way give or take the pixel a deploy's line is drawn on
+  // The tooltip lists a deploy under the point nearest its time: with a point at every bucket, within half a bucket
+  // before or after the point the pointer snaps to, so hovering a deploy's line always names it, whichever side of its
+  // bucket's middle it is. The pointer snaps to the nearest point any series has, one with no value included, however
+  // far that is: past the last point, before the first or across a gap, the deploy is under the point nearest it there.
+  // On a chart whose tooltip is on the bucket under the pointer, the pointer snaps to that bucket's point from anywhere
+  // in the bucket, so it lists the deploys in the bucket. Either way give or take the pixel a deploy's line is drawn on
   const slackMs = pxPerMs ? DEPLOY_LINE_HOVER_PX / pxPerMs : 0
+  const snapTimes = [...new Set(series.flatMap(s => (Array.isArray(s.data) ? s.data : []).map(pointTime)))]
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b)
   const deploysUnder = (at: number): { at: number; label: string }[] => {
     if (buckets.length) {
       const near = buckets.reduce((a, b) => (Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a))
       return deploys.filter(d => d.at >= near.from - slackMs && d.at < near.to + slackMs)
     }
-    const half = Math.max(bucketMs, 0) / 2 + slackMs
-    return deploys.filter(d => Math.abs(d.at - at) <= half)
+    // The points the pointer can snap to from anywhere on the deploy's line, and every point between them
+    return deploys.filter(d => {
+      const first = nearestTimes(snapTimes, d.at - slackMs)[0]
+      const after = nearestTimes(snapTimes, d.at + slackMs)
+      const last = after[after.length - 1]
+      return first != null && last != null && at >= first && at <= last
+    })
   }
 
   const tooltipFormatter = (raw: TooltipComponentFormatterCallbackParams): string => {

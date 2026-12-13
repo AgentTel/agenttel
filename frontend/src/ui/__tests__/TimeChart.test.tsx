@@ -1488,6 +1488,25 @@ describe('a deploy in the tooltip', () => {
     expect(names(tipOn(option, day(81)))).toEqual(['Deploy in', 'Deploy out'])
   })
 
+  it('where points are closer than a pixel, lists a deploy under every point the pointer can snap to on its line', () => {
+    // 540 px across 30 days of hours: a pixel is 1 h 20 min
+    const at = T0 + 15 * DAY + 0.3 * H
+    const option: any = buildTimeChartOption(
+      {
+        from: T0,
+        to: T0 + 30 * DAY,
+        bucketMs: H,
+        now: T0 + 1000 * DAY,
+        series: [{ name: 'SLI', points: Array.from({ length: 30 * 24 }, (_, i): ChartPoint => [T0 + i * H, 99.5]) }],
+        deploys: [{ at, label: 'dense' }],
+      },
+      PALETTE,
+      { widthPx: 600, plotInsetPx: 60 },
+    )
+    const under = (h: number) => names(tipOn(option, T0 + 15 * DAY + h * H))
+    expect([-2, -1, 0, 1, 2, 3].map(under)).toEqual([[], ['Deploy dense'], ['Deploy dense'], ['Deploy dense'], ['Deploy dense'], []])
+  })
+
   describe('on a chart whose tooltip is on the bucket under the pointer', () => {
     const layout = { widthPx: 960, plotInsetPx: 60, tipByBucket: true }
     const pixel = (90 * DAY) / 900
@@ -1511,8 +1530,11 @@ describe('a deploy in the tooltip', () => {
   // What ECharts does with a pointer on a deploy's line: a chart that snaps its tooltip to the nearest point puts it on
   // the point nearest the pointer; the Errors chart, which a reader picks buckets on, on the bucket under the pointer.
   // The pointer is anywhere on the 1 px line, drawn on the pixel grid: up to a pixel either side of the deploy's time
-  describe('hovering each deploy’s line names its version', () => {
-    const NOW = Date.UTC(2026, 11, 13, 2, 36)
+  // Early and late in the UTC day: late in it, a deploy hours after today's point, at midnight, is still nearest that point
+  describe.each([
+    ['02:36', Date.UTC(2026, 11, 13, 2, 36)],
+    ['23:00', Date.UTC(2026, 11, 13, 23, 0)],
+  ])('hovering each deploy’s line names its version, at %s UTC', (_, NOW) => {
     const edge = (daysAgo: number) => Math.floor(NOW / DAY) * DAY - daysAgo * DAY
     // Six deploys in ten days, one at a bucket's edge and two a minute either side of one
     const SIX = [

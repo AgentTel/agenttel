@@ -140,3 +140,103 @@ describe('what the chart draws over what', () => {
     expect(at.line).toBeGreaterThan(at.box)
   })
 })
+
+// The pointer on a deploy's line, through ECharts' own axis tooltip: it snaps to the point nearest the pointer, a point
+// with no value included, with no limit on how far that is. The tooltip lists a deploy under the point nearest its time,
+// so hovering its line names it wherever the points around it are
+describe('hovering a deploy’s line, through ECharts', () => {
+  const H = 3_600_000
+  const MIN = 60_000
+  const NOW = Date.UTC(2026, 11, 13, 22, 30)
+  const TODAY = Math.floor(NOW / DAY) * DAY
+  const days = (from: number, to: number): [number, number][] => {
+    const out: [number, number][] = []
+    for (let t = from; t <= to; t += DAY) out.push([t, 0.995])
+    return out
+  }
+  // The 90-day SLI chart as the SLO page draws it: day buckets, a point for each day with requests, today's last
+  const ninety = (deploys: { at: number; label: string }[], points = days(TODAY - 89 * DAY, TODAY)): TimeChartData => ({
+    from: TODAY - 89 * DAY,
+    to: NOW,
+    bucketMs: DAY,
+    now: NOW,
+    series: [{ name: 'SLI', points }],
+    target: { value: 0.99, label: 'Target 99.00%' },
+    yMin: 0.98,
+    yMax: 1,
+    deploys,
+  })
+
+  /** The tooltip's text with the pointer `px` from the deploy's line, halfway up the plot. */
+  function hover(data: TimeChartData, deployAt: number, px = 0, width = 600, height = 190): string {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const chart = echarts.init(el, undefined, { renderer: 'svg', width, height })
+    try {
+      const option = buildTimeChartOption(data, PALETTE, { widthPx: width, heightPx: height, plotInsetPx: 60 }) as any
+      let out = ''
+      const own = option.tooltip.formatter
+      option.tooltip.formatter = (p: unknown) => (out = own(p))
+      chart.setOption(option)
+      const x = (chart.convertToPixel({ xAxisIndex: 0 }, deployAt) as number) + px
+      chart.dispatchAction({ type: 'showTip', x, y: height / 2 })
+      return new DOMParser().parseFromString(out, 'text/html').body.textContent ?? ''
+    } finally {
+      chart.dispose()
+      el.remove()
+    }
+  }
+
+  const cases: [string, () => [TimeChartData, number, string]][] = [
+    ['a deploy early in today’s bucket', () => [ninety([{ at: TODAY + 3 * H, label: 'early' }]), TODAY + 3 * H, 'early']],
+    [
+      'a deploy late in the bucket still filling up, more than half a bucket after the last point',
+      () => [ninety([{ at: TODAY + 19 * H, label: 'late' }]), TODAY + 19 * H, 'late'],
+    ],
+    [
+      'a deploy after the last day with requests',
+      () => [ninety([{ at: TODAY + 15 * H, label: 'quiet' }], days(TODAY - 89 * DAY, TODAY - DAY)), TODAY + 15 * H, 'quiet'],
+    ],
+    [
+      // Nearest the point with no value that breaks the line there: its tooltip reads "No data"
+      'a deploy inside a run of days with no requests',
+      () => [
+        ninety([{ at: TODAY - 16.2 * DAY, label: 'in-gap' }], [...days(TODAY - 89 * DAY, TODAY - 20 * DAY), ...days(TODAY - 10 * DAY, TODAY)]),
+        TODAY - 16.2 * DAY,
+        'in-gap',
+      ],
+    ],
+    [
+      'a deploy more than half a bucket before the first point',
+      () => [ninety([{ at: TODAY - 88.2 * DAY, label: 'first' }], days(TODAY - 87 * DAY, TODAY)), TODAY - 88.2 * DAY, 'first'],
+    ],
+    [
+      'a deploy 12 minutes into the quarter hour still filling up, on a 24-hour chart',
+      () => {
+        const now = TODAY + 14 * H + 14 * MIN
+        const from = Math.floor((now - DAY) / (15 * MIN)) * 15 * MIN
+        const points: [number, number][] = []
+        for (let t = from; t < now; t += 15 * MIN) points.push([t, 0.995])
+        const at = TODAY + 14 * H + 12 * MIN
+        return [{ ...ninety([{ at, label: 'v24' }]), from, to: now, now, bucketMs: 15 * MIN, series: [{ name: 'SLI', points }] }, at, 'v24']
+      },
+    ],
+  ]
+  for (const [name, make] of cases) {
+    it(`names ${name}, with the pointer anywhere on its line`, () => {
+      const [data, at, version] = make()
+      for (const px of [-0.5, 0, 0.5]) {
+        expect(hover(data, at, px), `${px} px`).toContain(`Deploy ${version} · `)
+      }
+    })
+  }
+
+  it('lists a deploy only under the point nearest its time', () => {
+    const at = TODAY - 40.3 * DAY
+    const data = ninety([{ at, label: 'mid' }])
+    expect(hover(data, at)).toContain('Deploy mid · ')
+    // A day either side, the pointer snaps to points further from it than the one it's listed under
+    expect(hover(data, at + DAY)).not.toContain('Deploy mid')
+    expect(hover(data, at - DAY)).not.toContain('Deploy mid')
+  })
+})
