@@ -153,6 +153,28 @@ describe('Provisional: under 24 h of data, with more than 10% of the budget left
     expect(c).toHaveTextContent('provisional: under 24 h, so the agent re-checks it daily')
   })
 
+  // On a card with two proposals, when the card was last re-checked is the later of their re-checks
+  it('says when a card with two proposals was last re-checked: the later of their re-checks', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-04T15:00:00Z'))
+    const earlier = '2026-12-02T09:00:00Z'
+    const later = '2026-12-04T12:30:00Z'
+    const pair = (name: string, availability: string | null, latency: string | null) => [
+      proposal({ id: `${name}-a`, operation_name: name, rechecked_at: availability }),
+      proposal({ id: `${name}-l`, operation_name: name, slo_type: 'latency', proposed_target: 725, observed_share: 0.999, rechecked_at: latency }),
+    ]
+    setup([...pair('GET /a', earlier, later), ...pair('GET /b', later, earlier), ...pair('GET /c', null, later)])
+    const u = userEvent.setup()
+    const cards = await Promise.all(['GET /a', 'GET /b', 'GET /c'].map(name => screen.findByRole('article', { name: op(name) })))
+    expect(formatWhen(earlier)).not.toBe(formatWhen(later))
+    for (const article of cards) {
+      await u.click(within(article).getByRole('button', { name: 'Evidence' }))
+      expect(article).toHaveTextContent(new RegExp(`Re-checked\\s*${formatWhen(later)}`))
+      expect(article).not.toHaveTextContent(formatWhen(earlier))
+      expect(article).not.toHaveTextContent('Not yet.')
+    }
+  })
+
   // The backtest path also covers a card with no budget to read; a share always has one
   it('states the rule on both paths: with a share, and on the hourly backtest', async () => {
     expect(riskRule({ observed_share: 0.999 })).toBe(
