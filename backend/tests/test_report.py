@@ -1045,16 +1045,19 @@ async def test_a_hung_store_answers_503_rather_than_stacking_reports(client: Asy
     for _ in range(5):
         await asyncio.sleep(0)
 
-    started = asyncio.get_running_loop().time()
-    resp = await client.get("/api/report", params={"from": (end - timedelta(days=1)).isoformat(), "to": end.isoformat()})
+    try:
+        started = asyncio.get_running_loop().time()
+        resp = await client.get(
+            "/api/report", params={"from": (end - timedelta(days=1)).isoformat(), "to": end.isoformat()},
+        )
 
-    assert resp.status_code == 503
-    assert resp.json()["detail"] == "The telemetry store isn't answering."
-    assert asyncio.get_running_loop().time() - started < 5
-
-    for task in holding:
-        task.cancel()
-    await asyncio.gather(*holding, return_exceptions=True)
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "The telemetry store isn't answering."
+        assert asyncio.get_running_loop().time() - started < 5
+    finally:  # the held reports give their turns back even when an assertion fails, so the next tests get theirs
+        for task in holding:
+            task.cancel()
+        await asyncio.gather(*holding, return_exceptions=True)
 
 
 async def test_a_report_that_fails_gives_its_turn_back(monkeypatch):
