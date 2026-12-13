@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.error_budget.policy import get_deployment_policy
@@ -526,16 +527,25 @@ async def _line_column(conn, schema: str) -> tuple | None:
     return tuple(row) if row else None
 
 
+def test_the_revision_follows_the_proposals_agent_target_and_leaves_one_head():
+    """Revision 020 on 019, so `alembic upgrade head` has one head to go to."""
+    (path,) = VERSIONS.glob("*_slo_budget_at_risk_line.py")
+    assert path.name == "020_slo_budget_at_risk_line.py"
+    text = path.read_text()
+    assert 'revision: str = "020"' in text and 'down_revision: str | None = "019"' in text
+    assert len(ScriptDirectory(str(VERSIONS.parent)).get_heads()) == 1
+
+
 async def test_the_revision_and_the_bootstrap_add_the_same_column(_pg_storage):
     async with _scratch_schema(_pg_storage) as (conn, schema):
         await conn.execute(_PG_SCHEMA)
         bootstrap = await _line_column(conn, schema)
         assert bootstrap == ("double precision", "YES", None)
 
-        for statement in _sql("019_*.py", "downgrade"):
+        for statement in _sql("020_*.py", "downgrade"):
             await conn.execute(statement)
         assert await _line_column(conn, schema) is None
-        for statement in _sql("019_*.py", "upgrade"):
+        for statement in _sql("020_*.py", "upgrade"):
             await conn.execute(statement)
         assert await _line_column(conn, schema) == bootstrap
 

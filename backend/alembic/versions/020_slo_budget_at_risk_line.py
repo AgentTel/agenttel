@@ -1,7 +1,7 @@
 """Keep the line an SLO's status turned at_risk at, on its budget
 
-Revision ID: 019
-Revises: 018
+Revision ID: 020
+Revises: 019
 Create Date: 2026-12-12
 
 slo_budgets gains at_risk_line: the budget left at or under which the status reads at_risk, the Error
@@ -15,8 +15,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "019"
-down_revision: str | None = "018"
+revision: str = "020"
+down_revision: str | None = "019"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
