@@ -574,6 +574,29 @@ describe('Trace detail, All spans from the keyboard', () => {
     expect(spanRow('render')).toHaveFocus()
   })
 
+  it.each([
+    ['a row in the middle', '{ArrowDown}', 'pay', 'render'],
+    ['the last row', '{End}', 'paint', 'POST /pay'],
+  ])('the span on %s gone from the list, focus goes to the row now in its place', async (_, key, gone, next) => {
+    const user = userEvent.setup()
+    const client = newClient()
+    await tabToSpans(user, client)
+    await user.keyboard(key)
+    answer = { status: 200, body: { data: traceOf(TRACE.spans.filter(span => span.span_id !== gone)), error: null } }
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    try {
+      await act(() => client.refetchQueries())
+      await waitFor(() => expect(rows()).toHaveLength(2))
+      expect(spanRow(next)).toHaveFocus()
+      expect(spanRow(next)).toHaveAttribute('tabindex', '0')
+      // Where the page is scrolled to stays: the person may be reading elsewhere on it
+      expect(focus.mock.contexts).toEqual([spanRow(next)])
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+    } finally {
+      focus.mockRestore()
+    }
+  })
+
   it('with one span, its row is the Tab stop and the keys keep focus on it', async () => {
     answer = { status: 200, body: { data: traceOf([TRACE.spans[0]!]), error: null } }
     const user = userEvent.setup()

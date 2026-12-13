@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
@@ -38,6 +38,15 @@ export function TraceDetail() {
   const [keyOpens, setKeyOpens] = useState(0)
   const spanRows = useRef<HTMLTableSectionElement>(null)
   const spansHeading = useId()
+  // The row with focus as the page draws again: if a refetch takes its span from the list, focus goes to the row now in
+  // its place, not to the page's top
+  const rowsNow = spanRows.current?.rows
+  const rowInFocus = rowsNow ? Array.prototype.indexOf.call(rowsNow, document.activeElement) : -1
+  useLayoutEffect(() => {
+    if (rowInFocus < 0 || (document.activeElement != null && document.activeElement !== document.body)) return
+    const rows = spanRows.current?.rows
+    if (rows?.length) rows[Math.min(rowInFocus, rows.length - 1)]!.focus({ preventScroll: true })
+  })
 
   if (!traceId) {
     return (
