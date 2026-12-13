@@ -726,12 +726,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             enriched_data["learning_context"] = learning_ctx
 
         # Tiered reasoning: run heuristics first, only call LLM for complex situations
-        heuristic_result = self._heuristic_analysis(summaries, active_freezes)
         # A freeze held for a person isn't the agent's to lift (held_freezes), and an LLM is told so.
         held = observations.get("held_freezes", [])
-        for assessment in heuristic_result["service_assessments"]:  # type: ignore[attr-defined]
-            if assessment["service"] in held:
-                assessment["can_lift_freeze"] = False
+        heuristic_result = self._heuristic_analysis(summaries, active_freezes, held=held if isinstance(held, list) else [])
         shown = {str(s["service"]) for s in filtered_summaries}
         frozen = set(active_freezes) if isinstance(active_freezes, list) else set()
         # With what its reasoning opens, word for word: the budget left and deploy advice as its notices give
@@ -863,8 +860,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         self,
         summaries: list[dict[str, object]],
         active_freezes: list[str] | object,
+        *,
+        held: list[str] | None = None,
     ) -> dict[str, object]:
-        """Fallback analysis when LLM is unavailable."""
+        """Fallback analysis when LLM is unavailable. ``held``: the active freezes a person holds (held_freezes),
+        which the agent doesn't lift by itself, so their reasoning reads the budget down, as their warnings do."""
         if not isinstance(active_freezes, list):
             active_freezes = []
 
@@ -882,7 +882,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             needs_freeze = zone == "red" and svc not in active_freezes
             # Hysteresis: lift threshold is higher than freeze threshold to
             # prevent flip-flopping when budget hovers near the boundary.
-            can_lift = svc in active_freezes and zone != "red" and min_remaining > self._freeze_lift_threshold()
+            can_lift = (
+                svc in active_freezes and svc not in (held or ()) and zone != "red"
+                and min_remaining > self._freeze_lift_threshold()
+            )
 
             # The graduated deployment policy, with forecast context: what runs out soonest, named
             fc = service_forecast(summary)

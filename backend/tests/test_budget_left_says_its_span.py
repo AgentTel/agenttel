@@ -305,6 +305,36 @@ async def test_the_agents_own_why_on_a_lift_opens_with_its_budget_back_and_what_
     assert request.reasoning.startswith(f"{opening.format(measured=measured)} Max burn rate: 0.50×. Forecast: ")
 
 
+@pytest.mark.parametrize(("history", "measured"), SPANS)
+async def test_the_agents_own_why_on_a_freeze_a_person_holds_reads_its_budget_down_as_its_warning_does(
+    history, measured, budget_agent, memory_telemetry_store, monkeypatch,
+):
+    """A freeze a person started isn't the agent's to lift (held_freezes), so with no LLM its Why reads as its
+    warning and an LLM's opening do: the budget down, and a frozen service's advice, never "back to"."""
+    await _budget_at(0.184, 0.5, history)
+    await storage.start_deploy_freeze(SERVICE, reason="by hand", started_by="sam")
+    decided: list = []
+    act = budget_agent.act_on_decided
+
+    async def keeping(actions):
+        decided.extend(actions)
+        return await act(actions)
+
+    monkeypatch.setattr(budget_agent, "act_on_decided", keeping)
+
+    analysis = await budget_agent.reason(await budget_agent.observe())
+    await _cycles(budget_agent)
+
+    opening = f"checkout's budget is down to 18.4% left{measured}: hold deploys."
+    [assessment] = analysis["service_assessments"]
+    assert assessment["can_lift_freeze"] is False
+    assert assessment["reasoning"].startswith(f"{opening} Max burn rate: 0.50×. Forecast: ")
+    assert await _notices(WARNING) == [f"Its budget is down to 18.4% left{measured}: hold deploys."]
+    [warning] = [a for a in decided if a.action_type == "budget_warning"]
+    assert warning.params["reasoning"].startswith(opening)
+    assert not [a for a in decided if a.action_type == "lift_deployment_freeze"]
+
+
 # --- the "Its budget reads …% left, but …" family ----------------------------------------------------
 
 
