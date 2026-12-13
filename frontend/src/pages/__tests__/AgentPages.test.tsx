@@ -607,6 +607,33 @@ describe('Error Budget agent page', () => {
     if (hours === null) expect(verdict).not.toHaveTextContent('measured over')
   })
 
+  // Each row says its own span, so the page has no line of its own about the shortest history
+  it.each([
+    ['1.1 of 30 days', 26.4, 'measured over 1.1 of 30 d', 'The telemetry store holds 1.1 days of history for this SLO.'],
+    ['18 hours of 30 days', 18.2, 'measured over 18 h of 30 d', 'The telemetry store holds 18 hours of history for this SLO.'],
+  ])('says what each service row\'s budget covers, with the explanation on its span: %s', async (_, hours, span, explanation) => {
+    const covered = new Date(Date.now() - hours * 3_600_000).toISOString()
+    setup({
+      slos: [slo({ budget_remaining: 0.177, budget_status: 'at_risk', budget_covered_from: covered })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'orange', min_budget_remaining: 17.7, covered_from: covered })] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    const text = await within(rows).findByText(span)
+    expect(text).toHaveAttribute('title', expect.stringContaining(explanation))
+    expect(text).toHaveClass('border-dotted')
+    expect(text.parentElement).toHaveTextContent(`${span}. ${explanation} Older requests aren't counted. · at risk`)
+    expect(document.body).not.toHaveTextContent(/shortest history|Budgets are measured|Measured over the last/i)
+  })
+
+  it('reads a row\'s budget over its whole window as before, with no line under the services', async () => {
+    setup({ slos: [slo({ budget_covered_from: null })], eb: ebInsights({ service_budgets: [budget({ covered_from: null })] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    expect(await within(rows).findByText('of 30 d')).toBeInTheDocument()
+    expect(rows.parentElement).not.toHaveTextContent(/measured over/i)
+  })
+
   it('says hold, and records the freeze the agent asked for, with Undo', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const calls = setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }), approvals: [FREEZE] })

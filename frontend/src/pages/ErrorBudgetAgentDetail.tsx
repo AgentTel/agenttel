@@ -5,7 +5,7 @@ import { api, type ActiveFreeze, type AgentInfo, type ErrorBudgetServiceStatus, 
 import { useErrorBudgetAgentInsights } from '../hooks/useAgentInsights'
 import { useServices } from '../hooks/useServices'
 import { useSlos } from '../hooks/useSlos'
-import { formatBurn, formatCoverage, formatHours, formatWhen } from '../lib/format'
+import { formatBurn, formatHours, formatWhen } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
 import { BudgetRow, sloLabel } from '../components/agent-page/BudgetRow'
 import { NextStep, Verdict } from '../components/agent-page/Verdict'
@@ -128,9 +128,6 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
   const allSlos = slos.data
   const noBudget = (services.data ?? []).filter(s => s.status === 'no_slo')
   const waitingProposals = noBudget.reduce((n, s) => n + (s.pending_proposals ?? 0), 0)
-  // The shortest history, in its own SLO's window: the line can't overstate what's measured
-  const shortest = budgets.filter(b => b.covered_from).sort((a, b) => b.covered_from!.localeCompare(a.covered_from!))[0]
-  const coverage = shortest ? formatCoverage(shortest.covered_from, tightest(allSlos, shortest.service)?.window_days ?? 30) : null
   const frozen = Object.values(insights.data.freeze_history).flat()
   const freezes = insights.data.active_freezes ?? []
   // Nothing in the budgets above to lift these from
@@ -228,12 +225,6 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
               </ul>
             </div>
           )
-        )}
-        {coverage && (
-          <p className="m-0 border-t border-line px-4 py-2 text-xs text-text-3" title={coverage.explanation}>
-            {budgets.length > 1 ? `The shortest history, ${shortest!.service}'s, is ` : 'Budgets are '}
-            {coverage.text.charAt(0).toLowerCase() + coverage.text.slice(1)}.
-          </p>
         )}
       </Card>
 

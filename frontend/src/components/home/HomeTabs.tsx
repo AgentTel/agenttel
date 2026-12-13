@@ -102,6 +102,7 @@ function ObservePanel({ v, slos }: { v: TelemetryVerification | undefined; slos:
                   windowDays={slo.window_days}
                   noDataText={noDataText(slo)}
                   warmingUpHours={slo.budget_warming_up ? warmingHours(slo.budget_warming_up_until) : null}
+                  coveredFrom={slo.budget_covered_from}
                 />
               </li>
             ))}

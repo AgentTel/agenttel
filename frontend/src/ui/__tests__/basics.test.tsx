@@ -128,6 +128,52 @@ describe('BudgetCell', () => {
     expect(screen.getByText('of 30 d · breached')).toBeInTheDocument()
   })
 
+  // A budget measured over less than its window says the span in short units, the SLO page's explanation on it
+  const NOW = new Date('2026-10-29T12:00:00.000Z')
+  const since = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString()
+  it.each([
+    ['a quarter hour', since(0.25), 7, 'measured over 15 min of 7 d', '15 minutes'],
+    ['59 minutes', since(59 / 60), 7, 'measured over 59 min of 7 d', '59 minutes'],
+    ['one hour', since(1), 7, 'measured over 1 h of 7 d', '1 hour'],
+    ['18 hours', since(18.2), 30, 'measured over 18 h of 30 d', '18 hours'],
+    ['23.4 hours', since(23.4), 30, 'measured over 23 h of 30 d', '23 hours'],
+    ['23.7 hours, a day', since(23.7), 30, 'measured over 1 of 30 d', '1 day'],
+    ['a day and a bit', since(26.4), 30, 'measured over 1.1 of 30 d', '1.1 days'],
+    ['18 hours of a one-day window', since(18), 1, 'measured over 18 h of 1 d', '18 hours'],
+  ])('says the span it covers: %s', (_, coveredFrom, windowDays, span, held) => {
+    render(<BudgetCell status="healthy" remaining={0.749} windowDays={windowDays} coveredFrom={coveredFrom} now={NOW} />)
+    const text = screen.getByText(span)
+    expect(text).toHaveClass('cursor-help', 'border-dotted')
+    expect(text).toHaveAttribute('tabindex', '0')
+    expect(text).toHaveAttribute('title', `The telemetry store holds ${held} of history for this SLO. Older requests aren't counted.`)
+    expect(screen.queryByText(`of ${windowDays} d`)).toBeNull()
+  })
+
+  it('says the span before at risk and breached', () => {
+    const { container, rerender } = render(<BudgetCell status="at_risk" remaining={0.142} windowDays={30} coveredFrom={since(26.4)} now={NOW} />)
+    expect(container).toHaveTextContent(/measured over 1\.1 of 30 d\..* · at risk$/)
+    rerender(<BudgetCell status="breached" remaining={0} windowDays={30} coveredFrom={since(26.4)} now={NOW} />)
+    expect(container).toHaveTextContent(/measured over 1\.1 of 30 d\..* · breached$/)
+  })
+
+  it.each([
+    ['a start that reads the whole window', since(29.98 * 24)],
+    ['no start', null],
+  ])('reads "of 30 d" over the whole window: %s', (_, coveredFrom) => {
+    render(<BudgetCell status="healthy" remaining={0.749} windowDays={30} coveredFrom={coveredFrom} now={NOW} />)
+    expect(screen.getByText('of 30 d')).toBeInTheDocument()
+    expect(screen.queryByText(/measured over/)).toBeNull()
+  })
+
+  it('says no span while warming up or with no data, which say their own', () => {
+    const { rerender } = render(<BudgetCell status="warming_up" remaining={0.96} windowDays={30} warmingUpHours={9.4} coveredFrom={since(9.4)} now={NOW} />)
+    expect(screen.getByText('warming up · 9 of 24 h')).toBeInTheDocument()
+    expect(screen.queryByText(/measured over/)).toBeNull()
+    rerender(<BudgetCell status="no_data" remaining={null} windowDays={30} coveredFrom={since(26.4)} now={NOW} />)
+    expect(screen.getByText('no requests in the window')).toBeInTheDocument()
+    expect(screen.queryByText(/measured over/)).toBeNull()
+  })
+
   it('counts warming-up hours', () => {
     render(<BudgetCell status="warming_up" remaining={0.96} windowDays={30} warmingUpHours={9.4} />)
     expect(screen.getByText('warming up · 9 of 24 h')).toBeInTheDocument()

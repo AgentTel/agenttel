@@ -452,7 +452,13 @@ export interface CoverageLine {
   explanation: string
 }
 
-/** How much history there is and the share of the window it is, or null when it covers the whole window. */
+/** A budget cell's short units: "18 h of 30 d", "15 min of 7 d". */
+const SHORT_UNIT: Record<string, string> = { minute: 'min', minutes: 'min', hour: 'h', hours: 'h' }
+
+/**
+ * How much history there is and the share of the window it is, in words and in a budget cell's short units,
+ * or null when it covers the whole window.
+ */
 function coverage(coveredFromIso: string | null | undefined, windowDays: number, now: Date) {
   if (!coveredFromIso) return null
   const from = new Date(coveredFromIso).getTime()
@@ -462,7 +468,12 @@ function coverage(coveredFromIso: string | null | undefined, windowDays: number,
   if (days >= windowDays) return null
   const of = `of ${windowDays} ${windowDays === 1 ? 'day' : 'days'}`
   // "4.5 of 30 days" shares the unit; "18 hours of 30 days" needs its own
-  return { amount, unit, share: days > 0 ? `${amount} ${of}` : `${amount} ${unit} ${of}` }
+  return {
+    amount,
+    unit,
+    share: days > 0 ? `${amount} ${of}` : `${amount} ${unit} ${of}`,
+    short: days > 0 ? `${amount} of ${windowDays} d` : `${amount} ${SHORT_UNIT[unit]} of ${windowDays} d`,
+  }
 }
 
 /**
@@ -496,6 +507,18 @@ export function coverageSpan(
   now: Date = new Date(),
 ): string | null {
   return coverage(coveredFromIso, windowDays, now)?.share ?? null
+}
+
+/**
+ * That span in a budget cell's short units: "1.1 of 30 d", "18 h of 30 d", "15 min of 7 d". Null when it
+ * covers the whole window, or has no valid start. Its cases are in the same table as `coverageSpan`'s.
+ */
+export function coverageSpanShort(
+  coveredFromIso: string | null | undefined,
+  windowDays: number,
+  now: Date = new Date(),
+): string | null {
+  return coverage(coveredFromIso, windowDays, now)?.short ?? null
 }
 
 /**

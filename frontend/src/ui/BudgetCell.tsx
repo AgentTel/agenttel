@@ -1,6 +1,7 @@
 import type { SloStatusCode } from '@/api/client'
-import { formatBudgetLeft } from '@/lib/format'
+import { coverageSpanShort, formatBudgetLeft, formatCoverage } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { Coverage } from './MetricRow'
 
 export interface BudgetCellProps {
   /** The SLO's status, from the API (budget_status). */
@@ -12,6 +13,10 @@ export interface BudgetCellProps {
   warmingUpHours?: number | null
   /** Why there's no budget, when it isn't that nothing called it. */
   noDataText?: string
+  /** Where the budget's history starts (`budget_covered_from`): a shorter span than the window is said. */
+  coveredFrom?: string | null
+  /** The time the span is measured to; now by default. */
+  now?: Date
   className?: string
 }
 
@@ -26,14 +31,19 @@ const TONE: Record<SloStatusCode, { fill: string; value: string }> = {
 
 /**
  * The same budget cell on every screen: a bar, the share left and its window.
- * "No data" never shows a full budget: the bar is hatched instead.
+ * "No data" never shows a full budget: the bar is hatched instead. A budget whose
+ * history is shorter than its window says the span it covers, in short units
+ * ("measured over 1.1 of 30 d"), with the SLO page's explanation on hover and focus.
  */
-export function BudgetCell({ status, remaining, windowDays, warmingUpHours, noDataText, className }: BudgetCellProps) {
+export function BudgetCell({ status, remaining, windowDays, warmingUpHours, noDataText, coveredFrom, now, className }: BudgetCellProps) {
   const noData = status === 'no_data' || remaining == null
   const tone = TONE[noData ? 'no_data' : status]
   const width = noData ? 0 : Math.max(0, Math.min(1, remaining)) * 100
+  // A warming-up budget says its hours instead
+  const measured = !noData && status !== 'warming_up' ? coverageSpanShort(coveredFrom, windowDays, now) : null
+  const explanation = measured ? formatCoverage(coveredFrom, windowDays, now)?.explanation : undefined
 
-  let window = `of ${windowDays} d`
+  let window = measured ? '' : `of ${windowDays} d`
   if (noData) window = noDataText ?? 'no requests in the window'
   else if (status === 'warming_up') {
     window = warmingUpHours != null ? `warming up · ${Math.floor(warmingUpHours)} of 24 h` : 'warming up'
@@ -57,7 +67,16 @@ export function BudgetCell({ status, remaining, windowDays, warmingUpHours, noDa
       <span className={cn('tabular-nums', noData ? 'font-medium' : 'font-semibold', tone.value)}>
         {noData ? 'No data' : formatBudgetLeft(remaining)}
       </span>
-      <span className="whitespace-nowrap text-xs text-text-3">{window}</span>
+      <span className="whitespace-nowrap text-xs text-text-3">
+        {measured && explanation ? (
+          <>
+            <Coverage explanation={explanation}>{`measured over ${measured}`}</Coverage>
+            {window}
+          </>
+        ) : (
+          window
+        )}
+      </span>
     </span>
   )
 }

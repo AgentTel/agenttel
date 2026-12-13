@@ -717,6 +717,27 @@ describe("Home's deploy advice, the agent page's answer", () => {
     if (hours === null) expect(answer.parentElement).not.toHaveTextContent('measured over')
   })
 
+  // Each SLO row's budget cell says its span in short units, with the SLO page's explanation on it
+  it.each([
+    ['1.1 of 30 days', 26.4, 'measured over 1.1 of 30 d'],
+    ['18 hours of 30 days', 18.2, 'measured over 18 h of 30 d'],
+    ['the whole window', null, null],
+  ])('says what each row\'s budget covers: %s', async (_, hours, span) => {
+    api.listSlos.mockResolvedValue([slo({ budget_remaining: 0.177, budget_covered_from: hours === null ? null : ago(hours * 3_600_000) })])
+    insights([budget({ zone: 'orange', min_budget_remaining: 17.7 })])
+    renderHome()
+    const home = await card('Error Budget Agent')
+    await within(home).findByText('Deploy fixes only to checkout')
+    if (span === null) {
+      expect(within(home).getByText(/^of 30 d/)).toBeInTheDocument()
+      expect(within(home).queryByText(/^measured over/)).toBeNull()
+    } else {
+      const text = within(home).getByText(span)
+      expect(text).toHaveClass('cursor-help', 'border-dotted')
+      expect(text).toHaveAttribute('title', expect.stringMatching(/^The telemetry store holds .+ of history for this SLO\. Older requests aren't counted\.$/))
+    }
+  })
+
   it('answers for the service with the least left when several share the worst zone', async () => {
     insights([
       budget({ service: 'accounts', zone: 'orange', min_budget_remaining: 20 }),
