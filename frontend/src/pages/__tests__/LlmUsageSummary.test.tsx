@@ -110,6 +110,9 @@ describe('Settings → LLM usage', () => {
     render(<LlmUsage />);
     expect(await screen.findByText('No LLM calls: agents are running on rules')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'LLM' })).toHaveAttribute('href', '/settings/llm');
+    expect(screen.getByRole('link', { name: 'LLM' }).parentElement).toHaveTextContent(
+      /^Add a key in LLM to let them explain their reasoning and answer any question in chat\. Calls and spend appear here from the first one\.$/,
+    );
     expect(screen.queryByText('Spend')).not.toBeInTheDocument();
   });
 

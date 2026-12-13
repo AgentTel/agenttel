@@ -49,7 +49,7 @@ delete by hand; on Linux that may need `sudo`) and start again:
 
 ```bash
 docker compose --profile demo down -v
-rm backups/agenttel-*.sql.gz
+find backups -name 'agenttel-*.sql.gz*' -delete
 ```
 
 ## Run it against another AgentTel

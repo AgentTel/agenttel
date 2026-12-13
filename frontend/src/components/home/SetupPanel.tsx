@@ -214,7 +214,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
       {mode === 'rules' && (
         <p className="flex items-start gap-2 border-t border-line pb-3 pt-2.5 text-[12.5px] text-text-2">
           <Info className="mt-px h-3.5 w-3.5 flex-none" aria-hidden="true" />
-          <span className="flex-1">Optional: add an LLM key for written reasoning and chat. The agents work without one.</span>
+          <span className="flex-1">Optional: add an LLM key for written reasoning and answers to any question in chat. The agents and chat work without one.</span>
           <Link to="/settings/llm" className="whitespace-nowrap text-accent-text hover:underline">
             Settings
           </Link>
