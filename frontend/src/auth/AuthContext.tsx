@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, startTransition, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { sendHeld } from '../components/decisions/held'
 import { forgetPlace, keepPlace, takeReturnPath } from './signedOut'
@@ -135,9 +135,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const accessToken: unknown = data?.access_token
     if (typeof accessToken !== 'string' || !accessToken) throw new Error('Login failed')
     localStorage.setItem(TOKEN_KEY, accessToken)
-    setToken(accessToken)
-    // Back to the page a login that ended was on, if it's one of this app's
-    navigate(takeReturnPath() ?? '/', { replace: true })
+    // Back to the page a login that ended was on, if it's one of this app's. The router changes the page in a
+    // transition: the token lands in the same one, or the sign-in page's own redirect to "/" would win
+    const target = takeReturnPath() ?? '/'
+    startTransition(() => {
+      setToken(accessToken)
+      navigate(target, { replace: true })
+    })
   }, [navigate])
 
   const signup = useCallback(async (name: string, email: string, password: string, team: string) => {
