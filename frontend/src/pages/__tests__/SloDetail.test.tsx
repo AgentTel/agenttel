@@ -1504,17 +1504,17 @@ describe('SLO page', () => {
     })
 
     it.each([
-      ['made earlier today', 23, 30, 22],
-      ['made the day before', 12, 0, 26],
-      ['made two days back', 8, 0, 34],
-    ])("says when in the bell's words, 'a day ago' for about a day old whatever day it was made (%s)", async (_, hour, minute, age) => {
+      ['made earlier today', 23, 30, 22, 'SLO agent · 22 hours ago'],
+      ['made the day before', 12, 0, 26, 'SLO agent · a day ago'],
+      ['made two days back', 8, 0, 34, 'SLO agent · a day ago'],
+    ])("says when in the bell's words, by its age and never rounded up, whatever day it was made (%s)", async (_, hour, minute, age, when) => {
       // 01:30 today seen at 23:30, 10:00 the day before seen at noon, 22:00 two days back seen at 08:00
       const clock = today(hour, minute)
       vi.setSystemTime(clock)
       recommendations = [suggestion({ created_at: new Date(clock - age * H).toISOString() })]
       renderPage()
       const note = await screen.findByRole('note')
-      expect(lines(note)[0]).toBe('SLO agent · a day ago')
+      expect(lines(note)[0]).toBe(when)
     })
 
     it('reads the time as the agent writes it, with microseconds and an offset', async () => {
