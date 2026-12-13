@@ -166,3 +166,50 @@ describe('a login that ends while the app is open', () => {
     expect(takeReturnPath()).toBe('/settings?section=account')
   })
 })
+
+describe('another tab drops the shared token', () => {
+  const dropIn = (key: string | null) => {
+    localStorage.removeItem('agenttel_token')
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: null, storageArea: localStorage }))
+  }
+
+  it("after this tab's sign-in ran out: this tab keeps the lifetime and its page", async () => {
+    const token = ranOutToken(60)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 5000) // still good when the app opens
+    localStorage.setItem('agenttel_token', token)
+    window.history.replaceState(null, '', '/services/checkout?window=7d#errors')
+    await openAt('/services/checkout?window=7d#errors')
+    vi.mocked(Date.now).mockRestore() // then it runs out
+    act(() => dropIn('agenttel_token'))
+    expect(readSignedOutAfter()).toBe(60)
+    // This tab's own 401 then finds no token, and keeps what it has
+    sendToSignIn()
+    expect(readSignedOutAfter()).toBe(60)
+    expect(takeReturnPath()).toBe('/services/checkout?window=7d#errors')
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('by signing out, while the sign-in is still good: this tab tells nothing and keeps nothing', async () => {
+    localStorage.setItem('agenttel_token', goodToken())
+    window.history.replaceState(null, '', '/services/checkout')
+    await openAt('/services/checkout')
+    act(() => dropIn('agenttel_token'))
+    expect(readSignedOutAfter()).toBeNull()
+    expect(takeReturnPath()).toBeNull()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('a sign-in in another tab forgets what this tab kept', async () => {
+    const token = goodToken()
+    localStorage.setItem('agenttel_token', token)
+    await openAt('/services')
+    sessionStorage.setItem(NOTE_KEY, '60')
+    sessionStorage.setItem(RETURN_KEY, '/services')
+    localStorage.setItem('agenttel_token', `${token}x`)
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'agenttel_token', newValue: `${token}x`, storageArea: localStorage }))
+    })
+    expect(readSignedOutAfter()).toBeNull()
+    expect(takeReturnPath()).toBeNull()
+  })
+})

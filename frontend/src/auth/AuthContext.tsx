@@ -1,7 +1,7 @@
 import { createContext, startTransition, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { sendHeld } from '../components/decisions/held'
-import { forgetPlace, keepPlace, takeReturnPath } from './signedOut'
+import { currentPage, forgetPlace, keepPlace, ranOutAfter, takeReturnPath } from './signedOut'
 
 const TOKEN_KEY = 'agenttel_token'
 
@@ -106,6 +106,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
     return () => { cancelled = true }
   }, [])
+
+  // Another tab dropped the shared token after its own request was refused: if this tab's sign-in ran out too, this
+  // tab's sign-in page says so, and signing in comes back to this page. A sign-in in another tab ends that
+  useEffect(() => {
+    if (!token) return
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== TOKEN_KEY) return
+      const stored = localStorage.getItem(TOKEN_KEY)
+      if (stored === null) {
+        if (ranOutAfter(token) !== null) keepPlace(token, currentPage())
+      } else if (stored !== token) {
+        forgetPlace()
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [token])
 
   // Redirect to /login if auth is enabled and user is not authenticated
   useEffect(() => {
