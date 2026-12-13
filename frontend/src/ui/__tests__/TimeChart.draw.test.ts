@@ -46,7 +46,25 @@ function order(all: Element[]) {
     // The series' line, many points long
     line: all.findIndex(e => stroke(e) && !vertical(e) && (e.getAttribute('d') ?? '').split('L').length > 10),
     deploys: all.flatMap((e, i) => (stroke(e) && vertical(e) ? [i] : [])),
+    // The target's words, where they show: drawn in a colour
+    words: all.flatMap((e, i) => (e.tagName === 'text' && /^Target /.test(e.textContent ?? '') && visibleFill(e) ? [i] : [])),
   }
+}
+
+/** The corners of a box drawn as "M x y l dx dy ... Z". */
+function outline(d: string): [number, number][] {
+  const steps = [...d.matchAll(/([Ml])\s*(-?[\d.]+)[ ,](-?[\d.]+)/g)]
+  const corners: [number, number][] = []
+  for (const [, op, a, b] of steps) {
+    const last = corners[corners.length - 1] ?? [0, 0]
+    corners.push(op === 'M' ? [Number(a), Number(b)] : [last[0] + Number(a), last[1] + Number(b)])
+  }
+  return corners
+}
+
+function visibleFill(e: Element): boolean {
+  const fill = e.getAttribute('fill')
+  return fill != null && fill !== 'none' && fill !== 'transparent' && Number(e.getAttribute('fill-opacity') ?? 1) > 0
 }
 
 describe('what the chart draws over what', () => {
@@ -71,6 +89,37 @@ describe('what the chart draws over what', () => {
     const at = order(draw(sli))
     expect(at.deploys).toHaveLength(1)
     expect(at.box).toBeGreaterThan(at.deploys[0]!)
+  })
+
+  it('draws the target’s words over the series, once, with a 2 to 3 px halo in the plot’s background colour', () => {
+    const all = draw(sli)
+    const at = order(all)
+    expect(at.words).toHaveLength(1)
+    expect(at.words[0]).toBeGreaterThan(at.line)
+    const words = all[at.words[0]!]!
+    expect(words.getAttribute('fill')).toBe(PALETTE.text3)
+    expect(words.getAttribute('stroke')).toBe(PALETTE.surface)
+    // Stroked before it's filled, so half the stroke shows outside the letters
+    expect(words.getAttribute('paint-order')).toBe('stroke')
+    const halo = Number(words.getAttribute('stroke-width')) / 2
+    expect(halo).toBeGreaterThanOrEqual(2)
+    expect(halo).toBeLessThanOrEqual(3)
+  })
+
+  it('draws the target’s words on their box', () => {
+    const all = draw(sli)
+    const at = order(all)
+    const box = all[at.box]!
+    const words = all[at.words[0]!]!
+    // Both placed from the same point, the box's corners and the words' anchor from there
+    expect(words.getAttribute('transform')).toBe(box.getAttribute('transform'))
+    const corners = outline(box.getAttribute('d') ?? '')
+    const x = Number(words.getAttribute('x') ?? 0)
+    const y = Number(words.getAttribute('y') ?? 0)
+    expect(x).toBeGreaterThanOrEqual(Math.min(...corners.map(c => c[0])))
+    expect(x).toBeLessThanOrEqual(Math.max(...corners.map(c => c[0])))
+    expect(y).toBeGreaterThanOrEqual(Math.min(...corners.map(c => c[1])))
+    expect(y).toBeLessThanOrEqual(Math.max(...corners.map(c => c[1])))
   })
 
   it('draws a budget line just above its "at risk" line over that line’s label', () => {

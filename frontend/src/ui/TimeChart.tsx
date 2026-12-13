@@ -493,6 +493,18 @@ const TARGET_LABEL_PADDING_PX = 1
 /** How far above its line the target's label reaches: its distance, its padding and its words' line. */
 const TARGET_LABEL_RISE_PX = TARGET_LABEL_DISTANCE_PX + 2 * TARGET_LABEL_PADDING_PX + 13
 /**
+ * The target's words are stroked this wide in the plot's background colour before they're filled: half of it, 2.5 px,
+ * shows round the letters as a halo, so a series crossing the label is hidden only under them.
+ */
+const TARGET_WORDS_HALO_STROKE_PX = 5
+/**
+ * Bottom to top: the hatch (ECharts' markArea, 1); the target's line, the deploys' lines and the other lines, with the
+ * target label's box; the series; the target label's words. All on one zlevel, so z alone orders them.
+ */
+const MARK_LINES_Z = 2
+const SERIES_Z = 3
+const TARGET_WORDS_Z = 4
+/**
  * A deploy's line is a pixel wide, drawn on the pixel grid: a pointer anywhere on it can be up to this far from the
  * deploy's time.
  */
@@ -583,7 +595,7 @@ export function buildTimeChartOption(
       line.push(...run)
     })
 
-    const common = { name: s.name, smooth: false, showSymbol: false, connectNulls: false, itemStyle: { color } }
+    const common = { name: s.name, smooth: false, showSymbol: false, connectNulls: false, itemStyle: { color }, z: SERIES_Z }
     const endLabel = s.endLabel
       ? {
           show: true,
@@ -609,6 +621,7 @@ export function buildTimeChartOption(
         id: `${id}:points`,
         name: s.name,
         type: 'scatter',
+        z: SERIES_Z,
         symbolSize: 5,
         itemStyle: { color },
         data: isolated.map(p => (partial && p === lastPoint ? { value: p, symbol: 'emptyCircle' } : p)),
@@ -690,22 +703,24 @@ export function buildTimeChartOption(
         return versioned.has(i) && x + d.widthPx / 2 + DEPLOY_LABEL_GAP_PX > left && x - d.widthPx / 2 - DEPLOY_LABEL_GAP_PX < right
       })
     }
+    // The target's label sits above its line at the plot's right end, or at its start where a series has an end label,
+    // or under it (targetBelow). Its box, in the plot's background colour, is drawn here with the lines, under the series;
+    // its words over the series, on their own below
+    const side = targetAtStart ? 'Start' : 'End'
+    const targetLabel = {
+      formatter: '{b}',
+      position: `inside${side}${targetBelow ? 'Bottom' : 'Top'}` as const,
+      fontSize: TARGET_LABEL_FONT_PX,
+      distance: TARGET_LABEL_DISTANCE_PX,
+      padding: [TARGET_LABEL_PADDING_PX, 2],
+    }
     if (data.target) {
-      const side = targetAtStart ? 'Start' : 'End'
       lines.push({
         name: data.target.label,
         yAxis: data.target.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
-        label: {
-          formatter: '{b}',
-          position: `inside${side}${targetBelow ? 'Bottom' : 'Top'}` as const,
-          color: palette.text3,
-          fontSize: TARGET_LABEL_FONT_PX,
-          distance: TARGET_LABEL_DISTANCE_PX,
-          // The plot's background behind the words, so a deploy's line crossing them doesn't run through them
-          backgroundColor: palette.surface,
-          padding: [TARGET_LABEL_PADDING_PX, 2],
-        },
+        // The box alone: its words would be under the series
+        label: { ...targetLabel, color: 'transparent', backgroundColor: palette.surface },
       })
     }
     for (const l of data.lines ?? []) {
@@ -725,14 +740,46 @@ export function buildTimeChartOption(
       })
     })
     anchor.markLine = {
-      // Under the series' lines (3), which the target's label would otherwise hide where they pass behind it; over the
-      // hatch (1). Its own labels still draw over its lines
-      z: 2,
+      // Under the series, over the hatch. Its own labels draw over its lines
+      z: MARK_LINES_Z,
       silent: true,
       animation: false,
       symbol: ['none', 'none'],
       emphasis: { disabled: true },
       data: lines,
+    }
+
+    // The target label's words, over the series, on its line drawn again unseen, so they sit on their box: stroked
+    // round in the plot's background colour, so a series crossing the label is hidden only under the letters
+    if (data.target) {
+      series.push({
+        id: 'target',
+        type: 'line',
+        data: [],
+        silent: true,
+        markLine: {
+          z: TARGET_WORDS_Z,
+          silent: true,
+          animation: false,
+          symbol: ['none', 'none'],
+          emphasis: { disabled: true },
+          data: [
+            {
+              name: data.target.label,
+              yAxis: data.target.value,
+              lineStyle: { opacity: 0 },
+              // Seen, though the line isn't: a mark's label takes its line's opacity otherwise
+              label: {
+                ...targetLabel,
+                color: palette.text3,
+                opacity: 1,
+                textBorderColor: palette.surface,
+                textBorderWidth: TARGET_WORDS_HALO_STROKE_PX,
+              },
+            },
+          ],
+        },
+      })
     }
   }
 

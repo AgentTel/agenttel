@@ -583,6 +583,12 @@ describe('buildTimeChartOption', () => {
       yAxis: 97.89,
       name: 'Target 97.89%',
       lineStyle: { type: 'dashed', color: PALETTE.text3 },
+      label: { formatter: '{b}', position: 'insideEndTop' },
+    })
+    // Its words, over the series
+    expect(byId(option, 'target').markLine.data[0]).toMatchObject({
+      yAxis: 97.89,
+      name: 'Target 97.89%',
       label: { formatter: '{b}', position: 'insideEndTop', color: PALETTE.text3 },
     })
   })
@@ -606,7 +612,7 @@ describe('buildTimeChartOption', () => {
     expect(option.grid.top).toBeGreaterThan(build({ series: [{ name: 'a', points: points([0, 1]) }] }).grid.top)
   })
 
-  it('puts the marks on one series only', () => {
+  it('puts the marks on one series, and the target’s words on their own, over the series', () => {
     const option = build({
       series: [
         { name: 'p99', points: points(range(0, 24)) },
@@ -614,7 +620,7 @@ describe('buildTimeChartOption', () => {
       ],
       target: { value: 300, label: 'Target 300 ms' },
     })
-    expect(option.series.filter((s: any) => s.markLine)).toHaveLength(1)
+    expect(option.series.filter((s: any) => s.markLine).map((s: any) => s.id)).toEqual(['s0', 'target'])
   })
 
   it('colours series by tone: accent first, text-3 after', () => {
@@ -1183,7 +1189,8 @@ describe('deploy labels', () => {
       const option = buildTimeChartOption(ninetyDays(), palette, { widthPx: 720, heightPx: 190 }) as any
       const [target] = option.series[0].markLine.data
       expect(target.name).toBe('Target 99.00%')
-      expect(target.label).toMatchObject({ formatter: '{b}', color: palette.text3, backgroundColor: palette.surface, padding: [1, 2] })
+      expect(target.label).toMatchObject({ formatter: '{b}', backgroundColor: palette.surface, padding: [1, 2] })
+      expect(byId(option, 'target').markLine.data[0].label).toMatchObject({ formatter: '{b}', color: palette.text3, padding: [1, 2] })
     }
   })
 
@@ -1270,7 +1277,12 @@ describe('deploy labels', () => {
   })
 
   describe('the target’s label, near the plot’s top', () => {
-    const targetLabel = (option: any) => option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+    /** The label's box; its words, over the series, go where it goes. */
+    const targetLabel = (option: any) => {
+      const box = option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+      expect(byId(option, 'target').markLine.data[0].label.position).toBe(box.position)
+      return box
+    }
     const build = (targetDepthPx: number | undefined, deploys = CLUSTER, labelBelow?: boolean) =>
       buildTimeChartOption({ ...ninetyDays(deploys), target: { value: 99, label: 'Target 99.00%', labelBelow } }, PALETTE, {
         widthPx: 720,
@@ -1294,6 +1306,15 @@ describe('deploy labels', () => {
 
     it('stays under its line where the page puts it there', () => {
       expect(targetLabel(build(80, CLUSTER, true)).position).toBe('insideEndBottom')
+    })
+
+    it('sits above its line at the plot’s right end; where a deploy’s version shown above the plot would touch it, under its line', () => {
+      expect(targetLabel(build(80)).position).toBe('insideEndTop')
+      expect(targetLabel(build(4)).position).toBe('insideEndBottom')
+      // "Target 99.00%" ends 5 px from the plot's right end, 652 px across 90 days: a version 6 px clear of it leaves it
+      // above its line, one nearer puts it under
+      expect(targetLabel(build(4, [{ at: day(74), label: '1.0.0' }])).position).toBe('insideEndTop')
+      expect(targetLabel(build(4, [{ at: day(76), label: '1.0.0' }])).position).toBe('insideEndBottom')
     })
 
     it('in the chart, goes under its line once the chart is drawn with the target near the top', () => {
@@ -1544,6 +1565,97 @@ describe('a deploy in the tooltip', () => {
         })
       }
     }
+  })
+})
+
+// From bottom to top: the target's line and the deploys' lines; the target label's box; the series; the label's words,
+// with a halo in the plot's background colour. A series crossing the label is then hidden only under the letters
+describe('the target’s label over the series', () => {
+  const DARK: ChartPalette = { ...PALETTE, surface: '#15181d', text3: '#8a93a1' }
+  const data = (target: TimeChartData['target'] | null = { value: 99, label: 'Target 99.00%' }): TimeChartData => ({
+    from: at(0),
+    to: at(24),
+    bucketMs: H,
+    now: at(1000),
+    series: [{ name: 'SLI', points: [...points(range(0, 10), 99.5), ...points([14]), ...points(range(18, 23), 99.2)] }],
+    target: target ?? undefined,
+    lines: [{ value: 99.8, label: 'At 99.8' }],
+    deploys: [{ at: at(20), label: '1.0.0' }],
+  })
+  const of = (option: any) => {
+    const series = option.series as any[]
+    const words = series.filter(s => s.id === 'target')
+    const drawn = series.filter(s => s.id !== 'target' && s.id !== 'gaps')
+    return { anchor: series[0], words, drawn }
+  }
+
+  it('draws the target’s line and the deploys’ lines under the series, on one layer', () => {
+    const option = buildTimeChartOption(data(), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+    const { anchor, drawn } = of(option)
+    const lines = anchor.markLine.data as any[]
+    expect(lines.find(m => m.yAxis === 99)).toMatchObject({ lineStyle: { color: PALETTE.text3, type: 'dashed', width: 1 } })
+    expect(lines.filter(m => m.xAxis != null)).toHaveLength(1)
+    // Every series' line and dot over the marks' layer, none of it on another zlevel
+    expect(drawn.map(s => s.type).sort()).toEqual(['line', 'scatter'])
+    for (const s of drawn) {
+      expect(s.z).toBeGreaterThan(anchor.markLine.z)
+      expect(s.zlevel).toBeUndefined()
+    }
+    expect(anchor.markLine.zlevel).toBeUndefined()
+    // Over the hatch, ECharts' markArea at 1
+    expect(anchor.markLine.z).toBeGreaterThan(1)
+  })
+
+  it('draws the label’s box with the lines, under the series, in the plot’s background colour, light and dark', () => {
+    for (const palette of [PALETTE, DARK]) {
+      const { anchor } = of(buildTimeChartOption(data(), palette, { widthPx: 720, heightPx: 190 }))
+      const box = (anchor.markLine.data as any[]).find(m => m.yAxis === 99)
+      expect(box.name).toBe('Target 99.00%')
+      expect(box.label).toMatchObject({ formatter: '{b}', backgroundColor: palette.surface, padding: [1, 2], color: 'transparent' })
+    }
+  })
+
+  it('draws the label’s words over the series, with a 2 to 3 px halo in the plot’s background colour, light and dark', () => {
+    for (const palette of [PALETTE, DARK]) {
+      const option = buildTimeChartOption(data(), palette, { widthPx: 720, heightPx: 190 }) as any
+      const { words, drawn } = of(option)
+      expect(words).toHaveLength(1)
+      const [carrier] = words
+      // On no point of its own: only the words
+      expect(carrier).toMatchObject({ type: 'line', data: [], silent: true })
+      expect(carrier.zlevel).toBeUndefined()
+      expect(carrier.markLine.zlevel).toBeUndefined()
+      for (const s of drawn) expect(carrier.markLine.z).toBeGreaterThan(s.z)
+      expect(carrier.markLine.data).toHaveLength(1)
+      const [mark] = carrier.markLine.data
+      expect(mark).toMatchObject({ yAxis: 99, name: 'Target 99.00%', lineStyle: { opacity: 0 } })
+      expect(mark.label).toMatchObject({ formatter: '{b}', color: palette.text3, textBorderColor: palette.surface })
+      expect(mark.label.backgroundColor).toBeUndefined()
+      // Stroked under the letters: half of it shows outside them
+      expect(mark.label.textBorderWidth / 2).toBeGreaterThanOrEqual(2)
+      expect(mark.label.textBorderWidth / 2).toBeLessThanOrEqual(3)
+    }
+  })
+
+  it('puts the words exactly on their box: the same place, size and padding', () => {
+    for (const target of [{ value: 99, label: 'Target 99.00%' }, { value: 99, label: 'Target 99.00%', labelBelow: true }]) {
+      const option = buildTimeChartOption(data(target), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+      const { anchor, words } = of(option)
+      const box = (anchor.markLine.data as any[]).find(m => m.yAxis === 99).label
+      const text = words[0].markLine.data[0].label
+      for (const key of ['position', 'distance', 'fontSize', 'padding', 'formatter']) expect(text[key], key).toEqual(box[key])
+    }
+  })
+
+  it('leaves the other lines’ labels and the deploys’ versions where they were', () => {
+    const { anchor } = of(buildTimeChartOption(data(), PALETTE, { widthPx: 720, heightPx: 190 }))
+    const lines = anchor.markLine.data as any[]
+    expect(lines.find(m => m.yAxis === 99.8).label).toMatchObject({ formatter: '{b}', color: PALETTE.text3 })
+    expect(lines.find(m => m.xAxis != null).label).toMatchObject({ formatter: '{b}', color: PALETTE.accent })
+  })
+
+  it('draws no words of a target without one', () => {
+    expect(of(buildTimeChartOption(data(null), PALETTE, { widthPx: 720, heightPx: 190 })).words).toEqual([])
   })
 })
 
