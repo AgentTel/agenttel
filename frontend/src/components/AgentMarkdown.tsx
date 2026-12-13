@@ -79,15 +79,20 @@ function plainText(node: MarkdownNode): string | null {
   return text
 }
 
-// The server a link's words name, as they write it, when the words are a web address: "www.example.com" names
-// www.example.com and "https://docs.example/runbook" names docs.example. Words without http:// or https:// count
-// only when the server has a dot in it. '' when the words aren't such an address, or name anything before an @.
-function serverInWords(node: MarkdownNode | undefined): string {
+// Whether a link's words name the server its address is on. They do when, after any http://, https:// or // in
+// front, and up to the first / after it, they are that server's name: "//docs.example/x", "WWW.EXAMPLE.COM" and
+// "localhost" each name theirs. Capitals are compared in ASCII only, so fullwidth and other lookalike letters
+// (a Kelvin sign for a K) don't count, and nor does anything written before an @.
+function wordsNameServer(node: MarkdownNode | undefined, host: string): boolean {
   const words = node ? plainText(node)?.trim() : undefined
-  const match = words ? /^(https?:\/\/)?([^\s/?#@:\\]+)(?::\d*)?(?:[/?#]\S*)?$/i.exec(words) : null
-  if (!match) return ''
-  const [, scheme, server = ''] = match
-  return scheme || server.includes('.') ? server : ''
+  if (!words) return false
+  const server = words.replace(/^(?:https?:)?\/\//i, '').split('/', 1)[0] ?? ''
+  return asciiLowercase(server) === host
+}
+
+// Lowercase for A to Z only: String.toLowerCase would also fold letters from outside ASCII onto ASCII ones.
+function asciiLowercase(text: string): string {
+  return text.replace(/[A-Z]/g, letter => letter.toLowerCase())
 }
 
 // All the text loses the characters that set text direction, as an image's alt does: one anywhere, in a link's words
@@ -104,7 +109,7 @@ function dropDirectionControls() {
 // The model writes the links too, and one to another server can carry what the model read in its address, sent as
 // soon as a person clicks it. So only a relative link, to one of the app's own pages, is a link. Any other shows its
 // words as plain text, then the server it names in muted text, and can't be followed. The server is left out when the
-// words are a web address that names it, written the same way: shown twice, it would only repeat them.
+// words already name it: shown twice, it would only repeat them.
 function Link({ href, children, node }: { href?: string; children?: ReactNode } & ExtraProps) {
   if (isRelative(href)) {
     return (
@@ -113,7 +118,7 @@ function Link({ href, children, node }: { href?: string; children?: ReactNode } 
   }
   const words = hasWords(node)
   const host = hostname(href)
-  const domain = host && serverInWords(node) !== host ? host : ''
+  const domain = host && !wordsNameServer(node, host) ? host : ''
   return (
     <>
       {words && children}
