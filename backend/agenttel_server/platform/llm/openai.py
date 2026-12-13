@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 
 import openai
@@ -60,13 +59,3 @@ class OpenAIProvider(LLMProvider):
                 "output_tokens": response.usage.completion_tokens if response.usage else 0,
             },
         )
-
-    async def analyze(
-        self,
-        system_prompt: str,
-        data: dict[str, object],
-        question: str,
-        max_tokens: int = 2048,
-    ) -> LLMResponse:
-        user_message = f"Data:\n```json\n{json.dumps(data, default=str)}\n```\n\nQuestion: {question}"
-        return await self.complete(system_prompt, user_message, max_tokens)

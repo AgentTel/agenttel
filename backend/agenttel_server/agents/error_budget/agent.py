@@ -996,8 +996,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             to_svc = str(realloc.get("to_service", ""))
             realloc_reasoning = str(realloc.get("reasoning", ""))
 
-            # Budget goes to a service the budgets say is in need, whatever an LLM names.
+            # Budget goes to a service the budgets say is in need, whatever an LLM names, from one they know.
             if not self._budgets_say_red(analysis, to_svc, str(assessed_zones.get(to_svc, ""))):
+                continue
+            if not self._budgets_know(analysis, from_svc, from_svc in assessed_zones):
                 continue
 
             # One per service in need, per episode: it's read as toil if it comes every pass.
@@ -1136,6 +1138,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return assessed_zone == "red"
         info = zones.get(service)
         return isinstance(info, dict) and info.get("zone") == "red"
+
+    @staticmethod
+    def _budgets_know(analysis: Mapping[str, object], service: str, assessed: bool) -> bool:
+        """Whether the budgets have ``service`` (``service_zones``) when reason() set them, else whether it was
+        assessed: a name an LLM made up is neither."""
+        zones = analysis.get("service_zones")
+        return service in zones if isinstance(zones, dict) else assessed
 
     async def _lift(
         self, freeze: DeployFreeze, counted: Mapping[str, Mapping[str, object]], params: dict[str, object],

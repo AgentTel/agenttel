@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 from ulid import ULID
 
 from agenttel_server.agents.memory import memory_for
@@ -38,6 +38,7 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+from agenttel_server.models.service import capped_name
 from agenttel_server.models.slo import (
     CompositeSloDef,
     CorrectionWindow,
@@ -322,7 +323,12 @@ async def list_slos(
 # asked for: a read with a 150,000-character name fails.
 MAX_NAME_LENGTH = 512
 _SloName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH)]
-_OperationName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_LENGTH)]
+# The service and operation an SLO reads are cut as ingest cuts the names it stores (capped_name), so the
+# SLO reads the data ingest keeps for them.
+_ServiceName = Annotated[_SloName, AfterValidator(capped_name)]
+_OperationName = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_LENGTH), AfterValidator(capped_name),
+]
 
 
 class CreateSloRequest(BaseModel):
@@ -334,7 +340,7 @@ class CreateSloRequest(BaseModel):
     server-managed. The target and window are checked in the route (else 422).
     """
     name: _SloName
-    service_name: _SloName
+    service_name: _ServiceName
     operation_name: _OperationName | None = None
     slo_type: SloType
     target: float
@@ -362,7 +368,8 @@ class SloPreviewRequest(CreateSloRequest):
     "latency; `objective` is latency's share of requests to be under the target, from 0.9 to 0.999, "
     "99% unless given, and a 422 on availability; `window_days` is 7, 28, 30 or 90; `name` and `service_name` are stripped and can't "
     "be empty (else 422); `operation_name` is stripped, and blank means the whole service, which "
-    "a new latency SLO can't be (else 422); each is at most 512 characters (else 422). "
+    "a new latency SLO can't be (else 422); each is at most 512 characters (else 422), and a service or "
+    "operation name over 256 characters is cut to 256, as ingest cuts it. "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
     "SLO ids share one format. `created_by` is set to the authenticated "
     "user, not whatever the client sent. If measuring fails the budget starts as "

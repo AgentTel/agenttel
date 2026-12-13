@@ -8,7 +8,6 @@ and optional custom LLM prompts.  No Python code required.
 from __future__ import annotations
 
 import fnmatch
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -17,7 +16,9 @@ from ulid import ULID
 
 from agenttel_server.agents.base import BaseAgent
 from agenttel_server.agents.coordinator import AgentMessage, coordinator
+from agenttel_server.agents.llm_helpers import parse_and_validate
 from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.agents.schemas import CustomAgentAnalysis
 from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
@@ -333,7 +334,8 @@ class CustomAgent(BaseAgent):
         observations: list[dict[str, object]],
         violations: list[dict[str, object]],
     ) -> dict[str, object] | None:
-        """Use the LLM to provide deeper analysis of the violations."""
+        """Use the LLM to provide deeper analysis of the violations: its reply as CustomAgentAnalysis reads it
+        (its words with no link or image URL), or None when it doesn't read as one."""
         try:
             llm = get_provider_for_scope("background")
             response = await llm.analyze(
@@ -349,10 +351,8 @@ class CustomAgent(BaseAgent):
                     "recommendation (string), confidence (float 0-1)."
                 ),
             )
-            parsed = json.loads(response.content)
-            if isinstance(parsed, dict):
-                return parsed
-            return {"raw": response.content}
+            validated = parse_and_validate(response.content, CustomAgentAnalysis)
+            return validated.model_dump() if validated is not None else None
         except Exception as e:
             log_llm_fallback(logger, f"Agent {self.id}: LLM analysis failed, continuing without", e)
             return None
