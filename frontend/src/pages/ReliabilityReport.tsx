@@ -523,7 +523,15 @@ function sloColumns(days: string[], to: string) {
       cell: ({ row }) => {
         const s = row.original
         if (s.removed_at || !s.status_now) return <span className="text-text-3">—</span>
-        return <BudgetCell status={s.status_now} remaining={s.budget_left_now} windowDays={s.window_days} noDataText={rowNoDataText(s)} />
+        return (
+          <BudgetCell
+            status={s.status_now}
+            remaining={s.budget_left_now}
+            windowDays={s.window_days}
+            noDataText={rowNoDataText(s)}
+            coveredFrom={s.budget_covered_from}
+          />
+        )
       },
     }),
     slo.display({

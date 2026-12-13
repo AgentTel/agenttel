@@ -83,6 +83,9 @@ class ReportSlo(BaseModel):
     unmeasurable_reason: str | None = None  # needs_operation: a latency SLO saved on a whole service
     budget_used_in_range: float | None  # share of the window budget at `to`
     budget_left_now: float | None  # the saved budget over the SLO's window
+    # Where that budget's history starts when it's inside the window, so the budget covers this time to now, as
+    # GET /api/slos's budget_covered_from; None: the whole window, or no budget now
+    budget_covered_from: datetime | None = None
     sli_now: float | None  # the saved budget's share of good requests over the SLO's window: as of now, not the range
     status_now: str | None  # healthy, at_risk, breached, warming_up, no_data; None: removed
     status_since: datetime | None

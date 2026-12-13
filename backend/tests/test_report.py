@@ -819,6 +819,27 @@ async def test_budget_fields_come_from_the_saved_budget(client: AsyncClient, mem
     assert (row["status_now"], row["budget_left_now"], row["status_since"]) == ("no_data", None, None)
 
 
+async def test_a_rows_budget_left_now_carries_where_its_history_starts(client: AsyncClient, memory_telemetry_store):
+    """The budget cell says its span when that's shorter than the window, from the saved budget's covered_from, as
+    the SLOs list's does; a budget over the whole window, or with no requests, has none."""
+    service = await _service()
+    short = await _slo(service, operation="GET /a")
+    whole = await _slo(service, operation="GET /b")
+    quiet = await _slo(service, operation="GET /c")
+    start = _now() - timedelta(hours=26.4)
+    await storage.save_slo_budget(SloBudget(slo_id=short.id, budget_remaining=0.177, burn_rate=1.0, covered_from=start))
+    await storage.save_slo_budget(SloBudget(slo_id=whole.id, budget_remaining=0.9, burn_rate=0.1))
+    await storage.save_slo_budget(SloBudget(
+        slo_id=quiet.id, budget_remaining=1.0, burn_rate=0.0, has_data=False, covered_from=start, status="no_data",
+    ))
+
+    data = await _report(client)
+
+    assert _time(_row(data, short)["budget_covered_from"]) == start
+    assert _row(data, whole)["budget_covered_from"] is None
+    assert _row(data, quiet)["budget_covered_from"] is None
+
+
 async def test_quiet_since_is_the_last_request_a_day_or_more_ago(client: AsyncClient, memory_telemetry_store):
     now = _now()
     stopped, recent = now - 25 * HOUR, now - 23 * HOUR

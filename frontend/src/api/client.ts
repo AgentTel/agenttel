@@ -2393,6 +2393,8 @@ export interface ReportSlo {
   budget_used_in_range: number | null
   /** The saved budget over the SLO's own window, now. */
   budget_left_now: number | null
+  /** Where that budget's history starts when it's inside the window: it covers this time to now. Null: the whole window, or no budget now. */
+  budget_covered_from?: string | null
   /** Null on a removed SLO's row: it has no status now. */
   status_now: SloStatusCode | null
   /** Set when the SLO was removed after `from`: its counts stop at the last whole hour before this. */

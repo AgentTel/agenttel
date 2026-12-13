@@ -69,7 +69,15 @@ export function useSloColumns(): ColumnDef<SloInfo, unknown>[] {
         cell: ({ row }) => {
           const slo = row.original
           const status = statusOf(slo)
-          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} noDataText={noDataText(slo)} />
+          return (
+            <BudgetCell
+              status={status}
+              remaining={status === 'no_data' ? null : slo.budget_remaining}
+              windowDays={slo.window_days}
+              noDataText={noDataText(slo)}
+              coveredFrom={slo.budget_covered_from}
+            />
+          )
         },
       },
       {
