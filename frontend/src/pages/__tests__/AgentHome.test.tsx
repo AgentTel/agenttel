@@ -436,6 +436,26 @@ describe('Home once set up', () => {
     expect(api.listAuditPage).toHaveBeenCalledWith({ limit: 20 })
   })
 
+  // Observe's rows say their span as the Error Budget card's do, with the SLO page's explanation on it
+  it.each([
+    ['1.1 of 30 days', 26.4, 'measured over 1.1 of 30 d'],
+    ['the whole window', null, null],
+  ])("says what each SLO's budget covers on Observe: %s", async (_, hours, span) => {
+    api.listSlos.mockResolvedValue([slo({ budget_remaining: 0.177, budget_covered_from: hours === null ? null : ago(hours * 3_600_000) })])
+    renderHome('/?tab=observe')
+    const panel = await screen.findByRole('tabpanel')
+    const [row] = await within(panel).findAllByRole('listitem')
+    expect(row).toHaveTextContent('POST /checkout')
+    if (span === null) {
+      expect(within(row).getByText(/^of 30 d/)).toBeInTheDocument()
+      expect(row).not.toHaveTextContent('measured over')
+    } else {
+      const text = within(row).getByText(span)
+      expect(text).toHaveClass('cursor-help', 'border-dotted')
+      expect(text).toHaveAttribute('title', expect.stringMatching(/^The telemetry store holds .+ of history for this SLO\. Older requests aren't counted\.$/))
+    }
+  })
+
   it('says what fills an empty changelog', async () => {
     api.listAuditPage.mockResolvedValue(page([]))
     renderHome('/?tab=action')
