@@ -8,8 +8,8 @@
 
 The re-check note on a card follows the provisional flag, not the risk. A card made on a baseline
 (made when its operation already had one: the server's computed one or the SDK's) isn't provisional,
-so it has no re-check note, and a re-check doesn't make it provisional. Its chip still follows the
-risk rules.
+so it has no re-check note, and a card that loses the flag doesn't get it back: a re-check never makes
+a card provisional. Its chip still follows the risk rules.
 
 Before, every proposal on under 24 h of data read risky, so a new operation's first card wore the
 red chip whatever its budget said.
@@ -240,8 +240,9 @@ async def test_the_api_describes_each_risk(client):
 
 # --- a card made on a baseline --------------------------------------------------------------------
 # A baseline card is a card made when its operation already had a baseline: the server's computed one
-# or the SDK's (has_history). It isn't provisional (the flag), so it has no re-check note, and a
-# re-check doesn't make it provisional. Its chip still follows the risk rules.
+# or the SDK's (has_history). It isn't provisional (the flag), so it has no re-check note, and a card
+# that loses the flag doesn't get it back: a re-check never makes a card provisional. Its chip still
+# follows the risk rules.
 
 
 def _entry(baseline: str) -> dict[str, object]:
@@ -312,6 +313,33 @@ def test_a_recheck_doesnt_make_a_card_made_on_a_baseline_provisional(made_provis
     assert (update["data_hours"], update["provisional"], update["risk"]) == (23.0, provisional, risk)
 
 
+@pytest.mark.parametrize("second", ["recheck_update", "evidence_update"])
+def test_a_card_that_loses_the_provisional_flag_never_gets_it_back(second):
+    """Made with no baseline under a day, the card is provisional; a re-check once the SDK's baseline has
+    arrived clears the flag. A later re-check, still under a day and with no baseline showing again, leaves
+    it cleared, by either re-check: a re-check never makes a card provisional. Its chip still follows the
+    risk rules."""
+    window = _window(10_000, 0, timedelta(hours=23))
+    fresh = {"target": 0.99, "baseline": 1.0, "headroom_pct": 1.0, "reasoning": "r"}
+    proposal = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=SloType.AVAILABILITY, proposed_target=0.99, reasoning="r", observed_baseline=1.0, headroom_pct=1.0,
+        created_at=NOW - timedelta(hours=3), provisional=True, data_hours=3.0, risk=ProposalRisk.PROVISIONAL,
+        met_pct=100.0,
+    )
+    cleared = recheck_update(proposal, fresh, [], 22.0, is_provisional(_entry("sdk"), 22.0), NOW, window)
+    assert cleared["provisional"] is False
+    lost = proposal.model_copy(update={"provisional": False, "data_hours": 22.0, "rechecked_at": NOW - timedelta(hours=1)})
+
+    today = is_provisional(_entry("none"), 23.0)
+    assert today  # a new card made today would be provisional
+    if second == "recheck_update":
+        update = recheck_update(lost, fresh, [], 23.0, today, NOW, window)
+    else:
+        update = evidence_update(lost, window, NOW)
+    assert (update["data_hours"], update["provisional"], update["risk"]) == (23.0, False, "provisional")
+
+
 @pytest.mark.parametrize("baseline_at_the_recheck", ["sdk", "none"])
 async def test_the_agent_keeps_a_card_made_on_the_sdks_baseline_unflagged_through_a_recheck(
     heuristic_slo_agent, memory_telemetry_store, baseline_at_the_recheck,
@@ -346,3 +374,43 @@ async def test_the_agent_keeps_a_card_made_on_the_sdks_baseline_unflagged_throug
         stored = await storage.get_slo_proposal(p.id)
         assert stored.rechecked_at > p.rechecked_at
         assert (stored.provisional, stored.risk) == (False, ProposalRisk.PROVISIONAL)
+
+
+async def test_the_agent_never_flags_a_card_again_once_a_baseline_cleared_it(heuristic_slo_agent, memory_telemetry_store):
+    """The agent's own cycle: cards made with no baseline under a day are provisional. Once the SDK's
+    baseline arrives a re-check clears the flag; when the operation shows no baseline again, still under a
+    day, the next re-check leaves it cleared."""
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, {"computed_span_count": 600.0})  # enough to propose
+    for h in range(6):
+        await write_traffic(
+            memory_telemetry_store, SERVICE, OPERATION, requests=1_000, errors=0, latency_ms=100.0,
+            at=datetime.now(timezone.utc) - timedelta(hours=h, minutes=1),
+        )
+
+    async def recheck() -> list[SloProposal]:
+        due = datetime.now(timezone.utc) - timedelta(hours=25)
+        for p in await storage.list_slo_proposals("pending"):
+            p.rechecked_at = due
+            await storage.save_slo_proposal(p)
+        await heuristic_slo_agent.run_cycle()
+        cards = await storage.list_slo_proposals("pending")
+        assert all(p.rechecked_at is not None and p.rechecked_at > due for p in cards)
+        return cards
+
+    await heuristic_slo_agent.run_cycle()
+    made = await storage.list_slo_proposals("pending")
+    assert made and all(p.provisional and p.data_hours < 24 for p in made)
+
+    await storage.record_metrics(SERVICE, OPERATION, {"baseline_error_rate": 0.0005, "baseline_latency_p99_ms": 120.0})
+    cleared = await recheck()
+    assert {p.id for p in cleared} == {p.id for p in made}
+    assert all(not p.provisional and p.data_hours < 24 for p in cleared)
+
+    # Server figures without a day of readings go, so the operation shows no baseline that day
+    await storage.record_metrics(
+        SERVICE, OPERATION, {"computed_baseline_error_rate": 0.0005, "computed_baseline_latency_p99_ms": 120.0},
+    )
+    again = await recheck()
+    assert {p.id for p in again} == {p.id for p in made}
+    assert all(not p.provisional and p.data_hours < 24 for p in again)
