@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 from abc import ABC, abstractmethod
@@ -36,6 +37,28 @@ class LLMNotConfiguredError(LLMDisabledError):
 
     def __init__(self) -> None:
         super().__init__("no LLM API key configured (LLM_API_KEY or Settings → LLM)")
+
+
+class LLMBudgetSpentError(LLMDisabledError):
+    """The agent making a background call has used its token budget for the hour or the day
+    (``usage_tracker.check_budget``): no call is made, and the agent's rules answer."""
+
+    def __init__(self, agent_id: str) -> None:
+        super().__init__(f"agent {agent_id} has used its LLM token budget")
+
+
+# True while a cycle of an agent whose policy is record-only runs (BaseAgent sets it): nothing it
+# decides runs, so it makes no background LLM call, and its rules give what it records.
+_records_only: contextvars.ContextVar[bool] = contextvars.ContextVar("llm_agent_records_only", default=False)
+
+
+def set_agent_records_only(records_only: bool) -> contextvars.Token[bool]:
+    """Say whether the agent whose cycle runs in this context only records; reset with the token."""
+    return _records_only.set(records_only)
+
+
+def reset_agent_records_only(token: contextvars.Token[bool]) -> None:
+    _records_only.reset(token)
 
 
 def llm_configured() -> bool:
@@ -213,10 +236,13 @@ def get_provider_for_scope(scope: str) -> LLMProvider:
     """Scope-aware provider getter. Raises ``LLMDisabledError`` when disabled.
 
     Scopes:
-      * ``"background"`` — the background agents' reason() calls. Gated by
-        ``settings.llm_background_agents_enabled``. When False, raises
-        ``LLMDisabledError`` so each agent's existing ``except Exception``
-        block flows into the heuristic fallback.
+      * ``"background"`` — the background agents' reason() calls. Raises
+        ``LLMDisabledError``, so each agent's existing ``except Exception``
+        block flows into the heuristic fallback, when
+        ``settings.llm_background_agents_enabled`` is False, in a cycle of an
+        agent whose policy is record-only, and (``LLMBudgetSpentError``) when
+        the agent whose cycle makes the call has used its token budget for the
+        hour or the day (``usage_tracker.check_budget``, which logs it).
       * any other string (e.g. interactive chat) — always enabled.
 
     This is the minimum of Option B (single toggle). Extending to per-scope
@@ -225,9 +251,19 @@ def get_provider_for_scope(scope: str) -> LLMProvider:
     """
     from agenttel_server.config import settings
 
-    if scope == "background" and not settings.llm_background_agents_enabled:
-        raise LLMDisabledError(
-            "background-agent scope disabled by policy "
-            "(settings.llm_background_agents_enabled=False)"
-        )
+    if scope == "background":
+        if not settings.llm_background_agents_enabled:
+            raise LLMDisabledError(
+                "background-agent scope disabled by policy "
+                "(settings.llm_background_agents_enabled=False)"
+            )
+        if _records_only.get():
+            raise LLMDisabledError("the agent's policy is record-only: no background LLM call")
+        from agenttel_server.platform.llm.usage_tracker import check_budget, get_current_agent
+
+        # An agent's cycle names its agent (set_current_agent); a call outside one, such as a dry run a
+        # person starts, is no agent's and has no agent's budget.
+        agent_id = get_current_agent()
+        if agent_id != "unknown" and not check_budget(agent_id):
+            raise LLMBudgetSpentError(agent_id)
     return get_provider()
