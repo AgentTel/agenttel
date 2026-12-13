@@ -65,7 +65,13 @@ function availabilityPoints(): ChartPoint[] {
 }
 
 const AVAILABILITY: TimeChartSeries[] = [{ name: 'Availability', points: availabilityPoints() }]
-const AVAILABILITY_DEPLOYS = [{ at: DEPLOY_AT, label: 'v2.3.1' }]
+// Three near the end, too close for all their labels: the latest keeps its own, and their lines cross the target's
+const AVAILABILITY_DEPLOYS = [
+  { at: DEPLOY_AT, label: 'v2.3.1' },
+  { at: THIS_HOUR - 9 * HOUR, label: 'v2.3.2' },
+  { at: THIS_HOUR - 7 * HOUR, label: 'v2.4.0' },
+  { at: THIS_HOUR - 4 * HOUR, label: 'v2.4.1' },
+]
 const AVAILABILITY_TARGET = { value: 97.89, label: 'Target 97.89%' }
 const formatPercent = (v: number) => `${v.toFixed(2)}%`
 
