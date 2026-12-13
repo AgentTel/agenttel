@@ -214,6 +214,8 @@ OUT_OF_ORDER = {
     "percents, not fractions": ({"green": 50, "yellow": 25, "orange": 10}, "green 50.0, yellow 25.0, orange 10.0"),
     "not a number": ({"green": "nan", "yellow": 0.25, "orange": 0.1}, "green nan, yellow 0.25, orange 0.1"),
     "infinite": ({"green": "inf", "yellow": 0.25, "orange": 0.1}, "green inf, yellow 0.25, orange 0.1"),
+    # Lines to three places, named as checked
+    "yellow over green, to three places": ({"green": 0.375, "yellow": 0.625, "orange": 0.125}, "green 0.375, yellow 0.625, orange 0.125"),
     # A line left out takes its default: 50% green under a 60% yellow, 10% orange
     "only yellow, over the default green": ({"yellow": 0.6}, "green 0.5, yellow 0.6, orange 0.1"),
     # The default yellow and orange over a 20% green
