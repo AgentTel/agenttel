@@ -183,7 +183,7 @@ async def test_a_lift_says_what_its_budget_covers(history, measured, budget_agen
 
     await _cycles(budget_agent, 1)
 
-    assert await _notices(LIFT) == [f"Its budget is back to 18.4% left{measured}. Deploys can go ahead."]
+    assert await _notices(LIFT) == [f"Its budget is back to 18.4% left{measured}: deploy fixes only."]
 
 
 async def test_a_warning_about_a_deploy_says_what_its_budget_covers(budget_agent):
@@ -400,7 +400,7 @@ async def test_an_approved_lift_says_what_the_budget_it_read_again_covers(regist
     resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
 
     assert resolved.execution_status == "executed", resolved.execution_result
-    assert await _notices(LIFT) == ["Its budget is back to 80.0% left (measured over 2.5 of 30 days). Deploys can go ahead."]
+    assert await _notices(LIFT) == ["Its budget is back to 80.0% left (measured over 2.5 of 30 days): safe to deploy."]
 
 
 async def test_an_approved_lift_read_again_over_its_whole_window_drops_the_span_it_was_asked_with(
@@ -419,7 +419,7 @@ async def test_an_approved_lift_read_again_over_its_whole_window_drops_the_span_
     resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
 
     assert resolved.execution_status == "executed", resolved.execution_result
-    assert await _notices(LIFT) == ["Its budget is back to 80.0% left. Deploys can go ahead."]
+    assert await _notices(LIFT) == ["Its budget is back to 80.0% left: safe to deploy."]
 
 
 # --- a service's span is its tightest SLO's ----------------------------------------------------------

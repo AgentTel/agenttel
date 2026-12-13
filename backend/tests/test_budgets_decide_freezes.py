@@ -173,7 +173,7 @@ async def test_a_recovered_freeze_lifts_though_the_llm_says_no(memory_telemetry_
 
     assert await storage.get_active_deploy_freeze(SERVICE) is None
     [lift] = await _lifts()
-    assert lift.description == "Its budget is back to 40.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 40.0% left: deploy with care."
 
 
 async def test_a_frozen_green_service_lifts_beside_a_neighbour_the_llm_was_asked_about(memory_telemetry_store, monkeypatch):
@@ -189,7 +189,7 @@ async def test_a_frozen_green_service_lifts_beside_a_neighbour_the_llm_was_asked
     assert llm.analyze.called
     assert await storage.get_active_deploy_freeze(SERVICE) is None
     [lift] = await _lifts()
-    assert lift.description == "Its budget is back to 90.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 90.0% left: safe to deploy."
 
 
 async def test_the_figure_in_a_lift_is_the_budgets_whatever_the_llm_quotes(memory_telemetry_store, monkeypatch):
@@ -200,7 +200,7 @@ async def test_the_figure_in_a_lift_is_the_budgets_whatever_the_llm_quotes(memor
     await _cycle(_agent())
 
     [lift] = await _lifts()
-    assert lift.description == "Its budget is back to 40.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 40.0% left: deploy with care."
 
 
 @pytest.mark.parametrize(("policy", "freezes", "asks"), [("auto-approve", 1, 0), ("require-approval", 0, 1)])

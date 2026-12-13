@@ -11,6 +11,10 @@ A warning about a deploy in green gives none, in its reason, its notice or an LL
 
     checkout's budget is down to 80.0% left (measured over 1.1 of 30 days). Deploy correlation: ...
     Its budget is down to 80.0% left. Consider rolling back checkout v1.2.3.
+
+The bell's lift notice gives the span and ends with its zone's advice:
+
+    Its budget is back to 90.0% left (measured over 1.1 of 30 days): safe to deploy.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from agenttel_server.agents.error_budget import agent as budget_agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.error_budget.handlers import (
     DEPLOY_ADVICE,
+    lift_notice,
     reasoning_opening,
     warning_notice,
 )
@@ -254,3 +259,21 @@ async def test_an_llm_is_given_no_advice_for_a_service_in_green_warned_about_a_d
 
     [shown] = watching.shown
     assert shown["budget_decisions"][SERVICE]["opening"] == opening.format(measured=measured)
+
+
+@pytest.mark.parametrize(("span", "measured"), [
+    ("1.1 of 30 days", " (measured over 1.1 of 30 days)"), (None, ""),
+], ids=["1.1 of 30 days", "the whole window"])
+@pytest.mark.parametrize(("zone", "left", "figure"), [
+    ("green", 0.9, "90.0%"), ("yellow", 0.4, "40.0%"), ("orange", 0.184, "18.4%"),
+], ids=["into green", "into yellow", "into orange"])
+def test_the_bells_lift_notice_gives_the_span_and_ends_with_its_zones_advice(zone, left, figure, span, measured):
+    params = {"service": SERVICE, "zone": zone, "budget_remaining": left, **({"budget_span": span} if span else {})}
+
+    assert lift_notice(params) == (
+        "Deployment freeze lifted on checkout", f"Its budget is back to {figure} left{measured}: {ADVICE[zone]}.",
+    )
+
+
+def test_a_lift_on_no_budget_read_says_deploys_can_go_ahead():
+    assert lift_notice({"service": SERVICE})[1] == "Deploys can go ahead."

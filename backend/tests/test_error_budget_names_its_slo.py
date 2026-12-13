@@ -155,7 +155,7 @@ async def test_a_freeze_and_the_lift_it_makes_by_itself_name_the_slo_whose_budge
 
     [lift] = await _rows("lift_deployment_freeze")
     assert (lift.status, lift.input_data["slo_id"]) == ("executed", tight.id)
-    assert lift.description == "Its budget is back to 60.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 60.0% left: safe to deploy."
 
 
 async def _frozen_on(tight_first: bool, agent: ErrorBudgetAgent) -> tuple[SloDefinition, SloDefinition]:
@@ -182,7 +182,7 @@ async def test_a_lift_names_the_slo_its_freeze_named_when_another_has_the_least_
 
     [lift] = await _rows("lift_deployment_freeze")
     assert (lift.status, lift.input_data["slo_id"]) == ("executed", froze_on.id)
-    assert lift.description == "Its budget is back to 40.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 40.0% left: deploy with care."
 
 
 @either_order

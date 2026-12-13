@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 #
 # A freeze's or a lift's body is the budget it was decided on, then what that means for deploys. The agent's
 # own freeze or lift that didn't happen (only recorded, refused by its policy, or run on a service already
-# frozen, or no longer frozen) reads the first sentence alone (freeze_budget, lift_budget).
+# frozen, or no longer frozen) reads the first sentence alone (freeze_budget, lift_budget). A lift's notice ends with
+# the advice of the zone it's back in, as its reason does: "Its budget is back to 90.0% left (measured over 1.1 of 30
+# days): safe to deploy."; one on no budget read, as for an override, says deploys can go ahead.
 FREEZE_TITLE = "Deployment freeze recorded on {service}"
 FREEZE_BURNING = "Its budget is down to {left} left{measured}, burning at {burn} over the last hour."
 # The last hour had requests, and none of them spent any budget.
@@ -44,6 +46,7 @@ FREEZE_HOLDS = "No deploys until it's back above {lift}."
 FREEZE_BODY_ASKED = "Reason given: {reason}"
 LIFT_TITLE = "Deployment freeze lifted on {service}"
 LIFT_BUDGET = "Its budget is back to {left} left{measured}."
+LIFT_ADVICE = "Its budget is back to {left} left{measured}: {advice}."
 LIFT_GO_AHEAD = "Deploys can go ahead."
 WARNING_TITLE = "Budget warning on {service}"
 WARNING_BUDGET = "Its budget is down to {left} left{measured}"
@@ -120,10 +123,20 @@ def lift_budget(params: Mapping[str, object]) -> str | None:
 
 
 def lift_notice(params: dict[str, object]) -> tuple[str, str]:
-    """A lift's title and body: the budget it lifted on, unless none was read, as for an override."""
+    """A lift's title and body: the budget it lifted on, with the span it covers, and the advice of the zone it's
+    back in ("Its budget is back to 90.0% left (measured over 1.1 of 30 days): safe to deploy."). With no budget
+    read, as for an override, deploys can go ahead; with no zone, as for one decided before lifts carried it, the
+    budget and then that."""
     title = LIFT_TITLE.format(service=params.get("service", ""))
     budget = lift_budget(params)
-    return title, f"{budget} {LIFT_GO_AHEAD}" if budget is not None else LIFT_GO_AHEAD
+    if budget is None:
+        return title, LIFT_GO_AHEAD
+    advice = DEPLOY_ADVICE.get(str(params.get("zone", "")))
+    if advice is None:
+        return title, f"{budget} {LIFT_GO_AHEAD}"
+    return title, LIFT_ADVICE.format(
+        left=format_budget_left(float(params["budget_remaining"])), measured=budget_measured(params), advice=advice,  # type: ignore[arg-type]
+    )
 
 
 def deploy_advice(zone: str, *, frozen: bool, deploy_warning: bool = False) -> str | None:

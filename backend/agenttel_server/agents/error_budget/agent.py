@@ -1890,9 +1890,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         lifted = await self._lift_only(action, freeze.id)
         if lifted is None:  # it ended, or was replaced, since it was read just now
             return await lift_found_nothing(self.id, action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
-        if now is not None:  # the lift's notification gives the budget it lifted on, and the span that covers
+        if now is not None:  # the lift's notification gives the budget it lifted on, the span that covers and its zone's advice
             kept = {key: value for key, value in action.params.items() if key != "budget_span"}
-            action.params = {**kept, "budget_remaining": now.min_budget_remaining, **_span({"budget_span": now.budget_span})}
+            action.params = {
+                **kept, "budget_remaining": now.min_budget_remaining,
+                "zone": self._classify_zone(now.min_budget_remaining, service=svc), **_span({"budget_span": now.budget_span}),
+            }
         if action.approved_by:
             action.description = LIFT_ASK_APPROVED.format(service=svc, approver=action.approved_by)
         return await execute_lift_freeze(self.id, action, names_its_freeze=True, already_lifted=lifted)

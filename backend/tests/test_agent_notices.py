@@ -6,7 +6,7 @@ and each action's line in the activity on Home and on the service page says the 
     │                   │                          Its budget is down to 4.2% left, burning at 3.1× over the last hour.
     │                   │                          No deploys until it's back above 15%.
     │                   ├─ lifts one ────────────▶ Deployment freeze lifted on checkout
-    │                   │                          Its budget is back to 18.4% left. Deploys can go ahead.
+    │                   │                          Its budget is back to 18.4% left: deploy fixes only.
     │                   └─ warns ────────────────▶ Budget warning on checkout
     │                                              Its budget is down to 40.0% left: deploy with care.
     SLO agent ─┬─ burn-rate alert ───────────────▶ POST /pay on checkout is burning its availability budget
@@ -480,7 +480,7 @@ async def test_a_freeze_the_agent_lifts_says_the_budget_it_recovered_to(client, 
     await _cycles(budget_agent, 1)
 
     assert await storage.get_active_deploy_freeze(SERVICE) is None
-    body = "Its budget is back to 18.4% left. Deploys can go ahead."
+    body = "Its budget is back to 18.4% left: deploy fixes only."
     assert await _notices(LIFT) == [(LIFT, body)]
     assert await _home_and_service_page(client, "lift_deployment_freeze") == ([("Lifted a freeze", body)], [("Lifted a freeze", body)])
 
