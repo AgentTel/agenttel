@@ -350,7 +350,8 @@ export function TraceDetail() {
           setPanelOpen(false)
         }}
         onGiveWay={() => setPanelOpen(false)}
-        returnFocus={() => selectedRow.current}
+        // The selected span's row; with that span gone from the list (a refetch), All spans' Tab stop
+        returnFocus={() => selectedRow.current ?? spanRows.current?.querySelector<HTMLElement>(':scope > tr[tabindex="0"]') ?? null}
         headingFocus={keyOpens}
         traceStartTime={spans[0]?.start_time}
       />

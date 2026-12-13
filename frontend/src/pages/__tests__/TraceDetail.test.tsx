@@ -652,6 +652,26 @@ describe('Trace detail, All spans from the keyboard', () => {
     }
   })
 
+  it.each(closers)(
+    "the open span gone from the list, %s closes the panel and focus goes to the grid's Tab stop",
+    async (_, ring, close) => {
+      const user = userEvent.setup()
+      const client = newClient()
+      await tabToSpans(user, client)
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(panelHeading('POST /pay')).toHaveFocus()
+      answer = { status: 200, body: { data: traceOf(TRACE.spans.filter(span => span.span_id !== 'pay')), error: null } }
+      await act(() => client.refetchQueries())
+      await waitFor(() => expect(rows()).toHaveLength(2))
+      expect(panelHeading('POST /pay')).toHaveFocus()
+      await close(user)
+      expect(panel()).toBeNull()
+      expect(tabStops()).toEqual(['0', '-1'])
+      expect(spanRow('GET /checkout')).toHaveFocus()
+      expect(spanRow('GET /checkout').hasAttribute(RING_ATTRIBUTE)).toBe(ring)
+    },
+  )
+
   it('with one span, its row is the Tab stop and the keys keep focus on it', async () => {
     answer = { status: 200, body: { data: traceOf([TRACE.spans[0]!]), error: null } }
     const user = userEvent.setup()
