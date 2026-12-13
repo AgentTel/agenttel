@@ -165,6 +165,31 @@ describe('BudgetCell', () => {
     expect(screen.queryByText(/measured over/)).toBeNull()
   })
 
+  it('reads its span and the explanation on it at one moment', () => {
+    // A clock that moves a day each time it's read: a second reading would cross the whole window, leaving the
+    // cell with neither its span nor "of 7 d"
+    const Real = Date
+    let clock = NOW.getTime()
+    class Ticking extends Real {
+      constructor(value?: number | string | Date) {
+        if (value === undefined) {
+          super(clock)
+          clock += 86_400_000
+        } else super(value)
+      }
+    }
+    vi.stubGlobal('Date', Ticking)
+    try {
+      render(<BudgetCell status="healthy" remaining={0.749} windowDays={7} coveredFrom={since(6.5 * 24)} />)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(screen.getByText('measured over 6.5 of 7 d')).toHaveAttribute(
+      'title',
+      "The telemetry store holds 6.5 days of history for this SLO. Older requests aren't counted.",
+    )
+  })
+
   it('says no span while warming up or with no data, which say their own', () => {
     const { rerender } = render(<BudgetCell status="warming_up" remaining={0.96} windowDays={30} warmingUpHours={9.4} coveredFrom={since(9.4)} now={NOW} />)
     expect(screen.getByText('warming up · 9 of 24 h')).toBeInTheDocument()

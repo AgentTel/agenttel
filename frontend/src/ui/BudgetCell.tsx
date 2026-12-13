@@ -39,9 +39,10 @@ export function BudgetCell({ status, remaining, windowDays, warmingUpHours, noDa
   const noData = status === 'no_data' || remaining == null
   const tone = TONE[noData ? 'no_data' : status]
   const width = noData ? 0 : Math.max(0, Math.min(1, remaining)) * 100
-  // A warming-up budget says its hours instead
-  const measured = !noData && status !== 'warming_up' ? coverageSpanShort(coveredFrom, windowDays, now) : null
-  const explanation = measured ? formatCoverage(coveredFrom, windowDays, now)?.explanation : undefined
+  // A warming-up budget says its hours instead. The span and its explanation are read at one moment, so they agree
+  const at = now ?? new Date()
+  const measured = !noData && status !== 'warming_up' ? coverageSpanShort(coveredFrom, windowDays, at) : null
+  const explanation = measured ? formatCoverage(coveredFrom, windowDays, at)?.explanation : undefined
 
   let window = measured ? '' : `of ${windowDays} d`
   if (noData) window = noDataText ?? 'no requests in the window'
