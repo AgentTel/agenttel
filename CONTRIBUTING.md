@@ -66,6 +66,20 @@ Outside Docker, telemetry goes to Postgres unless you set `TELEMETRY_STORE=click
 every role (`AGENTTEL_ROLE=all`), so it also takes OTLP, on port 8000. In Docker Compose the backend
 runs as `api,worker` and the `ingest` service takes OTLP on 4318.
 
+**Adding or bumping a backend dependency.** `backend/requirements.txt` and
+`backend/requirements-dev.txt` are locks: every package pinned, with the hashes pip checks. Edit
+`requirements.in` (what the backend needs to run) or `requirements-dev.in` (test and lint tools), then
+compile the locks again from the repository root:
+
+```bash
+docker build --no-cache -f backend/lock.Dockerfile -o backend backend
+```
+
+Versions already locked stay while they still fit. To move a package on, add
+`--build-arg UPGRADE="--upgrade-package <name>"`. A pin in `requirements-dev.in` can hold back a
+runtime package it needs: pytest-httpx takes one minor version of httpx, so httpx moves only when
+pytest-httpx does. Commit the `.in` file and both locks together.
+
 ## Test it
 
 Before you push, run the same backend checks as CI:
