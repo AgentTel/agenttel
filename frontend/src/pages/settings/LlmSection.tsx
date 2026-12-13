@@ -45,7 +45,7 @@ export function LlmSection() {
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-text-2">
-        Agents work without an LLM. With one, they explain their reasoning and answer questions in chat.
+        Agents and chat work without an LLM. With one, they explain their reasoning and answer any question in chat.
       </p>
       {config.isPending ? (
         <p role="status" className="py-6 text-center text-[13px] text-text-3">Loading the LLM settings…</p>
@@ -322,7 +322,7 @@ function StatusRow({ config, refuse, testing, onTest }: {
   const text: Record<LlmStatus['mode'], { title: string; body: ReactNode }> = {
     rules: {
       title: 'Rules mode',
-      body: 'Agents propose SLOs, track budgets and warn on burn using built-in rules. Add a key to let them explain their reasoning and answer questions in chat.',
+      body: 'Agents propose SLOs, track budgets, warn on burn and answer set questions in chat using built-in rules. Add a key to let them explain their reasoning and answer any question in chat.',
     },
     on: {
       title: 'LLM reasoning on',

@@ -9,7 +9,7 @@ export function FeedbackSection() {
       <div className="grid gap-2.5">
         <Banner title="Rules mode.">
           Agents propose SLOs, track budgets and warn on burn using built-in rules. Add an LLM key in Settings to let
-          them explain their reasoning and answer questions in chat.
+          them explain their reasoning and answer any question in chat.
         </Banner>
         <Banner tone="info" title="Live demo." action={<Button size="sm">Run it yourself</Button>}>
           Read-only, with sample traffic and no LLM key; the data resets every night.
