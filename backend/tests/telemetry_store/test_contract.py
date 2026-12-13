@@ -3784,8 +3784,13 @@ async def test_the_error_budget_agent_waits_a_day_from_the_operations_first_requ
 
 
 async def test_an_slo_on_an_operation_with_weeks_of_history_isnt_warming_up(measured_on, monkeypatch, client):
-    """Created now on an operation that first served 20 days ago, stopped, and came back an hour ago: its first
-    request is 20 days back, so it isn't warming up, and coming back doesn't warm it up again."""
+    """Created two hours ago on an operation that first served 20 days ago, stopped, and came back an hour ago:
+    its first request is 20 days back, so it isn't warming up, and coming back doesn't warm it up again.
+
+    The status bar's slices are aligned to the clock, so the one holding now can start after the newest span.
+    Created two hours back, the SLO is judged on every slice its spans of the last hour fall in, wherever the
+    slices' edges land; created a minute back, it was judged only on the last, and read no_slo whenever that
+    slice held no span."""
     now = datetime.now(timezone.utc)
     if hasattr(measured_on, "_started_at"):
         monkeypatch.setattr(measured_on, "_started_at", now - timedelta(days=30))
@@ -3797,7 +3802,7 @@ async def test_an_slo_on_an_operation_with_weeks_of_history_isnt_warming_up(meas
     ])
     slo = SloDefinition(
         id=str(uuid.uuid4()), name="n", service_name=service, operation_name="POST /pay",
-        slo_type=SloType.AVAILABILITY, target=0.99, created_at=now - MINUTE,
+        slo_type=SloType.AVAILABILITY, target=0.99, created_at=now - 2 * HOUR,
     )
     await storage.save_slo(slo)
 
