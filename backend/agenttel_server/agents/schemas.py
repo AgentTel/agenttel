@@ -11,13 +11,23 @@ Design notes
   rather than raising a hard validation error.
 - Fields use the exact names found in the actual agent code so the validated
   objects are drop-in replacements for the raw dicts that agents use today.
+- The model's own words (reasoning, recommendations, summaries) are ``ModelWords``:
+  stored and shown to the person who decides, so no link or image in them keeps a
+  URL (``without_links``, models/words.py). A model steered by text in the telemetry
+  can write one.
 """
 
 from __future__ import annotations
 
-from typing import ClassVar
+import json
+from typing import Annotated, ClassVar
 
-from pydantic import BaseModel, Field, NonNegativeInt
+from pydantic import BaseModel, BeforeValidator, Field, NonNegativeInt
+
+from agenttel_server.models.words import NoLinks
+
+# The model's words: links keep their text, images their alt text, and no URL stays (models/words.py).
+ModelWords = NoLinks
 
 # ---------------------------------------------------------------------------
 # SLO Agent — reason() LLM response
@@ -32,8 +42,8 @@ class SloProposal(BaseModel):
     target: float = Field(default=0.99)
     baseline: float = 0.0
     headroom_pct: float = 0.0
-    reasoning: str = ""
-    industry_comparison: str = ""
+    reasoning: ModelWords = ""
+    industry_comparison: ModelWords = ""
     confidence: float = Field(default=0.5, ge=0, le=1)
 
 
@@ -78,8 +88,8 @@ class ErrorBudgetServiceAssessment(BaseModel):
     service: str
     needs_freeze: bool | None = None
     can_lift_freeze: bool | None = None
-    deployment_recommendation: str = ""
-    reasoning: str = ""
+    deployment_recommendation: ModelWords = ""
+    reasoning: ModelWords = ""
 
 
 class ErrorBudgetReallocation(BaseModel):
@@ -87,7 +97,7 @@ class ErrorBudgetReallocation(BaseModel):
 
     from_service: str = ""
     to_service: str = ""
-    reasoning: str = ""
+    reasoning: ModelWords = ""
 
 
 class ErrorBudgetReasonResponse(BaseModel):
@@ -95,4 +105,39 @@ class ErrorBudgetReasonResponse(BaseModel):
 
     service_assessments: list[ErrorBudgetServiceAssessment] = Field(default_factory=list)
     reallocation_recommendations: list[ErrorBudgetReallocation] = Field(default_factory=list)
-    overall_summary: str = ""
+    overall_summary: ModelWords = ""
+
+
+# ---------------------------------------------------------------------------
+# Custom agents — reason() LLM response
+# ---------------------------------------------------------------------------
+
+def _words(value: object) -> object:
+    """A field the reply left null as no words, and a number or list as its JSON: the rest of the reply is kept."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, default=str)
+
+
+def _confidence(value: object) -> float | None:
+    """A confidence the reply gave as a number, or a number in a string; anything else as none."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+_CustomWords = Annotated[ModelWords, BeforeValidator(_words)]
+
+
+class CustomAgentAnalysis(BaseModel):
+    """What a custom agent's LLM call returns (agents/custom/agent.py). Its recommendation goes into
+    the action's description, and all of it into the action's params: only these keys are kept. A
+    null or a number in one of them, or a confidence that isn't a number, keeps the rest."""
+
+    analysis: _CustomWords = ""
+    root_cause: _CustomWords = ""
+    recommendation: _CustomWords = ""
+    confidence: Annotated[float | None, BeforeValidator(_confidence)] = None

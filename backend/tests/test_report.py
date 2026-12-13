@@ -36,6 +36,7 @@ from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError
 from agenttel_server.platform.telemetry_store.series import ceil_to, floor_to
 from agenttel_server.platform.time_range import TimeRange, parse_time_range
 from tests.sli_traffic import OPERATION, write_history, write_traffic
@@ -929,10 +930,31 @@ async def test_an_unavailable_store_is_503_with_or_without_slos(client: AsyncCli
     memory_telemetry_store.available = False
     service = await _service()  # services and no SLOs: the services read can't answer
     response = await client.get("/api/report")
-    assert (response.status_code, response.json()["detail"]) == (503, "Telemetry store unavailable")
+    assert (response.status_code, response.json()["detail"]) == (503, "The telemetry store isn't answering.")
 
     await _slo(service)
     assert (await client.get("/api/report")).status_code == 503
+
+
+async def test_a_read_the_store_refuses_as_too_costly_is_the_query_limits_422(
+    client: AsyncClient, memory_telemetry_store, monkeypatch,
+):
+    """The 503 is sent only when the store doesn't answer: a read it refuses as too costly gets the query limit's
+    own 422, as on every route."""
+    service = await _service()
+    await _seed_slos(memory_telemetry_store, service, 1)
+
+    async def too_costly(*_a, **_k):
+        raise TelemetryQueryLimitError("too costly")
+
+    for name in ("sli_window", "sli_series", "sli_last_bucket"):
+        monkeypatch.setattr(memory_telemetry_store, name, too_costly)
+
+    response = await client.get("/api/report")
+
+    assert (response.status_code, response.json()) == (422, {
+        "data": None, "error": "Query too expensive for the telemetry store; narrow the time range or filters",
+    })
 
 
 # --- 14-15. reads only, and no N+1 --------------------------------------------------------------
@@ -1045,16 +1067,19 @@ async def test_a_hung_store_answers_503_rather_than_stacking_reports(client: Asy
     for _ in range(5):
         await asyncio.sleep(0)
 
-    started = asyncio.get_running_loop().time()
-    resp = await client.get("/api/report", params={"from": (end - timedelta(days=1)).isoformat(), "to": end.isoformat()})
+    try:
+        started = asyncio.get_running_loop().time()
+        resp = await client.get(
+            "/api/report", params={"from": (end - timedelta(days=1)).isoformat(), "to": end.isoformat()},
+        )
 
-    assert resp.status_code == 503
-    assert resp.json()["detail"] == "Telemetry store unavailable"
-    assert asyncio.get_running_loop().time() - started < 5
-
-    for task in holding:
-        task.cancel()
-    await asyncio.gather(*holding, return_exceptions=True)
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "The telemetry store isn't answering."
+        assert asyncio.get_running_loop().time() - started < 5
+    finally:  # the held reports give their turns back even when an assertion fails, so the next tests get theirs
+        for task in holding:
+            task.cancel()
+        await asyncio.gather(*holding, return_exceptions=True)
 
 
 async def test_a_report_that_fails_gives_its_turn_back(monkeypatch):

@@ -232,7 +232,8 @@ async def test_a_store_that_cant_answer_is_a_503(client, memory_telemetry_store,
         raise TelemetryStoreUnavailableError("down")
 
     monkeypatch.setattr(slos_api, "measure_slos", down)
-    assert (await client.post("/api/slos/preview", json=_body())).status_code == 503
+    response = await client.post("/api/slos/preview", json=_body())
+    assert (response.status_code, response.json()["detail"]) == (503, "The telemetry store isn't answering.")
 
 
 async def test_one_that_couldnt_be_measured_is_a_503_not_a_full_budget(client, memory_telemetry_store, monkeypatch):

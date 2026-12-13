@@ -1,7 +1,9 @@
 """Agent chat endpoint — natural language interface to agents.
 
-With an LLM key, the model answers from the context ``_gather_context`` reads. Without its answer, each kind
-of question gets one sentence from built-in rules, read from what the pages read for the same thing:
+With an LLM key, the model answers from the context ``_gather_context`` reads, sent as one fenced JSON
+block under a system prompt that says it is data, never instructions (platform/llm/prompting.py): the
+names in it are whatever the telemetry sent. Without its answer, each kind of question gets one sentence
+from built-in rules, read from what the pages read for the same thing:
 
     question ──▶ question_kind: the first kind whose words it has, in this order
       what needs you   "What should I focus on?"   the Report's Needs-you list, from the Report itself
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -40,6 +42,7 @@ from agenttel_server.llm.base import get_provider, log_llm_fallback
 from agenttel_server.models.llm_status import FAILURE_LABELS, LlmFailureReason
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.llm.base import LLMNotConfiguredError
+from agenttel_server.platform.llm.prompting import fenced_json, with_data_rule
 from agenttel_server.platform.llm.resilience import classify_llm_error
 from agenttel_server.platform.report import build_report, pending_subjects, read_decisions
 from agenttel_server.platform.slo.measure import measure_slos
@@ -56,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-CHAT_SYSTEM_PROMPT = """You are AgentTel Assistant, an AI helping users understand their services,
+CHAT_SYSTEM_PROMPT = with_data_rule("""You are AgentTel Assistant, an AI helping users understand their services,
 SLOs, incidents, and agent activity. You have access to real-time telemetry data.
 
 When answering:
@@ -66,7 +69,7 @@ When answering:
 - Format numbers nicely (e.g. "99.9%" not "0.999", "45ms" not "45.0ms")
 - When listing items, use bullet points
 - Mention which agent is relevant when applicable (e.g. SLO Agent, Error Budget Agent)
-"""
+""")
 
 
 # Each question goes to the LLM provider, and any signed-in role can ask one.
@@ -102,25 +105,29 @@ _APPROVAL_KEYWORDS = {"approval", "pending", "approve", "reject", "review"}
 
 # What the Decisions page lists, read as it reads them (useDecisionQueue.ts): the pending agent
 # requests GET /api/approvals gives it (its default page of 50) and up to 200 pending SLO
-# proposals. Each is one decision there, so each is one line here, and the counts agree.
+# proposals. Each is one decision there, so each is one record here, and the counts agree.
 _DECISION_REQUESTS_READ = 50
 _DECISION_PROPOSALS_READ = 200
 
 
-def _ms(value: object, digits: int = 0) -> str:
-    """A latency for the context: "—" without a figure, as the pages show it, never 0 ms."""
-    return "—" if not isinstance(value, (int, float)) else f"{value:.{digits}f}ms"
+def _ms(value: object, digits: int = 0) -> str | None:
+    """A latency for the context: null without a figure, never 0 ms."""
+    return None if not isinstance(value, (int, float)) else f"{value:.{digits}f}ms"
 
 
-def _proposal_line(p: SloProposal) -> str:
-    # .value: on Python 3.12 an f-string writes a str enum as "SloType.AVAILABILITY".
-    return f"  {p.service_name}/{p.operation_name}: {p.slo_type.value} target={p.proposed_target} ({p.status})"
+def _proposal(p: SloProposal) -> dict[str, object]:
+    # .value: the type's name, never "SloType.AVAILABILITY".
+    return {
+        "service": p.service_name, "operation": p.operation_name, "type": p.slo_type.value,
+        "target": p.proposed_target, "status": p.status,
+    }
 
 
-async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
-    """Gather relevant context based on the user's message."""
+async def _gather_context(message: str) -> tuple[dict[str, object], list[str], str | None]:
+    """Gather relevant context based on the user's message: a section per kind of data, each a list of
+    records (operations: a list per service). The model gets it as JSON (``_model_message``)."""
     msg_lower = message.lower()
-    context_parts: list[str] = []
+    context: dict[str, object] = {}
     sources: list[str] = []
     agent_id: str | None = None
     wants_slos = any(kw in msg_lower for kw in _SLO_KEYWORDS)
@@ -132,16 +139,16 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
     # Always include service health overview
     services = await storage.list_services()
     if services:
-        svc_lines = []
+        svc_rows = []
         for svc in services[:5]:
             health = await query_engine.get_service_health(svc.name)
             ops = await storage.get_operations(svc.name)
-            svc_lines.append(
-                f"  {svc.name} (tier: {svc.tier}): status={health.get('status', 'unknown')}, "
-                f"ops={len(ops)}, avg_error={health.get('avg_error_rate', 0):.4f}, "
-                f"max_p99={_ms(health.get('max_p99_ms'), 1)}"
-            )
-        context_parts.append("SERVICES:\n" + "\n".join(svc_lines))
+            svc_rows.append({
+                "name": svc.name, "tier": svc.tier, "status": health.get("status", "unknown"),
+                "operation_count": len(ops), "avg_error_rate": f"{health.get('avg_error_rate', 0):.4f}",
+                "max_p99": _ms(health.get("max_p99_ms"), 1),
+            })
+        context["services"] = svc_rows
         sources.append("services")
 
     # SLO context
@@ -149,21 +156,25 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
         agent_id = "slo-agent"
         slos = await storage.list_slos()
         if slos:
-            slo_lines = []
+            slo_rows = []
             for slo in slos[:10]:
                 budget = await storage.get_slo_budget(slo.id)
-                budget_str = f"budget={budget.budget_remaining * 100:.1f}%, burn={burn_words(budget.burn_rate, 2, served_none=budget.served_none_last_hour)}" if budget else "no budget data"
-                slo_lines.append(f"  {slo.name}: {slo.statement}, {budget_str}")
-            context_parts.append("SLOs:\n" + "\n".join(slo_lines))
+                slo_rows.append({
+                    "name": slo.name, "statement": slo.statement,
+                    # null: no budget data yet
+                    "budget_remaining": f"{budget.budget_remaining * 100:.1f}%" if budget else None,
+                    "burn": burn_words(budget.burn_rate, 2, served_none=budget.served_none_last_hour) if budget else None,
+                })
+            context["slos"] = slo_rows
             sources.append("slos")
 
         proposals = (await storage.list_slo_proposals())[:5]
         if wants_decisions:
             # Asked about decisions too: one list, every pending one, then the decided ones among
-            # the latest 5, so each pending proposal is one line, as on the Decisions page.
+            # the latest 5, so each pending proposal is one record, as on the Decisions page.
             proposals = pending + [p for p in proposals if p.status != "pending"]
         if proposals:
-            context_parts.append("SLO PROPOSALS:\n" + "\n".join(_proposal_line(p) for p in proposals))
+            context["slo_proposals"] = [_proposal(p) for p in proposals]
             sources.append("slo_proposals")
 
     # Incident context
@@ -171,59 +182,78 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
         incidents = await storage.list_incidents()
         if incidents:
             agent_id = incidents[0].detected_by or agent_id
-            inc_lines = []
-            for inc in incidents[:5]:
-                inc_lines.append(
-                    f"  [{inc.severity.value}] {inc.title}: status={inc.status}, "
-                    f"service={inc.service_name}, detected={inc.detected_at}"
-                )
-            context_parts.append("INCIDENTS:\n" + "\n".join(inc_lines))
+            context["incidents"] = [
+                {
+                    "severity": inc.severity.value, "title": inc.title, "status": inc.status,
+                    "service": inc.service_name, "detected_at": inc.detected_at,
+                }
+                for inc in incidents[:5]
+            ]
             sources.append("incidents")
 
     # Detailed service/operation context
     if any(kw in msg_lower for kw in _SERVICE_KEYWORDS):
+        by_service: dict[str, list[dict[str, object]]] = {}
         for svc in services[:3]:
             ops = await storage.get_operations(svc.name)
             if ops:
-                op_lines = []
-                for op in ops[:10]:
-                    op_lines.append(
-                        f"  {op.name}: p50={_ms(operation_figure(op, 'latency_p50_ms'))}, "
-                        f"p99={_ms(operation_figure(op, 'latency_p99_ms'))}, "
+                by_service[svc.name] = [
+                    {
+                        "name": op.name,
+                        "p50": _ms(operation_figure(op, "latency_p50_ms")),
+                        "p99": _ms(operation_figure(op, "latency_p99_ms")),
                         # error_rate is a fraction: 0.002 is 0.200%
-                        f"err={op.error_rate * 100:.3f}%, rpm={op.throughput_rpm:.0f}"
-                    )
-                context_parts.append(f"OPERATIONS ({svc.name}):\n" + "\n".join(op_lines))
+                        "error_rate": f"{op.error_rate * 100:.3f}%",
+                        "rpm": f"{op.throughput_rpm:.0f}",
+                    }
+                    for op in ops[:10]
+                ]
                 sources.append("operations")
+        if by_service:
+            context["operations"] = by_service
 
     # Agent status context
     if any(kw in msg_lower for kw in _AGENT_KEYWORDS):
         agents = agent_registry.list_all()
         if agents:
-            agent_lines = [
-                f"  {a.name} ({a.id}): status={a.status.value}, last_run={a.last_run}, "
-                f"actions={len(a.recent_actions)}"
+            context["agents"] = [
+                {
+                    "name": a.name, "id": a.id, "status": a.status.value, "last_run": a.last_run,
+                    "actions": len(a.recent_actions),
+                }
                 for a in agents
             ]
-            context_parts.append("AGENTS:\n" + "\n".join(agent_lines))
             sources.append("agents")
 
     # Approval context: everything the Decisions page lists, agent requests and SLO proposals
     if wants_decisions:
         approvals = await storage.list_approvals(status="pending", limit=_DECISION_REQUESTS_READ)
         if approvals:
-            appr_lines = [
-                f"  [{a.risk_level}] {a.action_type}: {a.description} (by {a.agent_id})"
+            context["pending_approvals"] = [
+                {"risk": a.risk_level, "action": a.action_type, "description": a.description, "agent": a.agent_id}
                 for a in approvals
             ]
-            context_parts.append("PENDING APPROVALS:\n" + "\n".join(appr_lines))
             sources.append("approvals")
 
         if pending and not wants_slos:  # asked about SLOs too: listed with them, above
-            context_parts.append("SLO PROPOSALS:\n" + "\n".join(_proposal_line(p) for p in pending))
+            context["slo_proposals"] = [_proposal(p) for p in pending]
             sources.append("slo_proposals")
 
-    return "\n\n".join(context_parts), sources, agent_id
+    return context, sources, agent_id
+
+
+def _model_message(question: str, context: Mapping[str, object]) -> str:
+    """What the model is sent: the person's question, then the context as one fenced JSON block that
+    nothing in it can close (fenced_json), then how to answer."""
+    data = fenced_json(context) if context else "(No data available yet — seed data or start agents first)"
+    return f"""User question: {question}
+
+Current platform data:
+{data}
+
+Answer the user's question based on the data above. If the data doesn't contain
+enough information, say what's missing and suggest what the user should do
+(e.g. "seed demo data", "start the SLO agent")."""
 
 
 @router.post(
@@ -237,16 +267,7 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
 async def chat(request: ChatRequest) -> dict:
     """Process a natural language chat message about service observability."""
     context, sources, agent_id = await _gather_context(request.message)
-
-    # Build prompt with context
-    user_prompt = f"""User question: {request.message}
-
-Current platform data:
-{context if context else "(No data available yet — seed data or start agents first)"}
-
-Answer the user's question based on the data above. If the data doesn't contain
-enough information, say what's missing and suggest what the user should do
-(e.g. "seed demo data", "start the SLO agent")."""
+    user_prompt = _model_message(request.message, context)
 
     # Try LLM first, fall back to rule-based response
     try:
@@ -419,7 +440,7 @@ def _asks_to_deploy(words: Sequence[str]) -> bool:
     return False
 
 
-async def _rules_answer(message: str, context: str, *, why: str | None = None) -> str:
+async def _rules_answer(message: str, context: Mapping[str, object], *, why: str | None = None) -> str:
     """The answer without the model. ``why``: with a key set, why the model didn't answer, said first; None
     with no key. ``context`` empty: no telemetry yet."""
     answer = await _kind_answer(message)

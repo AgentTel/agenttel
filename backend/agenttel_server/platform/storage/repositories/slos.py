@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
+from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS, service_tier
 from agenttel_server.models.slo import (
     SLO_REMOVED_REASON,
     ProposalRisk,
@@ -929,7 +929,7 @@ class SloRepository:
         return [
             {
                 "service_name": r["service_name"],
-                "tier": r["tier"],
+                "tier": service_tier(r["tier"]),  # a row saved before tiers were checked reads as Service does
                 "operation_name": r["operation_name"],
                 "latency_p50_ms": r["latency_p50_ms"],
                 "latency_p99_ms": r["latency_p99_ms"],
