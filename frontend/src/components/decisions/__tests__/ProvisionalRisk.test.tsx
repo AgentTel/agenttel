@@ -104,6 +104,25 @@ describe('Provisional: under 24 h of data, with more than 10% of the budget left
     }
   })
 
+  // A card anchored on a baseline isn't provisional (the flag), though its chip can read Provisional (the risk)
+  it('gives the re-check note to a provisional card, and none to a card on a baseline', async () => {
+    setup([
+      proposal({ id: 'a', operation_name: 'GET /a', provisional: true }),
+      proposal({ id: 'b', operation_name: 'GET /b', provisional: false }),
+    ])
+    const u = userEvent.setup()
+    const young = await screen.findByRole('article', { name: op('GET /a') })
+    const anchored = screen.getByRole('article', { name: op('GET /b') })
+    for (const article of [young, anchored]) {
+      expect(within(article).getByText('Provisional')).toBeInTheDocument()
+      await u.click(within(article).getByRole('button', { name: 'Evidence' }))
+    }
+    expect(young).toHaveTextContent(/Data\s*23 h of traffic · provisional: under 24 h, so the agent re-checks it daily/)
+    expect(anchored).toHaveTextContent(/Data\s*23 h of traffic/)
+    expect(anchored).not.toHaveTextContent('provisional: under 24 h')
+    expect(anchored).not.toHaveTextContent('re-checks it daily')
+  })
+
   it('states the rule on both paths: with a share, and on the hourly backtest', async () => {
     expect(riskRule({ observed_share: 0.999 })).toBe(
       'Roomy: at least half the error budget left on recent traffic, with enough requests to judge. Tight: less than that. Risky: 10% or less. Provisional: under 24 h of data, with more than 10% of the budget left.',

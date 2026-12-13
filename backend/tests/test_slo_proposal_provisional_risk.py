@@ -6,6 +6,9 @@
         latency or no measured availability)                say under a day
     24 h or more                                        ──▶ as before: roomy, tight or risky
 
+The re-check note on a card follows the provisional flag, not the risk: a card anchored on a
+baseline (the server's or the SDK's) isn't provisional, and a re-check doesn't make it so.
+
 Before, every proposal on under 24 h of data read risky, so a new operation's first card wore the
 red chip whatever its budget said.
 """
@@ -203,6 +206,19 @@ async def test_the_api_names_provisional_among_the_risks(client):
     assert risk["enum"] == ["roomy", "tight", "risky", "provisional"]
     assert "provisional: under 24 h of data, with more than 10% of the budget left" in risk["description"]
     assert "risky: otherwise, or under 24 hours of data" not in risk["description"]
+
+
+@pytest.mark.parametrize("provisional", [True, False])
+def test_a_recheck_keeps_a_baseline_card_without_the_provisional_flag(provisional):
+    """A card made on a baseline (provisional False under a day) has no re-check note to show, and a
+    re-check on under a day of the store's own data doesn't give it one; a provisional card keeps it."""
+    proposal = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=SloType.AVAILABILITY, proposed_target=0.99, reasoning="r", observed_baseline=1.0, headroom_pct=1.0,
+        created_at=NOW - timedelta(hours=3), provisional=provisional, data_hours=3.0, risk=ProposalRisk.PROVISIONAL, met_pct=100.0,
+    )
+    update = evidence_update(proposal, _window(10_000, 0, timedelta(hours=23)), NOW)
+    assert (update["data_hours"], update["risk"], update["provisional"]) == (23.0, "provisional", provisional)
 
 
 API_RISK = (

@@ -936,14 +936,15 @@ def test_a_day_of_data_is_a_day():
     (timedelta(hours=24, seconds=1), 24.0002, False, "roomy"),
 ])
 def test_a_card_and_its_recheck_stop_being_provisional_at_a_full_day(since, hours, provisional, risk):
-    """The flag and the chip turn where they did with 0.1 h steps, at 24 h, on a new card and on a re-check."""
+    """The flag and the chip turn where they did with 0.1 h steps, at 24 h, on a new card and on a
+    provisional card's re-check."""
     window = _window(100_000, 0, NOW - since)
     judged = SloAgent()._with_evidence(
         {"service": SERVICE, "operation": OPERATION, "type": "availability", "target": 0.99, "baseline": 1.0, "reasoning": "r"},
         {}, {}, {KEY: window}, NOW,
     )
     assert (judged["data_hours"], judged["provisional"], judged["risk"]) == (hours, provisional, risk)
-    update = evidence_update(_proposal(0.99, baseline=1.0), window, NOW)
+    update = evidence_update(_proposal(0.99, baseline=1.0, provisional=True), window, NOW)
     assert (update["data_hours"], update["provisional"], update["risk"]) == (hours, provisional, risk)
 
 
