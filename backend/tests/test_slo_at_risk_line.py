@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
@@ -212,8 +213,8 @@ OUT_OF_ORDER = {
     "orange under 0": ({"green": 0.5, "yellow": 0.25, "orange": -0.1}, "green 0.5, yellow 0.25, orange -0.1"),
     "green over 1": ({"green": 1.5, "yellow": 0.25, "orange": 0.1}, "green 1.5, yellow 0.25, orange 0.1"),
     "percents, not fractions": ({"green": 50, "yellow": 25, "orange": 10}, "green 50.0, yellow 25.0, orange 10.0"),
-    "not a number": ({"green": "nan", "yellow": 0.25, "orange": 0.1}, "green nan, yellow 0.25, orange 0.1"),
-    "infinite": ({"green": "inf", "yellow": 0.25, "orange": 0.1}, "green inf, yellow 0.25, orange 0.1"),
+    "not a number": ({"green": float("nan"), "yellow": 0.25, "orange": 0.1}, "green nan, yellow 0.25, orange 0.1"),
+    "infinite": ({"green": float("inf"), "yellow": 0.25, "orange": 0.1}, "green inf, yellow 0.25, orange 0.1"),
     # Lines to three places, named as checked
     "yellow over green, to three places": ({"green": 0.375, "yellow": 0.625, "orange": 0.125}, "green 0.375, yellow 0.625, orange 0.125"),
     # A line left out takes its default: 50% green under a 60% yellow, 10% orange
@@ -230,7 +231,10 @@ async def test_lines_out_of_order_are_a_422_naming_the_lines_it_checked_and_noth
     service = f"svc-{uuid.uuid4().hex[:8]}"
     await eb_agent.memory.set(f"zone_thresholds_{service}", GOOD_LINES)
 
-    resp = await client.put(f"/api/error-budget/services/{service}/thresholds", json=lines)
+    # Sent as Python's json module writes them, so NaN and Infinity go as numbers, not as words
+    resp = await client.put(
+        f"/api/error-budget/services/{service}/thresholds", content=json.dumps(lines), headers={"content-type": "application/json"},
+    )
 
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"] == f"{ORDER_DETAIL} Got {checked}."
@@ -254,6 +258,9 @@ NOT_NUMBERS = {
     "a word": ({"green": "half", "yellow": 0.25, "orange": 0.1}, "green"),
     "null": ({"green": 0.5, "yellow": None, "orange": 0.1}, "yellow"),
     "a list": ({"green": 0.5, "yellow": 0.25, "orange": [0.1]}, "orange"),
+    "true": ({"green": True, "yellow": 0.25, "orange": 0.1}, "green"),
+    "false": ({"green": 0.5, "yellow": 0.25, "orange": False}, "orange"),
+    "a number in a string": ({"green": "0.6", "yellow": 0.4, "orange": 0.2}, "green"),
 }
 
 

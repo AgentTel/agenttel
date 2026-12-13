@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.schemas import FreezeOverrideEnvelope
@@ -32,9 +32,11 @@ class UnfreezeRequest(BaseModel):
 
 
 class ThresholdUpdate(BaseModel):
-    green: float = DEFAULT_LINES.green
-    yellow: float = DEFAULT_LINES.yellow
-    orange: float = DEFAULT_LINES.orange
+    # Values that aren't numbers keep FastAPI's own 422: strict, so true, false and a number in a string fail there
+    # too, and never reach the order check as 1.0, 0.0 or the number
+    green: float = Field(DEFAULT_LINES.green, strict=True)
+    yellow: float = Field(DEFAULT_LINES.yellow, strict=True)
+    orange: float = Field(DEFAULT_LINES.orange, strict=True)
 
 
 async def manual_freeze(service: str, by: str, note: str | None = None) -> dict:
