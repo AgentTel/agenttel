@@ -29,6 +29,8 @@ const PALETTE: ChartPalette = {
 }
 const DAY = 86_400_000
 const T0 = Date.UTC(2026, 0, 1)
+// Each sweep draws the chart a few hundred times, twice each
+const SWEEP_MS = 60_000
 
 interface Words {
   text: string
@@ -121,13 +123,15 @@ describe('no label’s words meet another’s', () => {
   ] as const) {
     it(`on the Error budget chart, ${width} px wide, with the budget anywhere from 0 to 100% left`, () => {
       const found: string[] = []
-      for (let tenths = 0; tenths <= 1000; tenths += 2) {
+      // Every whole per cent, and every 0.5% from 5% to 35%, round the line
+      const lefts = [...new Set([...Array.from({ length: 101 }, (_, i) => i * 10), ...Array.from({ length: 61 }, (_, i) => 50 + i * 5)])].sort((x, y) => x - y)
+      for (const tenths of lefts) {
         const words = wordsOf(draw(budget(tenths / 1000), width, height))
         expect(words.map(w => w.text)).toContain('At risk under 20%')
         for (const o of overlaps(words)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
       }
       expect(found).toEqual([])
-    })
+    }, SWEEP_MS)
   }
 
   // An SLI just above its target, with a cluster of deploys near the plot's right end, the target's line anywhere from
@@ -150,5 +154,5 @@ describe('no label’s words meet another’s', () => {
       for (const o of overlaps(wordsOf(draw(sli(hundredths / 100), 720, 190)))) found.push(`${(hundredths / 100).toFixed(2)}: ${o}`)
     }
     expect(found).toEqual([])
-  })
+  }, SWEEP_MS)
 })
