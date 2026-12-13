@@ -578,8 +578,12 @@ describe('formatRelativeTime never rounds up to the next unit', () => {
   const H = 60 * MIN
   const DAY = 24 * H
   const ago = (ms: number) => new Date(NOW - ms).toISOString()
-  /** `ms` short of a whole number of calendar months or years before NOW, as dayjs counts them. */
-  const before = (n: number, unit: 'month' | 'year', ms = 0) => new Date(dayjs(NOW).subtract(n, unit).valueOf() + ms).toISOString()
+  /**
+   * `ms` short of a whole number of calendar days, months or years before NOW, as dayjs counts them. A day on the
+   * calendar is 23 or 25 hours across a summer-time change, so these rows read the same in every time zone.
+   */
+  const before = (n: number, unit: 'day' | 'month' | 'year', ms = 0) =>
+    new Date(dayjs(NOW).subtract(n, unit).valueOf() + ms).toISOString()
 
   beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: NOW }))
   afterEach(() => vi.useRealTimers())
@@ -605,22 +609,22 @@ describe('formatRelativeTime never rounds up to the next unit', () => {
     ['36 h', 'a day ago', 36 * H],
     ['47 h 59 min', 'a day ago', 2 * DAY - MIN],
     ['48 h', '2 days ago', 2 * DAY],
-    ['26 days', '26 days ago', 26 * DAY],
-    ['30 days', '30 days ago', 30 * DAY],
-    ['31 days', 'a month ago', 31 * DAY],
-    ['45 days', 'a month ago', 45 * DAY],
   ])('%s ago reads "%s"', (_, text, ms) => {
     expect(formatRelativeTime(ago(ms))).toBe(text)
   })
 
   it.each([
+    ['26 days', '26 days ago', 26, 'day', 0],
+    ['30 days', '30 days ago', 30, 'day', 0],
+    ['31 days', 'a month ago', 31, 'day', 0],
+    ['45 days', 'a month ago', 45, 'day', 0],
     ['a minute short of 2 months', 'a month ago', 2, 'month', MIN],
     ['2 months', '2 months ago', 2, 'month', 0],
     ['a minute short of a year', '11 months ago', 1, 'year', MIN],
     ['a year', 'a year ago', 1, 'year', 0],
     ['a minute short of 2 years', 'a year ago', 2, 'year', MIN],
     ['2 years', '2 years ago', 2, 'year', 0],
-  ] as const)('%s ago reads "%s", in calendar months and years as dayjs counts them', (_, text, n, unit, short) => {
+  ] as const)('%s ago reads "%s", in calendar days, months and years as dayjs counts them', (_, text, n, unit, short) => {
     expect(formatRelativeTime(before(n, unit, short))).toBe(text)
   })
 
