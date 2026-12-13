@@ -688,6 +688,9 @@ export function buildTimeChartOption(
       })
     })
     anchor.markLine = {
+      // Under the series' lines (3), which the target's label would otherwise hide where they pass behind it; over the
+      // hatch (1). Its own labels still draw over its lines
+      z: 2,
       silent: true,
       animation: false,
       symbol: ['none', 'none'],
