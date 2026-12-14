@@ -1138,6 +1138,42 @@ describe('the SLO page’s drill-down', () => {
       await waitFor(() => expect(seriesRefetch).toHaveBeenCalledTimes(1))
     })
 
+    // The charts hold their figures while the panel is open on them, its band on each: the panel's one read of the chart
+    // again failing takes none of them away. Closed, the cards say the read failed, as after any refresh that fails, and
+    // focus the close sent to the chart goes to its card's Try again, never to the page
+    it('the panel’s read of the chart again failing: the charts, their band and the panel stay; closed, each card says the read failed, focus on the Errors card’s Try again', async () => {
+      seriesWire.real = true
+      let reads = 0
+      const getSeries = vi.spyOn(api, 'getSloSeries').mockImplementation(() => {
+        reads++
+        return reads === 1 ? Promise.resolve(series) : Promise.reject(new Error('Server error'))
+      })
+      drillApi.use({
+        'GET /api/slos/:id/breakdown': () => ({
+          status: 200,
+          body: { data: breakdown({ figures: { total: 1803, errors: 44, bad: 44, sli: 0.9756, burn_rate: 4.9, p99_ms: 250 } }), error: null },
+        }),
+      })
+      const user = userEvent.setup()
+      renderPage()
+      await waitFor(() => expect(errorsChart()).toBeInTheDocument())
+      pickWithKeys(4)
+      await waitFor(() => expect(getSeries).toHaveBeenCalledTimes(2))
+      await act(async () => void (await new Promise(r => setTimeout(r, 50))))
+      const panel = screen.getByRole('complementary')
+      expect(screen.queryByText(/Couldn't load this chart/)).toBeNull()
+      expect(errorsChart()).toBeInTheDocument()
+      for (const name of [/^SLI of /, /^Burn rate of /, /^Errors of /]) expect(bandLeft(figure(name)), String(name)).toBe(xAt(local(15)))
+      expect(errorsChart().closest('.rounded-token')).toHaveClass('outline')
+      act(() => within(panel).getAllByRole('button')[0]!.focus())
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+      const errorsCard = screen.getByRole('heading', { name: 'Errors' }).closest('.rounded-token') as HTMLElement
+      expect(within(errorsCard).getByText(/Couldn't load this chart\. Server error\./)).toBeInTheDocument()
+      expect(screen.getAllByText(/Couldn't load this chart/)).toHaveLength(3)
+      expect(within(errorsCard).getByRole('button', { name: 'Try again' })).toHaveFocus()
+    })
+
     // An SLI is rounded once, from its counts, through one helper the panel and the SLO page share, so
     // the two never disagree for the same window. 12,159 bad of 797,314 is 98.4750048%: the API's six places,
     // 0.98475, rounded again read 98.47% in the panel, on the chart's tooltip and over the SLO's window alike

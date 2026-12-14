@@ -690,8 +690,9 @@ function ChartsSection({
   }
   // What the four cards on this read show: a refresh nobody asked for keeps a failed state on screen, and the placeholder
   // shows only on a first load and on the person's own Try again (useChartRead). A refresh that fails with the last
-  // figures drawn shows the failed state in their place, as a first load that fails does
-  const state = useChartRead(query)
+  // figures drawn shows the failed state in their place, as a first load that fails does. While a drill-down is open the
+  // charts hold their figures, the panel's band on them, whatever the panel's read of the chart again does
+  const state = useChartRead(query, { holdFigures: drill != null })
 
   const slis = measured.flatMap(b => (b.sli == null ? [] : [b.sli]))
   // The SLI chart's tooltip reads a bucket's SLI from its counts, rounded once, as the drill-down's figure for the

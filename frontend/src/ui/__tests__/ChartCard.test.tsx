@@ -892,3 +892,80 @@ describe('ChartCard with its read: a refresh failing after its figures came in',
     expect(theChart()).toHaveFocus()
   })
 })
+
+/**
+ * A card on a query the app's way (main.tsx's QueryClient: no retry option of its own, so TanStack's three more tries, a
+ * second or more apart), its reads answered by the test one try at a time. `hold` is useChartRead's holdFigures.
+ */
+function readTheAppsWay({ hold = false }: { hold?: boolean } = {}) {
+  const NAME = 'checkout requests per minute, Last 1 hour'
+  const reads: { resolve: (v: string) => void; reject: (e: Error) => void }[] = []
+  const fn = vi.fn(() => new Promise<string>((resolve, reject) => reads.push({ resolve, reject })))
+  const client = new QueryClient({ defaultOptions: { queries: { refetchInterval: 30_000, staleTime: 10_000 } } })
+  let drawn: { fetching: boolean; failures: number } | null = null
+  function Read({ holdFigures }: { holdFigures: boolean }) {
+    const query = useQuery({ queryKey: ['series', '1h'], queryFn: fn })
+    const read = useChartRead(query, { holdFigures })
+    const { isFetching, failureCount, data } = query
+    useLayoutEffect(() => {
+      drawn = { fetching: isFetching, failures: failureCount }
+    })
+    return (
+      <ChartCard title="Requests" description="per minute" label={NAME} {...read}>
+        <figure role="img" aria-label={NAME} tabIndex={-1}>
+          {data}
+        </figure>
+      </ChartCard>
+    )
+  }
+  const page = (holdFigures: boolean) => (
+    <QueryClientProvider client={client}>
+      <Read holdFigures={holdFigures} />
+    </QueryClientProvider>
+  )
+  const view = render(page(hold))
+  /** Answers the try on its way. */
+  const answer = async (how: 'fails' | 'in', figures = 'figures') => {
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0), { timeout: 3000 })
+    const read = reads.shift()!
+    await act(async () => {
+      if (how === 'fails') read.reject(new Error("The telemetry store isn't answering."))
+      else read.resolve(figures)
+    })
+  }
+  /** A read nobody asked for, as the page's 30 s refetch makes one. */
+  const refresh = async () => {
+    await act(async () => {
+      void client.refetchQueries({ queryKey: ['series'] })
+    })
+    await waitFor(() => expect(drawn?.fetching).toBe(true))
+  }
+  return {
+    answer,
+    refresh,
+    fn,
+    drawn: () => drawn,
+    holdFigures: (on: boolean) => view.rerender(page(on)),
+    failed: () => screen.queryByText(/Couldn't load this chart\. The telemetry store isn't answering\./),
+    placeholder: () => document.querySelector<HTMLElement>('[aria-busy="true"]'),
+    theChart: () => screen.queryByRole('img', { name: NAME }),
+  }
+}
+
+// A drill-down open on a chart holds its figures, the panel's band on them: a read of the chart that fails meanwhile
+// takes nothing away, and once they're let go the card says the read failed
+describe('ChartCard with its read: figures held (holdFigures)', () => {
+  it('a refresh that fails keeps drawing them; let go, the failed state shows', async () => {
+    const { answer, refresh, holdFigures, failed, theChart } = readTheAppsWay({ hold: true })
+    await answer('in')
+    await waitFor(() => expect(theChart()).toHaveTextContent('figures'))
+    await refresh()
+    await answer('fails')
+    await act(async () => void (await new Promise(r => setTimeout(r, 20))))
+    expect(theChart()).toHaveTextContent('figures')
+    expect(failed()).toBeNull()
+    holdFigures(false)
+    expect(failed()).toBeInTheDocument()
+    expect(theChart()).toBeNull()
+  })
+})
