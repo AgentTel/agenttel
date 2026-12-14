@@ -129,7 +129,7 @@ async def test_a_new_operations_first_cycle_writes_its_wait_before_its_proposal(
 ):
     """Its first minutes (the common first look) or 2 hours in: its availability is proposed, and its
     latency waits for a normal p99, which is said. The wait is written first, so the card and every
-    list read the proposal first, as at origin/main, where the first look proposed both types."""
+    list read the proposal first."""
     done = await _after_one_cycle(heuristic_slo_agent, store, readings)
 
     await _assert_proposal_reads_first(client, heuristic_slo_agent, WAITING)
@@ -143,7 +143,7 @@ async def test_a_new_operations_first_cycle_writes_its_wait_before_its_proposal(
 
 async def test_a_cycle_with_a_skip_and_no_proposal_shows_the_skip(client, heuristic_slo_agent, store):
     """Its availability is already an SLO and its latency waits, 2 hours in: the cycle's one row that
-    isn't routine is the wait, so the card shows it. (At origin/main this cycle proposed latency.)"""
+    isn't routine is the wait, so the card shows it."""
     await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
     await _first_hours(store, 2)

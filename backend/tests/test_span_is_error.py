@@ -1,4 +1,4 @@
-"""span_is_error: OTLP status first, then HTTP status by span kind; legacy HTTP codes as on main."""
+"""span_is_error: OTLP status first, then HTTP status by span kind; legacy HTTP codes >= 400 fail."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def test_span_is_error(span, expected):
 @pytest.mark.parametrize(("http_code", "expected"), [
     (200, False), (302, False), (400, True), (404, True), (500, True), (503, True),
 ])
-def test_legacy_flat_spans_keep_mains_rule(http_code, expected):
+def test_legacy_flat_spans_count_400_and_up_as_errors(http_code, expected):
     """Flat spans (demo seed, /api/ingest/spans) put the HTTP code in status_code; >= 400 stays an error."""
     span = {
         "service_name": "payment-service",

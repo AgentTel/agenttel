@@ -17,9 +17,9 @@ const DAY = 24 * HOUR
  */
 export const NBSP = '\u00a0'
 /**
- * A number and its unit as main's formatters write them, kept together where the panel puts them in its words:
+ * A number and its unit as the shared formatters write them, kept together where the panel puts them in its words:
  * formatMs's "1.2 s" and "<0.01 ms", thresholdText's "800 ms". Words without a number ("the threshold") stay as
- * they are, and main's formatters and pages are unchanged.
+ * they are, and the shared formatters and other pages are unchanged.
  */
 export const withUnit = (text: string) => text.replace(/(\d) (?=[^\d\s])/g, `$1${NBSP}`)
 /** A date in the drill's words, as dayjs formats it: "12 Nov", kept together. */

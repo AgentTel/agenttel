@@ -501,7 +501,7 @@ async def test_a_target_a_person_set_on_a_models_card_is_kept(
     stored = await _card()
     assert stored.rechecked_at is not None
     assert (stored.proposed_target, stored.previous_target, stored.target_edited) == (0.997, None, True)
-    assert stored.reasoning == MODEL_SAID  # as on main: a person's target gets no note of what it leaves
+    assert stored.reasoning == MODEL_SAID  # a person's target gets no note of what it leaves
 
 
 async def test_a_models_latency_threshold_stands_until_the_agents_own_moves(

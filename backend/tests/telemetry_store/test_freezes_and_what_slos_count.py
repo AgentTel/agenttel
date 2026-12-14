@@ -430,7 +430,7 @@ async def _items_starts_serving_and_pay_recovers(client: AsyncClient, run) -> No
 
 async def test_an_slo_with_no_data_when_it_froze_that_starts_serving_leaves_the_lift_to_the_agent(on, client: AsyncClient, run):
     """GET /v2/items set no zone when it froze, and starting to serve only adds a budget to the least one
-    left: nothing the freeze rested on changed, so it lifts by itself, as on main."""
+    left: nothing the freeze rested on changed, so it lifts by itself."""
     pay, items = await _red_on_pay_with_a_quiet_route(client, run)
     [request] = await _requests("pending")
     assert request.params["sli_sets"] == {pay.id: "served"}
@@ -504,7 +504,7 @@ async def test_a_retired_route_still_calling_out_asks_and_names_it(on, client: A
 async def _frozen_while_pay_served(client: AsyncClient, *, calls_out: bool) -> tuple[SloDefinition, SloDefinition]:
     """POST /pay served 100 requests 30 hours ago, 20 of them failed, outside its 1-day window; GET /status
     served 500 good ones. A freeze recorded as raised while both served. With ``calls_out``, 40 failed
-    calls out under POST /pay's name 5 minutes ago: over every span, as on main, it reads 40 and 40 bad."""
+    calls out under POST /pay's name 5 minutes ago: counted over every span, it reads 40 and 40 bad."""
     await _past_warm_up()
     await _send(client, _ago(hours=30), good=100, errors=20)
     if calls_out:
@@ -524,8 +524,8 @@ async def _frozen_while_pay_served(client: AsyncClient, *, calls_out: bool) -> t
 
 async def test_a_red_operation_that_stops_serving_while_its_calls_go_on_asks_a_person(on, client: AsyncClient, run):
     """POST /pay's SLO counts what it serves, none of it in its window: No data, stopped_serving, out of the
-    zone, and the service reads healthy on GET /status alone. Its failed calls go on, which main counts, so
-    there the freeze holds; here the lift goes to a person, saying why."""
+    zone, and the service reads healthy on GET /status alone. Its failed calls go on, and counted over
+    every span they would hold the freeze, so the lift goes to a person, saying why."""
     pay, status = await _frozen_while_pay_served(client, calls_out=True)
 
     for _ in range(3):
@@ -546,7 +546,7 @@ async def test_a_red_operation_that_stops_serving_while_its_calls_go_on_asks_a_p
 
 async def test_a_red_operation_with_no_spans_in_its_window_drops_out_as_before(on, client: AsyncClient, run):
     """No calls out either: POST /pay has no spans in its window, so it reads No data (no_requests) over every
-    span too, and the freeze lifts by itself on GET /status, as on main."""
+    span too, and the freeze lifts by itself on GET /status."""
     pay, _ = await _frozen_while_pay_served(client, calls_out=False)
 
     for _ in range(3):

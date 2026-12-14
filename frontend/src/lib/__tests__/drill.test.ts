@@ -735,7 +735,7 @@ describe('the panel’s words', () => {
     // Words with no number, and the dash for no value, are left as they are
     expect(withUnit(thresholdText({ threshold_ms: null }))).toBe('the threshold')
     expect(withUnit(formatMs(null))).toBe('—')
-    // Main's own formatters, for its other pages, are unchanged
+    // The shared formatters, for the other pages, are unchanged
     expect([formatMs(1200), thresholdText({ threshold_ms: 800 })]).toEqual(['1.2 s', '800 ms'])
     // As the panel's sentences, cells and bands put them: only a number and its unit are held together
     const slow = badWords(true, withUnit(thresholdText({ threshold_ms: 800 })))

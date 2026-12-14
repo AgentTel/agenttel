@@ -119,7 +119,7 @@ def _proposals(metrics: dict) -> list[dict]:
 
 
 def test_sdk_only_proposals_are_unchanged():
-    """The overlay is a no-op without server data, so heuristics see exactly main's input."""
+    """The overlay is a no-op without server data, so heuristics see the input they get without it."""
     assert _proposals(with_server_values(SDK_METRICS)) == _proposals(SDK_METRICS)
 
 

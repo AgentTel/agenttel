@@ -761,7 +761,7 @@ async def test_another_tenant_cant_edit_a_channel(client):
 
 
 # ---------------------------------------------------------------------------
-# Every attack from the review: no response shows any part
+# Every attack below: no response shows any part
 # of a stored secret, and the stored config is what the edit says, or unchanged
 # ---------------------------------------------------------------------------
 
@@ -842,7 +842,7 @@ ATTACKS = [
 
 @pytest.mark.parametrize(("stored", "sent", "outcome", "as_is"), ATTACKS)
 @pytest.mark.parametrize("api", CHANNEL_APIS)
-async def test_an_attack_from_the_review_shows_no_secret(client, api, stored, sent, outcome, as_is):
+async def test_an_attack_shows_no_secret(client, api, stored, sent, outcome, as_is):
     status, expected = outcome
     if as_is:
         created = await _create(client, api, {"url": RECV_URL})
@@ -868,7 +868,7 @@ async def test_an_attack_from_the_review_shows_no_secret(client, api, stored, se
     assert await _stored_config(api, channel_id) == (before if expected is UNCHANGED else expected)
 
 
-async def test_masking_misses_from_the_review_are_masked(client):
+async def test_secrets_under_other_key_names_and_shapes_are_masked(client):
     config = {
         "auth": "Bearer sk_live_fake_AAAAAAA1111", "smtp_passwd": "hunter2hunter2X", "pwd": "pw_BBBBBBBBBB22",
         "cookie": "session=CCCCCCCCCC33", "password": 98765432101234, "token": {"value": "sk_live_fake_DDD44"},
@@ -888,7 +888,7 @@ async def test_masking_misses_from_the_review_are_masked(client):
 
 
 async def test_a_new_url_cant_take_the_stored_header_to_the_test(client):
-    """The review's exfiltration: PATCH the url alone, then press Test."""
+    """An exfiltration: PATCH the url alone, then press Test."""
     created = await _create(client, "/api/notifications/channels", SAVED_MAP)
     channel_id = created.json()["data"]["id"]
 
@@ -1056,12 +1056,12 @@ async def test_a_misspelt_webhook_url_is_fixed_by_sending_the_full_url(client, a
 
 
 # ---------------------------------------------------------------------------
-# Review round 3: destinations are what the dispatcher reads, a kept secret
+# Destinations are what the dispatcher reads, a kept secret
 # stays masked, an out-of-date mask is never saved, and the Test names only
 # what config_display shows
 # ---------------------------------------------------------------------------
 
-# Made-up secrets for this round's shapes: no 5-character run turns up by chance.
+# Made-up secrets for the shapes below: no 5-character run turns up by chance.
 URL_SECRET = "https://hooks.slack.com/services/T0AAAA/B0BBBB/fakeGt2Aq6Zm9Wk3bYc2"  # shown "hooks.slack.com/…bYc2"
 VAULT_SECRET = "https://vault.example.com/v1/hmac/Gm4Rt8Wq2Zp6Xk9Lc3d7"  # shown "example.com/…c3d7"
 PLAIN_SECRET = "fakeGt2Aq6Zm9Wk3bYc2"  # shown "…bYc2"
@@ -1120,7 +1120,7 @@ async def test_a_signing_secret_that_is_a_url_doesnt_follow_a_new_webhook_url(cl
 
 
 async def test_a_refused_new_slack_webhook_sends_nothing_to_it(client):
-    """The review's exfiltration: PATCH webhook_url, then press Test."""
+    """An exfiltration: PATCH webhook_url, then press Test."""
     channel_id = await _channel(client, CHANNEL_APIS[0], "slack", {"webhook_url": SLACK_URL, "channel": URL_SECRET})
 
     moved = await client.patch(f"/api/notifications/channels/{channel_id}", json={"config": {"webhook_url": NEW_URL}})
@@ -1448,7 +1448,7 @@ def test_an_email_channel_without_a_mail_server_sends_to_localhost():
 
 
 # ---------------------------------------------------------------------------
-# Review round 4: no header picks where a webhook lands, a mask never holds
+# No header picks where a webhook lands, a mask never holds
 # whitespace, a key is shown only as a plain field name, a config has a size
 # limit, a kept secret is shown as the mask sent back, email's default mail
 # server counts, and each tenant sees only its own channels
@@ -1490,7 +1490,7 @@ def test_a_header_that_picks_where_the_request_lands_is_refused(headers, field, 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 async def test_a_host_header_cant_be_saved_on_create_or_beside_a_kept_secret(client, api):
-    """The review's attack: send the Authorization mask back and add Host, to reach another site on the same ingress."""
+    """An attack: send the Authorization mask back and add Host, to reach another site on the same ingress."""
     created = await _create(client, api, {"url": RECV_URL, "headers": {"Authorization": LIVE_KEY, "Host": "a.example"}})
     _invalid(created, "invalid_headers", "headers.Host", HOST_REFUSED)
 
@@ -1565,7 +1565,7 @@ def test_text_with_an_ellipsis_in_it_is_no_mask(value):
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 async def test_a_mask_with_trailing_whitespace_from_before_another_edit_is_refused(client, api):
-    """The review's stale form: the token was pasted with a trailing space, then rotated."""
+    """A stale form: the token was pasted with a trailing space, then rotated."""
     channel_id = await _channel(client, api, "webhook", {
         "url": RECV_URL, "headers": {"Authorization": "Bearer sk_live_fake_AAAAAAA1111 "},
     })
@@ -1735,7 +1735,7 @@ async def test_a_config_over_the_limit_is_a_422_on_create_and_edit(client, api):
 
 
 def _attack_keys(count: int) -> tuple[dict, dict]:
-    """The review's timing attack: ``count`` typed keys, ``count`` kept secrets, and a new url."""
+    """A timing attack: ``count`` typed keys, ``count`` kept secrets, and a new url."""
     stored = {
         **{f"c{i:07d}": "old" for i in range(count)},
         **{f"a{i:07d}": f"secretvalue{i:010d}" for i in range(count)},
@@ -1887,7 +1887,7 @@ async def test_another_tenant_cant_list_get_edit_delete_or_test_a_channel(client
 
 
 # ---------------------------------------------------------------------------
-# Round 4: TLS turned off, hosts that aren't hosts, masks with something
+# TLS turned off, hosts that aren't hosts, masks with something
 # before them, the last Test, and a Slack channel's url
 # ---------------------------------------------------------------------------
 
@@ -1910,7 +1910,7 @@ TYPED_AGAIN = "typed-again-Xy7Lm2Qw"
     pytest.param({}, False, id="the default to false"),
 ])
 def test_turning_tls_off_with_a_kept_password_is_a_new_destination(partial, stored_tls, sent_tls):
-    """The review's downgrade: the SMTP login would go in clear to the same server."""
+    """A downgrade: the SMTP login would go in clear to the same server."""
     stored = {**EMAIL, **stored_tls}
     edits = [{**mask_config(stored, "email"), "use_tls": sent_tls}]  # the password sent back masked
     if partial:
@@ -2088,7 +2088,7 @@ def test_a_name_ending_in_an_ellipsis_is_saved_where_it_is_shown_in_clear():
 
 @pytest.mark.parametrize("partial", [True, False])
 def test_a_mask_with_a_word_before_it_never_replaces_the_secret(partial):
-    """The review's case (c): the shown mask with "Bearer " put back in front."""
+    """The shown mask with "Bearer " put back in front."""
     stored = {"url": RECV_URL, "headers": {"Authorization": LIVE_KEY}}
 
     with pytest.raises(MaskedSecretError) as refused:
@@ -2112,7 +2112,7 @@ def test_text_ending_in_a_mask_saved_before_is_kept_only_where_it_is():
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 async def test_a_slack_mask_with_its_scheme_put_back_is_refused(client, api):
-    """The review's case (a): the person adds the "missing" https:// to the shown webhook."""
+    """The person adds the "missing" https:// to the shown webhook."""
     channel_id = await _channel(client, api, "slack", {"webhook_url": SLACK_URL, "channel_name": "#a"})
 
     edited = await _edit(client, api, channel_id, {"webhook_url": "https://hooks.slack.com/…a1b2"})
@@ -2126,7 +2126,7 @@ async def test_a_slack_mask_with_its_scheme_put_back_is_refused(client, api):
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 @pytest.mark.parametrize(("channel_type", "config", "field"), [
     pytest.param("webhook", {"url": "https://example.com/in", "headers": {"Authorization": "Bearer …a1b2"}},
-                 "headers.Authorization", id="the review's case (b)"),
+                 "headers.Authorization", id="a header mask with a word before it"),
     pytest.param("slack", {"webhook_url": "https://hooks.slack.com/…a1b2", "channel_name": "#a"}, "webhook_url",
                  id="a slack mask with its scheme"),
     pytest.param("webhook", {"url": "https://example.com/…a1b2"}, "url", id="a url mask with its scheme"),

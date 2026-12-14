@@ -3026,7 +3026,7 @@ ENTRY_TABLE = {
         ],
         OP, 100.0, 5.0, 0.0,  # 5% bad is the whole budget; the failed work inside requests isn't counted
     ),
-    # Review's cases: one stray parentless INTERNAL span under the name of work done inside requests.
+    # One stray parentless INTERNAL span under the name of work done inside requests.
     "one parentless inner span doesn't take a person's SLO off its inner work": (
         lambda at: [
             _child("svc", "validate", at, 340.0, kind="INTERNAL"),
