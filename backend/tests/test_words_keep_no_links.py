@@ -359,7 +359,9 @@ async def test_a_tool_callers_reason_reaches_the_why_with_no_image(memory_teleme
 async def test_a_telemetry_name_a_template_quotes_reaches_the_why_with_no_image(isolated_test_tenant):
     operation = f"GET /x {BEACON}"
     assert len(operation) <= NAME_LIMIT  # it fits the cut: only the Why can drop the image
-    why = LIFT_ASK_STOPPED.format(left="35.0", operation=operation, service="checkout")
+    why = LIFT_ASK_STOPPED.format(
+        left="35.0", measured=" (measured over 1.1 of 30 days)", operation=operation, service="checkout",
+    )
 
     request = await approval_workflow.create_request(
         agent_id="error-budget-agent", action_id=str(uuid.uuid4()), action_type="lift_deployment_freeze",
