@@ -969,3 +969,36 @@ describe('ChartCard with its read: figures held (holdFigures)', () => {
     expect(theChart()).toBeNull()
   })
 })
+
+// With the app's own retries (three more tries, a second or more apart, each after the client's own two), a refresh's
+// read can take a minute to give up. The figures it held stop being current at its first failed try: the failed state
+// shows then, while the read tries again, and a try that succeeds brings the chart back
+describe('ChartCard with its read: a refresh failing, with the app’s own retries', () => {
+  it('the figures in, a refresh’s first try failing: the failed state at once, as the read tries again; the try that succeeds brings the chart back', async () => {
+    const { answer, refresh, fn, drawn, failed, placeholder, theChart } = readTheAppsWay()
+    await answer('in')
+    await waitFor(() => expect(theChart()).toHaveTextContent('figures'))
+    await refresh()
+    await answer('fails')
+    // Still trying: the read hasn't given up, and the old line is gone already
+    await waitFor(() => expect(failed()).toBeInTheDocument())
+    expect(drawn()).toEqual({ fetching: true, failures: 1 })
+    expect(theChart()).toBeNull()
+    expect(placeholder()).toBeNull()
+    // The next try, a second later, succeeds
+    await answer('in', 'new figures')
+    expect(fn).toHaveBeenCalledTimes(3)
+    await waitFor(() => expect(theChart()).toHaveTextContent('new figures'))
+    expect(failed()).toBeNull()
+  })
+
+  it('a first load whose first try fails keeps its placeholder while the read tries again', async () => {
+    const { answer, drawn, failed, placeholder, theChart } = readTheAppsWay()
+    await answer('fails')
+    await waitFor(() => expect(drawn()?.failures).toBe(1))
+    expect(placeholder()).not.toBeNull()
+    expect(failed()).toBeNull()
+    await answer('in')
+    await waitFor(() => expect(theChart()).toHaveTextContent('figures'))
+  })
+})

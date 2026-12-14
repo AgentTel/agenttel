@@ -44,13 +44,15 @@ export interface ChartRead {
 /**
  * The parts of a chart's read (a TanStack query's result) that decide what its card shows. errorUpdatedAt says which
  * failure the query last had: kept as a read on the same query starts again, never on another query's (another range).
- * isFetching: a read on its way, figures held or not (isLoading where it isn't given).
+ * isFetching: a read on its way, figures held or not (isLoading where it isn't given). failureReason: why the read's
+ * last try failed, while the read is still trying again (TanStack's retries), until it gives up (error) or succeeds.
  */
 export interface ChartQuery {
   data: unknown
   error: Error | null
   isLoading: boolean
   isFetching?: boolean
+  failureReason?: Error | null
   errorUpdatedAt?: number
   refetch: () => unknown
 }
@@ -69,16 +71,20 @@ export interface ChartReadOptions {
  * loading every 30 s, and nothing it held moves: if such a refresh fails again, nothing changes on screen and focus
  * stays where it is; if it succeeds, the chart takes Try again's place, and its focus, in place (ChartCard). A read
  * with no figures yet for the query in hand (the page's first, or another range's) is a first load. A refresh with
- * figures drawn keeps drawing them until it's done. With holdFigures (a drill-down open on the chart, its figures
- * frozen), the figures drawn stay, a read that fails or not, until it's let go.
+ * figures drawn keeps drawing them until its first try fails: the failed state shows then, as the read tries again,
+ * since a read the app retries can take a minute to give up; a try that succeeds brings the chart back. A first load
+ * keeps its placeholder until the read is done. With holdFigures (a drill-down open on the chart, its figures frozen),
+ * the figures drawn stay, a read that fails or not, until it's let go.
  */
 export function useChartRead(read: ChartQuery, { holdFigures = false }: ChartReadOptions = {}): ChartRead {
   // The person's own Try again, from its press until the read it asked for is done
   const [asked, setAsked] = useState(false)
   // The failed state on screen: its error, and which failure of the query that was
   const [failed, setFailed] = useState<{ error: Error; at: number | undefined } | null>(null)
-  // TanStack keeps the error of a failed refresh beside the figures held, through the reads after it, until one succeeds
-  const error = read.data !== undefined && holdFigures ? null : read.error
+  // TanStack keeps the error of a failed refresh beside the figures held, through the reads after it, until one succeeds;
+  // while a refresh with figures held tries again, its failed try says so
+  const held = read.data !== undefined
+  const error = held && holdFigures ? null : (read.error ?? (held ? (read.failureReason ?? null) : null))
   const fetching = read.isFetching ?? read.isLoading
   // A failure not on screen yet: another one (errorUpdatedAt), or another message
   if (error != null && (failed == null || failed.at !== read.errorUpdatedAt || failed.error.message !== error.message)) {

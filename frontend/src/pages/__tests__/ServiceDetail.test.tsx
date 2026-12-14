@@ -186,8 +186,9 @@ const rowsOf = (list: HTMLElement) => within(list).getAllByRole('listitem').map(
 const activity = () => screen.getByRole('heading', { name: 'What the agents did here' }).closest('.rounded-token') as HTMLElement
 const saidIn = () => within(activity()).getByRole('status')
 
-function renderAt(url = '/services/checkout') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+/** The page at `url`. Its reads aren't tried again unless `appRetries`, which leaves TanStack's own retries on, as the app does. */
+function renderAt(url = '/services/checkout', { appRetries = false }: { appRetries?: boolean } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: appRetries ? {} : { retry: false } } })
   const page = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>
@@ -1232,6 +1233,31 @@ describe('Service page charts, a read that fails', () => {
     await answer(Object.fromEntries(READS[title].map(m => [m, 'in'])))
     expect(failed(title)).toBeNull()
     expect(chart(title)).toHaveFocus()
+  })
+
+  // With the app's own retries a refresh's read can take a minute to give up: the card says so at the read's first
+  // failed try, as it tries again, and the try that succeeds brings the chart back
+  it.each([
+    ['Requests', 'throughput_rpm'],
+    ['Errors', 'error_rate'],
+    ['Latency', 'latency_p99_ms'],
+  ] as const)('%s, with the app’s own retries: a refresh whose first try of %s fails shows the failed state while it tries again; the try that succeeds brings the chart back', async (title, metric) => {
+    const { client } = renderAt('/services/checkout', { appRetries: true })
+    await answer(all('in'))
+    for (const t of TITLES) expect(chart(t)).toBeInTheDocument()
+    await refresh(client)
+    await answer(all('in', { [metric]: 'fails' }))
+    // The read of that metric still trying: its card's old line gone, the failed state in its place
+    expect(client.isFetching({ queryKey: ['metrics', 'range', 'checkout', '', metric] })).toBe(1)
+    expect(failed(title)).toBeInTheDocument()
+    expect(chart(title)).toBeNull()
+    expect(placeholder(title)).toBeNull()
+    for (const t of TITLES.filter(t => t !== title)) expect(chart(t)).toBeInTheDocument()
+    // Its next try, a second later, succeeds
+    await waitFor(() => expect(wire[metric]?.length).toBeGreaterThan(0), { timeout: 3000 })
+    await answer({ [metric]: 'in' })
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toBeInTheDocument()
   })
 
   it('another range after a failure is a first load: each card shows its placeholder, then its figures', async () => {
