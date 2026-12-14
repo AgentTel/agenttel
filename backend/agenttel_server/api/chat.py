@@ -11,12 +11,13 @@ from built-in rules, read from what the pages read for the same thing:
       waiting          "Any pending approvals?"    every decision waiting, counted as the Report counts it
       connect an app   "How do I connect my own app?"
       deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for the services named;
-                       "Is it safe to deploy?"            naming none, each service's own answer, one line each
+                       "Is it safe to deploy?"            naming none, with no key, each service's own answer,
+                                                          one line each
       anything else    what the rules answer, and where to add a key; with no telemetry yet, how to send some
 
 With a key set, a model call that failed, or one refused while the killswitch pauses calls after a failure,
 puts why first, in the words Settings → LLM has for it: "The LLM didn't answer: Timed out." Anything else
-then says where to test the key.
+then says where to test the key, as does a deploy question naming no service while the tenant has SLOs.
 """
 
 from __future__ import annotations
@@ -469,19 +470,17 @@ def _asks_to_deploy(words: Sequence[str]) -> bool:
 async def _rules_answer(message: str, context: Mapping[str, object], *, why: str | None = None) -> str:
     """The answer without the model. ``why``: with a key set, why the model didn't answer, said first; None
     with no key. ``context`` empty: no telemetry yet."""
-    answer = await _kind_answer(message)
+    answer = await _kind_answer(message, every_service=why is None)
     if answer is None:
         if context and why is None:
             return BUILT_IN_RULES
         answer = RULES_WITH_A_KEY if context else NO_TELEMETRY
-    if not why:
-        return answer
-    # A list starts on a line of its own
-    return f"{why}\n{answer}" if answer.startswith(LIST_ITEM) else f"{why} {answer}"
+    return f"{why} {answer}" if why else answer
 
 
-async def _kind_answer(message: str) -> str | None:
-    """The sentence for the kind of question ``message`` is; None for anything else."""
+async def _kind_answer(message: str, *, every_service: bool = True) -> str | None:
+    """The sentence for the kind of question ``message`` is; None for anything else. ``every_service``: a deploy
+    question naming no service gets each service's own answer (_deploy)."""
     kind = question_kind(message)
     if kind == NEEDS_YOU:
         return await _needs_you()
@@ -492,7 +491,7 @@ async def _kind_answer(message: str) -> str | None:
     if kind == CONNECT:
         return CONNECT_APP
     if kind == DEPLOY:
-        return await _deploy(message)
+        return await _deploy(message, every_service=every_service)
     return None
 
 
@@ -667,13 +666,17 @@ def _named_services(message: str, services: Iterable[str]) -> list[str]:
 _ZONE_RANK = {"green": 0, "yellow": 1, "orange": 2, "red": 3}
 
 
-async def _deploy(message: str) -> str:
-    """The Error Budget agent's answer to deploying the services the question names (_deploy_answer). A
-    question naming none of the tenant's services gets each service's own answer, one line each: every
-    service with an SLO, and any frozen one, each line the answer to a question naming only that service
-    (_every_service). With neither, no budgets yet."""
+async def _deploy(message: str, *, every_service: bool = True) -> str | None:
+    """The Error Budget agent's answer to deploying the services the question names (_deploy_answer). With no
+    key (``every_service``), a question naming none of the tenant's services gets each service's own answer,
+    one line each: every service with an SLO, and any frozen one, each line the answer to a question naming
+    only that service (_every_service); with neither, no budgets yet. With a key set, after a failed call, such
+    a question gets None while the tenant has SLOs, so the rules' reply with a key, and otherwise no budgets
+    yet."""
     slos = await storage.list_slos()
     named = _named_services(message, [s.name for s in await storage.list_services()])
+    if not named and not every_service:
+        return None if slos else NO_BUDGETS
     frozen = {f.service_name for f in await storage.list_active_deploy_freezes()}
     if not named and not slos and not frozen:
         return NO_BUDGETS

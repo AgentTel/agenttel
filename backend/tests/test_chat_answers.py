@@ -10,7 +10,8 @@
       anything else    with no key                                                 "Without an LLM key I ..."
 
 With a key whose model call failed, each starts with "The LLM didn't answer: <reason>.", the reason in the
-LLM settings' words, and anything else says what the rules answer and where to test the key.
+LLM settings' words, and anything else says what the rules answer and where to test the key. Only with no key
+does a deploy question naming no service get each service's own answer.
 
 It used to send back the whole context for every question: up to 250 lines, enums by name.
 """
@@ -1037,16 +1038,23 @@ async def test_with_a_key_a_deploy_question_naming_no_service_gets_the_models_an
     assert sent == [chat_module._model_message("Is it safe to deploy?", context)]
 
 
-async def test_a_failed_call_on_a_deploy_question_naming_no_service_says_why_then_each_line(key_set, monkeypatch, all_agents):
-    """As for a question naming a service, the reason comes first; the lines start on a line of their own."""
+async def test_after_a_failed_call_a_deploy_question_naming_no_service_keeps_its_reply(key_set, monkeypatch, all_agents):
+    """With a key set, the reply after a failed call is the one it was: each service's own answer is for no key.
+    A question naming a service still gets its answer after the reason."""
     monkeypatch.setattr(chat_module, "get_provider", lambda: _failing(TimeoutError()))
+    why = "The LLM didn't answer: Timed out."
+
+    # No SLO yet, even with a service frozen: no budgets yet
+    assert await key_set("Is it safe to deploy?") == f"{why} {NO_BUDGETS}"
+    await storage.save_service(Service(name="payments", tier="standard"))
+    await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
+    assert await key_set("Is it safe to deploy?") == f"{why} {NO_BUDGETS}"
+
     await _budget("checkout", 0.05)
     await _budget("storefront", 0.9)
-
-    assert await key_set("Is it safe to deploy checkout?") == "The LLM didn't answer: Timed out. Hold deploys to checkout"
-    assert await key_set("Is it safe to deploy?") == (
-        "The LLM didn't answer: Timed out.\n" + _lines("Hold deploys to checkout", "Safe to deploy storefront")
-    )
+    assert await key_set("Is it safe to deploy checkout?") == f"{why} Hold deploys to checkout"
+    assert await key_set("Is it safe to deploy?") == f"{why} {RULES_WITH_A_KEY}"
+    assert await key_set("Is it safe to deploy inventory?") == f"{why} {RULES_WITH_A_KEY}"
 
 
 # --- another tenant's data never reaches the answers ---------------------------------------------
