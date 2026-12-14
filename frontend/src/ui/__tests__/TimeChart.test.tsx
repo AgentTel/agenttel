@@ -1352,10 +1352,14 @@ describe('deploy labels', () => {
     })
   })
 
-  describe('the target’s label beside a line’s end figure', () => {
-    // The Error budget chart, 600 px by 190: its plot about 532 px across and 152 px down, 0 to 100% left, "At risk
-    // under 20%" on its line, the budget's figure at the line's end
-    const budget = (left: number, layout: Parameters<typeof buildTimeChartOption>[2] = { widthPx: 600, heightPx: 190 }): any =>
+  describe('a line’s end figure beside the target’s line', () => {
+    // The Error budget chart, 600 px by 190: its plot about 532 px across and 152 px down, 0 to 100% left, "At risk at
+    // 20% or less" on its line, the budget's figure at the line's end. A per cent of budget is 1.52 px down the plot
+    const budget = (
+      left: number,
+      layout: Parameters<typeof buildTimeChartOption>[2] = { widthPx: 600, heightPx: 190 },
+      { target = 0.2, days = 30 }: { target?: number; days?: number } = {},
+    ): any =>
       buildTimeChartOption(
         {
           readings: true,
@@ -1366,11 +1370,11 @@ describe('deploy labels', () => {
           series: [
             {
               name: 'Budget left',
-              points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), i < 26 ? 0.6 : left]),
+              points: Array.from({ length: days }, (_, i): ChartPoint => [day(i), i < Math.min(26, days - 1) ? 0.6 : left]),
               endLabel: `${(left * 100).toFixed(1)}%`,
             },
           ],
-          target: { value: 0.2, label: 'At risk under 20%' },
+          target: { value: target, label: `At risk at ${Math.round(target * 100)}% or less` },
           yMin: 0,
           yMax: 1,
           yInterval: 0.25,
@@ -1378,6 +1382,9 @@ describe('deploy labels', () => {
         PALETTE,
         layout,
       )
+    const figure = (option: any) => option.series[0].endLabel
+    const ABOVE = { align: 'right', verticalAlign: 'bottom', distance: 8, offset: [0, -4] }
+    const UNDER = { align: 'right', verticalAlign: 'top', distance: 8, offset: [0, 4] }
     /** The label's box; its words go where it goes. */
     const targetLabel = (option: any) => {
       const box = option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
@@ -1387,30 +1394,45 @@ describe('deploy labels', () => {
       return box
     }
 
-    it('draws the end figure right-aligned 8 px past the line’s last point, 4 px above it, as the target’s label allows for', () => {
-      expect(budget(0.6).series[0].endLabel).toMatchObject({ align: 'right', verticalAlign: 'bottom', distance: 8, offset: [0, -4], fontSize: 11, fontWeight: 600 })
+    it('draws the end figure right-aligned 8 px past the line’s last point, 4 px above it, with no halo', () => {
+      expect(figure(budget(0.6))).toMatchObject({ ...ABOVE, fontSize: 11, fontWeight: 600 })
+      expect(figure(budget(0.6)).textBorderWidth).toBeUndefined()
     })
 
-    it('stays above its line, 5 px from the plot’s right end, where the figure is clear of it', () => {
-      // Far above the line, and well under it: "5.0%" sits on its point, 23 px under the line
-      for (const left of [0.6, 0.05]) expect(targetLabel(budget(left)), String(left)).toMatchObject({ position: 'insideEndTop', distance: [5, 5] })
+    it('stays above the line’s end where the target’s line is clear of its words', () => {
+      // Above the line; just under it, the line under the words' 4 px; well under it; and the line just over their 17 px
+      for (const left of [0.6, 0.21, 0.2, 0.19, 0.186, 0.175, 0.087, 0.05]) {
+        expect(figure(budget(left)), String(left)).toMatchObject(ABOVE)
+        expect(figure(budget(left)).textBorderWidth, String(left)).toBeUndefined()
+      }
     })
 
-    it('goes under its line where the figure, just above or just under the line, would meet it above', () => {
-      for (const left of [0.21, 0.2, 0.19]) expect(targetLabel(budget(left)), String(left)).toMatchObject({ position: 'insideEndBottom', distance: [5, 5] })
+    it('goes under the line’s end where the target’s line, above the end, would run through its words', () => {
+      // At 13% the line is 11 px above the end, across the words' 4 to 17 px above it; at 17.3% 4.1 px
+      for (const left of [0.173, 0.15, 0.13, 0.12]) {
+        expect(figure(budget(left)), String(left)).toMatchObject(UNDER)
+        expect(figure(budget(left)).textBorderWidth, String(left)).toBeUndefined()
+      }
+      // On a 25% line, the same 4 to 17 px
+      expect(figure(budget(0.18, undefined, { target: 0.25 }))).toMatchObject(UNDER)
+      expect(figure(budget(0.23, undefined, { target: 0.25 }))).toMatchObject(ABOVE)
     })
 
-    it('where the figure would meet it on both sides of its line, stays above it and moves along it, left of the figure', () => {
-      // "13.0%", 11 px under the line, reaches above and below it; 33 px wide, ending 8 px past the plot's right end
-      const label = targetLabel(budget(0.13))
-      expect(label.position).toBe('insideEndTop')
-      // Ends 2 px clear of where the figure starts: 532 + 8 - 33 - 2 from the plot's left end
-      expect(label.distance).toEqual([27, 5])
+    it('stays above with the target’s words’ halo where there’s no room under the end inside the plot', () => {
+      // At 11% the end is 16.7 px above the plot's bottom: the words under it need 17
+      for (const left of [0.11, 0.1, 0.09]) {
+        expect(figure(budget(left)), String(left)).toMatchObject({ ...ABOVE, textBorderColor: PALETTE.surface, textBorderWidth: 5 })
+      }
     })
 
-    it('stays where it was where the chart’s width isn’t known yet, or the y axis has no set ends to measure by', () => {
-      expect(targetLabel(budget(0.13, { heightPx: 190 })).position).toBe('insideEndTop')
-      expect(targetLabel(budget(0.13, { heightPx: 190 })).distance).toEqual([5, 5])
+    it('the target’s words keep their place at their line’s start, above it, wherever the figure goes', () => {
+      for (const left of [0.21, 0.186, 0.13, 0.1]) {
+        expect(targetLabel(budget(left)), String(left)).toMatchObject({ position: 'insideStartTop', distance: [5, 5] })
+      }
+    })
+
+    it('stays above where the chart’s height isn’t known yet, or the y axis has no set ends to measure by', () => {
+      expect(figure(budget(0.13, { widthPx: 600 }))).toMatchObject(ABOVE)
       const free = buildTimeChartOption(
         {
           readings: true,
@@ -1418,13 +1440,35 @@ describe('deploy labels', () => {
           to: day(29),
           bucketMs: DAY,
           now: day(1000),
-          series: [{ name: 'Budget left', points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), 0.21]), endLabel: '21.0%' }],
-          target: { value: 0.2, label: 'At risk under 20%' },
+          series: [{ name: 'Budget left', points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), 0.13]), endLabel: '13.0%' }],
+          target: { value: 0.2, label: 'At risk at 20% or less' },
         },
         PALETTE,
         { widthPx: 600, heightPx: 190 },
       )
-      expect(targetLabel(free)).toMatchObject({ position: 'insideEndTop', distance: [5, 5] })
+      expect(figure(free)).toMatchObject(ABOVE)
+    })
+
+    describe('a figure near the target’s words', () => {
+      // A line that ends 2 days in, its figure ending 8 px past that: 2 / 29 of 532 px, 44.7 px from the plot's left end
+      const early = (left: number, target = 0.2) => budget(left, undefined, { target, days: 3 })
+
+      it('the target’s words go to the other side of their line where the figure would meet them', () => {
+        // "21.0%", above its end 1.5 px above the line, reaches down past the words' 5 px above it
+        expect(targetLabel(early(0.21))).toMatchObject({ position: 'insideStartBottom', distance: [5, 5] })
+        expect(targetLabel(early(0.6))).toMatchObject({ position: 'insideStartTop', distance: [5, 5] })
+      })
+
+      it('where the figure stays above with its halo across the line, they keep their side and move along it, clear of the figure', () => {
+        // "10.0%", 10.6 px under a 17% line, has no room under its end: it reaches both sides of the line
+        const option = early(0.1, 0.17)
+        expect(figure(option)).toMatchObject({ ...ABOVE, textBorderWidth: 5 })
+        const label = targetLabel(option)
+        expect(label.position).toBe('insideStartTop')
+        // Starts 2 px clear of where the figure ends
+        expect(label.distance[0]).toBeCloseTo((2 / 29) * 532 + 8 + 2, 5)
+        expect(label.distance[1]).toBe(5)
+      })
     })
   })
 

@@ -1,6 +1,7 @@
 // Where ECharts draws every label's words, from the chart's option: drawn to an SVG string with its server-side
 // renderer, as jsdom has no canvas, and measured the way ECharts measured them to lay them out: each line of words with
-// the room ECharts gives it above and below the letters. No two may meet.
+// the room ECharts gives it above and below the letters. No two may meet, and no line may run through a line's end
+// figure, but one drawn before it where its words are stroked round with a halo, which hides the line under them.
 import { describe, expect, it } from 'vitest'
 import { SVGRenderer } from 'echarts/renderers'
 import { echarts } from '@/lib/echarts-setup'
@@ -38,12 +39,28 @@ interface Words {
   right: number
   top: number
   bottom: number
+  /** Where it comes in drawing order, among the words and the lines. */
+  order: number
+  /** Stroked round in the plot's background colour before it's filled. */
+  halo: boolean
 }
+
+/** A straight piece of a drawn line, in the chart's pixels. */
+interface Piece {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  order: number
+}
+
+/** The words and the lines, in the order they're drawn. */
+const drawnOf = (svg: string) => [...new DOMParser().parseFromString(svg, 'image/svg+xml').querySelectorAll('text, path')]
 
 /** Each label's words as drawn, in the chart's pixels. */
 function wordsOf(svg: string): Words[] {
-  const all = [...new DOMParser().parseFromString(svg, 'image/svg+xml').querySelectorAll('text')]
-  return all.flatMap(e => {
+  return drawnOf(svg).flatMap((e, order) => {
+    if (e.tagName !== 'text') return []
     const fill = e.getAttribute('fill')
     if (fill == null || fill === 'none' || fill === 'transparent' || Number(e.getAttribute('fill-opacity') ?? 1) === 0) return []
     const transform = e.getAttribute('transform') ?? ''
@@ -57,8 +74,61 @@ function wordsOf(svg: string): Words[] {
     const y = Number(e.getAttribute('y') ?? 0) + Number(moved?.[2] ?? 0)
     const anchor = e.getAttribute('text-anchor') ?? 'start'
     const left = anchor === 'end' ? x - width : anchor === 'middle' ? x - width / 2 : x
-    return [{ text, left, right: left + width, top: y - size / 2, bottom: y + size / 2 }]
+    const halo = e.getAttribute('stroke') === PALETTE.surface && Number(e.getAttribute('stroke-width') ?? 0) > 0 && e.getAttribute('paint-order') === 'stroke'
+    return [{ text, left, right: left + width, top: y - size / 2, bottom: y + size / 2, order, halo }]
   })
+}
+
+/**
+ * The chart's lines as drawn, piece by piece: its series and the target's, deploys' and other lines. Not the grid's faint
+ * lines, nor a line drawn unseen, nor a shape's outline.
+ */
+function linesOf(svg: string): Piece[] {
+  return drawnOf(svg).flatMap((e, order) => {
+    const stroke = e.getAttribute('stroke')
+    if (e.tagName !== 'path' || e.getAttribute('fill') !== 'none' || !stroke || stroke === 'none' || stroke === PALETTE.line) return []
+    if (Number(e.getAttribute('stroke-opacity') ?? 1) === 0) return []
+    const d = e.getAttribute('d') ?? ''
+    if (e.getAttribute('transform') || /[^ML\d\s.,e-]/.test(d)) throw new Error(`a line not drawn in absolute moves: ${d}`)
+    const pieces: Piece[] = []
+    let at: [number, number] | null = null
+    for (const [, cmd, x, y] of d.matchAll(/([ML])\s*(-?[\d.]+(?:e-?\d+)?)[ ,](-?[\d.]+(?:e-?\d+)?)/g)) {
+      const to: [number, number] = [Number(x), Number(y)]
+      if (cmd === 'L' && at) pieces.push({ x1: at[0], y1: at[1], x2: to[0], y2: to[1], order })
+      at = to
+    }
+    return pieces
+  })
+}
+
+/** A piece of line runs through the words: some of it lies inside their box, not just on its edge. */
+function runsThrough(w: Words, p: Piece): boolean {
+  let t0 = 0
+  let t1 = 1
+  const dx = p.x2 - p.x1
+  const dy = p.y2 - p.y1
+  for (const [q, r] of [
+    [-dx, p.x1 - w.left],
+    [dx, w.right - p.x1],
+    [-dy, p.y1 - w.top],
+    [dy, w.bottom - p.y1],
+  ] as const) {
+    if (q === 0) {
+      if (r <= 0) return false
+    } else if (q < 0) t0 = Math.max(t0, r / q)
+    else t1 = Math.min(t1, r / q)
+  }
+  return t0 < t1
+}
+
+/** Each line that runs through the figure's words, but one drawn before them where their halo hides it. */
+function linesThrough(svg: string, figure: string): string[] {
+  const words = wordsOf(svg).filter(w => w.text === figure)
+  if (words.length !== 1) throw new Error(`"${figure}" drawn ${words.length} times`)
+  const [w] = words as [Words]
+  return linesOf(svg)
+    .filter(p => !(w.halo && p.order < w.order) && runsThrough(w, p))
+    .map(p => `a line from (${p.x1}, ${p.y1}) to (${p.x2}, ${p.y2}) through "${figure}"`)
 }
 
 const meet = (a: Words, b: Words) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
@@ -96,8 +166,8 @@ function draw(data: TimeChartData, width: number, height: number): string {
 
 describe('no label’s words meet another’s', () => {
   // The Error budget chart: 30 days of readings, the budget falling to its last reading in the last few days, its
-  // figure at the line's end and "At risk under 20%" on its line
-  const budget = (left: number): TimeChartData => ({
+  // figure at the line's end and "At risk at 20% or less" on its line
+  const budget = (left: number, target = 0.2): TimeChartData => ({
     readings: true,
     from: T0,
     to: T0 + 29 * DAY,
@@ -110,29 +180,47 @@ describe('no label’s words meet another’s', () => {
         endLabel: formatBudgetLeft(left),
       },
     ],
-    target: { value: 0.2, label: 'At risk under 20%' },
+    target: { value: target, label: `At risk at ${Math.round(target * 100)}% or less` },
     yMin: 0,
     yMax: 1,
     yInterval: 0.25,
   })
 
-  for (const [width, height] of [
-    [600, 190],
-    [360, 190],
-    [1100, 190],
+  for (const [width, height, target] of [
+    [600, 190, 0.2],
+    [360, 190, 0.2],
+    [1100, 190, 0.2],
+    [600, 190, 0.25],
   ] as const) {
-    it(`on the Error budget chart, ${width} px wide, with the budget anywhere from 0 to 100% left`, () => {
+    it(`on the Error budget chart, ${width} px wide, on a ${target * 100}% line, with the budget anywhere from 0 to 100% left`, () => {
       const found: string[] = []
+      const label = `At risk at ${target * 100}% or less`
       // Every whole per cent, and every 0.5% from 5% to 35%, round the line
       const lefts = [...new Set([...Array.from({ length: 101 }, (_, i) => i * 10), ...Array.from({ length: 61 }, (_, i) => 50 + i * 5)])].sort((x, y) => x - y)
       for (const tenths of lefts) {
-        const words = wordsOf(draw(budget(tenths / 1000), width, height))
-        expect(words.map(w => w.text)).toContain('At risk under 20%')
+        const data = budget(tenths / 1000, target)
+        const svg = draw(data, width, height)
+        const words = wordsOf(svg)
+        expect(words.map(w => w.text)).toContain(label)
         for (const o of overlaps(words)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
+        for (const o of linesThrough(svg, data.series[0]!.endLabel!)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
       }
       expect(found).toEqual([])
     }, SWEEP_MS)
   }
+
+  it('finds a line through a figure’s words, and none under its halo', () => {
+    // 13% under a 20% line, drawn as the figure was before it moved: the target's line across its words
+    const svg = (halo: boolean) =>
+      `<svg><path d="M36.6 137.5L584 137.5" fill="none" stroke="${PALETTE.text3}"/><path d="M36.6 129.5L584 129.5" fill="none" stroke="${PALETTE.line}"/>` +
+      `<text dominant-baseline="central" text-anchor="end" style="font-size:11px" y="-5.5" transform="translate(592 143.565)" fill="${PALETTE.text}"` +
+      `${halo ? ` stroke="${PALETTE.surface}" stroke-width="5" paint-order="stroke"` : ''}>13.0%</text></svg>`
+    expect(linesThrough(svg(false), '13.0%')).toEqual(['a line from (36.6, 137.5) to (584, 137.5) through "13.0%"'])
+    expect(linesThrough(svg(true), '13.0%')).toEqual([])
+    // A line drawn over the words runs through them, halo or not
+    const over = svg(true).replace('</svg>', `<path d="M36.6 137.5L584 137.5" fill="none" stroke="${PALETTE.accent}"/></svg>`)
+    expect(linesThrough(over, '13.0%')).toEqual(['a line from (36.6, 137.5) to (584, 137.5) through "13.0%"'])
+  })
 
   // An SLI just above its target, with a cluster of deploys near the plot's right end, the target's line anywhere from
   // the plot's top down

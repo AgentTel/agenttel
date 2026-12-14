@@ -486,6 +486,8 @@ function hatchPattern(p: ChartPalette) {
 }
 
 type SeriesOption = LineSeriesOption | ScatterSeriesOption
+/** A line's figure at its last point, as ECharts takes it. */
+type EndLabel = NonNullable<LineSeriesOption['endLabel']>
 
 /**
  * The ECharts option for a time chart. Lines are never smoothed and never bridge a gap:
@@ -509,7 +511,7 @@ const Y_AXIS_PX = 48
 const DEPLOY_LABEL_FONT_PX = 10
 /** The least room between two deploys' labels. */
 const DEPLOY_LABEL_GAP_PX = 6
-/** The target's label, in its font, and how far it sits from its line and from the plot's right end. */
+/** The target's label, in its font, and how far it sits from its line and from the end of the plot it's at. */
 const TARGET_LABEL_FONT_PX = 11
 const TARGET_LABEL_DISTANCE_PX = 5
 const TARGET_LABEL_PADDING_PX = 1
@@ -517,7 +519,10 @@ const TARGET_LABEL_PADDING_PX = 1
 const LABEL_LINE_PX = 13
 /** How far above its line the target's label reaches: its distance, its padding and its words' line. */
 const TARGET_LABEL_RISE_PX = TARGET_LABEL_DISTANCE_PX + 2 * TARGET_LABEL_PADDING_PX + LABEL_LINE_PX
-/** A line's figure at its last point ("21.0%"): right-aligned this far past the point, its words' bottom this far above it. */
+/**
+ * A line's figure at its last point ("21.0%"): right-aligned this far past the point, its words' bottom this far above
+ * it, or their top this far under it.
+ */
 const END_LABEL_FONT_PX = 11
 const END_LABEL_FONT_WEIGHT = 600
 const END_LABEL_DISTANCE_PX = 8
@@ -526,7 +531,8 @@ const END_LABEL_RISE_PX = 4
 const END_LABEL_GAP_PX = 2
 /**
  * The target's words are stroked this wide in the plot's background colour before they're filled: half of it, 2.5 px,
- * shows round the letters as a halo, so a series crossing the label is hidden only under them.
+ * shows round the letters as a halo, so a series crossing the label is hidden only under them. A line's end figure that
+ * the target's line crosses has the same.
  */
 const TARGET_WORDS_HALO_STROKE_PX = 5
 /**
@@ -606,8 +612,9 @@ export function buildTimeChartOption(
   const allTimes: number[] = []
   const allValues: number[] = []
   const partialTimes = new Set<number>()
-  // Each line's figure at its last point, where it's drawn: the line's time and value there, and its width
-  const endFigures: { at: number; value: number; widthPx: number }[] = []
+  // Each line's figure at its last point, where it's drawn: the line's time and value there, its width, and its label,
+  // placed once the plot's scale is known
+  const endFigures: { at: number; value: number; widthPx: number; under: boolean; label: EndLabel }[] = []
 
   data.series.forEach((s, i) => {
     const id = `s${i}`
@@ -646,22 +653,28 @@ export function buildTimeChartOption(
     // At the solid line's last point: an unfinished bucket's dashed segment, or a point on its own, has none
     const lastLine = lineRuns[lineRuns.length - 1]
     const lineEnd = lastLine?.[lastLine.length - 1]
-    if (s.endLabel && lineEnd) {
-      endFigures.push({ at: lineEnd[0], value: lineEnd[1], widthPx: labelWidthPx(s.endLabel, END_LABEL_FONT_PX, END_LABEL_FONT_WEIGHT) })
-    }
-    const endLabel = s.endLabel
+    const endLabel: EndLabel | undefined = s.endLabel
       ? {
           show: true,
           formatter: () => s.endLabel as string,
           color: palette.text,
           fontSize: END_LABEL_FONT_PX,
           fontWeight: END_LABEL_FONT_WEIGHT,
-          align: 'right' as const,
-          verticalAlign: 'bottom' as const,
+          align: 'right',
+          verticalAlign: 'bottom',
           distance: END_LABEL_DISTANCE_PX,
-          offset: [0, -END_LABEL_RISE_PX] as [number, number],
+          offset: [0, -END_LABEL_RISE_PX],
         }
       : undefined
+    if (s.endLabel && endLabel && lineEnd) {
+      endFigures.push({
+        at: lineEnd[0],
+        value: lineEnd[1],
+        widthPx: labelWidthPx(s.endLabel, END_LABEL_FONT_PX, END_LABEL_FONT_WEIGHT),
+        under: false,
+        label: endLabel,
+      })
+    }
     series.push({ ...common, id, type: 'line', data: line, lineStyle: { color, width: 1.5 }, endLabel })
     if (dashed) {
       // Same name, so the tooltip shows the series once
@@ -684,6 +697,29 @@ export function buildTimeChartOption(
   })
 
   const { min: yMinBound, max: yMaxBound } = yBounds(allValues, data.target?.value, data.yMin, data.yMax)
+
+  // The plot's height and the y axis's scale, by its set ends: unknown where either end is left to the axis
+  const gridTop = deploys.length ? 22 : 12
+  const plotPx = layout.heightPx == null ? null : layout.heightPx - gridTop - GRID_BOTTOM - X_AXIS_PX
+  const pxPerUnit = plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null
+
+  // A line's end figure goes on the side of the line's end away from the target's line: under the end where the
+  // target's line, above the end, would run through its words, otherwise above it. Where there's no room under the end
+  // inside the plot, it stays above, stroked round with the target's words' halo, so the target's line breaks around it
+  // instead of running through it
+  if (data.target && plotPx != null && pxPerUnit != null && yMaxBound != null) {
+    for (const f of endFigures) {
+      const lineAbovePx = (data.target.value - f.value) * pxPerUnit
+      if (lineAbovePx <= END_LABEL_RISE_PX || lineAbovePx >= END_LABEL_RISE_PX + LABEL_LINE_PX) continue
+      const roomUnderPx = plotPx - (yMaxBound - f.value) * pxPerUnit
+      if (roomUnderPx >= END_LABEL_RISE_PX + LABEL_LINE_PX) {
+        f.under = true
+        Object.assign(f.label, { verticalAlign: 'top', offset: [0, END_LABEL_RISE_PX] })
+      } else {
+        Object.assign(f.label, { textBorderColor: palette.surface, textBorderWidth: TARGET_WORDS_HALO_STROKE_PX })
+      }
+    }
+  }
 
   // The x axis's scale across the plot as it was drawn: until it's drawn, its room beside the plot estimated
   const insetPx = layout.plotInsetPx ?? GRID_LEFT + GRID_RIGHT + Y_AXIS_PX
@@ -737,20 +773,15 @@ export function buildTimeChartOption(
     }
 
     const lines: NonNullable<MarkLineComponentOption['data']> = []
-    const gridTop = deploys.length ? 22 : 12
-    const plotPx = layout.heightPx == null ? null : layout.heightPx - gridTop - GRID_BOTTOM - X_AXIS_PX
-    const labelled = clearLineLabels(
-      (data.lines ?? []).map(l => l.value),
-      plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
-    )
+    const labelled = clearLineLabels((data.lines ?? []).map(l => l.value), pxPerUnit)
     // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
     const measuredDeploys = deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) }))
     const versioned = clearDeployLabels(measuredDeploys, pxPerMs)
     // The target's label sits above its line at the plot's right end, or at its start where a series has an end label,
-    // or under it where the page puts it there. Where
-    // something else's words would meet it on that side, it goes to the other side of its line: a deploy's version over
-    // the plot's top, as it reaches out of the plot above its line near the top, or a line's figure at its last point.
-    // Where a figure would meet it on both sides, it keeps its side and moves along its line, left of the figure
+    // or under it where the page puts it there. Where something else's words would meet it on that side, it goes to the
+    // other side of its line: a deploy's version over the plot's top, as it reaches out of the plot above its line near
+    // the top, or a line's figure at its last point. Where a figure would meet it on both sides, as one that stays above
+    // its end across the line does, it keeps its side and moves along its line, away from its end, clear of the figure
     let targetBelow = !!data.target?.labelBelow
     let targetInsetPx = TARGET_LABEL_DISTANCE_PX
     if (data.target) {
@@ -771,26 +802,29 @@ export function buildTimeChartOption(
           if (versioned.has(i)) versions.push({ left: x - d.widthPx / 2, right: x + d.widthPx / 2, top: -Infinity, bottom: top })
         })
       }
-      // The lines' figures, measured by the y axis's set ends; across the whole plot until its width is known
-      const pxPerUnit = plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null
+      // The lines' figures, measured by the y axis's set ends, above or under their ends; across the whole plot until
+      // its width is known
       const figures: LabelBox[] =
         pxPerUnit == null
           ? []
           : endFigures.map(f => {
               const right = pxPerMs == null ? null : (f.at - from) * pxPerMs + END_LABEL_DISTANCE_PX
-              const bottom = (target.value - f.value) * pxPerUnit - END_LABEL_RISE_PX
-              return { left: right == null ? -Infinity : right - f.widthPx, right: right ?? Infinity, top: bottom - LABEL_LINE_PX, bottom }
+              const end = (target.value - f.value) * pxPerUnit
+              const top = f.under ? end + END_LABEL_RISE_PX : end - END_LABEL_RISE_PX - LABEL_LINE_PX
+              return { left: right == null ? -Infinity : right - f.widthPx, right: right ?? Infinity, top, bottom: top + LABEL_LINE_PX }
             })
       const clear = (box: LabelBox) =>
         !versions.some(v => boxesMeet(box, v, DEPLOY_LABEL_GAP_PX, 0)) && !figures.some(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
-      // How far from the plot's right end the label ends, on this side of its line, to clear every figure there
-      const leftOfFigures = (below: boolean): number | null => {
+      // How far from its end of the plot the label sits, on this side of its line, to clear every figure there
+      const pastFigures = (below: boolean): number | null => {
         let insetPx = TARGET_LABEL_DISTANCE_PX
         for (let k = 0; k <= figures.length; k++) {
           const box = boxAt(below, insetPx)
           const met = figures.filter(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
-          if (!met.length) return insetPx > TARGET_LABEL_DISTANCE_PX && box.left >= 0 ? insetPx : null
-          insetPx = plotWidthPx - Math.min(...met.map(f => f.left)) + END_LABEL_GAP_PX
+          if (!met.length) return insetPx > TARGET_LABEL_DISTANCE_PX && box.left >= 0 && box.right <= plotWidthPx ? insetPx : null
+          insetPx = targetAtStart
+            ? Math.max(...met.map(f => f.right)) + END_LABEL_GAP_PX
+            : plotWidthPx - Math.min(...met.map(f => f.left)) + END_LABEL_GAP_PX
           if (!Number.isFinite(insetPx)) return null
         }
         return null
@@ -799,8 +833,8 @@ export function buildTimeChartOption(
       const places: [below: boolean, insetPx: number | null][] = [
         [side, TARGET_LABEL_DISTANCE_PX],
         [!side, TARGET_LABEL_DISTANCE_PX],
-        [side, leftOfFigures(side)],
-        [!side, leftOfFigures(!side)],
+        [side, pastFigures(side)],
+        [!side, pastFigures(!side)],
       ]
       const place = places.find((p): p is [boolean, number] => p[1] != null && clear(boxAt(p[0], p[1])))
       if (place) [targetBelow, targetInsetPx] = place
