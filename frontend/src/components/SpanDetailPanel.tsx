@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { X, Copy, ChevronDown, ChevronRight } from 'lucide-react'
 import { StatusBadge } from './StatusBadge'
 import { formatMs, formatTimestampFull } from '../lib/format'
 import { spanIsError } from '../lib/spans'
 import { copyWithToast } from '../lib/clipboard'
 import { useRightPanel } from '../contexts/ChatPanelContext'
+import { takesFocus } from '../lib/focus'
+import { clickedBy, focusBack, type ClosedBy } from './drill/DrillPanel'
 
 // --- Types ---
 
@@ -52,8 +54,16 @@ export interface SpanDetailPanelProps {
    * time (useRightPanel). The trace page closes it and leaves the span selected.
    */
   onGiveWay?: () => void
-  /** Its way back, where the chat that opened in its place sends focus as it closes (the selected span's row). */
+  /**
+   * Its way back (the selected span's row): where its X sends focus, and Escape with focus in it, as a chart's drill-down
+   * sends it back to the chart; and where the chat that opened in its place sends focus as it closes.
+   */
   returnFocus?: () => HTMLElement | null
+  /**
+   * A new number each time a key opens a span: the panel takes focus on its heading, as a chart's drill-down does.
+   * 0 or left out, a click's open, leaves focus where it is.
+   */
+  headingFocus?: number
   traceStartTime?: string
   className?: string
 }
@@ -75,11 +85,46 @@ function OpenSpanPanel({
   onClose,
   onGiveWay,
   returnFocus,
+  headingFocus = 0,
   className = '',
   showJson,
   onShowJson,
 }: SpanDetailPanelProps & { span: SpanDetail; showJson: boolean; onShowJson: (shown: boolean) => void }) {
   useRightPanel(onGiveWay ?? onClose, true, returnFocus)
+  const panel = useRef<HTMLDivElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+
+  // Opened by a key, focus on its heading, with the ring
+  useEffect(() => {
+    if (headingFocus) takesFocus(heading.current, true, { preventScroll: true })
+  }, [headingFocus])
+
+  // Escape closes the span panel wherever focus is. Focus goes back to the span's row only when it was inside the
+  // panel; otherwise it stays where it was. A click on the panel's X puts focus on the span's row, with no ring and no
+  // scroll: mouse use is as it was, the page staying where it was read. A key's close, Escape or Enter or Space on the
+  // X, gives the row its ring (focusBack, as the drill-down's)
+  const dismiss = (by: ClosedBy, fromPanel: boolean) => {
+    if (fromPanel) {
+      const back = returnFocus?.() ?? null
+      if (by === 'pointer') takesFocus(back, false, { preventScroll: true })
+      else focusBack(back, by)
+    }
+    onClose()
+  }
+  const latestDismiss = useRef(dismiss)
+  useLayoutEffect(() => {
+    latestDismiss.current = dismiss
+  })
+  // Unless something nearer took the key: a menu, a dialog, the toasts with focus in them
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      latestDismiss.current('escape', !!panel.current?.contains(document.activeElement))
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const isError = spanIsError(span)
   const selfTime = span.self_time_ms
@@ -92,6 +137,7 @@ function OpenSpanPanel({
 
   return (
     <div
+      ref={panel}
       className={`fixed top-12 right-0 bottom-0 w-[420px] z-30 flex flex-col
         bg-surface border-l border-line
         shadow-xl overflow-hidden ${className}
@@ -100,11 +146,16 @@ function OpenSpanPanel({
       {/* Header */}
       <div className="shrink-0 border-b border-surface-200 px-4 py-3">
         <div className="flex items-center justify-between mb-1">
-          <h3 className="text-base font-semibold text-surface-900 truncate">
+          {/* The ring as the drill-down's heading draws it, hugging the words: 2px of padding each side, taken back */}
+          <h3
+            ref={heading}
+            tabIndex={-1}
+            className="-mx-0.5 px-0.5 rounded-token-sm text-base font-semibold text-surface-900 truncate focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent"
+          >
             {span.operation_name}
           </h3>
           <button
-            onClick={onClose}
+            onClick={e => dismiss(clickedBy(e), true)}
             className="p-1 text-surface-500 hover:text-surface-700 transition-colors"
             aria-label="Close span detail"
           >
