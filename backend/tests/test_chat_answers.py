@@ -877,6 +877,17 @@ async def test_with_no_service_named_other_questions_and_one_service_keep_their_
     assert await ask("Is it safe to deploy checkout and storefront?") == "Hold deploys to checkout"
 
 
+async def test_a_misspelt_service_name_names_none_of_the_services(ask, all_agents):
+    """A name that isn't one of the tenant's services, misspelt or unknown, names none: each service's own
+    answer, which names its service."""
+    await _budget("storefront", 0.9)
+    assert await ask("Is it safe to deploy storefrnt?") == "Safe to deploy storefront"
+    assert await ask("Is it safe to deploy paymnts?") == "Safe to deploy storefront"
+
+    await _budget("checkout", 0.05)
+    assert await ask("Can I deploy chekout?") == _lines("Hold deploys to checkout", "Safe to deploy storefront")
+
+
 async def test_with_no_service_named_another_tenants_services_never_reach_the_answer(client: AsyncClient, as_role, no_key, all_agents):
     viewer = await as_role(Role.VIEWER)  # signed in: the tenant is the one in the token
     ours = get_tenant_id()
