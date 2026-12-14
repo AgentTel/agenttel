@@ -330,6 +330,24 @@ export function formatRate(perSecond: number | null | undefined): string {
 }
 
 /**
+ * Under this many requests in a range, a request figure is a count, not a rate: one request
+ * in seven minutes isn't 8.6 an hour. The backend's MIN_JUDGED_REQUESTS
+ * (platform/service_summary.py), under which a service with no failed request gets no health score.
+ */
+export const MIN_RATE_REQUESTS = 50
+
+/**
+ * A service's requests over a range: the count when too few to be a rate ("1 request",
+ * "3 requests"), else the rate (formatRate). The rate alone when the count is unknown.
+ */
+export function formatRequests(perSecond: number | null | undefined, requests: number | null | undefined): string {
+  if (requests != null && Number.isFinite(requests) && requests >= 0 && requests < MIN_RATE_REQUESTS) {
+    return formatCountOf(Math.round(requests), 'request')
+  }
+  return formatRate(perSecond)
+}
+
+/**
  * A burn rate, as a multiple of the rate that spends the budget exactly over
  * its window: "0.17×", "1.03×", "6.2×", "12×". A dash when there's no value.
  */

@@ -66,6 +66,13 @@ describe('service verdict', () => {
     )
   })
 
+  it('says how many requests when too few to be a rate', () => {
+    expect(serviceVerdict(service({ status: 'no_slo', requests_per_second: 1 / 420, requests: 1, error_rate: 1, p99_ms: 50 }), [], 0, 'Last 1 hour', NOW)).toBe(
+      'No SLO yet, so nothing here can be at risk. Over the last 1 hour it served 1 request with 100.00% errors and a p99 of 50 ms.',
+    )
+    expect(serviceVerdict(service({ status: 'no_slo', requests: 38.2 * 3600 }), [], 0, 'Last 1 hour', NOW)).toMatch(/it served 38\.2\/s with/)
+  })
+
   it('does not count an SLO with no requests as on target', () => {
     const slos = [slo({ id: 'a' }), slo({ id: 'b', operation_name: 'GET /never', budget_status: 'no_data', budget_remaining: null })]
     expect(serviceVerdict(service(), slos, 0, 'Last 1 hour', NOW)).toMatch(/^1 of its 2 SLOs is on target; 1 saw no requests in its window\./)

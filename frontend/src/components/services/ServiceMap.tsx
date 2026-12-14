@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { X } from 'lucide-react'
 import type { TopologyEdge, TopologyNode } from '@/api/client'
-import { formatMs, formatPercent, formatRate, formatSince, formatWhen } from '@/lib/format'
+import { formatMs, formatPercent, formatRate, formatRequests, formatSince, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, Card, IconButton, STATUS_LABEL, StatusPill, type StatusWord } from '@/ui'
 import { curvePath, edgeKey, layoutMap, offsetRoute, routeCurve, twoWayOffsets, VERTICAL_UNDER_PX } from './serviceMapLayout'
@@ -449,7 +449,7 @@ function Panel({
             {node.status_since && <span className="text-xs text-text-3">{formatSince(node.status_since)}</span>}
           </div>
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-[3px] text-[12.5px]">
-            <Row label="Requests">{formatRate(node.requests_per_second)}</Row>
+            <Row label="Requests">{formatRequests(node.requests_per_second, node.requests)}</Row>
             <Row label="Errors">{node.requests_per_second ? formatPercent(node.error_rate) : '—'}</Row>
             <Row label="P99">{node.requests_per_second ? formatMs(node.p99_latency_ms) : '—'}</Row>
           </dl>

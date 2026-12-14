@@ -182,3 +182,51 @@ describe('Services', () => {
     expect(screen.getByText("Couldn't load services")).toBeInTheDocument()
   })
 })
+
+describe('Services: health and requests over the range', () => {
+  // One span, failed, 7 minutes into the store's history: a rate would read 8.6/h
+  const failing = svc({ name: 'billing-api', status: 'no_slo', requests_per_second: 1 / 420, requests: 1, error_rate: 1, p99_ms: 50, health_score: 70 })
+  const busy = svc({ name: 'accounts', status: 'no_slo', requests_per_second: 9, requests: 32_400, error_rate: 0.0024, p99_ms: 161, health_score: 75.4 })
+  const quiet = svc({ name: 'quiet', status: 'no_slo', requests_per_second: 0, requests: 0, error_rate: null, p99_ms: null, health_score: null })
+  const few = svc({ name: 'few', status: 'no_slo', requests_per_second: 3 / 3600, requests: 3, error_rate: 0, p99_ms: 40, health_score: null })
+  const cell = (name: string, column: number) =>
+    within(rows().find(r => r.textContent?.startsWith(name))!).getAllByRole('cell')[column]!.textContent
+
+  beforeEach(() => {
+    servicesResult = { data: [failing, busy, quiet, few], isLoading: false, isError: false, refetch: vi.fn() }
+  })
+
+  it('shows one failed request as a count and a score below 100', () => {
+    renderAt('/services')
+    expect(cell('billing-api', 3)).toBe('1 request')
+    expect(cell('billing-api', 4)).toBe('100.00%')
+    expect(cell('billing-api', 6)).toBe('70')
+  })
+
+  it('leaves a busy service beside it as it was', () => {
+    renderAt('/services')
+    expect(cell('accounts', 3)).toBe('9/s')
+    expect(cell('accounts', 6)).toBe('75')
+  })
+
+  it('says No data for a service with no requests in the range, never a score', () => {
+    renderAt('/services')
+    expect(cell('quiet', 3)).toBe('0 requests')
+    expect(cell('quiet', 6)).toBe('No data')
+  })
+
+  it('gives a quiet service with too few requests to judge a count and no score', () => {
+    renderAt('/services')
+    expect(cell('few', 3)).toBe('3 requests')
+    expect(cell('few', 6)).toBe('—')
+  })
+
+  it('counts SLOs at risk or breached as needing attention, however few requests failed', () => {
+    // A budget spent by one failed request reads at risk: it counts. A service with no SLO has
+    // nothing at risk at any volume, so failing every request doesn't put it there.
+    const lowVolumeAtRisk = svc({ name: 'payments', status: 'at_risk', requests_per_second: 1 / 3600, requests: 1, error_rate: 1, slo_counts: { at_risk: 1 } })
+    servicesResult = { data: [failing, busy, lowVolumeAtRisk], isLoading: false, isError: false, refetch: vi.fn() }
+    renderAt('/services')
+    expect(screen.getByRole('button', { name: /Needs attention/ })).toHaveTextContent('1')
+  })
+})

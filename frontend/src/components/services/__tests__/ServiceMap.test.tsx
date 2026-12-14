@@ -121,6 +121,16 @@ describe('ServiceMap', () => {
     expect(screen.queryByRole('region', { name: 'checkout summary' })).not.toBeInTheDocument()
   })
 
+  it("gives a selected service's requests as a count when too few to be a rate", async () => {
+    const billing = node('billing-api', { status: 'no_slo', slo_count: 0, requests_per_second: 1 / 420, requests: 1, error_rate: 1, p99_latency_ms: 50 })
+    render(<Harness nodes={[...NODES, billing]} edges={[...EDGES, edge('checkout', 'billing-api')]} />)
+    screen.getByRole('button', { name: 'billing-api, No SLO' }).focus()
+    await userEvent.keyboard('{Enter}')
+    const panel = screen.getByRole('region', { name: 'billing-api summary' })
+    expect(within(panel).getByText('1 request')).toBeInTheDocument()
+    expect(within(panel).queryByText('8.6/h')).not.toBeInTheDocument()
+  })
+
   it('is one tab stop: arrows move between nodes, Enter moves into the panel, Escape comes back', async () => {
     render(<Harness />)
     const nodes = NODES.map(n => screen.getByRole('button', { name: new RegExp(`^${n.id},`) }))

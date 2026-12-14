@@ -26,7 +26,7 @@ import { chartResolution, chartStep, useRangeTimeseries } from '@/hooks/useMetri
 import { useService, useServiceStatusHistory } from '@/hooks/useServices'
 import { useSloProposals, useSlos } from '@/hooks/useSlos'
 import { useTopology } from '@/hooks/useTopology'
-import { formatCount, formatMs, formatPercent, formatRate, formatSince, formatWhen } from '@/lib/format'
+import { formatCount, formatMs, formatPercent, formatRate, formatRequests, formatSince, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import {
   BudgetCell,
@@ -197,7 +197,7 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
       <MetricRow>
         <Metric
           label="Requests"
-          value={service.requests_per_second == null ? '—' : formatRate(service.requests_per_second)}
+          value={formatRequests(service.requests_per_second, service.requests)}
           detail={window}
         />
         <Metric label="Errors" value={formatPercent(service.error_rate)} detail={`errors ÷ requests, ${window}`} />

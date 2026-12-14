@@ -243,6 +243,27 @@ describe('Service page', () => {
     expect(within(table).getByText('57')).toBeInTheDocument()
   })
 
+  it('counts too few requests to be a rate, and shows no health score with too few to judge', () => {
+    serviceResult = {
+      data: { ...checkout, requests_per_second: 3 / 3600, requests: 3, error_rate: 0, health_score: null, health_components: {} },
+      isLoading: false, isError: false, refetch: vi.fn(),
+    }
+    renderAt()
+    expect(screen.getAllByText('3 requests').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: /Health/ })).not.toBeInTheDocument()
+  })
+
+  it('scores one failed request below 100 and shows it as a count', () => {
+    serviceResult = {
+      data: { ...checkout, requests_per_second: 1 / 420, requests: 1, error_rate: 1, health_score: 70 },
+      isLoading: false, isError: false, refetch: vi.fn(),
+    }
+    renderAt()
+    expect(screen.getAllByText('1 request').length).toBeGreaterThan(0)
+    expect(screen.queryByText('8.6/h')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Health 70/ })).toBeInTheDocument()
+  })
+
   it('names the window on every number', () => {
     renderAt('/services/checkout?from=now-6h&to=now')
     expect(screen.getByText('38.2/s')).toBeInTheDocument()
