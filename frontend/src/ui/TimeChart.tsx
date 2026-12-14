@@ -527,8 +527,11 @@ const END_LABEL_FONT_PX = 11
 const END_LABEL_FONT_WEIGHT = 600
 const END_LABEL_DISTANCE_PX = 8
 const END_LABEL_RISE_PX = 4
-/** The least room between the target's label and a line's figure. */
+/** The least room between the target's label and a line's figure, or a gap's "No data". */
 const END_LABEL_GAP_PX = 2
+/** A gap's "No data", in its font, and how far from the plot's top or bottom it sits there. */
+const NO_DATA_FONT_PX = 11
+const NO_DATA_DISTANCE_PX = 5
 /**
  * The target's words are stroked this wide in the plot's background colour before they're filled: half of it, 2.5 px,
  * shows round the letters as a halo, so a series crossing the label is hidden only under them. A line's end figure that
@@ -591,6 +594,27 @@ interface LabelBox {
 /** Two labels' boxes meet, or come nearer than the gaps across and down. */
 function boxesMeet(a: LabelBox, b: LabelBox, gapX: number, gapY: number): boolean {
   return a.left < b.right + gapX && b.left < a.right + gapX && a.top < b.bottom + gapY && b.top < a.bottom + gapY
+}
+
+/** A straight piece of a line, from one point to the next, runs through the box: some of it inside, not just on its edge. */
+function runsThrough(box: LabelBox, [x1, y1]: Pt, [x2, y2]: Pt): boolean {
+  // How far along the piece it is inside each of the box's four edges, from 0 at its start to 1 at its end
+  let enter = 0
+  let leave = 1
+  const dx = x2 - x1
+  const dy = y2 - y1
+  for (const [step, room] of [
+    [-dx, x1 - box.left],
+    [dx, box.right - x1],
+    [-dy, y1 - box.top],
+    [dy, box.bottom - y1],
+  ] as const) {
+    if (step === 0) {
+      if (room <= 0) return false
+    } else if (step < 0) enter = Math.max(enter, room / step)
+    else leave = Math.min(leave, room / step)
+  }
+  return enter < leave
 }
 
 export function buildTimeChartOption(
@@ -735,6 +759,8 @@ export function buildTimeChartOption(
     const settle = data.settleMs != null && Number.isFinite(data.settleMs) ? data.settleMs : 0
     const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, now, settle)
     const range = to - from
+    // Name a gap only where there's room for the words
+    const named = (a: number, b: number) => range > 0 && (b - a) / range >= 0.12
     // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
     const targetAtStart = data.target != null && data.series.some(s => s.endLabel)
     // Where a bound is left to the axis, the plot runs over the data and the line: their edge stands in for it
@@ -765,8 +791,7 @@ export function buildTimeChartOption(
         {
           name: NO_DATA,
           xAxis: a,
-          // Name the gap only where there's room for the words
-          label: { show: range > 0 && (b - a) / range >= 0.12, position: noDataAt, color: palette.text3, fontSize: 11 },
+          label: { show: named(a, b), position: noDataAt, color: palette.text3, fontSize: NO_DATA_FONT_PX },
         },
         { xAxis: b },
       ]),
@@ -778,10 +803,13 @@ export function buildTimeChartOption(
     const measuredDeploys = deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) }))
     const versioned = clearDeployLabels(measuredDeploys, pxPerMs)
     // The target's label sits above its line at the plot's right end, or at its start where a series has an end label,
-    // or under it where the page puts it there. Where something else's words would meet it on that side, it goes to the
-    // other side of its line: a deploy's version over the plot's top, as it reaches out of the plot above its line near
-    // the top, or a line's figure at its last point. Where a figure would meet it on both sides, as one that stays above
-    // its end across the line does, it keeps its side and moves along its line, away from its end, clear of the figure
+    // or under it where the page puts it there. It takes the first place, of that one, the other side of its line, then
+    // either side moved along its line, that has no other words in it and no plotted line running through its words.
+    // The other words are a deploy's version over the plot's top, as it reaches out of the plot above its line near the
+    // top, a line's figure at its last point and a gap's "No data". A place moved along its line is away from its end,
+    // clear of the figures there, for where a figure would meet it on both sides, as one that stays above its end across
+    // the line does. Where no place is clear of the plotted lines, it takes the first that is clear of other words, the
+    // halo round its words hiding the line under them
     let targetBelow = !!data.target?.labelBelow
     let targetInsetPx = TARGET_LABEL_DISTANCE_PX
     if (data.target) {
@@ -813,8 +841,47 @@ export function buildTimeChartOption(
               const top = f.under ? end + END_LABEL_RISE_PX : end - END_LABEL_RISE_PX - LABEL_LINE_PX
               return { left: right == null ? -Infinity : right - f.widthPx, right: right ?? Infinity, top, bottom: top + LABEL_LINE_PX }
             })
+      // The gaps' "No data", named in the plot's middle, or by its top or bottom, by the target's line on the plot as it
+      // was drawn or as the y axis's set ends put it; none until the plot's size is known
+      const depthPx = layout.targetDepthPx ?? (pxPerUnit != null && yMaxBound != null ? (yMaxBound - target.value) * pxPerUnit : null)
+      const noData: LabelBox[] = []
+      if (pxPerMs != null && plotPx != null && depthPx != null) {
+        const widthPx = labelWidthPx(NO_DATA, NO_DATA_FONT_PX)
+        const top =
+          noDataAt === 'insideTop'
+            ? NO_DATA_DISTANCE_PX - depthPx
+            : noDataAt === 'insideBottom'
+              ? plotPx - NO_DATA_DISTANCE_PX - LABEL_LINE_PX - depthPx
+              : (plotPx - LABEL_LINE_PX) / 2 - depthPx
+        for (const [a, b] of gaps) {
+          if (!named(a, b)) continue
+          const x = ((a + b) / 2 - from) * pxPerMs
+          noData.push({ left: x - widthPx / 2, right: x + widthPx / 2, top, bottom: top + LABEL_LINE_PX })
+        }
+      }
       const clear = (box: LabelBox) =>
-        !versions.some(v => boxesMeet(box, v, DEPLOY_LABEL_GAP_PX, 0)) && !figures.some(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
+        !versions.some(v => boxesMeet(box, v, DEPLOY_LABEL_GAP_PX, 0)) &&
+        !figures.some(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX)) &&
+        !noData.some(n => boxesMeet(box, n, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
+      // The series' lines, solid and dashed, as pieces from one point to the next, by the plot's scale both ways: none
+      // until it's known
+      const plotted: [Pt, Pt][] = []
+      if (pxPerMs != null && pxPerUnit != null) {
+        for (const s of series) {
+          if (s.type !== 'line' || !Array.isArray(s.data)) continue
+          let prev: Pt | null = null
+          for (const point of s.data as DataPt[]) {
+            const here: Pt | null = point[1] == null ? null : [(point[0] - from) * pxPerMs, (target.value - point[1]) * pxPerUnit]
+            if (prev && here) plotted.push([prev, here])
+            prev = here
+          }
+        }
+      }
+      // A plotted line runs through the label's words: its box less its padding above and below
+      const lineThrough = (box: LabelBox) => {
+        const words = { ...box, top: box.top + TARGET_LABEL_PADDING_PX, bottom: box.bottom - TARGET_LABEL_PADDING_PX }
+        return plotted.some(([a, b]) => runsThrough(words, a, b))
+      }
       // How far from its end of the plot the label sits, on this side of its line, to clear every figure there
       const pastFigures = (below: boolean): number | null => {
         let insetPx = TARGET_LABEL_DISTANCE_PX
@@ -836,7 +903,8 @@ export function buildTimeChartOption(
         [side, pastFigures(side)],
         [!side, pastFigures(!side)],
       ]
-      const place = places.find((p): p is [boolean, number] => p[1] != null && clear(boxAt(p[0], p[1])))
+      const open = places.filter((p): p is [boolean, number] => p[1] != null && clear(boxAt(p[0], p[1])))
+      const place = open.find(p => !lineThrough(boxAt(p[0], p[1]))) ?? open[0]
       if (place) [targetBelow, targetInsetPx] = place
     }
     // Its box, in the plot's background colour, is drawn here with the lines, under the series; its words over the

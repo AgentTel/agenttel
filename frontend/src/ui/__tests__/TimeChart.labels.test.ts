@@ -1,7 +1,8 @@
 // Where ECharts draws every label's words, from the chart's option: drawn to an SVG string with its server-side
 // renderer, as jsdom has no canvas, and measured the way ECharts measured them to lay them out: each line of words with
 // the room ECharts gives it above and below the letters. No two may meet, and no line may run through a line's end
-// figure, but one drawn before it where its words are stroked round with a halo, which hides the line under them.
+// figure, but one drawn before it where its words are stroked round with a halo, which hides the line under them. No
+// plotted line, a series', may run through the target's words where the other side of their line has room for them.
 import { describe, expect, it } from 'vitest'
 import { SVGRenderer } from 'echarts/renderers'
 import { echarts } from '@/lib/echarts-setup'
@@ -200,8 +201,8 @@ function draw(data: TimeChartData, width: number, height: number): string {
 
 describe('no label’s words meet another’s', () => {
   // The Error budget chart: 30 days of readings, the budget falling to its last reading in the last few days, its
-  // figure at the line's end and "At risk at 20% or less" on its line
-  const budget = (left: number, target = 0.2): TimeChartData => ({
+  // figure at the line's end and "At risk at 20% or less" on its line, at its start
+  const budget = (left: number, target = 0.2, first = 0.6, gap = false): TimeChartData => ({
     readings: true,
     from: T0,
     to: T0 + 29 * DAY,
@@ -210,7 +211,8 @@ describe('no label’s words meet another’s', () => {
     series: [
       {
         name: 'Budget left',
-        points: Array.from({ length: 30 }, (_, i): [number, number] => [T0 + i * DAY, i < 26 ? 0.6 : left]),
+        // With a gap, no readings from day 9 to day 14
+        points: Array.from({ length: 30 }, (_, i): [number, number] => [T0 + i * DAY, i < 26 ? first : left]).filter((_, i) => !gap || i < 9 || i > 14),
         endLabel: formatBudgetLeft(left),
       },
     ],
@@ -238,6 +240,26 @@ describe('no label’s words meet another’s', () => {
         expect(words.map(w => w.text)).toContain(label)
         for (const o of overlaps(words)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
         for (const o of linesThrough(svg, data.series[0]!.endLabel!)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
+        for (const o of plottedThroughTarget(svg, label)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
+      }
+      expect(found).toEqual([])
+    }, SWEEP_MS)
+  }
+
+  for (const left of [0.13, 0.104, 0.211]) {
+    it(`on the Error budget chart, ending at ${formatBudgetLeft(left)} left, with the budget starting anywhere from 0 to 100% left, and a gap named "No data"`, () => {
+      const found: string[] = []
+      const label = 'At risk at 20% or less'
+      // Every whole per cent, and every 0.5% from 5% to 35%, round the line
+      const firsts = [...new Set([...Array.from({ length: 101 }, (_, i) => i * 10), ...Array.from({ length: 61 }, (_, i) => 50 + i * 5)])].sort((x, y) => x - y)
+      for (const tenths of firsts) {
+        const data = budget(left, 0.2, tenths / 1000, true)
+        const svg = draw(data, 600, 190)
+        const words = wordsOf(svg)
+        expect(words.map(w => w.text)).toEqual(expect.arrayContaining([label, 'No data']))
+        for (const o of overlaps(words)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
+        for (const o of linesThrough(svg, data.series[0]!.endLabel!)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
+        for (const o of plottedThroughTarget(svg, label)) found.push(`${(tenths / 10).toFixed(1)}%: ${o}`)
       }
       expect(found).toEqual([])
     }, SWEEP_MS)
@@ -280,23 +302,31 @@ describe('no label’s words meet another’s', () => {
 
   // An SLI just above its target, with a cluster of deploys near the plot's right end, the target's line anywhere from
   // the plot's top down
-  const sli = (target: number): TimeChartData => ({
+  const sli = (target: number, gap = false): TimeChartData => ({
     from: T0,
     to: T0 + 90 * DAY,
     bucketMs: DAY,
     now: T0 + 1000 * DAY,
-    series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): [number, number] => [T0 + i * DAY, 99.95]) }],
+    // With a gap, no points from day 71 to day 84
+    series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): [number, number] => [T0 + i * DAY, 99.95]).filter((_, i) => !gap || i <= 70 || i >= 85) }],
     target: { value: target, label: `Target ${target.toFixed(2)}%` },
     deploys: [80, 81.5, 83, 85, 87, 89].map((d, i) => ({ at: T0 + d * DAY, label: ['0.9.2', '0.9.3', '0.10.0', '0.9.3', '0.10.1', '1.0.0'][i]! })),
     yMin: 99,
     yMax: 100,
   })
 
-  it('on an SLI chart with deploys, the target’s line anywhere from the plot’s top down', () => {
-    const found: string[] = []
-    for (let hundredths = 9900; hundredths <= 9999; hundredths += 1) {
-      for (const o of overlaps(wordsOf(draw(sli(hundredths / 100), 720, 190)))) found.push(`${(hundredths / 100).toFixed(2)}: ${o}`)
-    }
-    expect(found).toEqual([])
-  }, SWEEP_MS)
+  for (const gap of [false, true]) {
+    it(`on an SLI chart with deploys${gap ? ' and a gap named "No data" near its right end' : ''}, the target’s line anywhere from the plot’s top down`, () => {
+      const found: string[] = []
+      for (let hundredths = 9900; hundredths <= 9999; hundredths += 1) {
+        const target = hundredths / 100
+        const svg = draw(sli(target, gap), 720, 190)
+        const words = wordsOf(svg)
+        if (gap) expect(words.map(w => w.text)).toContain('No data')
+        for (const o of overlaps(words)) found.push(`${target.toFixed(2)}: ${o}`)
+        for (const o of plottedThroughTarget(svg, `Target ${target.toFixed(2)}%`)) found.push(`${target.toFixed(2)}: ${o}`)
+      }
+      expect(found).toEqual([])
+    }, SWEEP_MS)
+  }
 })

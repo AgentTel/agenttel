@@ -1472,6 +1472,148 @@ describe('deploy labels', () => {
     })
   })
 
+  describe('the target’s words beside the plotted line', () => {
+    /** The label's box; its words, haloed, go where it goes. */
+    const targetLabel = (option: any) => {
+      const box = option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+      const words = byId(option, 'target').markLine.data[0].label
+      expect(words).toMatchObject({ position: box.position, distance: box.distance, textBorderWidth: 5 })
+      return box
+    }
+    // The Error budget chart, 600 px by 190: about 1.52 px down the plot a per cent of budget, the words 6 to 19 px from
+    // "At risk at 20% or less" on its line, at its start, as the budget's figure is at the line's end
+    const budget = (first: number, left = 0.13, layout: Parameters<typeof buildTimeChartOption>[2] = { widthPx: 600, heightPx: 190 }): any =>
+      buildTimeChartOption(
+        {
+          readings: true,
+          from: day(0),
+          to: day(29),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [
+            {
+              name: 'Budget left',
+              points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), i < 26 ? first : left]),
+              endLabel: `${(left * 100).toFixed(1)}%`,
+            },
+          ],
+          target: { value: 0.2, label: 'At risk at 20% or less' },
+          yMin: 0,
+          yMax: 1,
+          yInterval: 0.25,
+        },
+        PALETTE,
+        layout,
+      )
+    // An SLI chart, 720 px by 190, 99 to 100%: about 1.52 px down the plot a hundredth of a per cent, the words at the
+    // plot's right end
+    const sli = (
+      values: (i: number) => number,
+      { target = 99.9, labelBelow, deploys = [], layout = { widthPx: 720, heightPx: 190 }, days = range(0, 90) }: {
+        target?: number
+        labelBelow?: boolean
+        deploys?: { at: number; label: string }[]
+        layout?: Parameters<typeof buildTimeChartOption>[2]
+        days?: number[]
+      } = {},
+    ): any =>
+      buildTimeChartOption(
+        {
+          from: day(0),
+          to: day(90),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [{ name: 'SLI', points: days.map((i): ChartPoint => [day(i), values(i)]) }],
+          target: { value: target, label: `Target ${target.toFixed(2)}%`, labelBelow },
+          deploys,
+          yMin: 99,
+          yMax: 100,
+        },
+        PALETTE,
+        layout,
+      )
+
+    it('go under their line at its start where the budget line, above it there, would run through them', () => {
+      // At 30% the line starts 15 px above "At risk at 20% or less", across its words; at 25%, 7.6 px
+      for (const first of [0.3, 0.25, 0.32]) {
+        expect(targetLabel(budget(first)), String(first)).toMatchObject({ position: 'insideStartBottom', distance: [5, 5] })
+      }
+    })
+
+    it('stay above their line where the budget line is clear of them there, wherever it ends', () => {
+      // Well above them, just over the line under them, and under the line, across where they'd be beneath it
+      for (const first of [0.6, 0.34, 0.21, 0.15, 0.1]) {
+        for (const left of [0.21, 0.13, 0.104]) {
+          expect(targetLabel(budget(first, left)), `${first} to ${left}`).toMatchObject({ position: 'insideStartTop', distance: [5, 5] })
+        }
+      }
+    })
+
+    it('on an SLI chart, go to the other side of their line where the series runs through them at the plot’s right end', () => {
+      // 99.95% is 7.6 px above a 99.9% line, 99.85% as far under it
+      expect(targetLabel(sli(() => 99.95)).position).toBe('insideEndBottom')
+      expect(targetLabel(sli(() => 99.85)).position).toBe('insideEndTop')
+      expect(targetLabel(sli(() => 99.5)).position).toBe('insideEndTop')
+      // Under the line, where the page puts them there
+      expect(targetLabel(sli(() => 99.85, { labelBelow: true })).position).toBe('insideEndTop')
+      expect(targetLabel(sli(() => 99.95, { labelBelow: true })).position).toBe('insideEndBottom')
+    })
+
+    it('go to the other side only where the series runs through them, not where it runs beside them', () => {
+      // "Target 99.90%" is about 88 px of the plot's 652, the last 12 days: a series over the line from day 70, rising
+      // to it before them, or only up to day 69
+      expect(targetLabel(sli(i => (i >= 70 ? 99.95 : 99.5))).position).toBe('insideEndBottom')
+      expect(targetLabel(sli(i => (i < 70 ? 99.95 : 99.5))).position).toBe('insideEndTop')
+    })
+
+    it('keep their side, haloed, where the series runs through both sides of their line', () => {
+      // Up and down across the line every day
+      expect(targetLabel(sli(i => (i % 2 ? 99.95 : 99.85))).position).toBe('insideEndTop')
+      expect(targetLabel(sli(i => (i % 2 ? 99.95 : 99.85), { labelBelow: true })).position).toBe('insideEndBottom')
+      // Rising across the line under them, from day 84 to day 85
+      expect(targetLabel(sli(i => (i >= 85 ? 99.95 : 99.5))).position).toBe('insideEndTop')
+    })
+
+    it('keep clear of other words first: where a deploy’s version takes one side and the series the other, they take the version’s other side, haloed', () => {
+      // 99.97% is 4.6 px under the plot's top: above it, the words reach into "1.0.0" over the plot. The series 10.6 px
+      // under the line runs through the words there
+      const deploys = [{ at: day(89), label: '1.0.0' }]
+      const layout = { widthPx: 720, heightPx: 190, targetDepthPx: 4.6 }
+      expect(targetLabel(sli(() => 99.9, { target: 99.97, deploys, layout })).position).toBe('insideEndBottom')
+      // With no version over them, above, clear of the series
+      expect(targetLabel(sli(() => 99.9, { target: 99.97, layout: { widthPx: 720, heightPx: 190 } })).position).toBe('insideEndTop')
+    })
+
+    it('go to the other side of their line where a gap’s "No data" would meet them', () => {
+      // No points from day 71 to day 84: the gap’s words in the plot’s middle, 76 px down, 7.6 px above a 99.45% line
+      // and across the last 12 days
+      const days = [...range(0, 70), ...range(85, 90)]
+      expect(targetLabel(sli(() => 99.2, { target: 99.45, days })).position).toBe('insideEndBottom')
+      expect(targetLabel(sli(() => 99.2, { target: 99.45 })).position).toBe('insideEndTop')
+      // 7.6 px under a 99.55% line, they stay above it
+      expect(targetLabel(sli(() => 99.2, { target: 99.55, days })).position).toBe('insideEndTop')
+    })
+
+    it('stay where they are before the chart’s width or height is known, or the y axis has no set ends to measure by', () => {
+      expect(targetLabel(sli(() => 99.95, { layout: { heightPx: 190 } })).position).toBe('insideEndTop')
+      expect(targetLabel(sli(() => 99.95, { layout: { widthPx: 720 } })).position).toBe('insideEndTop')
+      expect(targetLabel(budget(0.3, 0.13, { widthPx: 600 })).position).toBe('insideStartTop')
+      const free = buildTimeChartOption(
+        {
+          from: day(0),
+          to: day(90),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): ChartPoint => [day(i), 99.95]) }],
+          target: { value: 99.9, label: 'Target 99.90%' },
+        },
+        PALETTE,
+        { widthPx: 720, heightPx: 190 },
+      )
+      expect(targetLabel(free).position).toBe('insideEndTop')
+    })
+  })
+
   it('keeps the same labels on charts lined up with others, measured from the plot each draws, whatever its own y axis takes', () => {
     const realObserver = window.ResizeObserver
     const observers: ((width: number) => void)[] = []
