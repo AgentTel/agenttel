@@ -793,7 +793,7 @@ describe('Service page charts, one clock: the series’ as_of', () => {
   })
 })
 
-// Issue 441: past the minute horizon (a range starting over 7 days ago) the store answers from its hourly rollup whatever
+// Past the minute horizon (a range starting over 7 days ago) the store answers from its hourly rollup whatever
 // the ask, and each read's meta says so (step_seconds 3600). Each chart draws at the step its reads were answered at, as
 // the SLO page does. Drawn at the 15 minutes it asked for, every hour between two points was hatched as no data, with a
 // dot at each hour: a day of steady traffic read as an outage

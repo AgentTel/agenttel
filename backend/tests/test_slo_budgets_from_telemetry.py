@@ -1,4 +1,4 @@
-"""SLO budgets, burn alerts and SLO pages read from the telemetry store (runtime PR b2).
+"""SLO budgets, burn alerts and SLO pages read from the telemetry store.
 
     spans (in-memory telemetry store) ──▶ platform/slo ──▶ budget · alerts · charts
                                               ▲

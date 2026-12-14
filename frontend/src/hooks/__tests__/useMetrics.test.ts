@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { TimeseriesMeta } from '@/api/client'
 import { chartStep } from '../useMetrics'
 
-// The step a chart draws at is the one the store answered its reads at (issue 441): past the minute horizon the hourly
+// The step a chart draws at is the one the store answered its reads at: past the minute horizon the hourly
 // rollup's, whatever was asked. The asked one only while nothing has answered, or where the answer doesn't say
 const MIN = 60_000
 const ASKED = 15 * MIN

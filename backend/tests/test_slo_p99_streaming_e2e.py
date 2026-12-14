@@ -3,7 +3,7 @@
 Simulates the bug scenario: 4-second sustained latency with an SDK that
 keeps reporting a stale 50ms baseline. The streaming pipeline surfaces the
 real p99 in the operation metrics, and the SLO agent, which reads p99 from
-the telemetry store's histograms (runtime PR b2), fires a critical
+the telemetry store's histograms, fires a critical
 burn_rate_alert from the ingested spans alone: no seeded history.
 """
 

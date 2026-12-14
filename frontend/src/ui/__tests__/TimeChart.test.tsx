@@ -1064,7 +1064,7 @@ describe('deploy labels', () => {
     charts.options = []
   })
   const day = (d: number) => T0 + d * DAY
-  // Six deploys in ten days, as the issue has them, on a 90-day chart
+  // Six deploys in ten days on a 90-day chart
   const CLUSTER = [
     { at: day(80), label: '0.9.2' },
     { at: day(81.5), label: '0.9.3' },

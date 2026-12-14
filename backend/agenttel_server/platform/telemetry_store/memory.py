@@ -2,8 +2,8 @@
 
 Keeps raw spans, logs and points in lists per tenant and computes every
 answer from them with the shared helpers, so it returns exactly what the
-Postgres and ClickHouse stores return for the same input. Runtime PR b's
-unit tests seed it with spans instead of mocking the store.
+Postgres and ClickHouse stores return for the same input. Unit tests
+seed it with spans instead of mocking the store.
 """
 
 from __future__ import annotations
