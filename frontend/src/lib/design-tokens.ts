@@ -34,13 +34,6 @@ export function burnRateColor(rate: number): string {
   return '#ef4444'                  // red — critical
 }
 
-/** Budget remaining color */
-export function budgetColor(pct: number): string {
-  if (pct > 50) return '#22c55e'
-  if (pct > 20) return '#eab308'
-  return '#ef4444'
-}
-
 /** Health score color */
 export function healthColor(score: number): string {
   if (score >= 90) return '#22c55e'

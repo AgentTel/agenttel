@@ -60,6 +60,7 @@ from agenttel_server.platform.slo.windows import (
     may_fire_early,
     without,
 )
+from agenttel_server.platform.slo.zones import DEFAULT_LINES
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.histogram import bucket_index
 from tests.sli_traffic import OPERATION, SERVICE, write_traffic
@@ -181,15 +182,15 @@ MEASURED = ("budget_remaining", "burn_rate", "budget_minutes_remaining", "sli", 
 ])
 def test_every_kind_measures_the_same(kind, total, bad):
     """N bad of M requests at objective o: the same budget, burn, table, alerts and status."""
-    reference = _measured(KINDS[0].slo, _reading(KINDS[0], total, bad), NOW - timedelta(days=60), None, NOW)
-    measured = _measured(kind.slo, _reading(kind, total, bad), NOW - timedelta(days=60), None, NOW)
+    reference = _measured(KINDS[0].slo, _reading(KINDS[0], total, bad), NOW - timedelta(days=60), None, NOW, DEFAULT_LINES)
+    measured = _measured(kind.slo, _reading(kind, total, bad), NOW - timedelta(days=60), None, NOW, DEFAULT_LINES)
     assert {f: getattr(measured.budget, f) for f in MEASURED} == {f: getattr(reference.budget, f) for f in MEASURED}
     assert measured.alerts == reference.alerts
 
 
 @each_kind
 def test_a_spent_budget_on_too_few_requests_reads_at_risk_for_every_kind(kind):
-    budget = _measured(kind.slo, _reading(kind, 150.0, 2.0), NOW - timedelta(days=60), None, NOW).budget
+    budget = _measured(kind.slo, _reading(kind, 150.0, 2.0), NOW - timedelta(days=60), None, NOW, DEFAULT_LINES).budget
     assert budget.budget_remaining == 0.0
     assert (budget.status, budget.status_reason, budget.low_traffic, budget.drives_zones) == ("at_risk", "low_traffic", True, False)
     assert budget.allowed_bad == 1.5
@@ -199,7 +200,7 @@ def test_a_spent_budget_on_too_few_requests_reads_at_risk_for_every_kind(kind):
 def test_it_runs_out_only_over_a_burn_of_one_for_every_kind(kind):
     def hours(total: float, bad: float, reading: SloReading | None = None) -> float | None:
         reading = reading or _reading(kind, total, bad)
-        return _measured(kind.slo, reading, NOW - timedelta(days=60), None, NOW).budget.exhaustion_hours
+        return _measured(kind.slo, reading, NOW - timedelta(days=60), None, NOW, DEFAULT_LINES).budget.exhaustion_hours
 
     assert hours(100_000.0, 900.0) is None  # no burn row firing
     assert hours(100_000.0, 1000.0) == 0.0  # spent, whatever the burn
@@ -220,7 +221,7 @@ def test_it_runs_out_only_over_a_burn_of_one_for_every_kind(kind):
 def test_can_fire_says_which_rows_this_objective_can_reach(objective, rows):
     slo = _slo(SloType.LATENCY, 300.0, latency_objective=objective)
     kind = Kind("latency", slo, _slow_against(300.0))
-    budget = _measured(slo, _reading(kind, 1000.0, 1000.0), NOW - timedelta(days=60), None, NOW).budget
+    budget = _measured(slo, _reading(kind, 1000.0, 1000.0), NOW - timedelta(days=60), None, NOW, DEFAULT_LINES).budget
     assert [row.can_fire for row in budget.burn_windows] == rows
     # A row that can't fire doesn't: a full outage at 90% burns at 10x, under 14.4x.
     assert all(row.can_fire or not row.firing for row in budget.burn_windows)

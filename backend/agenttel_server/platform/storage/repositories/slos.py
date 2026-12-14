@@ -105,6 +105,7 @@ def _budget(row: Any) -> SloBudget:
         sli_set=row["sli_set"],
         entry_lookback_days=row["entry_lookback_days"],
         served_none_last_hour=bool(row["served_none_last_hour"]),
+        at_risk_line=row["at_risk_line"],
     )
 
 
@@ -501,8 +502,8 @@ class SloRepository:
                  (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
                   covered_from, warming_up, warming_up_until, status, status_reason, status_since,
                   firing_alert, burn_windows, sli, p99_ms, exhaustion_hours, bad, total, allowed_bad,
-                  low_traffic, stale_since, sli_set, entry_lookback_days, served_none_last_hour)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  low_traffic, stale_since, sli_set, entry_lookback_days, served_none_last_hour, at_risk_line)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
@@ -530,7 +531,8 @@ class SloRepository:
                  stale_since=excluded.stale_since,
                  sli_set=excluded.sli_set,
                  entry_lookback_days=excluded.entry_lookback_days,
-                 served_none_last_hour=excluded.served_none_last_hour
+                 served_none_last_hour=excluded.served_none_last_hour,
+                 at_risk_line=excluded.at_risk_line
                WHERE NOT EXISTS (
                  SELECT 1 FROM slos s WHERE s.id = slo_budgets.slo_id AND s.removed_at IS NOT NULL
                )""",
@@ -560,6 +562,7 @@ class SloRepository:
                 budget.sli_set.value if budget.sli_set is not None else None,
                 budget.entry_lookback_days,
                 budget.served_none_last_hour,
+                budget.at_risk_line,
             ),
         )
         await db.commit()

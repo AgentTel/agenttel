@@ -57,8 +57,8 @@ async def _slo(
     (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=2.0), [], "breached"),
     (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=2.0, low_traffic=True), [], "at_risk"),
     (SloBudget(slo_id="s", budget_remaining=0.9, burn_rate=20.0), [{"severity": "critical"}], "at_risk"),
-    (SloBudget(slo_id="s", budget_remaining=0.19, burn_rate=0.5), [], "at_risk"),
-    (SloBudget(slo_id="s", budget_remaining=0.2, burn_rate=0.5), [], "healthy"),
+    (SloBudget(slo_id="s", budget_remaining=0.25, burn_rate=0.5), [], "at_risk"),
+    (SloBudget(slo_id="s", budget_remaining=0.251, burn_rate=0.5), [], "healthy"),
 ])
 def test_the_status_rule_in_order(budget, alerts, status):
     assert slo_status(budget, alerts) == status
