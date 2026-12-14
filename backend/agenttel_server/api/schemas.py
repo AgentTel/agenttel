@@ -380,7 +380,11 @@ class SloProposalResponse(BaseModel):
         None, description="While snoozed: when the proposal comes back as pending (re-checked)",
     )
     provisional: bool = Field(
-        True, description="Under 24 hours of data behind it (and no baseline from the SDK)",
+        True,
+        description=(
+            "Made on under 24 hours of data and no baseline (the server's or the SDK's). "
+            "A card made on a baseline never has it, and a card that loses it doesn't get it back."
+        ),
     )
     data_hours: float = Field(0.0, description="Hours of data behind the numbers", examples=[99.2])
     rechecked_at: OptionalTimestamp = Field(
@@ -398,10 +402,12 @@ class SloProposalResponse(BaseModel):
         "more than 5% (latency: the target; availability: the error budget, 1 - target)",
         examples=[0.999],
     )
-    risk: Literal["roomy", "tight", "risky"] = Field(
+    risk: Literal["roomy", "tight", "risky", "provisional"] = Field(
         "risky",
         description="roomy: met in >= 99% of past hours with half the error budget left at the "
-        "observed rate; tight: met in >= 95%; risky: otherwise, or under 24 hours of data",
+        "observed rate; tight: met in >= 95%; risky: after 24 h of data, anything else, and at any age "
+        "10% of the budget left or less; provisional: under 24 h of data, with more than 10% of the budget "
+        "left or none to read",
     )
     met_pct: float | None = Field(
         None,
