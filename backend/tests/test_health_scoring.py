@@ -18,6 +18,7 @@ from agenttel_server.core.health import (
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Dependency, Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from tests.sli_traffic import write_traffic
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -570,10 +571,12 @@ class TestHealthAPI:
         assert "overall_score" in items[0]
 
     @pytest.mark.asyncio
-    async def test_topology_uses_the_same_health_as_the_services_list(self, client):
+    async def test_topology_uses_the_same_health_as_the_services_list(self, client, memory_telemetry_store):
         """The map called a 250 ms service degraded while the list called it healthy."""
         await _create_service("svc-a")
         await _create_operation("svc-a", "op1", latency_p99_ms=250.0)
+        # Enough requests in the range for the list to score it, none failed: the scorer's score stands.
+        await write_traffic(memory_telemetry_store, "svc-a", "op1", requests=100)
         health = {
             hs["service_name"]: hs
             for hs in (await client.get("/api/health/services")).json()["data"]

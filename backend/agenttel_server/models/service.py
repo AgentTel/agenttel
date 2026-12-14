@@ -163,8 +163,9 @@ class ServiceSummary(BaseModel):
     """One service over a time range: the same status and numbers on every page.
 
     ``status`` is now (from the saved SLO budgets); the numbers cover [from, to).
-    With no requests in the range, ``requests_per_second`` is 0 and the rates and
-    percentiles are None. All of them are None when the telemetry store can't answer.
+    With no requests in the range, ``requests_per_second`` and ``requests`` are 0 and the
+    rates and percentiles are None. All of them are None when the telemetry store can't answer.
+    The health score is None with no requests in the range, or too few with none failed.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -176,6 +177,7 @@ class ServiceSummary(BaseModel):
     to: datetime
     window: str | None = None
     requests_per_second: float | None
+    requests: float | None = None  # how many over the range (sampling weights summed)
     error_rate: float | None  # errors ÷ requests over the range (request-weighted)
     p50_ms: float | None
     p99_ms: float | None

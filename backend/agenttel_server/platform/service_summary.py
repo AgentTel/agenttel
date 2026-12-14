@@ -12,8 +12,9 @@ as nothing.
     numbers ────────▶ one batched sli_window over [from, to) on each service's whole series:
                       requests ÷ seconds covered, errors ÷ requests (request-weighted, not a
                       mean of the operations' rates), p50 and p99 from the merged histogram
-    health ─────────▶ the health scorer's score and its weighted components (left out by
-                      the Report: with_health=False)
+    health ─────────▶ the health scorer's score and its weighted components, judged against
+                      the range's own requests (judged_health; left out by the Report:
+                      with_health=False)
     history ────────▶ per slice, the worst of the SLOs' statuses in it and the SLOs at it,
                       fastest burn first (status_history)
 """
@@ -37,7 +38,14 @@ from agenttel_server.models.service import (
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.health import HealthScore, health_scorer
+from agenttel_server.platform.health import (
+    MAX_WITH_FAILURES,
+    HealthScore,
+    error_rate_score,
+    health_scorer,
+    overall_score,
+    status_from_score,
+)
 from agenttel_server.platform.slo.definition import sli_counts
 from agenttel_server.platform.slo.measure import WARMUP, warm_up_starts
 from agenttel_server.platform.slo.reads import sli_window, slo_series
@@ -117,10 +125,12 @@ class Traffic:
     error_rate: float | None
     p50_ms: float | None
     p99_ms: float | None
+    # How many requests (sampling weights summed): 0 with none, None when the store can't answer.
+    requests: float | None = None
 
 
-QUIET = Traffic(requests_per_second=0.0, error_rate=None, p50_ms=None, p99_ms=None)
-UNKNOWN = Traffic(requests_per_second=None, error_rate=None, p50_ms=None, p99_ms=None)
+QUIET = Traffic(requests_per_second=0.0, error_rate=None, p50_ms=None, p99_ms=None, requests=0.0)
+UNKNOWN = Traffic(requests_per_second=None, error_rate=None, p50_ms=None, p99_ms=None, requests=None)
 
 
 def traffic(bucket: SliBucket | None, end: datetime) -> Traffic:
@@ -140,6 +150,7 @@ def traffic(bucket: SliBucket | None, end: datetime) -> Traffic:
         error_rate=bad_ratio(Counts(bucket.total, bucket.errors)),
         p50_ms=round(bucket.latency_p50_ms, 2) if bucket.latency_p50_ms is not None else None,
         p99_ms=round(bucket.latency_p99_ms, 2) if bucket.latency_p99_ms is not None else None,
+        requests=bucket.total,
     )
 
 
@@ -175,6 +186,41 @@ async def services_traffic(
 
 def health_components(score: HealthScore) -> dict[str, HealthComponent]:
     return {name: HealthComponent(score=c.score, weight=c.weight) for name, c in score.components.items()}
+
+
+# Under this many requests in a range, a service's request figure is a count, not a rate, and with
+# none of them failed there is too little to score its health by. The SLO agent waits for as many
+# spans before it judges an operation's numbers (agents/slo/sample.py, MIN_PROPOSAL_SPANS).
+MIN_JUDGED_REQUESTS = 50.0
+
+
+def judged_health(score: HealthScore | None, found: Traffic) -> HealthScore | None:
+    """The scorer's score as the range's own requests allow it. The scorer reads the operations'
+    latest few minutes, which can miss what the range holds, or remember what it doesn't:
+
+        no requests in the range ──────────────▶ None: No data, never a score
+        a failed request ──────────────────────▶ the error part no better than errors ÷ requests
+                                                  over the range, and never 100 (MAX_WITH_FAILURES):
+                                                  a failure counts however few requests there were
+        under MIN_JUDGED_REQUESTS, none failed ─▶ None: too few requests to judge
+        otherwise, or the store can't answer ──▶ the scorer's score
+    """
+    if score is None or found.requests is None:
+        return score
+    if found.requests <= 0:
+        return None
+    if found.error_rate:
+        error_part = score.components.get("error_rate")
+        components = dict(score.components)
+        if error_part is not None:
+            components["error_rate"] = error_part.model_copy(
+                update={"score": min(error_part.score, error_rate_score(found.error_rate))},
+            )
+        overall = overall_score(components, failing=True) if components else min(score.overall_score, MAX_WITH_FAILURES)
+        return score.model_copy(update={"overall_score": overall, "status": status_from_score(overall), "components": components})
+    if found.requests < MIN_JUDGED_REQUESTS:
+        return None
+    return score
 
 
 @dataclass(frozen=True)
@@ -220,6 +266,7 @@ async def summaries_over(
         if score is None and with_health:
             score = await health_scorer.compute_score(svc.name)
         found = numbers[svc.name]
+        score = judged_health(score, found)
         summaries[svc.name] = ServiceSummary(
             name=svc.name,
             status=status,
@@ -229,6 +276,7 @@ async def summaries_over(
             to=end,
             window=time_range.window,
             requests_per_second=found.requests_per_second,
+            requests=found.requests,
             error_rate=found.error_rate,
             p50_ms=found.p50_ms,
             p99_ms=found.p99_ms,

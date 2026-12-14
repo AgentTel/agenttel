@@ -122,6 +122,9 @@ class ServiceResponse(BaseModel):
     requests_per_second: float | None = Field(
         None, description="Requests per second over the range; 0 with no requests, null if the store can't answer",
     )
+    requests: float | None = Field(
+        None, description="Requests over the range; 0 with no requests, null if the store can't answer",
+    )
     error_rate: float | None = Field(
         None, description="Errors ÷ requests over the range (request-weighted); null with no requests",
     )
