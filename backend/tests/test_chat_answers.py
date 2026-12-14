@@ -764,7 +764,7 @@ def _lines(*answers: str) -> str:
 
 async def test_with_no_service_named_each_warming_up_service_gets_its_own_line(ask, all_agents):
     """Three SLOs warming up, on three services: each line is the answer to deploying that one service, in
-    the order the SLOs were made, as the Error Budget agent's page lists budgets warming up."""
+    the order their SLOs were made."""
     await _warming("storefront", _from_now(hours=22, minutes=30))
     await _warming("checkout", _from_now(hours=2, minutes=10))
     await _warming("payments", None)
@@ -781,9 +781,10 @@ async def test_with_no_service_named_each_warming_up_service_gets_its_own_line(a
 
 
 async def test_with_no_service_named_mixed_states_read_as_each_ones_own_answer_worst_first(ask, all_agents):
-    """Every state, each line the one-service answer: the services the agent judges first, the one that needs
-    care first first (worst zone, a frozen one's being to hold, then least budget left), as its page lists
-    them; then those warming up; then those it can't judge yet. A service with no SLO isn't listed."""
+    """Every state, each line the one-service answer: the services the agent judges, and frozen ones, first,
+    the one that needs care first at the top (worst zone, a frozen one's being to hold, then least budget
+    left, then name); then those warming up; then those it can't judge yet, each by its oldest SLO. A service
+    with no SLO isn't listed."""
     await _budget("storefront", 0.9)  # met: green
     await _budget("search", 0.45)  # at risk: yellow
     await _budget("orders", 0.2)  # orange

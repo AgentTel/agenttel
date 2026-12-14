@@ -706,11 +706,13 @@ def _every_service(
 ) -> str:
     """Each service's answer to deploying it, one line each, for a question that names none: every service
     with an SLO, and any frozen one. Each line is the answer to a question naming only that service
-    (_deploy_answer), so a service with several SLOs reads as it does there. In the order the Error Budget
-    agent's page lists its services: those it judges first, the one that needs care first first (worst
-    zone, a frozen one's being red, then least budget left, then name: deployAdvice.ts, worstFirst); then
-    those warming up; then those it can't judge yet, each of these by its first SLO, oldest first, as the
-    SLO list lists them. One service's answer is its line alone; several are a markdown list, one per line."""
+    (_deploy_answer), so a service with several SLOs reads as it does there. The order is stable, and the
+    one that needs care first is at the top: first those it judges and those frozen, worst first (worst zone,
+    a frozen one's being red, then least budget left, then name by code point: the rule deployAdvice.ts's
+    worstFirst picks the headline by, though it compares names with localeCompare); then those warming up;
+    then those it can't judge yet, each of these two by its oldest SLO. It isn't the Error Budget agent's
+    page's order, which lists budgets warming up or not judged by SLO, and frozen services with no budget
+    last. One service's answer is its line alone; several are a markdown list, one per line."""
     services = list(dict.fromkeys([slo.service_name for slo in slos]))
     services += sorted(frozen - set(services))
     by_service = summarize(slos, budgets)
