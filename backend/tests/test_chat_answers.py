@@ -6,6 +6,7 @@
       waiting          every pending proposal and agent request, as the Report     "8 decisions are waiting: ..."
       connect an app                                                               "Point an OpenTelemetry ..."
       deploy safety    the Error Budget agent's answer for the services named     "Safe to deploy checkout"
+                       naming none, each service's own answer, one line each     "- Hold deploys to checkout"
       anything else    with no key                                                 "Without an LLM key I ..."
 
 With a key whose model call failed, each starts with "The LLM didn't answer: <reason>.", the reason in the
@@ -567,10 +568,11 @@ async def test_deploying_with_no_budget_to_go_by(ask, all_agents):
     assert await ask("Should we deploy payments today?") == "Hold deploys to payments"
 
 
-async def test_a_deploy_question_naming_no_service_gets_what_the_rules_answer(ask, all_agents):
+async def test_a_deploy_question_naming_none_of_the_services_answers_for_each_with_an_slo(ask, all_agents):
     await _budget("checkout", 0.9)
-    assert await ask("Is it safe to deploy inventory?") == BUILT_IN_RULES
-    assert await ask("Is it safe to deploy now?") == BUILT_IN_RULES
+    # inventory isn't one of the tenant's services: the question names none
+    assert await ask("Is it safe to deploy inventory?") == "Safe to deploy checkout"
+    assert await ask("Is it safe to deploy now?") == "Safe to deploy checkout"
     # A name inside another isn't it; a possessive is
     await _budget("checkout-api", 0.05)
     assert await ask("Is it safe to deploy checkout-api?") == "Hold deploys to checkout-api"
@@ -751,6 +753,154 @@ async def test_the_deploy_answer_reads_the_zone_with_the_agents_lines_for_the_se
     assert (row["zone"], row["headline"]) == ("red", reply)
 
 
+# --- deploy safety with no service named: each service's own answer, one line each ---------------
+
+
+def _lines(*answers: str) -> str:
+    """Several services' answers, one line each, as a markdown list: the chat shows replies as markdown."""
+    return "\n".join(f"- {a}" for a in answers)
+
+
+async def test_with_no_service_named_each_warming_up_service_gets_its_own_line(ask, all_agents):
+    """Three SLOs warming up, on three services: each line is the answer to deploying that one service, in
+    the order the SLOs were made, as the Error Budget agent's page lists budgets warming up."""
+    await _warming("storefront", _from_now(hours=22, minutes=30))
+    await _warming("checkout", _from_now(hours=2, minutes=10))
+    await _warming("payments", None)
+
+    reply = await ask("Is it safe to deploy?")
+
+    assert reply == _lines(
+        warming_up("storefront", "in about 23 hours"),
+        warming_up("checkout", "in about 3 hours"),
+        warming_up("payments", "after 24 hours of data"),
+    )
+    assert reply == _lines(*[await ask(f"Is it safe to deploy {s}?") for s in ("storefront", "checkout", "payments")])
+    assert reply != BUILT_IN_RULES
+
+
+async def test_with_no_service_named_mixed_states_read_as_each_ones_own_answer_worst_first(ask, all_agents):
+    """Every state, each line the one-service answer: the services the agent judges first, the one that needs
+    care first first (worst zone, a frozen one's being to hold, then least budget left), as its page lists
+    them; then those warming up; then those it can't judge yet. A service with no SLO isn't listed."""
+    await _budget("storefront", 0.9)  # met: green
+    await _budget("search", 0.45)  # at risk: yellow
+    await _budget("orders", 0.2)  # orange
+    await _budget("checkout", 0.05)  # breached: red
+    await _budget("payments", 0.95)  # green, but frozen
+    await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
+    await _budget("billing", 0.6, stale_since=_ago(minutes=10))  # stale: its last figures, as for one service
+    await _warming("ledger", _from_now(hours=2, minutes=30))  # warming up
+    await _budget("reviews", 0.3, low_traffic=True)  # too few bad requests to set a zone
+    await _budget("profile", 1.0, has_data=False)  # No data
+    await storage.save_service(Service(name="inventory", tier="standard"))  # no SLO
+
+    reply = await ask("Is it safe to deploy?")
+
+    order = ("checkout", "payments", "orders", "search", "billing", "storefront", "ledger", "reviews", "profile")
+    assert reply == _lines(
+        "Hold deploys to checkout",
+        "Hold deploys to payments",
+        "Deploy fixes only to orders",
+        "Deploy search with care",
+        "Safe to deploy billing",
+        "Safe to deploy storefront",
+        warming_up("ledger", "in about 3 hours"),
+        none_to_judge("reviews"),
+        none_to_judge("profile"),
+    )
+    assert reply == _lines(*[await ask(f"Is it safe to deploy {s}?") for s in order])
+
+
+async def test_with_no_service_named_a_service_with_several_slos_reads_as_when_its_named(ask, all_agents):
+    """One line per service. Its SLOs combine as they do when it's named: its tightest budget among those
+    that can set a zone; one warming up beside one that sets a zone has no say; while all warm up, the
+    earliest end among them."""
+    await _budget("checkout", 0.9)
+    slo = await save_slo(SloType.AVAILABILITY, 0.999, "checkout", "GET /orders")
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.3, burn_rate=0.5))
+    await _budget("storefront", 0.9)
+    await _warming("storefront", _from_now(minutes=20), operation="GET /products")
+    await _warming("ledger", _from_now(hours=5, minutes=30))
+    await _warming("ledger", _from_now(hours=1, minutes=30), operation="GET /entries")
+
+    reply = await ask("Is it safe to deploy?")
+
+    assert reply == _lines("Deploy checkout with care", "Safe to deploy storefront", warming_up("ledger", "in about 2 hours"))
+    assert reply == _lines(*[await ask(f"Is it safe to deploy {s}?") for s in ("checkout", "storefront", "ledger")])
+
+
+async def test_with_no_service_named_and_no_slo_it_says_there_are_no_budgets_yet(ask, all_agents):
+    assert await ask("Is it safe to deploy?") == NO_BUDGETS
+    # Services sending, and proposals waiting, but no SLO yet: the answer for a named service with none
+    await _fresh_install()
+    assert await ask("Is it safe to deploy?") == NO_BUDGETS
+    assert await ask("Is it safe to deploy checkout?") == NO_BUDGETS
+
+
+async def test_with_no_service_named_a_frozen_service_with_no_slo_still_holds(ask, all_agents):
+    await storage.save_service(Service(name="payments", tier="standard"))
+    await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
+    assert await ask("Is it safe to deploy?") == "Hold deploys to payments"
+
+    await _budget("checkout", 0.9)
+    assert await ask("Is it safe to deploy?") == _lines("Hold deploys to payments", "Safe to deploy checkout")
+
+
+@pytest.mark.parametrize("question", [
+    "Is it safe to deploy?",
+    "Can I deploy?",
+    "Can we ship?",
+    "Deploy?",
+    "Is it safe to ship now?",
+    "Am I clear to deploy?",
+    "Should we deploy today?",
+    "Is it okay to deploy now?",
+    "Go ahead and deploy?",
+])
+async def test_each_way_of_asking_to_deploy_with_no_service_gets_every_services_answer(ask, all_agents, question):
+    await _budget("checkout", 0.05)
+    await _budget("storefront", 0.9)
+
+    assert await ask(question) == _lines("Hold deploys to checkout", "Safe to deploy storefront")
+
+
+async def test_with_no_service_named_other_questions_and_one_service_keep_their_answers(ask, all_agents):
+    await _budget("checkout", 0.05)
+    await _budget("storefront", 0.9)
+
+    assert await ask("hello") == BUILT_IN_RULES
+    assert await ask("Why did the deploy fail? Is it safe to retry?") == BUILT_IN_RULES
+    assert await ask("Is it safe to deploy storefront?") == "Safe to deploy storefront"
+    assert await ask("Is it safe to deploy checkout and storefront?") == "Hold deploys to checkout"
+
+
+async def test_with_no_service_named_another_tenants_services_never_reach_the_answer(client: AsyncClient, as_role, no_key, all_agents):
+    viewer = await as_role(Role.VIEWER)  # signed in: the tenant is the one in the token
+    ours = get_tenant_id()
+    theirs = f"test_{uuid.uuid4().hex[:12]}"
+    set_tenant_id(theirs)
+    try:
+        # Their payments is spent and frozen, and their ledger warms up
+        await _budget("payments", 0.0)
+        await storage.start_deploy_freeze("payments", reason="their freeze", started_by="them")
+        await _warming("ledger", _from_now(hours=3))
+    finally:
+        set_tenant_id(ours)
+
+    async def send(message: str) -> str:
+        resp = await client.post("/api/chat", json={"message": message}, headers=viewer)
+        assert resp.status_code == 200, resp.text
+        return resp.json()["data"]["reply"]
+
+    # Ours has no SLO yet
+    assert await send("Is it safe to deploy?") == NO_BUDGETS
+    await _budget("storefront", 0.9)
+    assert await send("Is it safe to deploy?") == "Safe to deploy storefront"
+    # Naming their service names none of ours
+    assert await send("Is it safe to deploy payments?") == "Safe to deploy storefront"
+
+
 # --- a key that's set, with a model call that fails -----------------------------------------------
 
 
@@ -866,6 +1016,37 @@ async def test_with_a_key_the_model_gets_the_context_and_its_reply_is_the_answer
         "enough information, say what's missing and suggest what the user should do\n"
         '(e.g. "seed demo data", "start the SLO agent").'
     ]
+
+
+async def test_with_a_key_a_deploy_question_naming_no_service_gets_the_models_answer(client: AsyncClient, monkeypatch, all_agents):
+    sent: list[str] = []
+
+    class Model:
+        async def complete(self, *, system_prompt: str, user_message: str, **_: object):
+            sent.append(user_message)
+            return type("Reply", (), {"content": "Hold deploys to checkout."})()
+
+    monkeypatch.setattr(chat_module, "get_provider", lambda: Model())
+    await _budget("checkout", 0.05)
+    await _budget("storefront", 0.9)
+
+    resp = await client.post("/api/chat", json={"message": "Is it safe to deploy?"})
+
+    assert resp.json()["data"]["reply"] == "Hold deploys to checkout."
+    context, _, _ = await chat_module._gather_context("Is it safe to deploy?")
+    assert sent == [chat_module._model_message("Is it safe to deploy?", context)]
+
+
+async def test_a_failed_call_on_a_deploy_question_naming_no_service_says_why_then_each_line(key_set, monkeypatch, all_agents):
+    """As for a question naming a service, the reason comes first; the lines start on a line of their own."""
+    monkeypatch.setattr(chat_module, "get_provider", lambda: _failing(TimeoutError()))
+    await _budget("checkout", 0.05)
+    await _budget("storefront", 0.9)
+
+    assert await key_set("Is it safe to deploy checkout?") == "The LLM didn't answer: Timed out. Hold deploys to checkout"
+    assert await key_set("Is it safe to deploy?") == (
+        "The LLM didn't answer: Timed out.\n" + _lines("Hold deploys to checkout", "Safe to deploy storefront")
+    )
 
 
 # --- another tenant's data never reaches the answers ---------------------------------------------
