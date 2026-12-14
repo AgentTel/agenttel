@@ -94,17 +94,25 @@ to log in.
 
 **Backups.** The `postgres-backup` service writes dumps to `./backups` on the
 host. `docker compose down -v` leaves them there, so delete them by hand when
-you want them gone. A `pg_dump` backup holds no store password, so it restores into any
-install through `docker compose exec -T postgres psql`, and that install keeps
-its own passwords. Anything connecting to Postgres over the network needs the
-password of the install it connects to. A dump does hold the passwords of the
-ClickHouse ingest and reader users, notification channel secrets, and the
-generated JWT secret, which decrypts the saved LLM key, so keep it as carefully
-as the database. [README.md](README.md#back-up-restore-upgrade) has the steps to
-restore one. A copied Postgres volume is different: it keeps the password it was
-made with, and without its password file `secrets-init` falls back to the old
-default and the backend can't log in. Keep the password somewhere safe if you
-copy volumes, and set `POSTGRES_PASSWORD` to it on the new machine.
+you want them gone. [README.md](README.md#back-up-restore-upgrade) has the
+steps to restore one, into the same install or a new one. A `pg_dump` backup
+holds no store password, so the install it's restored into keeps its own
+[store passwords](#store-passwords) (`POSTGRES_PASSWORD`, `REDIS_PASSWORD` and
+`CLICKHOUSE_PASSWORD`). Anything connecting to Postgres over the network needs
+the password of the install it connects to. Everything else in the database
+comes from the dump: accounts and their passwords, ingest keys, the passwords
+of the ClickHouse ingest and reader users, notification channel secrets, and
+the saved LLM key and, unless you set `JWT_SECRET_KEY` yourself, the JWT
+secret that decrypts it. In a new install, the demo's quickstart key is made
+again at start, and the dump's one is revoked. An install with
+`JWT_SECRET_KEY` set in `.env` keeps using that instead of the dump's JWT
+secret. If the JWT secret after a restore isn't the one the dump was made
+with, the saved LLM key can no longer be decrypted, so enter it again in
+Settings. Keep a dump as carefully as the database. A copied
+Postgres volume is different: it keeps the password it was made with, and
+without its password file `secrets-init` falls back to the old default and the
+backend can't log in. Keep the password somewhere safe if you copy volumes, and
+set `POSTGRES_PASSWORD` to it on the new machine.
 
 **A lost password volume.** With nothing on file, a store that has data goes to
 its old default, and the `WARNING` above appears. Redis and ClickHouse keep
