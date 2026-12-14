@@ -823,8 +823,7 @@ describe('Open in Traces', () => {
   })
 
   // With keyboard focus the × is at full opacity, as on hover, so its ring is never faded with it, and the ring is the
-  // design system's (design-system.html:61): 2 px of accent, 2 px off the ×, over the chip's fill, which the chip's
-  // padding leaves room for
+  // design system's: 2 px of accent, 2 px off the ×, over the chip's fill, which the chip's padding leaves room for
   it('each filter’s × with keyboard focus: at full opacity, its ring 2 px of accent 2 px off it, at least 3:1 on the chip in each theme', async () => {
     renderAt(tracesHref(ERRORS))
     for (const name of ['Clear the operation filter', 'Clear the served requests filter']) {

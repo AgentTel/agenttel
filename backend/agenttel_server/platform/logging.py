@@ -58,7 +58,7 @@ class DropQueryStrings(logging.Filter):
     ticket, or whatever a link carries. Every other record goes through as it is.
 
     uvicorn's TRACE level (``uvicorn.asgi``) logs each request's whole ASGI scope, query string and
-    all: it is for a machine whose logs are as secret as its traffic (docs/api/websocket.md)."""
+    all: it is for a machine whose logs are as secret as its traffic."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         at = _PATH_ARG.get(record.msg) if isinstance(record.msg, str) else None

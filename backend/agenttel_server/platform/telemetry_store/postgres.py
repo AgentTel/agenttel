@@ -422,7 +422,7 @@ class PostgresTelemetryStore(TelemetryStore):
         a moment later than the window's start would cut its first minute, or read it in hours. A pass
         that runs between the caller reading its now and the read deletes up to that gap past this, so
         the first whole minute after it can have lost its oldest requests, and is still read; the memory
-        store, which keeps where its pass cut, starts at the next minute (docs/architecture/storage.md)."""
+        store, which keeps where its pass cut, starts at the next minute (memory.py's ``_held_from``)."""
         if self._retention_days is None:
             return None
         return kept_from(self._retention_days, now)
