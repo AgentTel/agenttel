@@ -15,7 +15,7 @@
         │    │    meets still let it stand (``stands``) ──▶ kept, with its reasoning: nothing in
         │    │    the data is new, so only the evidence is refreshed
         │    └─ otherwise the data moved ──▶ today's, as above, and agent_target cleared
-        ├─ observed_baseline, data_hours, provisional (under 24 h), met_pct, risk
+        ├─ observed_baseline, data_hours, provisional (under 24 h, and no baseline; a re-check never sets it), met_pct, risk
         ├─ the observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
@@ -210,7 +210,10 @@ def recheck_update(
     update.update({
         "observed_baseline": round(baseline, 6),  # the chip above has read it whole
         "data_hours": data_hours,
-        "provisional": provisional,
+        # A re-check never makes a card provisional, whatever today's entry says: a card made on a baseline
+        # (the server's or the SDK's) never has the flag, and one that loses it doesn't get it back. Its
+        # risk still follows the risk rules
+        "provisional": proposal.provisional and provisional,
         "met_pct": met,
         "observed_share": share,
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
@@ -247,7 +250,8 @@ def evidence_update(proposal: SloProposal, window: SliBucket | None, now: dateti
     return {
         "reasoning": without_verdict(reasoning, risk),
         "data_hours": hours,
-        "provisional": hours < FULL_DAY_HOURS,
+        # A re-check never makes a card provisional (as above); at 24 h it clears the flag
+        "provisional": proposal.provisional and hours < FULL_DAY_HOURS,
         "observed_share": share,
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
         "observed_share_days": BASELINE_DAYS if share is not None else None,

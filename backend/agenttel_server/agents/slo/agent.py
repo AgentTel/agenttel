@@ -485,7 +485,7 @@ def _with_sli_normals(entry: dict[str, object], normals: Mapping[str, float]) ->
 def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, object], now: datetime) -> float:
     """Hours of data behind a card's chip. An availability card with a share counts them from where
     its sentence does, the first request: observe()'s start is that hour's floor, so a card on 23.4 h
-    wouldn't read Risky while saying "the last 23 hours". Otherwise observe()'s."""
+    wouldn't stop reading Provisional while saying "the last 23 hours". Otherwise observe()'s."""
     if slo_type == SloType.AVAILABILITY and window is not None and window.total > 0:
         return data_hours(window.start, now)
     return _entry_hours(entry, now)
