@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import dayjs from 'dayjs'
+import * as echartsFull from 'echarts'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
 import { lengthWords } from '@/lib/drillWords'
 import { takesFocus } from '@/lib/focus'
@@ -9,12 +10,14 @@ import {
   AlignedTimeCharts,
   TimeChart,
   buildTimeChartOption,
+  capYAxis,
   clearDeployLabels,
   clearLineLabels,
   gapRanges,
   hasChartData,
   labelWidthPx,
   measurePlot,
+  yAutoTop,
   yBounds,
   type ChartPalette,
   type ChartPoint,
@@ -827,6 +830,71 @@ describe('readings and extra lines', () => {
     const o = buildTimeChartOption(data({ formatValue: v => `${v} exact`, formatAxis: v => `${v} round` }), PALETTE)
     const label = (o.yAxis as { axisLabel: { formatter: (v: number) => string } }).axisLabel
     expect(label.formatter(1)).toBe('1 round')
+  })
+})
+
+// A share's axis, the service page's Errors: never above 100%, its own pick below that. Drawn by ECharts itself (server
+// side, as SVG), so the y axis's ends and ticks are the ones a reader sees
+describe('a capped y axis', () => {
+  // jsdom has no canvas: ECharts measures its text by its own table of widths, as it does without one, unasked
+  beforeAll(() => echartsFull.setPlatformAPI({ createCanvas: () => null as unknown as HTMLCanvasElement }))
+  /** The y axis's ends and ticks as ECharts lays out `option`. */
+  function laidOut(option: unknown): { extent: number[]; ticks: number[] } {
+    const chart = echartsFull.init(null, null, { renderer: 'svg', ssr: true, width: 560, height: 170 })
+    try {
+      chart.setOption(option as Parameters<typeof chart.setOption>[0])
+      const scale = (chart as any).getModel().getComponent('yAxis', 0).axis.scale
+      return { extent: scale.getExtent(), ticks: scale.getTicks().map((t: { value: number }) => t.value) }
+    } finally {
+      chart.dispose()
+    }
+  }
+  const share = (values: number[], extra: Partial<TimeChartData> = {}) =>
+    build({ series: [{ name: 'Errors', points: values.map((v, i) => [at(i), v] as ChartPoint) }], yMin: 0, ...extra })
+
+  it.each([
+    ['every request failed', [1, 1, 1]],
+    ['all of one bucket failed', [0, 0.02, 1]],
+    ['no request failed', [0, 0, 0]],
+    ['a few failed, then all', [0.4, 0.98, 1]],
+  ])('%s: the axis ends at 100%%, ticks every 25%%', (_, values) => {
+    const { extent, ticks } = laidOut(share(values, { yCap: 1 }))
+    expect(extent).toEqual([0, 1])
+    expect(ticks).toEqual([0, 0.25, 0.5, 0.75, 1])
+  })
+
+  it.each([
+    ['3% failed', [0, 0.01, 0.03]],
+    ['half failed', [0.2, 0.5]],
+    ['nearly all failed', [0.4, 0.99]],
+    ['under 1% failed', [0.0004, 0.0021]],
+  ])('%s: the axis picks its own top, as it would with no cap', (_, values) => {
+    const capped = share(values, { yCap: 1 })
+    expect(capped.yAxis.max).toBeUndefined()
+    expect(capped.yAxis.interval).toBeUndefined()
+    const { extent } = laidOut(capped)
+    expect(extent).toEqual(laidOut(share(values)).extent)
+    expect(extent[1]).toBeLessThanOrEqual(1)
+  })
+
+  it('without the cap, as before: every request failed reads past 100%', () => {
+    expect(laidOut(share([1, 1, 1])).extent[1]).toBeGreaterThan(1)
+  })
+
+  it('yAutoTop is the top ECharts picks with the bottom set', () => {
+    for (const hi of [0.0021, 0.03, 0.5, 0.79, 0.81, 0.99, 1, 3, 37, 1234]) {
+      expect(yAutoTop(0, hi)).toBe(laidOut(share([0, hi])).extent[1])
+    }
+    expect(yAutoTop(0, 0)).toBe(laidOut(share([0, 0])).extent[1])
+    expect(yAutoTop(0, 0.4, 1)).toBe(1)
+  })
+
+  it('capYAxis brings a set top down to the cap, keeps a set interval, and leaves an axis without a cap alone', () => {
+    expect(capYAxis({ min: 0, max: 1.5 }, [1], 1, undefined, undefined)).toEqual({ min: 0, max: 1, interval: undefined })
+    expect(capYAxis({ min: 0 }, [1], 1, 0.5, undefined)).toEqual({ min: 0, max: 1, interval: 0.5 })
+    expect(capYAxis({ min: 0 }, [1], undefined, undefined, undefined)).toEqual({ min: 0, max: undefined, interval: undefined })
+    // With no set bottom there's no pick to measure: left to the axis
+    expect(capYAxis({}, [1], 1, undefined, undefined)).toEqual({ min: undefined, max: undefined, interval: undefined })
   })
 })
 
