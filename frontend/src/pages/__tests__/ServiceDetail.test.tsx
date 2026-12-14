@@ -289,6 +289,10 @@ describe('Service page', () => {
     // Each of the header's tiles, by its label
     const tile = (label: string) => screen.getByText(label, { selector: '.text-xs.text-text-3' }).parentElement as HTMLElement
     for (const label of ['Requests', 'Errors', 'Latency P99']) expect(within(tile(label)).getByText('—')).toBeInTheDocument()
+    // A store that can't answer is not a service with no requests
+    expect(within(tile('Requests')).queryByText('0 requests')).toBeNull()
+    expect(screen.queryByText(/^0 requests$/)).toBeNull()
+    expect(screen.queryByText(/No requests in/)).toBeNull()
     expect(screen.queryByText('38.2/s')).toBeNull()
     expect(screen.getByText('P50 — · last 1 hour')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Health/ })).toBeNull()
@@ -681,6 +685,26 @@ describe('Service page', () => {
     renderAt()
     expect(screen.getByText('No requests in the last 1 hour')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Show last 7 days' })).toBeInTheDocument()
+  })
+
+  it('says its traffic is unknown while the telemetry store can’t answer, never that it had no requests', () => {
+    serviceResult = {
+      ...serviceResult,
+      data: {
+        ...checkout, status: 'no_slo', slo_counts: {}, requests_per_second: null, requests: null, error_rate: null, p50_ms: null, p99_ms: null,
+        health_score: null, health_components: {},
+      },
+    }
+    slosResult = { data: [], isLoading: false, isError: false, refetch: vi.fn() }
+    renderAt()
+    const status = within(screen.getByLabelText('Status'))
+    expect(
+      status.getByText(
+        "No SLO yet, so nothing here can be at risk. The telemetry store isn't answering, so its traffic over the last 1 hour is unknown. The SLO agent has 1 proposal for it waiting in Decisions.",
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/No requests in/)).toBeNull()
+    expect(screen.queryByText(/^0 requests$/)).toBeNull()
   })
 
   it('rests the verdict and the SLO count on the summary while the SLOs load, never "No SLO"', () => {
