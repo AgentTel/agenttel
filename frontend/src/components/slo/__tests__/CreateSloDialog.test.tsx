@@ -77,8 +77,8 @@ describe('CreateSloDialog', () => {
     expect(screen.queryByText(/^No operations/)).not.toBeInTheDocument()
   })
 
-  // UX's words (PR 452): one hint for a service with none at all, one for a service whose operations are all calls out
-  // or inner work, and none when its detail didn't load, as nothing can be said about what was seen
+  // One hint for a service with none at all, one for a service whose operations are all calls out or inner work,
+  // and none when its detail didn't load, as nothing can be said about what was seen
   it.each([
     ['has no operations at all', 'fresh', NONE_SEEN],
     ['has operations, none of them where requests come in', 'mailer', NONE_SERVING],

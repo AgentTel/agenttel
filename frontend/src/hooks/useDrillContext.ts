@@ -83,7 +83,7 @@ function longWindowHours(entry: AuditEntryInfo, sloId: string): number | null {
  * at its start, come with them, since they aren't raised again there: of the 10 newest alerts before it that the API
  * keeps for this SLO (slo, without its operations' alerts, which would push its own out), those that name it (one
  * naming no SLO isn't its alert), each whose window still covers the selection's start, newest first, at most one for
- * each window, the newest; a newer one that has ended hides none still covering (UX, R6 answers).
+ * each window, the newest; a newer one that has ended hides none still covering.
  */
 export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const activityTo = to + HOUR

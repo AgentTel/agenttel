@@ -21,13 +21,13 @@ export interface ChartCardProps {
   /**
    * The chart's accessible name, as the chart on the page's range has it (timeChartName): the page's label, for the range
    * it reads now. While its placeholder holds the chart's focus it carries this, the name of the chart that's coming, not
-   * the one that went, which named the range before (UX, R8 answers 1). Without it, the name the chart had as it went.
+   * the one that went, which named the range before. Without it, the name the chart had as it went.
    */
   label?: string
   /**
    * Whether the person has moved on since a close put focus on the chart (OwedFocus's movedOn), the draw that takes the
-   * chart out still to come: the chart's focus is then not handed on, a move that would have waited (UX, R5 answers 5,
-   * and R8 answers 2). Read as that draw begins.
+   * chart out still to come: the chart's focus is then not handed on, a move that would have waited. Read as that
+   * draw begins.
    */
   focusLetGo?: () => boolean
   className?: string
@@ -56,10 +56,10 @@ export interface ChartQuery {
 /**
  * What a chart's card shows of its read. A refresh nobody asked for (the page's 30 s refetch, a window-focus refetch,
  * any background read) keeps the failed state and Try again on screen, as they were, whatever it does: the placeholder
- * shows only on a first load and on the person's own Try again (UX, R9 answers 5). So a card whose read keeps failing
+ * shows only on a first load and on the person's own Try again. So a card whose read keeps failing
  * doesn't blink to loading every 30 s, and nothing it held moves: if such a refresh fails again, nothing changes on
  * screen and focus stays where it is; if it succeeds, the chart takes Try again's place, and its focus, in place
- * (ChartCard; UX, R8 answers 3). A read with no figures yet for the query in hand (the page's first, or another range's)
+ * (ChartCard). A read with no figures yet for the query in hand (the page's first, or another range's)
  * is a first load. A failed refresh with the last figures still held keeps drawing those.
  */
 export function useChartRead(read: ChartQuery): ChartRead {
@@ -203,25 +203,24 @@ interface ChartPlaceProps {
 
 /**
  * The card's place for its chart, which keeps focus across all its own states: the chart, its placeholder and the failed
- * state (UX, R7 answers 2, and R8 answers 3). Whatever holds focus as it gives way hands it, with no scroll, to whatever
+ * state. Whatever holds focus as it gives way hands it, with no scroll, to whatever
  * takes its place, and the ring shows afterwards only if it showed before:
  * - the chart, as its range moves and its new figures are on their way, to its placeholder, which carries the name of
- *   the chart that's coming, the page's label for its new range (UX, R8 answers 1), and aria-busy, outside the Tab order;
+ *   the chart that's coming, the page's label for its new range, and aria-busy, outside the Tab order;
  * - the chart, its figures failing with no placeholder between, to Try again;
  * - Try again, pressed (a key or a click), to the placeholder, as the chart's stand-in again;
  * - the placeholder to the chart on the new range, or to Try again when the read fails again.
  * A chart that takes no focus takes none from its placeholder either: focus is left where it fell. So the SLO page's
  * charts nobody picks on take focus from a script (TimeChart's takesFocus), and the hand-off never stops half way, the
- * placeholder announced and focus then lost to the page (UX, R9 answers 2).
+ * placeholder announced and focus then lost to the page.
  *
  * Only what had focus as the draw that takes it out began hands it on: focus put on the chart by that same draw, as it
  * goes (a drill-down panel closing beside it, which sends focus back to it), isn't the chart's to keep, and falls to the
  * page with it, as before. And if focus has moved elsewhere meanwhile, nothing moves. Focus a close put on the chart
  * (the docked panel's Close or Escape, with the top bar's range on its way) is the chart's once it's there: the
  * placeholder keeps it, and an input after that moves nothing. But where the person moved on after the close, before
- * the chart gave way (focusLetGo), the move to the placeholder would have waited for them, and isn't made (UX, R5
- * answers 5, and R8 answers 2). A class for getSnapshotBeforeUpdate, the one place that reads the page as a draw begins,
- * before any of it changes.
+ * the chart gave way (focusLetGo), the move to the placeholder would have waited for them, and isn't made. A
+ * class for getSnapshotBeforeUpdate, the one place that reads the page as a draw begins, before any of it changes.
  */
 class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
   state: { standIn: Held | null } = { standIn: null }
@@ -263,7 +262,7 @@ class ChartPlace extends Component<ChartPlaceProps, { standIn: Held | null }> {
     if (shows !== 'placeholder') return children
     const { standIn } = this.state
     // The pulse is on an element of its own inside, so what holds focus and draws the ring never fades with it: the
-    // ring stays a solid 2 px of the accent while the pulse runs on (UX, retake10 rulings 2a)
+    // ring stays a solid 2 px of the accent while the pulse runs on
     return (
       <div
         ref={this.box}

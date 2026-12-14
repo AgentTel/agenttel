@@ -28,7 +28,7 @@ const DAY = 86_400_000
 
 /**
  * One figure: its label, its value and the words under it ("of 539 requests so far"). The words wrap within the cell,
- * a third of a phone's sheet, rather than run past its edge and clip (UX, pass P retake rulings 2).
+ * a third of a phone's sheet, rather than run past its edge and clip.
  */
 function Cell({ label, value, detail }: { label: ReactNode; value: string; detail: string }) {
   return (
@@ -125,7 +125,7 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const most = tied ? null : topDays ? mostOn(topDays, count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
   // The two ends by their days where the bars run from a local midnight to one, as they're named, so the right one is
   // the last day, not the midnight after it (dayEnds): "14 Aug" and "11 Nov" for a range to 12 Nov 00:00. By their
-  // times otherwise, as the strip's ends always were (Run S, 3 and 4): a day By hour from midnight reads "00:00" and
+  // times otherwise, as the strip's ends always were: a day By hour from midnight reads "00:00" and
   // "00:00" under its bars, where a section's span of 24 h or more by the clock, or covering a whole local day, names its
   // dates (spanEnds)
   const stripDays = days ? dayEnds(first, ownEnd(lastBar)) : null
@@ -151,7 +151,7 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
               data-gap={gap ? '' : undefined}
               // At least 3:1 against the panel in both themes, as a bar must be; one with requests and nothing bad is a
               // zero dash in the no-data grey. Forced colours would draw both in the panel's own colour, so there they
-              // take the system's: CanvasText, and GrayText for the zero dash (UX, retake10 rulings 3b)
+              // take the system's: CanvasText, and GrayText for the zero dash
               className={cn(
                 'min-h-px rounded-[1px]',
                 gap ? null : bar.bad > 0 ? 'bg-text-3 opacity-80 forced-colors:bg-[CanvasText]' : 'bg-nodata forced-colors:bg-[GrayText]',

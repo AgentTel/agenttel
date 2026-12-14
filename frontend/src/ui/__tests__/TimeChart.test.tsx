@@ -169,8 +169,8 @@ describe('buildTimeChartOption', () => {
     expect(option.series[0].markArea.itemStyle.color.image).toMatch(/^data:image\/svg\+xml/)
   })
 
-  // Gaps are gaps (run C S1): a bucket with data is never hatched. Pass P's F18 had the hatch run unbroken from 15:45
-  // to 16:45 over 16:15, which had data: each gap was drawn from the point before it, so over that point's own bucket
+  // Gaps are gaps: a bucket with data is never hatched. The hatch once ran unbroken from 15:45 to 16:45 over 16:15,
+  // which had data: each gap was drawn from the point before it, so over that point's own bucket
   it('never hatches a lone bucket with data between two gaps, nor the bucket before a gap', () => {
     const option = build({ series: [{ name: 'p99', points: points([...range(0, 3), 6, ...range(9, 23)]) }] })
     expect(areas(option)).toEqual([
@@ -181,7 +181,7 @@ describe('buildTimeChartOption', () => {
     expect(byId(option, 's0:points').data).toEqual([[at(6), 99.5]])
   })
 
-  it('pass P’s F18: quarter hours with data at 15:45, 16:15 and 16:45 hatch 16:00 and 16:30 alone', () => {
+  it('quarter hours with data at 15:45, 16:15 and 16:45 hatch 16:00 and 16:30 alone', () => {
     const Q = 15 * 60_000
     const t = (h: number, m: number) => Date.UTC(2026, 10, 16, h, m)
     const option = buildTimeChartOption(
@@ -206,8 +206,8 @@ describe('buildTimeChartOption', () => {
       [at(0), at(2)],
       [at(22), at(24)],
     ])
-    // One missing at each end: that bucket alone at each, across its full width (UX, R6 answers: every bucket with no
-    // data is hatched); at the start it went unhatched, at the end the hatch ran over the last bucket with data too
+    // One missing at each end: that bucket alone at each, across its full width (every bucket with no data is
+    // hatched); at the start it went unhatched, at the end the hatch ran over the last bucket with data too
     expect(areas(build({ series: [{ name: 'p99', points: points(range(1, 22)) }] }))).toEqual([
       [at(0), at(1)],
       [at(23), at(24)],
@@ -216,7 +216,7 @@ describe('buildTimeChartOption', () => {
     expect(areas(build({ series: [{ name: 'p99', points: points(range(0, 23)) }], to: at(23.5), now: at(23.5) }))).toEqual([])
   })
 
-  // UX (R6 answers): every bucket with no data is hatched across its full width, and no bucket with data is. The range's
+  // Every bucket with no data is hatched across its full width, and no bucket with data is. The range's
   // start was taken for a point, so a hatch there needed the first point more than 1.5 buckets after it, where between
   // two points one bucket missing is enough: a lone missing first bucket went unhatched, as did a missing last bucket
   // cut short at the range's end
@@ -271,10 +271,10 @@ describe('buildTimeChartOption', () => {
     ])
   })
 
-  // UX (R7 answers 6): the bucket still filling up is never hatched: ingestion lag would put a hatch on the right edge of
+  // The bucket still filling up is never hatched: ingestion lag would put a hatch on the right edge of
   // every fine chart, and that reads as an outage. It draws no value either: no point, no line, no dot, nothing dashed.
   // Once it closes with no data it's hatched like any other. The rule: every closed bucket with no data is hatched, and
-  // the bucket still filling never is. R7 hatched it
+  // the bucket still filling never is. It was hatched before
   it('the last bucket cut at the range’s end, still filling up, with no data yet: not hatched, and no value drawn in it', () => {
     const option = build({ series: [{ name: 'p99', points: points(range(0, 22)) }], to: at(23.4), now: at(23.4) })
     expect(areas(option)).toEqual([])
@@ -322,7 +322,7 @@ describe('buildTimeChartOption', () => {
     // Now (the figures' as_of) in bucket 1, the range drawn to 3.4 by a browser's clock ahead of it: buckets 1 to 3
     // haven't closed as of then, nor begun, and none is hatched
     expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(1.5))).toEqual([])
-    // Now before the range: nothing in it has begun as of then. R8 hatched it all, as closed with no data
+    // Now before the range: nothing in it has begun as of then. It was all hatched before, as closed with no data
     expect(gapRanges([at(0)], at(0), at(3.4), 1.5 * H, H, at(-1))).toEqual([])
   })
 
@@ -366,7 +366,7 @@ describe('buildTimeChartOption', () => {
     })
   })
 
-  // UX (R8 answers 5): the page passes its figures' as_of as the chart's now, and that one clock decides which bucket is
+  // The page passes its figures' as_of as the chart's now, and that one clock decides which bucket is
   // still filling up for everything that says so: the dashed last segment, the tooltip's "in progress" and the hatch (the
   // live region's, below), never the browser's clock, ahead of the server's or behind it. With the panel open on that
   // bucket its figures are held, and the clock goes on past its end
@@ -400,7 +400,7 @@ describe('buildTimeChartOption', () => {
     })
   })
 
-  // UX (R8 answers 6): the platform's settle rule, not a grace period of the chart's own. Every bucket with no data that
+  // The platform's settle rule, not a grace period of the chart's own. Every bucket with no data that
   // closed more than SETTLE (5 minutes, from the API) before the chart's now (its as_of) is hatched; newer ones never are.
   // The boundary is platform/drill.py's: settling while as_of - its end < SETTLE, so one closed exactly 5 minutes before
   // has settled. A settling bucket reads as closed: drawn solid where it has data, never "in progress"
@@ -941,7 +941,7 @@ describe('TimeChart', () => {
   })
 
   // A chart a reader picks on keeps a figure to take focus back to with no data in its range: outside the Tab order,
-  // nothing on it to pick, its ring the chart's on a key's focus (UX, pass P retake rulings 5)
+  // nothing on it to pick, its ring the chart's on a key's focus
   it('with no data, a chart a reader picks on is a figure that takes focus from a script, outside the Tab order; one that picks nothing takes none', () => {
     const empty = (onSelect?: () => void) => (
       <ThemeProvider>
@@ -2054,7 +2054,7 @@ describe('picking a bucket or a range', () => {
     expect(band('fill')).toBeNull()
   })
 
-  // UX (R9 answers 2): a chart nobody picks on, whose card hands focus to it after Try again or its placeholder, takes
+  // A chart nobody picks on, whose card hands focus to it after Try again or its placeholder, takes
   // focus from a script: tabIndex -1, never a Tab stop, its own name, the ring the chart a reader picks on has, shown
   // only as a script's focus asks. With no data in its range, its figure does the same, and is no panel's to go back to
   it('takesFocus without onSelect: takes focus from a script, outside the Tab order, with its own name and the chart’s ring', () => {
@@ -2367,7 +2367,7 @@ describe('picking a bucket or a range', () => {
   })
 
   // Only the press picks: Enter held down on a panel's Close, or on Zoom page to this, repeats onto the chart once focus
-  // is back on it, and a close never ends with a drill-down opening (UX, R4 and R5 answers)
+  // is back on it, and a close never ends with a drill-down opening
   it('Enter held down picks once: its repeats pick nothing, on a bucket or over the range it picked', () => {
     const { chart, onSelect } = renderChart()
     act(() => chart.focus())
@@ -2466,7 +2466,7 @@ describe('picking a bucket or a range', () => {
     expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, No data')
   })
 
-  // UX (R8 answers 5): the live region judges "still filling" by the chart's now, the page's as_of, as the dashed
+  // The live region judges "still filling" by the chart's now, the page's as_of, as the dashed
   // segment, the hatch and the panel do, never the browser's clock
   it.each([
     ['behind it', -2 * 3_600_000],
@@ -3304,12 +3304,12 @@ describe.each<{ zone: string; when: string; past: Spanned[]; atMidnight: Spanned
 /**
  * A span of 24 h or more dates its end only when the end's local date differs from the start's, at local midnight too:
  * London's 24 h from 01:00 on 25 Oct, the day the clocks go back (25 h long), reads "25 Oct 01:00 – 26 Oct 00:00 · 24 h",
- * never "25 Oct 01:00 – 00:00" (UX, retake10 rulings 4a, settling ansE:165 against ansE:209), and a range of readings
- * from one local midnight to the next "12 Nov 00:00 – 13 Nov 00:00 · 24 h". 24 h from 00:00 in that day of 25 h end on
- * its own date, so the date isn't repeated: "25 Oct 00:00 – 23:00 · 24 h", as before 4a (UX, R11 rulings i). The short
- * "– 00:00" form is only for a span under 24 h that ends at local midnight, and whole local days keep their days. In
- * each zone: the tooltip's date line (one bucket), spaced as it always is, the chart's live region and the panel's
- * header with its length; for readings, the live region and the band's label on a 30-day chart and on a chart of a day.
+ * never "25 Oct 01:00 – 00:00", and a range of readings from one local midnight to the next
+ * "12 Nov 00:00 – 13 Nov 00:00 · 24 h". 24 h from 00:00 in that day of 25 h end on its own date, so the date isn't
+ * repeated: "25 Oct 00:00 – 23:00 · 24 h", as before. The short "– 00:00" form is only for a span under 24 h that ends
+ * at local midnight, and whole local days keep their days. In each zone: the tooltip's date line (one bucket), spaced
+ * as it always is, the chart's live region and the panel's header with its length; for readings, the live region and
+ * the band's label on a 30-day chart and on a chart of a day.
  * By time's strip, whose two ends aren't a span written with a dash, keeps its clock times as before (clockEnds,
  * clockOnly).
  */

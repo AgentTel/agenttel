@@ -410,7 +410,7 @@ describe('DecisionQueue: what it shows', () => {
     expect(pay).toHaveTextContent(new RegExp(`Availability budget left\\s*100% over ${span}`))
   })
 
-  // UX (PR 454, Q3): a span of data rounds down at every unit, so it never says more than there is
+  // A span of data rounds down at every unit, so it never says more than there is
   it.each([
     // data_hours as the server sends it: to 0.0001 h at every age, rounded down
     [0.9944, '59 min of traffic · provisional: under 24 h'],
@@ -971,7 +971,7 @@ describe('DecisionQueue: Change target', () => {
     ({ statement_short: '99.9%', has_data: true, budget_remaining: 1, status: null, firing_rows: [], warming_up: false, warming_up_until: null, covered_from: null, ...over }) as SloPreview
   const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
 
-  // UX (PR 454, Q2): every number names its window, the one it was measured over, in the card's words
+  // Every number names its window, the one it was measured over, in the card's words
   it("names the span its preview was measured over, in the card's words", async () => {
     const calls = setup({ proposals: [FIRST_MINUTES] })
     // The operation's first minutes: measured from its first request 5 minutes ago, warming up for 23.9 h more

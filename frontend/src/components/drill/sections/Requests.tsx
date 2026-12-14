@@ -87,7 +87,7 @@ function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: 
   return (
     <li className="border-t border-line first:border-t-0">
       {/* 4 px each side, taken back by its margins: its words stay where the section's heading starts, and its ring, 2 px
-          inside its edges, clears them by 2 px, as the headings' -mx-0.5 px-0.5 does theirs (UX, retake10 rulings 2b) */}
+          inside its edges, clears them by 2 px, as the headings' -mx-0.5 px-0.5 does theirs */}
       <Link
         to={`/traces/${encodeURIComponent(span.trace_id)}`}
         className="-mx-1 block px-1 py-[7px] text-[12.5px] text-inherit hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"

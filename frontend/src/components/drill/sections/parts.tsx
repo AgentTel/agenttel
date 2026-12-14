@@ -11,8 +11,7 @@ import { clickedBy, focusBack, type ClosedBy } from '../DrillPanel'
 
 /**
  * A section's heading, which takes focus from Try again (FailedLine), outside the Tab order: the ring after a key, and
- * Tailwind's focus:outline-none otherwise, which forced colours draw while it has focus, and nothing while it hasn't (UX,
- * R9 answers 3)
+ * Tailwind's focus:outline-none otherwise, which forced colours draw while it has focus, and nothing while it hasn't
  */
 const SECTION_HEADING = cn(
   '-mx-0.5 rounded-token-sm px-0.5 text-[13px] font-semibold text-text focus:outline-none',
@@ -27,8 +26,7 @@ const retried = new WeakMap<HTMLElement, ClosedBy>()
  * inside the panel's: its heading gives the panel its shape. After Try again it shows what a first load would, its
  * usual line when it has nothing to list ("No deploys from …"), its heading keeping focus. Where a first load would show
  * no section at all (By status with nothing bad, the list with no requests), it goes as it would have, and focus, on
- * its heading from Try again, goes to the panel's heading, the ring as Try again was pressed, never to nothing (UX, R6
- * answers).
+ * its heading from Try again, goes to the panel's heading, the ring as Try again was pressed, never to nothing.
  */
 export function DrillSection({
   title,
@@ -87,9 +85,9 @@ function headingFor(button: HTMLElement): HTMLElement | null {
 
 /**
  * A section that failed: "Couldn't load this. Try again", the others still showing. Try again puts focus on that
- * section's heading, with the ring only when it was pressed by a key (UX, pass P retake rulings 10), and the section reads
- * again: the button goes, the heading stays, and nothing moves focus again as the read ends, unless the section goes
- * with it, where a first load would show none (DrillSection).
+ * section's heading, with the ring only when it was pressed by a key, and the section reads again: the button goes,
+ * the heading stays, and nothing moves focus again as the read ends, unless the section goes with it, where a first
+ * load would show none (DrillSection).
  */
 export function FailedLine({ onRetry }: { onRetry: () => void }) {
   const retry = (e: MouseEvent<HTMLButtonElement>) => {
@@ -171,7 +169,7 @@ export function BreakdownRows({ rows, label }: { rows: BreakdownRow[]; label: st
             </span>
             {/* A found row's bar is at least 3:1 against its track in both themes; a rest's is lighter, its count beside it.
                 Forced colours would draw it in the panel's own colour, so there a found row's takes CanvasText, and a rest's
-                GrayText at full opacity, as By time's zero dash does (UX, retake10 rulings 3b and R11 rulings iii) */}
+                GrayText at full opacity, as By time's zero dash does */}
             <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-[3px] bg-surface-2">
               <i
                 className={cn(

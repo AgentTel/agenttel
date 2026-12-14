@@ -54,7 +54,7 @@ export function Modal({
     opener.current =
       active instanceof HTMLElement && active !== document.body && !content.current?.contains(active) ? active : null
   }, [open])
-  // How it was closed, for the ring on the focus given back (UX's Y2: a key's close shows it, a pointer's doesn't, in
+  // How it was closed, for the ring on the focus given back (a key's close shows it, a pointer's doesn't, in
   // every engine): the last key or pointer pressed while it was open. Escape, Enter or Space on a button in it, or a
   // form sent with Enter, is a key's; a click on Close, on a button in it or outside it is a pointer's. None (closed
   // by its owner with nothing pressed), the browser decides. The key that opened it came before, and doesn't count.

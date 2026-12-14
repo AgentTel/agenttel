@@ -310,7 +310,7 @@ describe('frame 1: one bucket open', () => {
     })
   })
 
-  // UX (retake10 rulings 2b): each row is 4 px wider each side than its words, by -mx-1 px-1, as a section's heading is
+  // Each row is 4 px wider each side than its words, by -mx-1 px-1, as a section's heading is
   // by -mx-0.5 px-0.5: its words stay at the heading's x, and the ring, 2 px inside the row's edges, clears them
   it('the errors: each row 4 px wider each side than its words, its ring 2 px inside its edges, as the heading is', async () => {
     open({ from, to })
@@ -917,13 +917,13 @@ describe('the same panel in other cases', () => {
     await screen.findByText('Showing 4 of 4 · newest first · each opens its trace')
     expect(screen.getByRole('complementary', { name: 'Errors, 12\u00a0Nov\u00a016:00 – 16:15 ·\u00a0in\u00a0progress' })).toBeInTheDocument()
     expect(cells()).toEqual(['Errors · 4 · of 830 requests so\u00a0far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so\u00a0far'])
-    // "so far" is kept together, a no-break space between its words, so it moves to the next line whole in a narrow cell
-    // (UX, R6 answers): "of 830 requests" / "so far", never "of 830 requests so" / "far". The space before it breaks
+    // "so far" is kept together, a no-break space between its words, so it moves to the next line whole in a narrow cell:
+    // "of 830 requests" / "so far", never "of 830 requests so" / "far". The space before it breaks
     const detail = panel().querySelector('dl > div > dd + dd') as HTMLElement
     expect(detail.textContent).toBe('of 830 requests so\u00a0far')
     expect(detail.textContent?.split(' ')).toEqual(['of', '830', 'requests', 'so\u00a0far'])
-    // Each cell's words wrap within it, a third of a phone's sheet, never running past its edge to be clipped there (UX,
-    // pass P retake rulings 2): the line under each value isn't held to one line
+    // Each cell's words wrap within it, a third of a phone's sheet, never running past its edge to be clipped there:
+    // the line under each value isn't held to one line
     for (const detail of Array.from(panel().querySelectorAll('dl > div > dd + dd'))) {
       expect(detail).not.toHaveClass('whitespace-nowrap')
       expect(detail).toHaveClass('break-words')
@@ -1516,7 +1516,7 @@ describe('when the stored traces can’t reach every request', () => {
       await screen.findByText('All 40 errors')
       await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 23', '504 Gateway Timeout 12', '500 Internal Server Error 5']))
       // The list still names what it read. Its count above the figure on a live bucket reads the figures again, once, and
-      // never the chart (UX, R11 rulings 3a): these count 40 again, so that's where it stops
+      // never the chart: these count 40 again, so that's where it stops
       expect(await screen.findByText('Showing 4 of 40 · newest first · each opens its trace')).toBeInTheDocument()
       await act(async () => {})
       expect(api.callsTo('GET /api/slos/:id/breakdown')).toHaveLength(2)
@@ -1737,7 +1737,7 @@ describe('busy or down: each section that can’t read says so in its own place'
   })
 })
 
-// UX (pass P retake rulings 10): Try again goes as its section reads again, so focus goes to that section's heading
+// Try again goes as its section reads again, so focus goes to that section's heading
 // (outside the Tab order), with the ring only when Try again was pressed by a key; it stays there as the read ends, in
 // or failed again, and nothing moves it a second time. The figures have no heading of their own: the panel's
 describe('Try again puts focus on its section’s heading', () => {
@@ -1807,7 +1807,7 @@ describe('Try again puts focus on its section’s heading', () => {
   })
 })
 
-// UX (R6 answers): after Try again a section shows exactly what a first load would show, its usual line when it has
+// After Try again a section shows exactly what a first load would show, its usual line when it has
 // nothing to list included ("No deploys from …", "Nothing recorded for this SLO from …"), and it never goes where a
 // first load would show it: its heading keeps focus. Where a first load would show no section at all (By status with
 // nothing bad, the list with no requests at all), it goes as it would have, and focus goes to the panel's heading,
@@ -1823,7 +1823,7 @@ describe('Try again, then what a first load would show', () => {
   const noRequests = { total: 0, errors: 0, bad: 0, sli: null, burn_rate: null, p99_ms: null }
   type User = ReturnType<typeof userEvent.setup>
 
-  // UX (R9 answers 3): forced colours outline what has focus, and nothing else. Each section's heading, where Try again
+  // Forced colours outline what has focus, and nothing else. Each section's heading, where Try again
   // puts focus, has Tailwind's focus:outline-none (a transparent outline only while it has focus, which forced colours
   // draw), never the unconditional outline-none, which they drew round it with focus anywhere; its ring after a key stays
   it('every section’s heading has Tailwind’s focus:outline-none and the ring after a key, never the unconditional outline-none', async () => {
@@ -2359,7 +2359,7 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  // UX (pass P retake rulings 1, and R6 answers): a person's freeze or lift row reads its label alone, whether or not
+  // A person's freeze or lift row reads its label alone, whether or not
   // it names an SLO, by hand or through the chat's tools, unless the person gave a reason: then their words follow the
   // label, as a correction's reason does. Their words are read from the row's input, never from its description: the
   // note by hand (api/error_budget.py), or the reason given to the chat's tool, which the tool keeps there as their note
@@ -2496,7 +2496,7 @@ describe('agents and changes, at their edges', () => {
     expect(screen.queryByText(/Manual|Budget critical|Budget recovered/)).not.toBeInTheDocument()
   })
 
-  // UX (R7 answers 3): a person's freeze or lift through the chat's tool written before the tool kept their note has
+  // A person's freeze or lift through the chat's tool written before the tool kept their note has
   // their reason only in the tool's own words (input_data.reason, and the description). It reads its label alone: the
   // reason is never read from there, nor parsed from the description, since the tool's own stands in there too
   it('a person’s freeze or lift through the chat’s tool from before their note was kept reads its label alone, never its input’s reason or its description', async () => {
@@ -2580,11 +2580,11 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  // UX (R7 answers 4): a reason or a note that's empty after trimming reads the label alone, wherever "{label}: {reason}"
+  // A reason or a note that's empty after trimming reads the label alone, wherever "{label}: {reason}"
   // is used, a correction's rows as a person's freeze or lift: never "{label}:" with nothing after it, nor the
   // description, which names the SLO again (the API asks for three characters or more, spaces included). One helper reads
   // both (inputWords). Words with something in them read with their ends trimmed, a correction's reason as a person's
-  // note (UX, R8 answers 7c; R8 read a correction's as the API kept it), the API keeping what it stored
+  // note, the API keeping what it stored
   it('a correction’s reason of only spaces, or none, reads the label alone, not “Added a correction window:” nor its description', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, {
@@ -2662,10 +2662,10 @@ describe('agents and changes, at their edges', () => {
   })
 
   // The same rule in What changed, through the same helper (wordsAfterLabel): a correction there reads "Correction until
-  // {to}: {reason}. Left out of the budget and burn-rate alerts." (its "burn-rate" with U+2011, the non-breaking hyphen,
-  // UX retake10 rulings 6). With a reason empty after trimming, its label alone,
+  // {to}: {reason}. Left out of the budget and burn-rate alerts." (its "burn-rate" with U+2011, the non-breaking hyphen).
+  // With a reason empty after trimming, its label alone,
   // "Correction until 15:00.", then the rest, never "until 15:00:   ."; a padded reason with its ends trimmed, as the
-  // agents line reads it (UX, R8 answers 7c; R8 read it as the API kept it, "until 15:00:   payment-gateway outage  .")
+  // agents line reads it, never "until 15:00:   payment-gateway outage  ."
   it('What changed: a correction’s reason of only spaces reads its label alone, then the rest; a padded one trimmed', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, {
@@ -2687,8 +2687,8 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
-  // UX (retake10 rulings 6): the correction row keeps "burn-rate" whole with U+2011, as the panel keeps "so far" with
-  // U+00A0, so it never breaks as "burn-" and "rate" (F86c at 1440). A plain hyphen there fails this
+  // The correction row keeps "burn-rate" whole with U+2011, as the panel keeps "so far" with
+  // U+00A0, so it never breaks as "burn-" and "rate". A plain hyphen there fails this
   it('What changed: a correction keeps “burn‑rate” whole with a non-breaking hyphen, never a plain one', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, { [from]: { breakdown: breakdown(), corrections: [OUTAGE_CORRECTION] } })
@@ -2919,7 +2919,7 @@ describe('agents and changes, at their edges', () => {
         output_data: { success: true, message: 'Deploy freeze lifted on checkout' },
       }),
       // The same, run at once under a policy that lets it: the person's own row, which reads its label alone, as every
-      // freeze row of a person's does (UX, pass P retake rulings 1)
+      // freeze row of a person's does
       auditRow(`tool-by-${slo}`, at(12, 15, minute + 2), {
         agent_id: 'error-budget-agent',
         actor_kind: 'person',
@@ -3307,7 +3307,7 @@ describe('agents and changes, at their edges', () => {
     expect(await screen.findByText('Nothing recorded for this SLO from 15:00 to 16:15.')).toBeInTheDocument()
   })
 
-  // UX (R6 answers): "Raised before" shows each alert of this SLO's whose window still covers the selection's start, from
+  // "Raised before" shows each alert of this SLO's whose window still covers the selection's start, from
   // the earlier alerts the panel reads already, newest first, at most one for each window, the newest: a newer alert
   // that has ended hides none still covering. The same words as for one
   describe('L: alerts raised before the bucket, each still covering its start', () => {
@@ -4565,7 +4565,7 @@ describe('the bars, against what they sit on', () => {
     expect(screen.getByText('By minute')).toBeInTheDocument()
   })
 
-  // UX (retake10 rulings 3b, R11 rulings iii): forced colours draw a background in the panel's own colour, so the bars
+  // Forced colours draw a background in the panel's own colour, so the bars
   // would vanish. There, a bar with errors takes CanvasText and a zero dash GrayText, By status's bars CanvasText and its
   // rest GrayText at full opacity, as the zero dash; a gap stays empty. In normal colours nothing changes
   it('forced colours: By time’s bars CanvasText, its zero dashes GrayText, its gaps nothing; By status’s bars CanvasText, its rest GrayText at full opacity', async () => {
@@ -4786,7 +4786,7 @@ describe('every end by one rule', () => {
 
 /**
  * One helper for every span with times: an end on a later local date than its start carries its date, and an end
- * exactly at midnight keeps the short form, run C's "18:00 – 00:00". A bucket under a day picked, in the panel's
+ * exactly at midnight keeps the short form, "18:00 – 00:00". A bucket under a day picked, in the panel's
  * heading, its name and its live region; and a correction's end in What changed.
  */
 describe('a bucket past local midnight, by one helper', () => {
@@ -4832,10 +4832,10 @@ describe('a bucket past local midnight, by one helper', () => {
 
   /**
    * A section's span names the date at both ends when it is 24 h or more by the clock, or covers a whole local day, never
-   * "00:00 to 00:00" (UX, pass P retake rulings 4, R6 answers and R7 answers 5): pass P's F03, London's day bucket of 25
+   * "00:00 to 00:00": London's day bucket of 25
    * Oct, whose hour before starts at local midnight, 25 hours before its end at the next; and a range of hours from 01:00
    * to midnight, whose hour before makes 24 h, a whole local day, in UTC and Kolkata. The agents line was dated already. A
-   * range from 02:00 keeps the short form: its span is 23 h by the clock and under a whole local day (Run S, 7)
+   * range from 02:00 keeps the short form: its span is 23 h by the clock and under a whole local day
    */
   describe('a span of 24 h or more by the clock, or covering a whole local day, in What changed', () => {
     const chart = (step: number) =>
@@ -4861,7 +4861,7 @@ describe('a bucket past local midnight, by one helper', () => {
         ])
       })
 
-      // UX (retake10 rulings 4a): pass P's F03, a bucket of 24 h that ends at local midnight but isn't a whole local day
+      // A bucket of 24 h that ends at local midnight but isn't a whole local day
       // (25 Oct is 25 h there), is headed by both its dates, as its sections date it, never "25 Oct 01:00 \u2013 00:00"
       it('heads the day bucket of 25 Oct by both its dates and times: 24 h ending at local midnight', async () => {
         await spans(86_400, Date.UTC(2026, 9, 25), Date.UTC(2026, 9, 26))
@@ -4943,9 +4943,9 @@ describe('a bucket past local midnight, by one helper', () => {
   })
 })
 
-// UX (R11 rulings 3a, option (a)): on a bucket still filling up, the figures and the list read the same window at the
-// same as_of, a moment apart, and a span stored in between made the list count more than the figures: "Showing 7 of 6"
-// (F46). A list that counts more reads the figures again, once a list read, at the same pin, never the chart. Until
+// On a bucket still filling up, the figures and the list read the same window at the
+// same as_of, a moment apart, and a span stored in between made the list count more than the figures: "Showing 7 of 6".
+// A list that counts more reads the figures again, once a list read, at the same pin, never the chart. Until
 // they're in, the list keeps its loading state, so "Showing X of N" is never drawn with X above N, not for one commit;
 // the figures change in place, with no placeholder, and focus stays where it was. If that read fails, the list shows as
 // it did before. A closed bucket keeps its own path (the one reading of the chart again, above)
@@ -5052,7 +5052,7 @@ describe('a bucket still filling up whose list counts more than its figures', ()
     expect(list).toHaveAttribute('aria-busy', 'true')
     expect(more).toHaveAttribute('aria-disabled', 'true')
     expect(more).toHaveFocus()
-    // Button's fade for a button that's off (retake11b 1): on its face, so the ring focus draws stays whole
+    // Button's fade for a button that's off: on its face, so the ring focus draws stays whole
     expect(more.className).not.toMatch(/opacity/)
     expect(more.firstElementChild).toHaveClass(OFF_FACE)
     await third.give(ok(figuresOf(24)))

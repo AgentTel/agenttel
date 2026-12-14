@@ -542,9 +542,9 @@ describe('Traces on a phone: under sm (640 px) each trace is a stacked row', () 
     expect(unread(lines(error!)[2]!)).toBe(`ERROR  accounts  4 spans  ${errorAgo}`)
   })
 
-  // UX (the approved design's screenshot review): at 320 px a root cause wider than the line left its dot alone at
-  // the end of the line above. Each dot and the part after it are one group that never wraps, and the badge shrinks
-  // and wraps inside that group, so a wrapped line starts with its dot and no dot stands alone.
+  // At 320 px a root cause wider than the line left its dot alone at the end of the line above. Each dot and the part
+  // after it are one group that never wraps, and the badge shrinks and wraps inside that group, so a wrapped line
+  // starts with its dot and no dot stands alone.
   it('keeps each dot on line 3 in a group with the part after it that never wraps, so a wrapped line starts with its dot', async () => {
     renderAt('/traces')
     const [ok, error] = await rowLinks()
@@ -572,8 +572,8 @@ describe('Traces on a phone: under sm (640 px) each trace is a stacked row', () 
     expect(badge).toHaveClass('min-w-0', 'whitespace-normal')
   })
 
-  // The review of the dot fix: an SVG may shrink as a flex item, so in a badge narrower than its name the warning icon
-  // was squeezed, down to nothing for a name with no break point. Only the name gives way.
+  // An SVG may shrink as a flex item, so in a badge narrower than its name the warning icon was squeezed, down to
+  // nothing for a name with no break point. Only the name gives way.
   it('keeps the root cause badge\'s icon at its 12 px however narrow the badge gets', async () => {
     renderAt('/traces')
     const [, error] = await rowLinks()
@@ -583,7 +583,7 @@ describe('Traces on a phone: under sm (640 px) each trace is a stacked row', () 
     expect(icon).toHaveClass('w-3', 'h-3', 'shrink-0')
   })
 
-  // UX's review of the 320 px re-shot: a root cause with no break point at all (no hyphen) still ran past the row.
+  // At 320 px a root cause with no break point at all (no hyphen) still ran past the row.
   // The badge may break its name anywhere, so such a name wraps inside the badge; a hyphen still breaks first.
   it('lets the root cause badge break a name with no break point anywhere, so it wraps rather than running past the row', async () => {
     renderAt('/traces')
@@ -822,9 +822,9 @@ describe('Open in Traces', () => {
     }
   })
 
-  // UX (pass P retake rulings 3): with keyboard focus the × is at full opacity, as on hover, so its ring is never faded
-  // with it, and the ring is the design system's (design-system.html:61): 2 px of accent, 2 px off the ×, over the
-  // chip's fill, which the chip's padding leaves room for
+  // With keyboard focus the × is at full opacity, as on hover, so its ring is never faded with it, and the ring is the
+  // design system's (design-system.html:61): 2 px of accent, 2 px off the ×, over the chip's fill, which the chip's
+  // padding leaves room for
   it('each filter’s × with keyboard focus: at full opacity, its ring 2 px of accent 2 px off it, at least 3:1 on the chip in each theme', async () => {
     renderAt(tracesHref(ERRORS))
     for (const name of ['Clear the operation filter', 'Clear the served requests filter']) {

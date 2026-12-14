@@ -110,11 +110,11 @@ describe('ChartCard', () => {
   })
 })
 
-// UX (R7 answers 2): the chart keeps focus across its own reload. The placeholder takes focus only when the chart had
-// it; it carries the chart's name (the page's, for the chart on its way, UX R8 answers 1; with none, the old chart's) and
-// aria-busy, with no new words, outside the Tab order; it hands focus, with no
-// scroll, to whatever takes its place, the new chart or the failed state's Try again; the ring shows afterwards only if
-// it showed before; and if focus has moved elsewhere meanwhile, nothing moves
+// The chart keeps focus across its own reload. The placeholder takes focus only when the chart had it; it carries the
+// chart's name (the page's, for the chart on its way; with none, the old chart's) and aria-busy, with no new words,
+// outside the Tab order; it hands focus, with no scroll, to whatever takes its place, the new chart or the failed
+// state's Try again; the ring shows afterwards only if it showed before; and if focus has moved elsewhere meanwhile,
+// nothing moves
 describe('ChartCard, the chart’s focus across its own reload', () => {
   const NAME = 'Errors of POST /checkout availability, Last 24 hours. Arrow keys move between buckets'
   type Holds = 'chart' | 'loading' | 'failed'
@@ -219,7 +219,7 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     expect(theChart().matches(FOCUS_VISIBLE)).toBe(ring)
   })
 
-  // UX (retake10 rulings 2a): the pulse is on an element inside the placeholder, so the element that holds focus, its
+  // The pulse is on an element inside the placeholder, so the element that holds focus, its
   // name and the ring never fades with it: a solid 2 px of the accent at 2 px, the pulse running on while it shows. The
   // placeholder keeps its height, radius, colour, name, role and focus as before
   it('the placeholder holding focus never pulses itself: its ring is on an element whose opacity never moves, the pulse inside it', async () => {
@@ -269,7 +269,7 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     expect(box.firstElementChild).toHaveClass('animate-pulse', 'bg-surface-2', 'h-full', 'rounded-token-sm')
   })
 
-  // UX (R8 answers 1): the placeholder stands for the chart that's coming, so it carries the name the page gives it for
+  // The placeholder stands for the chart that's coming, so it carries the name the page gives it for
   // the new range, not the name the chart had, which named the range before. With no name from the page, the chart's own
   it('the placeholder carries the name the page gives the chart on its way, its new range, not the old chart’s', () => {
     const NEW = NAME.replace('Last 24 hours', 'Last 3 days')
@@ -393,7 +393,7 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     }
   })
 
-  // UX (R8 answers 3): the card keeps focus across all its own states, the failed one too. Whatever holds focus hands it,
+  // The card keeps focus across all its own states, the failed one too. Whatever holds focus hands it,
   // with no scroll, to whatever replaces it, the ring only if it showed. (a) A chart that goes straight to its failed
   // state hands focus to Try again; (b) Try again, pressed, hands it through the placeholder to the new chart, or back to
   // Try again when the read fails again
@@ -515,7 +515,7 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     expect(told(focus)).toEqual([[theChart(), { preventScroll: true, focusVisible: true }]])
   })
 
-  // UX (R8 answers 2, keeping R5 answers 5): focus a close put on the chart, the person moving on (any input) before the
+  // Focus a close put on the chart, the person moving on (any input) before the
   // chart gives way, is a move that would have waited for them: not made, to the placeholder or to Try again. Focus falls
   // to the page with the chart, and nothing moves once the new one is in. Told nothing of the sort, the card hands it on
   it.each([
@@ -594,11 +594,11 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
   })
 })
 
-// UX (R9 answers 5): a refresh nobody asked for (the page's 30 s refetch, a window-focus refetch, any background read)
+// A refresh nobody asked for (the page's 30 s refetch, a window-focus refetch, any background read)
 // keeps the failed state and Try again on screen; the placeholder shows only on a first load and on the person's own Try
-// again. If such a refresh succeeds, the chart takes Try again's place and its focus, in place, the ring as it was (R8
-// answers 3); if it fails again, nothing changes on screen and focus doesn't move. The card with its read as the pages
-// give it one (useChartRead), on a real query
+// again. If such a refresh succeeds, the chart takes Try again's place and its focus, in place, the ring as it was; if
+// it fails again, nothing changes on screen and focus doesn't move. The card with its read as the pages give it one
+// (useChartRead), on a real query
 describe('ChartCard with its read: a refresh nobody asked for', () => {
   const NAME = 'SLI of POST /checkout availability, Last 24 hours'
   /** The card's query: each read waits on the wire until the test answers it. */

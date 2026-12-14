@@ -517,7 +517,8 @@ describe('the SLO page’s drill-down', () => {
   })
 
   // The last bucket, 16:00, was filling up as the figures were read (their as_of, 16:02): in progress, as the panel says
-  // it is, by the same clock, whatever the browser's (here 30 Nov, far past it; R8 read it closed by that)
+  // it is, by the same clock, whatever the browser's (here 30 Nov, far past it; an earlier version read it closed by
+  // that)
   it('the chart’s live region reads the bucket and its errors, counted as the panel counts them', () => {
     renderPage()
     const chart = errorsChart()
@@ -559,9 +560,9 @@ describe('the SLO page’s drill-down', () => {
     expect(Date.parse(search().get('dto') as string)).toBe(local(16, 15))
   })
 
-  // UX (R7 answers 6): the bucket still filling up is never hatched, and draws no value: no point on any chart, never a
+  // The bucket still filling up is never hatched, and draws no value: no point on any chart, never a
   // full budget. The tooltip reads it as it reads any bucket with no data, and the panel on it says so in its usual
-  // words, under "· in progress", with no "so far". R7 hatched it
+  // words, under "· in progress", with no "so far". An earlier version hatched it
   it('the last bucket still filling up with no requests: no hatch and no point on any chart, the tooltip’s no-data reading, and its panel’s no-requests line in progress', async () => {
     vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
     const last = series.buckets[series.buckets.length - 1] as (typeof series.buckets)[number]
@@ -669,9 +670,9 @@ describe('the SLO page’s drill-down', () => {
       })
     })
 
-    // UX (R8 answers 5): the page passes the series' as_of as each chart's now, so the dashed last segment, the chart's
+    // The page passes the series' as_of as each chart's now, so the dashed last segment, the chart's
     // live region, the hatch and the panel all judge "still filling" by that one clock, the browser's ahead of it or
-    // behind it. R8 judged the dashed segment and the live region by the browser's clock
+    // behind it. An earlier version judged the dashed segment and the live region by the browser's clock
     describe('one clock, the series’ as_of, the browser’s ahead of it or behind it', () => {
       type Drawn = { series: { name?: string; id?: string; data?: unknown[]; markArea?: { data: { xAxis: number }[][] } }[]; tooltip: { formatter: (params: unknown[]) => string } }
       const drawn = (name: string) => [...handed].reverse().find(o => (o as Drawn).series?.[0]?.name === name) as Drawn
@@ -750,10 +751,10 @@ describe('the SLO page’s drill-down', () => {
       })
     })
 
-    // UX (R8 answers 6): the platform's settle rule, SETTLE from the series (settle_seconds). A closed bucket within 5
-    // minutes of as_of is settling: with no requests it isn't hatched, and draws no value, as the bucket still filling
-    // up doesn't; it reads as closed, never "in progress". The boundary is platform/drill.py's: as_of - its end < SETTLE
-    // is settling. R8 hatched it from the moment it closed (read at 16:16, it hatched 16:00 on every chart)
+    // The platform's settle rule, SETTLE from the series (settle_seconds). A closed bucket within 5 minutes of as_of is
+    // settling: with no requests it isn't hatched, and draws no value, as the bucket still filling up doesn't; it reads
+    // as closed, never "in progress". The boundary is platform/drill.py's: as_of - its end < SETTLE is settling. An
+    // earlier version hatched it from the moment it closed (read at 16:16, it hatched 16:00 on every chart)
     it.each([
       ['1 minute', local(16, 16), false],
       ['4:59', local(16, 19) + 59_000, false],
@@ -817,7 +818,7 @@ describe('the SLO page’s drill-down', () => {
     expect(seriesAsked).toHaveBeenLastCalledWith({ frozen: false })
   })
 
-  // UX (pass P retake rulings 5): a whole range with no data stays a figure saying so, nothing on it to pick. A panel a
+  // A whole range with no data stays a figure saying so, nothing on it to pick. A panel a
   // link opened on it sends focus back to that figure as it closes, as the X and Esc send it to a chart, with the ring
   // only after a key's close. The figure is outside the Tab order
   describe('on a range with no data', () => {
@@ -861,7 +862,7 @@ describe('the SLO page’s drill-down', () => {
       renderPage()
       expect(noData()).toHaveAttribute('tabindex', '-1')
       // The other charts on the time axis open no panel, so theirs is no panel's to go back to; but each takes focus
-      // from a script, outside the Tab order, as its card hands focus on after Try again (UX, R9 answers 2)
+      // from a script, outside the Tab order, as its card hands focus on after Try again
       for (const other of [/^SLI of /, /^Burn rate of /]) {
         const figure = screen.getByRole('img', { name: other, hidden: true })
         expect(figure).toHaveAttribute('tabindex', '-1')
@@ -883,8 +884,8 @@ describe('the SLO page’s drill-down', () => {
     expect(search().get('drill')).toBeNull()
   })
 
-  // A new SLO opens on the shortest of the last 1, 6 and 24 hours that holds its history, with no range picked (UX, the
-  // approved design, #446). The drill-down works on that range as on any other: the range holds still under an open
+  // A new SLO opens on the shortest of the last 1, 6 and 24 hours that holds its history, with no range picked. The
+  // drill-down works on that range as on any other: the range holds still under an open
   // panel as the history grows past it, and the drill-down's own moves (Zoom page to this, a link's range) stay
   describe('on a new SLO, opened on the range that holds its history', () => {
     const MINUTE = 60_000
@@ -1137,10 +1138,10 @@ describe('the SLO page’s drill-down', () => {
       await waitFor(() => expect(seriesRefetch).toHaveBeenCalledTimes(1))
     })
 
-    // UX (R6 answers): an SLI is rounded once, from its counts, through one helper the panel and the SLO page share, so
-    // the two never disagree for the same window. F06's 12,159 bad of 797,314 is 98.4750048%: the API's six places,
+    // An SLI is rounded once, from its counts, through one helper the panel and the SLO page share, so
+    // the two never disagree for the same window. 12,159 bad of 797,314 is 98.4750048%: the API's six places,
     // 0.98475, rounded again read 98.47% in the panel, on the chart's tooltip and over the SLO's window alike
-    it('F06’s 12,159 bad of 797,314 reads 98.48% in the panel’s SLI cell, on the SLI chart’s tooltip for that bucket, and as the SLO’s SLI', async () => {
+    it('12,159 bad of 797,314 reads 98.48% in the panel’s SLI cell, on the SLI chart’s tooltip for that bucket, and as the SLO’s SLI', async () => {
       const f06 = { total: 797_314, errors: 12_159, bad: 12_159, sli: 0.98475 }
       const at15 = series.buckets[4]!
       const was = { ...at15 }
@@ -1445,7 +1446,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     expect(moves.at(-1)).toBe(errorsChart())
   })
 
-  // UX (Y2, widened): the ring after every key's close, in every engine, and none after a pointer's. The panel's Esc and
+  // The ring after every key's close, in every engine, and none after a pointer's. The panel's Esc and
   // Close, and the chat closing back to the chart it opened in place of, give the chart focus the same way: where the
   // engine doesn't read focus()'s focusVisible (jsdom's focus() reads none), the ring is takesFocus's attribute, which
   // the chart's ring rules match too
@@ -1497,7 +1498,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
   // The chat that takes the panel's place, opened from the panel or by a way that isn't a control on the page, closes
   // back to where the panel's Close would have sent focus: the chart, so the person doesn't lose their place. Ask Agent
-  // stays its own opener (UX, Run M answers 3)
+  // stays its own opener
   const closers: Record<string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>> = {
     'Ctrl+Shift+C': user => user.keyboard('{Control>}{Shift>}C{/Shift}{/Control}'),
     'its Close': user => user.click(screen.getByRole('button', { name: 'Close chat panel' })),
@@ -2096,8 +2097,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(search().get('to')).toBe('now')
           expect(search().get('drill')).toBeNull()
           expect(chatOpen()).toBe(chat)
-          // Close and Esc put focus on the chart, which gives way to its placeholder, which keeps it (UX, R7 answers 2), with
-          // the name of the chart that's coming, on the new range, not the one that went (UX, R8 answers 1); the chat puts
+          // Close and Esc put focus on the chart, which gives way to its placeholder, which keeps it, with
+          // the name of the chart that's coming, on the new range, not the one that went; the chat puts
           // it in its box
           const standIn = document.querySelector('[role="img"][aria-busy="true"]')
           expect(moves).toEqual(chat ? straightToTheBox(how) : [chart, standIn])
@@ -2137,8 +2138,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // The ring as the close came (UX's Y2): a key's close shows it, a pointer's doesn't, once the chart is in. The close
-      // puts focus on the chart, whose placeholder keeps it, its ring as it was, until the chart is in (UX, R7 answers 2)
+      // The ring as the close came: a key's close shows it, a pointer's doesn't, once the chart is in. The close
+      // puts focus on the chart, whose placeholder keeps it, its ring as it was, until the chart is in
       it.each([
         ['Esc', true],
         ['Enter or Space on Close, a click with no pointer', true],
@@ -2170,13 +2171,13 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // UX (R8 answers 2): R7's hand-off replaces R5's let-go on this path. Close or Escape from the docked panel puts focus
-      // on the chart at once, and with the top bar's range on its way the chart gives way to its placeholder in that same
-      // draw: focus is on the placeholder, nothing waits, and a wheel, a touch or another key after that moves nothing.
-      // Focus ends on the new chart, handed on in place with no scroll, the ring as the close came. Where the chart gives
-      // way in a later draw than the close (in the browser, the router's transition), the move to the placeholder waits,
-      // and R5's rule holds: the person's input before that draw means none is made, focus falls to the page with the chart
-      // and stays there
+      // On this path focus is handed on, not let go. Close or Escape from the docked panel puts focus on the chart at
+      // once, and with the top bar's range on its way the chart gives way to its placeholder in that same draw: focus is
+      // on the placeholder, nothing waits, and a wheel, a touch or another key after that moves nothing. Focus ends on
+      // the new chart, handed on in place with no scroll, the ring as the close came. Where the chart gives way in a
+      // later draw than the close (in the browser, the router's transition), the move to the placeholder waits, and the
+      // let-go rule holds: the person's input before that draw means none is made, focus falls to the page with the
+      // chart and stays there
       const laterInputs: [string, () => void][] = [
         ['the wheel', () => fireEvent.wheel(document.activeElement ?? document.body, { deltaY: 120 })],
         ['a touch', () => fireEvent.touchStart(document.activeElement ?? document.body)],
@@ -2217,7 +2218,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // A pointer pressed in that gap is moving on too, on the chart itself as anywhere (UX, R9 answers 4a): focus stays
+      // A pointer pressed in that gap is moving on too, on the chart itself as anywhere: focus stays
       // where the press put it, falls to the page with the chart, and nothing moves it afterwards
       const gapInputs: [string, () => void][] = [
         ...laterInputs,
@@ -2257,7 +2258,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       // What the person moved on from is done with once the page has drawn past the close (OwedFocus's settle, on the
       // SLO page's draw): the chart's focus is the chart's own again, and a later range change with it there hands it to
-      // the placeholder, then to the new chart, as any range change does (UX, R7 answers 2). The code review's probe
+      // the placeholder, then to the new chart, as any range change does
       it.each(laterInputs)(
         'the top bar’s range, then Esc, docked, then %s before the chart gives way; once that is drawn, the person’s own focus on the chart and the range again: the placeholder takes it, then the new chart',
         async (_, fire) => {
@@ -2290,7 +2291,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       // What a close owes is paid only while the chart's figures are on their way: its read failing instead, the chart a
       // later read brings in (Try again, or the chart's own refresh) comes with no close of its own, so nothing owed puts
       // focus there. Focus the card itself holds is its own: docked, the close put it on the chart, whose placeholder
-      // kept it, then Try again, which hands it to the chart a later read brings in (UX, R8 answers 3)
+      // kept it, then Try again, which hands it to the chart a later read brings in
       /** The chart's read fails, its card saying so with Try again; then a later read brings the chart in. */
       function failsThenIn() {
         act(() => {
@@ -2372,11 +2373,11 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(chartTold(focus)).toEqual([[]])
       })
 
-      // UX (R5 answers 5): what a close owes the chart is let go on any input from the person after the close, before the
+      // What a close owes the chart is let go on any input from the person after the close, before the
       // chart is in: a pointer pressed, the wheel, a touch, a key other than the closing one itself, or focus moved
       // elsewhere. Focus then stays where the person left it, and the page doesn't scroll back to the chart. A repeat of
       // the closing key held down is still that key: what's owed is paid. So is it after an Escape that nothing takes:
-      // the drill-down's own key, asking for the close already made (the integration pass's refix, Zoom page to this then
+      // the drill-down's own key, asking for the close already made (Zoom page to this then
       // Escape: focus on the chart, as when the panel is still there to take it); one something else takes is a move
       // elsewhere, and lets it go
       const takenElsewhere = (e: KeyboardEvent) => e.preventDefault()
@@ -2445,7 +2446,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // The repeat rule (UX, R5 answers 5) with a closing key other than Escape: Enter or Space on Close, held down. Its
+      // The repeat rule with a closing key other than Escape: Enter or Space on Close, held down. Its
       // repeats are still the closing key, not the person moving on, so what the close owes the chart is paid once the
       // chart is in, with the ring (a key's close). Only the repeat check tells them from another key: Escape's own repeats
       // are paid anyway, as an Escape that nothing takes
@@ -2469,8 +2470,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             close.click()
           })
           expect(drillPanel()).toBeNull()
-          // Docked, the close put focus on the chart before it gave way to its placeholder, which keeps it (UX, R7 answers
-          // 2). The sheet, a dialog, gives focus back a moment after it has gone: with the chart still its placeholder
+          // Docked, the close put focus on the chart before it gave way to its placeholder, which keeps it. The sheet, a
+          // dialog, gives focus back a moment after it has gone: with the chart still its placeholder
           // there's none to give it to, so only what the close owes puts it there
           await moment(50)
           const docked = width === 1440
@@ -2483,7 +2484,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           // Paid once the chart is in, as the close came: with the ring (docked, handed on by the placeholder, with no scroll)
           expect(chartTold(focus).at(-1)).toEqual([docked ? { preventScroll: true, focusVisible: true } : { focusVisible: true }])
           // Held on past it, the repeats reach the chart, and pick nothing there: a close never ends with a drill-down
-          // opening (UX, R4 and R5 answers)
+          // opening
           for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code, repeat: true }))
           await landed()
           expect(drillPanel()).toBeNull()
@@ -2493,7 +2494,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       )
 
       // Enter held down on Close with nothing on its way: the close puts focus straight on the chart, and the key's
-      // repeats reach it there. They pick nothing: a close never ends with a drill-down opening (UX, R4 and R5 answers)
+      // repeats reach it there. They pick nothing: a close never ends with a drill-down opening
       it.each(viewports)('Enter held down on Close (%s): focus on the chart, and the repeats there open no drill-down', async (_, width) => {
         viewport = width
         renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
@@ -2513,7 +2514,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(errorsChart()).toHaveFocus()
       })
 
-      // R6's verifier's probe, kept: Zoom page to this pressed by Enter, which owes the chart focus as a close does, and
+      // Zoom page to this pressed by Enter, which owes the chart focus as a close does, and
       // Enter held down after it
       it.each(viewports)('Zoom page to this, then Enter held down, its repeats, before the new range is in (%s): paid, focus on the chart', async (_, width) => {
         viewport = width
@@ -2531,7 +2532,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         await moment(250)
         expect(errorsChart()).toHaveFocus()
         expect(chartTold(focus)).toEqual([[]])
-        // Held on past it, the repeats reach the chart, and pick nothing on the new range (R7's browser review)
+        // Held on past it, the repeats reach the chart, and pick nothing on the new range
         for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Enter', code: 'Enter', repeat: true }))
         await landed()
         expect(drillPanel()).toBeNull()
@@ -2818,11 +2819,11 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(drillHeading()).toHaveFocus()
       })
 
-      // UX (R5 answers 5, kept for any move that waits by R8 answers 2): drawn again, the panel takes focus back and the
+      // The let-go rule, kept for any move that waits: drawn again, the panel takes focus back and the
       // page keeps its card in view, moves that wait for the figures. The person moving on meanwhile (the wheel, a touch, a
       // pointer pressed on the page, a key) means neither is made: focus stays on the page, and nothing scrolls, as the
-      // panel comes and as the page makes room for it. A held key's repeat isn't moving on (R5's repeat rule), and with no
-      // input it's as before: focus on its heading, its card kept in view (the browser review's RB2h)
+      // panel comes and as the page makes room for it. A held key's repeat isn't moving on (the repeat rule), and with no
+      // input it's as before: focus on its heading, its card kept in view
       const meanwhile: [string, string, () => void, boolean][] = [
         ['the wheel', 'focus stays on the page, and nothing scrolls', () => fireEvent.wheel(document.body, { deltaY: -120 }), true],
         ['a touch', 'focus stays on the page, and nothing scrolls', () => fireEvent.touchStart(document.body), true],
@@ -2883,7 +2884,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       )
 
       // The sheet is a dialog: drawn again, it takes focus on its heading whatever the person did meanwhile, or focus would
-      // sit behind a page the dialog makes inert (UX, R9 answers 4c). Only Escape meanwhile changes anything for it
+      // sit behind a page the dialog makes inert. Only Escape meanwhile changes anything for it
       it.each([
         ['the wheel', () => fireEvent.wheel(document.body, { deltaY: -120 })],
         ['a pointer pressed on the page', () => fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 })],
@@ -2960,8 +2961,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // UX (R4 answers, 20 Nov): Escape with the panel held back, focus fallen to the page as it hid, sends focus to the
-      // chart as its X sends it, with the ring: a key's close (Y2). The chart is its placeholder until its figures are in
+      // Escape with the panel held back, focus fallen to the page as it hid, sends focus to the
+      // chart as its X sends it, with the ring: a key's close. The chart is its placeholder until its figures are in
       /** Each focus() the chart had, by what it was told: focusVisible, or nothing. */
       const chartFocus = (spy: { mock: { calls: unknown[][]; contexts: unknown[] } }) =>
         spy.mock.calls.filter((_, i) => spy.mock.contexts[i] === errorsChart())
@@ -2994,7 +2995,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       // As the panel drawn again would read it: the person moved on before the key (the wheel, a pointer pressed on the
       // page, another key), so the panel's focus as it went is let go, and Escape closes it with no focus sent anywhere
-      // (UX, R5 answers 5, kept for any move that waits by R8 answers 2)
+      // (the let-go rule, kept for any move that waits)
       it.each(
         widths.flatMap(([where, width]) =>
           (
@@ -3077,7 +3078,6 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       // The page listens for the person moving on only while it holds back a panel that went (SloDetail's holding guard,
       // heldBack set as it went). A link to the panel loading is an open, not a panel held back: input from the person
       // while it loads changes nothing, and it opens with focus on its heading and its card kept in view, as an open does
-      // (the R9 verifier's probe for the guard)
       it.each([
         ['the wheel', () => fireEvent.wheel(document.body, { deltaY: -120 })],
         ['a key', () => fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp' })],
@@ -3100,8 +3100,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       // As for the X, the page waits for the chart only while its figures are on their way: its read failed, before the
       // key or after it, the chart a later read brings in (the chart's own refresh, or Try again clicked) comes with no
       // close of its own, maybe long after, so the close sends no focus to the chart, with no ring and no scroll. Focus
-      // a click put on a card's Try again is that card's own, which it hands to its chart as it comes in (UX, R8 answers
-      // 3, and R9 answers 2 for the charts nobody picks on)
+      // a click put on a card's Try again is that card's own, which it hands to its chart as it comes in (the charts
+      // nobody picks on too)
       it.each(
         widths.flatMap(([where, width]) => [
           ['Escape, then the chart’s read fails, then its own refresh brings it in', where, width, false],
@@ -3694,7 +3694,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // UX (R3 answers, 20 Nov): the URL says what's on screen. On an SLO page that can't show the drill-down a link names,
+      // The URL says what's on screen. On an SLO page that can't show the drill-down a link names,
       // the chat's ways take drill= out too, and as the X takes it out of a link's entry: in place, a replace, so Back
       // never lands on that link again
       it.each(
@@ -3860,7 +3860,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // UX (R5 answers 1, no change): where no panel was ever drawn on the page, Escape leaves focus where it is, and the
+        // Where no panel was ever drawn on the page, Escape leaves focus where it is, and the
         // page doesn't scroll: no focus() on the chart once the page is in. Focus on the sidebar's Services stands for
         // wherever the person has put it; on the page, nothing focused, is where a link loading leaves it, where a chart
         // owed focus would take it
@@ -3929,7 +3929,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // UX (R5 answers 3, no change): a reload of the panel's own entry whose chart's read fails: Escape goes back one
+        // A reload of the panel's own entry whose chart's read fails: Escape goes back one
         // entry, as its X does, because the entry's history.state says it's the panel's own, and that survives a reload.
         // A link's entry, with no such mark, is taken out in place (below)
         it.each(widths)(
@@ -3969,7 +3969,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // UX (R4 answers, 20 Nov): Escape means no drill-down once the page settles. With the panel drawn and the browser
+        // Escape means no drill-down once the page settles. With the panel drawn and the browser
         // gone on to another SLO's drill-down the router has still to draw, the panel takes the key and goes with its page,
         // and the drill that entry names closes too, as its X will close it once drawn: the chat's ways close it there
         const theirs = link.replace('/slos/slo-1?', '/slos/slo-2?')
@@ -4001,7 +4001,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // Close, the X, does the same there (UX, R5 answers 2), by a pointer or by a key: a close never ends with a
+        // Close, the X, does the same there, by a pointer or by a key: a close never ends with a
         // drill-down opening. Focus goes back to the chart as its X sends it, the ring as the close came; the page keeps
         // its charts' section for that SLO (its budget read), so that page's chart has it once in
         it.each(
@@ -4038,7 +4038,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // UX (R5 answers 4): focus was in the first SLO's panel as it closed, so it goes to the chart of the page that
+        // Focus was in the first SLO's panel as it closed, so it goes to the chart of the page that
         // settles, with the ring for a key's close, whether the page keeps its charts' section for that SLO (its budget
         // read, above) or draws it anew once that SLO's own read is in (here: that SLO never read in this page)
         it.each(
@@ -4124,7 +4124,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         )
 
-        // An Escape that closes nothing moves no focus (UX, R5 answers: a close moves focus only when focus was in a panel
+        // An Escape that closes nothing moves no focus (a close moves focus only when focus was in a panel
         // that closed). The panel held back with focus fallen to the page, and Back to another SLO's entry with no drill=
         // in it, its budget already read so the page keeps its charts' section for it: Escape there has nothing to close,
         // and that page coming in gives its chart no focus, as with no Escape at all
@@ -4242,7 +4242,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         )
 
         // The page in, with no panel it can show for the link: Escape takes drill= out all the same, as the chat's ways
-        // do (UX, R3 answers, 20 Nov: the URL says what's on screen), in place, so Back never lands on that link again
+        // do (the URL says what's on screen), in place, so Back never lands on that link again
         it.each([
           ['a chart the page doesn’t have', `${drillUrl(local(15), local(15, 15), 'slow')}&from=now-24h&to=now`],
           ['a drill= it can’t read', '/slos/slo-1?drill=errors&dfrom=soon&from=now-24h&to=now'],
@@ -4410,7 +4410,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       })
     })
 
-    // UX (R6 answers): a close moves focus only when focus was in a panel that closed, with no exception. The docked
+    // A close moves focus only when focus was in a panel that closed, with no exception. The docked
     // panel's Escape with focus anywhere else on the page closes it and leaves focus where it is, its ring as it was, with
     // no scroll: no focus() on anything, the chart told nothing. Focus already on the chart stays there. However the panel
     // came to be drawn: a link to it opened, a pick on the chart, or Back to its entry
@@ -4483,7 +4483,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       // Nor does it owe the chart focus for when it comes back: with the top bar's range on its way as Escape closes the
       // panel, the chart gives way to its placeholder and comes in on the new range, and focus is left where it was: the
       // close moved none, so it pays none. Focus on the chart itself stays with it as it reloads, on its placeholder and
-      // then on the new chart (UX, R7 answers 2), where R7 had it fall to the page
+      // then on the new chart, where an earlier version had it fall to the page
       it.each(outside.map(([on, where]) => [on, where] as const))(
         'the panel picked on the chart, focus on %s, the top bar’s range on its way as Escape closes it: once the chart is in, focus is where it was, on the chart kept across its reload',
         async (on, where) => {
@@ -4530,9 +4530,9 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([[{ focusVisible: true }]])
       })
 
-      // UX (R7 answers 1): a click on the panel's plain text, on no control, puts focus in the panel: on the panel itself,
+      // A click on the panel's plain text, on no control, puts focus in the panel: on the panel itself,
       // or, for a click in its sections, on their scroller, so the keys that scroll move them, not the page behind it.
-      // Escape then counts as from the panel: focus on the chart with the ring, a key's close (Y2). Before, the click left
+      // Escape then counts as from the panel: focus on the chart with the ring, a key's close. Before, the click left
       // focus on the page, and Escape moved none
       const clickedOn: [string, (panel: HTMLElement) => { text: HTMLElement; focused: HTMLElement }][] = [
         ['its eyebrow, the panel itself', panel => ({ text: within(panel).getByText(/^Errors · /), focused: panel })],
@@ -4571,8 +4571,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       })
     })
 
-    // UX (R7 answers 2): the chart keeps focus across its own reload. With focus on it as the top bar's range moves, its
-    // placeholder takes focus, with the new chart's name (UX, R8 answers 1) and aria-busy, and hands it on, with no scroll, to whatever takes
+    // The chart keeps focus across its own reload. With focus on it as the top bar's range moves, its
+    // placeholder takes focus, with the new chart's name and aria-busy, and hands it on, with no scroll, to whatever takes
     // its place: the chart on the new range, or the failed state's Try again; the ring afterwards only if it showed
     // before. Focus moved elsewhere meanwhile stays there
     describe('the chart’s focus across its own reload', () => {
@@ -4597,7 +4597,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           act(() => setRange('now-12h', 'now'))
           const held = standIn() as HTMLElement
           expect(held).toHaveFocus()
-          // The name of the chart that's coming, on the new range, not the old chart's (UX, R8 answers 1)
+          // The name of the chart that's coming, on the new range, not the old chart's
           expect(held).toHaveAccessibleName(/^Errors of POST \/checkout availability, Last 12 hours\. /)
           const heldName = held.getAttribute('aria-label')
           expect(heldName).not.toBe(chart.getAttribute('aria-label'))
@@ -4641,7 +4641,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         },
       )
 
-      // UX (R8 answers 3): the card keeps focus across all its own states. (a) A chart whose read fails with no placeholder
+      // The card keeps focus across all its own states. (a) A chart whose read fails with no placeholder
       // between (here its refresh) hands focus to Try again; (b) Try again, pressed by Enter, Space or a click, hands it
       // through the placeholder to the chart a read brings in, or back to Try again when the read fails again
       const errorsRetry = () =>
@@ -4779,7 +4779,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(focus).not.toHaveBeenCalled()
       })
 
-      // UX (R9 answers 5): a refresh nobody asked for keeps the failed state and Try again on screen, so a card whose read
+      // A refresh nobody asked for keeps the failed state and Try again on screen, so a card whose read
       // keeps failing doesn't blink to loading every 30 s, and focus on Try again stays there: the page's own refetch, with
       // nobody touching anything, moves no focus. If it succeeds, the chart takes Try again's place and its focus, in place,
       // the ring as it was. The page's real read of its series (useSloSeries, its 30 s refetch), from api.getSloSeries
@@ -4853,7 +4853,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         })
       })
 
-      // UX (R9 answers 2): on the four cards whose chart nobody picks on (the SLI, Burn rate, p99 and Error budget left),
+      // On the four cards whose chart nobody picks on (the SLI, Burn rate, p99 and Error budget left),
       // the chart takes focus from a script for the card's hand-off: Try again, pressed by a key or a click, hands focus
       // through the placeholder to the chart, with no scroll, the ring as it was. tabIndex -1, its own name, never a Tab
       // stop. A half hand-off (the placeholder announced, then focus lost to the page as the chart comes in) no longer

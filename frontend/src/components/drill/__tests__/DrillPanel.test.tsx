@@ -101,7 +101,7 @@ describe('DrillPanel, docked', () => {
     expect(heading).toHaveClass(...FOCUS_RING)
   })
 
-  // UX (R9 answers 3): forced colours outline what has focus, and nothing else. Tailwind's focus:outline-none draws a
+  // Forced colours outline what has focus, and nothing else. Tailwind's focus:outline-none draws a
   // transparent outline only while the element has focus, which forced colours make visible; its unconditional
   // outline-none drew one always, with focus anywhere. On the heading, the panel itself and its sections' scroller (and
   // each section's heading, SloDrillPanel's tests), the places the app moves focus to
@@ -135,7 +135,7 @@ describe('DrillPanel, docked', () => {
     expect(within(panel).getByRole('button', { name: 'Earlier' })).not.toHaveAttribute('aria-disabled')
   })
 
-  // UX (retake11b 1): off on the last bucket, Later is still a Tab stop, and its ring is drawn whole. The fade
+  // Off on the last bucket, Later is still a Tab stop, and its ring is drawn whole. The fade
   // (Button's OFF_FACE) is on a face inside the button that draws its border, fill and chevron
   it('off, Later fades a face inside it that draws its border, fill and chevron, never the button with its ring; Earlier, on, is as it was', () => {
     setup({ when: '12 Nov 15:45 – 16:00', inProgress: true, onLater: undefined })
@@ -248,8 +248,8 @@ describe('DrillPanel, docked', () => {
     expect(chart).toHaveFocus()
   })
 
-  // UX (R7 answers 1): the panel takes focus from a click on its plain text, so Escape then counts as from the panel:
-  // focus goes to the chart with the ring forced, as for a key's close (Y2). A click in its sections puts focus on their
+  // The panel takes focus from a click on its plain text, so Escape then counts as from the panel:
+  // focus goes to the chart with the ring forced, as for a key's close. A click in its sections puts focus on their
   // scroller, in the panel, so the keys that scroll move the sections, not the page behind the panel. Neither is ever a
   // Tab stop or draws the ring; a click on a control in it still focuses that control
   it('a click on its sections’ plain text puts focus on their scroller, in the panel, and Escape then sends focus to the chart with the ring', async () => {
@@ -301,7 +301,7 @@ describe('DrillPanel, docked', () => {
       expect(el).toHaveAttribute('tabindex', '-1')
       // Never the ring: no class draws one, whatever focus-visible says. Tailwind's focus:outline-none, a transparent
       // outline while it has focus, which forced colours draw: the app puts focus back here (the toasts' Escape, below),
-      // so those readers see where focus landed (UX, R8 answers 8), and nothing while it hasn't (R9 answers 3)
+      // so those readers see where focus landed, and nothing while it hasn't
       expect(el).toHaveClass('focus:outline-none')
       expect(el.className).not.toMatch(/focus-visible:outline/)
     }
@@ -321,7 +321,7 @@ describe('DrillPanel, docked', () => {
     expect(seen.has(within(panel).getByRole('button', { name: 'Copy link' }))).toBe(true)
   })
 
-  // UX (R6 answers): a close moves focus only when focus was in a panel that closed. Escape from elsewhere on the page
+  // A close moves focus only when focus was in a panel that closed. Escape from elsewhere on the page
   // closes the docked panel and leaves focus where it is, its ring as it was, with no scroll: no focus() at all
   it.each([
     ['another control', () => screen.getByRole('button', { name: 'Somewhere else' }) as HTMLElement | null],
@@ -498,7 +498,7 @@ describe('DrillPanel, a sheet under 1024 px', () => {
   })
 })
 
-// UX (R9 answers 1): the sections' scroller is a Tab stop only while it scrolls with nothing in it a person can Tab to
+// The sections' scroller is a Tab stop only while it scrolls with nothing in it a person can Tab to
 // (long agents' and What changed rows, no request links), the rule Chromium and Firefox apply themselves, made explicit
 // so WebKit gets it too, docked and as a sheet: tabIndex 0, a group named by the panel's heading, the design system's
 // ring after a key. Never while it doesn't scroll or holds a control; then tabIndex -1, docked and as a sheet alike (a
@@ -713,7 +713,7 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
 })
 
 describe('DrillPanel, focus back on the chart as the close came', () => {
-  // UX (Y2, and R4 answers 3): the ring with focus on the chart after a key's close (Escape, Enter or Space on the X),
+  // The ring with focus on the chart after a key's close (Escape, Enter or Space on the X),
   // none after a pointer's (a click or a tap on the X), in every engine: focus()'s focusVisible, from the close itself.
   // The page goes with the panel as it closes, as the SLO page has it, so the sheet gives focus back once it has gone
   // A sheet a test before left drawn gives focus back a moment after it's taken away, to whichever chart is there then
@@ -857,8 +857,8 @@ describe('DrillPanel, focus back on the chart as the close came', () => {
   })
 })
 
-// Pass P retake rulings 9: a panel a link opened gave focus to its chart instead of its heading, in pass P's dark set,
-// shot at 1440 px with full-page screenshots. Chromium, taking one, gives the page a window 1 px wide for a moment: the
+// A panel a link opened gave focus to its chart instead of its heading, in a dark set shot at 1440 px with full-page
+// screenshots. Chromium, taking one, gives the page a window 1 px wide for a moment: the
 // docked panel became a sheet and docked again. The race: the panel changing form as the window crosses where it docks
 // (that, or a window widened or narrowed), the dialog gave focus back to the chart a moment after it had gone, after the
 // docked panel had put it on its heading; the docked panel going sent it to the chart too. Changing form isn't a close:
@@ -945,7 +945,7 @@ describe('DrillPanel and the toasts', () => {
     vi.restoreAllMocks()
   })
 
-  // UX (R8 answers 8): a target the app moves focus to keeps the forced-colours outline. The docked panel and its
+  // A target the app moves focus to keeps the forced-colours outline. The docked panel and its
   // sections' scroller are such targets: focus a click put there goes into the toasts (Alt+T, sonner's hotkey), and
   // Escape gives it back with a script's focus(). Hence Tailwind's focus:outline-none on both (above)
   it.each([
@@ -1026,7 +1026,7 @@ describe('DrillPanel and the toasts', () => {
   })
 })
 
-// UX (R8 answers 2, keeping R5 answers 5): what a close owes is let go on any input from the person after it, and from
+// What a close owes is let go on any input from the person after it, and from
 // then until the page has drawn past where the close was made, the chart's card is told the person moved on, so the
 // close's focus on the chart isn't handed to its placeholder: a move that would have waited. Paid or dropped by the page,
 // or owed anew, there's nothing the person moved on from
@@ -1105,7 +1105,7 @@ describe('createOwedFocus, the person moving on', () => {
   })
 })
 
-// UX (R5 answers 5, kept for any move that waits by R8 answers 2): while the page holds the panel back, its chart's
+// While the page holds the panel back, its chart's
 // figures on their way, any input from the person means the panel drawn again moves nothing. Not a held key's repeats,
 // nor Escape, the hold's own key, which closes the drill-down the panel is held for
 describe('onMovingOn, the person moving on while the panel is held back', () => {

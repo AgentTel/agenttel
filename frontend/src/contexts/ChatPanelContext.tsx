@@ -47,7 +47,7 @@ export interface ChatPanelContextValue {
   /**
    * Where the panel sends focus as it closes, when it opened in place of another panel on the right and what opened it
    * was in that panel or isn't known (gone from the page, as the command palette is): that panel's own return target (a
-   * chart's drill-down's chart), so the person is back where that panel would have put them (UX, Run M answers 3). Null
+   * chart's drill-down's chart), so the person is back where that panel would have put them. Null
    * otherwise, and once another panel on the right has closed it: focus is that panel's then.
    */
   handoffReturn: RefObject<(() => HTMLElement | null) | null>

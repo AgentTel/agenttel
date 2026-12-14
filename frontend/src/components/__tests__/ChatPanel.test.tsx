@@ -810,7 +810,7 @@ describe('ChatPanel, closed with focus in it and no opener to go back to', () =>
 
 // Opened in place of another panel on the right (a chart's drill-down), with its opener in that panel or not known,
 // it sends focus where that panel's own X does (its chart), so the person is back where they were; an opener it knows
-// keeps it, Ask Agent included (UX, Run M answers 3, and the span panel's return target, 16 Nov)
+// keeps it, Ask Agent included
 describe('ChatPanel, closed after it opened in place of another panel on the right', () => {
   onFakeClock()
   beforeEach(() => {

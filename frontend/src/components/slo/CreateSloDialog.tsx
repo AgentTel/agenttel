@@ -59,7 +59,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
         .sort(),
     [detail.data],
   )
-  // With nothing to choose, the hint says what was seen: no operations at all, or none that serve requests (UX, PR 452).
+  // With nothing to choose, the hint says what was seen: no operations at all, or none that serve requests.
   // Nothing while the service's detail loads or when it didn't load: then nobody knows what was seen.
   const operationsHint =
     !service || !detail.isSuccess || operations.length > 0

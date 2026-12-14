@@ -36,7 +36,7 @@ describe('names and dates', () => {
     expect(coverageText(report({ covered_from: null }))).toBeNull();
   });
 
-  // UX (PR 454, Q3): a span of data never says more than it holds
+  // A span of data never says more than it holds
   it('rounds the data the range rests on down, at every unit', () => {
     const to = Date.parse('2026-10-27T14:29:00Z');
     const from = (minutes: number) => new Date(to - minutes * 60_000).toISOString();

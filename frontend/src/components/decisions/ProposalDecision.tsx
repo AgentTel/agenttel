@@ -232,7 +232,7 @@ export function ProposalDecision({ item, onDecided, onRestored }: { item: Propos
   const [editing, setEditing] = useState(false)
   const n = item.proposals.length
 
-  // The mock's blue: a change is news, not a state (green, amber and red are SLO state only)
+  // The accent's blue: a change is news, not a state (green, amber and red are SLO state only)
   const changed = item.proposals.filter(p => p.previous_target != null)
   const meta = (
     <>

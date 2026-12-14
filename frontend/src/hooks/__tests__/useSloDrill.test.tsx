@@ -10,7 +10,7 @@ import { useSloDrill, type SloDrillInput } from '../useSloDrill'
 // On a bucket still filling up, the figures and the request list read the same window at the same as_of, a moment
 // apart: a span stored in between makes the list count more than the figures, "Showing 7 of 6". A list read that does
 // reads the figures again, once, at the same pin, and never the chart; until they're in, the list waits as it loads,
-// so no render shows more rows than its "of N" (UX, R11 rulings 3a, option (a)). A closed bucket keeps its own path:
+// so no render shows more rows than its "of N". A closed bucket keeps its own path:
 // the chart read again, once a panel.
 
 const NO_PAGE_DEPLOYS: PageDeploys = { data: undefined, pending: false, from: 0, to: 0, readAt: 0 }
