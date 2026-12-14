@@ -52,10 +52,17 @@ interface Piece {
   x2: number
   y2: number
   order: number
+  /** A series' line, drawn 1.5 px wide: the marks' lines are 1 px. */
+  plotted: boolean
+  dashed: boolean
 }
 
-/** The words and the lines, in the order they're drawn. */
-const drawnOf = (svg: string) => [...new DOMParser().parseFromString(svg, 'image/svg+xml').querySelectorAll('text, path')]
+/**
+ * The words and the lines, in the order they're drawn. Not the hatch's pattern, which draws nothing here, and which the
+ * server-side renderer writes with attributes that have no values, so the drawing wouldn't read as XML with it.
+ */
+const drawnOf = (svg: string) =>
+  [...new DOMParser().parseFromString(svg.replace(/<pattern\b[\s\S]*?<\/pattern>/g, ''), 'image/svg+xml').querySelectorAll('text, path')]
 
 /** Each label's words as drawn, in the chart's pixels. */
 function wordsOf(svg: string): Words[] {
@@ -91,10 +98,12 @@ function linesOf(svg: string): Piece[] {
     const d = e.getAttribute('d') ?? ''
     if (e.getAttribute('transform') || /[^ML\d\s.,e-]/.test(d)) throw new Error(`a line not drawn in absolute moves: ${d}`)
     const pieces: Piece[] = []
+    const plotted = e.getAttribute('stroke-width') === '1.5'
+    const dashed = e.hasAttribute('stroke-dasharray')
     let at: [number, number] | null = null
     for (const [, cmd, x, y] of d.matchAll(/([ML])\s*(-?[\d.]+(?:e-?\d+)?)[ ,](-?[\d.]+(?:e-?\d+)?)/g)) {
       const to: [number, number] = [Number(x), Number(y)]
-      if (cmd === 'L' && at) pieces.push({ x1: at[0], y1: at[1], x2: to[0], y2: to[1], order })
+      if (cmd === 'L' && at) pieces.push({ x1: at[0], y1: at[1], x2: to[0], y2: to[1], order, plotted, dashed })
       at = to
     }
     return pieces
@@ -132,6 +141,31 @@ function linesThrough(svg: string, figure: string): string[] {
 }
 
 const meet = (a: Words, b: Words) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+
+/**
+ * Each plotted line that runs through the target's words, halo or not, where the other side of their line, as far from
+ * it, has room for them: no plotted line through it, and no other words within 6 px across or 4 px down, the least room
+ * the chart keeps between them and other words, give or take how it measures them.
+ */
+function plottedThroughTarget(svg: string, label: string): string[] {
+  const words = wordsOf(svg)
+  const own = words.filter(w => w.text === label)
+  if (own.length !== 1) throw new Error(`"${label}" drawn ${own.length} times`)
+  const [w] = own as [Words]
+  const pieces = linesOf(svg)
+  const plotted = pieces.filter(p => p.plotted)
+  const through = plotted.filter(p => runsThrough(w, p))
+  if (!through.length) return []
+  // Their line: the dashed mark line nearest them
+  const middle = (w.top + w.bottom) / 2
+  const marks = pieces.filter(p => p.dashed && !p.plotted && p.y1 === p.y2)
+  const line = marks.reduce<Piece | null>((a, p) => (a && Math.abs(a.y1 - middle) <= Math.abs(p.y1 - middle) ? a : p), null)
+  if (!line) throw new Error(`no line for "${label}"`)
+  const other: Words = { ...w, top: 2 * line.y1 - w.bottom, bottom: 2 * line.y1 - w.top }
+  const near: Words = { ...other, left: other.left - 6, right: other.right + 6, top: other.top - 4, bottom: other.bottom + 4 }
+  if (plotted.some(p => runsThrough(other, p)) || words.some(o => o !== w && meet(near, o))) return []
+  return through.map(p => `a plotted line from (${p.x1}, ${p.y1}) to (${p.x2}, ${p.y2}) through "${label}", the other side of its line clear`)
+}
 
 /** Every two labels whose words meet. */
 function overlaps(words: Words[]): string[] {
@@ -208,6 +242,28 @@ describe('no label’s words meet another’s', () => {
       expect(found).toEqual([])
     }, SWEEP_MS)
   }
+
+  it('finds a plotted line through the target’s words, halo or not, where the other side of their line has room', () => {
+    // "At risk at 20% or less" above its line at 139.5, at the plot's start, and a budget line at 125.2 across it
+    const svg = (budgetY: number, extra = '') =>
+      `<svg><path d="M41.4 139.5L581.1 139.5" fill="none" stroke="${PALETTE.text3}" stroke-dasharray="4,2"/>` +
+      `<path d="M41.4 ${budgetY}L581.1 ${budgetY}" fill="none" stroke="${PALETTE.accent}" stroke-width="1.5"/>` +
+      `<text dominant-baseline="central" text-anchor="start" style="font-size:11px" x="2" y="-6.5" transform="translate(46.4 134.1)" fill="${PALETTE.text3}"` +
+      ` stroke="${PALETTE.surface}" stroke-width="5" paint-order="stroke">At risk at 20% or less</text>${extra}</svg>`
+    const label = 'At risk at 20% or less'
+    expect(plottedThroughTarget(svg(125.2), label)).toEqual([
+      'a plotted line from (41.4, 125.2) to (581.1, 125.2) through "At risk at 20% or less", the other side of its line clear',
+    ])
+    // Clear of it, beside the words
+    expect(plottedThroughTarget(svg(119), label)).toEqual([])
+    // A deploy's line, a mark, isn't plotted
+    expect(plottedThroughTarget(svg(119, `<path d="M60 27.5L60 167" fill="none" stroke="${PALETTE.accent}" stroke-opacity="0.8"/>`), label)).toEqual([])
+    // The other side has a plotted line through it too, or other words in it
+    const under = `<path d="M41.4 152L581.1 152" fill="none" stroke="${PALETTE.text}" stroke-width="1.5"/>`
+    expect(plottedThroughTarget(svg(125.2, under), label)).toEqual([])
+    const words = `<text dominant-baseline="central" text-anchor="start" style="font-size:11px" transform="translate(60 150)" fill="${PALETTE.text}">No data</text>`
+    expect(plottedThroughTarget(svg(125.2, words), label)).toEqual([])
+  })
 
   it('finds a line through a figure’s words, and none under its halo', () => {
     // 13% under a 20% line, drawn as the figure was before it moved: the target's line across its words
