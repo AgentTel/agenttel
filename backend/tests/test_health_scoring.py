@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttel_server.core.health import (
+    MAX_WITH_FAILURES,
     WEIGHTS,
     ComponentScore,
     HealthScore,
@@ -476,6 +477,21 @@ class TestCompositeScoring:
         score = await health_scorer.compute_score("svc-a")
         assert score.overall_score < 70.0
         assert score.status in ("degraded", "critical")
+
+    @pytest.mark.asyncio
+    async def test_failing_requests_are_never_fully_healthy(self):
+        """A share of failures too small to move the rounded score used to score 100."""
+        await _create_service("svc-a")
+        await _create_operation("svc-a", "op1", error_rate=0.00001, latency_p99_ms=0.0)
+        await _create_operation("svc-a", "op2", error_rate=0.0, latency_p99_ms=0.0)
+        score = await health_scorer.compute_score("svc-a")
+        assert score.overall_score == MAX_WITH_FAILURES == 99.0
+
+    @pytest.mark.asyncio
+    async def test_no_failures_can_still_score_100(self):
+        await _create_service("svc-a")
+        await _create_operation("svc-a", "op1", error_rate=0.0, latency_p99_ms=0.0)
+        assert (await health_scorer.compute_score("svc-a")).overall_score == 100.0
 
     @pytest.mark.asyncio
     async def test_weights_sum_to_one(self):

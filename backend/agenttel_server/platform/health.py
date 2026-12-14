@@ -6,10 +6,14 @@ Computes a weighted health score (0-100) for each service by combining:
   - Throughput stability (10%)
   - SLO compliance (20%)
   - Dependency health (15%)
+
+A service with failing requests is never fully healthy: its score stops at MAX_WITH_FAILURES,
+so it can't read 100 once rounded, however small the share that failed.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
@@ -37,6 +41,9 @@ LATENCY_THRESHOLDS: dict[str, float] = {
 
 # Maximum recursion depth for dependency health propagation
 MAX_DEPENDENCY_DEPTH = 3
+
+# The highest score a service with failing requests can have.
+MAX_WITH_FAILURES = 99.0
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +73,12 @@ class HealthScore(BaseModel):
 # Scorer
 # ---------------------------------------------------------------------------
 
-def _status_from_score(score: float) -> str:
+def error_rate_score(error_rate: float) -> float:
+    """The error part for an error rate: 100 - (error_rate * 1000), clamped to [0, 100]."""
+    return round(max(0.0, min(100.0, 100.0 - error_rate * 1000.0)), 2)
+
+
+def status_from_score(score: float) -> str:
     if score >= 90:
         return "healthy"
     if score >= 70:
@@ -74,6 +86,16 @@ def _status_from_score(score: float) -> str:
     if score >= 40:
         return "degraded"
     return "critical"
+
+
+_status_from_score = status_from_score  # the name older callers import
+
+
+def overall_score(components: Mapping[str, ComponentScore], *, failing: bool) -> float:
+    """The weighted sum of the parts, clamped to [0, 100], and at most MAX_WITH_FAILURES when
+    requests failed."""
+    overall = round(max(0.0, min(100.0, sum(c.score * c.weight for c in components.values()))), 2)
+    return min(overall, MAX_WITH_FAILURES) if failing else overall
 
 
 class ServiceHealthScorer:
@@ -99,11 +121,9 @@ class ServiceHealthScorer:
 
         total_error = sum(op.error_rate for op in ops)
         avg_error = total_error / len(ops)
-        raw = 100.0 - (avg_error * 1000.0)
-        score = max(0.0, min(100.0, raw))
         return ComponentScore(
             name="error_rate",
-            score=round(score, 2),
+            score=error_rate_score(avg_error),
             weight=WEIGHTS["error_rate"],
             details={
                 "avg_error_rate": round(avg_error, 6),
@@ -351,9 +371,9 @@ class ServiceHealthScorer:
             "dependency_health": dep_comp,
         }
 
-        overall = sum(c.score * c.weight for c in components.values())
-        overall = round(max(0.0, min(100.0, overall)), 2)
-        status = _status_from_score(overall)
+        failing = any(op.error_rate > 0 for op in await storage.get_operations(service_name))
+        overall = overall_score(components, failing=failing)
+        status = status_from_score(overall)
         now = datetime.now(timezone.utc).isoformat()
 
         return HealthScore(
