@@ -351,7 +351,7 @@ async def test_a_sample_cards_reasoning_leaves_out_the_industry_comparison(heuri
 
     assert proposal["reasoning"] == (
         "Availability SLO based on 8 failed of 5,337 requests: at 95% confidence the error rate is at most 0.36%. "
-        "The target allows that much, with variance-adjusted headroom. ~99.29% (5h 6m downtime/month)."
+        "The target allows that much, with variance-adjusted headroom. ~99.29% (5h 6m of downtime per 30 days)."
     )
     assert "industry_comparison" not in proposal
 
@@ -379,7 +379,7 @@ async def test_the_heuristics_card_in_place_of_an_llms_leaves_out_the_industry_c
     assert proposal["target"] == 0.9977
     assert proposal["reasoning"] == (
         "Availability SLO based on 0 failed of 4,000 requests: at 95% confidence the error rate is at most 0.12%. "
-        "The target allows that much, with variance-adjusted headroom. ~99.77% (1h 39m downtime/month)."
+        "The target allows that much, with variance-adjusted headroom. ~99.77% (1h 39m of downtime per 30 days)."
     )
 
 
@@ -414,7 +414,7 @@ async def test_a_recheck_of_a_sample_card_leaves_out_the_industry_comparison(heu
     assert stored.reasoning.startswith(
         "Availability SLO based on 96 failed of 10,000 requests: at 95% confidence the error rate is at most 1.29%. "
         "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step. "
-        "~97.00% (21h 36m downtime/month)."
+        "~97.00% (21h 36m of downtime per 30 days)."
     )
     assert INDUSTRY not in stored.reasoning
 
