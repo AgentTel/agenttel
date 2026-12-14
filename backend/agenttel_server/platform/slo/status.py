@@ -5,7 +5,10 @@
 An SLO now:   no_data     no requests in the window
               warming_up  under 24 h of history, unless a burn alert is firing
               breached    the budget is spent, by enough bad requests to act on
-              at_risk     a burn alert is firing, under LOW_BUDGET of the budget is left, or it's
+              at_risk     a burn alert is firing, its budget left is at or under the Error Budget
+                          agent's yellow line (at_risk_line: 25% by default, a service's own where
+                          it has one, its green line where that's lower), where the agent's zone
+                          turns orange, or it's
                           spent by too few bad requests to call it breached (budget.low_traffic)
               healthy     otherwise
               stale       its last measurement failed and it read healthy or warming_up: not
@@ -21,8 +24,8 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from agenttel_server.models.slo import SloBudget
 from agenttel_server.platform.slo.windows import MIN_LONG_BAD, SliCounts, burn_rate
+from agenttel_server.platform.slo.zones import DEFAULT_LINES
 
-LOW_BUDGET = 0.20
 BREACHED_BURN = 10.0
 # Worst first: a service shows its worst SLO's status.
 SEVERITY = ("breached", "at_risk", "stale", "healthy", "warming_up", "no_data")
@@ -30,8 +33,14 @@ SEVERITY = ("breached", "at_risk", "stale", "healthy", "warming_up", "no_data")
 STALE_OVER = ("healthy", "warming_up")
 
 
+def at_risk_line(budget: SloBudget) -> float:
+    """The budget left at or under which an SLO is at risk: where its service's zone turns orange
+    (zones.ZoneLines.at_risk_line) as of its measurement, or the default line on a budget measured without one."""
+    return budget.at_risk_line if budget.at_risk_line is not None else DEFAULT_LINES.at_risk_line
+
+
 def slo_status(budget: SloBudget, alerts: Sequence[object] = ()) -> str:
-    """An SLO's status now, from its budget and its firing burn alerts."""
+    """An SLO's status now, from its budget, the line it was measured against and its firing burn alerts."""
     if not budget.has_data:
         return "no_data"
     if budget.warming_up:
@@ -39,7 +48,7 @@ def slo_status(budget: SloBudget, alerts: Sequence[object] = ()) -> str:
         return "at_risk" if alerts else "warming_up"
     if budget.budget_remaining <= 0:
         return "at_risk" if budget.low_traffic else "breached"
-    if alerts or budget.budget_remaining < LOW_BUDGET:
+    if alerts or budget.budget_remaining <= at_risk_line(budget):
         return "at_risk"
     return "healthy"
 

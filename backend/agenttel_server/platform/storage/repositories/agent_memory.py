@@ -35,6 +35,17 @@ class AgentMemoryRepository:
             stores.setdefault(tenant_id, {})
         return stores
 
+    async def load_prefix(
+        self, db: Any, agent_id: str, tenant_id: str, prefix: str,
+    ) -> dict[str, object]:
+        """One tenant's keys of an agent that start with ``prefix``, by key."""
+        async with db.execute(
+            "SELECT key, value FROM agent_memory WHERE tenant_id = ? AND agent_id = ? AND starts_with(key, ?)",
+            (tenant_id, agent_id, prefix),
+        ) as cur:
+            rows = await cur.fetchall()
+        return {row[0]: _decode(row[1]) for row in rows}
+
     async def save(
         self, db: Any, tenant_id: str, agent_id: str, items: dict[str, object],
     ) -> None:

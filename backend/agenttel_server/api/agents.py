@@ -43,6 +43,7 @@ from agenttel_server.models.slo import (
 )
 from agenttel_server.platform.context import dry_run
 from agenttel_server.platform.policy import saved_agent_config
+from agenttel_server.platform.slo.status import at_risk_line
 
 logger = logging.getLogger(__name__)
 
@@ -143,18 +144,22 @@ async def get_aggregated_insights(
                     "data": alert,
                 })
 
-        # Error budget agent: zone warnings
+        # Error budget agent: zone warnings, from orange (where its SLO turns at risk) down
         elif agent_id == "error-budget-agent":
             if service:
-                from agenttel_server.agents.error_budget.service_budgets import load_service_budgets
+                from agenttel_server.agents.error_budget.service_budgets import (
+                    load_service_budgets,
+                    zone_of,
+                )
 
                 sb = (await load_service_budgets()).get(service)
-                if sb is not None and sb.min_budget_remaining < 0.25:
+                zone = zone_of(agent, sb.min_budget_remaining, service) if sb is not None else None
+                if sb is not None and zone in ("orange", "red"):
                     remaining = sb.min_budget_remaining
                     all_insights.append({
                         "agent": agent_id,
                         "type": "budget_warning",
-                        "severity": "critical" if remaining < 0.10 else "high",
+                        "severity": "critical" if zone == "red" else "high",
                         "service": service,
                         "summary": f"Error budget at {remaining:.0%} for {service}",
                         "data": {"budget_remaining": remaining, "burn_rate": sb.max_burn_rate},
@@ -394,7 +399,7 @@ async def _slo_agent_insights(agent: object) -> dict:
             "warming_up": bool(budget and budget.has_data and budget.warming_up),
         }
         budget_list.append(entry)
-        if budget and budget.has_data and budget.budget_remaining < 0.2:
+        if budget and budget.has_data and budget.budget_remaining <= at_risk_line(budget):
             budgets_at_risk += 1
 
     # 4) Summary

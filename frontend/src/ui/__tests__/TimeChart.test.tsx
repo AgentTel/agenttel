@@ -721,6 +721,83 @@ describe('readings and extra lines', () => {
     expect(seriesOf(o)[0]?.endLabel?.formatter()).toBe('70.0%')
   })
 
+  it("puts the target's label at the start of its line, above it, away from the end label", () => {
+    const target = (o: ReturnType<typeof buildTimeChartOption>) =>
+      seriesOf(o)[0]?.markLine?.data.find(l => l.name === 'At risk at 25% or less') as unknown as { label?: { position?: string } } | undefined
+    const labelled = buildTimeChartOption(data({ readings: true, target: { value: 0.25, label: 'At risk at 25% or less' } }), PALETTE)
+    expect(target(labelled)?.label?.position).toBe('insideStartTop')
+    // Below the line where asked, still at its start
+    const below = buildTimeChartOption(data({ readings: true, target: { value: 0.25, label: 'At risk at 25% or less', labelBelow: true } }), PALETTE)
+    expect(target(below)?.label?.position).toBe('insideStartBottom')
+    // With no end label there's nothing to meet: the label stays at the end
+    const plain = buildTimeChartOption(
+      data({ series: [{ name: 'Budget left', points: points(range(0, 5), 0.7) }], target: { value: 0.25, label: 'At risk at 25% or less' } }),
+      PALETTE,
+    )
+    expect(target(plain)?.label?.position).toBe('insideEndTop')
+    // Readings whose last one is null have no end label either: the label stays at the end
+    const unlabelled = buildTimeChartOption(
+      data({ readings: true, series: [{ name: 'Budget left', points: points(range(0, 5), 0.7) }], target: { value: 0.25, label: 'At risk at 25% or less' } }),
+      PALETTE,
+    )
+    expect(target(unlabelled)?.label?.position).toBe('insideEndTop')
+  })
+
+  it(`on a chart whose target label sits at the line's start, puts a gap's "No data" in the half of the plot away from the line: the top when the line is under the plot's middle, otherwise the bottom`, () => {
+    // Readings only over the range's last 5 hours of 25: a gap from its start, under the target's label
+    const gapped = (target: TimeChartData['target'], endLabel: string | null = '30.0%', yMax = 1) =>
+      buildTimeChartOption(
+        data({ readings: true, from: at(-20), yMin: 0, yMax, series: [{ name: 'Budget left', points: points(range(0, 5), 0.3), endLabel: endLabel ?? undefined }], target }),
+        PALETTE,
+      )
+    const noData = (o: ReturnType<typeof buildTimeChartOption>) => {
+      const [first] = (o.series as { markArea: { data: { name: string; label: { show: boolean; position: string } }[][] } }[])[0]!.markArea.data
+      expect(first?.[0]).toMatchObject({ name: 'No data', label: { show: true } })
+      return first?.[0]?.label.position
+    }
+    // The line under the plot's middle, its label above it: the gap is named at its top
+    expect(noData(gapped({ value: 0.4, label: 'At risk at 40% or less' }))).toBe('insideTop')
+    expect(noData(gapped({ value: 0.45, label: 'At risk at 45% or less', labelBelow: true }))).toBe('insideTop')
+    // Otherwise, the line at or over the middle: at its bottom
+    expect(noData(gapped({ value: 0.5, label: 'At risk at 50% or less' }))).toBe('insideBottom')
+    expect(noData(gapped({ value: 0.6, label: 'At risk at 60% or less', labelBelow: true }))).toBe('insideBottom')
+    // The plot's middle, not the middle of 0 to 1
+    expect(noData(gapped({ value: 0.6, label: 'At risk at 60% or less' }, '30.0%', 2))).toBe('insideTop')
+    // At the middle boundary: just under it the top, at it the bottom
+    expect(noData(gapped({ value: 0.4999, label: 'At risk at 49.99% or less' }))).toBe('insideTop')
+    expect(noData(gapped({ value: 0.9999, label: 'At risk at 99.99% or less' }, '30.0%', 2))).toBe('insideTop')
+    expect(noData(gapped({ value: 1, label: 'At risk at 100% or less' }, '30.0%', 2))).toBe('insideBottom')
+    // With the target's label at the line's end, or no target, the gap is named in its middle
+    expect(noData(gapped({ value: 0.4, label: 'At risk at 40% or less' }, null))).toBe('inside')
+    expect(noData(gapped(undefined))).toBe('inside')
+  })
+
+  it(`on a chart whose target label sits at the line's start and whose bounds are left to the axis, puts a gap's "No data" in the half of the plot away from the line, the plot running over the data and the line`, () => {
+    // Readings only over the range's last 5 hours of 25, and no y bounds given
+    const unbounded = (values: number[], target: number) => {
+      const o = buildTimeChartOption(
+        data({
+          readings: true,
+          from: at(-20),
+          series: [{ name: 'Budget left', points: values.map((v, i) => [at(i), v] as ChartPoint), endLabel: '30.0%' }],
+          target: { value: target, label: 'At risk' },
+        }),
+        PALETTE,
+      )
+      const [first] = (o.series as { markArea: { data: { name: string; label: { position: string } }[][] } }[])[0]!.markArea.data
+      expect(first?.[0]?.name).toBe('No data')
+      return first?.[0]?.label.position
+    }
+    const spread = [0.1, 0.9, 0.5, 0.3, 0.7, 0.3]
+    // The line under the middle of 10% to 90%: the top; at or over it: the bottom
+    expect(unbounded(spread, 0.3)).toBe('insideTop')
+    expect(unbounded(spread, 0.5)).toBe('insideBottom')
+    expect(unbounded(spread, 0.7)).toBe('insideBottom')
+    // A line over the data is at the plot's top, and one under it at its bottom
+    expect(unbounded([0.3, 0.3, 0.3, 0.3, 0.3, 0.3], 0.4)).toBe('insideBottom')
+    expect(unbounded([0.7, 0.7, 0.7, 0.7, 0.7, 0.7], 0.25)).toBe('insideTop')
+  })
+
   it('draws extra lines without stretching the axis to them', () => {
     const o = buildTimeChartOption(data({ lines: [{ value: 6, label: '6×' }], readings: true }), PALETTE)
     expect(seriesOf(o)[0]?.markLine?.data).toEqual([expect.objectContaining({ name: '6×', yAxis: 6 })])

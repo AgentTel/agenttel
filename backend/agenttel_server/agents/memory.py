@@ -4,6 +4,7 @@
                ── set / append_to_list ──▶ in-process copy + upsert into agent_memory
     startup ───── import_legacy_files() ─▶ old data/agent_memory/*.json, once
     startup ───── load() ────────────────▶ every tenant's keys for the agent
+    a cycle ───── reload_prefix(prefix) ─▶ keys another process saves, read again
     dry run ───── set / append_to_list ──▶ the run only (read back by the run, then dropped)
 
 One row per (tenant, agent, key) in ``agent_memory``. ``get`` stays sync, so
@@ -109,6 +110,17 @@ class AgentMemory:
             # Keys written before the load (set_sync) win over stored ones.
             self._stores[tid] = {**stored.get(tid, {}), **self._stores.get(tid, {})}
             self._loaded.add(tid)
+
+    async def reload_prefix(self, prefix: str) -> None:
+        """Read the current tenant's keys starting with ``prefix`` again, for keys another process saves
+        (an api process, say, saving what a worker's agent reads): this process's copy of each takes the
+        stored value. Keys written with ``set_sync`` and not saved yet stay as written."""
+        await self.ensure_loaded()
+        tid = _current_tenant()
+        async with self._lock_for(tid):
+            stored = await _storage().load_agent_memory_prefix(self.agent_id, tid, prefix)
+            unsaved = self._dirty.get(tid, set())
+            self._store_for(tid).update({k: v for k, v in stored.items() if k not in unsaved})
 
     async def save(self) -> None:
         """Write keys changed with ``set_sync`` (other writes are already saved)."""

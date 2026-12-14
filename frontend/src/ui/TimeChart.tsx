@@ -67,7 +67,7 @@ export interface TimeChartSeries {
 
 export interface TimeChartTarget {
   value: number
-  /** Drawn inside the plot: "Target 97.89%". */
+  /** Drawn inside the plot at the line's end, or at its start where a series has an endLabel: "Target 97.89%". */
   label: string
   /** Under the line, where the series mostly runs above it. */
   labelBelow?: boolean
@@ -563,6 +563,27 @@ export function buildTimeChartOption(
     const settle = data.settleMs != null && Number.isFinite(data.settleMs) ? data.settleMs : 0
     const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, now, settle)
     const range = to - from
+    // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
+    const targetAtStart = data.target != null && data.series.some(s => s.endLabel)
+    // Where a bound is left to the axis, the plot runs over the data and the line: their edge stands in for it
+    let plotMin = yMinBound
+    let plotMax = yMaxBound
+    if (targetAtStart && data.target && (plotMin == null || plotMax == null)) {
+      let lo = data.target.value
+      let hi = data.target.value
+      for (const v of allValues) {
+        if (v < lo) lo = v
+        if (v > hi) hi = v
+      }
+      plotMin ??= lo
+      plotMax ??= hi
+    }
+    // On a chart whose target label sits at the line's start, a gap's "No data" goes in the half of the plot away
+    // from the line: the top when the line is under the plot's middle, otherwise the bottom
+    const noDataAt =
+      targetAtStart && data.target && plotMin != null && plotMax != null && plotMax > plotMin
+        ? (data.target.value - plotMin) / (plotMax - plotMin) >= 0.5 ? 'insideBottom' : 'insideTop'
+        : 'inside'
     anchor.markArea = {
       silent: true,
       animation: false,
@@ -573,7 +594,7 @@ export function buildTimeChartOption(
           name: NO_DATA,
           xAxis: a,
           // Name the gap only where there's room for the words
-          label: { show: range > 0 && (b - a) / range >= 0.12, position: 'inside', color: palette.text3, fontSize: 11 },
+          label: { show: range > 0 && (b - a) / range >= 0.12, position: noDataAt, color: palette.text3, fontSize: 11 },
         },
         { xAxis: b },
       ]),
@@ -587,11 +608,12 @@ export function buildTimeChartOption(
       plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
     )
     if (data.target) {
+      const side = targetAtStart ? 'Start' : 'End'
       lines.push({
         name: data.target.label,
         yAxis: data.target.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
-        label: { formatter: '{b}', position: data.target.labelBelow ? 'insideEndBottom' : 'insideEndTop', color: palette.text3, fontSize: 11 },
+        label: { formatter: '{b}', position: `inside${side}${data.target.labelBelow ? 'Bottom' : 'Top'}` as const, color: palette.text3, fontSize: 11 },
       })
     }
     for (const l of data.lines ?? []) {

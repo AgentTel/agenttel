@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
 import { PageHeader } from '../components/PageHeader'
@@ -10,6 +11,7 @@ import type { SpanDetail } from '../components/SpanDetailPanel'
 import type { SpanInfo, TraceSpan } from '../api/client'
 import { spanIsError } from '../lib/spans'
 import { formatMs } from '../lib/format'
+import { takesFocus } from '../lib/focus'
 import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
 import { ChevronLeft, ArrowRight, Link as LinkIcon } from 'lucide-react'
 
@@ -26,6 +28,25 @@ export function TraceDetail() {
   // sends focus to the span's row, where the reader was. Its own X closes it and selects none
   const [panelOpen, setPanelOpen] = useState(false)
   const selectedRow = useRef<HTMLTableRowElement>(null)
+  // All spans is a grid with one Tab stop (ARIA APG's grid pattern), held on the rows themselves, a roving tabindex: the
+  // span whose row last had focus, else the first. The rows take focus, not the table with
+  // aria-activedescendant, as the chat already gives focus back to the selected span's row, and the ring is the
+  // row's own :focus-visible one
+  const [spanInFocus, setSpanInFocus] = useState<string | null>(null)
+  // A new number each time a key opens a span, 0 when a click does: the panel takes focus on its heading when a key
+  // opened it
+  const [keyOpens, setKeyOpens] = useState(0)
+  const spanRows = useRef<HTMLTableSectionElement>(null)
+  const spansHeading = useId()
+  // The row with focus as the page draws again: if a refetch takes its span from the list, focus goes to the row now in
+  // its place, not to the page's top
+  const rowsNow = spanRows.current?.rows
+  const rowInFocus = rowsNow ? Array.prototype.indexOf.call(rowsNow, document.activeElement) : -1
+  useLayoutEffect(() => {
+    if (rowInFocus < 0 || (document.activeElement != null && document.activeElement !== document.body)) return
+    const rows = spanRows.current?.rows
+    if (rows?.length) rows[Math.min(rowInFocus, rows.length - 1)]!.focus({ preventScroll: true })
+  })
 
   if (!traceId) {
     return (
@@ -99,7 +120,29 @@ export function TraceDetail() {
   const correlatedTraceId = findCorrelatedBackendTraceId(spans)
   const callChain = summary.call_chain ?? []
 
-  function handleSpanClick(span: TraceSpan) {
+  const spanKey = (span: TraceSpan) => span.span_id ?? span.id
+  const tabStop = spans.some(span => spanKey(span) === spanInFocus) ? spanInFocus : spans[0] && spanKey(spans[0])
+
+  // Up and Down move between rows, Home and End (Ctrl too, as the grid pattern has it) to the first and last, each row
+  // drawing the ring as it takes focus; Enter or Space opens the span, as a click does
+  function onRowKeyDown(e: KeyboardEvent<HTMLTableRowElement>, index: number, span: TraceSpan) {
+    if (e.altKey || e.metaKey || e.shiftKey) return
+    const last = spans.length - 1
+    const moves: Partial<Record<string, number>> = e.ctrlKey
+      ? { Home: 0, End: last }
+      : { ArrowDown: Math.min(index + 1, last), ArrowUp: Math.max(index - 1, 0), Home: 0, End: last }
+    const to = moves[e.key]
+    if (to != null) {
+      e.preventDefault()
+      takesFocus(spanRows.current?.rows[to], true)
+    } else if (!e.ctrlKey && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault()
+      // A key held down opens once: Enter held on the panel's X closes it, and its repeats then land on this row
+      if (!e.repeat) handleSpanClick(span, true)
+    }
+  }
+
+  function handleSpanClick(span: TraceSpan, byKey = false) {
     const raw = span as unknown as Record<string, unknown>
     const detail: SpanDetail = {
       span_id: span.span_id ?? span.id ?? '',
@@ -123,6 +166,7 @@ export function TraceDetail() {
     }
     setSelectedSpan(detail)
     setPanelOpen(true)
+    setKeyOpens(n => (byKey ? n + 1 : 0))
   }
 
   return (
@@ -232,12 +276,12 @@ export function TraceDetail() {
       {/* Span details table */}
       <div className="bg-surface rounded-lg border border-surface-200 shadow-card overflow-hidden">
         <div className="px-4 py-3 border-b border-surface-200">
-          <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium">
+          <h3 id={spansHeading} className="text-xs text-surface-500 uppercase tracking-wider font-medium">
             All Spans ({spans.length})
           </h3>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table role="grid" aria-labelledby={spansHeading} className="w-full text-sm">
             <thead>
               <tr className="bg-surface-50 border-b border-surface-200">
                 <th className="text-left px-4 py-2 text-xs font-medium text-surface-500 uppercase">Service</th>
@@ -247,32 +291,36 @@ export function TraceDetail() {
                 <th className="text-center px-4 py-2 text-xs font-medium text-surface-500 uppercase">Status</th>
               </tr>
             </thead>
-            <tbody>
-              {spans.map(span => {
+            <tbody ref={spanRows}>
+              {spans.map((span, index) => {
                 const isError = spanIsError(span)
                 const isFE = isFrontendService(span.service_name)
-                const isSelected = (span.span_id ?? span.id) === selectedSpan?.span_id
+                const isSelected = spanKey(span) === selectedSpan?.span_id
                 return (
                   <tr
-                    key={span.span_id ?? span.id}
+                    key={spanKey(span)}
                     ref={isSelected ? selectedRow : undefined}
-                    // The selected span's row takes focus from the chat, not from Tab
-                    tabIndex={isSelected ? -1 : undefined}
+                    tabIndex={spanKey(span) === tabStop ? 0 : -1}
+                    aria-selected={isSelected}
+                    onFocus={() => setSpanInFocus(spanKey(span))}
+                    onKeyDown={e => onRowKeyDown(e, index, span)}
                     onClick={() => handleSpanClick(span)}
-                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer ${
+                    // A row with focus draws the 2px accent ring inside its edges, the app's focus ring, from the keyboard;
+                    // a row a key brings into view comes in clear of the fixed top bar, as SloDetail's charts do
+                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer scroll-mt-14 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
                       // An error span keeps its tint when it's the one selected
                       isError
                         ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)]'
                         : isSelected ? 'bg-primary-50' : ''
                     } ${
-                      // The selected span's accent edge, as the ui DataTable marks a row, so an error span shows it too;
-                      // the app's focus ring inside it when focus comes back to it from the keyboard
+                      // The selected span's accent edge, as the ui DataTable marks a row, so an error span shows it too. On the
+                      // selected row the ring stands in for the accent edge, and the tint stays: the edge goes while the ring shows
                       isSelected
-                        ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--accent)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent'
+                        ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--accent)] [&:focus-visible>td:first-child]:shadow-none'
                         : ''
                     }`}
                   >
-                    <td className="px-4 py-2.5">
+                    <td role="gridcell" className="px-4 py-2.5">
                       <div className="flex items-center gap-1.5">
                         {isFE && (
                           <span className={`text-[9px] font-semibold ${FRONTEND_MARK.label} px-1 py-0.5 rounded shrink-0`}>
@@ -282,10 +330,10 @@ export function TraceDetail() {
                         <span className="text-surface-700">{span.service_name}</span>
                       </div>
                     </td>
-                    <td className="px-4 py-2.5 text-surface-700 truncate max-w-[250px]">{span.operation_name}</td>
-                    <td className="px-4 py-2.5 text-xs text-surface-500">{span.span_kind || 'INTERNAL'}</td>
-                    <td className="px-4 py-2.5 text-right font-mono text-xs">{formatMs(span.duration_ms)}</td>
-                    <td className="px-4 py-2.5 text-center">
+                    <td role="gridcell" className="px-4 py-2.5 text-surface-700 truncate max-w-[250px]">{span.operation_name}</td>
+                    <td role="gridcell" className="px-4 py-2.5 text-xs text-surface-500">{span.span_kind || 'INTERNAL'}</td>
+                    <td role="gridcell" className="px-4 py-2.5 text-right font-mono text-xs">{formatMs(span.duration_ms)}</td>
+                    <td role="gridcell" className="px-4 py-2.5 text-center">
                       <StatusBadge
                         variant={isError ? 'error' : 'success'}
                         label={isError ? 'ERROR' : 'OK'}
@@ -306,7 +354,9 @@ export function TraceDetail() {
           setPanelOpen(false)
         }}
         onGiveWay={() => setPanelOpen(false)}
-        returnFocus={() => selectedRow.current}
+        // The selected span's row; with that span gone from the list (a refetch), All spans' Tab stop
+        returnFocus={() => selectedRow.current ?? spanRows.current?.querySelector<HTMLElement>(':scope > tr[tabindex="0"]') ?? null}
+        headingFocus={keyOpens}
         traceStartTime={spans[0]?.start_time}
       />
     </div>
