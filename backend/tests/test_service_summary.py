@@ -88,9 +88,9 @@ def test_an_slos_status_follows_the_rule():
     assert slo_status(_budget(has_data=False, remaining=1.0)) == "no_data"
     assert slo_status(_budget(has_data=True, warming_up=True, remaining=0.0)) == "warming_up"
     assert slo_status(_budget(remaining=0.0)) == "breached"
-    assert slo_status(_budget(remaining=0.19)) == "at_risk"
+    assert slo_status(_budget(remaining=0.25)) == "at_risk"
     assert slo_status(_budget(remaining=0.9), [{"severity": "warning"}]) == "at_risk"  # a firing burn alert
-    assert slo_status(_budget(remaining=0.2)) == "healthy"
+    assert slo_status(_budget(remaining=0.251)) == "healthy"
 
 
 def test_a_service_shows_its_worst_slo_and_counts_them():

@@ -894,7 +894,8 @@ async def _set_target(proposal: SloProposal, target: float, objective: float | N
 async def _reassess(proposal: SloProposal) -> None:
     """The backtest, share and risk for the proposal's (new) target, from the same readings the
     SLO agent uses. Without the telemetry store there's no backtest: met_pct is None and the risk
-    says so (risky), rather than the old target's."""
+    says so (risky, or provisional on under 24 h of data unless 10% of the budget or less is left),
+    rather than the old target's."""
     key = OperationKey(proposal.service_name, proposal.operation_name or None)
     now = datetime.now(timezone.utc)
     try:

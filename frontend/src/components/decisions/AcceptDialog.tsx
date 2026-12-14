@@ -17,12 +17,14 @@ export interface AcceptDialogProps {
 }
 
 /**
- * Bulk accept asks first and lists what it creates. Risky operations come
- * first and stay unticked unless the person ticks them.
+ * Bulk accept asks first and lists what it creates. An operation with a risky or a
+ * provisional proposal comes first and stays unticked unless the person ticks it,
+ * whatever its card's word: Tight outranks Provisional, so Tight beside Provisional
+ * reads Tight, and it still waits for a tick.
  */
 export function AcceptDialog({ open, onOpenChange, items, filtered, leftOut = 0 }: AcceptDialogProps) {
   const actions = useDecisionActions()
-  const risky = items.filter(i => i.risk === 'risky' || i.risk == null)
+  const risky = items.filter(i => i.risk == null || i.proposals.some(p => p.risk === 'risky' || p.risk === 'provisional'))
   const ready = items.filter(i => !risky.includes(i))
   const [ticked, setTicked] = useState<Set<string>>(() => new Set(ready.map(i => i.key)))
   const chosen = items.filter(i => ticked.has(i.key))

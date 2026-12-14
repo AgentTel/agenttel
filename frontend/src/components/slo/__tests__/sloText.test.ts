@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import type { SloInfo } from '@/api/client'
 import {
+  atRiskLine,
+  atRiskMarker,
   budgetHistoryNote,
   burnLinesText,
   burnRowQuiet,
@@ -69,7 +71,31 @@ describe('SLO words', () => {
     expect(statusSentence(checkout, 'at_risk', firing, NOW)).toMatch(
       /^At risk: the 6 h \/ 30 min alert has been firing since \d\d:\d\d \(47 min\)\. Errors ran at 6\.2× the sustainable rate over the last 6 h and 7× over the last 30 min\. Both are over the 6× line\.$/,
     )
-    expect(statusDetail(checkout, 'at_risk', budget({ status: 'at_risk' }), NOW)).toBe('Under 20% of the budget left')
+    expect(statusDetail(checkout, 'at_risk', budget({ status: 'at_risk' }), NOW)).toBe('25% or less of the budget left')
+  })
+
+  it("says where a budget turns at risk: its service's own line, the one the Error Budget agent's zones read", () => {
+    const low = (over: Partial<Budget> = {}) => budget({ status: 'at_risk', status_reason: 'low_budget', budget_remaining: 0.22, ...over })
+    // A budget measured before it kept its line: the agent's default
+    expect(statusDetail(checkout, 'at_risk', low(), NOW)).toBe('25% or less of the budget left')
+    expect(statusSentence(checkout, 'at_risk', low(), NOW)).toBe('At risk: 25% or less of the budget is left.')
+    expect(statusDetail(checkout, 'at_risk', low({ at_risk_line: null }), NOW)).toBe('25% or less of the budget left')
+    expect(statusDetail(checkout, 'at_risk', low({ at_risk_line: 0.25 }), NOW)).toBe('25% or less of the budget left')
+    const own = low({ at_risk_line: 0.4, budget_remaining: 0.35 })
+    expect(statusDetail(checkout, 'at_risk', own, NOW)).toBe('40% or less of the budget left')
+    expect(statusSentence(checkout, 'at_risk', own, NOW)).toBe('At risk: 40% or less of the budget is left.')
+    expect(statusSentence(latency, 'at_risk', own, NOW)).toBe('At risk: 40% or less of the budget is left.')
+    // 0.3 × 100 is 30.000000000000004, and a line off the whole percent keeps its tenth
+    expect(statusDetail(checkout, 'at_risk', low({ at_risk_line: 0.3 }), NOW)).toBe('30% or less of the budget left')
+    expect(statusDetail(checkout, 'at_risk', low({ at_risk_line: 0.125, budget_remaining: 0.1 }), NOW)).toBe('12.5% or less of the budget left')
+    // The chart marker's words, and the budget bar's
+    expect(atRiskLine(own)).toBe(0.4)
+    expect(atRiskMarker(atRiskLine(own))).toBe('At risk at 40% or less')
+    expect(atRiskMarker(atRiskLine(null))).toBe('At risk at 25% or less')
+    // A line of 0 is a line, not one missing
+    expect(atRiskLine(low({ at_risk_line: 0 }))).toBe(0)
+    // An alert firing, or too few requests, keep their own words
+    expect(statusDetail(checkout, 'at_risk', low({ at_risk_line: 0.4, status_reason: 'low_traffic', low_traffic: true }), NOW)).toBe('Too few requests to act on')
   })
 
   it('reads latency SLOs by what they count, with the same rules as availability', () => {

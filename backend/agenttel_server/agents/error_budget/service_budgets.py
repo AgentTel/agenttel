@@ -74,6 +74,7 @@ from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.slo.reads import budget_series, burn_series
+from agenttel_server.platform.slo.zones import DEFAULT_LINES
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
 logger = logging.getLogger(__name__)
@@ -191,15 +192,9 @@ def warming_up_services(
 
 
 def default_zone(budget_remaining: float) -> str:
-    """The zone for a budget under the agent's default thresholds (its params
+    """The zone for a budget under the agent's default lines (its params
     can move them per tenant and service; use the agent's _classify_zone when it's there)."""
-    if budget_remaining > 0.50:
-        return "green"
-    if budget_remaining > 0.25:
-        return "yellow"
-    if budget_remaining > 0.10:
-        return "orange"
-    return "red"
+    return DEFAULT_LINES.zone(budget_remaining)
 
 
 def zone_of(agent: object, budget_remaining: float, service: str) -> str:

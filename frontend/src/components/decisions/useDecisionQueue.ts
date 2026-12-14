@@ -38,7 +38,8 @@ export interface DecisionFilter {
 /** The one list of what the agents need from a person: Home's Decide tab, Decisions, agent and service pages. */
 export const PENDING_PROPOSALS_KEY = ['proposals', 'pending'] as const
 
-const RISK_RANK: Record<SloProposalRisk, number> = { roomy: 0, tight: 1, risky: 2 }
+// A card's word goes to a known worry first: Risky, then Tight, then Provisional, then Roomy
+const RISK_RANK: Record<SloProposalRisk, number> = { roomy: 0, provisional: 1, tight: 2, risky: 3 }
 const TYPE_ORDER: Record<string, number> = { availability: 0, latency: 1 }
 
 export function usePendingProposals() {

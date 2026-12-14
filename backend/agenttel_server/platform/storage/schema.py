@@ -116,6 +116,7 @@ slo_budgets = Table(
     Column("sli_set", Text, nullable=True),
     Column("entry_lookback_days", Integer, nullable=True),
     Column("served_none_last_hour", Boolean, nullable=False, server_default=text("FALSE")),
+    Column("at_risk_line", Float, nullable=True),
 )
 
 # ------------------------------------------------------------------

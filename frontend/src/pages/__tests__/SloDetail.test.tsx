@@ -110,7 +110,14 @@ const { toastDone, toastFailed } = vi.hoisted(() => ({ toastDone: vi.fn(), toast
 vi.mock('@/ui/toast', async importOriginal => ({ ...(await importOriginal<typeof import('@/ui/toast')>()), toastDone, toastFailed }))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [] }) }))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
-vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
+// Each chart's option, as the page hands it to ECharts: nothing is drawn
+const { drawn } = vi.hoisted(() => ({ drawn: [] as unknown[] }))
+vi.mock('echarts-for-react/lib/core', () => ({
+  default: ({ option }: { option?: unknown }) => {
+    drawn.push(option)
+    return null
+  },
+}))
 
 import { SloDetail } from '../SloDetail'
 
@@ -161,6 +168,7 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
 
 beforeEach(() => {
   vi.restoreAllMocks()
+  drawn.length = 0
   recommendations = []
   agentParams = {}
   vi.spyOn(api, 'getAgentInsights').mockImplementation(async () => ({ agent: { config: { params: agentParams } }, recommendations }) as unknown as SloAgentInsights)
@@ -613,6 +621,78 @@ describe('SLO page', () => {
     expect(screen.getByText('always the 30-day SLO window')).toBeInTheDocument()
     expect(screen.getByText('· the burn-down always shows the 30-day window')).toBeInTheDocument()
     expect(historyRange).toHaveBeenCalledWith({ from: 'now-30d', to: 'now' })
+  })
+
+  it("marks where the budget turns At risk at its service's own line, and says it in the answer row", () => {
+    /** The At risk lines on the charts drawn, each once: "name @ value". */
+    const marks = () => [
+      ...new Set(
+        drawn
+          .flatMap(option => (option as { series?: { markLine?: { data?: { name?: string; yAxis?: number }[] } }[] } | null)?.series ?? [])
+          .flatMap(series => series.markLine?.data ?? [])
+          .filter(line => line.name?.startsWith('At risk'))
+          .map(line => `${line.name} @ ${line.yAxis}`),
+      ),
+    ]
+    withBudget({ budget_remaining: 0.35, burn_rate: 0.4, sli: 0.99, status: 'at_risk', status_reason: 'low_budget', at_risk_line: 0.4 })
+    const { unmount } = renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getAllByText('40% or less of the budget left').length).toBeGreaterThan(0)
+    expect(within(answer).getByText('At risk: 40% or less of the budget is left.')).toBeInTheDocument()
+    expect(marks()).toEqual(['At risk at 40% or less @ 0.4'])
+    unmount()
+
+    // A budget measured before it kept its line: the Error Budget agent's default
+    drawn.length = 0
+    withBudget({ budget_remaining: 0.22, burn_rate: 0.4, sli: 0.99, status: 'at_risk', status_reason: 'low_budget' })
+    const again = renderPage()
+    expect(within(screen.getByRole('region', { name: 'Answer' })).getByText('At risk: 25% or less of the budget is left.')).toBeInTheDocument()
+    expect(marks()).toEqual(['At risk at 25% or less @ 0.25'])
+    again.unmount()
+
+    // Warming up drives no zones, so no line marks where one turns
+    drawn.length = 0
+    withBudget({ budget_remaining: 0.22, burn_rate: 0.4, sli: 0.99, status: 'warming_up', status_reason: 'warming_up', warming_up: true, at_risk_line: 0.4 })
+    renderPage()
+    expect(drawn.length).toBeGreaterThan(0)
+    expect(marks()).toEqual([])
+  })
+
+  it("labels the At risk line at its start, above it, and the budget left at the line's end, so the two never meet", () => {
+    burnDownQuery = {
+      data: {
+        slo_id: 'slo-1', window_days: 30, step_seconds: 21_600, covered_from: null,
+        points: [{ at: new Date(NOW).toISOString(), budget_remaining: 0.22, partial: false }],
+      },
+    }
+    withBudget({ budget_remaining: 0.22, burn_rate: 0.4, sli: 0.99, status: 'at_risk', status_reason: 'low_budget', at_risk_line: 0.25 })
+    renderPage()
+
+    type Drawn = { series?: { endLabel?: { formatter?: () => string; align?: string }; markLine?: { data?: { name?: string; label?: { position?: string } }[] } }[] } | null
+    const budgetChart = (drawn as Drawn[]).filter(o => o?.series?.some(s => s.markLine?.data?.some(l => l.name === 'At risk at 25% or less'))).pop()
+    const [series] = budgetChart?.series ?? []
+    expect(series?.endLabel?.formatter?.()).toBe('22.0%')
+    expect(series?.endLabel?.align).toBe('right')
+    expect(series?.markLine?.data?.find(l => l.name === 'At risk at 25% or less')?.label?.position).toBe('insideStartTop')
+  })
+
+  it(`puts the burn-down's "No data" in the half of the plot away from the At risk line, labelled at its start, when the SLO is new`, () => {
+    // Five days of history in a 30-day window, on a 40% line: the line is under the plot's middle, so the top
+    burnDownQuery = {
+      data: {
+        slo_id: 'slo-1', window_days: 30, step_seconds: 21_600, covered_from: new Date(NOW - 5 * 86_400_000).toISOString(),
+        points: Array.from({ length: 21 }, (_, i) => ({ at: new Date(NOW - (20 - i) * 21_600_000).toISOString(), budget_remaining: 1 - i * 0.0315, partial: false })),
+      },
+    }
+    withBudget({ budget_remaining: 0.37, burn_rate: 3, sli: 0.99, status: 'at_risk', status_reason: 'low_budget', at_risk_line: 0.4 })
+    renderPage()
+
+    type Drawn = { series?: { markArea?: { data?: { name?: string; label?: { show?: boolean; position?: string } }[][] }; markLine?: { data?: { name?: string; label?: { position?: string } }[] } }[] } | null
+    const budgetChart = (drawn as Drawn[]).filter(o => o?.series?.some(s => s.markLine?.data?.some(l => l.name === 'At risk at 40% or less'))).pop()
+    const [series] = budgetChart?.series ?? []
+    expect(series?.markLine?.data?.find(l => l.name === 'At risk at 40% or less')?.label?.position).toBe('insideStartTop')
+    const [gap] = series?.markArea?.data ?? []
+    expect(gap?.[0]).toMatchObject({ name: 'No data', label: { show: true, position: 'insideTop' } })
   })
 
   it('keeps a drawn chart when a refresh fails', () => {

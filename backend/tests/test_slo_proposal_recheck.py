@@ -179,7 +179,7 @@ async def test_a_new_proposal_carries_its_evidence(heuristic_slo_agent, memory_t
         assert p.provisional is True
         assert 4 < p.data_hours < 7
         assert p.met_pct == 100.0
-        assert p.risk == ProposalRisk.RISKY  # under a day of data
+        assert p.risk == ProposalRisk.PROVISIONAL  # under a day of data, the whole budget left
         assert "provisional" not in p.reasoning.lower()
 
 
@@ -238,7 +238,8 @@ def test_recheck_due():
     (98.99, 0.9999, 48.0, ProposalRisk.TIGHT),
     (95.0, 0.9999, 48.0, ProposalRisk.TIGHT),
     (94.99, 0.9999, 48.0, ProposalRisk.RISKY),
-    (100.0, 0.9999, 23.9, ProposalRisk.RISKY),  # under 24 h of data
+    (100.0, 0.9999, 23.9, ProposalRisk.PROVISIONAL),  # under 24 h of data, 90% left
+    (100.0, 0.9991, 23.9, ProposalRisk.RISKY),  # under 24 h of data, 10% left
     (None, 0.9999, 48.0, ProposalRisk.RISKY),  # no hour to judge
 ])
 def test_risk_boundaries_availability(met, observed, hours, risk):

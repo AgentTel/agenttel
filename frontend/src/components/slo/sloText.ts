@@ -65,6 +65,25 @@ export function alertName(alert: Pick<FiringBurnAlert, 'long_window_hours' | 'sh
 
 export type Budget = NonNullable<SloBudgetInfo['budget']>
 
+/** The Error Budget agent's default yellow line (platform/slo/zones.py): at or under it an SLO is at risk. */
+export const DEFAULT_AT_RISK_LINE = 0.25
+
+/** Where a budget turns at risk: its service's yellow line, as the agent reads it, or the default on a budget measured without one. */
+export function atRiskLine(budget: Pick<Budget, 'at_risk_line'> | null | undefined): number {
+  const line = budget?.at_risk_line
+  return line != null && Number.isFinite(line) ? line : DEFAULT_AT_RISK_LINE
+}
+
+/** "25%": a line as the words give it, to a tenth of a percent where it isn't whole. */
+export function lineText(line: number): string {
+  return `${Number((line * 100).toFixed(1))}%`
+}
+
+/** "At risk at 25% or less": the chart marker's words, and the budget bar's. */
+export function atRiskMarker(line: number): string {
+  return `At risk at ${lineText(line)} or less`
+}
+
 /** The status the API serves for this SLO, or No data while nothing is measured. */
 export function sloStatus(slo: SloInfo, budget: Budget | null | undefined): SloStatusCode {
   return budget?.status ?? slo.budget_status ?? 'no_data'
@@ -91,7 +110,7 @@ export function statusDetail(
       return 'No burn alerts firing'
     case 'at_risk':
       if (budget?.status_reason === 'low_traffic') return 'Too few requests to act on'
-      return budget?.firing_alert ? `${capitalise(alertName(budget.firing_alert))} firing` : 'Under 20% of the budget left'
+      return budget?.firing_alert ? `${capitalise(alertName(budget.firing_alert))} firing` : `${lineText(atRiskLine(budget))} or less of the budget left`
     case 'breached':
       return 'Budget spent'
     case 'stale':
@@ -195,7 +214,7 @@ function statusReasonSentence(
     return `At risk: ${short}${counted}. ${LOW_TRAFFIC}${allowed}`
   }
   const alert = budget?.firing_alert
-  if (!alert) return 'At risk: under 20% of the budget is left.'
+  if (!alert) return `At risk: ${lineText(atRiskLine(budget))} or less of the budget is left.`
   const since = budget?.status_since ? ` ${formatSince(budget.status_since, now)}` : ''
   return (
     `At risk: the ${alertName(alert)} has been firing${since}. ${latency ? 'Slow requests' : 'Errors'} ran at ${formatBurn(alert.long_burn_rate)} the sustainable rate ` +

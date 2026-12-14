@@ -263,7 +263,7 @@ async def test_needs_you_follows_the_reports_list_in_its_order(ask, client: Asyn
     await storage.save_slo_proposal(_proposal("orders", "GET /orders/{id}"))
     await storage.save_approval(_request("Freeze deploys to checkout"))
     await _slo_with_budget("storefront", "GET /products", 0.0)  # spent: breached
-    await _slo_with_budget("checkout", "POST /pay", 0.1)  # under 20% left: at risk
+    await _slo_with_budget("checkout", "POST /pay", 0.1)  # 25% or less left: at risk
     await storage.save_service(Service(
         name="accounts", tier="standard", first_seen=QUIET_SINCE - timedelta(days=30), last_seen=QUIET_SINCE,
     ))
@@ -417,7 +417,7 @@ async def _three_slos(store) -> dict[str, SloDefinition]:
 async def test_the_slos_burning_over_the_last_hour_are_named_at_their_rate(ask, store):
     slos = await _three_slos(store)
     # What a saved budget says is not what's read: the store is
-    await storage.save_slo_budget(SloBudget(slo_id=slos["checkout"].id, budget_remaining=0.2, burn_rate=9.0))
+    await storage.save_slo_budget(SloBudget(slo_id=slos["checkout"].id, budget_remaining=0.3, burn_rate=9.0))
 
     assert await ask(BURNING) == (
         "1 of 3 SLOs burns above 1×, the sustainable rate, over the last 1 h: storefront · GET /products availability at 1.45×."

@@ -211,11 +211,14 @@ ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS stale_since TEXT;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS sli_set TEXT;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS entry_lookback_days INTEGER;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS served_none_last_hour BOOLEAN NOT NULL DEFAULT FALSE;
+-- The budget left at or under which the status reads at_risk: the Error Budget agent's yellow line for
+-- the SLO's service when it was measured. NULL before it was kept: the default line, 25%.
+ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS at_risk_line DOUBLE PRECISION;
 -- Budgets saved before statuses existed: status.slo_status without alerts, until the
 -- SLO agent's next run (every 30 s) saves the real one. Touches only rows with none.
 UPDATE slo_budgets SET
   status = CASE WHEN NOT has_data THEN 'no_data' WHEN warming_up THEN 'warming_up'
-                WHEN budget_remaining <= 0 THEN 'breached' WHEN budget_remaining < 0.2 THEN 'at_risk'
+                WHEN budget_remaining <= 0 THEN 'breached' WHEN budget_remaining <= 0.25 THEN 'at_risk'
                 ELSE 'healthy' END,
   status_since = computed_at
 WHERE status IS NULL;
@@ -1792,6 +1795,9 @@ class PostgresStorage(StorageBackend):
         self, agent_id: str, tenant_id: str | None = None,
     ) -> dict[str, dict[str, object]]:
         return await self._agent_memory.load(self.db, agent_id, tenant_id)
+
+    async def load_agent_memory_prefix(self, agent_id: str, tenant_id: str, prefix: str) -> dict[str, object]:
+        return await self._agent_memory.load_prefix(self.db, agent_id, tenant_id, prefix)
 
     async def save_agent_memory(self, tenant_id: str, agent_id: str, items: dict[str, object]) -> None:
         return await self._agent_memory.save(self.db, tenant_id, agent_id, items)
