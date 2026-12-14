@@ -6,10 +6,10 @@
 # /backups/agenttel-YYYYMMDD-HHMMSS.sql.gz, keeping RETENTION_DAYS of them.
 #
 #   backup.sh                 back up now
-#   backup.sh --if-due        back up only if the newest good backup is older
-#                             than BACKUP_MAX_AGE_HOURS (cron runs this hourly,
-#                             so a night missed while the machine slept is
-#                             caught up as soon as it wakes)
+#   backup.sh --if-due        back up only if the newest good backup of this
+#                             database is older than BACKUP_MAX_AGE_HOURS (cron
+#                             runs this hourly, so a night missed while the
+#                             machine slept is caught up as soon as it wakes)
 #
 # A backup counts only when it is complete: pg_dump must succeed (pipefail),
 # the gzip must be intact, and the dump must end with pg_dump's
@@ -17,6 +17,14 @@
 # so a failed backup is never mistaken for a good one. A dump with no tables
 # isn't kept either (the backend creates them on its first start), and
 # --if-due doesn't count one that an older release kept.
+#
+# Each dump's first line names the database it is of: Postgres's system
+# identifier, which initdb sets once when it creates the data folder, as an
+# SQL comment that a restore skips. A new install has a new one, so --if-due
+# counts only this database's dumps, and a new install in a folder that still
+# holds an older install's dumps takes its own first backup. A dump that an
+# older release wrote has no such line and doesn't count either. Retention
+# treats every dump alike, whichever database it is of.
 #
 # Restore (from the clone, with the backend and ingest stopped; README.md's
 # "Back up, restore, upgrade" has every step):
@@ -88,25 +96,23 @@ has_tables() { # file
     { gunzip -c "$1" 2>/dev/null || true; } | grep -qE '^CREATE (UNLOGGED )?TABLE '
 }
 
+first_line() { # file
+    { gunzip -c "$1" 2>/dev/null || true; } | head -n 1
+}
+
+# With no system identifier (MARK empty), every dump counts as this database's.
+is_this_databases() { # file
+    [ -z "$MARK" ] || [ "$(first_line "$1")" = "$MARK" ]
+}
+
 newest_with_tables() {
     backups | sort -r | while IFS= read -r f; do
-        if has_tables "$f"; then
+        if is_this_databases "$f" && has_tables "$f"; then
             echo "$f"
             break
         fi
     done
 }
-
-if [ "${1:-}" = "--if-due" ]; then
-    NEWEST="$(newest_with_tables)"
-    if [ -n "$NEWEST" ]; then
-        # find prints the file only if it was modified within the max age.
-        if [ -n "$(find "$NEWEST" -mmin "-$((BACKUP_MAX_AGE_HOURS * 60))")" ]; then
-            exit 0  # a recent backup exists; nothing to do
-        fi
-    fi
-    log "Newest backup with tables is older than ${BACKUP_MAX_AGE_HOURS}h (or there is none): backing up"
-fi
 
 # Wait for postgres to accept connections (startup, or a database restart).
 waited=0
@@ -119,6 +125,25 @@ until pg_isready --quiet; do
     waited=$((waited + 2))
 done
 
+SYSTEM_ID="$(psql -XAtq -c 'SELECT system_identifier FROM pg_control_system()')" || SYSTEM_ID=""
+case "$SYSTEM_ID" in
+    '' | *[!0-9]*)
+        MARK=""
+        log "WARNING: couldn't read the database's system identifier; the hourly check counts every dump with tables"
+        ;;
+    *) MARK="-- Database system identifier: $SYSTEM_ID" ;;
+esac
+
+if [ "${1:-}" = "--if-due" ]; then
+    NEWEST="$(newest_with_tables)"
+    # find prints the file only if it was modified within the max age.
+    if [ -n "$NEWEST" ] && [ -n "$(find "$NEWEST" -mmin "-$((BACKUP_MAX_AGE_HOURS * 60))")" ]; then
+        log "Newest backup of this database with tables is under ${BACKUP_MAX_AGE_HOURS}h old ($NEWEST): not backing up"
+        exit 0
+    fi
+    log "Newest backup of this database with tables is older than ${BACKUP_MAX_AGE_HOURS}h (or there is none): backing up"
+fi
+
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 OUTPUT="$BACKUP_DIR/agenttel-$TIMESTAMP.sql.gz"
 TMP="$OUTPUT.tmp"
@@ -130,7 +155,11 @@ log "Starting backup -> $OUTPUT"
 #   --clean / --if-exists  : restore drops existing objects first (idempotent)
 #   --no-owner / --no-acl  : portable across environments (no owner-specific GRANTs)
 #   --format=plain         : plain SQL, easy to inspect / patch / partially restore
-if ! pg_dump --clean --if-exists --no-owner --no-acl --format=plain "$PGDATABASE" | gzip -9 > "$TMP"; then
+# The group's status is pg_dump's, so pipefail still fails on a failed dump.
+if ! {
+    if [ -n "$MARK" ]; then echo "$MARK"; fi
+    pg_dump --clean --if-exists --no-owner --no-acl --format=plain "$PGDATABASE"
+} | gzip -9 > "$TMP"; then
     log "ERROR: pg_dump failed; no backup taken"
     exit 1
 fi
