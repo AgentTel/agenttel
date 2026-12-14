@@ -38,7 +38,7 @@ from agenttel_server.platform.context import set_tenant_id
 # Path parameters the sweep has no tenant-A value for. Each is either not
 # tenant data or is covered elsewhere.
 UNSEEDED_PARAMS = {
-    "conversation_id",  # installed plugins: conversations are per user (their own tests)
+    "conversation_id",  # no core route has one; a route that adds it tests its own scoping
     "insight_id", "plan_id", "record_id", "action_id",  # ids from in-memory agent state
     "trace_id", "span_id",  # telemetry store reads, tenant-scoped by the store contract tests
 }
