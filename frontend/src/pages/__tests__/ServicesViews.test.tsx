@@ -185,7 +185,7 @@ describe('Services', () => {
 
 describe('Services: health and requests over the range', () => {
   // One span, failed, 7 minutes into the store's history: a rate would read 8.6/h
-  const failing = svc({ name: 'billing-api', status: 'no_slo', requests_per_second: 1 / 420, requests: 1, error_rate: 1, p99_ms: 50, health_score: 70 })
+  const failing = svc({ name: 'billing-api', status: 'no_slo', requests_per_second: 1 / 420, requests: 1, error_rate: 1, p99_ms: 50, health_score: 0 })
   const busy = svc({ name: 'accounts', status: 'no_slo', requests_per_second: 9, requests: 32_400, error_rate: 0.0024, p99_ms: 161, health_score: 75.4 })
   const quiet = svc({ name: 'quiet', status: 'no_slo', requests_per_second: 0, requests: 0, error_rate: null, p99_ms: null, health_score: null })
   const few = svc({ name: 'few', status: 'no_slo', requests_per_second: 3 / 3600, requests: 3, error_rate: 0, p99_ms: 40, health_score: null })
@@ -196,11 +196,11 @@ describe('Services: health and requests over the range', () => {
     servicesResult = { data: [failing, busy, quiet, few], isLoading: false, isError: false, refetch: vi.fn() }
   })
 
-  it('shows one failed request as a count and a score below 100', () => {
+  it('shows one failed request as a count and its score of 0', () => {
     renderAt('/services')
     expect(cell('billing-api', 3)).toBe('1 request')
     expect(cell('billing-api', 4)).toBe('100.00%')
-    expect(cell('billing-api', 6)).toBe('70')
+    expect(cell('billing-api', 6)).toBe('0')
   })
 
   it('leaves a busy service beside it as it was', () => {

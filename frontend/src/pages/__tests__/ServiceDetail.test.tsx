@@ -241,6 +241,9 @@ describe('Service page', () => {
     expect(within(table).getByText('Error rate')).toBeInTheDocument()
     expect(within(table).getByText('30%')).toBeInTheDocument()
     expect(within(table).getByText('57')).toBeInTheDocument()
+    expect(screen.getByText(
+      'The health score weighs these parts. With failed requests it stays under 100 and never above the percentage of requests that succeeded. It is a neutral number: the status comes from SLOs.',
+    )).toBeInTheDocument()
   })
 
   it('counts too few requests to be a rate, and shows no health score with too few to judge', () => {
@@ -253,15 +256,15 @@ describe('Service page', () => {
     expect(screen.queryByRole('button', { name: /Health/ })).not.toBeInTheDocument()
   })
 
-  it('scores one failed request below 100 and shows it as a count', () => {
+  it('shows a score of 0 for one failed request, and the request as a count', () => {
     serviceResult = {
-      data: { ...checkout, requests_per_second: 1 / 420, requests: 1, error_rate: 1, health_score: 70 },
+      data: { ...checkout, requests_per_second: 1 / 420, requests: 1, error_rate: 1, health_score: 0 },
       isLoading: false, isError: false, refetch: vi.fn(),
     }
     renderAt()
     expect(screen.getAllByText('1 request').length).toBeGreaterThan(0)
     expect(screen.queryByText('8.6/h')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Health 70/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Health 0/ })).toBeInTheDocument()
   })
 
   it('names the window on every number', () => {
