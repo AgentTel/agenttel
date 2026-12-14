@@ -395,7 +395,7 @@ describe('formatRate', () => {
 
 describe('formatRequests', () => {
   it('counts requests too few to be a rate, and gives a rate from the threshold on', async () => {
-    const { formatRequests, MIN_RATE_REQUESTS } = await import('../format')
+    const { formatRate, formatRequests, MIN_RATE_REQUESTS } = await import('../format')
     expect(MIN_RATE_REQUESTS).toBe(50)
     expect(formatRequests(1 / 420, 1)).toBe('1 request')
     expect(formatRequests(1 / 3600, 1)).toBe('1 request')
@@ -403,6 +403,9 @@ describe('formatRequests', () => {
     expect(formatRequests(0, 0)).toBe('0 requests')
     expect(formatRequests(49 / 3600, 49)).toBe('49 requests')
     expect(formatRequests(50 / 3600, 50)).toBe('50/h')
+    // Sampling weights can sum to a fraction: the count is rounded before it meets the threshold
+    expect(formatRequests(49.4 / 3600, 49.4)).toBe('49 requests')
+    expect(formatRequests(49.6 / 3600, 49.6)).toBe(formatRate(49.6 / 3600))
     expect(formatRequests(9, 32_400)).toBe('9/s')
   })
 

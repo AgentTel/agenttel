@@ -23,9 +23,17 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.health import MAX_WITH_FAILURES, WEIGHTS, health_scorer
+from agenttel_server.platform.health import (
+    MAX_WITH_FAILURES,
+    WEIGHTS,
+    ComponentScore,
+    HealthScore,
+    health_scorer,
+)
 from agenttel_server.platform.service_summary import (
     MIN_JUDGED_REQUESTS,
+    Traffic,
+    judged_health,
     record_service_statuses,
     service_status,
     services_traffic,
@@ -465,6 +473,22 @@ async def test_the_judged_requests_threshold_edges(client: AsyncClient, memory_t
     assert MIN_JUDGED_REQUESTS == 50
     assert (await _listed(client, below))["health_score"] is None
     assert (await _listed(client, at))["health_score"] == (await health_scorer.compute_score(at)).overall_score
+
+
+def test_the_threshold_reads_whole_requests_as_the_page_shows_them():
+    """Sampling weights can sum to a fraction. The count is rounded before it's held against the
+    threshold, as the page rounds it, so a score and the figure beside it never disagree."""
+    score = HealthScore(
+        service_name="svc", overall_score=100.0, status="healthy", computed_at="",
+        components={"error_rate": ComponentScore(name="error_rate", score=100.0, weight=WEIGHTS["error_rate"])},
+    )
+
+    def clean(requests: float) -> Traffic:
+        return Traffic(requests_per_second=requests / 3600, error_rate=0.0, p50_ms=None, p99_ms=None, requests=requests)
+
+    assert judged_health(score, clean(49.4)) is None  # reads "49 requests"
+    assert judged_health(score, clean(49.6)) == score  # reads as a rate, as 50 does
+    assert judged_health(score, clean(50.0)) == score
 
 
 async def test_another_tenants_failures_dont_touch_a_services_score(client: AsyncClient, memory_telemetry_store):

@@ -218,7 +218,7 @@ def judged_health(score: HealthScore | None, found: Traffic) -> HealthScore | No
             )
         overall = overall_score(components, failing=True) if components else min(score.overall_score, MAX_WITH_FAILURES)
         return score.model_copy(update={"overall_score": overall, "status": status_from_score(overall), "components": components})
-    if found.requests < MIN_JUDGED_REQUESTS:
+    if round(found.requests) < MIN_JUDGED_REQUESTS:  # whole requests, as the page shows them
         return None
     return score
 

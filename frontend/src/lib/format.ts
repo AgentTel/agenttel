@@ -337,13 +337,13 @@ export function formatRate(perSecond: number | null | undefined): string {
 export const MIN_RATE_REQUESTS = 50
 
 /**
- * A service's requests over a range: the count when too few to be a rate ("1 request",
- * "3 requests"), else the rate (formatRate). The rate alone when the count is unknown.
+ * Requests over a range (a service's, or the calls on an edge): the count when too few to be a
+ * rate ("1 request", "3 requests"), else the rate (formatRate). The rate alone when the count is unknown.
  */
 export function formatRequests(perSecond: number | null | undefined, requests: number | null | undefined): string {
-  if (requests != null && Number.isFinite(requests) && requests >= 0 && requests < MIN_RATE_REQUESTS) {
-    return formatCountOf(Math.round(requests), 'request')
-  }
+  // Sampling weights can sum to a fraction: whole requests meet the threshold, as they're shown
+  const count = requests != null && Number.isFinite(requests) && requests >= 0 ? Math.round(requests) : null
+  if (count != null && count < MIN_RATE_REQUESTS) return formatCountOf(count, 'request')
   return formatRate(perSecond)
 }
 
