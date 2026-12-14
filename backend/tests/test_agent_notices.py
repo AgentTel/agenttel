@@ -6,7 +6,7 @@ and each action's line in the activity on Home and on the service page says the 
     │                   │                          Its budget is down to 4.2% left, burning at 3.1× over the last hour.
     │                   │                          No deploys until it's back above 15%.
     │                   ├─ lifts one ────────────▶ Deployment freeze lifted on checkout
-    │                   │                          Its budget is back to 18.4% left. Deploys can go ahead.
+    │                   │                          Its budget is back to 18.4% left: deploy fixes only.
     │                   └─ warns ────────────────▶ Budget warning on checkout
     │                                              Its budget is down to 40.0% left: deploy with care.
     SLO agent ─┬─ burn-rate alert ───────────────▶ POST /pay on checkout is burning its availability budget
@@ -480,7 +480,7 @@ async def test_a_freeze_the_agent_lifts_says_the_budget_it_recovered_to(client, 
     await _cycles(budget_agent, 1)
 
     assert await storage.get_active_deploy_freeze(SERVICE) is None
-    body = "Its budget is back to 18.4% left. Deploys can go ahead."
+    body = "Its budget is back to 18.4% left: deploy fixes only."
     assert await _notices(LIFT) == [(LIFT, body)]
     assert await _home_and_service_page(client, "lift_deployment_freeze") == ([("Lifted a freeze", body)], [("Lifted a freeze", body)])
 
@@ -870,7 +870,7 @@ def _deploy_burned(zone: str, left: float) -> dict[str, object]:
 @pytest.mark.parametrize(("zone", "left", "body"), [
     # under the orange line: the agent's page says to hold deploys
     ("red", 0.03, "Its budget is down to 3.0% left: hold deploys. Consider rolling back checkout v1.2.3."),
-    # green: no advice, since "safe to deploy" beside a deploy to roll back reads wrong
+    # green: no advice, as "safe to deploy" beside "Consider rolling back" contradicts itself
     ("green", 0.8, "Its budget is down to 80.0% left. Consider rolling back checkout v1.2.3."),
 ], ids=["below the orange line", "green"])
 async def test_a_warning_about_a_deploy_keeps_the_line_that_names_it(zone, left, body, client, budget_agent):
@@ -895,9 +895,15 @@ async def test_a_burn_alert_from_the_store_names_its_window(client, heuristic_sl
 
     await heuristic_slo_agent.run_cycle()
 
+    # The store holds 5 days of history (seed_operation), so the budget says it's measured over them
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
-    assert (record.subject, record.body) == (ALERT, "Burning at 20× over the last hour, with 0% of its budget left. Severity: critical.")
-    line = "POST /pay availability is burning at 20× over the last hour, with 0% of its budget left. Severity: critical."
+    assert (record.subject, record.body) == (
+        ALERT, "Burning at 20× over the last hour, with 0% of its budget left (measured over 5 of 30 days). Severity: critical.",
+    )
+    line = (
+        "POST /pay availability is burning at 20× over the last hour, with 0% of its budget left "
+        "(measured over 5 of 30 days). Severity: critical."
+    )
     assert await _home_and_service_page(client, "burn_rate_alert") == (
         [("Raised a burn-rate alert", line)], [("Raised a burn-rate alert", line)],
     )
@@ -919,9 +925,12 @@ async def test_a_burn_alert_from_the_store_on_72_hours_with_a_last_hour_that_bur
     assert (action.params["burn_rate"], action.params["alert_window"]["long_window_hours"]) == (0.0, 72)
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
     assert (record.subject, record.body) == (
-        ALERT, "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left. Severity: medium.",
+        ALERT, "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left (measured over 5 of 30 days). Severity: medium.",
     )
-    line = "POST /pay availability is burning at 1.48× over the last 72 hours, with 81.4% of its budget left. Severity: medium."
+    line = (
+        "POST /pay availability is burning at 1.48× over the last 72 hours, with 81.4% of its budget left "
+        "(measured over 5 of 30 days). Severity: medium."
+    )
     assert await _home_and_service_page(client, "burn_rate_alert") == (
         [("Raised a burn-rate alert", line)], [("Raised a burn-rate alert", line)],
     )

@@ -3,8 +3,9 @@
     slo_budgets (with data) ──▶ summarize ──▶ per service: least budget left
                                               (its zone), average, fastest burn,
                                               the window and target of the
-                                              SLO with the least left, and the
-                                              shortest history (covered_from)
+                                              SLO with the least left, the span
+                                              its budget covers (budget_span), and
+                                              the shortest history (covered_from)
     platform/slo burn_series + budget_series ──▶ service_burn_history ──▶
                                               per service, every 5 minutes: fastest
                                               burn, and the hour's least budget left
@@ -74,6 +75,7 @@ from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.slo.reads import budget_series, burn_series
+from agenttel_server.platform.slo.windows import coverage_span
 from agenttel_server.platform.slo.zones import DEFAULT_LINES
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
@@ -109,6 +111,10 @@ class ServiceBudget:
     objective: float
     # The latest covered_from of its SLOs: the shortest history any of them has.
     covered_from: datetime | None = None
+    # How much of its window the tightest SLO's budget covers, the figure min_budget_remaining is, when that's
+    # less than the window, as the SLO page writes it ("1.1 of 30 days"): its messages say "17.7% left (measured
+    # over 1.1 of 30 days)". None over the whole window.
+    budget_span: str | None = None
     # The SLO that runs out soonest, for the forecast: spent first, then the soonest with a burn row
     # firing, at that row's rate. With none, the tightest, and not firing: nothing to project.
     forecast_slo_id: str = ""
@@ -151,6 +157,8 @@ def summarize(
             target=tightest_slo.target,
             objective=tightest_slo.objective,
             covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),
+            # Over the tightest SLO's own history, measured up to when its budget was
+            budget_span=coverage_span(tightest.covered_from, tightest_slo.window_days, tightest.computed_at),
             **_soonest(pairs, tightest_slo, tightest),
         )
     return result

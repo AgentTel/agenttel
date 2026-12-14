@@ -107,6 +107,29 @@ describe('SLO list', () => {
     expect(within(lat!).getByText('1.4×')).toBeInTheDocument()
   })
 
+  // Every budget cell gives its span when that's shorter than the window, in short units, with the SLO page's explanation on it
+  it.each([
+    ['1.1 of 30 days', 26.4, 'measured over 1.1 of 30 d'],
+    ['18 hours of 30 days', 18.2, 'measured over 18 h of 30 d'],
+    ['the whole window', null, null],
+  ])("says what each row's budget covers: %s", (_, hours, span) => {
+    const coveredFrom = hours === null ? null : new Date(Date.now() - hours * 3_600_000).toISOString()
+    slosResult = { ...slosResult, data: [row({ id: 'risk', budget_status: 'at_risk', budget_remaining: 0.142, burn_rate: 6.4, budget_has_data: true, budget_covered_from: coveredFrom })] }
+    renderList()
+    const [risk] = bodyRows()
+    expect(within(risk!).getByText('14.2%')).toBeInTheDocument()
+    if (span === null) {
+      expect(within(risk!).getByText('of 30 d · at risk')).toBeInTheDocument()
+      expect(risk).not.toHaveTextContent('measured over')
+    } else {
+      const text = within(risk!).getByText(span)
+      expect(text).toHaveClass('cursor-help', 'border-dotted')
+      expect(text).not.toHaveAttribute('tabindex') // not a Tab stop: the row keeps the ones it had
+      expect(text).toHaveAttribute('title', expect.stringMatching(/^The telemetry store holds .+ of history for this SLO\. Older requests aren't counted\.$/))
+      expect(risk).toHaveTextContent(new RegExp(`${span.replace('.', '\\.')}\\. .* · at risk`)) // the span, then its screen-reader text, then the status
+    }
+  })
+
   it('says a whole-service latency SLO needs an operation, under No data', () => {
     const wide = row({ id: 'wide', operation_name: null, name: 'search latency', slo_type: 'latency', budget_status: 'no_data', budget_remaining: null, unmeasurable_reason: 'needs_operation' })
     slosResult = { ...slosResult, data: [wide, ...SLOS] }

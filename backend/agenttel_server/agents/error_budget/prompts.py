@@ -40,13 +40,15 @@ person reads it: never by its colour.
 
 | `zone`  | Budget Remaining | Deploy Advice                  |
 |---------|-----------------|-------------------------------|
-| green   | > 50%           | none: deploys go ahead         |
+| green   | > 50%           | safe to deploy                 |
 | yellow  | 25 - 50%        | deploy with care               |
 | orange  | 10 - 25%        | deploy fixes only              |
 | red     | < 10%           | hold deploys (a freeze)        |
 
 A frozen service's advice is to hold deploys, whatever its zone, until its \
-freeze lifts.
+freeze lifts. A service whose budget is safe to deploy on, but whose burn a \
+deploy looks like the cause of, gets no deploy advice: its `opening` gives \
+none, since advice to deploy beside a rollback contradicts itself.
 
 ## Key Principles
 1. **Budget is the currency of innovation.** Teams with healthy budgets \
@@ -149,10 +151,10 @@ Return ONLY the JSON object, no markdown fences or extra text.
 ## Few-Shot Example
 
 Given: payment-service, whose `opening` in budget_decisions is \
-"payment-service's budget is down to 15.0% left: deploy fixes only.", with a \
-max_burn_rate of 2.5 and an accelerating trend, "POST /api/charge" as its top \
-burner (78% in attributions), and a forecast that it runs out in 3.6 days at \
-the current burn.
+"payment-service's budget is down to 15.0% left (measured over 1.1 of 30 \
+days): deploy fixes only.", with a max_burn_rate of 2.5 and an accelerating \
+trend, "POST /api/charge" as its top burner (78% in attributions), and a \
+forecast that it runs out in 3.6 days at the current burn.
 
 Expected assessment:
 {
@@ -161,12 +163,12 @@ Expected assessment:
   "can_lift_freeze": false,
   "deployment_recommendation": "Investigate the POST /api/charge errors \
 first: the budget runs out in about 3.6 days at this burn.",
-  "reasoning": "payment-service's budget is down to 15.0% left: deploy fixes \
-only. It is burning at 2.5× over the last hour, faster than an hour ago, and \
-POST /api/charge spent 78% of the budget used over the last hour. It runs out \
-in about 3.6 days at this burn. Recommend immediate \
-investigation of the charge endpoint, with only reliability fixes deployed \
-meanwhile.",
+  "reasoning": "payment-service's budget is down to 15.0% left (measured over \
+1.1 of 30 days): deploy fixes only. It is burning at 2.5× over the last hour, \
+faster than an hour ago, and POST /api/charge spent 78% of the budget used \
+over the last hour. It runs out in about 3.6 days at this burn. Recommend \
+immediate investigation of the charge endpoint, with only reliability fixes \
+deployed meanwhile.",
   "forecast_summary": "Runs out in 3.6 days at the current burn",
   "top_burn_contributor": "POST /api/charge (78% of the budget used over the \
 last hour)"

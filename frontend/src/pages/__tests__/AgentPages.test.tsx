@@ -546,6 +546,21 @@ describe('SLO agent page: alerts and failures', () => {
     expect(screen.queryByText(/GET \/old/)).not.toBeInTheDocument()
   })
 
+  // A budget left measured over less than its SLO's window says its span, as the agents' messages do
+  it.each([
+    ['1.1 of 30 days', 26.4, ' (measured over 1.1 of 30 days)'],
+    ['18 hours of 30 days', 18.2, ' (measured over 18 hours of 30 days)'],
+    ['the whole window', null, ''],
+  ])("gives a burn alert's budget left its span: %s", async (_, hours, measured) => {
+    const coveredFrom = hours === null ? null : new Date(Date.now() - hours * 3_600_000).toISOString()
+    setup({ slos: [slo({ budget_status: 'at_risk', budget_status_reason: 'alert_firing', budget_remaining: 0.08, budget_covered_from: coveredFrom }), SLOS[1]!] })
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    const [alert] = await screen.findAllByRole('heading', { name: 'Burn alert' })
+    const card = alert!.closest('div.rounded-token') as HTMLElement
+    expect(card).toHaveTextContent(`with 8.0% of the budget left${measured}.`)
+    if (!measured) expect(card).not.toHaveTextContent('measured over')
+  })
+
   it('says which provisional proposals the agent re-checks hourly and which daily', async () => {
     setup({ proposals: [proposal({ provisional: true, data_hours: 3 }), proposal({ id: 'p2', slo_type: 'latency', proposed_target: 725, observed_baseline: 659 })] })
     renderAt('/agents/slo-agent', <SloAgentDetail />)
@@ -588,6 +603,50 @@ describe('Error Budget agent page', () => {
     expect(rows).toHaveTextContent('2 SLOs · budget from POST /checkout, 97.89% availability')
     expect(await screen.findByText(/no SLO · 4 proposals waiting/)).toBeInTheDocument()
     expect(screen.getByText('No freezes recorded.')).toBeInTheDocument()
+  })
+
+  // The figure says what it covers while its SLO's history is shorter than its window, as the agent's messages do
+  it.each([
+    ['1.1 of 30 days', 26.4, '17.7% of budget left (measured over 1.1 of 30 days)'],
+    ['18 hours of 30 days', 18.2, '17.7% of budget left (measured over 18 hours of 30 days)'],
+    ['the whole window', null, '17.7% of budget left'],
+  ])('says what the budget left in its answer covers: %s', async (_, hours, fact) => {
+    const covered = hours === null ? null : new Date(Date.now() - hours * 3_600_000).toISOString()
+    setup({
+      slos: [slo({ budget_remaining: 0.177, budget_covered_from: covered })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'orange', min_budget_remaining: 17.7 })] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent(fact))
+    if (hours === null) expect(verdict).not.toHaveTextContent('measured over')
+  })
+
+  // Each row says its own span, so the page has no line of its own about the shortest history
+  it.each([
+    ['1.1 of 30 days', 26.4, 'measured over 1.1 of 30 d', 'The telemetry store holds 1.1 days of history for this SLO.'],
+    ['18 hours of 30 days', 18.2, 'measured over 18 h of 30 d', 'The telemetry store holds 18 hours of history for this SLO.'],
+  ])('says what each service row\'s budget covers, with the explanation on its span: %s', async (_, hours, span, explanation) => {
+    const covered = new Date(Date.now() - hours * 3_600_000).toISOString()
+    setup({
+      slos: [slo({ budget_remaining: 0.177, budget_status: 'at_risk', budget_covered_from: covered })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'orange', min_budget_remaining: 17.7, covered_from: covered })] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    const text = await within(rows).findByText(span)
+    expect(text).toHaveAttribute('title', expect.stringContaining(explanation))
+    expect(text).toHaveClass('border-dotted')
+    expect(text.parentElement).toHaveTextContent(`${span}. ${explanation} Older requests aren't counted. · at risk`)
+    expect(document.body).not.toHaveTextContent(/shortest history|Budgets are measured|Measured over the last/i)
+  })
+
+  it('reads a row\'s budget over its whole window as before, with no line under the services', async () => {
+    setup({ slos: [slo({ budget_covered_from: null })], eb: ebInsights({ service_budgets: [budget({ covered_from: null })] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    expect(await within(rows).findByText('of 30 d')).toBeInTheDocument()
+    expect(rows.parentElement).not.toHaveTextContent(/measured over/i)
   })
 
   it('says hold, and records the freeze the agent asked for, with Undo', async () => {

@@ -1606,6 +1606,8 @@ export interface BurnRateAlert {
   /** The last hour's burn; null without requests in that hour. */
   burn_rate: number | null
   budget_remaining: number
+  /** How much of its window that budget covers when it's less, as the SLO page writes it ("1.1 of 30 days"). */
+  measured_over?: string
   alert_window: {
     long_window_hours: number
     short_window_minutes: number
@@ -1683,6 +1685,8 @@ export interface SloComplianceReport {
     operation: string
     burn_rate: number | null
     budget_remaining: number
+    /** How much of its window that budget covers when it's less, as the SLO page writes it ("1.1 of 30 days"). */
+    measured_over?: string
   }[]
   coverage_gaps: {
     service: string
@@ -2393,6 +2397,8 @@ export interface ReportSlo {
   budget_used_in_range: number | null
   /** The saved budget over the SLO's own window, now. */
   budget_left_now: number | null
+  /** Where that budget's history starts when it's inside the window: it covers this time to now. Null: the whole window, or no budget now. */
+  budget_covered_from?: string | null
   /** Null on a removed SLO's row: it has no status now. */
   status_now: SloStatusCode | null
   /** Set when the SLO was removed after `from`: its counts stop at the last whole hour before this. */

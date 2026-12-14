@@ -19,9 +19,10 @@ function actionName(actionType: string) {
  * or budget warning's slo_id too (SERVICE_WIDE_ACTIONS): it only places its rows on an SLO's drill-down.
  * And the note a person's freeze or lift through the chat's tool keeps of the reason they gave, for its
  * rows on an SLO's drill-down: the reason row shows it already. And a proposal's agent_target, the agent's
- * own target beside the model's, which only its re-check reads.
+ * own target beside the model's, which only its re-check reads. And how much of its window the budget it
+ * was decided on covers (budget_span), which its notices say after the budget left.
  */
-const NOT_SHOWN = new Set(['sli_sets', 'recorded_sli_sets', 'freeze_id', 'note', 'agent_target'])
+const NOT_SHOWN = new Set(['sli_sets', 'recorded_sli_sets', 'freeze_id', 'note', 'agent_target', 'budget_span'])
 
 function shown(actionType: string, key: string) {
   return !NOT_SHOWN.has(key) && !(key === 'slo_id' && SERVICE_WIDE_ACTIONS.has(actionType))

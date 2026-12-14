@@ -427,6 +427,7 @@ async def _slo_row(
         unmeasurable_reason=slo.unmeasurable_reason,
         budget_used_in_range=budget_used,
         budget_left_now=saved.budget_remaining if saved is not None and has_budget else None,
+        budget_covered_from=saved.covered_from if saved is not None and has_budget else None,
         sli_now=saved.sli if saved is not None and has_budget else None,
         status_now=None if removed_at else (saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
         status_since=saved.status_since if saved is not None else None,

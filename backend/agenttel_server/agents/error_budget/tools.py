@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 import agenttel_server.agents.error_budget.actions  # noqa: F401, E402 — registers this agent's action handlers
 from agenttel_server.models.capabilities import (
     AgentTool,
+    MeasuredOver,
     SynthesisContribution,
     ToolCallContext,
     ToolFailedError,
@@ -24,7 +25,7 @@ from agenttel_server.models.capabilities import (
 )
 from agenttel_server.models.signals import Signal
 from agenttel_server.platform.slo.status import burn_severity
-from agenttel_server.platform.slo.windows import burn_words
+from agenttel_server.platform.slo.windows import burn_words, measured_over
 
 # ---------------------------------------------------------------------------
 # Tool 1: get_budget_status
@@ -35,7 +36,7 @@ class ErrorBudgetStatusInput(BaseModel):
     slo_id: str = Field(default="")
 
 
-class ErrorBudgetEntry(BaseModel):
+class ErrorBudgetEntry(MeasuredOver):
     slo_id: str = ""
     slo_name: str = ""
     slo_type: str = ""
@@ -80,7 +81,7 @@ class ErrorBudgetStatusOutput(BaseModel):
             zone_label = zone_labels.get(b.zone, b.zone) or "not setting a zone"
             evidence.append(
                 f"Error budget for {b.slo_name}: {zone_label}, "
-                f"{b.budget_remaining:.0%} remaining, "
+                f"{b.budget_remaining:.0%} remaining{measured_over(b.measured_over)}, "
                 + (
                     f"consuming budget {burn_words(b.burn_rate)} faster than sustainable"
                     if b.burn_rate is not None else burn_words(None, served_none=b.served_none_last_hour)
@@ -170,7 +171,7 @@ class DeploySafetyInput(BaseModel):
     service: str = Field(..., min_length=1)
 
 
-class DeploySafetyOutput(BaseModel):
+class DeploySafetyOutput(MeasuredOver):
     status: str = "ok"
     service: str = ""
     can_deploy: bool = True
@@ -187,11 +188,17 @@ class DeploySafetyOutput(BaseModel):
         elif self.can_deploy:
             evidence_text = (
                 f"Deploy is safe for {self.service}. "
-                f"Error budget is healthy with {self.budget_remaining:.0%} remaining."
+                f"Error budget is healthy with {self.budget_remaining:.0%} remaining{measured_over(self.measured_over)}."
             )
             summary_text = f"Deploy is safe for {self.service}."
         else:
-            left = "" if self.budget_remaining is None else f" Error budget has {self.budget_remaining:.0%} remaining."
+            # One answer gives the span once, after its first budget figure: the reason's, when it gives one
+            said = bool(self.measured_over) and f"measured over {self.measured_over}" in self.reason
+            left = (
+                "" if self.budget_remaining is None
+                else f" Error budget has {self.budget_remaining:.0%} remaining"
+                f"{'' if said else measured_over(self.measured_over)}."
+            )
             evidence_text = f"Deploy is blocked for {self.service} because {self.reason}.{left}"
             summary_text = f"Deploy is blocked for {self.service}: {self.reason}"
 
@@ -244,7 +251,7 @@ class BudgetReportInput(BaseModel):
     pass
 
 
-class BudgetReportServiceEntry(BaseModel):
+class BudgetReportServiceEntry(MeasuredOver):
     service: str = ""
     slo_count: int = 0
     # None: none of its budgets can set a zone.
@@ -268,7 +275,8 @@ class BudgetReportOutput(BaseModel):
             evidence.append(
                 f"ErrorBudget: {svc.service} -- zone={svc.zone}, "
                 f"min_budget={'none setting a zone' if svc.min_budget_remaining is None else f'{svc.min_budget_remaining:.0%}'}, "
-                f"frozen={svc.is_frozen}"
+                + (f"measured_over={svc.measured_over}, " if svc.measured_over else "")
+                + f"frozen={svc.is_frozen}"
             )
             if svc.zone and zone_priority.get(svc.zone, 0) > zone_priority.get(worst_zone, 0):
                 worst_zone = svc.zone
@@ -367,6 +375,7 @@ async def _tool_check_deploy_safety(
         reason=str(data.get("reason", "")),
         zone=data.get("zone"),
         budget_remaining=data.get("budget_remaining"),
+        measured_over=data.get("measured_over"),
         policy=data.get("policy", {}),
         forecast=data.get("forecast", {}),
     )

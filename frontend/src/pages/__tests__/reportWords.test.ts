@@ -4,7 +4,7 @@ import {
   sloName, spanLabel, statusNowNote, tally, verdict, whatTheyDid,
 } from '../report/words';
 import { CSV_HEADERS, csvFilename, csvRows, csvSafe, mdEscape, reportLink, reportMarkdown } from '../report/exports';
-import type { ReportResponse } from '@/api/client';
+import type { ReportResponse, SloInfo } from '@/api/client';
 import { DEPLOYS, ME, NOW, PAYMENTS, SEARCH_Q, STOCK, audit, group, report, reportService, reportSlo } from './reportFixture';
 
 // The Report's sentences.
@@ -261,6 +261,47 @@ describe('Needs you', () => {
   it('is empty when nothing needs anyone', () => {
     const r = report({ slos: [reportSlo({})], services: [reportService({})], summary: { ...report().summary, pending_proposals: 0, pending_proposal_subjects: [] } });
     expect(needsYou(r)).toEqual([]);
+  });
+});
+
+// A budget left measured over less than its SLO's window says its span, as the agents' messages do
+describe('the budget left with its span', () => {
+  const since = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+  const SPANS = [
+    ['1.1 of 30 days', since(26.4), ' (measured over 1.1 of 30 days)'],
+    ['18 hours of 30 days', since(18.2), ' (measured over 18 hours of 30 days)'],
+    ['the whole window', null, ''],
+  ] as const;
+
+  it.each(SPANS)("gives the Needs-you detail of an SLO in the report its span: %s", (_, coveredFrom, measured) => {
+    const r = report({ slos: [{ ...PAYMENTS, budget_covered_from: coveredFrom }] });
+    expect(needsYou(r).map(i => plain(i.parts))).toContain(
+      `checkout · POST /payments is at risk: 14.2% of its budget left${measured}, failing 0.64% since 27 Oct, 13:42`,
+    );
+  });
+
+  it.each(SPANS)("gives the Needs-you detail of an SLO from the list now its span: %s", (_, coveredFrom, measured) => {
+    const later = {
+      id: 'slo-new', name: 'n', service_name: 'billing', operation_name: 'POST /invoice', slo_type: 'availability', target: 0.999,
+      window_days: 30, created_at: '2026-10-27T09:00:00Z', budget_status: 'at_risk', budget_remaining: 0.177, burn_rate: null,
+      budget_status_since: null, budget_covered_from: coveredFrom,
+    } as unknown as SloInfo;
+    expect(needsYou(report({ slos: [] }), { slos: [later] }).map(i => plain(i.parts))).toContain(
+      `billing · POST /invoice is at risk: 17.7% of its budget left${measured}`,
+    );
+  });
+
+  it.each(SPANS)('exports the budget left now with its span: %s', (_, coveredFrom, measured) => {
+    const md = reportMarkdown(report({ slos: [{ ...PAYMENTS, budget_covered_from: coveredFrom }] }), [], [], 'https://x.test/report');
+    expect(md).toContain(`| 14.2%${mdEscape(measured)} | At risk |`);
+  });
+
+  it('gives no span while a budget warms up or has no data', () => {
+    const md = reportMarkdown(report({ slos: [
+      { ...PAYMENTS, status_now: 'warming_up', budget_covered_from: since(18.2) },
+      { ...PAYMENTS, slo_id: 'quiet', status_now: 'no_data', budget_left_now: null, budget_covered_from: since(18.2) },
+    ] }), [], [], 'https://x.test/report');
+    expect(md).not.toContain('measured over');
   });
 });
 

@@ -173,7 +173,7 @@ async def test_a_recovered_freeze_lifts_though_the_llm_says_no(memory_telemetry_
 
     assert await storage.get_active_deploy_freeze(SERVICE) is None
     [lift] = await _lifts()
-    assert lift.description == "Its budget is back to 40.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 40.0% left: deploy with care."
 
 
 async def test_a_frozen_green_service_lifts_beside_a_neighbour_the_llm_was_asked_about(memory_telemetry_store, monkeypatch):
@@ -189,7 +189,7 @@ async def test_a_frozen_green_service_lifts_beside_a_neighbour_the_llm_was_asked
     assert llm.analyze.called
     assert await storage.get_active_deploy_freeze(SERVICE) is None
     [lift] = await _lifts()
-    assert lift.description == "Its budget is back to 90.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 90.0% left: safe to deploy."
 
 
 async def test_the_figure_in_a_lift_is_the_budgets_whatever_the_llm_quotes(memory_telemetry_store, monkeypatch):
@@ -200,7 +200,7 @@ async def test_the_figure_in_a_lift_is_the_budgets_whatever_the_llm_quotes(memor
     await _cycle(_agent())
 
     [lift] = await _lifts()
-    assert lift.description == "Its budget is back to 40.0% left. Deploys can go ahead."
+    assert lift.description == "Its budget is back to 40.0% left: deploy with care."
 
 
 @pytest.mark.parametrize(("policy", "freezes", "asks"), [("auto-approve", 1, 0), ("require-approval", 0, 1)])
@@ -277,9 +277,11 @@ async def test_an_llm_is_told_how_its_reasoning_opens(left, started_by, opening,
     assert llm.analyze.call_args.kwargs["data"]["budget_decisions"][SERVICE]["opening"] == opening
 
 
-def test_a_freeze_lifted_back_in_green_opens_with_its_budget_alone():
-    """As a warning in green would end: the agent's page gives green no deploy advice."""
-    assert reasoning_opening(SERVICE, 0.62, "green", frozen=True, lifts=True) == f"{SERVICE}'s budget is back to 62.0% left."
+def test_a_freeze_lifted_back_in_green_ends_its_budget_with_greens_advice():
+    """Every reason ends with its zone's advice: green's is "safe to deploy", from the green deploy headline."""
+    assert reasoning_opening(SERVICE, 0.62, "green", frozen=True, lifts=True) == (
+        f"{SERVICE}'s budget is back to 62.0% left: safe to deploy."
+    )
 
 
 def test_the_reasoning_opens_with_its_notices_words():

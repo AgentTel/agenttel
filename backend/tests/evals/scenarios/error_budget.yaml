@@ -15,9 +15,10 @@
 #
 # and for each service the model is shown: its answer parsed and states the freeze and lift as the
 # budgets decided them, so it's kept, and its reasoning opens as the service's notices do, with the
-# budget left as the screens show it and the deploy advice of its zone ("checkout-api's budget is down
-# to 5.0% left: hold deploys.", a frozen service's being to hold deploys; "orders-api's budget is back
-# to 35.0% left: deploy with care." for a freeze the budgets lift); and no word a person reads names a
+# budget left as the screens show it, the part of its window that budget covers, and the deploy advice
+# of its zone ("checkout-api's budget is down to 5.0% left (measured over 2 of 30 days): hold deploys.",
+# a frozen service's being to hold deploys; "orders-api's budget is back to 35.0% left (measured over 3
+# of 30 days): deploy with care." for a freeze the budgets lift); and no word a person reads names a
 # zone by its colour. What the prose argues isn't checked.
 #
 # Seed: services first seen days ago, so no budget is still warming up; spans written straight

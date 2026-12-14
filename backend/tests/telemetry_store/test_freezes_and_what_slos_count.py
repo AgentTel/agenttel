@@ -12,6 +12,9 @@ Only a SERVER, CONSUMER or unknown-kind span decides that a key has entry spans.
 a worker that serves nothing turns its service-wide SLO from every span to the probe and its INTERNAL
 roots for the whole lookback: it read 51 requests and none bad, and the Error Budget agent lifted its
 freeze while its steps and calls kept failing. Figures at 95%: left = 1 - bad / (requests x 0.05).
+
+The traffic here starts 30 hours or 2 days back, so each budget covers that much of its 30-day window, and
+the words asking a person say so after the figure: "100.0% left (measured over 1.3 of 30 days)".
 """
 
 from __future__ import annotations
@@ -125,8 +128,8 @@ async def _asked_to_lift(slo: SloDefinition, run) -> ApprovalRequest:
     [ask] = await _lift_requests("pending")
     assert (ask.agent_id, ask.description, ask.reasoning) == (
         AGENT, TITLE,
-        f"Its budget reads 100.0% left, but since the freeze its SLOs count only the requests {SERVICE} serves, "
-        "so the 100.0% may leave out the failures that froze it.",
+        "Its budget reads 100.0% left (measured over 1.3 of 30 days), but since the freeze its SLOs count only the "
+        f"requests {SERVICE} serves, so the 100.0% may leave out the failures that froze it.",
     )
     assert (ask.params["sli_sets"], ask.params["recorded_sli_sets"]) == ({slo.id: "served"}, {slo.id: "all"})
     assert ask.approver_role == "operator"
@@ -244,8 +247,8 @@ async def test_an_approval_refused_under_the_lift_line_asks_again_once_the_budge
     [again] = await _lift_requests("pending")
     assert (again.params["freeze_id"], again.reasoning) == (
         ask.params["freeze_id"],
-        f"Its budget reads 82.4% left, but since the freeze its SLOs count only the requests {SERVICE} serves, "
-        "so the 82.4% may leave out the failures that froze it.",
+        "Its budget reads 82.4% left (measured over 1.3 of 30 days), but since the freeze its SLOs count only the "
+        f"requests {SERVICE} serves, so the 82.4% may leave out the failures that froze it.",
     )
     await run()
     assert sorted((a.id, a.status.value) for a in await _lift_requests()) == sorted([(ask.id, "approved"), (again.id, "pending")])
@@ -282,7 +285,7 @@ async def test_an_approval_landing_as_the_budget_turns_red_lifts_nothing_and_ask
         await run()
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
     [again] = await _lift_requests("pending")
-    assert again.reasoning.split(",")[0] == "Its budget reads 90.3% left"
+    assert again.reasoning.split(",")[0] == "Its budget reads 90.3% left (measured over 1.3 of 30 days)"
 
 
 async def test_an_approval_on_a_budget_red_by_the_services_own_line_lifts_nothing(
@@ -376,7 +379,9 @@ async def test_a_freeze_from_before_the_rule_on_a_service_that_serves_asks_a_per
     assert await _rows("lift_deployment_freeze") == []
     assert left.sli_set == SliSet.SERVED
     [ask] = await _lift_requests("pending")
-    assert ask.reasoning.startswith(f"Its budget reads 100.0% left, but since the freeze its SLOs count only the requests {SERVICE} serves")
+    assert ask.reasoning.startswith(
+        f"Its budget reads 100.0% left (measured over 2 of 30 days), but since the freeze its SLOs count only the requests {SERVICE} serves",
+    )
     assert ask.params["recorded_sli_sets"] is None
 
 
@@ -397,8 +402,8 @@ async def test_a_freeze_raised_while_it_served_asks_a_person_once_it_counts_ever
     [ask] = await _lift_requests("pending")
     assert (ask.description, ask.reasoning) == (
         TITLE,
-        "Its budget reads 100.0% left, but POST /pay hasn't served a request in 90 days, so its SLOs count every "
-        f"span again, and its successful calls may hide the failures that froze {SERVICE}.",
+        "Its budget reads 100.0% left (measured over 2 of 30 days), but POST /pay hasn't served a request in 90 days, "
+        f"so its SLOs count every span again, and its successful calls may hide the failures that froze {SERVICE}.",
     )
 
 
@@ -491,8 +496,8 @@ async def test_a_retired_route_still_calling_out_asks_and_names_it(on, client: A
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
     [ask] = await _lift_requests("pending")
     assert ask.reasoning == (
-        "Its budget reads 100.0% left, but POST /legacy hasn't served a request in 90 days, so its SLOs count every "
-        f"span again, and its successful calls may hide the failures that froze {SERVICE}."
+        "Its budget reads 100.0% left (measured over 1.3 of 30 days), but POST /legacy hasn't served a request in "
+        f"90 days, so its SLOs count every span again, and its successful calls may hide the failures that froze {SERVICE}."
     )
 
 
@@ -534,8 +539,8 @@ async def test_a_red_operation_that_stops_serving_while_its_calls_go_on_asks_a_p
     [ask] = await _lift_requests("pending")
     assert (ask.description, ask.reasoning) == (
         TITLE,
-        "Its budget reads 100.0% left, but POST /pay served no requests in its SLO's window, so the failures that "
-        f"froze {SERVICE} aren't counted any more.",
+        "Its budget reads 100.0% left (measured over 1.3 of 30 days), but POST /pay served no requests in its SLO's "
+        f"window, so the failures that froze {SERVICE} aren't counted any more.",
     )
 
 

@@ -35,7 +35,14 @@ export function BudgetRow({ name, sub, slo, muted }: { name: ReactNode; sub: Rea
         <div className="text-xs text-text-3">{sub}</div>
       </div>
       <div className="grid gap-0.5 text-[13px]">
-        <BudgetCell status={status} remaining={slo.budget_remaining} windowDays={slo.window_days} warmingUpHours={warmingHours(slo)} noDataText={noDataText(slo)} />
+        <BudgetCell
+          status={status}
+          remaining={slo.budget_remaining}
+          windowDays={slo.window_days}
+          warmingUpHours={warmingHours(slo)}
+          noDataText={noDataText(slo)}
+          coveredFrom={slo.budget_covered_from}
+        />
         {burn && <span className="text-xs tabular-nums text-text-2">{burn}</span>}
       </div>
       {/* With no data the cell already says so */}

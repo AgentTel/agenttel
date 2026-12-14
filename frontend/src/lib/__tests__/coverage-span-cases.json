@@ -1,0 +1,221 @@
+{
+  "now": "2026-10-29T12:00:00.000Z",
+  "cases": [
+    {
+      "name": "a day and a bit: one decimal",
+      "covered_from": "2026-10-28T09:36:00.000Z",
+      "window_days": 30,
+      "span": "1.1 of 30 days",
+      "label": " (measured over 1.1 of 30 days)",
+      "short": "1.1 of 30 d"
+    },
+    {
+      "name": "under a day: hours",
+      "covered_from": "2026-10-28T17:48:00.000Z",
+      "window_days": 30,
+      "span": "18 hours of 30 days",
+      "label": " (measured over 18 hours of 30 days)",
+      "short": "18 h of 30 d"
+    },
+    {
+      "name": "two and a half days",
+      "covered_from": "2026-10-27T00:00:00.000Z",
+      "window_days": 30,
+      "span": "2.5 of 30 days",
+      "label": " (measured over 2.5 of 30 days)",
+      "short": "2.5 of 30 d"
+    },
+    {
+      "name": "four and a half days",
+      "covered_from": "2026-10-25T00:00:00.000Z",
+      "window_days": 30,
+      "span": "4.5 of 30 days",
+      "label": " (measured over 4.5 of 30 days)",
+      "short": "4.5 of 30 d"
+    },
+    {
+      "name": "23.7 hours reads one day",
+      "covered_from": "2026-10-28T12:18:00.000Z",
+      "window_days": 30,
+      "span": "1 of 30 days",
+      "label": " (measured over 1 of 30 days)",
+      "short": "1 of 30 d"
+    },
+    {
+      "name": "23.4 hours reads 23 hours",
+      "covered_from": "2026-10-28T12:36:00.000Z",
+      "window_days": 30,
+      "span": "23 hours of 30 days",
+      "label": " (measured over 23 hours of 30 days)",
+      "short": "23 h of 30 d"
+    },
+    {
+      "name": "one hour, singular",
+      "covered_from": "2026-10-29T11:00:00.000Z",
+      "window_days": 7,
+      "span": "1 hour of 7 days",
+      "label": " (measured over 1 hour of 7 days)",
+      "short": "1 h of 7 d"
+    },
+    {
+      "name": "a quarter hour: minutes",
+      "covered_from": "2026-10-29T11:45:00.000Z",
+      "window_days": 7,
+      "span": "15 minutes of 7 days",
+      "label": " (measured over 15 minutes of 7 days)",
+      "short": "15 min of 7 d"
+    },
+    {
+      "name": "20 seconds reads one minute",
+      "covered_from": "2026-10-29T11:59:40.000Z",
+      "window_days": 30,
+      "span": "1 minute of 30 days",
+      "label": " (measured over 1 minute of 30 days)",
+      "short": "1 min of 30 d"
+    },
+    {
+      "name": "no time at all reads one minute",
+      "covered_from": "2026-10-29T12:00:00.000Z",
+      "window_days": 30,
+      "span": "1 minute of 30 days",
+      "label": " (measured over 1 minute of 30 days)",
+      "short": "1 min of 30 d"
+    },
+    {
+      "name": "a half minute rounds up",
+      "covered_from": "2026-10-29T11:57:30.000Z",
+      "window_days": 30,
+      "span": "3 minutes of 30 days",
+      "label": " (measured over 3 minutes of 30 days)",
+      "short": "3 min of 30 d"
+    },
+    {
+      "name": "a half hour rounds up",
+      "covered_from": "2026-10-29T09:30:00.000Z",
+      "window_days": 30,
+      "span": "3 hours of 30 days",
+      "label": " (measured over 3 hours of 30 days)",
+      "short": "3 h of 30 d"
+    },
+    {
+      "name": "a half tenth of a day rounds up",
+      "covered_from": "2026-10-28T06:00:00.000Z",
+      "window_days": 30,
+      "span": "1.3 of 30 days",
+      "label": " (measured over 1.3 of 30 days)",
+      "short": "1.3 of 30 d"
+    },
+    {
+      "name": "ten days or more are whole, a half rounding up",
+      "covered_from": "2026-10-19T00:00:00.000Z",
+      "window_days": 30,
+      "span": "11 of 30 days",
+      "label": " (measured over 11 of 30 days)",
+      "short": "11 of 30 d"
+    },
+    {
+      "name": "12.3 days reads 12",
+      "covered_from": "2026-10-17T04:48:00.000Z",
+      "window_days": 30,
+      "span": "12 of 30 days",
+      "label": " (measured over 12 of 30 days)",
+      "short": "12 of 30 d"
+    },
+    {
+      "name": "a week",
+      "covered_from": "2026-10-22T12:00:00.000Z",
+      "window_days": 30,
+      "span": "7 of 30 days",
+      "label": " (measured over 7 of 30 days)",
+      "short": "7 of 30 d"
+    },
+    {
+      "name": "9.94 days keeps its decimal",
+      "covered_from": "2026-10-19T13:26:24.000Z",
+      "window_days": 30,
+      "span": "9.9 of 30 days",
+      "label": " (measured over 9.9 of 30 days)",
+      "short": "9.9 of 30 d"
+    },
+    {
+      "name": "9.96 days reads 10",
+      "covered_from": "2026-10-19T12:57:36.000Z",
+      "window_days": 30,
+      "span": "10 of 30 days",
+      "label": " (measured over 10 of 30 days)",
+      "short": "10 of 30 d"
+    },
+    {
+      "name": "a one-day window",
+      "covered_from": "2026-10-28T18:00:00.000Z",
+      "window_days": 1,
+      "span": "18 hours of 1 day",
+      "label": " (measured over 18 hours of 1 day)",
+      "short": "18 h of 1 d"
+    },
+    {
+      "name": "59 minutes, still minutes",
+      "covered_from": "2026-10-29T11:01:00.000Z",
+      "window_days": 7,
+      "span": "59 minutes of 7 days",
+      "label": " (measured over 59 minutes of 7 days)",
+      "short": "59 min of 7 d"
+    },
+    {
+      "name": "an hour and a half reads 2 hours",
+      "covered_from": "2026-10-29T10:30:00.000Z",
+      "window_days": 7,
+      "span": "2 hours of 7 days",
+      "label": " (measured over 2 hours of 7 days)",
+      "short": "2 h of 7 d"
+    },
+    {
+      "name": "exactly a day",
+      "covered_from": "2026-10-28T12:00:00.000Z",
+      "window_days": 30,
+      "span": "1 of 30 days",
+      "label": " (measured over 1 of 30 days)",
+      "short": "1 of 30 d"
+    },
+    {
+      "name": "29.98 days reads the whole window",
+      "covered_from": "2026-09-29T12:28:48.000Z",
+      "window_days": 30,
+      "span": null,
+      "label": "",
+      "short": null
+    },
+    {
+      "name": "6.96 days reads a whole 7-day window",
+      "covered_from": "2026-10-22T12:57:36.000Z",
+      "window_days": 7,
+      "span": null,
+      "label": "",
+      "short": null
+    },
+    {
+      "name": "over the window",
+      "covered_from": "2026-09-28T12:00:00.000Z",
+      "window_days": 30,
+      "span": null,
+      "label": "",
+      "short": null
+    },
+    {
+      "name": "a day in a one-day window reads the whole window",
+      "covered_from": "2026-10-28T12:00:00.000Z",
+      "window_days": 1,
+      "span": null,
+      "label": "",
+      "short": null
+    },
+    {
+      "name": "no start: the whole window",
+      "covered_from": null,
+      "window_days": 30,
+      "span": null,
+      "label": "",
+      "short": null
+    }
+  ]
+}

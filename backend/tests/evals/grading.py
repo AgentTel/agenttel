@@ -13,7 +13,7 @@ import re
 
 from agenttel_server.agents.error_budget.handlers import DEPLOY_ADVICE
 from agenttel_server.platform.llm.base import get_provider
-from agenttel_server.platform.slo.windows import format_budget_left
+from agenttel_server.platform.slo.windows import format_budget_left, measured_over
 
 logger = logging.getLogger(__name__)
 
@@ -153,16 +153,20 @@ def _plain(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def _opening(service: str, left: str, zone: str, *, frozen: bool, lifts: bool) -> tuple[str, str | None]:
+def _opening(
+    service: str, left: str, zone: str, *, frozen: bool, lifts: bool, span: str | None = None,
+) -> tuple[str, str | None]:
     """What the reasoning for ``service`` opens with, as its notices word it (agents/error_budget/handlers.py),
-    and the deploy advice in it: its budget ``left`` as the screens show it, then the agent page's advice for
+    and the deploy advice in it: its budget ``left`` as the screens show it, with the span it covers when that's
+    less than its SLO's window (``span``, " (measured over 2 of 30 days)"), then the agent page's advice for
     the zone the budgets decided, a frozen service's being to hold deploys. One whose freeze the budgets lift
-    is back to its budget, with the advice of the zone it's back in, and back in green none, as a warning
-    there ends with its budget alone."""
+    is back to its budget, with the advice of the zone it's back in, back in green "safe to deploy", as every
+    reason ends with its zone's advice."""
+    measured = measured_over(span)
     if lifts:
-        budget, advice = f"{service}'s budget is back to {left} left", DEPLOY_ADVICE.get(zone)
+        budget, advice = f"{service}'s budget is back to {left} left{measured}", DEPLOY_ADVICE.get(zone)
     else:
-        budget, advice = f"{service}'s budget is down to {left} left", DEPLOY_ADVICE.get("red" if frozen else zone)
+        budget, advice = f"{service}'s budget is down to {left} left{measured}", DEPLOY_ADVICE.get("red" if frozen else zone)
     return (f"{budget}: {advice}." if advice else f"{budget}."), advice
 
 
@@ -222,10 +226,12 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
     (``_carries_words``: a lift it asks a person about, a warning about a deploy).
 
     The reasoning opens as the service's notices do (``_opening``): it names the service, gives the budget
-    left exactly as the screens show it (``format_budget_left``: "4.2%", "0%" once spent) and the deploy
+    left exactly as the screens show it (``format_budget_left``: "4.2%", "0%" once spent), with the span it
+    covers when its tightest SLO's history is shorter than its window (the assessment's ``budget_span``:
+    "5.0% left (measured over 2 of 30 days)", as each scenario seeds two or three days of spans), and the deploy
     advice of the zone the budgets decided (``DEPLOY_ADVICE``), "hold deploys" for a service frozen
     (``seed.deploy_freezes``). One whose freeze the budgets lift is "back to" its budget, with the advice of
-    the zone it's back in, and none back in green. Case and a curly apostrophe aside, it opens with exactly
+    the zone it's back in, "safe to deploy" back in green. Case and a curly apostrophe aside, it opens with exactly
     those words. And no word of the answer a person reads (``_read_by_a_person``) names a zone by its
     colour, as a whole word, the services' own names aside ("orders-red-api"). An answer that didn't parse
     fails here, as it does at the eval's guard.
@@ -272,7 +278,10 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
             f"[{sid}] The reasoning doesn't give {service}'s budget left as the screens do, {left}: {words.reasoning!r}"
         )
         lifts = bool(want["can_lift_freeze"])
-        opening, advice = _opening(service, left, want["zone"], frozen=service in frozen, lifts=lifts)
+        span = assessment.get("budget_span")
+        opening, advice = _opening(
+            service, left, want["zone"], frozen=service in frozen, lifts=lifts, span=span if isinstance(span, str) else None,
+        )
         if advice:
             assert advice in reasoning.lower(), f"[{sid}] The reasoning doesn't give {service}'s deploy advice, {advice!r}: {words.reasoning!r}"
         if lifts:

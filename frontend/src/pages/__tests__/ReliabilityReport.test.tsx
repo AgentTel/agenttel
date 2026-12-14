@@ -308,6 +308,29 @@ describe('Reliability report', () => {
     expect(row.getByText('no requests in the window')).toBeInTheDocument();
   });
 
+  // Every budget cell gives its span when that's shorter than the window, in short units, with the SLO page's explanation on it
+  it.each([
+    ['1.1 of 30 days', 26.4, 'measured over 1.1 of 30 d'],
+    ['18 hours of 30 days', 18.2, 'measured over 18 h of 30 d'],
+    ['the whole window', null, null],
+  ])('says what each budget left now covers: %s', async (_, hours, span) => {
+    const coveredFrom = hours === null ? null : new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+    getReport.mockResolvedValue(report({ slos: [reportSlo({ slo_id: 'pay', status_now: 'at_risk', budget_covered_from: coveredFrom })] }));
+    render(<ReliabilityReport />);
+    const row = (await screen.findByRole('table', { name: 'SLO results' })).querySelectorAll('tbody tr')[0] as HTMLElement;
+    expect(within(row).getByText('14.2%')).toBeInTheDocument();
+    if (span === null) {
+      expect(within(row).getByText('of 30 d · at risk')).toBeInTheDocument();
+      expect(row).not.toHaveTextContent('measured over');
+    } else {
+      const text = within(row).getByText(span);
+      expect(text).toHaveClass('cursor-help', 'border-dotted');
+      expect(text).not.toHaveAttribute('tabindex'); // not a Tab stop: the row keeps the ones it had
+      expect(text).toHaveAttribute('title', expect.stringMatching(/^The telemetry store holds .+ of history for this SLO\. Older requests aren't counted\.$/));
+      expect(row).toHaveTextContent(new RegExp(`${span.replace('.', '\\.')}\\. .* · at risk`)); // the span, then its screen-reader text, then the status
+    }
+  });
+
   it('says an SLO whose operation stopped serving served no requests, over the range and in its budget cell', async () => {
     // Its outgoing calls go on, so "no requests" would be wrong beside its charts
     getReport.mockResolvedValue(report({ slos: [reportSlo({

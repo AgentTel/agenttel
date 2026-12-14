@@ -14,41 +14,56 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.platform.notifications import inbox_severity
-from agenttel_server.platform.slo.windows import burn_or_none, format_budget_left, format_burn
+from agenttel_server.platform.slo.windows import (
+    burn_or_none,
+    format_budget_left,
+    format_burn,
+    measured_over,
+)
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
 
 # The agent's notices, in the bell: the title says what happened and where, the line under it how low
 # the budget is and what that means for deploys. {left} is the budget left as the screens show it,
-# {burn} the last hour's burn, {lift} the line the freeze lifts over by itself, as the agent's page
-# shows it. Each body is also its action's line in the activity on Home and on the service page.
+# {measured} the span it covers when that's less than its SLO's window, " (measured over 1.1 of 30 days)",
+# else nothing (budget_measured), {burn} the last hour's burn, {lift} the line the freeze lifts over by
+# itself, as the agent's page shows it. Each body is also its action's line in the activity on Home and
+# on the service page.
 #
 # A freeze's or a lift's body is the budget it was decided on, then what that means for deploys. The agent's
 # own freeze or lift that didn't happen (only recorded, refused by its policy, or run on a service already
-# frozen, or no longer frozen) reads the first sentence alone (freeze_budget, lift_budget).
+# frozen, or no longer frozen) reads the first sentence alone (freeze_budget, lift_budget). A lift's notice ends with
+# the advice of the zone it's back in, as its reason does: "Its budget is back to 90.0% left (measured over 1.1 of 30
+# days): safe to deploy."; one on no budget read, as for an override, says deploys can go ahead.
 FREEZE_TITLE = "Deployment freeze recorded on {service}"
-FREEZE_BURNING = "Its budget is down to {left} left, burning at {burn} over the last hour."
+FREEZE_BURNING = "Its budget is down to {left} left{measured}, burning at {burn} over the last hour."
 # The last hour had requests, and none of them spent any budget.
-FREEZE_NONE_SPENT = "Its budget is down to {left} left, with none of it spent in the last hour."
-FREEZE_NO_REQUESTS = "Its budget is down to {left} left, with no requests in the last hour."
+FREEZE_NONE_SPENT = "Its budget is down to {left} left{measured}, with none of it spent in the last hour."
+FREEZE_NO_REQUESTS = "Its budget is down to {left} left{measured}, with no requests in the last hour."
 FREEZE_HOLDS = "No deploys until it's back above {lift}."
 # Asked for through a tool, which reads no budget: whoever asked gave a reason.
 FREEZE_BODY_ASKED = "Reason given: {reason}"
 LIFT_TITLE = "Deployment freeze lifted on {service}"
-LIFT_BUDGET = "Its budget is back to {left} left."
+LIFT_BUDGET = "Its budget is back to {left} left{measured}."
+LIFT_ADVICE = "Its budget is back to {left} left{measured}: {advice}."
 LIFT_GO_AHEAD = "Deploys can go ahead."
 WARNING_TITLE = "Budget warning on {service}"
-WARNING_BUDGET = "Its budget is down to {left} left"
-# The agent page's deploy advice (deployAdvice.ts), by the zone read from the service's own thresholds: with
-# care from the green line down to the yellow, fixes only from the yellow down to the orange, and hold under
-# the orange line. A frozen service reads as red there, whatever its budget. Green gets none: "safe to deploy"
-# beside a deploy to roll back reads wrong.
-DEPLOY_ADVICE = {"yellow": "deploy with care", "orange": "deploy fixes only", "red": "hold deploys"}
-# What an LLM's reasoning for a service opens with, the "Why" a person reads on a freeze or a lift they approve:
-# its notices' words, naming the service (WARNING_BUDGET and a freeze's, or LIFT_BUDGET), never a zone's colour.
-REASONING_DOWN = "{service}'s budget is down to {left} left"
-REASONING_BACK = "{service}'s budget is back to {left} left"
+WARNING_BUDGET = "Its budget is down to {left} left{measured}"
+# The agent page's deploy advice (deployAdvice.ts), by the zone read from the service's own thresholds: safe to
+# deploy above the green line, with care from there down to the yellow, fixes only from the yellow down to the
+# orange, and hold under the orange line. A frozen service reads as red there, whatever its budget. Every freeze,
+# lift and warning reason ends with its zone's advice; green's is "safe to deploy", from the green deploy headline.
+# A warning about a deploy in green gives none (deploy_advice): "safe to deploy" beside "Consider rolling back"
+# contradicts itself.
+DEPLOY_ADVICE = {
+    "green": "safe to deploy", "yellow": "deploy with care", "orange": "deploy fixes only", "red": "hold deploys",
+}
+# What the reasoning for a service opens with, an LLM's or with none the agent's own, the "Why" a person reads on a
+# freeze or a lift they approve: its notices' words, naming the service (WARNING_BUDGET and a freeze's, or
+# LIFT_BUDGET), never a zone's colour.
+REASONING_DOWN = "{service}'s budget is down to {left} left{measured}"
+REASONING_BACK = "{service}'s budget is back to {left} left{measured}"
 
 
 def _recommended(params: dict[str, object], zone: str) -> str:
@@ -63,18 +78,29 @@ def _recommended(params: dict[str, object], zone: str) -> str:
     return text if not text or text.endswith((".", "?", "!")) else f"{text}."
 
 
+def budget_measured(params: Mapping[str, object]) -> str:
+    """What a decision's budget left is followed by: " (measured over 1.1 of 30 days)" while the budget it was
+    decided on covers less than its SLO's window (``budget_span``: ServiceBudget.budget_span, its tightest
+    SLO's), else nothing, as for one decided before decisions carried it."""
+    span = params.get("budget_span")
+    return measured_over(span if isinstance(span, str) else None)
+
+
 def freeze_budget(params: Mapping[str, object]) -> str | None:
     """The budget a freeze was decided on, its notice's first sentence: "Its budget is down to 4.2% left,
-    burning at 3.1× over the last hour." None for one asked for through a tool, which read no budget."""
+    burning at 3.1× over the last hour.", "Its budget is down to 4.2% left (measured over 1.1 of 30 days),
+    burning at 3.1× over the last hour." on a day of history. None for one asked for through a tool, which
+    read no budget."""
     if "budget_remaining" not in params:
         return None
     left = format_budget_left(float(params["budget_remaining"]))  # type: ignore[arg-type]
+    measured = budget_measured(params)
     burn = burn_or_none(params.get("burn_rate"))
     if burn is None:
-        return FREEZE_NO_REQUESTS.format(left=left)
+        return FREEZE_NO_REQUESTS.format(left=left, measured=measured)
     if burn == 0:
-        return FREEZE_NONE_SPENT.format(left=left)
-    return FREEZE_BURNING.format(left=left, burn=format_burn(burn))
+        return FREEZE_NONE_SPENT.format(left=left, measured=measured)
+    return FREEZE_BURNING.format(left=left, measured=measured, burn=format_burn(burn))
 
 
 def freeze_notice(params: dict[str, object], description: str, lift: str) -> tuple[str, str]:
@@ -91,38 +117,73 @@ def lift_budget(params: Mapping[str, object]) -> str | None:
     None when none was read, as for an override."""
     if params.get("budget_remaining") is None:
         return None
-    return LIFT_BUDGET.format(left=format_budget_left(float(params["budget_remaining"])))  # type: ignore[arg-type]
+    return LIFT_BUDGET.format(
+        left=format_budget_left(float(params["budget_remaining"])), measured=budget_measured(params),  # type: ignore[arg-type]
+    )
 
 
 def lift_notice(params: dict[str, object]) -> tuple[str, str]:
-    """A lift's title and body: the budget it lifted on, unless none was read, as for an override."""
+    """A lift's title and body: the budget it lifted on, with the span it covers, and the advice of the zone it's
+    back in ("Its budget is back to 90.0% left (measured over 1.1 of 30 days): safe to deploy."). With no budget
+    read, as for an override, deploys can go ahead; with no zone, as for one decided before lifts carried it, the
+    budget and then that."""
     title = LIFT_TITLE.format(service=params.get("service", ""))
     budget = lift_budget(params)
-    return title, f"{budget} {LIFT_GO_AHEAD}" if budget is not None else LIFT_GO_AHEAD
+    if budget is None:
+        return title, LIFT_GO_AHEAD
+    advice = DEPLOY_ADVICE.get(str(params.get("zone", "")))
+    if advice is None:
+        return title, f"{budget} {LIFT_GO_AHEAD}"
+    return title, LIFT_ADVICE.format(
+        left=format_budget_left(float(params["budget_remaining"])), measured=budget_measured(params), advice=advice,  # type: ignore[arg-type]
+    )
+
+
+def deploy_advice(zone: str, *, frozen: bool, deploy_warning: bool = False) -> str | None:
+    """The deploy advice a freeze, lift or warning reason or notice gives: its zone's, a frozen service's being to
+    hold deploys. A warning about a deploy in green (``deploy_warning``) gives none: "safe to deploy" beside
+    "Consider rolling back" contradicts itself."""
+    if frozen:
+        return DEPLOY_ADVICE["red"]
+    if deploy_warning and zone == "green":
+        return None
+    return DEPLOY_ADVICE.get(zone)
 
 
 def warning_notice(params: dict[str, object], frozen: bool) -> tuple[str, str]:
     """A budget warning's title and body: the deploy advice of its zone, as the agent's page gives it, a
-    frozen service's being to hold deploys, then any recommendation."""
+    frozen service's being to hold deploys, then any recommendation. One about a deploy in green gives no advice
+    ("Its budget is down to 80.0% left. Consider rolling back checkout v1.2.3.")."""
     zone = str(params.get("zone", "yellow"))
-    budget = WARNING_BUDGET.format(left=format_budget_left(float(params.get("budget_remaining", 0))))  # type: ignore[arg-type]
-    advice = DEPLOY_ADVICE.get("red" if frozen else zone)
+    budget = WARNING_BUDGET.format(
+        left=format_budget_left(float(params.get("budget_remaining", 0))), measured=budget_measured(params),  # type: ignore[arg-type]
+    )
+    advice = deploy_advice(zone, frozen=frozen, deploy_warning="deploy_correlation" in params)
     body = f"{budget}: {advice}." if advice else f"{budget}."
     recommended = _recommended(params, zone)
     return WARNING_TITLE.format(service=params.get("service", "")), f"{body} {recommended}" if recommended else body
 
 
-def reasoning_opening(service: str, budget_remaining: float, zone: str, *, frozen: bool, lifts: bool) -> str:
-    """What an LLM's reasoning for a service opens with, as its notices word it: its budget, then the deploy
-    advice of its zone, a frozen service's being to hold deploys ("checkout's budget is down to 4.2% left: hold
-    deploys."). ``lifts``: its budgets lift its freeze (can_lift_freeze), so its budget is back, with the advice
-    of the zone it's back in ("checkout's budget is back to 35.0% left: deploy with care."), and back in green
-    none, as a warning there ends with its budget ("checkout's budget is back to 62.0% left."). One in green
-    and not frozen, shown only when every service is green and the LLM is asked about a forecast or a
-    correlation, has its budget alone too, as a deploy warning there does ("checkout's budget is down to
-    90.0% left.")."""
-    budget = (REASONING_BACK if lifts else REASONING_DOWN).format(service=service, left=format_budget_left(budget_remaining))
-    advice = DEPLOY_ADVICE.get("red" if frozen and not lifts else zone)
+def reasoning_opening(
+    service: str, budget_remaining: float, zone: str, *, frozen: bool, lifts: bool, span: str | None = None,
+    deploy_warning: bool = False,
+) -> str:
+    """What the reasoning for a service opens with, an LLM's or the agent's own, as its notices word it: its
+    budget, then the deploy advice of its zone, a frozen service's being to hold deploys ("checkout's budget is
+    down to 4.2% left: hold deploys."). ``lifts``: its budgets lift its freeze (can_lift_freeze), so its budget is back, with the advice
+    of the zone it's back in ("checkout's budget is back to 35.0% left: deploy with care."), back in green
+    green's ("checkout's budget is back to 90.0% left: safe to deploy."). One in green and not frozen, shown
+    only when every service is green and the LLM is asked about a forecast or a correlation, ends with green's
+    advice too ("checkout's budget is down to 90.0% left: safe to deploy."), unless a deploy looks like the cause
+    of its burn.
+    ``span``: how much of its window the budget covers when that's less (ServiceBudget.budget_span),
+    said as its notices say it ("checkout's budget is down to 4.2% left (measured over 1.1 of 30 days): hold
+    deploys."). ``deploy_warning``: a deploy looks like the cause of its burn, so in green it gives no advice
+    ("checkout's budget is down to 80.0% left (measured over 1.1 of 30 days).")."""
+    budget = (REASONING_BACK if lifts else REASONING_DOWN).format(
+        service=service, left=format_budget_left(budget_remaining), measured=measured_over(span),
+    )
+    advice = DEPLOY_ADVICE.get(zone) if lifts else deploy_advice(zone, frozen=frozen, deploy_warning=deploy_warning)
     return f"{budget}: {advice}." if advice else f"{budget}."
 
 

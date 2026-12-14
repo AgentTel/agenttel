@@ -519,6 +519,31 @@ describe('Service page', () => {
     expect(within(cart).getByText('No SLO')).toBeInTheDocument()
   })
 
+  // Every budget cell gives its span when that's shorter than the window, in short units, with the SLO page's explanation on it
+  it.each([
+    ['operations', '1.1 of 30 days', 'checkout operations', 26.4, 'measured over 1.1 of 30 d'],
+    ['operations', '18 hours of 30 days', 'checkout operations', 18.2, 'measured over 18 h of 30 d'],
+    ['operations', 'the whole window', 'checkout operations', null, null],
+    ['slos', '1.1 of 30 days', 'checkout SLOs', 26.4, 'measured over 1.1 of 30 d'],
+    ['slos', 'the whole window', 'checkout SLOs', null, null],
+  ])("says what each budget covers on the %s tab: %s", (tab, _, name, hours, span) => {
+    const coveredFrom = hours === null ? null : new Date(NOW - hours * H).toISOString()
+    slosResult = { ...slosResult, data: [{ ...SLOS[0]!, budget_covered_from: coveredFrom }, SLOS[1]!] }
+    renderAt(`/services/checkout?tab=${tab}`)
+    const payments = within(screen.getByRole('table', { name })).getAllByText(/POST \/payments/)[0]!.closest('tr')!
+    expect(within(payments).getByText('14.2%')).toBeInTheDocument()
+    if (span === null) {
+      expect(within(payments).getByText('of 30 d · at risk')).toBeInTheDocument()
+      expect(payments).not.toHaveTextContent('measured over')
+    } else {
+      const text = within(payments).getByText(span)
+      expect(text).toHaveClass('cursor-help', 'border-dotted')
+      expect(text).not.toHaveAttribute('tabindex') // not a Tab stop: the row keeps the ones it had
+      expect(text).toHaveAttribute('title', expect.stringMatching(/^The telemetry store holds .+ of history for this SLO\. Older requests aren't counted\.$/))
+      expect(payments).toHaveTextContent(new RegExp(`${span.replace('.', '\\.')}\\. .* · at risk`)) // the span, then its screen-reader text, then the status
+    }
+  })
+
   it('shows only this service\'s SLOs, with the same rows as the SLO list', async () => {
     renderAt('/services/checkout?tab=slos')
     const table = screen.getByRole('table', { name: 'checkout SLOs' })

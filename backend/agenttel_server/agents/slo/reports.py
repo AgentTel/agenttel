@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.data.storage import storage
-from agenttel_server.platform.slo.windows import burn_or_none
+from agenttel_server.platform.slo.windows import burn_or_none, measured_over_field
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +101,8 @@ async def generate_compliance_report(
             "operation": b.get("operation", ""),
             "burn_rate": burn_or_none(b.get("burn_rate")),
             "budget_remaining": float(b.get("budget_remaining", 0)),
+            # The span that budget covers, when it's less than the SLO's window (left out over the whole)
+            **measured_over_field(b["budget_span"] if isinstance(b.get("budget_span"), str) else None),
         }
         for b in top_risks
     ]

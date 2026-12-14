@@ -620,7 +620,16 @@ function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailIn
           const slo = worstSlo(row.original.slos)
           if (!slo) return <span className="text-text-3">—</span>
           const status = statusOf(slo)
-          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} noDataText={noDataText(slo)} />
+          return (
+            <BudgetCell
+              status={status}
+              remaining={status === 'no_data' ? null : slo.budget_remaining}
+              windowDays={slo.window_days}
+              noDataText={noDataText(slo)}
+              coveredFrom={slo.budget_covered_from}
+              spanInTabOrder={false}
+            />
+          )
         },
       },
       { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorFn: o => o.throughput_rpm / 60, sortDescFirst: true, cell: ({ getValue }) => formatRate(getValue() as number) },

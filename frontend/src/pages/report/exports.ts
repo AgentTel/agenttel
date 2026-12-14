@@ -4,8 +4,8 @@
  * cell is escaped: Markdown can't be broken out of, and a spreadsheet won't run a
  * cell as a formula.
  */
-import type { ReportResponse, ReportService } from '@/api/client'
-import { formatBudgetLeft, formatMs, formatPercent, formatRate } from '@/lib/format'
+import type { ReportResponse, ReportService, ReportSlo } from '@/api/client'
+import { formatBudgetLeft, formatMs, formatPercent, formatRate, measuredOver } from '@/lib/format'
 import { STATUS_LABEL } from '@/ui/status'
 import {
   coverageText,
@@ -46,6 +46,16 @@ export function reportLink(origin: string, report: Pick<ReportResponse, 'from' |
 /** Text that reads as itself in Markdown, wherever it sits (a table cell included). */
 export function mdEscape(text: string): string {
   return text.replace(/[\\`*_[\]{}()<>#+!|~]/g, ch => `\\${ch}`).replace(/\r?\n/g, ' ')
+}
+
+/**
+ * What follows a row's budget left now, as its cell gives it: " (measured over 1.1 of 30 days)" while that budget
+ * covers less than the SLO's window; nothing over the whole window, with no data, or while it warms up, where the
+ * cell gives its hours instead.
+ */
+function budgetMeasured(s: ReportSlo): string {
+  if (s.budget_left_now == null || s.status_now === 'no_data' || s.status_now === 'warming_up') return ''
+  return measuredOver(s.budget_covered_from, s.window_days)
 }
 
 const RESULT_WORD = { met: 'Met', missed: 'Missed', warming_up: 'Not counted: warming up', no_data: 'Not counted: no data' } as const
@@ -94,7 +104,7 @@ export function reportMarkdown(
         sloName(s),
         [sloKind(s), removedText(s)].filter(Boolean).join(' · '),
         [RESULT_WORD[s.result], resultOverRange(s, report.to), note].filter(Boolean).join(' · '),
-        s.removed_at ? '—' : unmeasured ?? formatBudgetLeft(s.budget_left_now),
+        s.removed_at ? '—' : unmeasured ?? `${formatBudgetLeft(s.budget_left_now)}${budgetMeasured(s)}`,
         s.status_now ? unmeasured ?? STATUS_LABEL[s.status_now] : '—',
       ]))
     }

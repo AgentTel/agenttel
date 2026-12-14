@@ -452,6 +452,30 @@ export interface CoverageLine {
   explanation: string
 }
 
+/** A budget cell's short units: "18 h of 30 d", "15 min of 7 d". */
+const SHORT_UNIT: Record<string, string> = { minute: 'min', minutes: 'min', hour: 'h', hours: 'h' }
+
+/**
+ * How much history there is and the share of the window it is, in words and in a budget cell's short units,
+ * or null when it covers the whole window.
+ */
+function coverage(coveredFromIso: string | null | undefined, windowDays: number, now: Date) {
+  if (!coveredFromIso) return null
+  const from = new Date(coveredFromIso).getTime()
+  if (Number.isNaN(from)) return null
+  const { amount, unit, days } = historyAmount(Math.max(0, now.getTime() - from))
+  // As rounded for reading, it covers the whole window: nothing to say
+  if (days >= windowDays) return null
+  const of = `of ${windowDays} ${windowDays === 1 ? 'day' : 'days'}`
+  // "4.5 of 30 days" shares the unit; "18 hours of 30 days" needs its own
+  return {
+    amount,
+    unit,
+    share: days > 0 ? `${amount} ${of}` : `${amount} ${unit} ${of}`,
+    short: days > 0 ? `${amount} of ${windowDays} d` : `${amount} ${SHORT_UNIT[unit]} of ${windowDays} d`,
+  }
+}
+
 /**
  * The coverage line for a budget measured over less than its window, because
  * the telemetry store's history starts inside it (`covered_from`). Null when
@@ -462,19 +486,52 @@ export function formatCoverage(
   windowDays: number,
   now: Date = new Date(),
 ): CoverageLine | null {
-  if (!coveredFromIso) return null
-  const from = new Date(coveredFromIso).getTime()
-  if (Number.isNaN(from)) return null
-  const { amount, unit, days } = historyAmount(Math.max(0, now.getTime() - from))
-  // As rounded for reading, it covers the whole window: no line
-  if (days >= windowDays) return null
-  const of = `of ${windowDays} ${windowDays === 1 ? 'day' : 'days'}`
-  // "4.5 of 30 days" shares the unit; "18 hours of 30 days" needs its own
-  const share = days > 0 ? `${amount} ${of}` : `${amount} ${unit} ${of}`
+  const covered = coverage(coveredFromIso, windowDays, now)
+  if (!covered) return null
+  const { amount, unit, share } = covered
   return {
     text: `Measured over the last ${share}`,
     explanation: `The telemetry store holds ${amount} ${unit} of history for this SLO. Older requests aren't counted.`,
   }
+}
+
+/**
+ * How much of its window a budget covers, as the coverage line says it: "1.1 of 30 days",
+ * "18 hours of 30 days". Null when it covers the whole window, or has no valid start. The
+ * agents' messages say it the same way (backend platform/slo/windows.py, coverage_span);
+ * both read the same cases (`__tests__/coverage-span-cases.json`).
+ */
+export function coverageSpan(
+  coveredFromIso: string | null | undefined,
+  windowDays: number,
+  now: Date = new Date(),
+): string | null {
+  return coverage(coveredFromIso, windowDays, now)?.share ?? null
+}
+
+/**
+ * That span in a budget cell's short units: "1.1 of 30 d", "18 h of 30 d", "15 min of 7 d". Null when it
+ * covers the whole window, or has no valid start. Its cases are in the same table as `coverageSpan`'s.
+ */
+export function coverageSpanShort(
+  coveredFromIso: string | null | undefined,
+  windowDays: number,
+  now: Date = new Date(),
+): string | null {
+  return coverage(coveredFromIso, windowDays, now)?.short ?? null
+}
+
+/**
+ * What follows "{left} left" when that budget covers less than its SLO's window:
+ * " (measured over 1.1 of 30 days)", as the agents' messages have it; '' over the whole window.
+ */
+export function measuredOver(
+  coveredFromIso: string | null | undefined,
+  windowDays: number,
+  now: Date = new Date(),
+): string {
+  const span = coverageSpan(coveredFromIso, windowDays, now)
+  return span ? ` (measured over ${span})` : ''
 }
 
 /** A server's sentence as written, ending in a stop: it may come with one or without. */

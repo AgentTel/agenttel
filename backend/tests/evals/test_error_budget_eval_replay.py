@@ -76,7 +76,10 @@ MODES = {
 }
 
 # The words the agent gives a service's reasoning to open with (handlers.reasoning_opening).
-_OPENING = re.compile(r"(?P<service>.+)'s budget is (?P<verb>down|back) to (?P<left>\S+) left(?:: (?P<advice>[^.]+))?\.")
+_OPENING = re.compile(
+    r"(?P<service>.+)'s budget is (?P<verb>down|back) to (?P<left>\S+) left(?P<measured> \(measured over [^)]+\))?"
+    r"(?:: (?P<advice>[^.]+))?\."
+)
 
 
 class ScriptedModel(LLMProvider):
@@ -86,6 +89,7 @@ class ScriptedModel(LLMProvider):
 
     def __init__(self) -> None:
         self.mode = "agrees"
+        self.openings: list[str] = []  # the agent's, as it gave them
 
     async def complete(self, system_prompt, user_message, max_tokens=2048, temperature=0.3, json_mode=False):
         raise AssertionError("the Error Budget agent asks through analyze()")
@@ -116,9 +120,11 @@ class ScriptedModel(LLMProvider):
     def _opening(self, decided: dict, left: float) -> str:
         """What the reasoning opens with: the agent's ``opening`` for the service, with the part the mode
         gets wrong (``left``: the budget left, a fraction)."""
+        self.openings.append(decided["opening"])
         given = _OPENING.fullmatch(decided["opening"])
         assert given, f"not an opening the agent gives: {decided['opening']!r}"
         service, verb, figure, advice = given["service"], given["verb"], given["left"], given["advice"]
+        measured = given["measured"] or ""
         if self.mode == "names another service":
             service = "another-service"
         figure = {
@@ -130,7 +136,7 @@ class ScriptedModel(LLMProvider):
             advice = "deploy with care" if advice == "hold deploys" else "hold deploys"
         if self.mode == "tells a lift to hold deploys" and verb == "back":
             advice = "hold deploys"
-        opening = f"{service}'s budget is {verb} to {figure} left" + (f": {advice}." if advice else ".")
+        opening = f"{service}'s budget is {verb} to {figure} left{measured}" + (f": {advice}." if advice else ".")
         return f"{opening} It is in the {decided['zone']} zone." if self.mode == "names the zone's colour" else opening
 
 
@@ -210,6 +216,22 @@ async def test_the_budgets_decide_and_the_eval_grades_the_models_words(
             grade_budget_words(scenario, analysis, actions, budget_answers, fail_if_llm_failed.calls)
 
 
+# Each scenario seeds two or three days of spans, so each budget covers that much of its 30-day window, and
+# the opening the agent gives says so, as its notices do.
+@pytest.mark.parametrize(("scenario", "openings"), [
+    ("fast_burn_red", ["checkout-api's budget is down to 5.0% left (measured over 2 of 30 days): hold deploys."]),
+    ("lift_candidate", ["orders-api's budget is back to 35.0% left (measured over 3 of 30 days): deploy with care."]),
+], ids=["down", "back"])
+async def test_the_opening_says_what_the_budget_covers(
+    scenario, openings, scripted_model, fail_if_llm_failed, seed_budget_scenario, setup_storage,
+):
+    await seed_budget_scenario(next(s for s in SCENARIOS if s["id"] == scenario))
+
+    await run_budget_agent()
+
+    assert scripted_model.openings == openings
+
+
 # ---------------------------------------------------------------------------
 # The words check on answers built by hand
 # ---------------------------------------------------------------------------
@@ -269,10 +291,12 @@ def test_the_words_check_reads_the_budget_left_and_the_advice_as_the_notices_giv
 def _grade_one(
     service: str, zone: str, left: float, reasoning: str, *, frozen: bool = False, lifts: bool = False,
     recommendation: str = "", summary: str = "", reallocation: str = "", decided: list | None = None,
+    span: str | None = None,
 ) -> None:
     """``grade_budget_words`` on one service shown to the model, in ``zone`` with ``left`` of its budget
-    left, ``frozen`` and whether its budgets ``lifts`` its freeze, for an answer that agrees with the
-    budgets and gives these words, all kept, and what's ``decided`` for it."""
+    left over ``span`` of its window (None: all of it), ``frozen`` and whether its budgets ``lifts`` its
+    freeze, for an answer that agrees with the budgets and gives these words, all kept, and what's
+    ``decided`` for it."""
     needs_freeze = zone == "red" and not frozen
     scenario = {
         "id": "by hand",
@@ -293,6 +317,7 @@ def _grade_one(
     )
     analysis = {"service_assessments": [{
         "service": service, "min_budget_remaining": left, "reasoning": reasoning, "deployment_recommendation": recommendation,
+        **({"budget_span": span} if span else {}),
     }]}
     grade_budget_words(scenario, analysis, decided or [], [answer], 1)
 
@@ -302,6 +327,9 @@ _BACK = {"service": "orders-api", "zone": "yellow", "left": 0.35, "frozen": True
 _BACK_GREEN = {"service": "orders-api", "zone": "green", "left": 0.62, "frozen": True, "lifts": True}
 _OWN_NAME = {"service": "orders-red-api", "zone": "orange", "left": 0.2}
 _SPENT = {"service": "checkout-api", "zone": "red", "left": 0.0}
+# Measured over less than its window: the opening says so after the figure, as the notices do
+_SHORT = {"service": "checkout-api", "zone": "red", "left": 0.05, "span": "2 of 30 days"}
+_SHORT_BACK = {**_BACK, "span": "2.5 of 30 days"}
 
 
 @pytest.mark.parametrize(("case", "reasoning", "fails_with"), [
@@ -310,18 +338,27 @@ _SPENT = {"service": "checkout-api", "zone": "red", "left": 0.0}
     (_BACK, "orders-api's budget is back to 35.0% left: deploy with care.", None),
     (_BACK, "orders-api's budget is down to 35.0% left: deploy with care.", "doesn't say orders-api's budget is back to 35.0% left"),
     (_BACK, "orders-api's budget is back to 35.0% left: hold deploys.", "deploy advice, 'deploy with care'"),
-    (_BACK_GREEN, "orders-api's budget is back to 62.0% left. Its freeze can lift.", None),
-    (_BACK_GREEN, "orders-api's budget is back to 62.0% left: hold deploys.", "doesn't open as its notices do"),
-    (_BACK_GREEN, "orders-api's budget is back to 62.0% left: deploy with care.", "doesn't open as its notices do"),
+    (_BACK_GREEN, "orders-api's budget is back to 62.0% left: safe to deploy. Its freeze can lift.", None),
+    (_BACK_GREEN, "orders-api's budget is back to 62.0% left. Its freeze can lift.", "deploy advice, 'safe to deploy'"),
+    (_BACK_GREEN, "orders-api's budget is back to 62.0% left: hold deploys.", "deploy advice, 'safe to deploy'"),
+    (_BACK_GREEN, "orders-api's budget is back to 62.0% left: deploy with care.", "deploy advice, 'safe to deploy'"),
     (_OWN_NAME, "orders-red-api's budget is down to 20.0% left: deploy fixes only.", None),
     (_OWN_NAME, "orders-red-api's budget is down to 20.0% left: deploy fixes only. It's near the red line.", "by its colour, 'red'"),
     (_SPENT, "checkout-api's budget is down to 0% left: hold deploys.", None),
     (_SPENT, "checkout-api's budget is down to 0.0% left: hold deploys.", "budget left as the screens do, 0%"),
+    (_SHORT, "checkout-api's budget is down to 5.0% left (measured over 2 of 30 days): hold deploys.", None),
+    (_SHORT, "checkout-api's budget is down to 5.0% left: hold deploys.", "doesn't open as its notices do"),
+    (_SHORT, "checkout-api's budget is down to 5.0% left (measured over 3 of 30 days): hold deploys.", "doesn't open as its notices do"),
+    (_SHORT_BACK, "orders-api's budget is back to 35.0% left (measured over 2.5 of 30 days): deploy with care.", None),
+    (_SHORT_BACK, "orders-api's budget is back to 35.0% left: deploy with care.", "doesn't open as its notices do"),
 ], ids=[
     "frozen and staying frozen, holds deploys", "frozen and staying frozen, told its zone's advice",
     "a lift back in yellow", "a lift said to be down", "a lift told to hold deploys",
-    "a lift back in green, the budget alone", "a lift back in green, told to hold deploys", "a lift back in green, given advice",
+    "a lift back in green, safe to deploy", "a lift back in green, the budget alone", "a lift back in green, told to hold deploys",
+    "a lift back in green, given another zone's advice",
     "a colour in its own name", "a colour beside it", "spent, 0%", "spent, 0.0%",
+    "measured over part of its window", "without the span it covers", "another span",
+    "a lift measured over part of its window", "a lift without the span it covers",
 ])
 def test_the_words_check_on_each_way_the_reasoning_opens(case, reasoning, fails_with):
     if fails_with is None:
@@ -346,11 +383,16 @@ def test_the_words_check_passes_agreeing_words_the_agent_kept():
 
 def test_the_prompts_own_example_passes_the_words_check():
     """The answer the agent's prompt shows a model is one the eval passes: it states the freeze and
-    lift, and its reasoning opens with the words it's given, 15.0% left and the advice to deploy fixes only."""
-    assert "payment-service, whose `opening` in budget_decisions is \"payment-service's budget is down to 15.0% left" in BUDGET_ANALYSIS_PROMPT
+    lift, and its reasoning opens with the words it's given, 15.0% left over 1.1 of its 30 days, and the
+    advice to deploy fixes only."""
+    assert (
+        "payment-service, whose `opening` in budget_decisions is \"payment-service's budget is down to 15.0% left "
+        "(measured over 1.1 of 30 days): deploy fixes only.\""
+    ) in BUDGET_ANALYSIS_PROMPT
     example = ErrorBudgetServiceAssessment.model_validate_json(BUDGET_ANALYSIS_PROMPT.split("Expected assessment:", 1)[1].strip())
     _grade_one(
         example.service, "orange", 0.15, example.reasoning, recommendation=example.deployment_recommendation,
+        span="1.1 of 30 days",
     )
 
 
