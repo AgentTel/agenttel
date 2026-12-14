@@ -1164,15 +1164,74 @@ describe('Service page charts, a read that fails', () => {
     expect(retry('Errors')).toHaveFocus()
   })
 
-  it('a refresh that fails with the figures in keeps drawing them', async () => {
+  // A refresh that fails once a card has drawn its figures says so the way a failed first load does: the old line, its
+  // last segment dropping, would read as traffic falling off
+  it.each([
+    ['Requests', 'throughput_rpm'],
+    ['Errors', 'error_rate'],
+    ['Latency', 'latency_p99_ms'],
+    ['Latency', 'latency_p50_ms'],
+  ] as const)('%s, its %s read failing on a refresh after its figures came in: the failed state with Try again in place of the old line, kept through refreshes nobody asked for; the next read that succeeds brings the chart back', async (title, metric) => {
+    const { client } = renderAt()
+    await answer(all('in'))
+    for (const t of TITLES) expect(chart(t)).toBeInTheDocument()
+    await refresh(client)
+    // On its way: the figures stay until the read is done, no placeholder
+    expect(chart(title)).toBeInTheDocument()
+    expect(placeholder(title)).toBeNull()
+    await answer(all('in', { [metric]: 'fails' }))
+    expect(failed(title)).toBeInTheDocument()
+    expect(chart(title)).toBeNull()
+    expect(noData(title)).toBeNull()
+    expect(placeholder(title)).toBeNull()
+    const button = retry(title)
+    for (const t of TITLES.filter(t => t !== title)) {
+      expect(failed(t)).toBeNull()
+      expect(chart(t)).toBeInTheDocument()
+    }
+    await refresh(client)
+    expect(placeholder(title)).toBeNull()
+    expect(retry(title)).toBe(button)
+    await answer(all('in', { [metric]: 'fails' }))
+    expect(failed(title)).toBeInTheDocument()
+    expect(retry(title)).toBe(button)
+    // The store answers again: the next refresh brings the chart back, no reload
+    await refresh(client)
+    await answer(all('in'))
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toBeInTheDocument()
+  })
+
+  it('every read failing on a refresh after the figures came in: each card its own failed state, then each chart back with the next read that succeeds', async () => {
     const { client } = renderAt()
     await answer(all('in'))
     await refresh(client)
     await answer(all('fails'))
     for (const t of TITLES) {
+      expect(failed(t)).toBeInTheDocument()
+      expect(chart(t)).toBeNull()
+    }
+    await refresh(client)
+    await answer(all('in'))
+    for (const t of TITLES) {
       expect(failed(t)).toBeNull()
       expect(chart(t)).toBeInTheDocument()
     }
+  })
+
+  it.each(TITLES)('%s, Try again after a refresh failed with its figures in: its placeholder, holding focus, then its chart, with focus', async title => {
+    const user = userEvent.setup()
+    const { client } = renderAt()
+    await answer(all('in'))
+    await refresh(client)
+    await answer(all('fails'))
+    await user.click(retry(title))
+    await settle()
+    expect(placeholder(title)).not.toBeNull()
+    expect(placeholder(title)).toHaveFocus()
+    await answer(Object.fromEntries(READS[title].map(m => [m, 'in'])))
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toHaveFocus()
   })
 
   it('another range after a failure is a first load: each card shows its placeholder, then its figures', async () => {

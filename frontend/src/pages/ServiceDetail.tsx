@@ -495,8 +495,9 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
   const p99 = useRangeTimeseries(name, '', 'latency_p99_ms', range, resolution)
   const p50 = useRangeTimeseries(name, '', 'latency_p50_ms', range, resolution)
   // What each card shows of its reads, as on the SLO page (useChartRead): a failed read says so with Try again, never
-  // "No data in this range", and a refresh nobody asked for keeps that on screen until a read succeeds; the placeholder
-  // shows only on a first load (this range's) and on the person's own Try again. Each card on its own
+  // "No data in this range", a refresh that fails with the figures drawn as well as a first load, and a refresh nobody
+  // asked for keeps that on screen until a read succeeds; the placeholder shows only on a first load (this range's) and
+  // on the person's own Try again. Each card on its own
   const reads = {
     requests: useChartRead(rpm),
     errors: useChartRead(errors),

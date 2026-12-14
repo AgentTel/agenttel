@@ -695,12 +695,14 @@ describe('SLO page', () => {
     expect(gap?.[0]).toMatchObject({ name: 'No data', label: { show: true, position: 'insideTop' } })
   })
 
-  it('keeps a drawn chart when a refresh fails', () => {
+  it('says a chart could not load when a refresh fails with its figures drawn, as when there is nothing to draw', () => {
     seriesQuery = { error: new Error('API error: 503') }
     burnDownQuery = { error: new Error('API error: 503') }
     renderPage()
-    expect(screen.queryByText(/Couldn't load this chart/)).not.toBeInTheDocument()
-    expect(screen.getByRole('img', { name: /^Error budget left of / })).toBeInTheDocument()
+    // The burn-down, SLI, burn rate and errors charts: the failed state in place of the figures held
+    expect(screen.getAllByText(/Couldn't load this chart\. API error: 503/)).toHaveLength(4)
+    expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(4)
+    expect(screen.queryByRole('img', { name: /^Error budget left of / })).not.toBeInTheDocument()
   })
 
   it('says a chart could not load when there is nothing to draw', () => {

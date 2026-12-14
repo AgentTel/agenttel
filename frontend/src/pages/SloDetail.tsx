@@ -689,8 +689,8 @@ function ChartsSection({
     height: 190,
   }
   // What the four cards on this read show: a refresh nobody asked for keeps a failed state on screen, and the placeholder
-  // shows only on a first load and on the person's own Try again (useChartRead). A failed refresh with the last figures
-  // still held keeps drawing those
+  // shows only on a first load and on the person's own Try again (useChartRead). A refresh that fails with the last
+  // figures drawn shows the failed state in their place, as a first load that fails does
   const state = useChartRead(query)
 
   const slis = measured.flatMap(b => (b.sli == null ? [] : [b.sli]))

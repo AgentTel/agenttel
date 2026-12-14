@@ -44,43 +44,53 @@ export interface ChartRead {
 /**
  * The parts of a chart's read (a TanStack query's result) that decide what its card shows. errorUpdatedAt says which
  * failure the query last had: kept as a read on the same query starts again, never on another query's (another range).
+ * isFetching: a read on its way, figures held or not (isLoading where it isn't given).
  */
 export interface ChartQuery {
   data: unknown
   error: Error | null
   isLoading: boolean
+  isFetching?: boolean
   errorUpdatedAt?: number
   refetch: () => unknown
 }
 
 /**
- * What a chart's card shows of its read. A refresh nobody asked for (the page's 30 s refetch, a window-focus refetch,
- * any background read) keeps the failed state and Try again on screen, as they were, whatever it does: the placeholder
- * shows only on a first load and on the person's own Try again. So a card whose read keeps failing
- * doesn't blink to loading every 30 s, and nothing it held moves: if such a refresh fails again, nothing changes on
- * screen and focus stays where it is; if it succeeds, the chart takes Try again's place, and its focus, in place
- * (ChartCard). A read with no figures yet for the query in hand (the page's first, or another range's)
- * is a first load. A failed refresh with the last figures still held keeps drawing those.
+ * What a chart's card shows of its read. A read that fails shows the failed state, with Try again, whether it was the
+ * first load or a refresh of figures already drawn: a line that stopped coming in, its last segment dropping, would
+ * read as traffic falling off. A refresh nobody asked for (the page's 30 s refetch, a window-focus refetch, any
+ * background read) keeps the failed state and Try again on screen, as they were, whatever it does: the placeholder
+ * shows only on a first load and on the person's own Try again. So a card whose read keeps failing doesn't blink to
+ * loading every 30 s, and nothing it held moves: if such a refresh fails again, nothing changes on screen and focus
+ * stays where it is; if it succeeds, the chart takes Try again's place, and its focus, in place (ChartCard). A read
+ * with no figures yet for the query in hand (the page's first, or another range's) is a first load. A refresh with
+ * figures drawn keeps drawing them until it's done.
  */
 export function useChartRead(read: ChartQuery): ChartRead {
   // The person's own Try again, from its press until the read it asked for is done
   const [asked, setAsked] = useState(false)
   // The failed state on screen: its error, and which failure of the query that was
   const [failed, setFailed] = useState<{ error: Error; at: number | undefined } | null>(null)
-  const error = read.data !== undefined ? null : read.error
+  // TanStack keeps the error of a failed refresh beside the figures held, through the reads after it, until one succeeds
+  const error = read.error
+  const fetching = read.isFetching ?? read.isLoading
   // A failure not on screen yet: another one (errorUpdatedAt), or another message
   if (error != null && (failed == null || failed.at !== read.errorUpdatedAt || failed.error.message !== error.message)) {
     setFailed({ error, at: read.errorUpdatedAt })
   }
-  // Figures in: done with that failure, so a range read again later, that query's failure kept, loads as a first load
-  if (read.data !== undefined && failed != null) setFailed(null)
-  if (asked && !read.isLoading) setAsked(false)
-  // A read on its way again for the query whose failure is on screen, nobody having asked: keep that on screen
+  // Figures in from a read that succeeded: done with that failure, so a range read again later, that query's failure
+  // kept, loads as a first load
+  if (error == null && read.data !== undefined && failed != null) setFailed(null)
+  if (asked && !fetching) setAsked(false)
+  // A read on its way again for the query whose failure is on screen, with no figures, nobody having asked: keep that
+  // on screen (TanStack clears the error of a query with no figures as it reads again)
   const unasked = read.isLoading && error == null && !asked && failed != null && failed.at === read.errorUpdatedAt
+  // The person's own Try again on its way: the placeholder, whatever the query holds
+  const retrying = asked && fetching
   const { refetch } = read
   return {
-    loading: read.isLoading && !unasked,
-    error: error ?? (unasked ? failed.error : null),
+    loading: retrying || (read.isLoading && !unasked),
+    error: retrying ? null : (error ?? (unasked ? failed.error : null)),
     onRetry: () => {
       setAsked(true)
       void refetch()
