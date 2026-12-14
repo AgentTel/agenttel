@@ -64,7 +64,10 @@ export function serviceVerdict(
 ): string {
   const window = windowPhrase(rangeLabel)
   const status = service.status ?? 'no_data'
-  const traffic = `it served ${formatRequests(service.requests_per_second, service.requests)} with ${formatPercent(service.error_rate)} errors and a p99 of ${formatMs(service.p99_ms)}`
+  // Its traffic over the range, as a sentence; unknown, never "—", while the telemetry store can't answer (no rate)
+  const traffic = service.requests_per_second == null
+    ? `The telemetry store isn't answering, so its traffic over ${window} is unknown.`
+    : `Over ${window} it served ${formatRequests(service.requests_per_second, service.requests)} with ${formatPercent(service.error_rate)} errors and a p99 of ${formatMs(service.p99_ms)}.`
 
   const count = slos ? slos.length : sloCount(service)
 
@@ -77,14 +80,14 @@ export function serviceVerdict(
     const proposals = pendingProposals
       ? ` The SLO agent has ${pendingProposals} ${pendingProposals === 1 ? 'proposal' : 'proposals'} for it waiting in Decisions.`
       : ''
-    return `No SLO yet, so nothing here can be at risk. Over ${window} ${traffic}.${proposals}`
+    return `No SLO yet, so nothing here can be at risk. ${traffic}${proposals}`
   }
   if (!slos) {
     const counts = service.slo_counts ?? {}
     const parts = (['breached', 'at_risk', 'stale', 'warming_up', 'healthy', 'no_data'] as const)
       .filter(k => counts[k])
       .map(k => `${counts[k]} ${STATUS_LABEL[k].toLowerCase()}`)
-    return `Its ${count === 1 ? 'SLO' : `${count} SLOs`}: ${parts.join(' · ')}. Over ${window} ${traffic}.`
+    return `Its ${count === 1 ? 'SLO' : `${count} SLOs`}: ${parts.join(' · ')}. ${traffic}`
   }
 
   const worst = worstSlo(slos)!
@@ -97,9 +100,9 @@ export function serviceVerdict(
       return `${title} is at risk: ${formatBudgetLeft(worst.budget_remaining)} of its budget is left${runsOut}.`
     }
     case 'stale':
-      return `${title} couldn't be measured lately, so its figures are older ones and may not hold now. Over ${window} ${traffic}.`
+      return `${title} couldn't be measured lately, so its figures are older ones and may not hold now. ${traffic}`
     case 'warming_up':
-      return `${service.name}'s SLOs are warming up: they are measured, but raise no budget warnings until they have 24 hours of history. Over ${window} ${traffic}.`
+      return `${service.name}'s SLOs are warming up: they are measured, but raise no budget warnings until they have 24 hours of history. ${traffic}`
     case 'healthy':
       if (slos.length === 1) {
         return `Its one SLO is on target: ${title} has ${formatBudgetLeft(worst.budget_remaining)} of its budget left.`
@@ -107,14 +110,14 @@ export function serviceVerdict(
       {
         const onTarget = slos.filter(s => statusOf(s) === 'healthy').length
         const quiet = slos.filter(s => statusOf(s) !== 'healthy')
-        if (!quiet.length) return `All ${slos.length} of its SLOs are on target. Over ${window} ${traffic}.`
-        return `${onTarget} of its ${slos.length} SLOs ${onTarget === 1 ? 'is' : 'are'} on target; ${noRequests(quiet)}. Over ${window} ${traffic}.`
+        if (!quiet.length) return `All ${slos.length} of its SLOs are on target. ${traffic}`
+        return `${onTarget} of its ${slos.length} SLOs ${onTarget === 1 ? 'is' : 'are'} on target; ${noRequests(quiet)}. ${traffic}`
       }
     case 'no_data':
-      if (needsOperation(worst)) return `${title} needs an operation, so it isn't measured. Over ${window} ${traffic}.`
+      if (needsOperation(worst)) return `${title} needs an operation, so it isn't measured. ${traffic}`
       return anyStoppedServing(slos)
-        ? `Its SLOs are on operations that served no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
-        : `Its SLOs saw no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
+        ? `Its SLOs are on operations that served no requests in their windows, so they can't alert. ${traffic}`
+        : `Its SLOs saw no requests in their windows, so they can't alert. ${traffic}`
   }
 }
 
