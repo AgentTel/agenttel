@@ -131,6 +131,15 @@ describe('ServiceMap', () => {
     expect(within(panel).queryByText('8.6/h')).not.toBeInTheDocument()
   })
 
+  it("gives an edge's calls as a count when too few to be a rate", () => {
+    const one = edge('checkout', 'billing-api', { requests_per_second: 1 / 600, requests: 1, error_rate: 1 })
+    expect(edgeText(one)[1]).toBe('1 request · 100.00% errors')
+    expect(edgeListText(one)).toBe('1 request · 100.00%')
+    const busy = edge('storefront', 'checkout', { requests_per_second: 3.1, requests: 1860 })
+    expect(edgeText(busy)[1]).toBe('3.1/s · 0.20% errors')
+    expect(edgeListText(edge('storefront', 'checkout'))).toBe('3.1/s · 0.20%')  // no count: the rate
+  })
+
   it('is one tab stop: arrows move between nodes, Enter moves into the panel, Escape comes back', async () => {
     render(<Harness />)
     const nodes = NODES.map(n => screen.getByRole('button', { name: new RegExp(`^${n.id},`) }))

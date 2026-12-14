@@ -2837,6 +2837,8 @@ export interface TopologyEdge {
   source: string
   target: string
   requests_per_second: number
+  /** How many calls the measured window held; null when traces haven't shown the edge lately. */
+  requests?: number | null
   error_rate: number
   p99_latency_ms: number
   p50_latency_ms: number

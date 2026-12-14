@@ -841,7 +841,7 @@ function DependenciesTab({ name }: { name: string }) {
     return [
       { id: 'other', header: 'Service', accessorKey: 'other', meta: { primary: true }, cell: ({ getValue }) => <b className="font-medium">{getValue() as string}</b> },
       { id: 'kind', header: 'Kind', accessorFn: r => KIND_LABEL[r.kind as keyof typeof KIND_LABEL] ?? r.kind, cell: ({ getValue }) => <span className="text-text-2">{getValue() as string}</span> },
-      { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorKey: 'requests_per_second', cell: ({ row }) => measured(row.original, formatRate(row.original.requests_per_second)) },
+      { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorKey: 'requests_per_second', cell: ({ row }) => measured(row.original, formatRequests(row.original.requests_per_second, row.original.requests)) },
       { id: 'errors', header: 'Errors', meta: { align: 'right' }, accessorKey: 'error_rate', cell: ({ row }) => measured(row.original, formatPercent(row.original.error_rate)) },
       { id: 'p50', header: 'P50', meta: { align: 'right' }, accessorKey: 'p50_latency_ms', cell: ({ row }) => measured(row.original, formatMs(row.original.p50_latency_ms)) },
       { id: 'p99', header: 'P99', meta: { align: 'right' }, accessorKey: 'p99_latency_ms', cell: ({ row }) => measured(row.original, formatMs(row.original.p99_latency_ms)) },

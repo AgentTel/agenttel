@@ -74,6 +74,8 @@ class TopologyEdgeResponse(BaseModel):
     source: str
     target: str
     requests_per_second: float = 0.0
+    # How many calls the measured window held; null when traces haven't shown the edge lately
+    requests: float | None = None
     error_rate: float = 0.0
     p99_latency_ms: float = 0.0
     p50_latency_ms: float = 0.0
@@ -149,6 +151,7 @@ def _edge_values(dep: Dependency, now: datetime) -> dict:
         error_rate = (dep.errors or 0.0) / dep.calls
         return {
             "requests_per_second": round(dep.calls / dep.window_seconds, 2),
+            "requests": dep.calls,
             "error_rate": round(error_rate, 4),
             "p99_latency_ms": round(dep.p99_ms or 0.0, 1),
             "p50_latency_ms": round(dep.p50_ms or 0.0, 1),

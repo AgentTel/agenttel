@@ -612,6 +612,7 @@ describe('Service page', () => {
       nodes: [{ id: 'postgres', name: 'postgres', kind: 'database' } as TopologyData['nodes'][number]],
       edges: [
         { source: 'checkout', target: 'postgres', requests_per_second: 5.8, error_rate: 0.0002, p50_latency_ms: 3.1, p99_latency_ms: 18, has_regression: false, seen: true, declared: false, last_seen: null },
+        { source: 'checkout', target: 'billing-api', requests_per_second: 1 / 600, requests: 1, error_rate: 1, p50_latency_ms: 50, p99_latency_ms: 50, has_regression: true, seen: true, declared: false, last_seen: null },
         { source: 'checkout', target: 'orders-queue', requests_per_second: 0, error_rate: 0, p50_latency_ms: 0, p99_latency_ms: 0, has_regression: false, seen: false, declared: true, last_seen: null },
         { source: 'storefront', target: 'checkout', requests_per_second: 0, error_rate: 0, p50_latency_ms: 0, p99_latency_ms: 0, has_regression: false, seen: false, declared: false, last_seen: new Date(NOW - 3 * H).toISOString() },
       ],
@@ -622,6 +623,9 @@ describe('Service page', () => {
     const pg = within(table).getByText('postgres').closest('tr')!
     expect(within(pg).getByText('Database')).toBeInTheDocument()
     expect(within(pg).getByText('5.8/s')).toBeInTheDocument()
+    // One call is a count, not a rate
+    const billing = within(table).getByText('billing-api').closest('tr')!
+    expect(within(billing).getByText('1 request')).toBeInTheDocument()
     const queue = within(table).getByText('orders-queue').closest('tr')!
     expect(within(queue).getByText('Declared, not seen in the last 10 min')).toBeInTheDocument()
     // Seen within the day but not lately, and never declared: not called "declared"
