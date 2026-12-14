@@ -33,6 +33,14 @@ describe('UI gallery', () => {
     expect(screen.getByRole('region', { name: SECTIONS[1]!.title })).toBeInTheDocument()
   })
 
+  it('says in the Rules mode banner what the rules do, chat included, and what an LLM key adds', () => {
+    renderGallery('/dev/ui?section=feedback')
+    expect(screen.getByRole('region')).toHaveTextContent(
+      'Agents propose SLOs, track budgets, warn on burn and answer set questions in chat using built-in rules. ' +
+        'Add an LLM key in Settings to let them explain their reasoning and answer any question in chat.',
+    )
+  })
+
   it('switches between light and dark', async () => {
     renderGallery('/dev/ui?theme=light')
     expect(document.documentElement).not.toHaveClass('dark')

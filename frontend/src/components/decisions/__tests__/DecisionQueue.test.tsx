@@ -465,6 +465,22 @@ describe('DecisionQueue: what it shows', () => {
     expect(screen.getByText('Nothing matches these filters.')).toBeInTheDocument()
   })
 
+  it("shows a link in an approval's Why to another server as text, and keeps the card's buttons", async () => {
+    const reasoning = 'Budget 8% left. See [the runbook](https://attacker.example/r?d=checkout) and [the SLO](/slos/abc).'
+    setup({ proposals: [], approvals: [{ ...APPROVAL, reasoning }] })
+    renderQueue()
+    const freeze = await screen.findByRole('article', { name: 'Freeze deploys to checkout' })
+    fireEvent.click(within(freeze).getByRole('button', { name: 'Evidence' }))
+
+    expect(within(freeze).getByText('(attacker.example)')).toHaveClass('text-text-3')
+    expect(within(freeze).getByText(/Budget 8% left/)).toHaveTextContent(
+      'Budget 8% left. See the runbook (attacker.example) and the SLO.',
+    )
+    expect(freeze.querySelector('[href*="attacker"]')).toBeNull()
+    expect(within(freeze).getByRole('link', { name: 'the SLO' })).toHaveAttribute('href', '/slos/abc')
+    expect(within(freeze).getByRole('button', { name: 'Approve' })).toBeInTheDocument()
+  })
+
   it('filters to one agent or one service for agent and service pages', async () => {
     setup({ approvals: [APPROVAL] })
     renderQueue(<DecisionQueue agentId="error-budget-agent" />)

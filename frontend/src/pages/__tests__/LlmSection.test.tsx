@@ -162,10 +162,17 @@ describe('Settings → LLM', () => {
     expect(screen.getByDisplayValue('•••••••• saved')).toBeInTheDocument();
   });
 
+  it('says the agents and chat work without an LLM, and what one adds', async () => {
+    renderSection();
+    expect(screen.getByText('Agents and chat work without an LLM. With one, they explain their reasoning and answer any question in chat.')).toBeInTheDocument();
+    expect(await screen.findByText('LLM reasoning on')).toBeInTheDocument();
+  });
+
   it('reads the three modes in plain words', async () => {
     getLLMConfig.mockResolvedValue(RULES);
     const { unmount } = renderSection();
     expect(await screen.findByText('Rules mode')).toBeInTheDocument();
+    expect(screen.getByText('Agents propose SLOs, track budgets, warn on burn and answer set questions in chat using built-in rules. Add a key to let them explain their reasoning and answer any question in chat.')).toBeInTheDocument();
     unmount();
 
     getLLMConfig.mockResolvedValue(config());

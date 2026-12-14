@@ -1256,7 +1256,7 @@ export interface SloBudgetHistory {
 export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed' | 'expired'
 
 /** How likely a proposed target is to hold. */
-export type SloProposalRisk = 'roomy' | 'tight' | 'risky'
+export type SloProposalRisk = 'roomy' | 'tight' | 'risky' | 'provisional'
 
 /** How often the agent re-checks a waiting proposal (`recheck_every`). */
 export type SloProposalRecheck = 'hourly' | 'daily'
@@ -1290,7 +1290,10 @@ export interface SloProposalInfo {
   status: string
   /** While snoozed: when it comes back as pending (re-checked). */
   snoozed_until?: string | null
-  /** Under 24 hours of data behind it (and no baseline from the SDK). */
+  /**
+   * Made on under 24 hours of data and no baseline (the server's or the SDK's). A card made on a
+   * baseline never has it, and a card that loses it doesn't get it back.
+   */
   provisional?: boolean
   /** Hours of data behind the numbers. */
   data_hours?: number
@@ -1304,8 +1307,10 @@ export interface SloProposalInfo {
   /** The target before the last re-check, only when that re-check moved it more than 5%. */
   previous_target?: number | null
   /**
-   * With a share, of either kind: roomy with half the budget left on it and enough requests, risky at 10% or less, else tight.
-   * Without: roomy when met in >= 99% of past hours with half the budget left, tight at >= 95%, else risky. Under 24 h of data is risky.
+   * With a share, of either kind: roomy with half the budget left on it and enough requests, else tight.
+   * Without: roomy when met in >= 99% of past hours with half the budget left, tight at >= 95%;
+   * risky: after 24 h of data, anything else, and at any age 10% of the budget left or less;
+   * provisional: under 24 h of data, with more than 10% of the budget left or none to read
    */
   risk?: SloProposalRisk
   /** Share of past hours (percent) the target would have held in; null without a full hour of data. */
