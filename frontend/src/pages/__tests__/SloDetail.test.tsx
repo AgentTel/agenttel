@@ -399,7 +399,7 @@ describe('SLO page', () => {
     expect(within(screen.getByRole('region', { name: 'Answer' })).getByText('At risk')).toBeInTheDocument()
   })
 
-  // UX (the approved design, #446): with no range picked for the page, an SLO with less history than Last 24 hours
+  // With no range picked for the page, an SLO with less history than Last 24 hours
   // opens on the shortest preset that holds all of it: Last 1 hour, Last 6 hours, then Last 24 hours. Its history is
   // its budget's covered_from to now. A picked range always stays: the time control's, a link's, the drill-down's
   describe('the range it opens on', () => {
@@ -1245,8 +1245,8 @@ describe('SLO page', () => {
     await waitFor(() => expect(opener).toHaveFocus())
   })
 
-  // UX (R6 answers): the SLI from its counts, rounded once, through the helper the SLO page and the drill-down share:
-  // F06's 12,159 bad of 797,314 reads 98.48%, where the API's 0.98475 rounded again read 98.47%
+  // The SLI from its counts, rounded once, through the helper the SLO page and the drill-down share:
+  // 12,159 bad of 797,314 reads 98.48%, where the API's 0.98475 rounded again read 98.47%
   it('previews the current SLI from its counts, rounded once, as the page reads it', async () => {
     previewAnswer = {
       objective: 0.995,

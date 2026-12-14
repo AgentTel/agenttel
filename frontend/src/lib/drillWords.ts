@@ -1,8 +1,8 @@
 /**
  * The chart drill-down's words, in one place.
  *
- * The approved designs' words (14, 15 and 19 Nov), for the panel, for the limits the API finds and for the Traces
- * page Open in Traces lands on, and the answers approved for the words they left open, are used as they are.
+ * The words for the panel, for the limits the API finds and for the Traces page Open in Traces lands on are used
+ * exactly as designed.
  */
 import dayjs from 'dayjs'
 import { formatWhole } from './format'
@@ -17,9 +17,9 @@ const DAY = 24 * HOUR
  */
 export const NBSP = '\u00a0'
 /**
- * A number and its unit as main's formatters write them, kept together where the panel puts them in its words:
+ * A number and its unit as the shared formatters write them, kept together where the panel puts them in its words:
  * formatMs's "1.2 s" and "<0.01 ms", thresholdText's "800 ms". Words without a number ("the threshold") stay as
- * they are, and main's formatters and pages are unchanged.
+ * they are, and the shared formatters and other pages are unchanged.
  */
 export const withUnit = (text: string) => text.replace(/(\d) (?=[^\d\s])/g, `$1${NBSP}`)
 /** A date in the drill's words, as dayjs formats it: "12 Nov", kept together. */
@@ -159,7 +159,7 @@ const one = (n: number) => Math.round(n) === 1
  */
 export const ofRequests = (n: number, soFar: boolean) =>
   `of ${formatWhole(n)} ${one(n) ? 'request' : 'requests'}${soFar ? ` ${SO_FAR}` : ''}`
-/** "so far", its two words kept together (NBSP), so it moves to the next line whole in a narrow cell (UX, R6 answers). */
+/** "so far", its two words kept together (NBSP), so it moves to the next line whole in a narrow cell. */
 export const SO_FAR = `so${NBSP}far`
 export const SLI_CELL = 'SLI'
 /** A latency SLO's SLI cell: "Under 300 ms". */
@@ -248,19 +248,19 @@ export const deployed = (version: string) => `Deployed ${version}`
 export const deployedWhere = (service: string, minutesBefore: number | null, unit: SelectionUnit) =>
   ` to ${service} · ${minutesBefore == null ? `in this ${unit}` : `${minutesBefore}${NBSP}min before this ${unit}`}`
 /**
- * A reason or a note to read after its label, "{label}: {reason}": its ends trimmed as shown (UX, R8 answers 7c), so
+ * A reason or a note to read after its label, "{label}: {reason}": its ends trimmed as shown, so
  * "  payment-gateway outage  " reads "payment-gateway outage"; null when it's empty after trimming, so the row reads its
- * label alone, never "{label}:" with nothing after it (UX, R7 answers 4). The API keeps what it stored. Every "{label}:
- * {reason}" in the drill-down reads its words through this: the agents line's rows (Activity's inputWords), a
- * correction's reason and a person's note alike, and What changed's corrections (correctionUntil).
+ * label alone, never "{label}:" with nothing after it. The API keeps what it stored. Every "{label}: {reason}" in the
+ * drill-down reads its words through this: the agents line's rows (Activity's inputWords), a correction's reason and
+ * a person's note alike, and What changed's corrections (correctionUntil).
  */
 export const wordsAfterLabel = (words: string): string | null => words.trim() || null
 /**
  * "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.", the
  * reason's ends trimmed; with a reason empty after trimming, the label alone: " until 15:00. Left out of the budget and
  * burn-rate alerts." Its "burn-rate" has a non-breaking hyphen (NBHY), so a line never ends at "burn-" and goes on
- * with "rate": it moves to the next line whole, as "so far" does with NBSP (UX, retake10 rulings 6). Only this row's:
- * the words elsewhere keep a plain hyphen.
+ * with "rate": it moves to the next line whole, as "so far" does with NBSP. Only this row's: the words elsewhere keep
+ * a plain hyphen.
  */
 export const CORRECTION = 'Correction'
 /** U+2011, the non-breaking hyphen: a hyphenated word kept whole on one line. */

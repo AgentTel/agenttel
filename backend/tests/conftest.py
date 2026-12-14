@@ -85,7 +85,7 @@ def _is_test_database_url(db_url: str) -> bool:
 
 
 # The platform's Postgres image (deploy/postgres): Alpine Postgres 16 plus pgvector,
-# for installed plugins. Built once and cached by Docker.
+# shipped for extensions. Built once and cached by Docker.
 POSTGRES_IMAGE = "agenttel-postgres:16.13-pgvector0.8.1"
 
 

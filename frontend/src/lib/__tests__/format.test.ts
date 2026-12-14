@@ -169,7 +169,7 @@ describe('formatHours without a value', () => {
   })
 })
 
-// UX (PR 454, Q3): spans of data round down at every unit; figures said with "about" keep rounding; neither carries
+// Spans of data round down at every unit; figures said with "about" keep rounding; neither carries
 // into "60 min" or "9 d 24 h"
 describe('formatHours and formatDataSpan at each unit boundary', () => {
   const S = 1 / 3600
@@ -250,9 +250,9 @@ describe('formatHours and formatDataSpan at each unit boundary', () => {
   })
 })
 
-// UX (R6 answers): an SLI is rounded once, from the raw counts, through one helper the drill-down and the SLO page share
+// An SLI is rounded once, from the raw counts, through one helper the drill-down and the SLO page share
 describe('formatSli', () => {
-  it('rounds the SLI once from its counts: F06’s 12,159 bad of 797,314 reads 98.48%, not the 98.47% of the API’s 0.98475 rounded again', async () => {
+  it('rounds the SLI once from its counts: 12,159 bad of 797,314 reads 98.48%, not the 98.47% of the API’s 0.98475 rounded again', async () => {
     const { formatPercent, formatSli } = await import('../format')
     expect(formatSli({ bad: 12_159, total: 797_314 })).toBe('98.48%')
     // What the panel and the SLO page read before: the API's six places, rounded again in floating point

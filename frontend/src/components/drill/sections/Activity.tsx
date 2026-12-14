@@ -77,9 +77,9 @@ function byHand(entry: AuditEntryInfo): boolean {
  * ("sam · Lifted a freeze: release is out"). The tool's own reason, where they gave none, isn't kept as theirs.
  *
  * Read through wordsAfterLabel, as What changed's corrections read theirs: the ends trimmed, a correction's reason and a
- * person's note alike, the API keeping what it stored (UX, R8 answers 7c); and words that are empty after trimming are
+ * person's note alike, the API keeping what it stored; and words that are empty after trimming are
  * none, whichever row has them: null, and the row reads its label alone ("sam · Added a correction window", "sam ·
- * Lifted a freeze"), never "{label}:" with nothing after it, nor its description (UX, R6 answers, and R7 answers 4).
+ * Lifted a freeze"), never "{label}:" with nothing after it, nor its description.
  * Undefined when the row's input has no such words at all.
  */
 function inputWords(entry: AuditEntryInfo): string | null | undefined {
@@ -95,10 +95,10 @@ function inputWords(entry: AuditEntryInfo): string | null | undefined {
  * SLO", "Accepted an SLO proposal"). A create that names no SLO made none (refused, failed or only recorded), and keeps
  * the description that says which; so does an accept from before accepts named their SLO, which is on each SLO's
  * panel of the service. A person's own freeze or lift (byHand) reads its label alone, "sam · Recorded a freeze", "sam ·
- * Lifted a freeze", by hand or through the chat's tools, whether or not it names its freeze's SLO (UX, pass P retake
- * rulings 1): a description by hand ("Manual freeze: checkout by sam", "Manual unfreeze: checkout by sam") only says
+ * Lifted a freeze", by hand or through the chat's tools, whether or not it names its freeze's SLO: a
+ * description by hand ("Manual freeze: checkout by sam", "Manual unfreeze: checkout by sam") only says
  * the service and the person again. Unless the person gave a reason: then their words follow the label, as a
- * correction's reason does (inputWords; UX, R6 answers, in place of the note staying unshown). The agent's own lift
+ * correction's reason does (inputWords), rather than leaving the note unshown. The agent's own lift
  * (ownLift), done, only recorded, refused or lifting nothing, reads "Lifted a freeze" ("Would have lifted a freeze",
  * "Tried to lift a freeze"): its notice's "Its budget is back to 18.4% left." follows a title naming the service in
  * the bell, but here reads as this SLO's, though it's the service's least budget left, and the SLO the row names, its

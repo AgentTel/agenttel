@@ -139,7 +139,7 @@ interface TimeChartBaseProps extends TimeChartData {
   /**
    * A chart nobody picks on that takes focus from a script, never a Tab stop (tabIndex -1), with the ring the chart a
    * reader picks on has, which shows only if a script's focus asks for it: its card hands its focus to it as it comes in,
-   * after Try again or its placeholder (ChartCard; UX, R9 answers 2), so focus never falls to the page on the way. Its
+   * after Try again or its placeholder (ChartCard), so focus never falls to the page on the way. Its
    * name is its own, its label (or, with no data, the figure's that says so). A chart a reader picks on is a Tab stop
    * already, and takes no notice of it.
    */
@@ -288,15 +288,15 @@ function splitRuns(points: Pt[], maxStep: number): Pt[][] {
  * Where no series has data: between points more than `maxStep` apart, and before the first or after the last point
  * when the range starts or ends without data. A point stands for its bucket, from its time to `bucketMs` after it, so a
  * gap starts where the bucket before it ends, not at that bucket's point: a hatched bucket is hatched across its full
- * width, and no bucket with data is, a lone one between two gaps neither (gaps are gaps, run C S1; UX, R6 answers).
+ * width, and no bucket with data is, a lone one between two gaps neither (gaps are gaps).
  *
  * The rule: every bucket with no data that closed more than `settle` (the platform's SETTLE, 5 minutes) before `now`
- * (the chart's now, its figures' as_of) is hatched; newer ones never are (UX, R8 answers 6). The boundary is
+ * (the chart's now, its figures' as_of) is hatched; newer ones never are. The boundary is
  * platform/drill.py's: a bucket is settling while `now` - its end < `settle`, so one that closed exactly `settle` before
  * has settled, and is hatched. Newer is the bucket still filling up, a closed one still settling (late spans can still
  * land in it), and any after them, which hadn't begun as of then (a browser's clock ahead of the server's draws a range
  * past its as_of). Ingestion lag
- * would otherwise put a hatch on the right edge of every fine chart, and that reads as an outage (UX, R7 answers 6).
+ * would otherwise put a hatch on the right edge of every fine chart, and that reads as an outage.
  * Each bucket's end is its full one, on the buckets' own grid, the one their points are on, wherever the range starts,
  * as the platform's is, though the range cut it short. With no bucket size, a point is an instant, and no bucket is
  * filling up or settling.
@@ -1551,8 +1551,8 @@ function usePicking({
     if (e.key === 'Enter') {
       e.preventDefault()
       // Only the press picks, not its repeats: Enter held down on a panel's Close, or on Zoom page to this, repeats
-      // onto the chart once focus is back on it, and a close never ends with a drill-down opening (UX, R4 and R5
-      // answers). Held on the chart, they'd pick the cursor's bucket alone in place of the range the press picked
+      // onto the chart once focus is back on it, and a close never ends with a drill-down opening.
+      // Held on the chart, they'd pick the cursor's bucket alone in place of the range the press picked
       if (e.repeat) return
       if (pending) commit(index(pending.a), index(pending.b))
       else commit(cur, cur)
@@ -1885,7 +1885,7 @@ export function TimeChart({
   if (!option) {
     // A whole range with no data stays a figure, nothing on it to pick. On a chart a reader picks on, it's where focus
     // goes back to as a panel on it closes (Esc, the X): it takes focus from a script, outside the Tab order, its ring
-    // the one the chart has (UX, pass P retake rulings 5). So it does on a chart that takes focus from a script, its
+    // the one the chart has. So it does on a chart that takes focus from a script, its
     // card's hand-off
     const focusable = !!onSelect || takesFocus
     return (

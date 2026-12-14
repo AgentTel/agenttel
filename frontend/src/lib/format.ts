@@ -225,8 +225,8 @@ export interface SliCounts {
 /**
  * An SLI as the drill-down and the SLO page show it, the one helper for both, so the two never disagree for the same
  * window: from the counts it's of, the share of `total` requests that aren't `bad`, rounded once, half up, with exact
- * arithmetic on the counts themselves, a sampled count's fraction included, never from an SLI already rounded (UX, R6
- * answers). 12,159 bad of 797,314 is 98.4750048...%, "98.48%", where the API's six-place 0.98475, rounded again in
+ * arithmetic on the counts themselves, a sampled count's fraction included, never from an SLI already rounded.
+ * 12,159 bad of 797,314 is 98.4750048...%, "98.48%", where the API's six-place 0.98475, rounded again in
  * floating point, read "98.47%". Worded as formatPercent words a share: ">99.99%" and "<0.01%" where rounding would
  * make some bad requests a perfect 100%, or some good ones 0%; a dash with no requests. With no counts (a budget
  * measured before it kept them), the SLI the API gives, rounded once as formatPercent does.

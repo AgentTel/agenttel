@@ -98,7 +98,7 @@ let movingBack = false
 
 /**
  * Focus back on the chart as a close sends it there, the one place the X and Escape share: with the ring after a key's
- * close (Escape, Enter or Space on the X) and none after a pointer's, decided by the close itself (UX's Y2), whatever
+ * close (Escape, Enter or Space on the X) and none after a pointer's, decided by the close itself, whatever
  * the browser would draw for a focus a script moves (Firefox draws the ring for one after a click, so a pointer's close
  * says none). Through takesFocus, as the chat's close gives focus back to the chart it opened in place of: focus()'s
  * focusVisible where the engine reads it, and the attribute the ring's rules also match where it doesn't, so every
@@ -119,9 +119,9 @@ export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
 /**
  * Focus a close owes the chart while the chart can't take it yet (its figures on their way, or its page still to come
  * in): `on` where the close was made, `by` how it came, for focusBack. A close moves focus only when focus was in a panel
- * that closed (UX, R5 answers, and R6 answers, with no exception): owed only then, never for a close from elsewhere on
+ * that closed, with no exception: owed only then, never for a close from elsewhere on
  * the page (the docked panel's Escape with focus outside it, focus on the chart already included), which leaves focus
- * where it is. Let go on any input from the person after the close (UX, R5 answers 5): a pointer pressed, the wheel, a
+ * where it is. Let go on any input from the person after the close: a pointer pressed, the wheel, a
  * touch, a key other than the closing one itself (held down, its repeats are still that key), or focus moved elsewhere
  * by anything but focusBack. Never moves focus or scrolls after they've moved
  * on. An Escape that nothing takes isn't moving on: it asks for the close that was made (the drill-down's own key, as
@@ -133,10 +133,10 @@ export function focusBack(el: HTMLElement | null, by: ClosedBy | null): void {
  *
  * A close from the docked panel puts focus on the chart at once, as it's made. With the top bar's range on its way, the
  * chart then gives way to its placeholder, which keeps that focus and hands it on in place, with no scroll, to the chart
- * on the new range (ChartCard; UX, R7 answers 2). Landing on the placeholder in the same task as the close, nothing waits,
+ * on the new range (ChartCard). Landing on the placeholder in the same task as the close, nothing waits,
  * so nothing is left for an input to let go: a wheel, a touch or another key after that moves nothing, and focus ends on
- * the new chart (UX, R8 answers 2, in place of R5's rule on that path). Where the placeholder comes in a later task (the
- * router draws the new range in a transition), the move to it waits, and R5's rule applies to it as to any move that
+ * the new chart (in place of the let-go rule above on that path). Where the placeholder comes in a later task (the
+ * router draws the new range in a transition), the move to it waits, and that rule applies to it as to any move that
  * waits: any input from the person after the close and before then (movedOn) means the card hands the chart's focus on
  * to nothing, and it falls to the page as the chart goes. Only focus actually moving elsewhere stops the hand-off once
  * the placeholder has it.
@@ -150,7 +150,7 @@ export interface OwedFocus<T> {
   /**
    * True once the person has let go of what a close owed, by any input above, until the page has drawn another location
    * than the one the close was made on (settle): the chart's card then hands none of the focus that close put on the
-   * chart to its placeholder, a move that would have waited for the person (UX, R5 answers 5; R8 answers 2).
+   * chart to its placeholder, a move that would have waited for the person.
    */
   movedOn: () => boolean
   /** The page has drawn `at`: a close made on another location has been drawn, and whatever the person did since with it. */
@@ -233,7 +233,7 @@ const MOVING_ON = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const
 /**
  * Listens for the person moving on while the page holds its panel back (its chart's figures on their way after the top
  * bar's range has moved): drawn again once they're in, the panel takes focus back and the page keeps its card in view,
- * a move that waits, so R5's rule holds for it as for any move that waits (UX, R5 answers 5, and R8 answers 2): any
+ * a move that waits, so OwedFocus's let-go rule holds for it as for any move that waits: any
  * input from the person meanwhile, and it isn't made. A pointer pressed, the wheel, a touch, or a key, but not a held
  * key's repeats, nor Escape, the hold's own key, which closes the drill-down the panel is held for, as its X would
  * (useHeldDrillEscape). Focus moved elsewhere needs no listening: the panel drawn again reads where focus is then. The
@@ -319,8 +319,8 @@ function DockedPanel(props: FormProps) {
   useToastRoom(DRILL_PANEL_WIDTH, 0)
 
   // Its X, or Escape with focus in it: focus back on the chart, then closed. Escape with focus anywhere else on the page,
-  // the chart included, only closes it: focus stays where it is, its ring as it was, and the page doesn't scroll (UX, R6
-  // answers: a close moves focus only when focus was in a panel that closed)
+  // the chart included, only closes it: focus stays where it is, its ring as it was, and the page doesn't scroll
+  // (a close moves focus only when focus was in a panel that closed)
   const dismiss = useCallback(
     (by: ClosedBy, fromPanel = true) => {
       if (fromPanel) focusBack(back.current(), by)
@@ -362,13 +362,13 @@ function DockedPanel(props: FormProps) {
   return (
     // tabIndex -1: a click on its plain text, on no control, puts focus in it (on the panel itself, or on its sections'
     // scroller for a click in them), so Escape then counts as from the panel and sends focus to the chart with the ring,
-    // as a key's close does (UX, R7 answers 1). Never a Tab stop, and never the ring: only its controls and a key's
+    // as a key's close does. Never a Tab stop, and never the ring: only its controls and a key's
     // close draw one, so none here, after a click or a script's focus alike. A click on a control in it still puts focus
     // on that control. The app also puts focus back here, where a click had put it: the toasts give it back as Escape
     // leaves them (Toasts' takeEscape, and sonner's own), and a copy's fallback as it ends (copyText, Copy link with the
     // focus left here, as Safari leaves it). Tailwind's focus:outline-none: a transparent outline only while it has focus,
-    // which forced colours draw, so those readers see where focus landed, and nothing at all while it hasn't (UX, R9
-    // answers 3: forced colours outline what has focus, and nothing else; the unconditional outline-none drew one always)
+    // which forced colours draw, so those readers see where focus landed, and nothing at all while it hasn't
+    // (forced colours outline what has focus, and nothing else; the unconditional outline-none drew one always)
     <aside
       ref={panel}
       aria-label={panelLabel(props)}
@@ -499,7 +499,7 @@ function PanelHeader({
   // hugs the heading, 3 px under the eyebrow's last line: its 2 px fall in that gap, never across the eyebrow's
   // words. 2 px of padding each side, which the margin takes back, keep it as far off the heading's words at the sides
   // as before; above and below them it's 2 px nearer. Without the ring (a pointer's open), Tailwind's focus:outline-none:
-  // forced colours outline it while it has focus, and nothing while it hasn't (UX, R9 answers 3). Its id names the
+  // forced colours outline it while it has focus, and nothing while it hasn't. Its id names the
   // sections' scroller while that's a Tab stop (PanelBody); the sheet's is the dialog's own, for its title
   const id = useId()
   const title = (
@@ -578,7 +578,8 @@ function holdsTabStop(el: HTMLElement): boolean {
  * scrolls, its sections taller than its box, with nothing in them a person can Tab to (long agents' and What changed
  * rows, and no request links). Chromium applies that rule to a scroller itself; Firefox makes one with no tabindex a Tab
  * stop whatever it holds, and WebKit never does. Made explicit, every engine gets it, and the tabIndex -1 the scroller
- * has otherwise (PanelBody) doesn't take the stop away (UX, R9 answers 1). Never while it doesn't scroll, or while it holds a control, the way in that's there already (Principle 5). Read
+ * has otherwise (PanelBody) doesn't take the stop away. Never while it doesn't scroll, or while it holds a control,
+ * the way in that's there already. Read
  * again as its size or its content changes, not only as it's drawn: the sections' reads coming in, a row wrapping as
  * the window narrows.
  */
@@ -628,11 +629,11 @@ const SCROLLER_RING = 'focus-visible:outline focus-visible:outline-2 focus-visib
  * its own, so the keys reach what's below: tabIndex 0, a group named by the panel's heading, with the design system's
  * ring after a key (useScrollerTabStop). Otherwise tabIndex -1, docked and as a sheet alike: never a Tab stop and never
  * the ring, as for the panel. With no tabindex, Firefox makes a scroller a Tab stop of its own even with links in it, a
- * stop with no name before the first of them (UX, R9 answers 1: never while it holds a control). A click on their plain
+ * stop with no name before the first of them (never while it holds a control). A click on their plain
  * text puts focus here, in the panel, as a click on the rest of the docked panel puts focus on the panel itself, and the
  * keys that scroll (Page Down, the arrows, Space, End) then scroll the sections, not the page behind the panel. As for
  * the panel, the toasts give focus back here as Escape leaves them, so it has Tailwind's focus:outline-none, which forced
- * colours draw while it has focus, and nothing while it hasn't (UX, R9 answers 3)
+ * colours draw while it has focus, and nothing while it hasn't
  */
 function PanelBody({ heading, children }: { heading: RefObject<HTMLElement>; children?: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null)

@@ -34,7 +34,7 @@ describe('Button', () => {
     expect(screen.getByRole('button', { name: 'Settings' })).toHaveAttribute('title', 'Settings')
   })
 
-  // UX (retake11b 1): a button that's off but keeps focus looks disabled, the disabled look's .45, on a face inside it
+  // A button that's off but keeps focus looks disabled, the disabled look's .45, on a face inside it
   // that draws its border, fill and words; never on the button, where an opacity fades its focus ring too
   it('aria-disabled, fades a face inside it that draws its border, fill and words, never the button, which keeps the ring', () => {
     const { rerender } = render(<Button aria-disabled>Show 20 more</Button>)

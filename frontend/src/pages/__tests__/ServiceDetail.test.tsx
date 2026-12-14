@@ -319,7 +319,7 @@ describe('Service page', () => {
     expect(await screen.findByRole('button', { name: 'Loading…' })).toBe(button)
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveFocus()
-    // Button's fade for a button that's off (retake11b 1): on its face, so the ring focus draws stays whole
+    // Button's fade for a button that's off: on its face, so the ring focus draws stays whole
     expect(button.className).not.toMatch(/opacity/)
     expect(button.firstElementChild).toHaveClass(OFF_FACE)
     expect(saidIn()).toHaveTextContent(/^$/) // nothing read out until the rows are in
@@ -698,9 +698,9 @@ describe('Service page', () => {
   })
 })
 
-// UX (R8 answers 5): on the service page too, each chart's now is when the server read its series, the meta's as_of, so
-// the dashed last segment, the tooltip's "in progress" and the hatch judge "still filling" by that one clock, the
-// browser's ahead of it or behind it. R8 judged them all by the browser's clock
+// On the service page too, each chart's now is when the server read its series, the meta's as_of, so the dashed last
+// segment, the tooltip's "in progress" and the hatch judge "still filling" by that one clock, the browser's ahead of it
+// or behind it. They were all judged by the browser's clock before
 describe('Service page charts, one clock: the series’ as_of', () => {
   const MIN = 60_000
   /** When the server read the series: half a minute into a minute. */
@@ -775,7 +775,7 @@ describe('Service page charts, one clock: the series’ as_of', () => {
     for (const chart of CHARTS) expect(hatched(chart)).toEqual([[gap, gap + MIN], [last, clock]])
   })
 
-  // UX (R8 answers 6): the platform's settle rule on this page too, SETTLE from each read's meta (settle_seconds). A
+  // The platform's settle rule on this page too, SETTLE from each read's meta (settle_seconds). A
   // minute with no data that closed within 5 minutes of as_of is settling, and not hatched; past that it is. The
   // boundary is platform/drill.py's: as_of - its end < SETTLE is settling
   it.each([
@@ -793,7 +793,7 @@ describe('Service page charts, one clock: the series’ as_of', () => {
   })
 })
 
-// Issue 441: past the minute horizon (a range starting over 7 days ago) the store answers from its hourly rollup whatever
+// Past the minute horizon (a range starting over 7 days ago) the store answers from its hourly rollup whatever
 // the ask, and each read's meta says so (step_seconds 3600). Each chart draws at the step its reads were answered at, as
 // the SLO page does. Drawn at the 15 minutes it asked for, every hour between two points was hatched as no data, with a
 // dot at each hour: a day of steady traffic read as an outage

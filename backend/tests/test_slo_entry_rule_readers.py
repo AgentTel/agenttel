@@ -433,7 +433,7 @@ def test_a_baseline_is_the_median_of_the_hours_with_requests_once_a_day_has_them
     assert hourly_baselines(hours(13, p99=None) + hours(23)) == {"error_rate": 0.0}  # 23 hours with a p99
 
 
-@pytest.mark.parametrize("placed", ["in review", "with the hour going on"])
+@pytest.mark.parametrize("placed", ["every hour from 90 minutes ago", "with the hour going on"])
 async def test_a_pure_server_operations_proposals_are_the_same_as_before(placed, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
     """Only SERVER spans, so the SLI counts every span: its normals must be the server's figures, and
     every proposal figure what it was before the entry-span rule, when they were. 8 days, 12 hours a day at a p99 of
@@ -441,15 +441,15 @@ async def test_a_pure_server_operations_proposals_are_the_same_as_before(placed,
     median of an even count of hours is the mean of the middle two, a value no hour had, so one hour
     more or less moves it by half.
 
-    In review the spans ended 30 minutes into each hour before the one going on, and the server read
-    199.6 ms where the SLI's week, which left out the hour holding a week ago, read 149.7 ms (or the
+    With the spans ending every hour from 90 minutes ago, the server can read
+    199.6 ms where the SLI's week, which leaves out the hour holding a week ago, reads 149.7 ms (or the
     other way round, in the second half of an hour). Here, with spans in the hour going on too, the
     server reads 169 hours, 85 of the first kind: about 100 ms and 0.1%. The SLI's week left out its
     first hour and the one going on: 167 hours, 84 of the second kind, about 200 ms and 0.3%."""
     await seed_operation(history=False)
     now = datetime.now(timezone.utc)
     on_the_hour = now.replace(minute=0, second=0, microsecond=0)
-    if placed == "in review":
+    if placed == "every hour from 90 minutes ago":
         ends = [(h, now - timedelta(hours=h, minutes=30)) for h in range(1, 193)]
     else:
         ends = [(h, on_the_hour - timedelta(hours=h) + (now - on_the_hour) / 2) for h in range(192)]  # never after now

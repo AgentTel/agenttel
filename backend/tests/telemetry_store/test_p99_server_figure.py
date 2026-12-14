@@ -77,7 +77,7 @@ def _clean_streaming_state():
 @pytest.fixture(autouse=True)
 def _no_llm(monkeypatch):
     """No real model: a stand-in that answers with the prompt it was given, so the reply is the context the
-    chat read. The plugin package's tests import it by this name."""
+    chat read. Other tests can import it by this name, so keep the name."""
 
     class Model:
         async def complete(self, *, system_prompt: str, user_message: str, **_: object) -> SimpleNamespace:
@@ -140,8 +140,8 @@ def _record(reply: str, name: str) -> dict:
 
 
 def _line(reply: str, start: str) -> dict:
-    """``_record`` by the start of the line the context once gave it ("POST /checkout:"). The plugin package's
-    tests import it by this name."""
+    """``_record`` by the start of the line the context once gave it ("POST /checkout:"). Other
+    tests can import it by this name, so keep the name."""
     return _record(reply, start.removesuffix(":"))
 
 

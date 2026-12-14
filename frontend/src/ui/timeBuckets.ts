@@ -196,9 +196,9 @@ export function clockEnds(from: number, to: number, fmt = 'HH:mm', form: ClockFo
  * A span by its times (clockEnds), with an en dash: "12 Nov 18:30 – 13 Nov 00:30", and under 24 h ending at local
  * midnight, the short form, "12 Nov 23:45 – 00:00". A span of 24 h or more dates its end only when the end's local date
  * differs from the start's, at midnight too: "25 Oct 01:00 – 26 Oct 00:00", London's 24 h from 01:00 on the day the
- * clocks go back, a day of 25 h (UX, retake10 rulings 4a), and readings from one local midnight to the next, "12 Nov
- * 00:00 – 13 Nov 00:00"; 24 h from 00:00 that same day end on its own date, so "25 Oct 00:00 – 23:00" (UX, R11 rulings
- * i). The ends of By time's strip, which aren't a span written with a dash, keep their clock times (clockEnds).
+ * clocks go back, a day of 25 h, and readings from one local midnight to the next, "12 Nov 00:00 – 13 Nov 00:00"; 24 h
+ * from 00:00 that same day end on its own date, so "25 Oct 00:00 – 23:00". The ends of By time's strip, which aren't a
+ * span written with a dash, keep their clock times (clockEnds).
  */
 function clockSpan(from: number, to: number, fmt: string, form: ClockForm = {}): string {
   return clockEnds(from, to, fmt, { ...form, midnightDated: to - from >= DAY }).join(' – ')

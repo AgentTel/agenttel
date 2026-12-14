@@ -77,8 +77,7 @@ describe('Settings → General', () => {
     expect(platform().getByRole('link', { name: 'Rules mode' })).toHaveAttribute('href', '/settings/llm');
   });
 
-  // UX (PR 454): uptime is time elapsed, like a span of data, so it rounds down as formatDataSpan does and never
-  // claims more
+  // Uptime is time elapsed, like a span of data, so it rounds down as formatDataSpan does and never claims more
   it.each([
     [23 * 3600 + 40 * 60, '23 h'],
     [59 * 60 + 40, '59 min'],

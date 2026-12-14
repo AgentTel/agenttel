@@ -1,5 +1,6 @@
-# Postgres for AgentTel: the official Alpine image plus pgvector, for installed
-# plugins. No TimescaleDB: telemetry lives in ClickHouse.
+# Postgres for AgentTel: the official Alpine image plus pgvector, shipped for
+# extensions; AgentTel itself doesn't use it. No TimescaleDB: telemetry
+# lives in ClickHouse.
 #
 # Alpine (musl), like the timescale/timescaledb image it replaces, so a volume that
 # image created keeps its text sort order: under glibc, en_US.utf8 sorts differently

@@ -308,10 +308,10 @@ export function dateText(t: number): string {
  * and "15:45", "23:30" and "00:00", or each with its date when the end is on a later day, "12 Nov 23:30" and "13 Nov
  * 00:45". Both ends name their date, whatever they are, when the span is 24 h or more by the clock, or covers a whole
  * local day (runs to its start's time of day a local day on, or past it): "25 Oct 00:00" and "26 Oct 00:00", never
- * "00:00" and "00:00", nor "10:00" and "10:00" (UX, pass P retake rulings 4, R6 answers and R7 answers 5). The two
+ * "00:00" and "00:00", nor "10:00" and "10:00". The two
  * differ only where the clocks change: the day they go forward is 23 h, under 24 h by the clock but a whole local day;
  * the day they go back is 25 h, so 24 h by the clock on it is under a whole local day. Either way, dated. Otherwise an
- * end at midnight keeps the short form (Run S, 7).
+ * end at midnight keeps the short form.
  */
 export function spanEnds(from: number, to: number): [string, string] {
   if (to - from >= 24 * HOUR_MS || !dayjs(to).isBefore(dayjs(from).add(1, 'day'))) {

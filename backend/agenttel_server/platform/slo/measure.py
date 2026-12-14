@@ -97,7 +97,7 @@ THIN_BUDGET = 0.5
 
 
 def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
-    """An SLO's budget from the SLI series (runtime PR b2): its bad requests over the SLO window
+    """An SLO's budget from the SLI series: its bad requests over the SLO window
     (correction windows removed) ÷ (requests × (1 − objective)). The burn rate shown is the last
     hour's, None without requests in that hour. No requests in the window means no budget to
     report: ``has_data`` False, and nothing downstream may alert on it.

@@ -155,7 +155,7 @@ describe('Modal, closed', () => {
   })
 })
 
-// The ring on the focus given back follows how the dialog was closed, in every engine (UX's Y2, one rule everywhere): a
+// The ring on the focus given back follows how the dialog was closed, in every engine (one rule everywhere): a
 // key's close shows it (Escape, Enter or Space on a button in it), a pointer's doesn't (a click on Close, on a button
 // in it, or outside it), whatever a browser would draw for a focus a script moves. Modal says which with focus()'s
 // focusVisible. The close is the last key or pointer pressed while it was open; with none, the browser decides, and a

@@ -1,8 +1,8 @@
 """A burn alert fires once per long window, across restarts too.
 
 The dedup key (alert_fired_<slo>_<severity>) is agent memory, which lives in
-Postgres since runtime PR b1a; before, a restart forgot it and the same alert
-fired again within minutes.
+Postgres, so a restart doesn't forget it and fire the same alert again
+within minutes.
 """
 
 from __future__ import annotations

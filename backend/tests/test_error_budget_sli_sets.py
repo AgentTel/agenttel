@@ -382,8 +382,8 @@ async def _op_slo(operation: str | None) -> SloDefinition:
 async def test_an_slo_its_set_took_off_the_zone_still_asks(agent):
     """Frozen while POST /pay counted every span, red on failed calls out under its name; one SERVER span
     since, before its window, and it counts what it serves, none of it in the window: No data,
-    stopped_serving, out of the zone. The service reads healthy on GET /status alone, and on main POST
-    /pay's calls would still hold it red."""
+    stopped_serving, out of the zone. The service reads healthy on GET /status alone, and counted over
+    every span POST /pay's calls would still hold it red."""
     pay, status = await _op_slo("POST /pay"), await _op_slo("GET /status")
     await storage.save_slo_budget(SloBudget(
         slo_id=pay.id, budget_remaining=1.0, has_data=False, status="no_data", status_reason="stopped_serving",
@@ -418,7 +418,7 @@ async def _stopped(slo: SloDefinition) -> None:
 async def test_an_slo_that_set_the_zone_and_stopped_serving_asks_whatever_it_counts(agent, operation, said):
     """Frozen while POST /pay served, red; it stopped serving and its calls out go on. It counts what it
     serves, as recorded, so nothing changed set: it reads no data and leaves the zone, and the service
-    reads 90% on GET /status alone, where every span, as on main, would still count its failed calls.
+    reads 90% on GET /status alone, where a count over every span would still take in its failed calls.
     An SLO on the whole service names the service once and ends "froze it"."""
     pay, status = await _op_slo(operation), await _op_slo("GET /status")
     await _stopped(pay)

@@ -408,9 +408,9 @@ describe('the panel’s times', () => {
     expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12\u00a0Nov\u00a023:30', '13\u00a0Nov\u00a000:45'])
   })
 
-  // UX (pass P retake rulings 4, R6 answers and R7 answers 5): both ends name their date when the span is 24 h or more by
+  // Both ends name their date when the span is 24 h or more by
   // the clock, or covers a whole local day; never "00:00" and "00:00", nor "10:00" and "10:00". Otherwise an end at
-  // midnight keeps the short form (Run S, 7). From the reader's own days, so the words hold in any zone; the day the
+  // midnight keeps the short form. From the reader's own days, so the words hold in any zone; the day the
   // clocks go forward is 23 h in London and the day they go back 25 h, both 24 h elsewhere
   const d = (month: number, day: number, h = 0, m = 0) => new Date(2026, month, day, h, m).getTime()
   it('gives both ends of a span their dates when it is 24 h or more by the clock, or covers a whole local day, whatever its ends; otherwise the short form', () => {
@@ -424,14 +424,14 @@ describe('the panel’s times', () => {
     expect(spanEnds(local(12, 23, 45), local(13, 0))).toEqual(['23:45', '00:00'])
   })
 
-  // UX (R6 answers): a 23 h day the clocks go forward is a whole local day: without its dates it would read "00:00" and
+  // A 23 h day the clocks go forward is a whole local day: without its dates it would read "00:00" and
   // "00:00" again. In Europe (London the gates' zone) it's 29 Mar 2026; elsewhere the same span is a whole day of 24 h
   it('gives both ends their dates on the day the clocks go forward, 23 h in Europe: under 24 h by the clock, but a whole local day', () => {
     expect(spanEnds(d(2, 29), d(2, 30))).toEqual(['29\u00a0Mar\u00a000:00', '30\u00a0Mar\u00a000:00'])
     expect(spanEnds(d(2, 29, 12), d(2, 30, 12))).toEqual(['29\u00a0Mar\u00a012:00', '30\u00a0Mar\u00a012:00'])
   })
 
-  // UX (R7 answers 5): 24 h by the clock is dated, whole local day or not. The day the clocks go back is 25 h in Europe
+  // 24 h by the clock is dated, whole local day or not. The day the clocks go back is 25 h in Europe
   // (London the gates' zone: 25 Oct 2026), so 24 h from 00:30 there ends at 23:30 the same day, under a whole local day:
   // dated all the same, or it would read "00:30 to 23:30". Elsewhere the same 24 h ends at 00:30 the next day, a whole
   // local day too
@@ -735,7 +735,7 @@ describe('the panel’s words', () => {
     // Words with no number, and the dash for no value, are left as they are
     expect(withUnit(thresholdText({ threshold_ms: null }))).toBe('the threshold')
     expect(withUnit(formatMs(null))).toBe('—')
-    // Main's own formatters, for its other pages, are unchanged
+    // The shared formatters, for the other pages, are unchanged
     expect([formatMs(1200), thresholdText({ threshold_ms: 800 })]).toEqual(['1.2 s', '800 ms'])
     // As the panel's sentences, cells and bands put them: only a number and its unit are held together
     const slow = badWords(true, withUnit(thresholdText({ threshold_ms: 800 })))
@@ -847,7 +847,7 @@ describe('the panel’s words', () => {
 
   it('counts requests in full, one as one', () => {
     expect(ofRequests(1812, false)).toBe('of 1,812 requests')
-    // "so far" kept together, so it moves to the next line whole (UX, R6 answers); the space before it breaks
+    // "so far" kept together, so it moves to the next line whole; the space before it breaks
     expect(ofRequests(806, true)).toBe('of 806 requests so\u00a0far')
     expect(ofRequests(539, true).split(' ')).toEqual(['of', '539', 'requests', 'so\u00a0far'])
     expect(SO_FAR).toBe('so\u00a0far')

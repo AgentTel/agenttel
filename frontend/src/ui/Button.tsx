@@ -26,7 +26,7 @@ const BASE =
  * A button that's off but keeps keyboard focus: aria-disabled, never disabled, which would drop it. It looks disabled
  * all the same, faded to .45 as `disabled:` fades a button, but the fade is on a face inside it that draws its
  * border, fill and words and takes its corners, never on the button, where an opacity fades the focus ring with them:
- * the ring stays whole (UX, retake11b 1). Button does this while it's aria-disabled; a button of a screen's own, as
+ * the ring stays whole. Button does this while it's aria-disabled; a button of a screen's own, as
  * the drill-down's Earlier and Later are, puts this on its own face.
  */
 export const OFF_FACE = 'rounded-[inherit] opacity-[.45]'

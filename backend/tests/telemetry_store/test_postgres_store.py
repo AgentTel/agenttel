@@ -601,8 +601,8 @@ async def test_a_process_that_finds_another_building_looks_again(_pg_storage, mo
 
 
 async def test_the_entry_lookup_stops_at_the_lookup_time_limit(_pg_storage, monkeypatch):
-    """Without its index the lookup reads every call out of a key with none: 50 s for a million in
-    review. It stops at the lookup limit, and the read reads as too costly, so the agents keep the
+    """Without its index the lookup reads every call out of a key with none: 50 s for a million.
+    It stops at the lookup limit, and the read reads as too costly, so the agents keep the
     budgets they last saved rather than wait on it."""
     monkeypatch.setattr(postgres, "LOOKUP_TIMEOUT_MS", 50)
     monkeypatch.setattr(
