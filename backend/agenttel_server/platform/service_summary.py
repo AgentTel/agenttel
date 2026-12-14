@@ -39,9 +39,9 @@ from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.health import (
-    MAX_WITH_FAILURES,
     HealthScore,
     error_rate_score,
+    failure_cap,
     health_scorer,
     overall_score,
     status_from_score,
@@ -200,8 +200,11 @@ def judged_health(score: HealthScore | None, found: Traffic) -> HealthScore | No
 
         no requests in the range ──────────────▶ None: No data, never a score
         a failed request ──────────────────────▶ the error part no better than errors ÷ requests
-                                                  over the range, and never 100 (MAX_WITH_FAILURES):
-                                                  a failure counts however few requests there were
+                                                  over the range, never 100 (MAX_WITH_FAILURES) and
+                                                  never above the whole percentage of the range's
+                                                  requests that succeeded (failure_cap), nor above
+                                                  the scorer's own score: a failure counts however
+                                                  few requests there were
         under MIN_JUDGED_REQUESTS, none failed ─▶ None: too few requests to judge
         otherwise, or the store can't answer ──▶ the scorer's score
     """
@@ -216,7 +219,12 @@ def judged_health(score: HealthScore | None, found: Traffic) -> HealthScore | No
             components["error_rate"] = error_part.model_copy(
                 update={"score": min(error_part.score, error_rate_score(found.error_rate))},
             )
-        overall = overall_score(components, failing=True) if components else min(score.overall_score, MAX_WITH_FAILURES)
+        overall = min(
+            score.overall_score,  # already capped by the failures the snapshot holds
+            overall_score(components, failing=True, error_rate=found.error_rate)
+            if components
+            else failure_cap(found.error_rate),
+        )
         return score.model_copy(update={"overall_score": overall, "status": status_from_score(overall), "components": components})
     if round(found.requests) < MIN_JUDGED_REQUESTS:  # whole requests, as the page shows them
         return None

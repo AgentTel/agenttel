@@ -8,17 +8,20 @@ Computes a weighted health score (0-100) for each service by combining:
   - Dependency health (15%)
 
 A service with failing requests is never fully healthy: its score stops at MAX_WITH_FAILURES,
-so it can't read 100 once rounded, however small the share that failed.
+so it can't read 100 once rounded, however small the share that failed, and never rises above
+the whole percentage of its requests that succeeded, so one where every request fails scores 0.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Operation
 from agenttel_server.platform.telemetry.server_values import operation_figure
 
 # ---------------------------------------------------------------------------
@@ -91,11 +94,29 @@ def status_from_score(score: float) -> str:
 _status_from_score = status_from_score  # the name older callers import
 
 
-def overall_score(components: Mapping[str, ComponentScore], *, failing: bool) -> float:
-    """The weighted sum of the parts, clamped to [0, 100], and at most MAX_WITH_FAILURES when
-    requests failed."""
+def failure_cap(error_rate: float) -> float:
+    """The highest score for a service whose requests failed at error_rate: MAX_WITH_FAILURES, and
+    never above the whole percentage of its requests that succeeded (50% failed: 50; all: 0)."""
+    succeeded = math.floor(round((1.0 - error_rate) * 100.0, 6))  # round first: 1 - 0.07 is 0.9299...
+    return min(MAX_WITH_FAILURES, float(max(0, succeeded)))
+
+
+def failed_share(ops: Sequence[Operation]) -> float:
+    """The share of the operations' requests that failed, each operation weighed by its throughput;
+    the mean of their error rates when none has any."""
+    if not ops:
+        return 0.0
+    total_rpm = sum(op.throughput_rpm for op in ops)
+    if total_rpm > 0:
+        return sum(op.error_rate * op.throughput_rpm for op in ops) / total_rpm
+    return sum(op.error_rate for op in ops) / len(ops)
+
+
+def overall_score(components: Mapping[str, ComponentScore], *, failing: bool, error_rate: float) -> float:
+    """The weighted sum of the parts, clamped to [0, 100]. When requests failed, at most
+    failure_cap(error_rate), error_rate being the share of the requests that failed."""
     overall = round(max(0.0, min(100.0, sum(c.score * c.weight for c in components.values()))), 2)
-    return min(overall, MAX_WITH_FAILURES) if failing else overall
+    return min(overall, failure_cap(error_rate)) if failing else overall
 
 
 class ServiceHealthScorer:
@@ -371,8 +392,9 @@ class ServiceHealthScorer:
             "dependency_health": dep_comp,
         }
 
-        failing = any(op.error_rate > 0 for op in await storage.get_operations(service_name))
-        overall = overall_score(components, failing=failing)
+        ops = await storage.get_operations(service_name)
+        failing = any(op.error_rate > 0 for op in ops)
+        overall = overall_score(components, failing=failing, error_rate=failed_share(ops))
         status = status_from_score(overall)
         now = datetime.now(timezone.utc).isoformat()
 

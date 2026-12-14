@@ -363,7 +363,8 @@ async def test_the_list_the_page_topology_and_the_report_agree(client: AsyncClie
 #
 #     no requests in the range ───────────────▶ no score (No data), never a healthy one
 #     a failed request ───────────────────────▶ the error part no better than errors ÷ requests
-#                                                over the range, and never 100
+#                                                over the range, never 100, and never above the
+#                                                whole percentage of its requests that succeeded
 #     under MIN_JUDGED_REQUESTS, none failed ─▶ no score: too few requests to judge
 #     otherwise ──────────────────────────────▶ the scorer's score, unchanged
 
@@ -380,17 +381,42 @@ async def _quiet_operation(service: str, *, error_rate: float = 0.0) -> None:
 
 
 async def test_one_failed_request_is_scored_and_never_fully_healthy(client: AsyncClient, memory_telemetry_store):
-    """One span, failed: 100% errors over one request, while the snapshot hasn't seen it yet."""
+    """One span, failed: 100% errors over one request, while the snapshot hasn't seen it yet. No
+    request succeeded, so the score is 0, on the list, the page and the map."""
     failing = await _service()
     await _quiet_operation(failing)
     await write_traffic(memory_telemetry_store, failing, OPERATION, requests=1, errors=1)
 
     listed = await _listed(client, failing)
+    page = (await client.get(f"/api/services/{failing}", params=_hour())).json()["data"]
+    nodes = {n["id"]: n for n in (await client.get("/api/topology", params=_hour())).json()["data"]["nodes"]}
 
     assert listed["requests"] == 1 and listed["error_rate"] == 1.0
     assert listed["health_components"]["error_rate"]["score"] == 0.0
-    assert listed["health_score"] == pytest.approx(100 - 100 * WEIGHTS["error_rate"])
-    assert round(listed["health_score"]) < 100
+    assert listed["health_score"] == page["health_score"] == nodes[failing]["health_score"] == 0.0
+
+
+async def test_half_the_range_failing_scores_no_more_than_50(client: AsyncClient, memory_telemetry_store):
+    service = await _service()
+    await _quiet_operation(service)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=100, errors=50)
+
+    listed = await _listed(client, service)
+
+    assert listed["error_rate"] == 0.5
+    assert 0 < listed["health_score"] <= 50.0
+
+
+async def test_the_snapshots_failures_still_cap_a_range_with_fewer(client: AsyncClient, memory_telemetry_store):
+    """The range lowers the score the scorer gives, never raises it: failures the snapshot holds keep
+    their cap when the range's are fewer."""
+    service = await _service()
+    await _quiet_operation(service, error_rate=0.6)  # 40% succeeded in the last minutes
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, errors=10)  # 99% over the range
+
+    listed = await _listed(client, service)
+
+    assert listed["health_score"] == (await health_scorer.compute_score(service)).overall_score == 40.0
 
 
 async def test_a_busy_healthy_service_keeps_the_scorers_score(client: AsyncClient, memory_telemetry_store):
