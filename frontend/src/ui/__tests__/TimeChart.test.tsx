@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
+import dayjs from 'dayjs'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
 import { lengthWords } from '@/lib/drillWords'
 import { takesFocus } from '@/lib/focus'
@@ -8,9 +9,11 @@ import {
   AlignedTimeCharts,
   TimeChart,
   buildTimeChartOption,
+  clearDeployLabels,
   clearLineLabels,
   gapRanges,
   hasChartData,
+  labelWidthPx,
   measurePlot,
   yBounds,
   type ChartPalette,
@@ -34,6 +37,8 @@ const charts = vi.hoisted(() => {
     plot: { left: 40, right: 520, top: 12, bottom: 160 },
     /** Where a chart's plot is from its own option, for charts that differ; state.plot without it. */
     plotOf: null as null | ((option: any) => { left: number; right: number; top: number; bottom: number }),
+    /** Where a value is drawn down the plot; without it, the y axis isn't laid out. */
+    yOf: null as null | ((value: number) => number),
     width: 560,
     // How often the plot was looked for
     contains: 0,
@@ -44,7 +49,10 @@ const charts = vi.hoisted(() => {
         isDisposed: () => false,
         getWidth: () => state.width,
         getHeight: () => height,
-        convertToPixel: (_: unknown, v: number) => plot().left + ((v - axis().min) / (axis().max - axis().min)) * (plot().right - plot().left),
+        convertToPixel: (finder: object, v: number) =>
+          'yAxisIndex' in finder
+            ? (state.yOf?.(v) ?? NaN)
+            : plot().left + ((v - axis().min) / (axis().max - axis().min)) * (plot().right - plot().left),
         containPixel: (_: unknown, [x, y]: number[]) => {
           state.contains++
           return x! >= plot().left && x! <= plot().right && y! >= plot().top && y! <= plot().bottom
@@ -575,6 +583,12 @@ describe('buildTimeChartOption', () => {
       yAxis: 97.89,
       name: 'Target 97.89%',
       lineStyle: { type: 'dashed', color: PALETTE.text3 },
+      label: { formatter: '{b}', position: 'insideEndTop' },
+    })
+    // Its words, over the series
+    expect(byId(option, 'target').markLine.data[0]).toMatchObject({
+      yAxis: 97.89,
+      name: 'Target 97.89%',
       label: { formatter: '{b}', position: 'insideEndTop', color: PALETTE.text3 },
     })
   })
@@ -598,7 +612,7 @@ describe('buildTimeChartOption', () => {
     expect(option.grid.top).toBeGreaterThan(build({ series: [{ name: 'a', points: points([0, 1]) }] }).grid.top)
   })
 
-  it('puts the marks on one series only', () => {
+  it('puts the marks on one series, and the target’s words on their own, over the series', () => {
     const option = build({
       series: [
         { name: 'p99', points: points(range(0, 24)) },
@@ -606,7 +620,7 @@ describe('buildTimeChartOption', () => {
       ],
       target: { value: 300, label: 'Target 300 ms' },
     })
-    expect(option.series.filter((s: any) => s.markLine)).toHaveLength(1)
+    expect(option.series.filter((s: any) => s.markLine).map((s: any) => s.id)).toEqual(['s0', 'target'])
   })
 
   it('colours series by tone: accent first, text-3 after', () => {
@@ -1039,6 +1053,893 @@ describe('line labels', () => {
     )
     const marks = option.series.flatMap((s: any) => s.markLine?.data ?? [])
     expect(marks.map((m: any) => m.label.show)).toEqual([true, true, true])
+  })
+})
+
+describe('deploy labels', () => {
+  const MINUTE = 60_000
+  const DAY = 24 * H
+  afterEach(() => {
+    cleanup()
+    charts.options = []
+  })
+  const day = (d: number) => T0 + d * DAY
+  // Six deploys in ten days, as the issue has them, on a 90-day chart
+  const CLUSTER = [
+    { at: day(80), label: '0.9.2' },
+    { at: day(81.5), label: '0.9.3' },
+    { at: day(83), label: '0.10.0' },
+    { at: day(85), label: '0.9.3' },
+    { at: day(87), label: '0.10.1' },
+    { at: day(89), label: '1.0.0' },
+  ]
+  const ninetyDays = (deploys = CLUSTER, from = day(0), to = day(90)): TimeChartData => ({
+    from,
+    to,
+    bucketMs: DAY,
+    now: day(1000),
+    series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): ChartPoint => [day(i), 99.5]) }],
+    target: { value: 99, label: 'Target 99.00%' },
+    deploys,
+  })
+  const deployMarks = (option: any) => option.series[0].markLine.data.filter((m: any) => m.xAxis != null)
+  const shown = (option: any) => deployMarks(option).filter((m: any) => m.label.show !== false)
+  /** Where each shown label is across the chart, centred on its line, from the axis's scale at this plot width. */
+  const spans = (option: any, plotPx: number) => {
+    const { min, max } = option.xAxis
+    return shown(option)
+      .map((m: any) => {
+        const x = ((m.xAxis - min) / (max - min)) * plotPx
+        const w = labelWidthPx(m.name, m.label.fontSize)
+        return [x - w / 2, x + w / 2] as const
+      })
+      .sort((a: readonly number[], b: readonly number[]) => a[0]! - b[0]!)
+  }
+
+  it('keeps one label for deploys too close to tell apart: the latest', () => {
+    // 100 px wide labels a minute apart, at a pixel a minute
+    const close = [0, 1, 2].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(close, 1 / MINUTE)]).toEqual([2])
+  })
+
+  it('keeps every label of deploys well spaced', () => {
+    const spaced = [0, 200, 400].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(spaced, 1 / MINUTE)].sort()).toEqual([0, 1, 2])
+  })
+
+  it('in a cluster beside a deploy on its own, keeps the latest of the cluster and the one on its own', () => {
+    const list = [0, 300, 301, 302].map(m => ({ at: T0 + m * MINUTE, widthPx: 40 }))
+    expect([...clearDeployLabels(list, 1 / MINUTE)].sort()).toEqual([0, 3])
+  })
+
+  it('measures from the labels’ own widths: wide labels need more room than narrow ones the same distance apart', () => {
+    const apart = (widthPx: number) => [0, 60].map(m => ({ at: T0 + m * MINUTE, widthPx }))
+    expect(clearDeployLabels(apart(40), 1 / MINUTE).size).toBe(2)
+    expect(clearDeployLabels(apart(80), 1 / MINUTE).size).toBe(1)
+  })
+
+  it('keeps the latest by its time, whatever the order the deploys come in', () => {
+    const list = [5, 0, 2].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(list, 1 / MINUTE)]).toEqual([0])
+  })
+
+  it('keeps one label for deploys at the same time', () => {
+    const list = [0, 0].map(m => ({ at: T0 + m * MINUTE, widthPx: 30 }))
+    expect(clearDeployLabels(list, 1).size).toBe(1)
+  })
+
+  it('keeps them all with no scale to measure by', () => {
+    const close = [0, 1, 2].map(m => ({ at: T0 + m * MINUTE, widthPx: 100 }))
+    expect([...clearDeployLabels(close, null)].sort()).toEqual([0, 1, 2])
+  })
+
+  it('on a 90-day chart with six deploys in ten days, draws every marker line and no two labels over each other', () => {
+    const option = buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+    const marks = deployMarks(option)
+    // Every deploy keeps its line, drawn as before
+    expect(marks.map((m: any) => [m.xAxis, m.name])).toEqual(CLUSTER.map(d => [d.at, d.label]))
+    for (const m of marks) expect(m.lineStyle).toMatchObject({ color: PALETTE.accent, type: 'solid', width: 1 })
+    // The latest keeps its label; some of the cluster's are left out, and those shown clear each other
+    const labelled = shown(option)
+    expect(labelled.map((m: any) => m.name)).toContain('1.0.0')
+    expect(labelled.length).toBeLessThan(CLUSTER.length)
+    // Across the plot: the chart's width less the room its axes take
+    const at = spans(option, 720 - 4 - 16 - 48)
+    for (let i = 1; i < at.length; i++) expect(at[i]![0]).toBeGreaterThan(at[i - 1]![1])
+  })
+
+  it('still names every deploy in the tooltip, at each one’s day', () => {
+    const option = buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+    for (const d of CLUSTER) {
+      const start = Math.floor((d.at - T0) / DAY) * DAY + T0
+      const html: string = option.tooltip.formatter([
+        { seriesId: 's0', seriesName: 'SLI', value: [start, 99.5], color: PALETTE.accent, axisValue: start },
+      ])
+      expect(html).toContain(`Deploy ${d.label}`)
+    }
+  })
+
+  it('reads as before on a 24-hour chart with one or two deploys', () => {
+    const day1 = (deploys: { at: number; label: string }[]) =>
+      buildTimeChartOption(
+        { from: at(0), to: at(24), bucketMs: H, now: at(1000), series: [{ name: 'SLI', points: points(range(0, 23)) }], deploys },
+        PALETTE,
+        { widthPx: 720, heightPx: 190 },
+      ) as any
+    const two = day1([
+      { at: at(5), label: 'v2.3.1' },
+      { at: at(9), label: 'v2.3.2' },
+    ])
+    expect(shown(two).map((m: any) => m.name)).toEqual(['v2.3.1', 'v2.3.2'])
+    for (const m of deployMarks(two)) expect(m.label).toMatchObject({ formatter: '{b}', position: 'end', color: PALETTE.accent, fontSize: 10 })
+    expect(shown(day1([{ at: at(12), label: 'v2.3.1' }]))).toHaveLength(1)
+  })
+
+  it('measures again at another width or range: a wider chart, or a shorter range, keeps more labels', () => {
+    const narrow = shown(buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 720 })).length
+    const wide = shown(buildTimeChartOption(ninetyDays(), PALETTE, { widthPx: 2000 })).length
+    expect(wide).toBeGreaterThan(narrow)
+    const twelveDays = shown(buildTimeChartOption(ninetyDays(CLUSTER, day(79), day(91)), PALETTE, { widthPx: 720 })).length
+    expect(twelveDays).toBe(CLUSTER.length)
+  })
+
+  it('puts the plot’s background behind the target’s label, in light and dark, so a deploy line doesn’t run through it', () => {
+    const DARK: ChartPalette = { ...PALETTE, surface: '#15181d', text3: '#8a93a1' }
+    for (const palette of [PALETTE, DARK]) {
+      const option = buildTimeChartOption(ninetyDays(), palette, { widthPx: 720, heightPx: 190 }) as any
+      const [target] = option.series[0].markLine.data
+      expect(target.name).toBe('Target 99.00%')
+      expect(target.label).toMatchObject({ formatter: '{b}', backgroundColor: palette.surface, padding: [1, 2] })
+      expect(byId(option, 'target').markLine.data[0].label).toMatchObject({ formatter: '{b}', color: palette.text3, padding: [1, 2] })
+    }
+  })
+
+  it('in the chart, labels again as its width changes and as its range does', () => {
+    const realObserver = window.ResizeObserver
+    const observers: ((width: number) => void)[] = []
+    window.ResizeObserver = class {
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      observe() {
+        observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    try {
+      const chart = (data: TimeChartData) => (
+        <ThemeProvider>
+          <TimeChart label="SLI of Checkout availability, last 90 days" {...data} />
+        </ThemeProvider>
+      )
+      const { rerender } = render(chart(ninetyDays()))
+      act(() => observers.forEach(o => o(720)))
+      const narrow = shown(last(charts.options)).length
+      expect(narrow).toBeLessThan(CLUSTER.length)
+      act(() => observers.forEach(o => o(2000)))
+      expect(shown(last(charts.options)).length).toBeGreaterThan(narrow)
+      act(() => observers.forEach(o => o(720)))
+      expect(shown(last(charts.options))).toHaveLength(narrow)
+      rerender(chart(ninetyDays(CLUSTER, day(79), day(91))))
+      expect(shown(last(charts.options))).toHaveLength(CLUSTER.length)
+    } finally {
+      window.ResizeObserver = realObserver
+    }
+  })
+
+  it('keeps two labels exactly as far apart as their half widths and 6 px, and one a little nearer', () => {
+    // 40 px labels at a pixel a minute: 46 px between their lines is enough, 45.9 isn't
+    const apart = (minutes: number) => [0, minutes].map(m => ({ at: T0 + m * MINUTE, widthPx: 40 }))
+    expect(clearDeployLabels(apart(46), 1 / MINUTE).size).toBe(2)
+    expect([...clearDeployLabels(apart(45.9), 1 / MINUTE)]).toEqual([1])
+  })
+
+  it('of deploys at the same time, keeps the label of the one that comes last', () => {
+    const list = [0, 0, 0].map(() => ({ at: T0, widthPx: 30 }))
+    expect([...clearDeployLabels(list, 1)]).toEqual([2])
+  })
+
+  it('measures a label in its own 10 px font: about 0.6 of it a character, with no canvas to measure on', () => {
+    expect(labelWidthPx('1.0.0', 10)).toBeCloseTo(30)
+    expect(labelWidthPx('0.10.1', 10)).toBeCloseTo(36)
+  })
+
+  describe('across the plot', () => {
+    // Two 30 px labels ("1.0.0" and "1.0.1") need 36 px between their lines; a range of 1000 minutes
+    const pair = (minutes: number): TimeChartData => ({
+      from: T0,
+      to: T0 + 1000 * MINUTE,
+      bucketMs: MINUTE,
+      now: T0 + 5000 * MINUTE,
+      series: [{ name: 'SLI', points: [[T0, 99.5], [T0 + MINUTE, 99.5]] }],
+      deploys: [
+        { at: T0 + 100 * MINUTE, label: '1.0.0' },
+        { at: T0 + (100 + minutes) * MINUTE, label: '1.0.1' },
+      ],
+    })
+    const kept = (minutes: number, layout: Parameters<typeof buildTimeChartOption>[2]) =>
+      shown(buildTimeChartOption(pair(minutes), PALETTE, layout)).map((m: any) => m.name)
+
+    it('as drawn: the chart’s width less the room added before its labels and the room beside the plot', () => {
+      // 1100 px less 40 added and 60 beside it: a pixel a minute
+      const layout = { widthPx: 1100, padLeftPx: 40, plotInsetPx: 60 }
+      expect(kept(36, layout)).toEqual(['1.0.0', '1.0.1'])
+      expect(kept(35, layout)).toEqual(['1.0.1'])
+    })
+
+    it('before it is drawn: the room beside the plot taken as its margins and about what "99.95%" takes', () => {
+      // 1068 px less 4 and 16 of margins and 48 of y axis
+      expect(kept(36, { widthPx: 1068 })).toEqual(['1.0.0', '1.0.1'])
+      expect(kept(35, { widthPx: 1068 })).toEqual(['1.0.1'])
+    })
+  })
+
+  describe('the target’s label, near the plot’s top', () => {
+    /** The label's box; its words, over the series, go where it goes. */
+    const targetLabel = (option: any) => {
+      const box = option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+      expect(byId(option, 'target').markLine.data[0].label.position).toBe(box.position)
+      return box
+    }
+    const build = (targetDepthPx: number | undefined, deploys = CLUSTER, labelBelow?: boolean) =>
+      buildTimeChartOption({ ...ninetyDays(deploys), target: { value: 99, label: 'Target 99.00%', labelBelow } }, PALETTE, {
+        widthPx: 720,
+        heightPx: 190,
+        targetDepthPx,
+      })
+
+    it('goes under its line where, above it, it would reach out of the plot’s top into the latest deploy’s label', () => {
+      // 19 px down: 5 px above the line, 1 px of padding each side and the words' 13 px line reach a px out of it
+      const option = build(19)
+      expect(shown(option).map((m: any) => m.name)).toContain('1.0.0')
+      expect(targetLabel(option)).toMatchObject({ position: 'insideEndBottom', backgroundColor: PALETTE.surface })
+    })
+
+    it('stays above its line where it has the room, or no deploy’s label is over it, or the chart isn’t drawn yet', () => {
+      expect(targetLabel(build(20)).position).toBe('insideEndTop')
+      // One deploy, at the plot's left end
+      expect(targetLabel(build(4, [{ at: day(5), label: '0.9.2' }])).position).toBe('insideEndTop')
+      expect(targetLabel(build(undefined)).position).toBe('insideEndTop')
+    })
+
+    it('stays under its line where the page puts it there', () => {
+      expect(targetLabel(build(80, CLUSTER, true)).position).toBe('insideEndBottom')
+    })
+
+    it('sits above its line at the plot’s right end; where a deploy’s version shown above the plot would touch it, under its line', () => {
+      expect(targetLabel(build(80)).position).toBe('insideEndTop')
+      expect(targetLabel(build(4)).position).toBe('insideEndBottom')
+      // "Target 99.00%" ends 5 px from the plot's right end, 652 px across 90 days: a version 6 px clear of it leaves it
+      // above its line, one nearer puts it under
+      expect(targetLabel(build(4, [{ at: day(74), label: '1.0.0' }])).position).toBe('insideEndTop')
+      expect(targetLabel(build(4, [{ at: day(76), label: '1.0.0' }])).position).toBe('insideEndBottom')
+    })
+
+    it('in the chart, goes under its line once the chart is drawn with the target near the top', () => {
+      const realObserver = window.ResizeObserver
+      const observers: ((width: number) => void)[] = []
+      window.ResizeObserver = class {
+        callback: ResizeObserverCallback
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback
+        }
+        observe() {
+          observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+        }
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+      // The stand-in's plot starts 12 px down: the target 8 px under that
+      charts.yOf = v => (v === 99 ? 20 : 100)
+      try {
+        render(
+          <ThemeProvider>
+            <TimeChart label="SLI of Checkout availability, last 90 days" {...ninetyDays()} />
+          </ThemeProvider>,
+        )
+        act(() => observers.forEach(o => o(560)))
+        expect(targetLabel(last(charts.options)).position).toBe('insideEndBottom')
+        // Further down the plot, back above it
+        charts.yOf = v => (v === 99 ? 60 : 100)
+        act(() => observers.forEach(o => o(720)))
+        expect(targetLabel(last(charts.options)).position).toBe('insideEndTop')
+      } finally {
+        window.ResizeObserver = realObserver
+        charts.yOf = null
+      }
+    })
+  })
+
+  describe('a line’s end figure beside the target’s line', () => {
+    // The Error budget chart, 600 px by 190: its plot about 532 px across and 152 px down, 0 to 100% left, "At risk at
+    // 20% or less" on its line, the budget's figure at the line's end. A per cent of budget is 1.52 px down the plot
+    const budget = (
+      left: number,
+      layout: Parameters<typeof buildTimeChartOption>[2] = { widthPx: 600, heightPx: 190 },
+      { target = 0.2, days = 30 }: { target?: number; days?: number } = {},
+    ): any =>
+      buildTimeChartOption(
+        {
+          readings: true,
+          from: day(0),
+          to: day(29),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [
+            {
+              name: 'Budget left',
+              points: Array.from({ length: days }, (_, i): ChartPoint => [day(i), i < Math.min(26, days - 1) ? 0.6 : left]),
+              endLabel: `${(left * 100).toFixed(1)}%`,
+            },
+          ],
+          target: { value: target, label: `At risk at ${Math.round(target * 100)}% or less` },
+          yMin: 0,
+          yMax: 1,
+          yInterval: 0.25,
+        },
+        PALETTE,
+        layout,
+      )
+    const figure = (option: any) => option.series[0].endLabel
+    const ABOVE = { align: 'right', verticalAlign: 'bottom', distance: 8, offset: [0, -4] }
+    const UNDER = { align: 'right', verticalAlign: 'top', distance: 8, offset: [0, 4] }
+    /** The label's box; its words go where it goes. */
+    const targetLabel = (option: any) => {
+      const box = option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+      const words = byId(option, 'target').markLine.data[0].label
+      expect(words.position).toBe(box.position)
+      expect(words.distance).toEqual(box.distance)
+      return box
+    }
+
+    it('draws the end figure right-aligned 8 px past the line’s last point, 4 px above it, with no halo', () => {
+      expect(figure(budget(0.6))).toMatchObject({ ...ABOVE, fontSize: 11, fontWeight: 600 })
+      expect(figure(budget(0.6)).textBorderWidth).toBeUndefined()
+    })
+
+    it('stays above the line’s end where the target’s line is clear of its words', () => {
+      // Above the line; just under it, the line under the words' 4 px; well under it; and the line just over their 17 px
+      for (const left of [0.6, 0.21, 0.2, 0.19, 0.186, 0.175, 0.087, 0.05]) {
+        expect(figure(budget(left)), String(left)).toMatchObject(ABOVE)
+        expect(figure(budget(left)).textBorderWidth, String(left)).toBeUndefined()
+      }
+    })
+
+    it('goes under the line’s end where the target’s line, above the end, would run through its words', () => {
+      // At 13% the line is 11 px above the end, across the words' 4 to 17 px above it; at 17.3% 4.1 px
+      for (const left of [0.173, 0.15, 0.13, 0.12]) {
+        expect(figure(budget(left)), String(left)).toMatchObject(UNDER)
+        expect(figure(budget(left)).textBorderWidth, String(left)).toBeUndefined()
+      }
+      // On a 25% line, the same 4 to 17 px
+      expect(figure(budget(0.18, undefined, { target: 0.25 }))).toMatchObject(UNDER)
+      expect(figure(budget(0.23, undefined, { target: 0.25 }))).toMatchObject(ABOVE)
+    })
+
+    it('stays above with the target’s words’ halo where there’s no room under the end inside the plot', () => {
+      // At 11% the end is 16.7 px above the plot's bottom: the words under it need 17
+      for (const left of [0.11, 0.1, 0.09]) {
+        expect(figure(budget(left)), String(left)).toMatchObject({ ...ABOVE, textBorderColor: PALETTE.surface, textBorderWidth: 5 })
+      }
+    })
+
+    it('the target’s words keep their place at their line’s start, above it, wherever the figure goes', () => {
+      for (const left of [0.21, 0.186, 0.13, 0.1]) {
+        expect(targetLabel(budget(left)), String(left)).toMatchObject({ position: 'insideStartTop', distance: [5, 5] })
+      }
+    })
+
+    it('stays above where the chart’s height isn’t known yet, or the y axis has no set ends to measure by', () => {
+      expect(figure(budget(0.13, { widthPx: 600 }))).toMatchObject(ABOVE)
+      const free = buildTimeChartOption(
+        {
+          readings: true,
+          from: day(0),
+          to: day(29),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [{ name: 'Budget left', points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), 0.13]), endLabel: '13.0%' }],
+          target: { value: 0.2, label: 'At risk at 20% or less' },
+        },
+        PALETTE,
+        { widthPx: 600, heightPx: 190 },
+      )
+      expect(figure(free)).toMatchObject(ABOVE)
+    })
+
+    describe('a figure near the target’s words', () => {
+      // A line that ends 2 days in, its figure ending 8 px past that: 2 / 29 of 532 px, 44.7 px from the plot's left end
+      const early = (left: number, target = 0.2) => budget(left, undefined, { target, days: 3 })
+
+      it('the target’s words go to the other side of their line where the figure would meet them', () => {
+        // "21.0%", above its end 1.5 px above the line, reaches down past the words' 5 px above it
+        expect(targetLabel(early(0.21))).toMatchObject({ position: 'insideStartBottom', distance: [5, 5] })
+        expect(targetLabel(early(0.6))).toMatchObject({ position: 'insideStartTop', distance: [5, 5] })
+      })
+
+      it('where the figure stays above with its halo across the line, they keep their side and move along it, clear of the figure', () => {
+        // "10.0%", 10.6 px under a 17% line, has no room under its end: it reaches both sides of the line
+        const option = early(0.1, 0.17)
+        expect(figure(option)).toMatchObject({ ...ABOVE, textBorderWidth: 5 })
+        const label = targetLabel(option)
+        expect(label.position).toBe('insideStartTop')
+        // Starts 2 px clear of where the figure ends
+        expect(label.distance[0]).toBeCloseTo((2 / 29) * 532 + 8 + 2, 5)
+        expect(label.distance[1]).toBe(5)
+      })
+    })
+  })
+
+  describe('the target’s words beside the plotted line', () => {
+    /** The label's box; its words, haloed, go where it goes. */
+    const targetLabel = (option: any) => {
+      const box = option.series[0].markLine.data.find((m: any) => m.yAxis != null).label
+      const words = byId(option, 'target').markLine.data[0].label
+      expect(words).toMatchObject({ position: box.position, distance: box.distance, textBorderWidth: 5 })
+      return box
+    }
+    // The Error budget chart, 600 px by 190: about 1.52 px down the plot a per cent of budget, the words 6 to 19 px from
+    // "At risk at 20% or less" on its line, at its start, as the budget's figure is at the line's end
+    const budget = (first: number, left = 0.13, layout: Parameters<typeof buildTimeChartOption>[2] = { widthPx: 600, heightPx: 190 }): any =>
+      buildTimeChartOption(
+        {
+          readings: true,
+          from: day(0),
+          to: day(29),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [
+            {
+              name: 'Budget left',
+              points: Array.from({ length: 30 }, (_, i): ChartPoint => [day(i), i < 26 ? first : left]),
+              endLabel: `${(left * 100).toFixed(1)}%`,
+            },
+          ],
+          target: { value: 0.2, label: 'At risk at 20% or less' },
+          yMin: 0,
+          yMax: 1,
+          yInterval: 0.25,
+        },
+        PALETTE,
+        layout,
+      )
+    // An SLI chart, 720 px by 190, 99 to 100%: about 1.52 px down the plot a hundredth of a per cent, the words at the
+    // plot's right end
+    const sli = (
+      values: (i: number) => number,
+      { target = 99.9, labelBelow, deploys = [], layout = { widthPx: 720, heightPx: 190 }, days = range(0, 90) }: {
+        target?: number
+        labelBelow?: boolean
+        deploys?: { at: number; label: string }[]
+        layout?: Parameters<typeof buildTimeChartOption>[2]
+        days?: number[]
+      } = {},
+    ): any =>
+      buildTimeChartOption(
+        {
+          from: day(0),
+          to: day(90),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [{ name: 'SLI', points: days.map((i): ChartPoint => [day(i), values(i)]) }],
+          target: { value: target, label: `Target ${target.toFixed(2)}%`, labelBelow },
+          deploys,
+          yMin: 99,
+          yMax: 100,
+        },
+        PALETTE,
+        layout,
+      )
+
+    it('go under their line at its start where the budget line, above it there, would run through them', () => {
+      // At 30% the line starts 15 px above "At risk at 20% or less", across its words; at 25%, 7.6 px
+      for (const first of [0.3, 0.25, 0.32]) {
+        expect(targetLabel(budget(first)), String(first)).toMatchObject({ position: 'insideStartBottom', distance: [5, 5] })
+      }
+    })
+
+    it('stay above their line where the budget line is clear of them there, wherever it ends', () => {
+      // Well above them, just over the line under them, and under the line, across where they'd be beneath it
+      for (const first of [0.6, 0.34, 0.21, 0.15, 0.1]) {
+        for (const left of [0.21, 0.13, 0.104]) {
+          expect(targetLabel(budget(first, left)), `${first} to ${left}`).toMatchObject({ position: 'insideStartTop', distance: [5, 5] })
+        }
+      }
+    })
+
+    it('on an SLI chart, go to the other side of their line where the series runs through them at the plot’s right end', () => {
+      // 99.95% is 7.6 px above a 99.9% line, 99.85% as far under it
+      expect(targetLabel(sli(() => 99.95)).position).toBe('insideEndBottom')
+      expect(targetLabel(sli(() => 99.85)).position).toBe('insideEndTop')
+      expect(targetLabel(sli(() => 99.5)).position).toBe('insideEndTop')
+      // Under the line, where the page puts them there
+      expect(targetLabel(sli(() => 99.85, { labelBelow: true })).position).toBe('insideEndTop')
+      expect(targetLabel(sli(() => 99.95, { labelBelow: true })).position).toBe('insideEndBottom')
+    })
+
+    it('go to the other side only where the series runs through them, not where it runs beside them', () => {
+      // "Target 99.90%" is about 88 px of the plot's 652, the last 12 days: a series over the line from day 70, rising
+      // to it before them, or only up to day 69
+      expect(targetLabel(sli(i => (i >= 70 ? 99.95 : 99.5))).position).toBe('insideEndBottom')
+      expect(targetLabel(sli(i => (i < 70 ? 99.95 : 99.5))).position).toBe('insideEndTop')
+    })
+
+    it('keep their side, haloed, where the series runs through both sides of their line', () => {
+      // Up and down across the line every day
+      expect(targetLabel(sli(i => (i % 2 ? 99.95 : 99.85))).position).toBe('insideEndTop')
+      expect(targetLabel(sli(i => (i % 2 ? 99.95 : 99.85), { labelBelow: true })).position).toBe('insideEndBottom')
+      // Rising across the line under them, from day 84 to day 85
+      expect(targetLabel(sli(i => (i >= 85 ? 99.95 : 99.5))).position).toBe('insideEndTop')
+    })
+
+    it('keep clear of other words first: where a deploy’s version takes one side and the series the other, they take the version’s other side, haloed', () => {
+      // 99.97% is 4.6 px under the plot's top: above it, the words reach into "1.0.0" over the plot. The series 10.6 px
+      // under the line runs through the words there
+      const deploys = [{ at: day(89), label: '1.0.0' }]
+      const layout = { widthPx: 720, heightPx: 190, targetDepthPx: 4.6 }
+      expect(targetLabel(sli(() => 99.9, { target: 99.97, deploys, layout })).position).toBe('insideEndBottom')
+      // With no version over them, above, clear of the series
+      expect(targetLabel(sli(() => 99.9, { target: 99.97, layout: { widthPx: 720, heightPx: 190 } })).position).toBe('insideEndTop')
+    })
+
+    it('go to the other side of their line where a gap’s "No data" would meet them', () => {
+      // No points from day 71 to day 84: the gap’s words in the plot’s middle, 76 px down, 7.6 px above a 99.45% line
+      // and across the last 12 days
+      const days = [...range(0, 70), ...range(85, 90)]
+      expect(targetLabel(sli(() => 99.2, { target: 99.45, days })).position).toBe('insideEndBottom')
+      expect(targetLabel(sli(() => 99.2, { target: 99.45 })).position).toBe('insideEndTop')
+      // 7.6 px under a 99.55% line, they stay above it
+      expect(targetLabel(sli(() => 99.2, { target: 99.55, days })).position).toBe('insideEndTop')
+    })
+
+    it('stay where they are before the chart’s width or height is known, or the y axis has no set ends to measure by', () => {
+      expect(targetLabel(sli(() => 99.95, { layout: { heightPx: 190 } })).position).toBe('insideEndTop')
+      expect(targetLabel(sli(() => 99.95, { layout: { widthPx: 720 } })).position).toBe('insideEndTop')
+      expect(targetLabel(budget(0.3, 0.13, { widthPx: 600 })).position).toBe('insideStartTop')
+      const free = buildTimeChartOption(
+        {
+          from: day(0),
+          to: day(90),
+          bucketMs: DAY,
+          now: day(1000),
+          series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): ChartPoint => [day(i), 99.95]) }],
+          target: { value: 99.9, label: 'Target 99.90%' },
+        },
+        PALETTE,
+        { widthPx: 720, heightPx: 190 },
+      )
+      expect(targetLabel(free).position).toBe('insideEndTop')
+    })
+  })
+
+  it('keeps the same labels on charts lined up with others, measured from the plot each draws, whatever its own y axis takes', () => {
+    const realObserver = window.ResizeObserver
+    const observers: ((width: number) => void)[] = []
+    window.ResizeObserver = class {
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      observe() {
+        observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    // 50 px of y labels on the percentage's axis, 20 on the count's; both plots end at 520 on the 560 px chart
+    const LABELS: Record<number, number> = { 1: 50, 500: 20 }
+    charts.plotOf = (option: any) => ({ left: option.grid.left + (LABELS[option.yAxis.max] ?? 0), right: 520, top: 12, bottom: 160 })
+    // Two 30 px labels over 2 hours, on the 466 px plots both draw
+    const apart = (minutes: number) => [
+      { at: FROM + 30 * MIN, label: '1.0.0' },
+      { at: FROM + (30 + minutes) * MIN, label: '1.0.1' },
+    ]
+    let deploys = apart(0)
+    const one = (name: string, yMax: number) => (
+      <TimeChart key={name} label={name} series={[{ name, points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} yMax={yMax} deploys={deploys} />
+    )
+    const lastOf = (yMax: number): any => [...charts.options].reverse().find((o: any) => o.yAxis.max === yMax)
+    const page = () => (
+      <ThemeProvider>
+        <AlignedTimeCharts>
+          {one('SLI', 1)}
+          {one('Errors', 500)}
+        </AlignedTimeCharts>
+      </ThemeProvider>
+    )
+    try {
+      // 9.1 minutes apart is 35.3 px, too close; 9.5 is 36.9 px, enough
+      deploys = apart(9.1)
+      const { rerender } = render(page())
+      act(() => observers.forEach(o => o(560)))
+      expect(lastOf(500).grid.left).toBe(4 + 30)
+      expect(shown(lastOf(1)).map((m: any) => m.name)).toEqual(['1.0.1'])
+      expect(shown(lastOf(500)).map((m: any) => m.name)).toEqual(['1.0.1'])
+      deploys = apart(9.5)
+      rerender(page())
+      expect(shown(lastOf(1)).map((m: any) => m.name)).toEqual(['1.0.0', '1.0.1'])
+      expect(shown(lastOf(500)).map((m: any) => m.name)).toEqual(['1.0.0', '1.0.1'])
+    } finally {
+      window.ResizeObserver = realObserver
+      charts.plotOf = null
+    }
+  })
+})
+
+describe('a deploy in the tooltip', () => {
+  const DAY = 24 * H
+  const MINUTE = 60_000
+  const day = (d: number) => T0 + d * DAY
+  const ninetyDays = (deploys: { at: number; label: string }[], layout: Parameters<typeof buildTimeChartOption>[2] = {}): any =>
+    buildTimeChartOption(
+      {
+        from: day(0),
+        to: day(90),
+        bucketMs: DAY,
+        now: day(1000),
+        series: [{ name: 'SLI', points: Array.from({ length: 90 }, (_, i): ChartPoint => [day(i), 99.5]) }],
+        deploys,
+      },
+      PALETTE,
+      layout,
+    )
+  /** The tooltip on the point at `t`, as ECharts hands it over; with no value, a point with no data. */
+  const tipOn = (option: any, t: number, value: number | null = 99.5): string =>
+    option.tooltip.formatter([{ seriesId: value == null ? 'gaps' : 's0', seriesName: 'SLI', value: [t, value], color: PALETTE.accent, axisValue: t }])
+  /** The tooltip's deploy rows, as they read. */
+  const rows = (html: string): string[] =>
+    [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('div')]
+      .map(d => d.textContent ?? '')
+      .filter(text => text.startsWith('Deploy '))
+  const names = (html: string) => rows(html).map(r => r.split(' · ')[0])
+  const row = (version: string, t: number) => `Deploy ${version} · ${dayjs(t).format('D MMM HH:mm')}`
+
+  it('lists a deploy under the point nearest its time, within half a bucket before or after the point', () => {
+    const option = ninetyDays([
+      // In the bucket before the point it's nearest
+      { at: day(80.7), label: '0.9.2' },
+      // Early in its own bucket
+      { at: day(83.2), label: '0.9.3' },
+      // Half a bucket from two points: under both
+      { at: day(85.5), label: '0.10.0' },
+    ])
+    const under = (d: number) => names(tipOn(option, day(d)))
+    expect(under(80)).toEqual([])
+    expect(under(81)).toEqual(['Deploy 0.9.2'])
+    expect(under(82)).toEqual([])
+    expect(under(83)).toEqual(['Deploy 0.9.3'])
+    expect(under(84)).toEqual([])
+    expect(under(85)).toEqual(['Deploy 0.10.0'])
+    expect(under(86)).toEqual(['Deploy 0.10.0'])
+  })
+
+  it('reads each row "Deploy {version} · {D MMM HH:mm}", at the deploy’s own time, in local time', () => {
+    const at = day(80.7) + 13 * MINUTE
+    const html = tipOn(ninetyDays([{ at, label: '0.9.2' }]), day(81))
+    expect(rows(html)).toEqual([row('0.9.2', at)])
+    expect(rows(html)[0]).toMatch(/^Deploy 0\.9\.2 · \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$/)
+  })
+
+  it('shows the rows on a point with no data too', () => {
+    const at = day(80.7)
+    const html = tipOn(ninetyDays([{ at, label: '0.9.2' }]), day(81), null)
+    expect(html).toContain('No data')
+    expect(rows(html)).toEqual([row('0.9.2', at)])
+  })
+
+  it('escapes a deploy’s version', () => {
+    const html = tipOn(ninetyDays([{ at: day(81), label: '<b>1.0</b>' }]), day(81))
+    expect(rows(html)).toEqual([row('<b>1.0</b>', day(81))])
+    expect(html).not.toContain('<b>')
+  })
+
+  it('takes in the pixel a deploy’s line is drawn on, either side of the half bucket', () => {
+    // 900 px across 90 days: 10 px a day, so a pixel is 2.4 hours
+    const layout = { widthPx: 960, plotInsetPx: 60 }
+    const pixel = (90 * DAY) / 900
+    const option = ninetyDays(
+      [
+        { at: day(80.5) + 0.9 * pixel, label: 'in' },
+        { at: day(80.5) + 1.1 * pixel, label: 'out' },
+      ],
+      layout,
+    )
+    expect(names(tipOn(option, day(80)))).toEqual(['Deploy in'])
+    expect(names(tipOn(option, day(81)))).toEqual(['Deploy in', 'Deploy out'])
+  })
+
+  it('where points are closer than a pixel, lists a deploy under every point the pointer can snap to on its line', () => {
+    // 540 px across 30 days of hours: a pixel is 1 h 20 min
+    const at = T0 + 15 * DAY + 0.3 * H
+    const option: any = buildTimeChartOption(
+      {
+        from: T0,
+        to: T0 + 30 * DAY,
+        bucketMs: H,
+        now: T0 + 1000 * DAY,
+        series: [{ name: 'SLI', points: Array.from({ length: 30 * 24 }, (_, i): ChartPoint => [T0 + i * H, 99.5]) }],
+        deploys: [{ at, label: 'dense' }],
+      },
+      PALETTE,
+      { widthPx: 600, plotInsetPx: 60 },
+    )
+    const under = (h: number) => names(tipOn(option, T0 + 15 * DAY + h * H))
+    expect([-2, -1, 0, 1, 2, 3].map(under)).toEqual([[], ['Deploy dense'], ['Deploy dense'], ['Deploy dense'], ['Deploy dense'], []])
+  })
+
+  describe('on a chart whose tooltip is on the bucket under the pointer', () => {
+    const layout = { widthPx: 960, plotInsetPx: 60, tipByBucket: true }
+    const pixel = (90 * DAY) / 900
+
+    it('lists the deploys in that bucket, and those whose line is within a pixel of its edges', () => {
+      const option = ninetyDays(
+        [
+          { at: day(79.6), label: 'before' },
+          { at: day(80) - 0.9 * pixel, label: 'at its start' },
+          { at: day(80.7), label: 'late in it' },
+          { at: day(81) + 0.9 * pixel, label: 'at its end' },
+          { at: day(81.4), label: 'after' },
+        ],
+        layout,
+      )
+      expect(names(tipOn(option, day(80)))).toEqual(['Deploy at its start', 'Deploy late in it', 'Deploy at its end'])
+      expect(names(tipOn(option, day(80), null))).toEqual(['Deploy at its start', 'Deploy late in it', 'Deploy at its end'])
+    })
+  })
+
+  // What ECharts does with a pointer on a deploy's line: a chart that snaps its tooltip to the nearest point puts it on
+  // the point nearest the pointer; the Errors chart, which a reader picks buckets on, on the bucket under the pointer.
+  // The pointer is anywhere on the 1 px line, drawn on the pixel grid: up to a pixel either side of the deploy's time
+  // Early and late in the UTC day: late in it, a deploy hours after today's point, at midnight, is still nearest that point
+  describe.each([
+    ['02:36', Date.UTC(2026, 11, 13, 2, 36)],
+    ['23:00', Date.UTC(2026, 11, 13, 23, 0)],
+  ])('hovering each deploy’s line names its version, at %s UTC', (_, NOW) => {
+    const edge = (daysAgo: number) => Math.floor(NOW / DAY) * DAY - daysAgo * DAY
+    // Six deploys in ten days, one at a bucket's edge and two a minute either side of one
+    const SIX = [
+      { at: NOW - 9.5 * DAY, label: '0.9.2' },
+      { at: edge(8) - MINUTE, label: '0.9.3' },
+      { at: edge(6), label: '0.10.0' },
+      { at: edge(4) + MINUTE, label: '0.9.3' },
+      { at: NOW - 0.9 * DAY, label: '0.10.1' },
+      { at: NOW - 0.25 * DAY, label: '1.0.0' },
+    ]
+    // As the SLO page draws them: the series' range on the step's grid, a point at every bucket
+    const page = (days: number, bucketMs: number) => {
+      const from = Math.floor((NOW - days * DAY) / bucketMs) * bucketMs
+      const at: number[] = []
+      for (let t = from; t < NOW; t += bucketMs) at.push(t)
+      return { from, to: NOW, bucketMs, now: NOW, deploys: SIX, at }
+    }
+    const CHARTS = [
+      { name: 'SLI', tipByBucket: false, extra: { target: { value: 0.99, label: 'Target 99.00%' }, yMin: 0.98, yMax: 1 } },
+      { name: 'Burn rate', tipByBucket: false, extra: { lines: [{ value: 1, label: '1×' }], yMin: 0 } },
+      { name: 'Errors', tipByBucket: true, extra: { yMin: 0, yWhole: true } },
+    ]
+    for (const [range, days, bucketMs, count] of [
+      ['90-day', 90, DAY, 6],
+      ['24-hour', 1, 15 * MINUTE, 2],
+    ] as const) {
+      for (const chart of CHARTS) {
+        it(`on the ${range} ${chart.name} chart (${count} of ${count})${days > 1 ? ', a deploy at a bucket’s edge included' : ''}`, () => {
+          const p = page(days, bucketMs)
+          const widthPx = 600
+          const plotPx = 540
+          const option = buildTimeChartOption(
+            { ...chart.extra, from: p.from, to: p.to, bucketMs, now: p.now, deploys: p.deploys, series: [{ name: chart.name, points: p.at.map((t): ChartPoint => [t, 0.995]) }] },
+            PALETTE,
+            { widthPx, plotInsetPx: widthPx - plotPx, tipByBucket: chart.tipByBucket },
+          ) as any
+          const buckets = chartBuckets({ series: [], from: p.from, to: p.to, bucketMs })
+          const msPerPx = (p.to - p.from) / plotPx
+          const inRange = SIX.filter(d => d.at >= p.from && d.at <= p.to)
+          expect(inRange).toHaveLength(count)
+          for (const d of inRange) {
+            for (const px of [-1, -0.5, 0, 0.5, 1]) {
+              const pointer = d.at + px * msPerPx
+              const snapped = chart.tipByBucket
+                ? (buckets[bucketUnder(buckets, pointer)] as { at: number }).at
+                : p.at.reduce((a, b) => (Math.abs(b - pointer) < Math.abs(a - pointer) ? b : a))
+              expect(rows(tipOn(option, snapped, 0.995)), `${d.label} at ${px} px`).toContain(row(d.label, d.at))
+            }
+          }
+        })
+      }
+    }
+  })
+})
+
+// From bottom to top: the target's line and the deploys' lines; the target label's box; the series; the label's words,
+// with a halo in the plot's background colour. A series crossing the label is then hidden only under the letters
+describe('the target’s label over the series', () => {
+  const DARK: ChartPalette = { ...PALETTE, surface: '#15181d', text3: '#8a93a1' }
+  const data = (target: TimeChartData['target'] | null = { value: 99, label: 'Target 99.00%' }): TimeChartData => ({
+    from: at(0),
+    to: at(24),
+    bucketMs: H,
+    now: at(1000),
+    series: [{ name: 'SLI', points: [...points(range(0, 10), 99.5), ...points([14]), ...points(range(18, 23), 99.2)] }],
+    target: target ?? undefined,
+    lines: [{ value: 99.8, label: 'At 99.8' }],
+    deploys: [{ at: at(20), label: '1.0.0' }],
+  })
+  const of = (option: any) => {
+    const series = option.series as any[]
+    const words = series.filter(s => s.id === 'target')
+    const drawn = series.filter(s => s.id !== 'target' && s.id !== 'gaps')
+    return { anchor: series[0], words, drawn }
+  }
+
+  it('draws the target’s line and the deploys’ lines under the series, on one layer', () => {
+    const option = buildTimeChartOption(data(), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+    const { anchor, drawn } = of(option)
+    const lines = anchor.markLine.data as any[]
+    expect(lines.find(m => m.yAxis === 99)).toMatchObject({ lineStyle: { color: PALETTE.text3, type: 'dashed', width: 1 } })
+    expect(lines.filter(m => m.xAxis != null)).toHaveLength(1)
+    // Every series' line and dot over the marks' layer, none of it on another zlevel
+    expect(drawn.map(s => s.type).sort()).toEqual(['line', 'scatter'])
+    for (const s of drawn) {
+      expect(s.z).toBeGreaterThan(anchor.markLine.z)
+      expect(s.zlevel).toBeUndefined()
+    }
+    expect(anchor.markLine.zlevel).toBeUndefined()
+    // Over the hatch, ECharts' markArea at 1
+    expect(anchor.markLine.z).toBeGreaterThan(1)
+  })
+
+  it('draws the label’s box with the lines, under the series, in the plot’s background colour, light and dark', () => {
+    for (const palette of [PALETTE, DARK]) {
+      const { anchor } = of(buildTimeChartOption(data(), palette, { widthPx: 720, heightPx: 190 }))
+      const box = (anchor.markLine.data as any[]).find(m => m.yAxis === 99)
+      expect(box.name).toBe('Target 99.00%')
+      expect(box.label).toMatchObject({ formatter: '{b}', backgroundColor: palette.surface, padding: [1, 2], color: 'transparent' })
+    }
+  })
+
+  it('draws the label’s words over the series, with a 2 to 3 px halo in the plot’s background colour, light and dark', () => {
+    for (const palette of [PALETTE, DARK]) {
+      const option = buildTimeChartOption(data(), palette, { widthPx: 720, heightPx: 190 }) as any
+      const { words, drawn } = of(option)
+      expect(words).toHaveLength(1)
+      const [carrier] = words
+      // On no point of its own: only the words
+      expect(carrier).toMatchObject({ type: 'line', data: [], silent: true })
+      expect(carrier.zlevel).toBeUndefined()
+      expect(carrier.markLine.zlevel).toBeUndefined()
+      for (const s of drawn) expect(carrier.markLine.z).toBeGreaterThan(s.z)
+      expect(carrier.markLine.data).toHaveLength(1)
+      const [mark] = carrier.markLine.data
+      expect(mark).toMatchObject({ yAxis: 99, name: 'Target 99.00%', lineStyle: { opacity: 0 } })
+      expect(mark.label).toMatchObject({ formatter: '{b}', color: palette.text3, textBorderColor: palette.surface })
+      expect(mark.label.backgroundColor).toBeUndefined()
+      // Stroked under the letters: half of it shows outside them
+      expect(mark.label.textBorderWidth / 2).toBeGreaterThanOrEqual(2)
+      expect(mark.label.textBorderWidth / 2).toBeLessThanOrEqual(3)
+    }
+  })
+
+  it('puts the words exactly on their box: the same place, size and padding', () => {
+    for (const target of [{ value: 99, label: 'Target 99.00%' }, { value: 99, label: 'Target 99.00%', labelBelow: true }]) {
+      const option = buildTimeChartOption(data(target), PALETTE, { widthPx: 720, heightPx: 190 }) as any
+      const { anchor, words } = of(option)
+      const box = (anchor.markLine.data as any[]).find(m => m.yAxis === 99).label
+      const text = words[0].markLine.data[0].label
+      for (const key of ['position', 'distance', 'fontSize', 'padding', 'formatter']) expect(text[key], key).toEqual(box[key])
+    }
+  })
+
+  it('leaves the other lines’ labels and the deploys’ versions where they were', () => {
+    const { anchor } = of(buildTimeChartOption(data(), PALETTE, { widthPx: 720, heightPx: 190 }))
+    const lines = anchor.markLine.data as any[]
+    expect(lines.find(m => m.yAxis === 99.8).label).toMatchObject({ formatter: '{b}', color: PALETTE.text3 })
+    expect(lines.find(m => m.xAxis != null).label).toMatchObject({ formatter: '{b}', color: PALETTE.accent })
+  })
+
+  it('draws no words of a target without one', () => {
+    expect(of(buildTimeChartOption(data(null), PALETTE, { widthPx: 720, heightPx: 190 })).words).toEqual([])
   })
 })
 

@@ -400,6 +400,39 @@ export function clearLineLabels(values: number[], pxPerUnit: number | null): Set
   return kept
 }
 
+/**
+ * Which deploys keep a label, by their index: the latest always, then each, going back, whose label clears the last
+ * one kept. A label is centred on its line, `widthPx` wide; `pxPerMs` is the x axis's scale. Without a scale to
+ * measure by, all of them. Every deploy keeps its line either way.
+ */
+export function clearDeployLabels(deploys: { at: number; widthPx: number }[], pxPerMs: number | null): Set<number> {
+  if (pxPerMs == null) return new Set(deploys.map((_, i) => i))
+  const kept = new Set<number>()
+  let right: { at: number; widthPx: number } | null = null
+  const latestFirst = deploys.map((d, i) => ({ ...d, i })).sort((a, b) => b.at - a.at || b.i - a.i)
+  for (const d of latestFirst) {
+    if (right && (right.at - d.at) * pxPerMs < (right.widthPx + d.widthPx) / 2 + DEPLOY_LABEL_GAP_PX) continue
+    kept.add(d.i)
+    right = d
+  }
+  return kept
+}
+
+let textMeasure: OffscreenCanvasRenderingContext2D | null | undefined
+
+/**
+ * A label's width in pixels, in ECharts' default font at this size and weight. Without a canvas to measure on (jsdom),
+ * about 0.6 of the font size a character.
+ */
+export function labelWidthPx(text: string, fontPx: number, fontWeight?: number): number {
+  if (textMeasure === undefined) {
+    textMeasure = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d')
+  }
+  if (!textMeasure) return text.length * fontPx * 0.6
+  textMeasure.font = `${fontWeight ? `${fontWeight} ` : ''}${fontPx}px sans-serif`
+  return textMeasure.measureText(text).width
+}
+
 function defaultFormat(v: number): string {
   return Math.abs(v) >= 100 ? String(Math.round(v)) : String(Number(v.toFixed(2)))
 }
@@ -409,6 +442,34 @@ export function formatAxisTime(ms: number): string {
   const d = dayjs(ms)
   if (d.hour() === 0 && d.minute() === 0 && d.second() === 0) return d.format('D MMM')
   return d.second() ? d.format('HH:mm:ss') : d.format('HH:mm')
+}
+
+/** A time to the minute, in the browser's local time: "12 Nov 14:20". */
+function atMinute(t: number): string {
+  return dayjs(t).format('D MMM HH:mm')
+}
+
+/** The time of a series' point, as the option holds it: [t, v] or { value: [t, v] }. */
+function pointTime(p: unknown): number {
+  const value = Array.isArray(p) ? p : (p as { value?: unknown } | null)?.value
+  return Array.isArray(value) && typeof value[0] === 'number' ? value[0] : NaN
+}
+
+/** The times in a sorted list nearest `t`: one, or two at a tie. */
+function nearestTimes(sorted: number[], t: number): number[] {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if ((sorted[mid] as number) < t) lo = mid + 1
+    else hi = mid
+  }
+  const before = sorted[lo - 1]
+  const after = sorted[lo]
+  if (before == null) return after == null ? [] : [after]
+  if (after == null) return [before]
+  const d = t - before - (after - t)
+  return d < 0 ? [before] : d > 0 ? [after] : [before, after]
 }
 
 function escapeHtml(s: string): string {
@@ -425,6 +486,8 @@ function hatchPattern(p: ChartPalette) {
 }
 
 type SeriesOption = LineSeriesOption | ScatterSeriesOption
+/** A line's figure at its last point, as ECharts takes it. */
+type EndLabel = NonNullable<LineSeriesOption['endLabel']>
 
 /**
  * The ECharts option for a time chart. Lines are never smoothed and never bridge a gap:
@@ -440,6 +503,53 @@ const GRID_LEFT = 4
 const X_AXIS_PX = 22
 /** A line's label sits on it: another line nearer than this would draw over it. */
 const LINE_LABEL_PX = 14
+/** Right of the plot. */
+const GRID_RIGHT = 16
+/** The y axis's labels and their margin, left of the plot, until it's drawn: about what "99.95%" takes. */
+const Y_AXIS_PX = 48
+/** A deploy's version, above its line. */
+const DEPLOY_LABEL_FONT_PX = 10
+/** The least room between two deploys' labels. */
+const DEPLOY_LABEL_GAP_PX = 6
+/** The target's label, in its font, and how far it sits from its line and from the end of the plot it's at. */
+const TARGET_LABEL_FONT_PX = 11
+const TARGET_LABEL_DISTANCE_PX = 5
+const TARGET_LABEL_PADDING_PX = 1
+/** A line of a label's words at 10 or 11 px, with a little to spare. */
+const LABEL_LINE_PX = 13
+/** How far above its line the target's label reaches: its distance, its padding and its words' line. */
+const TARGET_LABEL_RISE_PX = TARGET_LABEL_DISTANCE_PX + 2 * TARGET_LABEL_PADDING_PX + LABEL_LINE_PX
+/**
+ * A line's figure at its last point ("21.0%"): right-aligned this far past the point, its words' bottom this far above
+ * it, or their top this far under it.
+ */
+const END_LABEL_FONT_PX = 11
+const END_LABEL_FONT_WEIGHT = 600
+const END_LABEL_DISTANCE_PX = 8
+const END_LABEL_RISE_PX = 4
+/** The least room between the target's label and a line's figure, or a gap's "No data". */
+const END_LABEL_GAP_PX = 2
+/** A gap's "No data", in its font, and how far from the plot's top or bottom it sits there. */
+const NO_DATA_FONT_PX = 11
+const NO_DATA_DISTANCE_PX = 5
+/**
+ * The target's words are stroked this wide in the plot's background colour before they're filled: half of it, 2.5 px,
+ * shows round the letters as a halo, so a series crossing the label is hidden only under them. A line's end figure that
+ * the target's line crosses has the same.
+ */
+const TARGET_WORDS_HALO_STROKE_PX = 5
+/**
+ * Bottom to top: the hatch (ECharts' markArea, 1); the target's line, the deploys' lines and the other lines, with the
+ * target label's box; the series; the target label's words. All on one zlevel, so z alone orders them.
+ */
+const MARK_LINES_Z = 2
+const SERIES_Z = 3
+const TARGET_WORDS_Z = 4
+/**
+ * A deploy's line is a pixel wide, drawn on the pixel grid: a pointer anywhere on it can be up to this far from the
+ * deploy's time.
+ */
+const DEPLOY_LINE_HOVER_PX = 1
 
 /**
  * How many x-axis ticks to ask for at this width. ECharts picks the interval from the
@@ -464,6 +574,47 @@ export interface TimeChartLayout {
   tipByBucket?: boolean
   /** Room left of the y axis's labels, so the plot starts where another chart's does (AlignedTimeCharts). */
   padLeftPx?: number
+  /**
+   * How much narrower than the chart its plot was last drawn, less padLeftPx: the y axis's labels and the margins. Until
+   * it's drawn, an estimate.
+   */
+  plotInsetPx?: number
+  /** How far below the plot's top the target's line was last drawn; unknown until it's drawn. */
+  targetDepthPx?: number
+}
+
+/** A label's room in the plot: across from the plot's left end, down from the target's line. */
+interface LabelBox {
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+/** Two labels' boxes meet, or come nearer than the gaps across and down. */
+function boxesMeet(a: LabelBox, b: LabelBox, gapX: number, gapY: number): boolean {
+  return a.left < b.right + gapX && b.left < a.right + gapX && a.top < b.bottom + gapY && b.top < a.bottom + gapY
+}
+
+/** A straight piece of a line, from one point to the next, runs through the box: some of it inside, not just on its edge. */
+function runsThrough(box: LabelBox, [x1, y1]: Pt, [x2, y2]: Pt): boolean {
+  // How far along the piece it is inside each of the box's four edges, from 0 at its start to 1 at its end
+  let enter = 0
+  let leave = 1
+  const dx = x2 - x1
+  const dy = y2 - y1
+  for (const [step, room] of [
+    [-dx, x1 - box.left],
+    [dx, box.right - x1],
+    [-dy, y1 - box.top],
+    [dy, box.bottom - y1],
+  ] as const) {
+    if (step === 0) {
+      if (room <= 0) return false
+    } else if (step < 0) enter = Math.max(enter, room / step)
+    else leave = Math.min(leave, room / step)
+  }
+  return enter < leave
 }
 
 export function buildTimeChartOption(
@@ -485,6 +636,9 @@ export function buildTimeChartOption(
   const allTimes: number[] = []
   const allValues: number[] = []
   const partialTimes = new Set<number>()
+  // Each line's figure at its last point, where it's drawn: the line's time and value there, its width, and its label,
+  // placed once the plot's scale is known
+  const endFigures: { at: number; value: number; widthPx: number; under: boolean; label: EndLabel }[] = []
 
   data.series.forEach((s, i) => {
     const id = `s${i}`
@@ -519,19 +673,32 @@ export function buildTimeChartOption(
       line.push(...run)
     })
 
-    const common = { name: s.name, smooth: false, showSymbol: false, connectNulls: false, itemStyle: { color } }
-    const endLabel = s.endLabel
+    const common = { name: s.name, smooth: false, showSymbol: false, connectNulls: false, itemStyle: { color }, z: SERIES_Z }
+    // At the solid line's last point: an unfinished bucket's dashed segment, or a point on its own, has none
+    const lastLine = lineRuns[lineRuns.length - 1]
+    const lineEnd = lastLine?.[lastLine.length - 1]
+    const endLabel: EndLabel | undefined = s.endLabel
       ? {
           show: true,
           formatter: () => s.endLabel as string,
           color: palette.text,
-          fontSize: 11,
-          fontWeight: 600,
-          align: 'right' as const,
-          verticalAlign: 'bottom' as const,
-          offset: [0, -4] as [number, number],
+          fontSize: END_LABEL_FONT_PX,
+          fontWeight: END_LABEL_FONT_WEIGHT,
+          align: 'right',
+          verticalAlign: 'bottom',
+          distance: END_LABEL_DISTANCE_PX,
+          offset: [0, -END_LABEL_RISE_PX],
         }
       : undefined
+    if (s.endLabel && endLabel && lineEnd) {
+      endFigures.push({
+        at: lineEnd[0],
+        value: lineEnd[1],
+        widthPx: labelWidthPx(s.endLabel, END_LABEL_FONT_PX, END_LABEL_FONT_WEIGHT),
+        under: false,
+        label: endLabel,
+      })
+    }
     series.push({ ...common, id, type: 'line', data: line, lineStyle: { color, width: 1.5 }, endLabel })
     if (dashed) {
       // Same name, so the tooltip shows the series once
@@ -545,6 +712,7 @@ export function buildTimeChartOption(
         id: `${id}:points`,
         name: s.name,
         type: 'scatter',
+        z: SERIES_Z,
         symbolSize: 5,
         itemStyle: { color },
         data: isolated.map(p => (partial && p === lastPoint ? { value: p, symbol: 'emptyCircle' } : p)),
@@ -553,6 +721,34 @@ export function buildTimeChartOption(
   })
 
   const { min: yMinBound, max: yMaxBound } = yBounds(allValues, data.target?.value, data.yMin, data.yMax)
+
+  // The plot's height and the y axis's scale, by its set ends: unknown where either end is left to the axis
+  const gridTop = deploys.length ? 22 : 12
+  const plotPx = layout.heightPx == null ? null : layout.heightPx - gridTop - GRID_BOTTOM - X_AXIS_PX
+  const pxPerUnit = plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null
+
+  // A line's end figure goes on the side of the line's end away from the target's line: under the end where the
+  // target's line, above the end, would run through its words, otherwise above it. Where there's no room under the end
+  // inside the plot, it stays above, stroked round with the target's words' halo, so the target's line breaks around it
+  // instead of running through it
+  if (data.target && plotPx != null && pxPerUnit != null && yMaxBound != null) {
+    for (const f of endFigures) {
+      const lineAbovePx = (data.target.value - f.value) * pxPerUnit
+      if (lineAbovePx <= END_LABEL_RISE_PX || lineAbovePx >= END_LABEL_RISE_PX + LABEL_LINE_PX) continue
+      const roomUnderPx = plotPx - (yMaxBound - f.value) * pxPerUnit
+      if (roomUnderPx >= END_LABEL_RISE_PX + LABEL_LINE_PX) {
+        f.under = true
+        Object.assign(f.label, { verticalAlign: 'top', offset: [0, END_LABEL_RISE_PX] })
+      } else {
+        Object.assign(f.label, { textBorderColor: palette.surface, textBorderWidth: TARGET_WORDS_HALO_STROKE_PX })
+      }
+    }
+  }
+
+  // The x axis's scale across the plot as it was drawn: until it's drawn, its room beside the plot estimated
+  const insetPx = layout.plotInsetPx ?? GRID_LEFT + GRID_RIGHT + Y_AXIS_PX
+  const plotWidthPx = layout.widthPx ? layout.widthPx - (layout.padLeftPx ?? 0) - insetPx : 0
+  const pxPerMs = plotWidthPx > 0 && to > from ? plotWidthPx / (to - from) : null
 
   // Marks ride on the first series that draws something
   const anchor =
@@ -563,6 +759,8 @@ export function buildTimeChartOption(
     const settle = data.settleMs != null && Number.isFinite(data.settleMs) ? data.settleMs : 0
     const gaps = gapRanges([...new Set(allTimes)], from, to, maxStep, data.readings ? 0 : bucketMs, now, settle)
     const range = to - from
+    // Name a gap only where there's room for the words
+    const named = (a: number, b: number) => range > 0 && (b - a) / range >= 0.12
     // Where a series is labelled at its end, the target's label goes to the line's start, so the two never meet
     const targetAtStart = data.target != null && data.series.some(s => s.endLabel)
     // Where a bound is left to the axis, the plot runs over the data and the line: their edge stands in for it
@@ -593,27 +791,138 @@ export function buildTimeChartOption(
         {
           name: NO_DATA,
           xAxis: a,
-          // Name the gap only where there's room for the words
-          label: { show: range > 0 && (b - a) / range >= 0.12, position: noDataAt, color: palette.text3, fontSize: 11 },
+          label: { show: named(a, b), position: noDataAt, color: palette.text3, fontSize: NO_DATA_FONT_PX },
         },
         { xAxis: b },
       ]),
     }
 
     const lines: NonNullable<MarkLineComponentOption['data']> = []
-    const gridTop = deploys.length ? 22 : 12
-    const plotPx = layout.heightPx == null ? null : layout.heightPx - gridTop - GRID_BOTTOM - X_AXIS_PX
-    const labelled = clearLineLabels(
-      (data.lines ?? []).map(l => l.value),
-      plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
-    )
+    const labelled = clearLineLabels((data.lines ?? []).map(l => l.value), pxPerUnit)
+    // Every deploy keeps its line; its version shows where it clears the ones next to it, measured across the plot
+    const measuredDeploys = deploys.map(d => ({ at: d.at, widthPx: labelWidthPx(d.label, DEPLOY_LABEL_FONT_PX) }))
+    const versioned = clearDeployLabels(measuredDeploys, pxPerMs)
+    // The target's label sits above its line at the plot's right end, or at its start where a series has an end label,
+    // or under it where the page puts it there. It takes the first place, of that one, the other side of its line, then
+    // either side moved along its line, that has no other words in it and no plotted line running through its words.
+    // The other words are a deploy's version over the plot's top, as it reaches out of the plot above its line near the
+    // top, a line's figure at its last point and a gap's "No data". A place moved along its line is away from its end,
+    // clear of the figures there, for where a figure would meet it on both sides, as one that stays above its end across
+    // the line does. Where no place is clear of the plotted lines, it takes the first that is clear of other words, the
+    // halo round its words hiding the line under them
+    let targetBelow = !!data.target?.labelBelow
+    let targetInsetPx = TARGET_LABEL_DISTANCE_PX
     if (data.target) {
-      const side = targetAtStart ? 'Start' : 'End'
+      const target = data.target
+      const widthPx = labelWidthPx(target.label, TARGET_LABEL_FONT_PX) + 2 * TARGET_LABEL_PADDING_PX
+      const boxAt = (below: boolean, insetPx: number): LabelBox => ({
+        left: targetAtStart ? insetPx : plotWidthPx - insetPx - widthPx,
+        right: targetAtStart ? insetPx + widthPx : plotWidthPx - insetPx,
+        top: below ? TARGET_LABEL_DISTANCE_PX : -TARGET_LABEL_RISE_PX,
+        bottom: below ? TARGET_LABEL_RISE_PX : -TARGET_LABEL_DISTANCE_PX,
+      })
+      // The deploys' versions shown, all over the plot's top
+      const versions: LabelBox[] = []
+      if (pxPerMs != null && layout.targetDepthPx != null) {
+        const top = -layout.targetDepthPx
+        measuredDeploys.forEach((d, i) => {
+          const x = (d.at - from) * pxPerMs
+          if (versioned.has(i)) versions.push({ left: x - d.widthPx / 2, right: x + d.widthPx / 2, top: -Infinity, bottom: top })
+        })
+      }
+      // The lines' figures, measured by the y axis's set ends, above or under their ends; across the whole plot until
+      // its width is known
+      const figures: LabelBox[] =
+        pxPerUnit == null
+          ? []
+          : endFigures.map(f => {
+              const right = pxPerMs == null ? null : (f.at - from) * pxPerMs + END_LABEL_DISTANCE_PX
+              const end = (target.value - f.value) * pxPerUnit
+              const top = f.under ? end + END_LABEL_RISE_PX : end - END_LABEL_RISE_PX - LABEL_LINE_PX
+              return { left: right == null ? -Infinity : right - f.widthPx, right: right ?? Infinity, top, bottom: top + LABEL_LINE_PX }
+            })
+      // The gaps' "No data", named in the plot's middle, or by its top or bottom, by the target's line on the plot as it
+      // was drawn or as the y axis's set ends put it; none until the plot's size is known
+      const depthPx = layout.targetDepthPx ?? (pxPerUnit != null && yMaxBound != null ? (yMaxBound - target.value) * pxPerUnit : null)
+      const noData: LabelBox[] = []
+      if (pxPerMs != null && plotPx != null && depthPx != null) {
+        const widthPx = labelWidthPx(NO_DATA, NO_DATA_FONT_PX)
+        const top =
+          noDataAt === 'insideTop'
+            ? NO_DATA_DISTANCE_PX - depthPx
+            : noDataAt === 'insideBottom'
+              ? plotPx - NO_DATA_DISTANCE_PX - LABEL_LINE_PX - depthPx
+              : (plotPx - LABEL_LINE_PX) / 2 - depthPx
+        for (const [a, b] of gaps) {
+          if (!named(a, b)) continue
+          const x = ((a + b) / 2 - from) * pxPerMs
+          noData.push({ left: x - widthPx / 2, right: x + widthPx / 2, top, bottom: top + LABEL_LINE_PX })
+        }
+      }
+      const clear = (box: LabelBox) =>
+        !versions.some(v => boxesMeet(box, v, DEPLOY_LABEL_GAP_PX, 0)) &&
+        !figures.some(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX)) &&
+        !noData.some(n => boxesMeet(box, n, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
+      // The series' lines, solid and dashed, as pieces from one point to the next, by the plot's scale both ways: none
+      // until it's known
+      const plotted: [Pt, Pt][] = []
+      if (pxPerMs != null && pxPerUnit != null) {
+        for (const s of series) {
+          if (s.type !== 'line' || !Array.isArray(s.data)) continue
+          let prev: Pt | null = null
+          for (const point of s.data as DataPt[]) {
+            const here: Pt | null = point[1] == null ? null : [(point[0] - from) * pxPerMs, (target.value - point[1]) * pxPerUnit]
+            if (prev && here) plotted.push([prev, here])
+            prev = here
+          }
+        }
+      }
+      // A plotted line runs through the label's words: its box less its padding above and below
+      const lineThrough = (box: LabelBox) => {
+        const words = { ...box, top: box.top + TARGET_LABEL_PADDING_PX, bottom: box.bottom - TARGET_LABEL_PADDING_PX }
+        return plotted.some(([a, b]) => runsThrough(words, a, b))
+      }
+      // How far from its end of the plot the label sits, on this side of its line, to clear every figure there
+      const pastFigures = (below: boolean): number | null => {
+        let insetPx = TARGET_LABEL_DISTANCE_PX
+        for (let k = 0; k <= figures.length; k++) {
+          const box = boxAt(below, insetPx)
+          const met = figures.filter(f => boxesMeet(box, f, END_LABEL_GAP_PX, END_LABEL_GAP_PX))
+          if (!met.length) return insetPx > TARGET_LABEL_DISTANCE_PX && box.left >= 0 && box.right <= plotWidthPx ? insetPx : null
+          insetPx = targetAtStart
+            ? Math.max(...met.map(f => f.right)) + END_LABEL_GAP_PX
+            : plotWidthPx - Math.min(...met.map(f => f.left)) + END_LABEL_GAP_PX
+          if (!Number.isFinite(insetPx)) return null
+        }
+        return null
+      }
+      const side = !!target.labelBelow
+      const places: [below: boolean, insetPx: number | null][] = [
+        [side, TARGET_LABEL_DISTANCE_PX],
+        [!side, TARGET_LABEL_DISTANCE_PX],
+        [side, pastFigures(side)],
+        [!side, pastFigures(!side)],
+      ]
+      const open = places.filter((p): p is [boolean, number] => p[1] != null && clear(boxAt(p[0], p[1])))
+      const place = open.find(p => !lineThrough(boxAt(p[0], p[1]))) ?? open[0]
+      if (place) [targetBelow, targetInsetPx] = place
+    }
+    // Its box, in the plot's background colour, is drawn here with the lines, under the series; its words over the
+    // series, on their own below
+    const targetLabel = {
+      formatter: '{b}',
+      position: `inside${targetAtStart ? 'Start' : 'End'}${targetBelow ? 'Bottom' : 'Top'}` as const,
+      fontSize: TARGET_LABEL_FONT_PX,
+      distance: [targetInsetPx, TARGET_LABEL_DISTANCE_PX],
+      padding: [TARGET_LABEL_PADDING_PX, 2],
+    }
+    if (data.target) {
       lines.push({
         name: data.target.label,
         yAxis: data.target.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
-        label: { formatter: '{b}', position: `inside${side}${data.target.labelBelow ? 'Bottom' : 'Top'}` as const, color: palette.text3, fontSize: 11 },
+        // The box alone: its words would be under the series
+        label: { ...targetLabel, color: 'transparent', backgroundColor: palette.surface },
       })
     }
     for (const l of data.lines ?? []) {
@@ -624,30 +933,89 @@ export function buildTimeChartOption(
         label: { show: labelled.has(l.value), formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
       })
     }
-    for (const d of deploys) {
+    deploys.forEach((d, i) => {
       lines.push({
         name: d.label,
         xAxis: d.at,
         lineStyle: { color: palette.accent, type: 'solid', width: 1, opacity: 0.8 },
-        label: { formatter: '{b}', position: 'end', color: palette.accent, fontSize: 10, distance: 3 },
+        label: { show: versioned.has(i), formatter: '{b}', position: 'end', color: palette.accent, fontSize: DEPLOY_LABEL_FONT_PX, distance: 3 },
       })
-    }
+    })
     anchor.markLine = {
+      // Under the series, over the hatch. Its own labels draw over its lines
+      z: MARK_LINES_Z,
       silent: true,
       animation: false,
       symbol: ['none', 'none'],
       emphasis: { disabled: true },
       data: lines,
     }
+
+    // The target label's words, over the series, on its line drawn again unseen, so they sit on their box: stroked
+    // round in the plot's background colour, so a series crossing the label is hidden only under the letters
+    if (data.target) {
+      series.push({
+        id: 'target',
+        type: 'line',
+        data: [],
+        silent: true,
+        markLine: {
+          z: TARGET_WORDS_Z,
+          silent: true,
+          animation: false,
+          symbol: ['none', 'none'],
+          emphasis: { disabled: true },
+          data: [
+            {
+              name: data.target.label,
+              yAxis: data.target.value,
+              lineStyle: { opacity: 0 },
+              // Seen, though the line isn't: a mark's label takes its line's opacity otherwise
+              label: {
+                ...targetLabel,
+                color: palette.text3,
+                opacity: 1,
+                textBorderColor: palette.surface,
+                textBorderWidth: TARGET_WORDS_HALO_STROKE_PX,
+              },
+            },
+          ],
+        },
+      })
+    }
   }
 
   // The tooltip the chart puts on a bucket snaps to the nearest point any series has, which over a gap is
   // another bucket's. A point with no value at each bucket that has none, drawn nowhere, keeps it on its own
+  const buckets = layout.tipByBucket ? chartBuckets(data) : []
   if (layout.tipByBucket) {
-    const buckets = chartBuckets(data)
     const held = new Set(allTimes.map(t => bucketUnder(buckets, t)))
     const empty = buckets.filter((_, i) => !held.has(i))
     if (empty.length) series.push({ id: 'gaps', type: 'line', data: empty.map((b): DataPt => [b.at, null]), showSymbol: false, silent: true })
+  }
+
+  // The tooltip lists a deploy under the point nearest its time: with a point at every bucket, within half a bucket
+  // before or after the point the pointer snaps to, so hovering a deploy's line always names it, whichever side of its
+  // bucket's middle it is. The pointer snaps to the nearest point any series has, one with no value included, however
+  // far that is: past the last point, before the first or across a gap, the deploy is under the point nearest it there.
+  // On a chart whose tooltip is on the bucket under the pointer, the pointer snaps to that bucket's point from anywhere
+  // in the bucket, so it lists the deploys in the bucket. Either way give or take the pixel a deploy's line is drawn on
+  const slackMs = pxPerMs ? DEPLOY_LINE_HOVER_PX / pxPerMs : 0
+  const snapTimes = [...new Set(series.flatMap(s => (Array.isArray(s.data) ? s.data : []).map(pointTime)))]
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b)
+  const deploysUnder = (at: number): { at: number; label: string }[] => {
+    if (buckets.length) {
+      const near = buckets.reduce((a, b) => (Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a))
+      return deploys.filter(d => d.at >= near.from - slackMs && d.at < near.to + slackMs)
+    }
+    // The points the pointer can snap to from anywhere on the deploy's line, and every point between them
+    return deploys.filter(d => {
+      const first = nearestTimes(snapTimes, d.at - slackMs)[0]
+      const after = nearestTimes(snapTimes, d.at + slackMs)
+      const last = after[after.length - 1]
+      return first != null && last != null && at >= first && at <= last
+    })
   }
 
   const tooltipFormatter = (raw: TooltipComponentFormatterCallbackParams): string => {
@@ -679,13 +1047,13 @@ export function buildTimeChartOption(
     }
     if (t == null) return ''
     const head = (text: string) => `<div style="margin-bottom:4px;font-size:11px;color:${palette.text3}">${text}</div>`
-    if (!rows.length) return head(`${escapeHtml(dayjs(t).format('D MMM HH:mm'))} · ${NO_DATA}`)
     const at = t
-    const deployRows = deploys
-      .filter(d => d.at >= at && d.at < at + Math.max(bucketMs, 1))
-      .map(d => `<div style="margin-top:4px;font-size:11px;color:${palette.accent}">Deploy ${escapeHtml(d.label)}</div>`)
+    const deployRows = deploysUnder(at).map(
+      d => `<div style="margin-top:4px;font-size:11px;color:${palette.accent}">Deploy ${escapeHtml(d.label)} · ${escapeHtml(atMinute(d.at))}</div>`,
+    )
+    if (!rows.length) return head(`${escapeHtml(atMinute(at))} · ${NO_DATA}`) + deployRows.join('')
     const when = data.readings
-      ? escapeHtml(dayjs(at).format('D MMM HH:mm'))
+      ? escapeHtml(atMinute(at))
       : escapeHtml(formatBucket(at, bucketMs)) + (partialTimes.has(at) ? ` · ${IN_PROGRESS}` : '')
     return head(when) + rows.join('') + deployRows.join('')
   }
@@ -697,7 +1065,7 @@ export function buildTimeChartOption(
     // Labels stay inside the chart (ECharts 6's replacement for containLabel)
     grid: {
       top: deploys.length ? 22 : 12,
-      right: 16,
+      right: GRID_RIGHT,
       bottom: GRID_BOTTOM,
       left: GRID_LEFT + (layout.padLeftPx ?? 0),
       outerBoundsMode: 'same',
@@ -1313,6 +1681,8 @@ interface AxisGroup {
 const AxisGroupContext = createContext<AxisGroup | null>(null)
 /** Plots this close start at the same x. */
 const SAME_PX = 0.01
+/** A plot's room, or a line's place down it, this close to what was measured before is the same, give or take a redraw's rounding. */
+const SAME_INSET_PX = 0.5
 
 /**
  * Time charts stacked on a page, so a band on each lines up: every chart inside gives its y axis the room
@@ -1365,6 +1735,21 @@ function useAlignedPlot(): { padLeftPx: number; drawn: (plotLeft: number | null)
   )
   useEffect(() => () => report?.(id, null), [report, id])
   return { padLeftPx, drawn }
+}
+
+/** Two measures of a plot's room or a line's place in it are the same: both unknown, or within a redraw's rounding. */
+function sameSpot(a: number | undefined, b: number | undefined): boolean {
+  return a == null || b == null ? a === b : Math.abs(a - b) < SAME_INSET_PX
+}
+
+/** How far below the plot's top the line at `value` on the y axis is drawn; undefined until it's laid out. */
+function lineDepth(chart: Pick<EChartsType, 'convertToPixel'>, value: number, plot: PlotBox): number | undefined {
+  try {
+    const y = chart.convertToPixel({ yAxisIndex: 0 }, value)
+    return Number.isFinite(y) ? y - plot.top : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Where the plot starts, from the left of the chart: where the x axis's start is. Null until it's laid out. */
@@ -1432,6 +1817,10 @@ export function TimeChart({
   // A chart a reader picks on has the tooltip on the bucket a click would pick
   const tipByBucket = !!onSelect && buckets.length > 0
   const { padLeftPx, drawn } = useAlignedPlot()
+  // The room beside the plot as last drawn, so deploys' labels are measured across the plot itself
+  const [plotInsetPx, setPlotInsetPx] = useState<number | undefined>(undefined)
+  // And how far down it the target's line was drawn, for where its label goes beside the deploys'
+  const [targetDepthPx, setTargetDepthPx] = useState<number | undefined>(undefined)
   const option = useMemo(
     () =>
       empty
@@ -1439,9 +1828,9 @@ export function TimeChart({
         : buildTimeChartOption(
             { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs },
             palette,
-            { widthPx, heightPx: height, tipByBucket, padLeftPx },
+            { widthPx, heightPx: height, tipByBucket, padLeftPx, plotInsetPx, targetDepthPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx, plotInsetPx, targetDepthPx],
   )
   const pick = usePicking({
     label,
@@ -1475,6 +1864,23 @@ export function TimeChart({
       if (left != null) drawn(left)
     }
   }, [drawn, chart, option, start])
+
+  // Where the plot and the target's line were drawn, for a chart with deploys: the labels it keeps, and where the
+  // target's goes, are picked again if they aren't where they were measured for. Neither moves the plot or the line,
+  // so the next draw finds them where they were
+  const hasDeploys = !!deploys?.length
+  const targetValue = target?.value
+  useLayoutEffect(() => {
+    if (!option || !hasDeploys || !chart || chart.isDisposed()) return
+    const plot = measurePlot(chart, start, end)
+    if (!plot) return
+    // Set only what moved: an update asked for here, even one that changes nothing, makes React draw again at once,
+    // and while the theme's new colours wait their turn each such draw builds the option anew, so it never ends
+    const inset = chart.getWidth() - (plot.right - plot.left) - padLeftPx
+    if (!sameSpot(plotInsetPx, inset)) setPlotInsetPx(inset)
+    const depth = targetValue == null ? undefined : lineDepth(chart, targetValue, plot)
+    if (!sameSpot(targetDepthPx, depth)) setTargetDepthPx(depth)
+  }, [option, hasDeploys, chart, start, end, padLeftPx, targetValue, plotInsetPx, targetDepthPx])
 
   if (!option) {
     // A whole range with no data stays a figure, nothing on it to pick. On a chart a reader picks on, it's where focus
