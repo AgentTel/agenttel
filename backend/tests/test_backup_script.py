@@ -78,11 +78,11 @@ class Backups:
         tool.write_text(f"#!/bin/sh\n{body}\n")
         tool.chmod(0o755)
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         """Under the usual umask, as root's in the container is."""
         return subprocess.run(
             ["bash", "-c", 'umask 022 && exec bash "$0" "$@"', str(BACKUP), *args],
-            env={"PATH": f"{self.bin}:{os.environ['PATH']}", "BACKUP_DIR": str(self.dir)},
+            env={"PATH": f"{self.bin}:{os.environ['PATH']}", "BACKUP_DIR": str(self.dir), **env},
             capture_output=True,
             text=True,
         )
@@ -209,6 +209,47 @@ def test_the_hourly_check_still_skips_when_another_installs_dump_is_newer_than_t
     assert len(backups.files()) == 2
 
 
+def test_a_system_identifier_that_psql_prints_as_negative_still_names_the_database(backups):
+    """The column is a signed bigint whose top 32 bits are initdb's Unix time.
+
+    A data folder that initdb makes from 2038-01-19 on has one that psql prints with a minus sign.
+    """
+    negative = "-9000000000000000001"
+    backups.system_identifier.write_text(negative + "\n")
+    older_install = backups.made_earlier(600, of=ANOTHER_DATABASE)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "WARNING" not in done.stdout
+    assert "Backup complete and verified" in done.stdout
+    [first] = [f for f in backups.files() if f != older_install]
+    assert gzip.decompress(first.read_bytes()).decode() == mark(negative) + A_DUMP_WITH_TABLES
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    [line] = done.stdout.splitlines()
+    assert line.endswith(f"under 24h old ({first}): not backing up")
+
+
+@pytest.mark.parametrize("printed", ["", "-", "--1", "1-2", "ERROR:  permission denied"])
+def test_anything_but_a_whole_number_from_psql_is_not_taken_as_the_system_identifier(backups, printed):
+    backups.system_identifier.write_text(printed + "\n")
+    recent = backups.made_earlier(3600, of=ANOTHER_DATABASE)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "WARNING: couldn't read the database's system identifier" in done.stdout
+    assert backups.files() == [recent]
+
+
+def test_the_hourly_check_waits_for_postgres_before_it_decides_and_says_when_it_is_not_ready(backups):
+    """It reads the system identifier from Postgres, so it can't tell whose a recent dump is without it."""
+    backups._tool("pg_isready", "exit 2")
+    own = backups.made_earlier(600)
+    done = backups.run("--if-due", READY_TIMEOUT_SECONDS="0")
+    assert done.returncode == 1
+    [line] = done.stdout.splitlines()
+    assert line.endswith("] ERROR: postgres at postgres not ready after 0s; no backup taken")
+    assert backups.files() == [own]
+
+
 def test_without_the_system_identifier_the_hourly_check_counts_every_dump_with_tables(backups):
     """If psql can't read it, dumps are still taken, and a recent one of any database stops the next."""
     backups._tool("psql", "exit 2")
@@ -292,6 +333,7 @@ def test_each_dump_belongs_to_whoever_owns_the_backups_folder(backups):
     assert {(owner, str(dump)) for dump in backups.files()} <= given
 
 
+@pytest.mark.parametrize("of", [THIS_DATABASE, ANOTHER_DATABASE, None])
 @pytest.mark.parametrize(("days_old", "kept"), [
     (8, False),
     (7 + 1 / 24, False),
@@ -299,9 +341,9 @@ def test_each_dump_belongs_to_whoever_owns_the_backups_folder(backups):
     (6, True),
     (1, True),
 ])
-def test_it_keeps_seven_days_of_dumps(backups, days_old, kept):
-    """README: it deletes dumps older than 7 days."""
-    earlier = backups.made_earlier(days_old * DAY)
+def test_it_keeps_seven_days_of_dumps(backups, days_old, kept, of):
+    """README: it deletes dumps older than 7 days, whichever database they are of."""
+    earlier = backups.made_earlier(days_old * DAY, of=of)
     done = backups.run()
     assert done.returncode == 0, done.stdout + done.stderr
     assert earlier.exists() is kept

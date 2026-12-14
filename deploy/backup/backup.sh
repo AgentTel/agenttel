@@ -126,7 +126,9 @@ until pg_isready --quiet; do
 done
 
 SYSTEM_ID="$(psql -XAtq -c 'SELECT system_identifier FROM pg_control_system()')" || SYSTEM_ID=""
-case "$SYSTEM_ID" in
+# A signed bigint whose top 32 bits are initdb's Unix time: from 2038-01-19 on,
+# psql prints a new data folder's with a minus sign.
+case "${SYSTEM_ID#-}" in
     '' | *[!0-9]*)
         MARK=""
         log "WARNING: couldn't read the database's system identifier; the hourly check counts every dump with tables"
