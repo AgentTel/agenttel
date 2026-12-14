@@ -188,7 +188,7 @@ const saidIn = () => within(activity()).getByRole('status')
 
 function renderAt(url = '/services/checkout') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const view = render(
+  const page = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>
         <Go />
@@ -197,9 +197,12 @@ function renderAt(url = '/services/checkout') {
           <Route path="*" element={<Where />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { ...view, client }
+  const view = render(page())
+  /** Draws the page again with what the hooks give now, as a refresh of the service's read does. */
+  const redraw = () => view.rerender(page())
+  return { ...view, client, redraw }
 }
 
 afterEach(() => {
@@ -267,6 +270,35 @@ describe('Service page', () => {
     expect(screen.getAllByText('1 request').length).toBeGreaterThan(0)
     expect(screen.queryByText('8.6/h')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Health 0/ })).toBeInTheDocument()
+  })
+
+  // The service's read answers a store that can't answer with unknown numbers and no health score: the header's figures
+  // and Health go with it on the next refresh, the breakdown too if it was open, and come back with the read after it
+  it('a refresh the store can’t answer: the header’s figures read —, Health and its breakdown go; the next read the store answers brings them back', async () => {
+    const { redraw } = renderAt()
+    await userEvent.click(screen.getByRole('button', { name: /Health 81/ }))
+    expect(screen.getByRole('table', { name: 'Health score breakdown' })).toBeInTheDocument()
+    expect(screen.getByText('38.2/s')).toBeInTheDocument()
+
+    serviceResult = {
+      ...serviceResult,
+      data: { ...checkout, requests_per_second: null, requests: null, error_rate: null, p50_ms: null, p99_ms: null, health_score: null, health_components: {} },
+    }
+    redraw()
+    // Each of the header's tiles, by its label
+    const tile = (label: string) => screen.getByText(label, { selector: '.text-xs.text-text-3' }).parentElement as HTMLElement
+    for (const label of ['Requests', 'Errors', 'Latency P99']) expect(within(tile(label)).getByText('—')).toBeInTheDocument()
+    expect(screen.queryByText('38.2/s')).toBeNull()
+    expect(screen.getByText('P50 — · last 1 hour')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Health/ })).toBeNull()
+    expect(screen.queryByRole('table', { name: 'Health score breakdown' })).toBeNull()
+    expect(screen.queryByText(/The health score weighs these parts/)).toBeNull()
+
+    serviceResult = { ...serviceResult, data: checkout }
+    redraw()
+    expect(screen.getByText('38.2/s')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Health 81/ })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Health score breakdown' })).toBeInTheDocument()
   })
 
   it('names the window on every number', () => {

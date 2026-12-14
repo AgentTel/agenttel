@@ -125,6 +125,8 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
   const status = service.status ?? 'no_data'
   const version = latest.data?.[0]?.version
   const health = healthBreakdown(service.health_components)
+  // No score while the telemetry store can't answer the service's numbers: Health and its breakdown go until it does
+  const score = health.length > 0 ? (service.health_score ?? null) : null
   const window = range.label.replace(/^Last/, 'last')
 
   return (
@@ -146,9 +148,9 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
             </span>
           </p>
         </div>
-        {service.health_score != null && health.length > 0 && (
+        {score != null && (
           <Button size="sm" aria-expanded={showHealth} aria-controls={healthId} onClick={() => setShowHealth(v => !v)}>
-            Health {Math.round(service.health_score)} {showHealth ? '▴' : '▾'}
+            Health {Math.round(score)} {showHealth ? '▴' : '▾'}
           </Button>
         )}
       </header>
@@ -161,7 +163,7 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
           )}
         </p>
         <p className="mt-2 max-w-[80ch] text-[14px] text-text">{serviceVerdict(service, slos, pending, range.label)}</p>
-        {showHealth && (
+        {score != null && showHealth && (
           <div id={healthId} className="mt-3 border-t border-line pt-3">
             <table className="w-full max-w-md text-[13px]">
               <caption className="sr-only">Health score breakdown</caption>
