@@ -308,7 +308,7 @@ async def test_an_llms_99_over_a_sample_of_98_26_gives_way_to_the_heuristics_96_
     assert proposal["target"] == 0.965
     assert proposal["reasoning"].startswith(
         "Availability SLO based on 1,600 failed of 100,000 requests: at 95% confidence the error rate is at most 1.74%. "
-        "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step."
+        "The target leaves at least half its error budget at that rate, rounded down to a 0.5-point step."
     )
     assert FROM_THE_LLM not in proposal["reasoning"] and "Lowered" not in proposal["reasoning"]
     [asked] = llm.sent["operations"]
@@ -319,7 +319,7 @@ async def test_the_heuristics_give_the_same_sample_96_5(heuristics_only):
     [proposal] = _availability(await _proposals(_operation(100_000, 1_600)))
 
     assert proposal["target"] == 0.965
-    assert "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step." in (
+    assert "The target leaves at least half its error budget at that rate, rounded down to a 0.5-point step." in (
         proposal["reasoning"]
     )
 
@@ -415,7 +415,7 @@ async def test_an_llms_999_over_the_background_ceiling_gives_way_to_the_heuristi
     assert proposal["target"] == 0.99
     assert proposal["reasoning"].startswith(
         "Availability SLO based on 0 failed of 1,000 requests: at 95% confidence the error rate is at most 0.46%. "
-        "The target allows that much, capped at the background tier maximum."
+        "The target leaves at least half its error budget at that rate, capped at the background tier maximum."
     )
     assert FROM_THE_LLM not in proposal["reasoning"] and "Lowered" not in proposal["reasoning"]
     [asked] = llm.sent["operations"]
@@ -439,7 +439,7 @@ async def test_an_llms_target_over_its_tiers_ceiling_gives_way_to_the_heuristics
     assert proposal["reasoning"].startswith(
         f"Availability SLO based on 0 failed of {requests:,} requests: at 95% confidence the error rate is at most"
     )
-    assert f"The target allows that much, capped at the {tier} tier maximum." in proposal["reasoning"]
+    assert f"The target leaves at least half its error budget at that rate, capped at the {tier} tier maximum." in proposal["reasoning"]
     assert FROM_THE_LLM not in proposal["reasoning"] and "Lowered" not in proposal["reasoning"]
     [asked] = llm.sent["operations"]
     assert asked["sample"]["max_availability"] == target

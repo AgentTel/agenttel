@@ -487,7 +487,7 @@ async def test_a_pending_card_is_filled_on_the_first_run_chip_and_reason_moving_
     assert stored.observed_budget_left == 0.4
     assert stored.observed_share_days == 14
     assert stored.observed_share_from is not None
-    assert "at the normal" not in stored.reasoning
+    assert "of the budget at the normal" not in stored.reasoning  # the note on the normal rate went
     assert stored.reasoning.endswith("99.99% leaves 40% of the budget over the last 13 days.")  # from 13 d 23 h ago
     # What's offered and what was measured stay.
     assert stored.proposed_target == 0.9999
@@ -550,7 +550,7 @@ async def test_a_target_a_person_chose_waits_for_its_daily_check_and_is_kept(heu
     assert stored.proposed_target == 0.99 and stored.target_edited
     assert stored.observed_share == pytest.approx(0.994)
     assert stored.risk == ProposalRisk.TIGHT
-    assert "at the normal" not in stored.reasoning  # it was about the target the agent had
+    assert "of the budget at the normal" not in stored.reasoning  # it was about the target the agent had
 
 
 async def test_a_snoozed_card_waits_for_its_snooze(heuristic_slo_agent, store):

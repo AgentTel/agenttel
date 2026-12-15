@@ -327,7 +327,10 @@ def test_the_low_availability_proposal_says_so():
     assert availability["target"] == 0.955
     assert availability["baseline"] == pytest.approx(0.9789)
     assert "95.50%" in availability["reasoning"]
-    assert "rounded down to a 0.5-point step below the normal 97.89%" in availability["reasoning"]
+    assert availability["reasoning"].startswith(
+        "Availability SLO based on normal error rate 2.11%. The target leaves at least half its error budget at the "
+        "normal error rate, rounded down to a 0.5-point step. ~95.50%"
+    )
 
 
 # --- a target the model proposed stands until the data move ------------------------------------------
