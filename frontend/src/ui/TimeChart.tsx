@@ -104,6 +104,11 @@ export interface TimeChartData {
   /** The values are counts: no tick between whole numbers, which would read 0, 0, 1, 1, 1. */
   yWhole?: boolean
   /**
+   * The highest the y axis goes, with yMin set: a share's 1, so its axis never reads above 100%. Below it the axis picks
+   * its own top; where that pick would pass it, the axis ends at it, ticks every quarter of the way up (or yInterval).
+   */
+  yCap?: number
+  /**
    * The chart's now: when its figures were read, where the page knows it (its read's as_of, from the API), so the one
    * clock decides which bucket is still filling up, for everything that says so: the dashed last segment, the tooltip's
    * and the live region's "in progress", and the hatch, which leaves that bucket and any after it out. The drill-down
@@ -382,6 +387,47 @@ export function yBounds(
   if (min == null && target < lo) min = tidy(Math.floor((target - span * 0.08) / step) * step)
   if (max == null && target > hi) max = tidy(Math.ceil((target + span * 0.08) / step) * step)
   return { min, max }
+}
+
+// The y axis's ticks: how many it splits into, and how many places ECharts rounds its top to
+const Y_SPLIT = 4
+
+/**
+ * The top the y axis picks for itself, from `lo` (its set bottom) to `hi` (the highest value), as ECharts picks it for a
+ * value axis with a set min (IntervalScale.calcNiceExtent): a tick interval of a nice quarter of the span, and the top on
+ * the first tick at or above `hi`. All values the same stretches the span to half their size, or to 1 at 0.
+ */
+export function yAutoTop(lo: number, hi: number, minInterval?: number): number {
+  let top = hi
+  if (top === lo) top = lo !== 0 ? lo + Math.abs(lo) / 2 : 1
+  if (!(top > lo)) return top
+  let interval = echarts.number.nice((top - lo) / Y_SPLIT, true)
+  if (minInterval != null && interval < minInterval) interval = minInterval
+  const places = echarts.number.getPrecision(interval) + 2
+  return echarts.number.round(Math.ceil(top / interval) * interval, places)
+}
+
+/**
+ * The y axis's ends with a cap: a set top over the cap comes down to it, and where the axis would pick a top over it,
+ * the cap is the top, with ticks every quarter from the bottom unless `yInterval` says otherwise. Without a cap, or a
+ * set bottom to measure the axis's own pick from, the ends as they were.
+ */
+export function capYAxis(
+  bounds: { min?: number; max?: number },
+  values: number[],
+  cap: number | undefined,
+  yInterval: number | undefined,
+  minInterval: number | undefined,
+): { min?: number; max?: number; interval?: number } {
+  const { min, max } = bounds
+  if (cap == null) return { min, max, interval: yInterval }
+  if (max != null) return { min, max: Math.min(max, cap), interval: yInterval }
+  if (min == null) return { min, max, interval: yInterval }
+  let hi = -Infinity
+  for (const v of values) if (v > hi) hi = v
+  if (!Number.isFinite(hi)) hi = min
+  if (yAutoTop(min, Math.max(hi, min), minInterval) <= cap) return { min, max, interval: yInterval }
+  return { min, max: cap, interval: yInterval ?? tidy((cap - min) / Y_SPLIT) }
 }
 
 /**
@@ -720,7 +766,14 @@ export function buildTimeChartOption(
     }
   })
 
-  const { min: yMinBound, max: yMaxBound } = yBounds(allValues, data.target?.value, data.yMin, data.yMax)
+  const yMinInterval = data.yWhole ? 1 : undefined
+  const { min: yMinBound, max: yMaxBound, interval: yIntervalSet } = capYAxis(
+    yBounds(allValues, data.target?.value, data.yMin, data.yMax),
+    allValues,
+    data.yCap,
+    data.yInterval,
+    yMinInterval,
+  )
 
   // The plot's height and the y axis's scale, by its set ends: unknown where either end is left to the axis
   const gridTop = deploys.length ? 22 : 12
@@ -1086,9 +1139,9 @@ export function buildTimeChartOption(
       scale: true,
       min: yMinBound,
       max: yMaxBound,
-      interval: data.yInterval,
-      minInterval: data.yWhole ? 1 : undefined,
-      splitNumber: 4,
+      interval: yIntervalSet,
+      minInterval: yMinInterval,
+      splitNumber: Y_SPLIT,
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: { ...axisText, formatter: (v: number) => (data.formatAxis ?? fmt)(v) },
@@ -1794,6 +1847,7 @@ export function TimeChart({
   yMax,
   yInterval,
   yWhole,
+  yCap,
   now,
   settleMs,
   onSelect,
@@ -1826,11 +1880,11 @@ export function TimeChart({
       empty
         ? null
         : buildTimeChartOption(
-            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs },
+            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, yCap, now, settleMs },
             palette,
             { widthPx, heightPx: height, tipByBucket, padLeftPx, plotInsetPx, targetDepthPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx, plotInsetPx, targetDepthPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, yCap, now, settleMs, palette, widthPx, height, tipByBucket, padLeftPx, plotInsetPx, targetDepthPx],
   )
   const pick = usePicking({
     label,

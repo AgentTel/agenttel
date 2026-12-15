@@ -1327,3 +1327,41 @@ describe('Service page charts, a read that fails', () => {
     for (const t of TITLES) expect(chart(t)).toHaveAttribute('tabindex', '-1')
   })
 })
+
+// The y axes at low traffic and with every request failing: Requests steps by whole requests, never 0, 0, 1, 1, 1, and
+// Errors, a share of requests, never reads above 100%. Latency keeps its own axis
+describe('Service page charts, their y axes', () => {
+  const MIN = 60_000
+  const iso = (t: number) => new Date(t).toISOString()
+  type Axis = { min?: number; max?: number; interval?: number; minInterval?: number }
+  /** The y axis of the option last drawn for the chart whose first series is `name`. */
+  const yAxis = (name: string) => ([...drawnOptions].reverse().find(o => (o as { series?: { name?: string }[] }).series?.[0]?.name === name) as { yAxis: Axis }).yAxis
+  /** Each metric's read over the last hour, a point a minute, its values in turn. */
+  function serve(values: Record<string, number[]>) {
+    const first = Math.floor((NOW - 60 * MIN) / MIN) * MIN
+    const meta = { as_of: iso(NOW), from: iso(first), to: iso(NOW), step_seconds: 60, resolution_seconds: 60, settle_seconds: 300, source: 'spans' }
+    for (const [metric, list] of Object.entries(values)) {
+      metricsReads[metric] = { points: Array.from({ length: 60 }, (_, i) => ({ timestamp: iso(first + i * MIN), value: list[i % list.length]! })), meta }
+    }
+  }
+
+  it('a request or two a minute: Requests steps by whole requests; Latency doesn’t', () => {
+    serve({ throughput_rpm: [1, 2, 1], error_rate: [0, 0.5], latency_p99_ms: [120], latency_p50_ms: [40] })
+    renderAt('/services/checkout?from=now-1h&to=now')
+    expect(yAxis('Requests/min')).toMatchObject({ min: 0, minInterval: 1 })
+    expect(yAxis('P99').minInterval).toBeUndefined()
+  })
+
+  it('every request failing: Errors ends at 100%, ticks every 25%', () => {
+    serve({ throughput_rpm: [1], error_rate: [1], latency_p99_ms: [120], latency_p50_ms: [40] })
+    renderAt('/services/checkout?from=now-1h&to=now')
+    expect(yAxis('Errors')).toMatchObject({ min: 0, max: 1, interval: 0.25 })
+    expect(yAxis('Errors').minInterval).toBeUndefined()
+  })
+
+  it('a few requests failing: Errors picks its own top below 100%', () => {
+    serve({ throughput_rpm: [40], error_rate: [0, 0.02, 0.05], latency_p99_ms: [120], latency_p50_ms: [40] })
+    renderAt('/services/checkout?from=now-1h&to=now')
+    expect(yAxis('Errors')).toMatchObject({ min: 0, max: undefined, interval: undefined })
+  })
+})

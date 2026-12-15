@@ -535,6 +535,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
           series={[{ name: 'Requests/min', points: perMinute }]}
           formatValue={formatCount}
           yMin={0}
+          yWhole
         />
       </ChartCard>
       <ChartCard {...card} title="Errors" description="share of requests" {...reads.errors} label={timeChartName(labels.errors, false)}>
@@ -547,6 +548,7 @@ function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRang
           series={[{ name: 'Errors', points: points(errors.data) }]}
           formatValue={v => formatPercent(v)}
           yMin={0}
+          yCap={1}
         />
       </ChartCard>
       <ChartCard {...card} title="Latency" description="P99 and P50" {...reads.latency} label={timeChartName(labels.latency, false)}>
