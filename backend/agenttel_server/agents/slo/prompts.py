@@ -243,14 +243,16 @@ Evaluate each proposal against these criteria:
 - **Confidence threshold**: Reject proposals with confidence < 0.4
 - **Duplicate check**: Skip if an SLO already exists for this service/operation/type
 - **Target validation**:
-  - Availability: Must be between 0.95 and 0.99999
+  - Availability: Must be between 0.90 and 0.9999
   - Latency: Must be positive. It can sit over the baseline P99: a threshold is raised, within \
 twice the normal P99, to leave half the budget on observed traffic. A latency target's headroom \
 is judged by that, not by the range below
-  - An availability target should not be looser than the baseline, UNLESS the reasoning \
-explicitly frames it as a floor / anti-regression target during a degraded \
+  - An availability target sits below the baseline by design: it should leave at least half \
+its error budget at the baseline error rate, so at most 1 - 2 x the rate (a 0.2% error rate \
+gives 99.6%), or be 0.90, the lowest an SLO accepts. A target tighter than that is fine only \
+if the reasoning explicitly frames it as a floor / anti-regression target during a degraded \
 or volatile period — accept those.
-- **Headroom check** (availability, and latency before any raise): Typical range is 5-50%. For low-throughput, volatile, \
+- **Headroom check** (latency, before any raise): Typical range is 5-50%. For low-throughput, volatile, \
 or degraded services, up to ~80% is acceptable if the reasoning explicitly \
 justifies it. For floor / anti-regression targets, <5% is also acceptable. \
 Reject only if the headroom seems unjustified by the reasoning.
