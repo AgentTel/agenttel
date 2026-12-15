@@ -61,9 +61,10 @@ services:
     # pg_dump backups of the main postgres service, verified before they are
     # kept: ./backups/agenttel-YYYYMMDD-HHMMSS.sql.gz, 7-day retention.
     # Script: deploy/backup/backup.sh. Checked hourly; a backup is taken when
-    # the newest good one is older than BACKUP_MAX_AGE_HOURS, so a night the
-    # machine slept through is caught up when it wakes. Dumps are readable only
-    # by the owner of ./backups.
+    # the newest good one of this database (by Postgres's system identifier,
+    # so another install's dumps in ./backups don't count) is older than
+    # BACKUP_MAX_AGE_HOURS, so a night the machine slept through is caught up
+    # when it wakes. Dumps are readable only by the owner of ./backups.
     image: postgres:16-alpine
     depends_on:
       postgres:
@@ -94,7 +95,7 @@ services:
       - |
         set -e
         echo "$$BACKUP_CHECK_CRON /usr/local/bin/backup.sh --if-due > /proc/1/fd/1 2> /proc/1/fd/2" > /etc/crontabs/root
-        echo "Backup check scheduled: $$BACKUP_CHECK_CRON (backs up when the newest is older than $${BACKUP_MAX_AGE_HOURS}h)"
+        echo "Backup check scheduled: $$BACKUP_CHECK_CRON (backs up when this database's newest backup is older than $${BACKUP_MAX_AGE_HOURS}h)"
         /usr/local/bin/backup.sh --if-due || echo "Startup backup failed; cron will retry within the hour"
         exec crond -f -d 8
     restart: unless-stopped

@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 BACKUP = ROOT / "deploy" / "backup" / "backup.sh"
 COMPOSE = ROOT / "docker-compose.yml"
 DAY = 24 * 60 * 60
+# Postgres's system identifier, set when initdb makes the data folder: each install has its own.
+THIS_DATABASE = "7300000000000000001"
+ANOTHER_DATABASE = "7300000000000000002"
 
 A_DUMP_WITH_TABLES = """\
 --
@@ -45,6 +48,11 @@ CREATE FUNCTION public.block_destructive_ddl() RETURNS event_trigger
 """
 
 
+def mark(system_identifier: str) -> str:
+    """The first line of each dump: which database it is of, as an SQL comment a restore skips."""
+    return f"-- Database system identifier: {system_identifier}\n"
+
+
 class Backups:
     """The backups folder, and the script run on it with pg_dump printing `next_dump`."""
 
@@ -56,8 +64,12 @@ class Backups:
         self.next_dump = tmp_path / "next-dump.sql"
         self.next_dump.write_text(A_DUMP_WITH_TABLES)
         self.chowns = tmp_path / "chowns"
+        self.system_identifier = tmp_path / "system-identifier"
+        self.system_identifier.write_text(THIS_DATABASE + "\n")
+        self.queries = tmp_path / "queries"
         self._tool("pg_isready", "exit 0")
         self._tool("pg_dump", f'cat "{self.next_dump}"')
+        self._tool("psql", f'echo "$@" >> "{self.queries}"\ncat "{self.system_identifier}"')
         # Only root can give a file to someone else, so this records what it was asked to do.
         self._tool("chown", f'echo "$@" >> "{self.chowns}"')
 
@@ -66,11 +78,11 @@ class Backups:
         tool.write_text(f"#!/bin/sh\n{body}\n")
         tool.chmod(0o755)
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         """Under the usual umask, as root's in the container is."""
         return subprocess.run(
             ["bash", "-c", 'umask 022 && exec bash "$0" "$@"', str(BACKUP), *args],
-            env={"PATH": f"{self.bin}:{os.environ['PATH']}", "BACKUP_DIR": str(self.dir)},
+            env={"PATH": f"{self.bin}:{os.environ['PATH']}", "BACKUP_DIR": str(self.dir), **env},
             capture_output=True,
             text=True,
         )
@@ -78,8 +90,15 @@ class Backups:
     def files(self) -> list[Path]:
         return sorted(self.dir.glob("agenttel-*.sql.gz"))
 
-    def made_earlier(self, seconds_ago: float, contents: str = A_DUMP_WITH_TABLES) -> Path:
-        """A dump an earlier run made, named and dated `seconds_ago`."""
+    def made_earlier(
+        self, seconds_ago: float, contents: str = A_DUMP_WITH_TABLES, of: str | None = THIS_DATABASE
+    ) -> Path:
+        """A dump an earlier run made of database `of`, named and dated `seconds_ago`.
+
+        `of=None` is a dump an older release made, with no system identifier in it.
+        """
+        if of is not None:
+            contents = mark(of) + contents
         when = time.time() - seconds_ago
         name = time.strftime("agenttel-%Y%m%d-%H%M%S.sql.gz", time.localtime(when))
         path = self.dir / name
@@ -102,7 +121,19 @@ def test_a_dump_with_tables_is_kept(backups):
     done = backups.run()
     assert done.returncode == 0, done.stdout + done.stderr
     [kept] = backups.files()
-    assert gzip.decompress(kept.read_bytes()).decode() == A_DUMP_WITH_TABLES
+    assert gzip.decompress(kept.read_bytes()).decode() == mark(THIS_DATABASE) + A_DUMP_WITH_TABLES
+
+
+def test_a_dump_starts_with_its_databases_system_identifier_and_stays_plain_gzipped_sql(backups):
+    """README's restore pipes `gunzip -c` into psql: the first line is an SQL comment, then pg_dump's output."""
+    done = backups.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    [kept] = backups.files()
+    lines = gzip.decompress(kept.read_bytes()).decode().splitlines(keepends=True)
+    assert lines[0] == mark(THIS_DATABASE)
+    assert lines[0].startswith("-- ")
+    assert "".join(lines[1:]) == A_DUMP_WITH_TABLES
+    assert "system_identifier FROM pg_control_system()" in backups.queries.read_text()
 
 
 def test_a_dump_of_a_database_with_no_tables_is_not_kept(backups):
@@ -123,15 +154,114 @@ def test_the_hourly_check_does_not_count_a_dump_with_no_tables_as_the_days_backu
     assert len(backups.files()) == 2
     newest = backups.files()[-1]
     assert newest != empty
-    assert gzip.decompress(newest.read_bytes()).decode() == A_DUMP_WITH_TABLES
+    assert gzip.decompress(newest.read_bytes()).decode() == mark(THIS_DATABASE) + A_DUMP_WITH_TABLES
 
 
-def test_the_hourly_check_does_nothing_while_a_recent_dump_has_tables(backups):
+def test_the_hourly_check_skips_while_this_databases_own_dump_is_under_a_day_old_and_says_so(backups):
     recent = backups.made_earlier(3600)
     done = backups.run("--if-due")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout == ""
+    [line] = done.stdout.splitlines()
+    assert line.endswith(
+        f"] Newest backup of this database with tables is under 24h old ({recent}): not backing up"
+    )
     assert backups.files() == [recent]
+
+
+def test_a_new_install_writes_its_own_first_dump_beside_an_older_installs_recent_one(backups):
+    """A second install in the same folder: the older install's dumps aren't this database's."""
+    older_install = backups.made_earlier(600, of=ANOTHER_DATABASE)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "Backup complete and verified" in done.stdout
+    assert len(backups.files()) == 2
+    [first] = [f for f in backups.files() if f != older_install]
+    assert gzip.decompress(first.read_bytes()).decode() == mark(THIS_DATABASE) + A_DUMP_WITH_TABLES
+    # The older install's dump stays until it is 7 days old.
+    assert older_install.exists()
+
+
+def test_a_dump_from_before_dumps_named_their_database_does_not_stop_the_first_dump(backups):
+    """It can't say whose it is, so it isn't counted as this database's; it is kept for 7 days all the same."""
+    unmarked = backups.made_earlier(600, of=None)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(backups.files()) == 2
+    assert unmarked.exists()
+    [first] = [f for f in backups.files() if f != unmarked]
+    assert gzip.decompress(first.read_bytes()).decode() == mark(THIS_DATABASE) + A_DUMP_WITH_TABLES
+
+
+def test_the_hourly_check_backs_up_into_an_empty_folder(backups):
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "older than 24h (or there is none): backing up" in done.stdout
+    [first] = backups.files()
+    assert gzip.decompress(first.read_bytes()).decode() == mark(THIS_DATABASE) + A_DUMP_WITH_TABLES
+
+
+def test_the_hourly_check_still_skips_when_another_installs_dump_is_newer_than_this_ones(backups):
+    own = backups.made_earlier(3 * 3600)
+    backups.made_earlier(600, of=ANOTHER_DATABASE)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"under 24h old ({own}): not backing up" in done.stdout
+    assert len(backups.files()) == 2
+
+
+def test_a_system_identifier_that_psql_prints_as_negative_still_names_the_database(backups):
+    """The column is a signed bigint whose top 32 bits are initdb's Unix time.
+
+    A data folder that initdb makes from 2038-01-19 on has one that psql prints with a minus sign.
+    """
+    negative = "-9000000000000000001"
+    backups.system_identifier.write_text(negative + "\n")
+    older_install = backups.made_earlier(600, of=ANOTHER_DATABASE)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "WARNING" not in done.stdout
+    assert "Backup complete and verified" in done.stdout
+    [first] = [f for f in backups.files() if f != older_install]
+    assert gzip.decompress(first.read_bytes()).decode() == mark(negative) + A_DUMP_WITH_TABLES
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    [line] = done.stdout.splitlines()
+    assert line.endswith(f"under 24h old ({first}): not backing up")
+
+
+@pytest.mark.parametrize("printed", ["", "-", "--1", "1-2", "ERROR:  permission denied"])
+def test_anything_but_a_whole_number_from_psql_is_not_taken_as_the_system_identifier(backups, printed):
+    backups.system_identifier.write_text(printed + "\n")
+    recent = backups.made_earlier(3600, of=ANOTHER_DATABASE)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "WARNING: couldn't read the database's system identifier" in done.stdout
+    assert backups.files() == [recent]
+
+
+def test_the_hourly_check_waits_for_postgres_before_it_decides_and_says_when_it_is_not_ready(backups):
+    """It reads the system identifier from Postgres, so it can't tell whose a recent dump is without it."""
+    backups._tool("pg_isready", "exit 2")
+    own = backups.made_earlier(600)
+    done = backups.run("--if-due", READY_TIMEOUT_SECONDS="0")
+    assert done.returncode == 1
+    [line] = done.stdout.splitlines()
+    assert line.endswith("] ERROR: postgres at postgres not ready after 0s; no backup taken")
+    assert backups.files() == [own]
+
+
+def test_without_the_system_identifier_the_hourly_check_counts_every_dump_with_tables(backups):
+    """If psql can't read it, dumps are still taken, and a recent one of any database stops the next."""
+    backups._tool("psql", "exit 2")
+    recent = backups.made_earlier(3600, of=ANOTHER_DATABASE)
+    done = backups.run("--if-due")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "WARNING: couldn't read the database's system identifier" in done.stdout
+    assert backups.files() == [recent]
+    done = backups.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    [new] = [f for f in backups.files() if f != recent]
+    assert gzip.decompress(new.read_bytes()).decode() == A_DUMP_WITH_TABLES
 
 
 def test_the_hourly_check_backs_up_once_the_newest_dump_with_tables_is_a_day_old(backups):
@@ -139,6 +269,7 @@ def test_the_hourly_check_backs_up_once_the_newest_dump_with_tables_is_a_day_old
     backups.made_earlier(60, A_DUMP_OF_A_DATABASE_WITH_NO_TABLES)
     done = backups.run("--if-due")
     assert done.returncode == 0, done.stdout + done.stderr
+    assert "Backup complete and verified" in done.stdout
     assert len(backups.files()) == 3
 
 
@@ -168,7 +299,7 @@ def test_a_backup_is_still_kept_on_a_mount_that_refuses_chmod(backups):
     assert done.returncode == 0, done.stdout + done.stderr
     assert len(backups.files()) == 2
     [new] = [f for f in backups.files() if f != older]
-    assert gzip.decompress(new.read_bytes()).decode() == A_DUMP_WITH_TABLES
+    assert gzip.decompress(new.read_bytes()).decode() == mark(THIS_DATABASE) + A_DUMP_WITH_TABLES
     assert list(backups.dir.glob("*.tmp")) == []
     warned = [line for line in done.stdout.splitlines() if "WARNING: couldn't make" in line]
     assert [line.split("WARNING: ")[1] for line in warned] == [
@@ -202,6 +333,7 @@ def test_each_dump_belongs_to_whoever_owns_the_backups_folder(backups):
     assert {(owner, str(dump)) for dump in backups.files()} <= given
 
 
+@pytest.mark.parametrize("of", [THIS_DATABASE, ANOTHER_DATABASE, None])
 @pytest.mark.parametrize(("days_old", "kept"), [
     (8, False),
     (7 + 1 / 24, False),
@@ -209,9 +341,9 @@ def test_each_dump_belongs_to_whoever_owns_the_backups_folder(backups):
     (6, True),
     (1, True),
 ])
-def test_it_keeps_seven_days_of_dumps(backups, days_old, kept):
-    """README: it deletes dumps older than 7 days."""
-    earlier = backups.made_earlier(days_old * DAY)
+def test_it_keeps_seven_days_of_dumps(backups, days_old, kept, of):
+    """README: it deletes dumps older than 7 days, whichever database they are of."""
+    earlier = backups.made_earlier(days_old * DAY, of=of)
     done = backups.run()
     assert done.returncode == 0, done.stdout + done.stderr
     assert earlier.exists() is kept
@@ -236,3 +368,13 @@ def test_the_hourly_checks_and_their_failures_go_to_the_container_log(backup_ser
     [cron_line] = [line for line in script.splitlines() if "/etc/crontabs/root" in line]
     assert "backup.sh --if-due > /proc/1/fd/1 2> /proc/1/fd/2" in cron_line
     assert script.rstrip().splitlines()[-1].strip() == "exec crond -f -d 8"
+
+
+def test_the_start_up_line_says_the_check_counts_this_databases_own_backups(backup_service):
+    """Compose turns each `$$` into `$`, so the container logs the cron line and the age in hours."""
+    script = "\n".join(backup_service["command"])
+    [line] = [line.strip() for line in script.splitlines() if "Backup check scheduled" in line]
+    assert line == (
+        'echo "Backup check scheduled: $$BACKUP_CHECK_CRON (backs up when this database\'s newest backup'
+        ' is older than $${BACKUP_MAX_AGE_HOURS}h)"'
+    )
