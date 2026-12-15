@@ -232,7 +232,7 @@ def latency_target_ms(value: float) -> float:
 def nines_label(target: float) -> str:
     """Return human-readable nines label for an availability target.
 
-    Example: 0.999 -> '3 nines (43m 50s downtime/month)'
+    Example: 0.999 -> '3 nines (43m 12s of downtime per 30 days)'
     """
     if target <= 0 or target >= 1.0:
         return ""
@@ -240,7 +240,7 @@ def nines_label(target: float) -> str:
     # Find exact match first
     for entry in NINES_TABLE:
         if abs(entry["target"] - target) < 1e-7:
-            return f"{entry['label']} ({entry['downtime_month']} downtime/month)"
+            return f"{entry['label']} ({entry['downtime_month']} of downtime per 30 days)"
 
     # Find closest match
     closest: dict | None = None
@@ -253,7 +253,7 @@ def nines_label(target: float) -> str:
 
     if closest is not None:
         downtime = _downtime_for_target(target)
-        return f"~{format_pct(target)} ({downtime} downtime/month)"
+        return f"~{format_pct(target)} ({downtime} of downtime per 30 days)"
 
     return format_pct(target)
 
@@ -264,13 +264,14 @@ def nines_label(target: float) -> str:
 
 
 def _downtime_for_target(target: float) -> str:
-    """Compute monthly downtime string for an availability target."""
+    """Compute the downtime string for an availability target, per 30 days."""
     if target <= 0 or target >= 1.0:
         return "0s"
 
-    # Total seconds in 30 days
-    month_seconds = 30 * 24 * 3600
-    downtime_seconds = (1.0 - target) * month_seconds
+    # Total seconds in 30 days. Rounded to the microsecond before the whole seconds are taken, so float error in
+    # 1 - target doesn't take a second off: 99.95% is 1296 s, not 1295.9999999998572
+    seconds_30_days = 30 * 24 * 3600
+    downtime_seconds = round((1.0 - target) * seconds_30_days, 6)
 
     if downtime_seconds >= 3600:
         hours = int(downtime_seconds // 3600)

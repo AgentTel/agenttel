@@ -168,13 +168,14 @@ BURN_RATE_ALERT_WINDOWS: list[dict] = [
     },
 ]
 
+# Downtime each target allows in 30 days, the default SLO window, rounded down.
 NINES_TABLE: list[dict] = [
-    {"label": "2 nines", "pct": 99.0, "target": 0.99, "downtime_month": "7h 18m"},
-    {"label": "2.5 nines", "pct": 99.5, "target": 0.995, "downtime_month": "3h 39m"},
-    {"label": "3 nines", "pct": 99.9, "target": 0.999, "downtime_month": "43m 50s"},
-    {"label": "3.5 nines", "pct": 99.95, "target": 0.9995, "downtime_month": "21m 55s"},
-    {"label": "4 nines", "pct": 99.99, "target": 0.9999, "downtime_month": "4m 23s"},
-    {"label": "5 nines", "pct": 99.999, "target": 0.99999, "downtime_month": "26s"},
+    {"label": "2 nines", "pct": 99.0, "target": 0.99, "downtime_month": "7h 12m"},
+    {"label": "2.5 nines", "pct": 99.5, "target": 0.995, "downtime_month": "3h 36m"},
+    {"label": "3 nines", "pct": 99.9, "target": 0.999, "downtime_month": "43m 12s"},
+    {"label": "3.5 nines", "pct": 99.95, "target": 0.9995, "downtime_month": "21m 36s"},
+    {"label": "4 nines", "pct": 99.99, "target": 0.9999, "downtime_month": "4m 19s"},
+    {"label": "5 nines", "pct": 99.999, "target": 0.99999, "downtime_month": "25s"},
 ]
 
 SLO_FRAMEWORKS: dict[str, dict] = {
