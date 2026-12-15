@@ -6,12 +6,13 @@
       waiting          every pending proposal and agent request, as the Report     "8 decisions are waiting: ..."
       connect an app                                                               "Point an OpenTelemetry ..."
       deploy safety    the Error Budget agent's answer for the services named     "Safe to deploy checkout"
-                       naming none, each service's own answer, one line each     "- Hold deploys to checkout"
+                       naming none, a line per service needing care, then per     "- Hold deploys to checkout"
+                       group: safe, warming up, not judged yet
       anything else    with no key                                                 "Without an LLM key I ..."
 
 With a key whose model call failed, each starts with "The LLM didn't answer: <reason>.", the reason in the
 LLM settings' words, and anything else says what the rules answer and where to test the key. Only with no key
-does a deploy question naming no service get each service's own answer.
+does a deploy question naming no service get an answer for every service.
 
 It used to send back the whole context for every question: up to 250 lines, enums by name.
 """
@@ -754,37 +755,42 @@ async def test_the_deploy_answer_reads_the_zone_with_the_agents_lines_for_the_se
     assert (row["zone"], row["headline"]) == ("red", reply)
 
 
-# --- deploy safety with no service named: each service's own answer, one line each ---------------
+# --- deploy safety with no service named: a line per service needing care, then one per group ----
 
 
 def _lines(*answers: str) -> str:
-    """Several services' answers, one line each, as a markdown list: the chat shows replies as markdown."""
+    """Several lines of an answer, as a markdown list: the chat shows replies as markdown."""
     return "\n".join(f"- {a}" for a in answers)
 
 
-async def test_with_no_service_named_each_warming_up_service_gets_its_own_line(ask, all_agents):
-    """Three SLOs warming up, on three services: each line is the answer to deploying that one service, in
-    the order their SLOs were made."""
-    await _warming("storefront", _from_now(hours=22, minutes=30))
-    await _warming("checkout", _from_now(hours=2, minutes=10))
-    await _warming("payments", None)
+async def test_with_no_service_named_services_warming_up_share_one_line(ask, all_agents):
+    """As on the demo stack: three services warming up get one line, the answer to asking about the three by
+    name, and no list."""
+    await _warming("accounts", _from_now(hours=23, minutes=30))
+    await _warming("storefront", _from_now(hours=23, minutes=40))
+    await _warming("checkout", _from_now(hours=23, minutes=50))
 
     reply = await ask("Is it safe to deploy?")
 
-    assert reply == _lines(
-        warming_up("storefront", "in about 23 hours"),
-        warming_up("checkout", "in about 3 hours"),
-        warming_up("payments", "after 24 hours of data"),
+    assert reply == (
+        "Budgets warming up for accounts, storefront and checkout: no deploy advice yet. "
+        "A few hours of data swing too much to judge; advice and warnings start in about 24 hours."
     )
-    assert reply == _lines(*[await ask(f"Is it safe to deploy {s}?") for s in ("storefront", "checkout", "payments")])
-    assert reply != BUILT_IN_RULES
+    assert reply == await ask("Is it safe to deploy accounts, storefront and checkout?")
 
 
-async def test_with_no_service_named_mixed_states_read_as_each_ones_own_answer_worst_first(ask, all_agents):
-    """Every state, each line the one-service answer: the services the agent judges, and frozen ones, first,
-    the one that needs care first at the top (worst zone, a frozen one's being to hold, then least budget
-    left, then name); then those warming up; then those it can't judge yet, each by its oldest SLO. A service
-    with no SLO isn't listed."""
+async def test_with_no_service_named_services_that_are_safe_share_one_line_worst_first(ask, all_agents):
+    await _budget("storefront", 0.9)
+    await _budget("checkout", 0.7)
+
+    assert await ask("Is it safe to deploy?") == "Safe to deploy checkout and storefront"
+
+
+async def test_with_no_service_named_mixed_states_group_all_but_those_that_need_care(ask, all_agents):
+    """Each service that needs care, frozen ones too, has its own line, worst first (worst zone, a frozen
+    one's being to hold, then least budget left, then name); then one line for those safe, worst first; one
+    for those warming up and one for those it can't judge yet, each by its oldest SLO. Each line is the answer
+    to a question naming just its services. A service with no SLO isn't listed."""
     await _budget("storefront", 0.9)  # met: green
     await _budget("search", 0.45)  # at risk: yellow
     await _budget("orders", 0.2)  # orange
@@ -793,25 +799,27 @@ async def test_with_no_service_named_mixed_states_read_as_each_ones_own_answer_w
     await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
     await _budget("billing", 0.6, stale_since=_ago(minutes=10))  # stale: its last figures, as for one service
     await _warming("ledger", _from_now(hours=2, minutes=30))  # warming up
+    await _warming("accounts", _from_now(hours=5))  # warming up
     await _budget("reviews", 0.3, low_traffic=True)  # too few bad requests to set a zone
     await _budget("profile", 1.0, has_data=False)  # No data
     await storage.save_service(Service(name="inventory", tier="standard"))  # no SLO
 
     reply = await ask("Is it safe to deploy?")
 
-    order = ("checkout", "payments", "orders", "search", "billing", "storefront", "ledger", "reviews", "profile")
-    assert reply == _lines(
-        "Hold deploys to checkout",
-        "Hold deploys to payments",
-        "Deploy fixes only to orders",
-        "Deploy search with care",
-        "Safe to deploy billing",
-        "Safe to deploy storefront",
-        warming_up("ledger", "in about 3 hours"),
-        none_to_judge("reviews"),
-        none_to_judge("profile"),
+    assert reply == (
+        "- Hold deploys to checkout\n"
+        "- Hold deploys to payments\n"
+        "- Deploy fixes only to orders\n"
+        "- Deploy search with care\n"
+        "- Safe to deploy billing and storefront\n"
+        "- Budgets warming up for ledger and accounts: no deploy advice yet. "
+        "A few hours of data swing too much to judge; advice and warnings start in about 3 hours.\n"
+        "- No budgets to judge yet for reviews and profile: too few slow or failed requests, "
+        "or under 24 h of history."
     )
-    assert reply == _lines(*[await ask(f"Is it safe to deploy {s}?") for s in order])
+    groups = ("checkout", "payments", "orders", "search", "billing and storefront", "ledger and accounts",
+              "reviews and profile")
+    assert reply == _lines(*[await ask(f"Is it safe to deploy {g}?") for g in groups])
 
 
 async def test_with_no_service_named_a_service_with_several_slos_reads_as_when_its_named(ask, all_agents):

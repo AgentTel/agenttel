@@ -11,8 +11,9 @@ from built-in rules, read from what the pages read for the same thing:
       waiting          "Any pending approvals?"    every decision waiting, counted as the Report counts it
       connect an app   "How do I connect my own app?"
       deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for the services named;
-                       "Is it safe to deploy?"            naming none, with no key, each service's own answer,
-                                                          one line each
+                       "Is it safe to deploy?"            naming none, with no key, a line for each service that
+                                                          needs care, then one each for those safe, warming up
+                                                          and not judged yet
       anything else    what the rules answer, and where to add a key; with no telemetry yet, how to send some
 
 With a key set, a model call that failed, or one refused while the killswitch pauses calls after a failure,
@@ -365,8 +366,8 @@ ADVICE_STARTS_AFTER_A_DAY = "after 24 hours of data"
 NO_BUDGETS_TO_JUDGE = (
     "No budgets to judge yet for {services}: too few slow or failed requests, or under 24 h of history."
 )
-# Several services' answers, one line each: the chat shows a reply as markdown, where lines run together
-# unless each is a list item.
+# Several lines of an answer: the chat shows a reply as markdown, where lines run together unless each is a
+# list item.
 LIST_ITEM = "- "
 BUILT_IN_RULES = (
     "Without an LLM key I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, "
@@ -480,7 +481,7 @@ async def _rules_answer(message: str, context: Mapping[str, object], *, why: str
 
 async def _kind_answer(message: str, *, every_service: bool = True) -> str | None:
     """The sentence for the kind of question ``message`` is; None for anything else. ``every_service``: a deploy
-    question naming no service gets each service's own answer (_deploy)."""
+    question naming no service gets an answer for every service (_deploy)."""
     kind = question_kind(message)
     if kind == NEEDS_YOU:
         return await _needs_you()
@@ -668,9 +669,8 @@ _ZONE_RANK = {"green": 0, "yellow": 1, "orange": 2, "red": 3}
 
 async def _deploy(message: str, *, every_service: bool = True) -> str | None:
     """The Error Budget agent's answer to deploying the services the question names (_deploy_answer). With no
-    key (``every_service``), a question naming none of the tenant's services gets each service's own answer,
-    one line each: every service with an SLO, and any frozen one, each line the answer to a question naming
-    only that service (_every_service); with neither, no budgets yet. With a key set, after a failed call, such
+    key (``every_service``), a question naming none of the tenant's services gets an answer for every service
+    with an SLO, and any frozen one (_every_service); with neither, no budgets yet. With a key set, after a failed call, such
     a question gets None while the tenant has SLOs, so the rules' reply with a key, and otherwise no budgets
     yet."""
     slos = await storage.list_slos()
@@ -704,28 +704,33 @@ def _judged(
 def _every_service(
     slos: Sequence[SloDefinition], budgets: Mapping[str, SloBudget], frozen: set[str], agent: object,
 ) -> str:
-    """Each service's answer to deploying it, one line each, for a question that names none: every service
-    with an SLO, and any frozen one. Each line is the answer to a question naming only that service
-    (_deploy_answer), so a service with several SLOs reads as it does there. The order is stable, and the
-    one that needs care first is at the top: first those it judges and those frozen, worst first (worst zone,
-    a frozen one's being red, then least budget left, then name by code point: the rule deployAdvice.ts's
-    worstFirst picks the headline by, though it compares names with localeCompare); then those warming up;
-    then those it can't judge yet, each of these two by its oldest SLO. It isn't the Error Budget agent's
-    page's order, which lists budgets warming up or not judged by SLO, and frozen services with no budget
-    last. One service's answer is its line alone; several are a markdown list, one per line."""
+    """The answer to deploying for a question that names no service: every service with an SLO, and any frozen
+    one. Each that needs care (to hold, fixes only or with care, and any frozen one) gets its own line, worst
+    first; then the services that are safe, those warming up and those it can't judge yet get one line per
+    group. Every line is the answer to a question naming just its services (_deploy_answer), so a service with
+    several SLOs reads as it does there, and a group's line names its services worst first. Worst first is
+    worst zone, a frozen one's being red, then least budget left, then name by code point (the rule
+    deployAdvice.ts's worstFirst picks the headline by, though it compares names with localeCompare); those
+    warming up, and those it can't judge yet, go by their oldest SLO. It isn't the Error Budget agent's page's
+    order, which lists budgets warming up or not judged by SLO, and frozen services with no budget last. One
+    line is the answer alone; several are a markdown list, one per line."""
     services = list(dict.fromkeys([slo.service_name for slo in slos]))
     services += sorted(frozen - set(services))
     by_service = summarize(slos, budgets)
     warming = warming_up_services(slos, budgets)
-    ranked: list[tuple[tuple[int, int, float, str, int], str]] = []
-    for at, service in enumerate(services):
-        judged = _judged(service, by_service, frozen, agent)
-        if judged is not None:
-            key = (0, -_ZONE_RANK[judged[0]], judged[1], service, 0)
+    care: list[tuple[tuple[int, float, str], str]] = []
+    safe: list[tuple[tuple[int, float, str], str]] = []
+    warming_up: list[str] = []
+    not_judged: list[str] = []
+    for service in services:
+        judged = _judged(service, by_service, frozen, agent)  # a frozen one's zone is red
+        if judged is None:
+            (warming_up if service in warming else not_judged).append(service)
         else:
-            key = (1 if service in warming else 2, 0, 0.0, "", at)
-        ranked.append((key, _deploy_answer([service], slos, budgets, frozen, agent)))
-    lines = [line for _, line in sorted(ranked, key=lambda r: r[0])]
+            (safe if judged[0] == "green" else care).append(((-_ZONE_RANK[judged[0]], judged[1], service), service))
+    groups = [[s] for _, s in sorted(care)]
+    groups += [g for g in ([s for _, s in sorted(safe)], warming_up, not_judged) if g]
+    lines = [_deploy_answer(group, slos, budgets, frozen, agent) for group in groups]
     return lines[0] if len(lines) == 1 else "\n".join(f"{LIST_ITEM}{line}" for line in lines)
 
 
