@@ -368,3 +368,13 @@ def test_the_hourly_checks_and_their_failures_go_to_the_container_log(backup_ser
     [cron_line] = [line for line in script.splitlines() if "/etc/crontabs/root" in line]
     assert "backup.sh --if-due > /proc/1/fd/1 2> /proc/1/fd/2" in cron_line
     assert script.rstrip().splitlines()[-1].strip() == "exec crond -f -d 8"
+
+
+def test_the_start_up_line_says_the_check_counts_this_databases_own_backups(backup_service):
+    """Compose turns each `$$` into `$`, so the container logs the cron line and the age in hours."""
+    script = "\n".join(backup_service["command"])
+    [line] = [line.strip() for line in script.splitlines() if "Backup check scheduled" in line]
+    assert line == (
+        'echo "Backup check scheduled: $$BACKUP_CHECK_CRON (backs up when this database\'s newest backup'
+        ' is older than $${BACKUP_MAX_AGE_HOURS}h)"'
+    )

@@ -95,7 +95,7 @@ services:
       - |
         set -e
         echo "$$BACKUP_CHECK_CRON /usr/local/bin/backup.sh --if-due > /proc/1/fd/1 2> /proc/1/fd/2" > /etc/crontabs/root
-        echo "Backup check scheduled: $$BACKUP_CHECK_CRON (backs up when this database's newest is older than $${BACKUP_MAX_AGE_HOURS}h)"
+        echo "Backup check scheduled: $$BACKUP_CHECK_CRON (backs up when this database's newest backup is older than $${BACKUP_MAX_AGE_HOURS}h)"
         /usr/local/bin/backup.sh --if-due || echo "Startup backup failed; cron will retry within the hour"
         exec crond -f -d 8
     restart: unless-stopped
