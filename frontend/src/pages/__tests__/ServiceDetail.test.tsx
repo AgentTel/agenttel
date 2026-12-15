@@ -241,6 +241,32 @@ describe('Service page', () => {
     expect(within(table).getByText('Error rate')).toBeInTheDocument()
     expect(within(table).getByText('30%')).toBeInTheDocument()
     expect(within(table).getByText('57')).toBeInTheDocument()
+    const note = screen.getByText(
+      'The health score weighs these parts. With failed requests it stays under 100 and never above the percentage of requests that succeeded. It is a neutral number: the status comes from SLOs.',
+    )
+    // The note keeps to the line length of the sentence above it
+    expect(note).toHaveClass('max-w-[80ch]')
+  })
+
+  it('counts too few requests to be a rate, and shows no health score with too few to judge', () => {
+    serviceResult = {
+      data: { ...checkout, requests_per_second: 3 / 3600, requests: 3, error_rate: 0, health_score: null, health_components: {} },
+      isLoading: false, isError: false, refetch: vi.fn(),
+    }
+    renderAt()
+    expect(screen.getAllByText('3 requests').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: /Health/ })).not.toBeInTheDocument()
+  })
+
+  it('shows a score of 0 for one failed request, and the request as a count', () => {
+    serviceResult = {
+      data: { ...checkout, requests_per_second: 1 / 420, requests: 1, error_rate: 1, health_score: 0 },
+      isLoading: false, isError: false, refetch: vi.fn(),
+    }
+    renderAt()
+    expect(screen.getAllByText('1 request').length).toBeGreaterThan(0)
+    expect(screen.queryByText('8.6/h')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Health 0/ })).toBeInTheDocument()
   })
 
   it('names the window on every number', () => {
@@ -591,6 +617,7 @@ describe('Service page', () => {
       nodes: [{ id: 'postgres', name: 'postgres', kind: 'database' } as TopologyData['nodes'][number]],
       edges: [
         { source: 'checkout', target: 'postgres', requests_per_second: 5.8, error_rate: 0.0002, p50_latency_ms: 3.1, p99_latency_ms: 18, has_regression: false, seen: true, declared: false, last_seen: null },
+        { source: 'checkout', target: 'billing-api', requests_per_second: 1 / 600, requests: 1, error_rate: 1, p50_latency_ms: 50, p99_latency_ms: 50, has_regression: true, seen: true, declared: false, last_seen: null },
         { source: 'checkout', target: 'orders-queue', requests_per_second: 0, error_rate: 0, p50_latency_ms: 0, p99_latency_ms: 0, has_regression: false, seen: false, declared: true, last_seen: null },
         { source: 'storefront', target: 'checkout', requests_per_second: 0, error_rate: 0, p50_latency_ms: 0, p99_latency_ms: 0, has_regression: false, seen: false, declared: false, last_seen: new Date(NOW - 3 * H).toISOString() },
       ],
@@ -601,6 +628,9 @@ describe('Service page', () => {
     const pg = within(table).getByText('postgres').closest('tr')!
     expect(within(pg).getByText('Database')).toBeInTheDocument()
     expect(within(pg).getByText('5.8/s')).toBeInTheDocument()
+    // One call is a count, not a rate
+    const billing = within(table).getByText('billing-api').closest('tr')!
+    expect(within(billing).getByText('1 request')).toBeInTheDocument()
     const queue = within(table).getByText('orders-queue').closest('tr')!
     expect(within(queue).getByText('Declared, not seen in the last 10 min')).toBeInTheDocument()
     // Seen within the day but not lately, and never declared: not called "declared"

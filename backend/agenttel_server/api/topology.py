@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from agenttel_server.agents.custom.agent import CustomAgent
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.time_range import requested_range
-from agenttel_server.core.health import health_scorer
+from agenttel_server.core.health import health_scorer, status_from_score
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Dependency
@@ -58,6 +58,7 @@ class TopologyNodeResponse(BaseModel):
     p99_latency_ms: float = 0.0
     throughput_rpm: float = 0.0
     requests_per_second: float | None = None
+    requests: float | None = None  # how many over the range, as the summary has it
     operations_count: int = 0
     has_active_incident: bool = False
     active_incident_id: str | None = None
@@ -73,6 +74,8 @@ class TopologyEdgeResponse(BaseModel):
     source: str
     target: str
     requests_per_second: float = 0.0
+    # How many calls the measured window held; null when traces haven't shown the edge lately
+    requests: float | None = None
     error_rate: float = 0.0
     p99_latency_ms: float = 0.0
     p50_latency_ms: float = 0.0
@@ -148,6 +151,7 @@ def _edge_values(dep: Dependency, now: datetime) -> dict:
         error_rate = (dep.errors or 0.0) / dep.calls
         return {
             "requests_per_second": round(dep.calls / dep.window_seconds, 2),
+            "requests": dep.calls,
             "error_rate": round(error_rate, 4),
             "p99_latency_ms": round(dep.p99_ms or 0.0, 1),
             "p50_latency_ms": round(dep.p50_ms or 0.0, 1),
@@ -242,8 +246,9 @@ async def get_topology(time_range: TimeRange = Depends(requested_range)) -> dict
     agent_coverage = await _get_agent_coverage()
     global_coverage = agent_coverage.get("_global", [])
 
-    # 7. Build nodes. Status and numbers are each service's summary (the Services pages
-    # and the Report read the same one), health from the shared scorer, so they never disagree.
+    # 7. Build nodes. Status, numbers and health are each service's summary (the Services pages
+    # and the Report read the same one; its health is the shared scorer's, judged against the
+    # range's requests), so they never disagree.
     scores = await health_scorer.compute_all_scores()
     summaries = await summarize_services(services, time_range, scores=scores)
     nodes: list[TopologyNodeResponse] = []
@@ -257,12 +262,11 @@ async def get_topology(time_range: TimeRange = Depends(requested_range)) -> dict
             health["operations"] if "operations" in health else len(await storage.get_operations(svc.name))
         )
 
-        health_score = scores.get(svc.name)
-        score = health_score.overall_score if health_score else None
+        score = service_summary.health_score
         if score is not None:
             health_scores.append(score)
-        if health_score is not None:
-            health_bands[health_score.status] = health_bands.get(health_score.status, 0) + 1
+            band = status_from_score(score)
+            health_bands[band] = health_bands.get(band, 0) + 1
 
         has_incident = svc.name in incidents_by_service
         incident_id = incidents_by_service.get(svc.name)
@@ -279,6 +283,7 @@ async def get_topology(time_range: TimeRange = Depends(requested_range)) -> dict
                 p99_latency_ms=service_summary.p99_ms or 0.0,
                 throughput_rpm=round((service_summary.requests_per_second or 0.0) * 60, 1),
                 requests_per_second=service_summary.requests_per_second,
+                requests=service_summary.requests,
                 operations_count=operations_count,
                 has_active_incident=has_incident,
                 active_incident_id=incident_id,

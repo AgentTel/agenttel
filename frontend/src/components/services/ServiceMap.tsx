@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { X } from 'lucide-react'
 import type { TopologyEdge, TopologyNode } from '@/api/client'
-import { formatMs, formatPercent, formatRate, formatSince, formatWhen } from '@/lib/format'
+import { formatMs, formatPercent, formatRequests, formatSince, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, Card, IconButton, STATUS_LABEL, StatusPill, type StatusWord } from '@/ui'
 import { curvePath, edgeKey, layoutMap, offsetRoute, routeCurve, twoWayOffsets, VERTICAL_UNDER_PX } from './serviceMapLayout'
@@ -54,7 +54,7 @@ export function edgeText(e: TopologyEdge): string[] {
   if (state === 'seen') {
     return [
       head,
-      `${formatRate(e.requests_per_second)} · ${formatPercent(e.error_rate)} errors`,
+      `${formatRequests(e.requests_per_second, e.requests)} · ${formatPercent(e.error_rate)} errors`,
       `P50 ${formatMs(e.p50_latency_ms)} · P99 ${formatMs(e.p99_latency_ms)}`,
       'Measured from traces, last 10 min',
     ]
@@ -66,7 +66,7 @@ export function edgeText(e: TopologyEdge): string[] {
 /** One edge in a node's Calls or Called by list, beside the window it's measured over. */
 export function edgeListText(e: TopologyEdge): string {
   const state = edgeState(e)
-  if (state === 'seen') return `${formatRate(e.requests_per_second)} · ${formatPercent(e.error_rate)}`
+  if (state === 'seen') return `${formatRequests(e.requests_per_second, e.requests)} · ${formatPercent(e.error_rate)}`
   return state === 'declared' ? 'declared, not seen' : 'not seen'
 }
 
@@ -449,7 +449,7 @@ function Panel({
             {node.status_since && <span className="text-xs text-text-3">{formatSince(node.status_since)}</span>}
           </div>
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-[3px] text-[12.5px]">
-            <Row label="Requests">{formatRate(node.requests_per_second)}</Row>
+            <Row label="Requests">{formatRequests(node.requests_per_second, node.requests)}</Row>
             <Row label="Errors">{node.requests_per_second ? formatPercent(node.error_rate) : '—'}</Row>
             <Row label="P99">{node.requests_per_second ? formatMs(node.p99_latency_ms) : '—'}</Row>
           </dl>

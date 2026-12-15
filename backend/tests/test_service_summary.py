@@ -20,11 +20,20 @@ import pytest
 from httpx import AsyncClient
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.service import Service
+from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.health import WEIGHTS
+from agenttel_server.platform.health import (
+    MAX_WITH_FAILURES,
+    WEIGHTS,
+    ComponentScore,
+    HealthScore,
+    health_scorer,
+)
 from agenttel_server.platform.service_summary import (
+    MIN_JUDGED_REQUESTS,
+    Traffic,
+    judged_health,
     record_service_statuses,
     service_status,
     services_traffic,
@@ -233,6 +242,7 @@ async def test_a_strict_read_raises_when_the_store_cant_answer(memory_telemetry_
 
 async def test_the_summary_carries_health_slo_counts_and_pending_proposals(client: AsyncClient, memory_telemetry_store):
     service = await _service()
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=MIN_JUDGED_REQUESTS)  # enough to score
     healthy, low = await _slo(service), await _slo(service, target=0.99)
     await storage.save_slo_budget(_budget(healthy.id, 0.8))
     await storage.save_slo_budget(_budget(low.id, 0.1))
@@ -345,6 +355,200 @@ async def test_the_list_the_page_topology_and_the_report_agree(client: AsyncClie
     assert listed["from"] == page["from"] == row["from"] and listed["to"] == page["to"] == row["to"]
     assert topology["summary"]["status_counts"] == {"at_risk": 1}
     assert row["slo_counts"] == {"at_risk": 1}
+
+
+# --- health over the range ------------------------------------------------------------------------
+#
+# The health score is judged against the range's own requests, as the numbers beside it are:
+#
+#     no requests in the range ───────────────▶ no score (No data), never a healthy one
+#     a failed request ───────────────────────▶ the error part no better than errors ÷ requests
+#                                                over the range, never 100, and never above the
+#                                                whole percentage of its requests that succeeded
+#     under MIN_JUDGED_REQUESTS, none failed ─▶ no score: too few requests to judge
+#     otherwise ──────────────────────────────▶ the scorer's score, unchanged
+
+
+async def _listed(client: AsyncClient, service: str) -> dict:
+    return next(s for s in (await client.get("/api/services", params=_hour())).json()["data"] if s["name"] == service)
+
+
+async def _quiet_operation(service: str, *, error_rate: float = 0.0) -> None:
+    """The operation as the scorer's snapshot has it: the streaming window hasn't caught up with the range."""
+    await storage.save_operation(Operation(
+        name=OPERATION, service_name=service, error_rate=error_rate, latency_p99_ms=0.0, last_seen=_now(),
+    ))
+
+
+async def test_one_failed_request_is_scored_and_never_fully_healthy(client: AsyncClient, memory_telemetry_store):
+    """One span, failed: 100% errors over one request, while the snapshot hasn't seen it yet. No
+    request succeeded, so the score is 0, on the list, the page and the map."""
+    failing = await _service()
+    await _quiet_operation(failing)
+    await write_traffic(memory_telemetry_store, failing, OPERATION, requests=1, errors=1)
+
+    listed = await _listed(client, failing)
+    page = (await client.get(f"/api/services/{failing}", params=_hour())).json()["data"]
+    nodes = {n["id"]: n for n in (await client.get("/api/topology", params=_hour())).json()["data"]["nodes"]}
+
+    assert listed["requests"] == 1 and listed["error_rate"] == 1.0
+    assert listed["health_components"]["error_rate"]["score"] == 0.0
+    assert listed["health_score"] == page["health_score"] == nodes[failing]["health_score"] == 0.0
+
+
+async def test_half_the_range_failing_scores_no_more_than_50(client: AsyncClient, memory_telemetry_store):
+    service = await _service()
+    await _quiet_operation(service)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=100, errors=50)
+
+    listed = await _listed(client, service)
+
+    assert listed["error_rate"] == 0.5
+    assert 0 < listed["health_score"] <= 50.0
+
+
+async def test_the_snapshots_failures_still_cap_a_range_with_fewer(client: AsyncClient, memory_telemetry_store):
+    """The range lowers the score the scorer gives, never raises it: failures the snapshot holds keep
+    their cap when the range's are fewer."""
+    service = await _service()
+    await _quiet_operation(service, error_rate=0.6)  # 40% succeeded in the last minutes
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, errors=10)  # 99% over the range
+
+    listed = await _listed(client, service)
+
+    assert listed["health_score"] == (await health_scorer.compute_score(service)).overall_score == 40.0
+
+
+async def test_a_busy_healthy_service_keeps_the_scorers_score(client: AsyncClient, memory_telemetry_store):
+    busy, failing = await _service(), await _service()
+    await write_traffic(memory_telemetry_store, busy, OPERATION, requests=1200)
+    await write_traffic(memory_telemetry_store, failing, OPERATION, requests=1, errors=1)
+
+    listed = await _listed(client, busy)
+    scored = await health_scorer.compute_score(busy)
+
+    assert listed["requests"] == 1200
+    assert listed["health_score"] == scored.overall_score
+    assert listed["health_components"] == {n: {"score": c.score, "weight": c.weight} for n, c in scored.components.items()}
+
+
+async def test_failures_the_snapshot_already_weighs_more_keep_the_scorers_score(
+    client: AsyncClient, memory_telemetry_store,
+):
+    service = await _service()
+    await _quiet_operation(service, error_rate=0.01)  # 1% over the last minutes: an error part of 90
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, errors=2)  # 0.2%: 98
+
+    listed = await _listed(client, service)
+
+    assert listed["health_score"] == (await health_scorer.compute_score(service)).overall_score
+    assert listed["health_components"]["error_rate"]["score"] == 90.0
+
+
+async def test_failures_the_snapshot_missed_lower_the_error_part(client: AsyncClient, memory_telemetry_store):
+    service = await _service()
+    await _quiet_operation(service)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, errors=20)  # 2%: 80
+
+    listed = await _listed(client, service)
+
+    assert listed["health_components"]["error_rate"]["score"] == pytest.approx(80.0)
+    assert listed["health_score"] == pytest.approx(100 - 20 * WEIGHTS["error_rate"])
+
+
+async def test_a_failed_request_at_a_tiny_rate_never_rounds_to_100(client: AsyncClient, memory_telemetry_store):
+    service = await _service()
+    await _quiet_operation(service)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1_000_000, errors=1)
+
+    listed = await _listed(client, service)
+
+    assert listed["health_score"] == MAX_WITH_FAILURES == 99.0
+
+
+async def test_no_requests_in_the_range_has_no_score(client: AsyncClient, memory_telemetry_store):
+    """A window with no requests is No data: never a score, least of all a healthy one, even when the
+    snapshot still remembers failures from before the range."""
+    quiet, never = await _service(), await _service()
+    await _quiet_operation(quiet, error_rate=1.0)
+    await write_traffic(memory_telemetry_store, quiet, OPERATION, requests=1, errors=1, at=_now() - timedelta(hours=3))
+
+    for service in (quiet, never):
+        listed = await _listed(client, service)
+        page = (await client.get(f"/api/services/{service}", params=_hour())).json()["data"]
+        assert (listed["requests"], listed["requests_per_second"]) == (0, 0)
+        assert listed["health_score"] is None and listed["health_components"] == {}
+        assert page["health_score"] is None and page["health_components"] == {}
+
+
+async def test_too_few_requests_and_none_failed_has_no_score(client: AsyncClient, memory_telemetry_store):
+    few = await _service()
+    await write_traffic(memory_telemetry_store, few, OPERATION, requests=3)
+
+    listed = await _listed(client, few)
+
+    assert listed["requests"] == 3
+    assert listed["health_score"] is None and listed["health_components"] == {}
+
+
+async def test_the_judged_requests_threshold_edges(client: AsyncClient, memory_telemetry_store):
+    below, at = await _service(), await _service()
+    await write_traffic(memory_telemetry_store, below, OPERATION, requests=MIN_JUDGED_REQUESTS - 1)
+    await write_traffic(memory_telemetry_store, at, OPERATION, requests=MIN_JUDGED_REQUESTS)
+
+    assert MIN_JUDGED_REQUESTS == 50
+    assert (await _listed(client, below))["health_score"] is None
+    assert (await _listed(client, at))["health_score"] == (await health_scorer.compute_score(at)).overall_score
+
+
+def test_the_threshold_reads_whole_requests_as_the_page_shows_them():
+    """Sampling weights can sum to a fraction. The count is rounded before it's held against the
+    threshold, as the page rounds it, so a score and the figure beside it never disagree."""
+    score = HealthScore(
+        service_name="svc", overall_score=100.0, status="healthy", computed_at="",
+        components={"error_rate": ComponentScore(name="error_rate", score=100.0, weight=WEIGHTS["error_rate"])},
+    )
+
+    def clean(requests: float) -> Traffic:
+        return Traffic(requests_per_second=requests / 3600, error_rate=0.0, p50_ms=None, p99_ms=None, requests=requests)
+
+    assert judged_health(score, clean(49.4)) is None  # reads "49 requests"
+    assert judged_health(score, clean(49.6)) == score  # reads as a rate, as 50 does
+    assert judged_health(score, clean(50.0)) == score
+
+
+async def test_another_tenants_failures_dont_touch_a_services_score(client: AsyncClient, memory_telemetry_store):
+    service = await _service()
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=60)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=5, errors=5, tenant_id="test_elsewhere")
+
+    listed = await _listed(client, service)
+
+    assert (listed["requests"], listed["error_rate"]) == (60, 0)
+    assert listed["health_score"] == (await health_scorer.compute_score(service)).overall_score
+
+
+async def test_the_map_shows_the_lists_score_and_count(client: AsyncClient, memory_telemetry_store):
+    failing, quiet = await _service(), await _service()
+    await write_traffic(memory_telemetry_store, failing, OPERATION, requests=1, errors=1)
+    params = _hour()
+
+    nodes = {n["id"]: n for n in (await client.get("/api/topology", params=params)).json()["data"]["nodes"]}
+
+    for service in (failing, quiet):
+        listed = await _listed(client, service)
+        assert nodes[service]["health_score"] == listed["health_score"]
+        assert nodes[service]["requests"] == listed["requests"]
+    assert nodes[quiet]["health_score"] is None and nodes[failing]["requests"] == 1
+
+
+def test_a_low_volume_slo_failure_needs_attention():
+    """Needs attention counts SLOs at risk or breached. A budget spent by too few bad requests to call
+    breached reads at_risk, so failures count there however quiet the service."""
+    slos = [SloDefinition(id="s0", name="s0", service_name="svc", slo_type=SloType.AVAILABILITY, target=0.999)]
+    spent_by_one = _budget("s0", 0.0, low_traffic=True)
+
+    assert service_status(slos, {"s0": spent_by_one}) == ("at_risk", {"at_risk": 1})
 
 
 # --- the range ------------------------------------------------------------------------------------

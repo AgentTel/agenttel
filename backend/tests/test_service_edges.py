@@ -88,8 +88,25 @@ async def test_the_topology_shows_measured_traffic(client: AsyncClient, memory_t
     assert edge["requests_per_second"] == round(60 / EDGE_WINDOW.total_seconds(), 2)
     assert edge["error_rate"] == 0.1 and edge["has_regression"] is True
     assert 38 <= edge["p50_latency_ms"] <= 42  # the client spans' 40 ms
+    assert edge["requests"] == 60.0
     nodes = {n["id"]: n for n in data["nodes"]}
     assert nodes["orders"]["kind"] == "database" and nodes[callee]["kind"] == "service"
+
+
+async def test_an_edge_says_how_many_calls_its_window_held(client: AsyncClient, memory_telemetry_store, isolated_test_tenant):
+    """One call is a count, not a rate: the edge carries how many calls its window held."""
+    caller, callee = _service(), _service()
+    for name in (caller, callee):
+        await storage.save_service(Service(name=name))
+    await _traffic(memory_telemetry_store, isolated_test_tenant, caller, callee, 1, errors=1)
+    await DerivePass().derive_edges(isolated_test_tenant)
+
+    data = (await client.get("/api/topology")).json()["data"]
+
+    edge = next(e for e in data["edges"] if (e["source"], e["target"]) == (caller, callee))
+    assert (edge["requests"], edge["error_rate"]) == (1.0, 1.0)
+    detail = (await client.get(f"/api/topology/edge/{caller}/{callee}")).json()["data"]
+    assert detail["requests"] == 1.0
 
 
 async def test_an_edge_not_measured_lately_shows_the_declared_values(client: AsyncClient, isolated_test_tenant):
@@ -107,6 +124,7 @@ async def test_an_edge_not_measured_lately_shows_the_declared_values(client: Asy
 
     edge = next(e for e in data["edges"] if (e["source"], e["target"]) == (caller, callee))
     assert (edge["requests_per_second"], edge["error_rate"], edge["p99_latency_ms"]) == (0.0, 0.01, 12.0)
+    assert edge["requests"] is None  # no calls measured lately: no count
 
 
 async def _measured_only(caller: str, target: str, ago: timedelta) -> None:

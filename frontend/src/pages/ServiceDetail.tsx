@@ -26,7 +26,7 @@ import { chartResolution, chartStep, useRangeTimeseries } from '@/hooks/useMetri
 import { useService, useServiceStatusHistory } from '@/hooks/useServices'
 import { useSloProposals, useSlos } from '@/hooks/useSlos'
 import { useTopology } from '@/hooks/useTopology'
-import { formatCount, formatMs, formatPercent, formatRate, formatSince, formatWhen } from '@/lib/format'
+import { formatCount, formatMs, formatPercent, formatRate, formatRequests, formatSince, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import {
   BudgetCell,
@@ -187,8 +187,8 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
                 ))}
               </tbody>
             </table>
-            <p className="mt-2 text-xs text-text-3">
-              The health score weighs these parts. It is a neutral number: the status comes from SLOs.
+            <p className="mt-2 max-w-[80ch] text-xs text-text-3">
+              The health score weighs these parts. With failed requests it stays under 100 and never above the percentage of requests that succeeded. It is a neutral number: the status comes from SLOs.
             </p>
           </div>
         )}
@@ -197,7 +197,7 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
       <MetricRow>
         <Metric
           label="Requests"
-          value={service.requests_per_second == null ? '—' : formatRate(service.requests_per_second)}
+          value={formatRequests(service.requests_per_second, service.requests)}
           detail={window}
         />
         <Metric label="Errors" value={formatPercent(service.error_rate)} detail={`errors ÷ requests, ${window}`} />
@@ -841,7 +841,7 @@ function DependenciesTab({ name }: { name: string }) {
     return [
       { id: 'other', header: 'Service', accessorKey: 'other', meta: { primary: true }, cell: ({ getValue }) => <b className="font-medium">{getValue() as string}</b> },
       { id: 'kind', header: 'Kind', accessorFn: r => KIND_LABEL[r.kind as keyof typeof KIND_LABEL] ?? r.kind, cell: ({ getValue }) => <span className="text-text-2">{getValue() as string}</span> },
-      { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorKey: 'requests_per_second', cell: ({ row }) => measured(row.original, formatRate(row.original.requests_per_second)) },
+      { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorKey: 'requests_per_second', cell: ({ row }) => measured(row.original, formatRequests(row.original.requests_per_second, row.original.requests)) },
       { id: 'errors', header: 'Errors', meta: { align: 'right' }, accessorKey: 'error_rate', cell: ({ row }) => measured(row.original, formatPercent(row.original.error_rate)) },
       { id: 'p50', header: 'P50', meta: { align: 'right' }, accessorKey: 'p50_latency_ms', cell: ({ row }) => measured(row.original, formatMs(row.original.p50_latency_ms)) },
       { id: 'p99', header: 'P99', meta: { align: 'right' }, accessorKey: 'p99_latency_ms', cell: ({ row }) => measured(row.original, formatMs(row.original.p99_latency_ms)) },

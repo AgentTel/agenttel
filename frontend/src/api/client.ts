@@ -892,12 +892,17 @@ export interface ServiceInfo {
   window?: string | null
   /** 0 with no requests in the range; null only when the telemetry store can't answer. */
   requests_per_second?: number | null
+  /** How many requests over the range (sampling weights summed): 0 with none; null when the store can't answer. */
+  requests?: number | null
   /** Errors ÷ requests over the range (request-weighted); null with no requests. */
   error_rate?: number | null
   /** From the merged latency histogram; null with no requests. */
   p50_ms?: number | null
   p99_ms?: number | null
-  /** The health scorer's score, 0-100, and its weighted components. */
+  /**
+   * The health scorer's score, 0-100, and its weighted components, judged against the range's requests:
+   * never 100 with a failed request; null with no requests, or under 50 with none failed.
+   */
   health_score?: number | null
   health_components?: Record<string, { score: number; weight: number }>
   /** The service's SLOs by status, zeros left out. */
@@ -2817,6 +2822,8 @@ export interface TopologyNode {
   p99_latency_ms: number
   throughput_rpm: number
   requests_per_second?: number | null
+  /** How many requests over the range, as the service summary has it. */
+  requests?: number | null
   operations_count: number
   has_active_incident: boolean
   active_incident_id: string | null
@@ -2830,6 +2837,8 @@ export interface TopologyEdge {
   source: string
   target: string
   requests_per_second: number
+  /** How many calls the measured window held; null when traces haven't shown the edge lately. */
+  requests?: number | null
   error_rate: number
   p99_latency_ms: number
   p50_latency_ms: number

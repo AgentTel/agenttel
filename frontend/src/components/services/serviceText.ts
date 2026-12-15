@@ -1,5 +1,5 @@
 import type { ServiceInfo, SloInfo } from '@/api/client'
-import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRate, formatWhen } from '@/lib/format'
+import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRequests, formatWhen } from '@/lib/format'
 import { STATUS_LABEL, STATUS_RANK } from '@/ui'
 import { statusOf } from '../slo/sloColumns'
 import { needsOperation, sloTitle, stoppedServing } from '../slo/sloText'
@@ -64,7 +64,7 @@ export function serviceVerdict(
 ): string {
   const window = windowPhrase(rangeLabel)
   const status = service.status ?? 'no_data'
-  const traffic = `it served ${formatRate(service.requests_per_second)} with ${formatPercent(service.error_rate)} errors and a p99 of ${formatMs(service.p99_ms)}`
+  const traffic = `it served ${formatRequests(service.requests_per_second, service.requests)} with ${formatPercent(service.error_rate)} errors and a p99 of ${formatMs(service.p99_ms)}`
 
   const count = slos ? slos.length : sloCount(service)
 

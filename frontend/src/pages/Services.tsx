@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import type { ColumnDef, SortingState } from '@tanstack/react-table'
 import type { ServiceInfo, SloStatus } from '@/api/client'
-import { formatMs, formatPercent, formatRate, formatSince } from '@/lib/format'
+import { formatMs, formatPercent, formatRequests, formatSince } from '@/lib/format'
 import { DEFAULT_FROM, MAX_TRACE_RANGE_MS, NOW, capRange, effectiveRange, relativeFrom } from '@/lib/time-range'
 import { cn } from '@/lib/utils'
 import { DataTable, STATUS_LABEL, STATUS_RANK, StatusPill, type StatusWord } from '@/ui'
@@ -90,7 +90,7 @@ export function ServicesList({ services, label }: { services: ServiceInfo[]; lab
         accessorFn: s => s.requests_per_second ?? undefined,
         sortUndefined: 'last',
         sortDescFirst: true,
-        cell: ({ row }) => formatRate(row.original.requests_per_second),
+        cell: ({ row }) => formatRequests(row.original.requests_per_second, row.original.requests),
       },
       {
         id: 'errors',
@@ -112,6 +112,7 @@ export function ServicesList({ services, label }: { services: ServiceInfo[]; lab
       },
       {
         // A neutral number: colour means SLO state only. The breakdown is on the service page.
+        // No score with no requests in the range (No data), or too few to judge and none failed.
         id: 'health',
         header: 'Health',
         meta: { align: 'right' },
@@ -119,7 +120,8 @@ export function ServicesList({ services, label }: { services: ServiceInfo[]; lab
         sortUndefined: 'last',
         cell: ({ row }) => {
           const score = row.original.health_score
-          return score == null ? <span className="text-text-3">—</span> : Math.round(score)
+          if (score != null) return Math.round(score)
+          return <span className="text-text-3">{row.original.requests === 0 ? STATUS_LABEL.no_data : '—'}</span>
         },
       },
     ],
