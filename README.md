@@ -209,10 +209,11 @@ If `gzip` or `psql` prints an error, nothing was restored and the database is as
 `gzip -t` stops on a dump that is cut short or missing, and `psql` undoes the whole restore when a
 statement fails.
 
-Everything in PostgreSQL comes from the dump, accounts, ingest keys and the JWT secret included, so
-a new install's own admin password stops working and the dump's accounts sign in instead.
+Everything in PostgreSQL comes from the dump, accounts and ingest keys included, so a new install's
+own admin password stops working and the dump's accounts sign in instead. The JWT secret comes from
+the dump too, unless you set `JWT_SECRET_KEY` yourself.
 Telemetry in ClickHouse isn't in any backup: restored into a new install, SLO budgets start over
-from that install's first data. In that new install, the demo's quickstart key is made again at
+from that install's first data. In that new install, the quickstart key is made again at
 start, so Connect your app lists the dump's one as Revoked beside the new one. Waiting proposals are
 re-checked against the new install's data, so their targets can change.
 
