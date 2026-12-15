@@ -49,7 +49,7 @@ def test_the_headroom_step_is_for_latency(name):
             assert "For latency" in line, line
 
 
-@pytest.mark.parametrize("service", ["payment-engine"])
+@pytest.mark.parametrize("service", ["payment-engine", "analytics-pipeline"])
 def test_an_availability_example_follows_the_half_budget_rule(service):
     tier, example = _example(service)
     rate = round(1 - example["baseline"], 6)

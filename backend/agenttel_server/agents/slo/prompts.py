@@ -168,13 +168,13 @@ Output:
     "service": "analytics-pipeline",
     "operation": "aggregate-daily",
     "type": "availability",
-    "target": 0.985,
+    "target": 0.98,
     "baseline": 0.99,
-    "headroom_pct": 0.5,
+    "headroom_pct": 1.0,
     "reasoning": "Batch analytics with 1% error rate (99.00% availability). \
-Setting availability SLO at 98.50%: a target at the baseline itself would spend \
-the whole error budget by design, so it sits below it, rounded down to a \
-0.5-point step. Error budget: 10h 48m per 30 days, which accommodates typical batch \
+Setting availability SLO at 98.00%, which leaves half the error budget at that \
+rate: a target at the baseline itself would spend the whole error budget by \
+design. Error budget: 14h 24m per 30 days, which accommodates typical batch \
 job failures; retries handle transient ones, and background services should \
 prioritize feature velocity over reliability.",
     "industry_comparison": "Within industry typical for batch/analytics (95-99%), \
