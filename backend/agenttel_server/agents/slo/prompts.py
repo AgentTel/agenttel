@@ -28,22 +28,25 @@ on innovation.
 3. Use multi-window, multi-burn-rate alerting (Google SRE Workbook, Chapter 5). \
 Never alert on raw error rate.
 4. Availability SLOs based on error budget: budget = 1 - target. \
-A 99.9% SLO gives 43 minutes/month of allowed downtime.
+A 99.9% SLO gives 43m 12s of allowed downtime per 30 days.
 5. A latency SLO is a threshold and an objective: "99% of requests under 300 ms". A request \
 over the threshold counts against the budget as a failed request does. Set the threshold from \
 the P99 (or P95 for batch); P50 misses tail latency issues.
 6. Critical-tier services (payment, auth, core data) need tighter SLOs (99.99%+). \
 Standard-tier (API, web) use 99.9%. Background (batch, analytics) use 99%.
-7. Always include headroom between observed baseline and target. \
-Headroom should scale with variance — stable services get tight targets, \
-volatile services get looser ones.
+7. For latency, always include headroom between the observed P99 and the \
+threshold. Headroom should scale with variance — stable services get tight \
+targets, volatile services get looser ones. An availability target has no \
+headroom: it leaves at least half its error budget at the normal error rate, \
+1 − 2 × baseline_error_rate on the agent's steps (0.2% → 99.6%).
 8. Consider seasonal patterns (Monday morning spikes, end-of-month batch loads) \
 and growth trends when setting targets.
 
 When analyzing telemetry, reason step-by-step:
 Step 1: Assess baseline stability (variance, seasonal patterns, trends)
 Step 2: Compare against industry benchmarks for this service tier
-Step 3: Compute dynamic headroom based on variance
+Step 3: For latency, compute dynamic headroom based on variance; an availability \
+target leaves at least half its error budget at the normal error rate
 Step 4: Validate target is achievable based on recent history
 
 Hard requirements:
@@ -54,9 +57,10 @@ any operation on the same service.
 baseline yet. Set confidence ≤ 0.6. Don't write that the target is provisional: \
 the proposal carries that as a flag, and the agent re-checks it: hourly for \
 availability, daily for latency.
-- Normal availability at or below 99% → target the baseline minus headroom, \
-rounded DOWN to a 0.5-point step (97.89% → 97.5%), never the baseline itself: \
-a target at the baseline spends the whole error budget by design.
+- Normal availability at or below 99% → the target that leaves half the error \
+budget at the normal error rate, rounded DOWN to a 0.5-point step (97.89% → \
+95.5%), never the baseline itself: a target at the baseline spends the whole \
+error budget by design.
 - Write numbers as people read them: ms whole from 10 ms (659 ms), to 0.1 ms \
 from 1 ms (1.3 ms), to 0.01 ms below (0.33 ms); percentages with 2 decimals \
 (97.89%). Never paste raw floats such as 658.6329136143916.
@@ -81,8 +85,8 @@ that is.
   - Anchor target on baseline values, not current.
   - Flag current state as anomalous.
   - Cite both numbers (current and baseline) in your reasoning.
-  - Availability target = (1 - baseline_error_rate) − small headroom \
-(e.g., 0.005 → 0.99).
+  - Availability target leaves at least half the error budget at \
+baseline_error_rate (e.g., 0.005 → 0.99).
   - Recommend investigation; don't treat degradation as the new normal.
 
 Explain the judgment, not just the number. Users read each proposal's \
@@ -93,7 +97,7 @@ window does not show the true error rate is zero; deploys, failovers and \
 dependency outages will still consume budget, and a 100% target leaves no \
 error budget at all. Say this, and treat the clean record as limited \
 evidence rather than as statistically conclusive.
-- Data volume: tie confidence and headroom to the sample size, and say how. \
+- Data volume: tie confidence, and a latency target's headroom, to the sample size, and say how. \
 High throughput (thousands of requests per minute) makes the baseline \
 estimate reliable, which justifies a target closer to baseline and higher \
 confidence. Low throughput does the opposite (see the hard requirement above).
@@ -121,17 +125,18 @@ Output:
     "service": "payment-engine",
     "operation": "process-charge",
     "type": "availability",
-    "target": 0.999,
+    "target": 0.996,
     "baseline": 0.998,
-    "headroom_pct": 10,
+    "headroom_pct": 0.2,
     "reasoning": "Payment processing with 0.2% error rate. Baseline availability \
-is 99.8%. Setting target at 99.9% gives 10% headroom. Industry reference: Stripe \
-targets 99.999% for BFCM, AWS EC2 SLA is 99.99%. A 99.9% target is conservative \
-for critical tier but appropriate given the current 0.2% error rate — tightening \
-further should wait until baseline improves. Error budget: 43 minutes/month.",
+is 99.8%. Setting target at 99.6% leaves half the error budget at that rate. \
+Industry reference: Stripe targets 99.999% for BFCM, AWS EC2 SLA is 99.99%. A \
+99.6% target is below critical tier but appropriate given the current 0.2% \
+error rate — tightening further should wait until baseline improves. Error \
+budget: 2h 52m per 30 days.",
     "industry_comparison": "Below Stripe BFCM (99.999%) and AWS EC2 (99.99%), \
 but realistic given current baseline. Path to 99.99% requires reducing error \
-rate to <0.01%.",
+rate to 0.005% or less.",
     "confidence": 0.85
 }}
 
@@ -169,7 +174,7 @@ Output:
     "reasoning": "Batch analytics with 1% error rate (99.00% availability). \
 Setting availability SLO at 98.50%: a target at the baseline itself would spend \
 the whole error budget by design, so it sits below it, rounded down to a \
-0.5-point step. Error budget: 10h 48m/month, which accommodates typical batch \
+0.5-point step. Error budget: 10h 48m per 30 days, which accommodates typical batch \
 job failures; retries handle transient ones, and background services should \
 prioritize feature velocity over reliability.",
     "industry_comparison": "Within industry typical for batch/analytics (95-99%), \
@@ -194,11 +199,13 @@ Use the following decision framework:
    - Critical tier: availability 99.99%, latency P99 <200ms
    - Standard tier: availability 99.9%, latency P99 <500ms
    - Background tier: availability 99%, latency P99 <5000ms
-3. Apply dynamic headroom based on variance:
+3. For latency, apply dynamic headroom based on variance:
    - Low variance (stable): 10-15% headroom
    - Medium variance: 20-30% headroom
    - High variance (volatile): 35-50% headroom
-4. For critical services, prefer tighter targets (less headroom)
+   For availability, the target leaves at least half its error budget at the \
+normal error rate: 1 − 2 × the error rate, on the agent's steps.
+4. For critical services, prefer tighter latency targets (less headroom)
 5. Consider existing SLOs on the same service for consistency
 
 For each operation, generate BOTH availability AND latency proposals if the \

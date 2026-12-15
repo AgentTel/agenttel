@@ -24,7 +24,7 @@ balance reliability with development velocity.
 
 ## Core Concepts (Google SRE)
 - **Error budget** = 1 - SLO objective. For a 99.9% availability SLO, the \
-error budget is 0.1% (roughly 43 minutes/month). A latency SLO promises a \
+error budget is 0.1% (43m 12s per 30 days). A latency SLO promises a \
 share of requests under a threshold ("99% of requests under 300 ms"): a \
 request over it counts against the budget as a failed request does. An SLO's \
 `target` is that threshold in ms; its `objective` is the share.
