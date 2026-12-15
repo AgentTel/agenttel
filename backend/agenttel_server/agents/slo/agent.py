@@ -186,6 +186,25 @@ def _target_for_baseline(slo_type: str, baseline: float) -> float:
     return latency_target_ms(baseline * 1.35)
 
 
+def _availability_target_words(target: float, rate: float, tier: str, rests_on_sample: bool) -> str:
+    """What set an availability target, after the sentence that names its rate: it leaves at least
+    half its error budget at ``rate`` (``benchmarks.half_budget_target``), the normal error rate or,
+    with no baseline, the rate the sample supports at 95%. The ending is chosen by the target: capped
+    at the tier maximum only at that maximum; rounded down to a 0.5-point step at or under 99%. Over
+    5% failing even 90%, the lowest an SLO accepts, leaves less than half, and the words say that."""
+    at_rate = "at that rate" if rests_on_sample else "at the normal error rate"
+    shown = round(target, 4)
+    if shown <= AVAILABILITY_FLOOR and round(1.0 - 2.0 * rate, 6) < AVAILABILITY_FLOOR:
+        return f"The target is 90%, the lowest an SLO accepts: {at_rate} it leaves less than half its error budget."
+    if shown >= get_benchmark_for_tier(tier)["availability_target"]:
+        tail = f", capped at the {tier} tier maximum"
+    elif shown <= LOW_AVAILABILITY:
+        tail = ", rounded down to a 0.5-point step"
+    else:
+        tail = ""
+    return f"The target leaves at least half its error budget {at_rate}{tail}."
+
+
 def _availability_fits(target: float, baseline: float) -> bool:
     """Whether an availability target still fits a baseline that got worse, decided as before
     suggestions were rounded onto the steps: what 3x the baseline error rate leaves, to the nearest
@@ -1369,7 +1388,8 @@ class SloAgent(BaseAgent):
 
         An availability target leaves half its error budget at the normal error
         rate, or with no baseline at the rate its sample supports
-        (``benchmarks.half_budget_target``); a latency target uses dynamic
+        (``benchmarks.half_budget_target``), and its reasoning says so
+        (``_availability_target_words``); a latency target uses dynamic
         headroom based on variance. Adds industry comparison context: for an
         availability target, only where it rests on a baseline.
         """
@@ -1436,33 +1456,10 @@ class SloAgent(BaseAgent):
                     if compared_with is not None and error_rate > compared_with * 1.5 and error_rate - compared_with > 0.001
                     else ""
                 )
-                if rests_on_sample:
-                    # What set the target, of the bound's availability (normal_avail): a 0.5-point step
-                    # under it, the tier's maximum, or the half of the budget it leaves at the bound
-                    # (benchmarks.half_budget_target), which these words call headroom.
-                    if normal_avail <= LOW_AVAILABILITY:
-                        shaping = "with variance-adjusted headroom, rounded down to a 0.5-point step"
-                    elif avail_target >= get_benchmark_for_tier(tier)["availability_target"]:
-                        shaping = f"capped at the {tier} tier maximum"
-                    elif avail_target <= LOW_AVAILABILITY:
-                        shaping = "with headroom"
-                    else:
-                        shaping = "with variance-adjusted headroom"
-                    basis = (
-                        f"Availability SLO based on {bound_words(entry)}. "
-                        f"The target allows that much, {shaping}."
-                    )
-                else:
-                    shaping = (
-                        f"variance-adjusted, rounded down to a 0.5-point step below the normal "
-                        f"{format_pct(normal_avail)}"
-                        if normal_avail <= LOW_AVAILABILITY
-                        else f"variance-adjusted, capped at the {tier} tier maximum"
-                    )
-                    basis = (
-                        f"Availability SLO based on normal error rate "
-                        f"{format_pct(normal_error_rate)} with dynamic {headroom_pct}% headroom ({shaping})."
-                    )
+                basis = (
+                    f"Availability SLO based on {bound_words(entry)}. " if rests_on_sample
+                    else f"Availability SLO based on normal error rate {format_pct(normal_error_rate)}. "
+                ) + _availability_target_words(avail_target, 1.0 - normal_avail, tier, rests_on_sample)
 
                 proposals.append({
                     "service": entry["service"],
@@ -1664,8 +1661,13 @@ class SloAgent(BaseAgent):
                 description=(
                     f"Propose {slo_type.value} SLO for {p.get('operation', '')} on {p.get('service', '')}: "
                     f"{target_display} "
-                    f"(baseline: {baseline_display}, "
-                    f"headroom: {f'{round(headroom, 2):g}' if headroom is not None else 'N/A'}%)"
+                    f"(baseline: {baseline_display}"
+                    # An availability target leaves half its budget at the baseline: no headroom to state.
+                    + (
+                        "" if slo_type == SloType.AVAILABILITY
+                        else f", headroom: {f'{round(headroom, 2):g}' if headroom is not None else 'N/A'}%"
+                    )
+                    + ")"
                 ),
                 params={
                     "service": p.get("service", ""),

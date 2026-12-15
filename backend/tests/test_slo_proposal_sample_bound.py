@@ -138,18 +138,18 @@ async def test_the_qa_operation_is_proposed_once_its_sample_decides_it(heuristic
 @pytest.mark.parametrize(("requests", "failed", "tier", "target", "shaped"), [
     # The QA operation's card: 99.29%, which leaves half the budget at the 0.35% the bound allows. Its
     # tier's maximum is 99.9%, so it isn't "capped at the standard tier maximum".
-    (5_337, 8, "standard", 0.9929, "with variance-adjusted headroom."),
-    (1_000, 0, "standard", 0.9909, "with variance-adjusted headroom."),
-    (72_000, 3, "standard", 0.999, "capped at the standard tier maximum."),
-    (72_000, 3, "critical", 0.9997, "with variance-adjusted headroom."),
-    (40_000, 310, "standard", 0.98, "with headroom."),  # 99.07% supported; 98% leaves half at 0.93%
-    (100_000, 1_600, "standard", 0.965, "with variance-adjusted headroom, rounded down to a 0.5-point step."),
+    (5_337, 8, "standard", 0.9929, "."),
+    (1_000, 0, "standard", 0.9909, "."),
+    (72_000, 3, "standard", 0.999, ", capped at the standard tier maximum."),
+    (72_000, 3, "critical", 0.9997, "."),
+    (40_000, 310, "standard", 0.98, ", rounded down to a 0.5-point step."),  # 99.07% supported; 98% leaves half at 0.93%
+    (100_000, 1_600, "standard", 0.965, ", rounded down to a 0.5-point step."),
 ])
 async def test_a_sample_cards_reasoning_says_what_set_its_target(heuristics_only, requests, failed, tier, target, shaped):
     [proposal] = _availability(await _proposals(_operation(requests, failed, tier=tier)))
 
     assert proposal["target"] == target
-    assert f"The target allows that much, {shaped}" in proposal["reasoning"]
+    assert f"The target leaves at least half its error budget at that rate{shaped}" in proposal["reasoning"]
     if "maximum" not in shaped:
         assert "maximum" not in proposal["reasoning"]
 
@@ -189,7 +189,7 @@ async def test_a_sample_below_the_tiers_range_is_proposed_once_its_target_is_mea
     assert proposal["target"] <= 1 - error_rate_upper_bound(1_600, 100_000)
     assert proposal["target"] == 0.965
     assert heuristic_availability_target(0.016, None, 0.0, "standard")[0] == 0.965
-    assert "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step." in (
+    assert "The target leaves at least half its error budget at that rate, rounded down to a 0.5-point step." in (
         proposal["reasoning"]
     )
 
@@ -351,7 +351,7 @@ async def test_a_sample_cards_reasoning_leaves_out_the_industry_comparison(heuri
 
     assert proposal["reasoning"] == (
         "Availability SLO based on 8 failed of 5,337 requests: at 95% confidence the error rate is at most 0.36%. "
-        "The target allows that much, with variance-adjusted headroom. ~99.29% (5h 6m of downtime per 30 days)."
+        "The target leaves at least half its error budget at that rate. ~99.29% (5h 6m of downtime per 30 days)."
     )
     assert "industry_comparison" not in proposal
 
@@ -379,7 +379,7 @@ async def test_the_heuristics_card_in_place_of_an_llms_leaves_out_the_industry_c
     assert proposal["target"] == 0.9977
     assert proposal["reasoning"] == (
         "Availability SLO based on 0 failed of 4,000 requests: at 95% confidence the error rate is at most 0.12%. "
-        "The target allows that much, with variance-adjusted headroom. ~99.77% (1h 39m of downtime per 30 days)."
+        "The target leaves at least half its error budget at that rate. ~99.77% (1h 39m of downtime per 30 days)."
     )
 
 
@@ -413,7 +413,7 @@ async def test_a_recheck_of_a_sample_card_leaves_out_the_industry_comparison(heu
     assert stored.rechecked_at is not None and stored.proposed_target == 0.97
     assert stored.reasoning.startswith(
         "Availability SLO based on 96 failed of 10,000 requests: at 95% confidence the error rate is at most 1.29%. "
-        "The target allows that much, with variance-adjusted headroom, rounded down to a 0.5-point step. "
+        "The target leaves at least half its error budget at that rate, rounded down to a 0.5-point step. "
         "~97.00% (21h 36m of downtime per 30 days)."
     )
     assert INDUSTRY not in stored.reasoning
