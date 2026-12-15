@@ -241,9 +241,11 @@ describe('Service page', () => {
     expect(within(table).getByText('Error rate')).toBeInTheDocument()
     expect(within(table).getByText('30%')).toBeInTheDocument()
     expect(within(table).getByText('57')).toBeInTheDocument()
-    expect(screen.getByText(
+    const note = screen.getByText(
       'The health score weighs these parts. With failed requests it stays under 100 and never above the percentage of requests that succeeded. It is a neutral number: the status comes from SLOs.',
-    )).toBeInTheDocument()
+    )
+    // The note keeps to the line length of the sentence above it
+    expect(note).toHaveClass('max-w-[80ch]')
   })
 
   it('counts too few requests to be a rate, and shows no health score with too few to judge', () => {

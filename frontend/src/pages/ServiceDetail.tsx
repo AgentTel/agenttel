@@ -187,7 +187,7 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
                 ))}
               </tbody>
             </table>
-            <p className="mt-2 text-xs text-text-3">
+            <p className="mt-2 max-w-[80ch] text-xs text-text-3">
               The health score weighs these parts. With failed requests it stays under 100 and never above the percentage of requests that succeeded. It is a neutral number: the status comes from SLOs.
             </p>
           </div>
