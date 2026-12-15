@@ -1661,8 +1661,13 @@ class SloAgent(BaseAgent):
                 description=(
                     f"Propose {slo_type.value} SLO for {p.get('operation', '')} on {p.get('service', '')}: "
                     f"{target_display} "
-                    f"(baseline: {baseline_display}, "
-                    f"headroom: {f'{round(headroom, 2):g}' if headroom is not None else 'N/A'}%)"
+                    f"(baseline: {baseline_display}"
+                    # An availability target leaves half its budget at the baseline: no headroom to state.
+                    + (
+                        "" if slo_type == SloType.AVAILABILITY
+                        else f", headroom: {f'{round(headroom, 2):g}' if headroom is not None else 'N/A'}%"
+                    )
+                    + ")"
                 ),
                 params={
                     "service": p.get("service", ""),
