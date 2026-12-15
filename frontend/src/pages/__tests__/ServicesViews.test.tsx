@@ -221,6 +221,18 @@ describe('Services: health and requests over the range', () => {
     expect(cell('few', 6)).toBe('—')
   })
 
+  it('reads — for Requests and Health while the telemetry store can’t answer, never 0 requests or No data', () => {
+    // The store can't answer: the summary's figures and score are unknown (null), not none
+    const down = svc({ name: 'down', status: 'no_slo', requests_per_second: null, requests: null, error_rate: null, p99_ms: null, health_score: null })
+    servicesResult = { data: [busy, down], isLoading: false, isError: false, refetch: vi.fn() }
+    renderAt('/services')
+    expect(cell('down', 3)).toBe('—')
+    expect(cell('down', 6)).toBe('—')
+    const row = rows().find(r => r.textContent?.startsWith('down'))!
+    expect(within(row).queryByText('0 requests')).toBeNull()
+    expect(within(row).queryByText('No data')).toBeNull()
+  })
+
   it('counts SLOs at risk or breached as needing attention, however few requests failed', () => {
     // A budget spent by one failed request reads at risk: it counts. A service with no SLO has
     // nothing at risk at any volume, so failing every request doesn't put it there.

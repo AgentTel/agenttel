@@ -200,6 +200,43 @@ async def test_a_store_that_cant_answer_gives_unknown_numbers(client: AsyncClien
     assert (history.status_code, history.json()["detail"]) == (503, "The telemetry store isn't answering.")
 
 
+async def test_a_store_that_cant_answer_gives_no_health_score_until_it_answers_again(
+    client: AsyncClient, memory_telemetry_store, monkeypatch,
+):
+    """The health score is worked out from figures read from the store (the worker's derive pass, the SLO agent's
+    budgets). While the store can't answer, those figures are old ones, so the summary has no score beside its
+    unknown numbers, on the list, the service's page and the map alike; the first read the store answers again
+    brings the score back."""
+    service = await _service()
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=600, errors=6, latency_ms=80.0)
+    params = _hour()
+
+    async def read():
+        [listed] = [s for s in (await client.get("/api/services", params=params)).json()["data"] if s["name"] == service]
+        page = (await client.get(f"/api/services/{service}", params=params)).json()["data"]
+        [node] = [n for n in (await client.get("/api/topology", params=params)).json()["data"]["nodes"] if n["id"] == service]
+        return listed, page, node
+
+    listed, page, node = await read()
+    assert page["requests_per_second"] is not None and page["health_score"] is not None and page["health_components"]
+    assert listed["health_score"] == page["health_score"] == node["health_score"]
+    answered = memory_telemetry_store.sli_window
+
+    async def down(*args, **kwargs):
+        raise TelemetryStoreUnavailableError("down")
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_window", down)
+    listed, page, node = await read()
+    assert page["requests_per_second"] is None and page["error_rate"] is None and page["p99_ms"] is None
+    assert listed["health_score"] is None and page["health_score"] is None and node["health_score"] is None
+    assert listed["health_components"] == page["health_components"] == {}
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_window", answered)
+    listed, page, node = await read()
+    assert page["requests_per_second"] is not None and page["health_score"] is not None and page["health_components"]
+    assert listed["health_score"] == page["health_score"] == node["health_score"]
+
+
 async def test_a_status_history_read_the_store_refuses_as_too_costly_is_the_query_limits_422(
     client: AsyncClient, memory_telemetry_store, monkeypatch,
 ):

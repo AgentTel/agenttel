@@ -131,6 +131,92 @@ describe('service verdict', () => {
   })
 })
 
+describe('service verdict while the telemetry store can’t answer', () => {
+  // The store can't answer: the summary's figures are unknown (null), never 0 or "—" in a sentence
+  const down = (over: Partial<ServiceInfo> = {}) =>
+    service({ requests_per_second: null, requests: null, error_rate: null, p50_ms: null, p99_ms: null, health_score: null, ...over })
+  const UNKNOWN = "The telemetry store isn't answering, so its traffic over the last 1 hour is unknown."
+  const stopped = slo({ id: 's', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'stopped_serving' })
+  const idle = slo({ id: 'i', operation_name: 'GET /never', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'no_requests' })
+
+  it('with no SLO: says its traffic is unknown, then the proposals waiting', () => {
+    expect(serviceVerdict(down({ status: 'no_slo' }), [], 1, 'Last 1 hour', NOW)).toBe(
+      "No SLO yet, so nothing here can be at risk. The telemetry store isn't answering, so its traffic over the last 1 hour is unknown. The SLO agent has 1 proposal for it waiting in Decisions.",
+    )
+    expect(serviceVerdict(down({ status: 'no_slo' }), [], 0, 'Last 1 hour', NOW)).toBe(`No SLO yet, so nothing here can be at risk. ${UNKNOWN}`)
+  })
+
+  it('never says it had no requests', () => {
+    for (const verdict of [
+      serviceVerdict(down({ status: 'no_slo' }), [], 0, 'Last 1 hour', NOW),
+      serviceVerdict(down({ status: 'no_data' }), [idle], 0, 'Last 1 hour', NOW),
+    ]) {
+      expect(verdict).not.toMatch(/No requests in|—/)
+    }
+  })
+
+  it('on the summary counts while the SLO list loads', () => {
+    expect(serviceVerdict(down({ status: 'breached', slo_counts: { breached: 1, healthy: 2 } }), null, null, 'Last 1 hour', NOW)).toBe(
+      `Its 3 SLOs: 1 breached · 2 healthy. ${UNKNOWN}`,
+    )
+  })
+
+  it('with an SLO out of date', () => {
+    expect(serviceVerdict(down({ status: 'stale' }), [slo({ budget_status: 'stale' })], 0, 'Last 1 hour', NOW)).toBe(
+      `POST /payments availability couldn't be measured lately, so its figures are older ones and may not hold now. ${UNKNOWN}`,
+    )
+  })
+
+  it('with its SLOs warming up', () => {
+    expect(serviceVerdict(down({ status: 'warming_up' }), [slo({ budget_status: 'warming_up' })], 0, 'Last 1 hour', NOW)).toBe(
+      `checkout's SLOs are warming up: they are measured, but raise no budget warnings until they have 24 hours of history. ${UNKNOWN}`,
+    )
+  })
+
+  it('with all its SLOs on target', () => {
+    expect(serviceVerdict(down(), [slo({ id: 'a' }), slo({ id: 'b', operation_name: 'POST /checkout' })], 0, 'Last 1 hour', NOW)).toBe(
+      `All 2 of its SLOs are on target. ${UNKNOWN}`,
+    )
+  })
+
+  it('with some of its SLOs on target', () => {
+    expect(serviceVerdict(down(), [slo({ id: 'a' }), idle], 0, 'Last 1 hour', NOW)).toBe(
+      `1 of its 2 SLOs is on target; 1 saw no requests in its window. ${UNKNOWN}`,
+    )
+  })
+
+  it('with an SLO that needs an operation', () => {
+    const whole = slo({ slo_type: 'latency', operation_name: null, name: 'checkout latency', budget_status: 'no_data', unmeasurable_reason: 'needs_operation' })
+    expect(serviceVerdict(down({ status: 'no_data' }), [whole], 0, 'Last 1 hour', NOW)).toBe(
+      `checkout latency needs an operation, so it isn't measured. ${UNKNOWN}`,
+    )
+  })
+
+  it('with SLOs that measured nothing, on operations that stopped serving or not', () => {
+    expect(serviceVerdict(down({ status: 'no_data' }), [stopped], 0, 'Last 1 hour', NOW)).toBe(
+      `Its SLOs are on operations that served no requests in their windows, so they can't alert. ${UNKNOWN}`,
+    )
+    expect(serviceVerdict(down({ status: 'no_data' }), [idle], 0, 'Last 1 hour', NOW)).toBe(
+      `Its SLOs saw no requests in their windows, so they can't alert. ${UNKNOWN}`,
+    )
+  })
+
+  it('in the cases with no traffic sentence, says what it said', () => {
+    expect(serviceVerdict(down({ status: 'breached' }), [slo({ budget_status: 'breached' })], 0, 'Last 1 hour', NOW)).toBe(
+      serviceVerdict(service({ status: 'breached' }), [slo({ budget_status: 'breached' })], 0, 'Last 1 hour', NOW),
+    )
+    expect(serviceVerdict(down(), [slo({ budget_remaining: 0.62 })], 0, 'Last 1 hour', NOW)).toBe(
+      serviceVerdict(service(), [slo({ budget_remaining: 0.62 })], 0, 'Last 1 hour', NOW),
+    )
+  })
+
+  it('over the range picked', () => {
+    expect(serviceVerdict(down({ status: 'no_slo' }), [], 0, 'Last 6 hours', NOW)).toBe(
+      "No SLO yet, so nothing here can be at risk. The telemetry store isn't answering, so its traffic over the last 6 hours is unknown.",
+    )
+  })
+})
+
 describe('health breakdown', () => {
   it('lists the scorer parts in a fixed order, with their weights', () => {
     expect(

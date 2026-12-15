@@ -270,10 +270,13 @@ async def summaries_over(
     summaries: dict[str, ServiceSummary] = {}
     for svc in services:
         status, counts = statuses[svc.name]
-        score = scores.get(svc.name) if scores is not None else None
-        if score is None and with_health:
-            score = await health_scorer.compute_score(svc.name)
         found = numbers[svc.name]
+        # The score is worked out from figures read from the store (the worker's derive pass, the SLO agent's budgets):
+        # while the store can't answer, they are old ones, so a service whose numbers are unknown has no score either
+        answered = found != UNKNOWN
+        score = scores.get(svc.name) if scores is not None and answered else None
+        if score is None and with_health and answered:
+            score = await health_scorer.compute_score(svc.name)
         score = judged_health(score, found)
         summaries[svc.name] = ServiceSummary(
             name=svc.name,

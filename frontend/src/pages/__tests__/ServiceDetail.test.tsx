@@ -186,9 +186,10 @@ const rowsOf = (list: HTMLElement) => within(list).getAllByRole('listitem').map(
 const activity = () => screen.getByRole('heading', { name: 'What the agents did here' }).closest('.rounded-token') as HTMLElement
 const saidIn = () => within(activity()).getByRole('status')
 
-function renderAt(url = '/services/checkout') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const view = render(
+/** The page at `url`. Its reads aren't tried again unless `appRetries`, which leaves TanStack's own retries on, as the app does. */
+function renderAt(url = '/services/checkout', { appRetries = false }: { appRetries?: boolean } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: appRetries ? {} : { retry: false } } })
+  const page = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>
         <Go />
@@ -197,9 +198,12 @@ function renderAt(url = '/services/checkout') {
           <Route path="*" element={<Where />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
-  return { ...view, client }
+  const view = render(page())
+  /** Draws the page again with what the hooks give now, as a refresh of the service's read does. */
+  const redraw = () => view.rerender(page())
+  return { ...view, client, redraw }
 }
 
 afterEach(() => {
@@ -267,6 +271,39 @@ describe('Service page', () => {
     expect(screen.getAllByText('1 request').length).toBeGreaterThan(0)
     expect(screen.queryByText('8.6/h')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Health 0/ })).toBeInTheDocument()
+  })
+
+  // The service's read answers a store that can't answer with unknown numbers and no health score: the header's figures
+  // and Health go with it on the next refresh, the breakdown too if it was open, and come back with the read after it
+  it('a refresh the store can’t answer: the header’s figures read —, Health and its breakdown go; the next read the store answers brings them back', async () => {
+    const { redraw } = renderAt()
+    await userEvent.click(screen.getByRole('button', { name: /Health 81/ }))
+    expect(screen.getByRole('table', { name: 'Health score breakdown' })).toBeInTheDocument()
+    expect(screen.getByText('38.2/s')).toBeInTheDocument()
+
+    serviceResult = {
+      ...serviceResult,
+      data: { ...checkout, requests_per_second: null, requests: null, error_rate: null, p50_ms: null, p99_ms: null, health_score: null, health_components: {} },
+    }
+    redraw()
+    // Each of the header's tiles, by its label
+    const tile = (label: string) => screen.getByText(label, { selector: '.text-xs.text-text-3' }).parentElement as HTMLElement
+    for (const label of ['Requests', 'Errors', 'Latency P99']) expect(within(tile(label)).getByText('—')).toBeInTheDocument()
+    // A store that can't answer is not a service with no requests
+    expect(within(tile('Requests')).queryByText('0 requests')).toBeNull()
+    expect(screen.queryByText(/^0 requests$/)).toBeNull()
+    expect(screen.queryByText(/No requests in/)).toBeNull()
+    expect(screen.queryByText('38.2/s')).toBeNull()
+    expect(screen.getByText('P50 — · last 1 hour')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Health/ })).toBeNull()
+    expect(screen.queryByRole('table', { name: 'Health score breakdown' })).toBeNull()
+    expect(screen.queryByText(/The health score weighs these parts/)).toBeNull()
+
+    serviceResult = { ...serviceResult, data: checkout }
+    redraw()
+    expect(screen.getByText('38.2/s')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Health 81/ })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Health score breakdown' })).toBeInTheDocument()
   })
 
   it('names the window on every number', () => {
@@ -648,6 +685,26 @@ describe('Service page', () => {
     renderAt()
     expect(screen.getByText('No requests in the last 1 hour')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Show last 7 days' })).toBeInTheDocument()
+  })
+
+  it('says its traffic is unknown while the telemetry store can’t answer, never that it had no requests', () => {
+    serviceResult = {
+      ...serviceResult,
+      data: {
+        ...checkout, status: 'no_slo', slo_counts: {}, requests_per_second: null, requests: null, error_rate: null, p50_ms: null, p99_ms: null,
+        health_score: null, health_components: {},
+      },
+    }
+    slosResult = { data: [], isLoading: false, isError: false, refetch: vi.fn() }
+    renderAt()
+    const status = within(screen.getByLabelText('Status'))
+    expect(
+      status.getByText(
+        "No SLO yet, so nothing here can be at risk. The telemetry store isn't answering, so its traffic over the last 1 hour is unknown. The SLO agent has 1 proposal for it waiting in Decisions.",
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/No requests in/)).toBeNull()
+    expect(screen.queryByText(/^0 requests$/)).toBeNull()
   })
 
   it('rests the verdict and the SLO count on the summary while the SLOs load, never "No SLO"', () => {
@@ -1132,15 +1189,99 @@ describe('Service page charts, a read that fails', () => {
     expect(retry('Errors')).toHaveFocus()
   })
 
-  it('a refresh that fails with the figures in keeps drawing them', async () => {
+  // A refresh that fails once a card has drawn its figures says so the way a failed first load does: the old line, its
+  // last segment dropping, would read as traffic falling off
+  it.each([
+    ['Requests', 'throughput_rpm'],
+    ['Errors', 'error_rate'],
+    ['Latency', 'latency_p99_ms'],
+    ['Latency', 'latency_p50_ms'],
+  ] as const)('%s, its %s read failing on a refresh after its figures came in: the failed state with Try again in place of the old line, kept through refreshes nobody asked for; the next read that succeeds brings the chart back', async (title, metric) => {
+    const { client } = renderAt()
+    await answer(all('in'))
+    for (const t of TITLES) expect(chart(t)).toBeInTheDocument()
+    await refresh(client)
+    // On its way: the figures stay until the read is done, no placeholder
+    expect(chart(title)).toBeInTheDocument()
+    expect(placeholder(title)).toBeNull()
+    await answer(all('in', { [metric]: 'fails' }))
+    expect(failed(title)).toBeInTheDocument()
+    expect(chart(title)).toBeNull()
+    expect(noData(title)).toBeNull()
+    expect(placeholder(title)).toBeNull()
+    const button = retry(title)
+    for (const t of TITLES.filter(t => t !== title)) {
+      expect(failed(t)).toBeNull()
+      expect(chart(t)).toBeInTheDocument()
+    }
+    await refresh(client)
+    expect(placeholder(title)).toBeNull()
+    expect(retry(title)).toBe(button)
+    await answer(all('in', { [metric]: 'fails' }))
+    expect(failed(title)).toBeInTheDocument()
+    expect(retry(title)).toBe(button)
+    // The store answers again: the next refresh brings the chart back, no reload
+    await refresh(client)
+    await answer(all('in'))
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toBeInTheDocument()
+  })
+
+  it('every read failing on a refresh after the figures came in: each card its own failed state, then each chart back with the next read that succeeds', async () => {
     const { client } = renderAt()
     await answer(all('in'))
     await refresh(client)
     await answer(all('fails'))
     for (const t of TITLES) {
+      expect(failed(t)).toBeInTheDocument()
+      expect(chart(t)).toBeNull()
+    }
+    await refresh(client)
+    await answer(all('in'))
+    for (const t of TITLES) {
       expect(failed(t)).toBeNull()
       expect(chart(t)).toBeInTheDocument()
     }
+  })
+
+  it.each(TITLES)('%s, Try again after a refresh failed with its figures in: its placeholder, holding focus, then its chart, with focus', async title => {
+    const user = userEvent.setup()
+    const { client } = renderAt()
+    await answer(all('in'))
+    await refresh(client)
+    await answer(all('fails'))
+    await user.click(retry(title))
+    await settle()
+    expect(placeholder(title)).not.toBeNull()
+    expect(placeholder(title)).toHaveFocus()
+    await answer(Object.fromEntries(READS[title].map(m => [m, 'in'])))
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toHaveFocus()
+  })
+
+  // With the app's own retries a refresh's read can take a minute to give up: the card says so at the read's first
+  // failed try, as it tries again, and the try that succeeds brings the chart back
+  it.each([
+    ['Requests', 'throughput_rpm'],
+    ['Errors', 'error_rate'],
+    ['Latency', 'latency_p99_ms'],
+  ] as const)('%s, with the app’s own retries: a refresh whose first try of %s fails shows the failed state while it tries again; the try that succeeds brings the chart back', async (title, metric) => {
+    const { client } = renderAt('/services/checkout', { appRetries: true })
+    await answer(all('in'))
+    for (const t of TITLES) expect(chart(t)).toBeInTheDocument()
+    await refresh(client)
+    await answer(all('in', { [metric]: 'fails' }))
+    // The read of that metric still trying: its card's old line gone, the failed state in its place
+    expect(client.isFetching({ queryKey: ['metrics', 'range', 'checkout', '', metric] })).toBe(1)
+    expect(failed(title)).toBeInTheDocument()
+    expect(chart(title)).toBeNull()
+    expect(placeholder(title)).toBeNull()
+    for (const t of TITLES.filter(t => t !== title)) expect(chart(t)).toBeInTheDocument()
+    // Its next try, a second later, succeeds
+    await waitFor(() => expect(wire[metric]?.length).toBeGreaterThan(0), { timeout: 3000 })
+    await answer({ [metric]: 'in' })
+    expect(failed(title)).toBeNull()
+    expect(chart(title)).toBeInTheDocument()
   })
 
   it('another range after a failure is a first load: each card shows its placeholder, then its figures', async () => {

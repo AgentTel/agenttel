@@ -776,3 +776,229 @@ describe('ChartCard with its read: a refresh nobody asked for', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 })
+
+// A refresh that fails once the card has drawn its figures says so the way a failed first load does, with Try again,
+// in place of the figures: a line that stopped coming in reads as a drop. Refreshes nobody asked for keep that on
+// screen, and the next read that succeeds brings the chart back, without a reload
+describe('ChartCard with its read: a refresh failing after its figures came in', () => {
+  const NAME = 'checkout requests per minute, Last 1 hour'
+  function setup() {
+    const reads: { resolve: (v: string) => void; reject: (e: Error) => void }[] = []
+    const fn = vi.fn(() => new Promise<string>((resolve, reject) => reads.push({ resolve, reject })))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    /** The query as the card last drew it: whether a read is on its way, and the figures. */
+    let drawn: { fetching: boolean; data: string | undefined } | null = null
+    function Read() {
+      const query = useQuery({ queryKey: ['series', '1h'], queryFn: fn })
+      const read = useChartRead(query)
+      const { isFetching, data } = query
+      useLayoutEffect(() => {
+        drawn = { fetching: isFetching, data }
+      })
+      return (
+        <ChartCard title="Requests" description="per minute" label={NAME} {...read}>
+          <figure role="img" aria-label={NAME} tabIndex={-1}>
+            {data}
+          </figure>
+        </ChartCard>
+      )
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <Read />
+      </QueryClientProvider>,
+    )
+    /** Answers the read on its way, then waits until the card has drawn its end. */
+    const answer = async (how: 'fails' | 'in', figures = 'figures') => {
+      await waitFor(() => expect(reads.length).toBeGreaterThan(0))
+      const read = reads.shift()!
+      expect(drawn?.fetching).toBe(true)
+      await act(async () => {
+        if (how === 'fails') read.reject(new Error("The telemetry store isn't answering."))
+        else read.resolve(figures)
+      })
+      await waitFor(() => expect(drawn?.fetching).toBe(false))
+    }
+    /** A read nobody asked for, as the page's 30 s refetch makes one. */
+    const refresh = async () => {
+      await act(async () => {
+        void client.refetchQueries({ queryKey: ['series'] })
+      })
+      await waitFor(() => expect(drawn?.fetching).toBe(true))
+    }
+    return { answer, refresh, fn }
+  }
+  const placeholder = () => document.querySelector<HTMLElement>('[aria-busy="true"]')
+  const failed = () => screen.queryByText(/Couldn't load this chart\. The telemetry store isn't answering\./)
+  const retry = () => screen.getByRole('button', { name: 'Try again' })
+  const theChart = () => screen.queryByRole('img', { name: NAME })
+
+  it('the figures in, a refresh failing: the failed state with Try again in place of the figures, as on a first load', async () => {
+    const { answer, refresh } = setup()
+    await answer('in')
+    expect(theChart()).toHaveTextContent('figures')
+    await refresh()
+    // On its way: the figures stay, no placeholder
+    expect(theChart()).toBeInTheDocument()
+    expect(placeholder()).toBeNull()
+    await answer('fails')
+    expect(theChart()).toBeNull()
+    expect(placeholder()).toBeNull()
+    expect(failed()).toBeInTheDocument()
+    expect(retry()).toBeInTheDocument()
+  })
+
+  it('then refreshes nobody asked for: the failed state and the same Try again stay, with focus, failing again; the next read that succeeds brings the chart back, with focus', async () => {
+    const { answer, refresh, fn } = setup()
+    await answer('in')
+    await refresh()
+    await answer('fails')
+    const button = retry()
+    act(() => button.focus())
+    for (let i = 0; i < 2; i++) {
+      await refresh()
+      expect(fn).toHaveBeenCalledTimes(3 + i)
+      expect(placeholder()).toBeNull()
+      expect(retry()).toBe(button)
+      expect(button).toHaveFocus()
+      await answer('fails')
+      expect(retry()).toBe(button)
+      expect(button).toHaveFocus()
+    }
+    await refresh()
+    await answer('in', 'new figures')
+    expect(failed()).toBeNull()
+    expect(theChart()).toHaveTextContent('new figures')
+    expect(theChart()).toHaveFocus()
+  })
+
+  it('the person’s own Try again: the placeholder, holding focus, then the chart; or Try again back, with focus, failing again', async () => {
+    const user = userEvent.setup()
+    const { answer, refresh } = setup()
+    await answer('in')
+    await refresh()
+    await answer('fails')
+    await user.click(retry())
+    expect(placeholder()).not.toBeNull()
+    expect(placeholder()).toHaveFocus()
+    expect(failed()).toBeNull()
+    await answer('fails')
+    expect(placeholder()).toBeNull()
+    expect(retry()).toHaveFocus()
+    await user.click(retry())
+    expect(placeholder()).toHaveFocus()
+    await answer('in', 'new figures')
+    expect(theChart()).toHaveTextContent('new figures')
+    expect(theChart()).toHaveFocus()
+  })
+})
+
+/**
+ * A card on a query the app's way (main.tsx's QueryClient: no retry option of its own, so TanStack's three more tries, a
+ * second or more apart), its reads answered by the test one try at a time. `hold` is useChartRead's holdFigures.
+ */
+function readTheAppsWay({ hold = false }: { hold?: boolean } = {}) {
+  const NAME = 'checkout requests per minute, Last 1 hour'
+  const reads: { resolve: (v: string) => void; reject: (e: Error) => void }[] = []
+  const fn = vi.fn(() => new Promise<string>((resolve, reject) => reads.push({ resolve, reject })))
+  const client = new QueryClient({ defaultOptions: { queries: { refetchInterval: 30_000, staleTime: 10_000 } } })
+  let drawn: { fetching: boolean; failures: number } | null = null
+  function Read({ holdFigures }: { holdFigures: boolean }) {
+    const query = useQuery({ queryKey: ['series', '1h'], queryFn: fn })
+    const read = useChartRead(query, { holdFigures })
+    const { isFetching, failureCount, data } = query
+    useLayoutEffect(() => {
+      drawn = { fetching: isFetching, failures: failureCount }
+    })
+    return (
+      <ChartCard title="Requests" description="per minute" label={NAME} {...read}>
+        <figure role="img" aria-label={NAME} tabIndex={-1}>
+          {data}
+        </figure>
+      </ChartCard>
+    )
+  }
+  const page = (holdFigures: boolean) => (
+    <QueryClientProvider client={client}>
+      <Read holdFigures={holdFigures} />
+    </QueryClientProvider>
+  )
+  const view = render(page(hold))
+  /** Answers the try on its way. */
+  const answer = async (how: 'fails' | 'in', figures = 'figures') => {
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0), { timeout: 3000 })
+    const read = reads.shift()!
+    await act(async () => {
+      if (how === 'fails') read.reject(new Error("The telemetry store isn't answering."))
+      else read.resolve(figures)
+    })
+  }
+  /** A read nobody asked for, as the page's 30 s refetch makes one. */
+  const refresh = async () => {
+    await act(async () => {
+      void client.refetchQueries({ queryKey: ['series'] })
+    })
+    await waitFor(() => expect(drawn?.fetching).toBe(true))
+  }
+  return {
+    answer,
+    refresh,
+    fn,
+    drawn: () => drawn,
+    holdFigures: (on: boolean) => view.rerender(page(on)),
+    failed: () => screen.queryByText(/Couldn't load this chart\. The telemetry store isn't answering\./),
+    placeholder: () => document.querySelector<HTMLElement>('[aria-busy="true"]'),
+    theChart: () => screen.queryByRole('img', { name: NAME }),
+  }
+}
+
+// A drill-down open on a chart holds its figures, the panel's band on them: a read of the chart that fails meanwhile
+// takes nothing away, and once they're let go the card says the read failed
+describe('ChartCard with its read: figures held (holdFigures)', () => {
+  it('a refresh that fails keeps drawing them; let go, the failed state shows', async () => {
+    const { answer, refresh, holdFigures, failed, theChart } = readTheAppsWay({ hold: true })
+    await answer('in')
+    await waitFor(() => expect(theChart()).toHaveTextContent('figures'))
+    await refresh()
+    await answer('fails')
+    await act(async () => void (await new Promise(r => setTimeout(r, 20))))
+    expect(theChart()).toHaveTextContent('figures')
+    expect(failed()).toBeNull()
+    holdFigures(false)
+    expect(failed()).toBeInTheDocument()
+    expect(theChart()).toBeNull()
+  })
+})
+
+// With the app's own retries (three more tries, a second or more apart, each after the client's own two), a refresh's
+// read can take a minute to give up. The figures it held stop being current at its first failed try: the failed state
+// shows then, while the read tries again, and a try that succeeds brings the chart back
+describe('ChartCard with its read: a refresh failing, with the app’s own retries', () => {
+  it('the figures in, a refresh’s first try failing: the failed state at once, as the read tries again; the try that succeeds brings the chart back', async () => {
+    const { answer, refresh, fn, drawn, failed, placeholder, theChart } = readTheAppsWay()
+    await answer('in')
+    await waitFor(() => expect(theChart()).toHaveTextContent('figures'))
+    await refresh()
+    await answer('fails')
+    // Still trying: the read hasn't given up, and the old line is gone already
+    await waitFor(() => expect(failed()).toBeInTheDocument())
+    expect(drawn()).toEqual({ fetching: true, failures: 1 })
+    expect(theChart()).toBeNull()
+    expect(placeholder()).toBeNull()
+    // The next try, a second later, succeeds
+    await answer('in', 'new figures')
+    expect(fn).toHaveBeenCalledTimes(3)
+    await waitFor(() => expect(theChart()).toHaveTextContent('new figures'))
+    expect(failed()).toBeNull()
+  })
+
+  it('a first load whose first try fails keeps its placeholder while the read tries again', async () => {
+    const { answer, drawn, failed, placeholder, theChart } = readTheAppsWay()
+    await answer('fails')
+    await waitFor(() => expect(drawn()?.failures).toBe(1))
+    expect(placeholder()).not.toBeNull()
+    expect(failed()).toBeNull()
+    await answer('in')
+    await waitFor(() => expect(theChart()).toHaveTextContent('figures'))
+  })
+})
