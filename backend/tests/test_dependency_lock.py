@@ -102,8 +102,8 @@ def test_the_locks_pin_what_they_are_compiled_from():
 def test_each_lock_holds_what_its_list_needs_and_nothing_more():
     """A package dropped from a .in file, an extra added to one, or an entry added to a lock by
     hand, with no new lock, is caught here. It follows each list through the requirements of the
-    packages installed here, on this platform, so it first checks they are the versions locked: in
-    the plugins' job, that also catches their requirements moving a locked package."""
+    packages installed here, on this platform, so it first checks they are the versions locked: where
+    more is installed on top of a lock, that also catches it moving a locked package."""
     for source, lock in LOCKS:
         pins = _lock(lock)
         here = {name for name, (pin, _) in pins.items() if _applies(pin.marker)}
