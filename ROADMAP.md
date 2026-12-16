@@ -37,6 +37,8 @@ setting.
 
 ## Next
 
+- **More agents,** each taking on one SRE job, built on the same plugin API as the SLO and Error
+  Budget agents.
 - **An opt-in usage ping,** off until you say yes at a first-run prompt, with its payload documented.
   Today AgentTel sends no usage data at all.
 - **Proxy support** for notification channels.
