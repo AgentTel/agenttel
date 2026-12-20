@@ -47,6 +47,11 @@ def refused(exc: DestinationRefusedError) -> DeliveryOutcome:
     return DeliveryOutcome(delivered=False, problem="refused_name" if exc.after_lookup else "not_allowed")
 
 
+def one_line(subject: str) -> str:
+    """A subject on one line: a custom rule's name, with a line break in it, can reach this."""
+    return " ".join(line.strip() for line in subject.splitlines() if line.strip())
+
+
 class BaseDispatcher(ABC):
     """Base class for notification dispatchers."""
 

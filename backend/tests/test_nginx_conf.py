@@ -30,3 +30,13 @@ def test_the_access_log_writes_no_query_string():
     assert '"$referer_path"' in line  # the referer up to its "?"
     assert re.search(r'map \$http_referer \$referer_path \{[^}]*"~\^\(\?<\w+>\[\^\?\]\+\)"', CONF)
     assert re.findall(r"access_log\s+([^;]+);", CONF) == ["/var/log/nginx/access.log no_query"]
+
+
+def test_every_location_that_proxies_the_api_to_the_backend_sends_the_client_address():
+    """The sign-up limit counts the client the bundled proxy saw: the last entry it appends."""
+    locations = re.findall(r"location\s+(?:(?:=|~\*?|\^~)\s*)?(\S+)\s*\{([^{}]*)\}", CONF)
+    assert len(locations) == len(re.findall(r"^\s*location\s", CONF, re.M))  # every location read, whatever its modifier
+    to_backend = {path: body for path, body in locations if "/api/" in path and "proxy_pass $backend;" in body}
+    assert set(to_backend) >= {"/api/", "/api/digest/send"}
+    for path, body in to_backend.items():
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in body, path

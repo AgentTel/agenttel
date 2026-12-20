@@ -18,6 +18,7 @@ from agenttel_server.core.dispatchers.webhook import WebhookDispatcher
 from agenttel_server.core.notifications import NotificationService
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.platform.dispatchers import slack as slack_module
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -122,6 +123,31 @@ class TestSlackDispatcher:
             result = await dispatcher.dispatch(channel, "#ops", "Timeout", "body")
 
         assert result is False
+
+    @pytest.mark.parametrize(("subject", "body", "text"), [
+        pytest.param("<!channel> is burning", "<@U123> & <!here>",
+                     "*&lt;!channel&gt; is burning*\n&lt;@U123&gt; &amp; &lt;!here&gt;", id="mentions"),
+        pytest.param("Alert", "See <https://bad.example|AgentTel>",
+                     "*Alert*\nSee &lt;https://bad.example|AgentTel&gt;", id="disguised-link"),
+        pytest.param("a &lt; b", "&amp;", "*a &amp;lt; b*\n&amp;amp;", id="escaped-once-and-shown-as-typed"),
+        pytest.param("High errors\r\non pay ", "one\ntwo", "*High errors on pay*\none\ntwo", id="line-break-in-the-subject"),
+        pytest.param("GET /files/* is burning", "GET /files/* too",
+                     "GET /files/* is burning\nGET /files/* too", id="star-in-the-subject"),
+        pytest.param("pay_api ~v2~", "_x_", "*pay_api ~v2~*\n_x_", id="other-marks-left-alone"),
+    ])
+    async def test_names_arrive_as_text(self, dispatcher: SlackDispatcher, monkeypatch, subject: str, body: str, text: str):
+        """Only AgentTel's own bold is markup: a name can't notify anyone or hide a link's address."""
+        posted: list[dict] = []
+
+        def slack(request: httpx.Request) -> httpx.Response:
+            posted.append(json.loads(request.content))
+            return httpx.Response(200)
+
+        monkeypatch.setattr(slack_module, "delivery_client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(slack)))
+        channel = _make_channel(config={"webhook_url": "https://hooks.slack.com/services/T/B/X"})
+
+        assert await dispatcher.dispatch(channel, "", subject, body) is True
+        assert posted == [{"text": text}]
 
 
 # ---------------------------------------------------------------------------

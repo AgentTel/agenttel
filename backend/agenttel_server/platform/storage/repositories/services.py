@@ -42,6 +42,11 @@ def _dependency(row: Any) -> Dependency:
     )
 
 
+def _by_edge(call: Dependency | ServiceEdge) -> tuple[str, str]:
+    """The order ``dependencies`` rows are written in: two transactions locking them in different orders deadlock."""
+    return call.source, call.target
+
+
 def _escape_like(value: str) -> str:
     """Escape LIKE wildcards so user input is treated literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -67,8 +72,8 @@ class ServiceRepository:
 
     async def save_service(self, db: Any, tenant_id: str, service: Service) -> None:
         if hasattr(db, 'transaction'):
-            async with db.transaction():
-                await self._do_save_service(db, tenant_id, service)
+            async with db.transaction() as tx:
+                await self._do_save_service(tx, tenant_id, service)
         else:
             await self._do_save_service(db, tenant_id, service)
             await db.commit()
@@ -93,8 +98,9 @@ class ServiceRepository:
                 service.domain,
             ),
         )
-        # Upsert dependencies
-        for dep in service.dependencies:
+        # Upsert dependencies, locking the rows in one order: a service also saves the calls others make
+        # to it, so two services saved at once write some of the same rows.
+        for dep in sorted(service.dependencies, key=_by_edge):
             await db.execute(
                 """INSERT INTO dependencies (source, tenant_id, target, operation, avg_latency_ms, error_rate, declared)
                    VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -253,7 +259,7 @@ class ServiceRepository:
         if not edges:
             return
         async with db.transaction() as tx:
-            for edge in edges:
+            for edge in sorted(edges, key=_by_edge):  # the order save_service locks them in
                 await tx.execute(
                     """INSERT INTO dependencies
                          (source, tenant_id, target, kind, calls, errors, p50_ms, p99_ms, window_seconds, measured_at,
