@@ -149,9 +149,9 @@ async def _read_in_turn(monkeypatch, caplog, *outcomes: Exception | None) -> lis
 
 
 async def test_an_outage_is_one_line_and_so_is_its_end(monkeypatch, caplog):
-    down = [RedisConnectionError("Connection closed by server."), *[RedisConnectionError("Error 111 connecting to redis:6379.")] * 3]
+    down = [RedisConnectionError("Error 111 connecting to redis:6379.")] * 4
     assert await _read_in_turn(monkeypatch, caplog, None, *down, None, None, *down, None) == [
-        ("Error reading Redis streams (Connection closed by server.) — retrying", False),
+        ("Error reading Redis streams (Error 111 connecting to redis:6379.) — retrying", False),
         (WORKS_AGAIN, False),
     ] * 2  # the next outage is logged again
 
@@ -168,6 +168,49 @@ async def test_another_error_that_starts_during_an_outage_is_logged_too(monkeypa
         ("Error reading Redis streams — retrying", True),
         ("Error reading Redis streams — retrying", True),
         (WORKS_AGAIN, False),
+    ]
+
+
+async def test_connection_errors_of_one_type_are_told_apart(monkeypatch, caplog):
+    # redis-py raises a plain ConnectionError for each: Redis came back with a bad certificate, then its name went.
+    texts = ["Error 111 connecting to redis:6379. Connect call failed.",
+             "Error 1 connecting to redis:6379. [SSL] record layer failure.",
+             "Error -3 connecting to redis:6379. Temporary failure in name resolution."]
+    outcomes = [RedisConnectionError(text) for text in texts for _ in range(3)]
+    assert await _read_in_turn(monkeypatch, caplog, *outcomes, None) == [
+        *[(f"Error reading Redis streams ({text}) — retrying", False) for text in texts],
+        (WORKS_AGAIN, False),
+    ]
+
+
+async def test_an_outage_at_startup_is_logged_as_one_that_starts_later(monkeypatch, caplog):
+    # The reader creates the groups before it first reads, so there it is the creates that fail.
+    monkeypatch.setattr(redis_bus, "READ_RETRY_SECONDS", 0)
+    bus = RedisBus()
+    client = _FailingOnce(bus, RedisConnectionError("Error 111 connecting to redis:6379."), reads_before_end=2)
+    down = RedisConnectionError("Error 111 connecting to redis:6379.")
+    login = AuthenticationError("invalid username-password pair or user is disabled.")
+    left = [down, down, login, login, down, None]
+
+    async def create(*args: object, **kwargs: object) -> bool:
+        outcome = left.pop(0)
+        if outcome is not None:
+            raise outcome
+        return True
+
+    client.xgroup_create = create
+    monkeypatch.setattr(bus, "_redis", lambda: client)
+    bus._subscribers["a-topic"].append(lambda message: None)
+    bus._running = True
+    with caplog.at_level(logging.DEBUG, logger=redis_bus.__name__):
+        await asyncio.wait_for(bus._listen_loop(), 5)
+    assert left == [] and client.reads == 3
+    # The first read fails as the creates did, so it adds no line.
+    could_not = "Could not create consumer group for Redis stream agenttel:stream:a-topic"
+    assert [(r.getMessage(), r.exc_info) for r in _ours(caplog)] == [
+        (f"{could_not} (Error 111 connecting to redis:6379.)", None),
+        (f"{could_not} (invalid username-password pair or user is disabled.)", None),
+        (WORKS_AGAIN, None),
     ]
 
 
