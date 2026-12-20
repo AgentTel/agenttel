@@ -311,8 +311,9 @@ UNREADABLE = {
 @pytest.mark.parametrize("kind, spoil", UNREADABLE.values(), ids=UNREADABLE.keys())
 async def test_a_key_that_cant_be_read_costs_no_other_operation(monkeypatch, written, kind, spoil):
     """Nor is the operation it belongs to written as having had no requests: they weren't read."""
+    minute = current_minute_bucket() - 1  # read once: a minute passing would make the one before it this one
     for op in ("GET /fine", "GET /spoiled"):
-        _add("shop", op, total=6)
+        _add("shop", op, total=6, bucket=minute)
     await _flush_as(monkeypatch, "ingest-1")
     client = redis_client.client
     (key,) = [k async for k in client.scan_iter(match=f"{kind}:*spoiled*")]
@@ -329,7 +330,7 @@ async def test_a_key_that_cant_be_read_costs_no_other_operation(monkeypatch, wri
     else:
         assert (spoiled[count], spoiled.get(p99)) == (6, None)
 
-    _add("shop", "GET /spoiled", total=4, bucket=current_minute_bucket() - 2)  # a minute that can be read
+    _add("shop", "GET /spoiled", total=4, bucket=minute - 1)  # a minute that can be read
     await _flush_as(monkeypatch, "ingest-1")
     await SketchAggregator()._aggregate_once()
     assert written[("shop", "GET /spoiled")][count] == (4 if kind == "errcount2" else 10)
