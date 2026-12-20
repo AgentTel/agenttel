@@ -97,18 +97,19 @@ class WebhookDispatcher(BaseDispatcher):
         if not any(name.lower() == "content-type" for name in headers):
             headers["Content-Type"] = "application/json"
 
+        # Written once, so what is signed is what is sent. Keys sorted: a receiver that writes the JSON again to
+        # check it, as the signature once needed, still agrees.
+        content = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+
         # HMAC-SHA256 signature when a shared secret is configured
         secret = config.get(WEBHOOK_SECRET_KEY)
         if secret:
-            raw = json.dumps(payload, separators=(",", ":"), sort_keys=True)
-            sig = hmac.new(
-                secret.encode(), raw.encode(), hashlib.sha256
-            ).hexdigest()
+            sig = hmac.new(secret.encode(), content, hashlib.sha256).hexdigest()
             headers["X-AgentTel-Signature"] = sig
 
         try:
             async with delivery_client(status_only=True) as client:
-                resp = await within_answer_limit(client.post(url, json=payload, headers=headers))
+                resp = await within_answer_limit(client.post(url, content=content, headers=headers))
 
             if resp.is_success:
                 logger.info("Webhook dispatch succeeded for channel %s", channel.id)

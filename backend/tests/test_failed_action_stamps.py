@@ -5,17 +5,20 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from functools import partial
+from datetime import timedelta
 
 import pytest
 
 from agenttel_server.agents.custom.agent import CustomAgent
 from agenttel_server.agents.slo import agent as slo_agent_module
+from agenttel_server.agents.slo import alert_delivery
 from agenttel_server.agents.slo.agent import SloAgent
+from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
+from agenttel_server.core.policy import PolicyDecision
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction, AgentConfig, AgentStatus
-from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform import approval as approval_module
 from agenttel_server.platform import notifications as notifications_module
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
@@ -64,7 +67,6 @@ async def test_an_action_that_fails_is_decided_again_with_a_failed_row_each_time
     for attempt in (1, 2):
         decided = await agent._decide_burn_rate_alerts(BUDGETS)
         assert len(decided) == 1, "the stamps were kept although nothing was sent"
-        assert all(_stamps(agent))
 
         [done] = await agent.act_on_decided(decided)
 
@@ -103,7 +105,6 @@ async def test_an_action_that_didnt_fail_keeps_its_stamps(agent, monkeypatch, st
 
 
 async def test_a_failure_after_the_action_ran_keeps_its_stamps(agent, monkeypatch):
-    _act_ends_as(monkeypatch, agent, "executed")
     monkeypatch.setattr(agent, "action_handled", _down)
 
     [done] = await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
@@ -153,16 +154,14 @@ async def test_a_custom_rule_that_fails_gets_its_cooldown_back_and_counts_no_fir
 
 
 async def test_a_failure_after_a_request_is_saved_keeps_its_stamps(agent, monkeypatch):
-    async def act(action: AgentAction) -> AgentAction:
-        action.status = "pending_approval"
-        raise RuntimeError("the audit write is down")
+    """The request's audit row can't be written: it's still a request, and another would be a second."""
+    monkeypatch.setattr(slo_agent_module.policy_engine, "evaluate", lambda *_: PolicyDecision.REQUIRE_APPROVAL)
+    monkeypatch.setattr(slo_agent_module.audit_logger, "log_action", _down)
 
-    monkeypatch.setattr(agent, "act", act)
-    decided = await agent._decide_burn_rate_alerts(BUDGETS)
-
-    await agent.act_on_decided(decided)
+    await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
 
     assert all(_stamps(agent))
+    assert len(await approval_workflow.list_pending()) == 1
     assert await agent._decide_burn_rate_alerts(BUDGETS) == []
 
 
@@ -176,49 +175,47 @@ async def test_a_request_is_saved_even_if_telling_people_fails(monkeypatch):
     assert (await storage.get_approval(request.id)).status.value == "pending"
 
 
-# --- a page that didn't get out -----------------------------------------------------------------
+# --- a page that didn't get out (who it went to: test_alerts_reach_every_channel.py) -------------
+
+
+@pytest.fixture
+def _tried_at_once(monkeypatch):
+    """Not after the wait a channel that stays down gets."""
+    monkeypatch.setattr(alert_delivery, "_LONGEST_WAIT", timedelta(0))
 
 
 async def _slack_channel() -> None:
     await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="slack", config={"webhook_url": "https://hooks.slack.com/services/x"}))
 
 
-def _send_ends_as(monkeypatch, status: str) -> list[str]:
-    sent: list[str] = []
+def _sends_end_as(monkeypatch, *, delivered: bool) -> None:
+    async def dispatch(ends_at, channel, recipient, subject, body) -> DeliveryOutcome:
+        return DeliveryOutcome(delivered=delivered, problem=None if delivered else "unreachable")
 
-    async def send(**kwargs) -> NotificationRecord:
-        sent.append(kwargs["channel_type"])
-        record = NotificationRecord(id=str(uuid.uuid4()), channel_type=kwargs["channel_type"], status=status)
-        record.reached_nobody = status == "failed"
-        return record
-
-    monkeypatch.setattr(notification_service, "send", send)
-    return sent
+    monkeypatch.setattr(notification_service, "_dispatch_until", dispatch)
 
 
-async def test_a_page_that_couldnt_be_started_is_decided_again(agent, monkeypatch):
-    monkeypatch.setattr(notification_service, "send_later", _down)
+async def test_a_page_that_couldnt_be_started_is_decided_again(agent, _tried_at_once, monkeypatch):
+    monkeypatch.setattr(notification_service, "send_alert", _down)
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
 
-    assert not any(_stamps(agent))
     assert len(await agent._decide_burn_rate_alerts(BUDGETS)) == 1
 
 
-async def test_a_page_the_server_refused_in_the_background_is_decided_again(agent, monkeypatch):
+async def test_a_page_the_server_refused_in_the_background_is_decided_again(agent, _tried_at_once, monkeypatch):
     await _slack_channel()
-    sent = _send_ends_as(monkeypatch, "failed")
+    _sends_end_as(monkeypatch, delivered=False)
 
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
     await notification_service.stop_background_sends(grace_seconds=5)
 
-    assert sent == ["slack"]
-    assert not any(_stamps(agent))
     assert len(await agent._decide_burn_rate_alerts(BUDGETS)) == 1
 
 
-async def test_a_page_that_got_out_keeps_its_stamps(agent, monkeypatch):
+async def test_a_page_that_got_out_keeps_its_stamps(agent, _tried_at_once, monkeypatch):
     await _slack_channel()
-    _send_ends_as(monkeypatch, "sent")
+    await _slack_channel()
+    _sends_end_as(monkeypatch, delivered=True)
 
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
     await notification_service.stop_background_sends(grace_seconds=5)
@@ -227,88 +224,34 @@ async def test_a_page_that_got_out_keeps_its_stamps(agent, monkeypatch):
     assert await agent._decide_burn_rate_alerts(BUDGETS) == []
 
 
-async def test_a_page_past_what_can_wait_is_decided_again(agent, monkeypatch):
+async def test_a_page_past_what_can_wait_is_decided_again(agent, _tried_at_once, monkeypatch):
     await _slack_channel()
-    monkeypatch.setattr(notification_service._background, "add", lambda *args: False)
+    monkeypatch.setattr(notification_service._background, "add", lambda *args, **kwargs: False)
 
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
 
-    assert not any(_stamps(agent))
+    assert len(await agent._decide_burn_rate_alerts(BUDGETS)) == 1
 
 
-async def test_a_page_that_reached_one_channel_of_two_keeps_its_stamps_and_goes_once(agent, monkeypatch):
-    """One revoked channel mustn't send the healthy one the same page every cycle."""
-    await _slack_channel()
-    await _slack_channel()
-    tried: list[str] = []
-
-    async def dispatch(ends_at, channel, recipient, subject, body) -> DeliveryOutcome:
-        tried.append(channel.id)
-        return DeliveryOutcome(delivered=len(tried) == 1, problem=None if len(tried) == 1 else "unreachable")
-
-    monkeypatch.setattr(notification_service, "_dispatch_until", dispatch)
-
-    await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
-    await notification_service.stop_background_sends(grace_seconds=5)
-
-    assert len(tried) == 2
-    assert [record.status for record in await storage.list_notifications()] == ["failed"]  # it still says one failed
-    assert all(_stamps(agent))
-    assert await agent._decide_burn_rate_alerts(BUDGETS) == []
-
-
-async def test_a_page_that_reached_no_channel_of_two_is_decided_again(agent, monkeypatch):
-    await _slack_channel()
-    await _slack_channel()
-
-    async def dispatch(ends_at, channel, recipient, subject, body) -> DeliveryOutcome:
-        return DeliveryOutcome(delivered=False, problem="unreachable")
-
-    monkeypatch.setattr(notification_service, "_dispatch_until", dispatch)
-
-    await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
-    await notification_service.stop_background_sends(grace_seconds=5)
-
-    assert not any(_stamps(agent))
-
-
-async def test_a_page_a_shutdown_cut_off_or_never_started_is_decided_again(agent, monkeypatch):
+@pytest.mark.parametrize("started", [True, False])
+async def test_a_page_a_shutdown_cut_off_or_never_started_is_decided_again(agent, _tried_at_once, monkeypatch, started):
     """A restart in the middle of an outage: the running sends are cancelled, the waiting ones never start, and neither holds anything back."""
     await _slack_channel()
-    started = asyncio.Event()
+    tried = asyncio.Event()
 
-    async def stuck(**kwargs):
-        started.set()
+    async def stuck(*args, **kwargs):
+        tried.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(notification_service, "send", stuck)
-    told: list[str] = []
-
-    async def note(which: str) -> None:
-        told.append(which)
-
-    for which in ("running", "running too", "waiting"):
-        await notification_service.send_later("slack", "ops-team", "S", "B", on_not_sent=partial(note, which))
-    await started.wait()
-
-    await notification_service.stop_background_sends(grace_seconds=0.01)
-
-    assert sorted(told) == ["running", "running too", "waiting"]
-    records = await storage.list_notifications()
-    assert {record.note for record in records} == {notifications_module.SERVER_STOPPED_MESSAGE} and len(records) == 3
-
-
-async def test_a_page_cut_off_by_a_shutdown_gives_its_stamps_back(agent, monkeypatch):
-    await _slack_channel()
-
-    async def stuck(**kwargs):
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(notification_service, "send", stuck)
+    monkeypatch.setattr(notification_service, "_dispatch_until", stuck)
+    if not started:
+        monkeypatch.setattr(notifications_module, "_SENDS_AT_ONCE", 0)
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
-    await asyncio.sleep(0)
+    assert all(_stamps(agent))
 
-    await notification_service.stop_background_sends(grace_seconds=0.01)
+    await notification_service.stop_background_sends(grace_seconds=0.05)
 
-    assert not any(_stamps(agent))
-
+    assert tried.is_set() is started
+    assert len(await agent._decide_burn_rate_alerts(BUDGETS)) == 1
+    [record] = [one for one in await storage.list_notifications() if one.channel_type == "slack"]
+    assert record.note == notifications_module.SERVER_STOPPED_MESSAGE

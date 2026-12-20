@@ -14,6 +14,7 @@ from ulid import ULID
 
 from agenttel_server.agents import base as base_module
 from agenttel_server.agents.slo import agent as slo_agent_module
+from agenttel_server.agents.slo import alert_delivery
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.agents.slo.handlers import execute_burn_rate_alert
 from agenttel_server.models.agent import AgentAction, AgentConfig
@@ -90,6 +91,7 @@ def clock(monkeypatch):
             return Clock.at
 
     monkeypatch.setattr(slo_agent_module, "datetime", Clock)
+    monkeypatch.setattr(alert_delivery, "datetime", Clock)
     monkeypatch.setattr(base_module, "datetime", Clock)
     return Clock
 
@@ -128,7 +130,13 @@ def _acting_agent() -> SloAgent:
 
 
 async def _decided(agent: SloAgent, row: BurnAlertWindow, slo_id: str = "slo-1") -> list[str]:
-    return [a.params["severity"] for a in await agent._decide_burn_rate_alerts([_budget([_row_alert(row)], slo_id)])]
+    return await _raised(agent, _budget([_row_alert(row)], slo_id))
+
+
+async def _raised(agent: SloAgent, budget: dict) -> list[str]:
+    """The severities of the alerts a cycle raises: an alert is stamped as it goes out."""
+    decided = await agent._decide_burn_rate_alerts([budget])
+    return [action.params["severity"] for action in await agent.act_on_decided(decided)]
 
 
 def test_the_worked_outage_clears_row_by_row():
@@ -151,7 +159,7 @@ async def test_one_outage_is_one_page(clock):
     for minute in range(1, 8 * 60):
         clock.at = T0 + timedelta(minutes=minute)
         alerts = burn_alerts(_counts_after_outage(minute), 0.999, ALERT_WINDOWS)
-        pages += [(minute, a.params["severity"]) for a in await agent._decide_burn_rate_alerts([_budget(alerts)])]
+        pages += [(minute, severity) for severity in await _raised(agent, _budget(alerts))]
 
     assert pages == [(1, "critical")]
 
