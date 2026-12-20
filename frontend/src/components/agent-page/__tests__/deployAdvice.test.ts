@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { ErrorBudgetServiceStatus, SloInfo } from '@/api/client'
+import type { ErrorBudgetServiceStatus, SloInfo, WarmingUpHold } from '@/api/client'
 import { deployAnswer } from '../deployAdvice'
 
 const BUDGET = { service: 'checkout', zone: 'yellow', is_frozen: false, min_budget_remaining: 40 } as unknown as ErrorBudgetServiceStatus
@@ -57,5 +57,71 @@ describe('deployAnswer over a budget that covers less than its window', () => {
     expect(deployAnswer([safe('checkout', 40), safe('orders', 90)], [tight], NOW)?.facts[0]).toBe(
       'tightest is checkout: 40.0% of budget left (measured over 1.1 of 30 days)',
     )
+  })
+})
+
+// A budget still warming up with a critical burn alert holds its service's deploys: the API's warming_up_holds
+describe('deployAnswer with a service a warming budget holds', () => {
+  const NOW = new Date()
+  const row = (service: string, zone: ErrorBudgetServiceStatus['zone'], left: number, headline = `Safe to deploy ${service}`) =>
+    ({ service, zone, is_frozen: false, min_budget_remaining: left, headline }) as unknown as ErrorBudgetServiceStatus
+  const hold = (service: string, left: number, slo_id = `w-${service}`): WarmingUpHold => ({
+    service,
+    slo_id,
+    headline: `Hold deploys to ${service}`,
+    min_budget_remaining: left,
+  })
+  const warming = (service: string, left: number, over: Partial<SloInfo> = {}) =>
+    ({
+      id: `w-${service}`,
+      service_name: service,
+      window_days: 30,
+      budget_status: 'warming_up',
+      budget_warming_up: true,
+      budget_remaining: left,
+      budget_exhaustion_hours: 0.1,
+      budget_covered_from: new Date(NOW.getTime() - 40 * 60_000).toISOString(),
+      burn_rate: 158,
+      ...over,
+    }) as unknown as SloInfo
+
+  it('holds with the holding budget, over its span, and that it is spent; never when it runs out', () => {
+    const answer = deployAnswer([], [warming('checkout', 0)], NOW, [hold('checkout', 0)])
+    expect(answer).toMatchObject({ tone: 'bad', headline: 'Hold deploys to checkout', allSafe: false, others: [], sloIsTightest: true })
+    expect(answer?.facts).toEqual(['0% of budget left (measured over 40 minutes of 30 days)', 'budget spent'])
+    expect(deployAnswer([], [warming('checkout', 0.4)], NOW, [hold('checkout', 40)])?.facts).toEqual([
+      '40.0% of budget left (measured over 40 minutes of 30 days)',
+    ])
+  })
+
+  it("holds over a row an older SLO sets green, yellow or orange, and calls the SLO tightest only when it is", () => {
+    for (const zone of ['green', 'yellow', 'orange'] as const) {
+      const older = { id: 'old', service_name: 'checkout', budget_status: 'at_risk', budget_remaining: 0.3 } as unknown as SloInfo
+      const answer = deployAnswer([row('checkout', zone, 30, 'Hold deploys to checkout')], [older, warming('checkout', 0.4)], NOW, [hold('checkout', 40)])
+      expect(answer).toMatchObject({ tone: 'bad', headline: 'Hold deploys to checkout', others: [], sloIsTightest: false })
+      expect(answer?.slo?.id).toBe('w-checkout')
+    }
+  })
+
+  it('ranks a held service as red, by its holding budget, then name; a held one is never safe', () => {
+    const slos = [warming('checkout', 0), warming('payments', 0.4)]
+    // Held at 0% beats red at 8%; red at 0% beats held at 40%
+    expect(deployAnswer([row('orders', 'red', 8)], slos, NOW, [hold('checkout', 0)])?.headline).toBe('Hold deploys to checkout')
+    expect(deployAnswer([row('orders', 'red', 0, 'Hold deploys to orders')], slos, NOW, [hold('payments', 40)])?.headline).toBe('Hold deploys to orders')
+    // The others: every service judged or held but the one in the headline, each once, a held one as red
+    const answer = deployAnswer([row('storefront', 'green', 90), row('payments', 'green', 80, 'Hold deploys to payments')], slos, NOW, [
+      hold('checkout', 0),
+      hold('payments', 40),
+    ])
+    expect(answer?.headline).toBe('Hold deploys to checkout')
+    expect(answer?.others).toEqual(['red', 'green'])
+    expect(deployAnswer([row('storefront', 'green', 90)], slos, NOW, [hold('checkout', 0)])?.others).toEqual(['green'])
+    expect(deployAnswer([row('checkout', 'green', 40), row('orders', 'green', 90)], [], NOW, [])?.others).toEqual(['green'])
+  })
+
+  it('keeps every answer as it was with nothing held', () => {
+    const answer = deployAnswer([row('checkout', 'green', 40), row('orders', 'green', 90)], [], NOW, [])
+    expect(answer).toMatchObject({ headline: 'Safe to deploy all 2 services', allSafe: true })
+    expect(deployAnswer([], [], NOW, [])).toBeNull()
   })
 })

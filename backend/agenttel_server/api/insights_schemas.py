@@ -182,6 +182,15 @@ class ActiveFreezeEntry(_Base):
     has_budget: bool = True  # False: no row in service_budgets, so nothing there to lift it from
 
 
+class WarmingUpHoldEntry(_Base):
+    """A service whose deploys a budget still warming up holds, where that is its answer to "Can I deploy?"."""
+
+    service: str = ""
+    slo_id: str = ""  # the SLO whose budget holds them
+    headline: str = ""  # policy.deploy_headline for red: "Hold deploys to checkout"
+    min_budget_remaining: float = 0.0  # that SLO's budget left, as a percentage (0-100)
+
+
 class ErrorBudgetSummary(_Base):
     """Summary section of the Error Budget Agent insights."""
 
@@ -210,6 +219,7 @@ class ErrorBudgetAgentInsights(_Base):
     summary: ErrorBudgetSummary = ErrorBudgetSummary()
     service_budgets: list[ServiceBudgetEntry] = []
     warming_up_services: list[str] = []  # under 24 h of history: no zone yet
+    warming_up_holds: list[WarmingUpHoldEntry] = []  # services a budget still warming up holds deploys to
     active_freezes: list[ActiveFreezeEntry] = []
     recent_actions: list[dict] = []
     budget_snapshots: list[dict] = []

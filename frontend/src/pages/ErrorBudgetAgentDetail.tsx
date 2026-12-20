@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, type ActiveFreeze, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo } from '../api/client'
+import { api, type ActiveFreeze, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo, type WarmingUpHold } from '../api/client'
 import { useErrorBudgetAgentInsights } from '../hooks/useAgentInsights'
 import { useServices } from '../hooks/useServices'
 import { useSlos } from '../hooks/useSlos'
@@ -9,7 +9,7 @@ import { formatBurn, formatHours, formatWhen } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
 import { BudgetRow, sloLabel } from '../components/agent-page/BudgetRow'
 import { NextStep, Verdict } from '../components/agent-page/Verdict'
-import { deployAnswer, tightest, worstFirst, zoneOf } from '../components/agent-page/deployAdvice'
+import { deployAnswer, tightest, warmingWithoutAdvice, worstFirst } from '../components/agent-page/deployAdvice'
 import { useDecisionActions } from '../components/decisions/useDecisionActions'
 import { useDecisionQueue, type ApprovalItem } from '../components/decisions/useDecisionQueue'
 import { Banner } from '@/ui/Banner'
@@ -125,6 +125,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 
   const budgets = worstFirst(insights.data.service_budgets)
   const warming = insights.data.warming_up_services ?? []
+  const holds = insights.data.warming_up_holds ?? []
   const allSlos = slos.data
   const noBudget = (services.data ?? []).filter(s => s.status === 'no_slo')
   const waitingProposals = noBudget.reduce((n, s) => n + (s.pending_proposals ?? 0), 0)
@@ -138,7 +139,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 
   return (
     <>
-      <DeployVerdict budgets={budgets} warming={warming} slos={allSlos} freezes={freezes} queue={queue.items} lift={lift} reaskHours={reaskHours} staleSince={staleSince}>
+      <DeployVerdict budgets={budgets} warming={warming} holds={holds} slos={allSlos} freezes={freezes} queue={queue.items} lift={lift} reaskHours={reaskHours} staleSince={staleSince}>
         {waitingProposals > 0 && (
           <NextStep
             action={
@@ -242,6 +243,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 function DeployVerdict({
   budgets,
   warming,
+  holds,
   slos,
   freezes,
   queue,
@@ -252,6 +254,8 @@ function DeployVerdict({
 }: {
   budgets: ErrorBudgetServiceStatus[]
   warming: string[]
+  /** Services a budget still warming up holds deploys to: their answer, so no "Budgets warming up" while there are any. */
+  holds: WarmingUpHold[]
   slos: SloInfo[]
   freezes: ActiveFreeze[]
   queue: ReturnType<typeof useDecisionQueue>['items']
@@ -260,7 +264,7 @@ function DeployVerdict({
   staleSince: string | null
   children?: ReactNode
 }) {
-  if (budgets.length === 0 && warming.length > 0) {
+  if (budgets.length === 0 && warming.length > 0 && holds.length === 0) {
     const until = slos
       .map(s => s.budget_warming_up_until)
       .filter((t): t is string => !!t)
@@ -278,7 +282,7 @@ function DeployVerdict({
       </Verdict>
     )
   }
-  const answer = deployAnswer(budgets, slos)
+  const answer = deployAnswer(budgets, slos, undefined, holds)
   if (!answer) {
     return (
       <Verdict
@@ -297,18 +301,19 @@ function DeployVerdict({
     )
   }
 
-  // Warming services aren't in service_budgets: they get no advice yet
-  const { worst, slo, allSafe, headline, tone } = answer
-  const others = budgets.slice(1)
+  // Warming services aren't in service_budgets: they get no advice yet, unless a budget holds them.
+  // The others are every service judged or held but the one in the headline, each once; a held one is never safe.
+  const { worst, slo, allSafe, headline, tone, others } = answer
   const facts = [...answer.facts]
   if (others.length && !allSafe) {
-    const safe = others.filter(b => zoneOf(b) === 'green').length
+    const safe = others.filter(zone => zone === 'green').length
     facts.push(safe === others.length ? `${safe} other service${safe === 1 ? '' : 's'} safe` : `${others.length} other service${others.length === 1 ? '' : 's'} listed below`)
   }
-  if (warming.length) facts.push(`${warming.length} warming up, no advice yet`)
+  const unadvised = warmingWithoutAdvice(warming, holds)
+  if (unadvised) facts.push(`${unadvised} warming up, no advice yet`)
   const burn = slo?.burn_rate
   const detail =
-    burn != null && slo
+    burn != null && slo && answer.sloIsTightest
       ? `Burn is ${formatBurn(burn)} over the last hour on ${sloLabel(slo)}, its tightest SLO.`
       : undefined
 

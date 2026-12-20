@@ -672,8 +672,8 @@ describe("Home's deploy advice, the agent page's answer", () => {
     }
     return { headline: HEADLINE[b.is_frozen ? 'red' : b.zone]!(b.service), ...b }
   }
-  const insights = (service_budgets: object[], warming_up_services: string[] = []) =>
-    api.getErrorBudgetAgentInsights.mockResolvedValue({ service_budgets, warming_up_services })
+  const insights = (service_budgets: object[], warming_up_services: string[] = [], warming_up_holds: object[] = []) =>
+    api.getErrorBudgetAgentInsights.mockResolvedValue({ service_budgets, warming_up_services, warming_up_holds })
 
   beforeEach(() => {
     api.verifyTelemetry.mockResolvedValue(SET_UP)
@@ -774,6 +774,33 @@ describe("Home's deploy advice, the agent page's answer", () => {
     const ebCard = await card('Error Budget Agent')
     expect(await within(ebCard).findByText(/No zones, warnings or deploy advice until/)).toBeInTheDocument()
     expect(within(ebCard).queryByText(/deploy checkout/i)).not.toBeInTheDocument()
+  })
+
+  // A budget still warming up with a critical burn alert firing holds its service's deploys (warming_up_holds)
+  const HELD = { service: 'checkout', slo_id: 'slo-1', headline: 'Hold deploys to checkout', min_budget_remaining: 0 }
+  const heldSlo = () =>
+    slo({
+      budget_status: 'warming_up', budget_warming_up: true, budget_warming_up_until: later(23 * 3_600_000), budget_remaining: 0,
+      budget_status_reason: 'budget_spent', budget_exhaustion_hours: 0, burn_rate: 158, budget_covered_from: new Date(Date.now() - 40 * 60_000).toISOString(),
+    })
+
+  it('says to hold deploys to a service a warming budget holds, with its budget, in place of "No zones"', async () => {
+    api.listSlos.mockResolvedValue([heldSlo()])
+    insights([], ['checkout'], [HELD])
+    renderHome()
+    const ebCard = await card('Error Budget Agent')
+    const answer = await within(ebCard).findByText('Hold deploys to checkout')
+    expect(answer.className).toContain('text-bad-text')
+    expect(answer.parentElement).toHaveTextContent('0% of budget left (measured over 40 minutes of 30 days) · budget spent')
+    expect(ebCard).not.toHaveTextContent(/No zones, warnings or deploy advice until|warming up, no advice yet|runs out/)
+  })
+
+  it('says to hold a held service over a safe one, and counts only those warming up with nothing held', async () => {
+    api.listSlos.mockResolvedValue([heldSlo(), slo({ id: 's', service_name: 'storefront', budget_exhaustion_hours: null })])
+    insights([budget({ service: 'storefront' })], ['checkout', 'search'], [HELD])
+    renderHome()
+    const answer = await within(await card('Error Budget Agent')).findByText('Hold deploys to checkout')
+    expect(answer.parentElement).toHaveTextContent('0% of budget left (measured over 40 minutes of 30 days) · budget spent · 1 warming up, no advice yet')
   })
 
   it('says which services have no advice yet when only some warm up', async () => {
