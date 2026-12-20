@@ -170,6 +170,16 @@ class TestSloSearchServerSide:
         assert body["meta"]["total"] == 1
         assert body["data"][0]["service_name"] == "billing-service"
 
+    @pytest.mark.parametrize(("search", "found"), [
+        ("a_b", ["a_b latency"]), ("100%", ["100% of carts"]), ("c\\d", ["c\\d latency"]),
+    ])
+    async def test_search_takes_wildcards_as_text(self, client: AsyncClient, search: str, found: list[str]):
+        for name in ("a_b latency", "axb latency", "100% of carts", "100 carts", "c\\d latency", "cd latency"):
+            await storage.save_slo(_slo(name, "shop"))
+
+        body = (await client.get("/api/slos", params={"search": search})).json()
+        assert ([row["name"] for row in body["data"]], body["meta"]["total"]) == (found, len(found))
+
     async def test_search_pagination_math_holds_under_filter(self, client: AsyncClient):
         """The pre-fix bug: count_slos ignored search, so meta.total was wrong.
 

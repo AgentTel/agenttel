@@ -135,8 +135,11 @@ def _parse_rule(raw: dict[str, object]) -> dict[str, object] | None:
 
 
 def _matches_pattern(service_name: str, patterns: list[str]) -> bool:
-    """Return True if *service_name* matches any of the glob patterns."""
-    return any(fnmatch.fnmatch(service_name, pat) for pat in patterns)
+    """Return True if *service_name* is one of the patterns, or matches one as a glob.
+
+    As it is first: a service whose own name has a glob character, such as ``web [eu]``, can be named.
+    """
+    return service_name in patterns or any(fnmatch.fnmatch(service_name, pat) for pat in patterns)
 
 
 # ---------------------------------------------------------------------------

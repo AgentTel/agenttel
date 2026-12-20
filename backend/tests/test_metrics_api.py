@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 import pytest
 from httpx import AsyncClient
 
+from agenttel_server.data.storage import storage
 from agenttel_server.models.telemetry_store import MetricPoint, OperationKey, SpanRecord
 from agenttel_server.platform.drill import SETTLE
 from agenttel_server.platform.telemetry_store import telemetry_store
@@ -122,3 +124,12 @@ async def test_a_metric_spans_dont_answer_is_drawn_from_metric_points(client: As
 
     assert [p["value"] for p in body["data"]] == [40.0]
     assert body["meta"]["source"] == "metric_points"
+
+
+@pytest.mark.parametrize("operation", ["GET /users/:id/orders", "GET /products/[id]", "checkout", "GET /a?b=50%"])
+async def test_current_metrics_answer_for_any_operation_name(client: AsyncClient, service: str, operation: str):
+    """The name is one encoded path part; the server decodes it before it picks a route, "/" included."""
+    await storage.record_metrics(service, operation, {"computed_span_count": 12.0})
+    response = await client.get(f"/api/metrics/{service}/{quote(operation, safe='')}")
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == {"computed_span_count": 12.0}

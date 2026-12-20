@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from datetime import datetime, timedelta, timezone
 
@@ -14,8 +15,16 @@ from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.telemetry import error_counters
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
-from agenttel_server.platform.telemetry.sketch_aggregator import sketch_aggregator
-from agenttel_server.platform.telemetry.sketches import current_minute_bucket, sketch_store
+from agenttel_server.platform.telemetry.sketch_aggregator import (
+    SketchAggregator,
+    _counter_key,
+    sketch_aggregator,
+)
+from agenttel_server.platform.telemetry.sketches import (
+    SketchKey,
+    current_minute_bucket,
+    sketch_store,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +46,7 @@ async def _redis_clean():
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     with contextlib.suppress(Exception):
-        async for k in redis_client.client.scan_iter(match="errcount:*", count=200):
+        async for k in redis_client.client.scan_iter(match="errcount*", count=200):
             await redis_client.client.delete(k)
     yield
     if initialized_here:
@@ -51,6 +60,11 @@ def _add(tenant: str, svc: str, op: str, bucket: int, total: int, errors: int) -
         error_counter_store.add(tenant, svc, op, bucket, i < errors)
 
 
+def _local(tenant: str, svc: str, op: str, oldest: int) -> tuple[float, float]:
+    """(total, errors) this process holds for one operation."""
+    return error_counter_store.counts_by_operation(oldest).get((tenant, svc, op), (0, 0))
+
+
 async def _error_rate(svc: str, op: str) -> float | None:
     return (await storage.get_metrics(svc, op)).get("computed_error_rate")
 
@@ -62,10 +76,10 @@ def test_store_counts_totals_and_errors_per_minute():
     now = current_minute_bucket()
     _add("t", "svc", "op", now - 1, total=10, errors=3)
     _add("t", "svc", "op", now, total=5, errors=1)
-    assert error_counter_store.closed_buckets(now) == [error_counters.SketchKey("t", "svc", "op", now - 1)]
-    assert error_counter_store.local_counts("t", "svc", "op", now - 5) == (15, 4)
-    assert error_counter_store.pop(error_counters.SketchKey("t", "svc", "op", now - 1)) == (10, 3)
-    assert error_counter_store.local_counts("t", "svc", "op", now - 5) == (5, 1)
+    assert error_counter_store.closed_buckets(now) == [SketchKey("t", "svc", "op", now - 1)]
+    assert _local("t", "svc", "op", now - 5) == (15, 4)
+    assert error_counter_store.pop(SketchKey("t", "svc", "op", now - 1)) == (10, 3)
+    assert _local("t", "svc", "op", now - 5) == (5, 1)
 
 
 def test_store_respects_the_tenant_cap(monkeypatch):
@@ -89,7 +103,7 @@ async def test_1000_spans_with_20_errors_over_3_minutes_give_2_percent(_redis_cl
     _add(tenant, "svc-err", "op-err", now, total=100, errors=2)  # current minute, unflushed
 
     await sketch_aggregator._flush_once()
-    assert error_counter_store.local_counts(tenant, "svc-err", "op-err", now - 5) == (100, 2)
+    assert _local(tenant, "svc-err", "op-err", now - 5) == (100, 2)
     await sketch_aggregator._aggregate_once()
 
     assert await _error_rate("svc-err", "op-err") == pytest.approx(0.02)
@@ -105,7 +119,7 @@ async def test_two_instances_sum_into_one_rate(_redis_clean):
     _add(tenant, "svc-multi", "op-multi", bucket, total=500, errors=45)  # instance B
     await sketch_aggregator._flush_once()
 
-    fields = await redis_client.client.hgetall(f"errcount:{tenant}:svc-multi:op-multi:{bucket}")
+    fields = await redis_client.client.hgetall(_counter_key(SketchKey(tenant, "svc-multi", "op-multi", bucket)))
     assert (int(fields["total"]), int(fields["errors"])) == (1000, 50)
     await sketch_aggregator._aggregate_once()
     assert await _error_rate("svc-multi", "op-multi") == pytest.approx(0.05)
@@ -158,7 +172,7 @@ def _otlp_span(op: str, error: bool) -> dict:
 async def test_ingest_counts_plain_otel_errors():
     tenant = get_tenant_id()
     await telemetry_ingestion.ingest_spans([_otlp_span("GET /a", i < 3) for i in range(30)])
-    assert error_counter_store.local_counts(tenant, "svc-ingest", "GET /a", 0) == (30, 3)
+    assert _local(tenant, "svc-ingest", "GET /a", 0) == (30, 3)
 
 
 async def test_flag_off_counts_nothing(monkeypatch):
@@ -181,32 +195,39 @@ async def test_flag_off_aggregate_writes_no_error_rate(monkeypatch, _redis_clean
     assert await _error_rate("svc-off", "op-off") is None
 
 
-# --- counts stay counted while their flush is in flight -------------------------
+# --- flushes in flight --------------------------------------------------------
 
 
-async def test_counts_stay_counted_while_their_flush_is_in_flight(_redis_clean, monkeypatch):
+async def test_a_pass_during_a_counter_flush_counts_the_minute_once(_redis_clean, monkeypatch):
+    """A pass that starts while counts are on their way to Redis waits, then finds them there."""
     tenant = get_tenant_id()
-    now = current_minute_bucket()
-    _add(tenant, "svc-fl", "op-fl", now - 1, total=40, errors=4)
-    seen = []
+    _add(tenant, "svc-fl", "op-fl", current_minute_bucket() - 1, total=40, errors=4)
+    aggregator = SketchAggregator()  # its own lock: the task below waits on it
+    passes = []
     real_pipeline = redis_client.client.pipeline
 
-    def pipeline_with_a_read_in_between(*args, **kwargs):
+    def pipeline_with_a_pass_started_before_it(*args, **kwargs):
         pipe = real_pipeline(*args, **kwargs)
         real_execute = pipe.execute
 
         async def execute(*a, **kw):
-            seen.append(error_counter_store.local_counts(tenant, "svc-fl", "op-fl", now - 5))
+            if not passes:  # the flush's write, not one of the pass's own reads
+                passes.append(asyncio.create_task(aggregator._aggregate_once()))
+                await asyncio.wait(passes, timeout=0.3)  # as far as it gets before the write
             return await real_execute(*a, **kw)
 
         pipe.execute = execute
         return pipe
 
-    monkeypatch.setattr(redis_client.client, "pipeline", pipeline_with_a_read_in_between)
-    await sketch_aggregator._flush_once()
+    monkeypatch.setattr(redis_client.client, "pipeline", pipeline_with_a_pass_started_before_it)
+    await aggregator._flush_once()
+    await asyncio.gather(*passes)
 
-    assert seen == [(40, 4)]
-    assert error_counter_store.local_counts(tenant, "svc-fl", "op-fl", now - 5) == (0, 0)
+    assert len(passes) == 1
+    metrics = await storage.get_metrics("svc-fl", "op-fl")
+    assert metrics["computed_span_count"] == 40
+    assert metrics["computed_error_rate"] == pytest.approx(0.10)
+    assert error_counter_store.active_keys() == set()
 
 
 async def test_failed_counter_flush_keeps_the_counts(_redis_clean, monkeypatch):
@@ -226,11 +247,11 @@ async def test_failed_counter_flush_keeps_the_counts(_redis_clean, monkeypatch):
 
     monkeypatch.setattr(redis_client.client, "pipeline", failing_pipeline)
     await sketch_aggregator._flush_once()
-    assert error_counter_store.local_counts(tenant, "svc-ff", "op-ff", now - 5) == (10, 1)
+    assert _local(tenant, "svc-ff", "op-ff", now - 5) == (10, 1)
 
     monkeypatch.undo()
     await sketch_aggregator._flush_once()
-    fields = await redis_client.client.hgetall(f"errcount:{tenant}:svc-ff:op-ff:{now - 1}")
+    fields = await redis_client.client.hgetall(_counter_key(SketchKey(tenant, "svc-ff", "op-ff", now - 1)))
     assert (int(fields["total"]), int(fields["errors"])) == (10, 1)
 
 
@@ -242,7 +263,7 @@ def test_sampled_spans_count_by_their_weight():
     error_counter_store.add("t", "svc", "op", now, False, 4.0)
     error_counter_store.add("t", "svc", "op", now, True, 4.0)
     error_counter_store.add("t", "svc", "op", now, False)
-    assert error_counter_store.local_counts("t", "svc", "op", now) == (9.0, 4.0)
+    assert _local("t", "svc", "op", now) == (9.0, 4.0)
 
 
 async def test_throughput_sums_every_instance_and_weights(_redis_clean):
@@ -280,4 +301,4 @@ async def test_ingest_counts_each_span_with_its_weight():
         "service_name": "svc-w", "operation_name": "op-w", "duration_ms": 5, "end_time": now_iso,
         "attributes": {"SampleRate": 10},
     }])
-    assert error_counter_store.local_counts(tenant, "svc-w", "op-w", current_minute_bucket() - 1) == (10.0, 0.0)
+    assert _local(tenant, "svc-w", "op-w", current_minute_bucket() - 1) == (10.0, 0.0)

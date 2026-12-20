@@ -48,7 +48,7 @@ async def _redis_ready():
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     try:
-        async for k in redis_client.client.scan_iter(match="sketch:*", count=200):
+        async for k in redis_client.client.scan_iter(match="sketch*", count=200):
             await redis_client.client.delete(k)
     except Exception:
         pass

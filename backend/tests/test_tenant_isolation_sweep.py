@@ -146,7 +146,7 @@ def _get_routes() -> list[str]:
 def _core_paths() -> set[str]:
     """GET routes the core serves itself; installed plugins add the rest."""
     return {
-        route.path for route in app.routes
+        route.path_format for route in app.routes  # as OpenAPI names it: {name}, not {name:path}
         if getattr(route, "endpoint", None) is not None
         and route.endpoint.__module__.startswith("agenttel_server.")
     }
