@@ -1056,8 +1056,7 @@ async def test_each_kind_of_channel_gets_the_alert_in_its_own_form(agent, monkey
     hook = posted["pager.example.com"]
     payload = json.loads(hook.content)
     assert payload["subject"] == "GET <!channel> on checkout is burning its availability budget"
-    signed = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
-    assert hook.headers["X-AgentTel-Signature"] == hmac.new(b"shared", signed, hashlib.sha256).hexdigest()
+    assert hook.headers["X-AgentTel-Signature"] == hmac.new(b"shared", hook.content, hashlib.sha256).hexdigest()
     assert hook.headers["Authorization"] == "Bearer header-secret"
     assert sorted((one.channel_type, one.status) for one in await storage.list_notifications()) == [
         ("email", "sent"), (BELL, "sent"), ("slack", "sent"), ("webhook", "sent"),
