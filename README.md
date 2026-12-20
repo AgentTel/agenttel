@@ -102,7 +102,7 @@ PostgreSQL, ClickHouse, Redis, a backup service, the backend, the ingest service
 ones. Keep it after a `git pull`, so the images match the code. `--profile demo` adds a
 [traffic generator](examples/traffic-generator/README.md) that sends plain OpenTelemetry spans from
 three demo services. The store passwords are generated on the first start: see
-[SECURITY.md](SECURITY.md#store-passwords). A backup service writes a daily database dump to
+[SECURITY.md](SECURITY.md#store-passwords). The backup service writes a daily database dump to
 `./backups`: see [Back up, restore, upgrade](#back-up-restore-upgrade).
 
 It uses five ports, all on `127.0.0.1`. If another program holds one, `up` fails: choose another in a
@@ -115,6 +115,8 @@ It uses five ports, all on `127.0.0.1`. If another program holds one, `up` fails
 | 8000 | Backend API | `API_PORT` |
 | 5433 | PostgreSQL | `POSTGRES_PORT` |
 | 6380 | Redis | `REDIS_PORT` |
+
+After moving a port, use yours wherever this page says `localhost:3000`, port 3000 or `localhost:4318`.
 
 ## What you see
 
@@ -176,10 +178,12 @@ networks:
 
 Only the ingest service is on that network, not PostgreSQL, Redis or ClickHouse. A container that joins
 can reach that service's `/metrics` page and the other containers that joined, so join only containers
-you trust. If you set `OTLP_PORT`, the network's name ends in that port, such as `agenttel-otlp-14318`.
+you trust. If you set `OTLP_PORT`, the network's name ends in that port, such as `agenttel-otlp-14318`;
+the address stays `http://agenttel:4318`.
 
-The docs have [Collector settings and a proxy example](https://agenttel.dev/docs/plain-opentelemetry/),
-and a walkthrough with the [OpenTelemetry Demo](https://agenttel.dev/docs/opentelemetry-demo/).
+The docs have [Collector settings](https://agenttel.dev/docs/plain-opentelemetry/),
+[a proxy example](https://agenttel.dev/docs/self-hosting/security/#4-put-tls-in-front), and a walkthrough
+with the [OpenTelemetry Demo](https://agenttel.dev/docs/opentelemetry-demo/).
 
 On its first day an operation needs about 10 requests a minute to get a proposal, and about 900
 requests in all if none fail. You can also create an SLO yourself under **SLOs**.
