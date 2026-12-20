@@ -7,6 +7,7 @@ import logging
 import re
 import secrets
 import time
+from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
@@ -56,11 +57,19 @@ router = APIRouter()
 _MIN_USERNAME, _MAX_USERNAME = 3, 50  # UserCreate's limits
 _SUFFIX_LENGTH = 7  # "-" and 3 random bytes in hex
 
+
+@dataclass
+class _Attempt:
+    at: float  # on the monotonic clock
+    let_through: bool = False  # while it's being decided; a refused one isn't kept
+
+
 # Sign-up rate limiting: 5 an hour for each client (middleware/client_address.py), counted in Redis when
 # it's there, so every instance shares one count; in this process's memory when it isn't, or fails. Memory
 # holds every attempt this process let through or is still asking Redis about, so one that Redis doesn't
-# count is held to the same five. By address, then by attempt: when it was made.
-_signup_attempts: dict[str, dict[str, float]] = {}
+# count is held to the same five. Redis is told again of the ones let through each time it's asked, so
+# those it missed count there too. By address, then by attempt ("<time made>:<random>").
+_signup_attempts: dict[str, dict[str, _Attempt]] = {}
 _SIGNUP_MAX_PER_HOUR = 5
 _SIGNUP_WINDOW_SECONDS = 3600.0
 _SIGNUP_KEY_PREFIX = "agenttel:signup:"
@@ -73,13 +82,13 @@ def _signup_redis():
     return redis_client.client
 
 
-async def _signups_in_redis(client, key: str, member: str) -> int:
-    """This attempt counted in a sorted set per address, in one MULTI: older than an hour dropped,
-    this one added, the hour's count read, the key's expiry set."""
-    now = time.time()
+async def _signups_in_redis(client, key: str, members: list[str]) -> int:
+    """These attempts counted in a sorted set per address, in one MULTI: all added, each at the time it was
+    made (one that's there already counts once), what's older than an hour dropped, the hour's count read,
+    the key's expiry set."""
     pipe = client.pipeline(transaction=True)
-    pipe.zremrangebyscore(key, "-inf", now - _SIGNUP_WINDOW_SECONDS)
-    pipe.zadd(key, {member: now})
+    pipe.zadd(key, {member: float(member.partition(":")[0]) for member in members})
+    pipe.zremrangebyscore(key, "-inf", time.time() - _SIGNUP_WINDOW_SECONDS)
     pipe.zcard(key)
     pipe.expire(key, int(_SIGNUP_WINDOW_SECONDS))
     return int((await pipe.execute())[2])
@@ -91,16 +100,26 @@ async def _uncount_in_redis(client, key: str, member: str) -> None:
     try:
         await asyncio.wait_for(client.zrem(key, member), _SIGNUP_REDIS_WAIT_SECONDS)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Sign-up limit: a refused attempt stays counted in Redis (%s)", str(exc) or type(exc).__name__)
+        logger.warning("Sign-up limit: a refused attempt may stay counted in Redis (%s)", str(exc) or type(exc).__name__)
 
 
-def _note_in_memory(address: str, member: str) -> None:
+def _recent_attempts(address: str) -> dict[str, _Attempt]:
+    """What this process remembers of the address's last hour."""
+    now = time.monotonic()
+    return {m: a for m, a in _signup_attempts.get(address, {}).items() if now - a.at < _SIGNUP_WINDOW_SECONDS}
+
+
+def _note_in_memory(address: str, member: str) -> _Attempt:
     """This attempt noted in this process. What is over an hour old is dropped, and an address with nothing else."""
     now = time.monotonic()
-    for other in [a for a, made in _signup_attempts.items() if now - max(made.values()) >= _SIGNUP_WINDOW_SECONDS]:
+    for other in [
+        address for address, attempts in _signup_attempts.items()
+        if now - max(a.at for a in attempts.values()) >= _SIGNUP_WINDOW_SECONDS
+    ]:
         del _signup_attempts[other]
-    recent = {m: t for m, t in _signup_attempts.get(address, {}).items() if now - t < _SIGNUP_WINDOW_SECONDS}
-    _signup_attempts[address] = {**recent, member: now}
+    attempt = _Attempt(now)
+    _signup_attempts[address] = {**_recent_attempts(address), member: attempt}
+    return attempt
 
 
 def _forget_in_memory(address: str, member: str) -> None:
@@ -113,30 +132,31 @@ def _forget_in_memory(address: str, member: str) -> None:
 async def _check_signup_rate_limit(request: Request) -> None:
     """Enforce the sign-up limit for the client the request came from.
 
-    Redis decides while it answers, whatever this process remembers. An attempt it doesn't count is let
-    through only if this process has let through, or is asking about, fewer than five others.
+    Redis decides while it answers, counting what this process let through without it as well. An attempt it
+    doesn't count is let through only if this process has let through, or is asking about, fewer than five others.
     """
     address = await client_address(request)
     client = _signup_redis()
     key, member = f"{_SIGNUP_KEY_PREFIX}{address}", f"{time.time():.6f}:{secrets.token_hex(4)}"
-    _note_in_memory(address, member)  # before Redis is asked, so others at the same moment see it
-    let_through = False
+    attempt = _note_in_memory(address, member)  # before Redis is asked, so others at the same moment see it
     try:
         count = None
         if client is not None:
+            # Not the others still being decided: one that is refused mustn't count
+            members = [member, *(m for m, a in _recent_attempts(address).items() if a.let_through)]
             try:
-                count = await asyncio.wait_for(_signups_in_redis(client, key, member), _SIGNUP_REDIS_WAIT_SECONDS)
+                count = await asyncio.wait_for(_signups_in_redis(client, key, members), _SIGNUP_REDIS_WAIT_SECONDS)
             except Exception as exc:  # noqa: BLE001 - a Redis that fails or doesn't answer: count here
                 logger.warning(
                     "Sign-up limit: Redis didn't count (%s); counting in this process", str(exc) or type(exc).__name__,
                 )
         if count is None:
-            count = len(_signup_attempts.get(address, {}))
-        let_through = count <= _SIGNUP_MAX_PER_HOUR
+            count = len(_recent_attempts(address))
+        attempt.let_through = count <= _SIGNUP_MAX_PER_HOUR
     finally:
-        if not let_through:  # refused, or the request was cancelled
+        if not attempt.let_through:  # refused, or the request was cancelled
             _forget_in_memory(address, member)
-    if not let_through:
+    if not attempt.let_through:
         if client is not None:  # also when Redis gave no answer: it may have counted the attempt all the same
             await _uncount_in_redis(client, key, member)
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_TOO_MANY_SIGNUPS)
