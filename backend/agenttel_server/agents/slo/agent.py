@@ -516,6 +516,15 @@ def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, 
     return _entry_hours(entry, now)
 
 
+def _untargeted(proposal: SloProposal, entry: dict[str, object] | None) -> bool:
+    """An availability card on an operation in today's metrics and still serving, with a normal to read:
+    when they give it no target (as when it fails 10% or more), its evidence is still refreshed."""
+    return (
+        proposal.slo_type == SloType.AVAILABILITY and entry is not None and not entry.get("stopped_serving")
+        and _normal_availability(entry) is not None
+    )
+
+
 def _normal_availability(entry: dict[str, object]) -> float | None:
     """The operation's normal availability: its baseline when known, else where it is now (``_current``)."""
     error_rate = _optional_float(entry.get("baseline_error_rate"))
@@ -699,14 +708,16 @@ def _no_counts_after(
     read: Mapping[SloType, Mapping[OperationKey, SliBucket] | None],
     looked_at: Mapping[str, datetime],
     now: datetime,
+    untargeted: set[str] | None = None,
 ) -> dict[str, datetime]:
     """Which cards the store had nothing for, after this run's read, and when. Only cards still waiting
-    for a figure: the rest are forgotten. A card read this run counts only if the store answered: one
-    made in an outage is filled by the next run."""
+    for a figure, or refreshed with no target from today's metrics (``untargeted``, ids): the rest are
+    forgotten. A card read this run counts only if the store answered: one made in an outage is filled
+    by the next run."""
     read_ids = {p.id for p in read_for}
     after: dict[str, datetime] = {}
     for proposal in due:
-        if not missing_share(proposal):
+        if not missing_share(proposal) and proposal.id not in (untargeted or set()):
             continue
         if proposal.id not in read_ids:
             if proposal.id in looked_at:
@@ -1726,7 +1737,10 @@ class SloAgent(BaseAgent):
 
         Skipped while the telemetry store can't be read (there would be no data
         to re-check against), for operations with no traffic right now, and for a
-        latency card on one with no normal p99 to cap a new target at.
+        latency card on one with no normal p99 to cap a new target at. An availability
+        card on an operation still serving that gets no target from today's metrics (as
+        when it fails 10% or more) keeps its target, and its evidence is refreshed on the
+        same timetable.
         """
         tenant_id = get_tenant_id()
         if not isinstance(services, list) or not services or tenant_id in self._no_history_tenants:
@@ -1755,8 +1769,15 @@ class SloAgent(BaseAgent):
             p.id: [own] if (own := self._todays_own(entries.get((p.service_name, p.operation_name)), p.slo_type, histories)) else []
             for p in due
         }
+        untargeted = {
+            p.id for p in due
+            if not fresh_targets[p.id] and _untargeted(p, entries.get((p.service_name, p.operation_name)))
+        }
         looked_at = self._no_counts_looked_at.get(tenant_id, {})
-        wanted = [p for p in due if wants_baseline(p, bool(fresh_targets[p.id]), looked_at.get(p.id), now, every)]
+        wanted = [
+            p for p in due
+            if wants_baseline(p, bool(fresh_targets[p.id]), looked_at.get(p.id), now, every, untargeted=p.id in untargeted)
+        ]
         read = {
             SloType.LATENCY: await self._baseline_windows(
                 OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.LATENCY
@@ -1765,7 +1786,7 @@ class SloAgent(BaseAgent):
                 OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.AVAILABILITY
             ),
         }
-        self._no_counts_looked_at[tenant_id] = _no_counts_after(due, wanted, read, looked_at, now)
+        self._no_counts_looked_at[tenant_id] = _no_counts_after(due, wanted, read, looked_at, now, untargeted)
         rechecks: list[dict[str, object]] = []
         for proposal in due:
             windows = read[proposal.slo_type]
@@ -1774,7 +1795,26 @@ class SloAgent(BaseAgent):
             if not fresh:
                 # No traffic in today's metrics, or no target from them: nothing new to propose,
                 # but a card with no figure can still get one from the store's own history.
-                window = (windows or {}).get(OperationKey(proposal.service_name, proposal.operation_name or None))
+                key = OperationKey(proposal.service_name, proposal.operation_name or None)
+                window = (windows or {}).get(key)
+                if proposal.id in untargeted and entry is not None:
+                    # The card's target kept, the evidence of today: with no share from the store,
+                    # nothing changes, and it's looked for again in an hour (``_no_counts_after``).
+                    if observed_share(proposal.slo_type, proposal.proposed_target, window) is not None:
+                        hours = _hours_behind(proposal.slo_type, window, entry, now)
+                        today = {"target": proposal.proposed_target, "baseline": _normal_availability(entry)}
+                        rechecks.append({
+                            "proposal_id": proposal.id,
+                            "service": proposal.service_name,
+                            "operation": proposal.operation_name,
+                            "slo_type": proposal.slo_type.value,
+                            "from_target": proposal.proposed_target,
+                            "update": recheck_update(
+                                proposal, today, histories.get(key, []), hours, is_provisional(entry, hours), now, window,
+                                keep_target=True,
+                            ),
+                        })
+                    continue
                 if missing_share(proposal) and observed_share(proposal.slo_type, proposal.proposed_target, window) is not None:
                     rechecks.append({
                         "proposal_id": proposal.id,
