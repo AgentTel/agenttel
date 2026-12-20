@@ -13,7 +13,11 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.telemetry import sketch_aggregator as agg_module
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
-from agenttel_server.platform.telemetry.sketches import current_minute_bucket, sketch_store
+from agenttel_server.platform.telemetry.sketches import (
+    SketchKey,
+    current_minute_bucket,
+    sketch_store,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +41,7 @@ async def _redis_clean():
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     try:
-        async for k in redis_client.client.scan_iter(match="sketch:*", count=200):
+        async for k in redis_client.client.scan_iter(match="sketch*", count=200):
             await redis_client.client.delete(k)
     except Exception:
         pass
@@ -48,9 +52,16 @@ async def _redis_clean():
         redis_client._client = None
 
 
+def _key(monkeypatch, instance: str, svc: str, op: str, bucket: int) -> str:
+    """The key another instance flushes this operation's minute to."""
+    with monkeypatch.context() as patch:
+        patch.setattr(agg_module, "_instance_id", instance)
+        return agg_module._redis_key(SketchKey(get_tenant_id(), svc, op, bucket))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("seed", [42, 1337, 9999, 1, 7])
-async def test_two_instances_merge_within_2pct(_redis_clean, seed: int) -> None:
+async def test_two_instances_merge_within_2pct(_redis_clean, monkeypatch, seed: int) -> None:
     """Half the spans go to instance A, half to instance B → merged p99 ≈ truth."""
     tenant_id = get_tenant_id()
     bucket = current_minute_bucket() - 1  # closed bucket
@@ -70,16 +81,12 @@ async def test_two_instances_merge_within_2pct(_redis_clean, seed: int) -> None:
 
     bytes_a = agg_module._serialize_sketch(sketch_a)
     bytes_b = agg_module._serialize_sketch(sketch_b)
-    await redis_client.client.set(
-        f"sketch:{tenant_id}:{svc}:{op}:{bucket}:instance-A", bytes_a, ex=900,
-    )
-    await redis_client.client.set(
-        f"sketch:{tenant_id}:{svc}:{op}:{bucket}:instance-B", bytes_b, ex=900,
-    )
+    await redis_client.client.set(_key(monkeypatch, "instance-A", svc, op, bucket), bytes_a, ex=900)
+    await redis_client.client.set(_key(monkeypatch, "instance-B", svc, op, bucket), bytes_b, ex=900)
 
     aggregator = agg_module.SketchAggregator()
-    merged, _ = await aggregator._merge_recent_buckets(tenant_id, svc, op)
-    assert merged is not None, "merge returned None — SCAN didn't find the keys"
+    merged = (await aggregator._read_window()).operations[(tenant_id, svc, op)].sketch
+    assert merged is not None, "nothing merged: SCAN didn't find the keys"
     merged_p99 = merged.get_quantile_value(0.99)
 
     err = abs(merged_p99 - true_p99) / true_p99
@@ -90,20 +97,19 @@ async def test_two_instances_merge_within_2pct(_redis_clean, seed: int) -> None:
 
 
 @pytest.mark.asyncio
-async def test_aggregator_discovers_tuples_from_redis_only(_redis_clean) -> None:
+async def test_aggregator_discovers_tuples_from_redis_only(_redis_clean, monkeypatch) -> None:
     """Post-restart: Redis has fresh data, local SketchStore is empty.
 
     The aggregator must SCAN Redis at the top of _aggregate_once to find
     (tenant, svc, op) tuples that don't appear in local active_keys().
     """
-    tenant_id = get_tenant_id()
     sketch = DDSketch(relative_accuracy=0.01)
     for v in [100, 200, 300, 4000, 4000, 4000, 4000]:
         sketch.add(v)
 
     bucket = agg_module.current_minute_bucket()
     await redis_client.client.set(
-        f"sketch:{tenant_id}:svc-restart:op-restart:{bucket}:instance-Z",
+        _key(monkeypatch, "instance-Z", "svc-restart", "op-restart", bucket),
         agg_module._serialize_sketch(sketch),
         ex=900,
     )
@@ -120,11 +126,10 @@ async def test_aggregator_discovers_tuples_from_redis_only(_redis_clean) -> None
 
 
 @pytest.mark.asyncio
-async def test_per_instance_keys_keep_writes_isolated(_redis_clean) -> None:
+async def test_per_instance_keys_keep_writes_isolated(_redis_clean, monkeypatch) -> None:
     """Two different instance_ids on the same (tenant, svc, op, bucket) produce
     separate Redis keys.
     """
-    tenant_id = get_tenant_id()
     bucket = current_minute_bucket() - 1
 
     s1 = DDSketch(relative_accuracy=0.01)
@@ -132,12 +137,12 @@ async def test_per_instance_keys_keep_writes_isolated(_redis_clean) -> None:
     s2 = DDSketch(relative_accuracy=0.01)
     s2.add(2000.0)
 
-    base = f"sketch:{tenant_id}:svc:op:{bucket}"
-    await redis_client.client.set(f"{base}:instance-A", agg_module._serialize_sketch(s1), ex=900)
-    await redis_client.client.set(f"{base}:instance-B", agg_module._serialize_sketch(s2), ex=900)
+    for instance, sketch in (("instance-A", s1), ("instance-B", s2)):
+        key = _key(monkeypatch, instance, "svc", "op", bucket)
+        await redis_client.client.set(key, agg_module._serialize_sketch(sketch), ex=900)
 
     keys = []
-    async for k in redis_client.client.scan_iter(match=f"{base}:*", count=100):
+    async for k in redis_client.client.scan_iter(match="sketch*", count=100):
         key = k.decode() if isinstance(k, bytes) else k
         keys.append(key)
 

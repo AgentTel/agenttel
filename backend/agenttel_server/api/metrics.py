@@ -103,7 +103,7 @@ async def get_timeseries(
 
 
 @router.get(
-    "/{service_name}/{operation_name}",
+    "/{service_name}/{operation_name:path}",  # most operation names have a "/" in them
     response_model=MetricsCurrentResponse,
     summary="Get current metrics",
     description="Return the latest snapshot metrics for a given service/operation "

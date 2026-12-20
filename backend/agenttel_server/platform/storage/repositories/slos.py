@@ -20,6 +20,7 @@ from agenttel_server.models.slo import (
 )
 from agenttel_server.platform.slo.status import SEVERITY, STALE_OVER, slo_status
 from agenttel_server.platform.storage.repositories.audit import _json_object, _stored_time
+from agenttel_server.platform.storage.repositories.services import _escape_like
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
@@ -67,8 +68,8 @@ def _live_slos(
         parts.append(f"{column}slo_type = ?")
         params.append(slo_type)
     if search:
-        parts.append(f"(LOWER({column}name) LIKE ? OR LOWER({column}service_name) LIKE ?)")
-        pattern = f"%{search.lower()}%"
+        parts.append(f"(LOWER({column}name) LIKE ? ESCAPE '\\' OR LOWER({column}service_name) LIKE ? ESCAPE '\\')")
+        pattern = f"%{_escape_like(search.lower())}%"
         params.extend([pattern, pattern])
     return "WHERE " + " AND ".join(parts), params
 
