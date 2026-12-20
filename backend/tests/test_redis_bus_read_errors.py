@@ -6,6 +6,8 @@
         ──▶ one line, every topic's group created again, and the reader reads again at once
     a group that can't be created
         ──▶ one line for a run of failures, and a wait before the next try, so the reader doesn't spin
+    taking over unacknowledged entries fails
+        ──▶ one line for a run of failures, the other streams are still taken over, and the reads go on
     anything else (a WRONGTYPE, a bug in a handler's path)
         ──▶ the traceback, as before
 """
@@ -34,7 +36,29 @@ class _FailingOnce:
                  reads_before_end: int = 1, fail_at: int = 1) -> None:
         self.bus, self.error, self.create, self.reads_before_end = bus, error, create, reads_before_end
         self.fail_at = fail_at
-        self.reads, self.creates = 0, []
+        self.reads, self.creates, self.claims = 0, [], 0
+        self.claim_error: Exception | None = None
+        self.claim_replies: dict[str, list] = {}  # by stream, in place of an empty reply
+        self.consumers: list[dict] = []
+        self.removed: list[str] = []
+        self.dropped = 0  # what XGROUP DELCONSUMER answers: the pending entries it dropped
+
+    async def xautoclaim(self, name: str, groupname: str, consumername: str, min_idle_time: int,
+                         start_id: str = "0-0", count: int | None = None) -> list:
+        self.claims += 1
+        reply = self.claim_replies.get(name)
+        if isinstance(reply, Exception):
+            raise reply
+        if self.claim_error is not None:
+            raise self.claim_error
+        return reply or ["0-0", [], []]
+
+    async def xinfo_consumers(self, name: str, groupname: str) -> list:
+        return self.consumers
+
+    async def xgroup_delconsumer(self, name: str, groupname: str, consumername: str) -> int:
+        self.removed.append(consumername)
+        return self.dropped
 
     async def xgroup_create(self, name: str, groupname: str, **options: object) -> bool:
         assert (groupname, options) == (self.bus._consumer_group, {"id": "0", "mkstream": True})
@@ -167,3 +191,111 @@ async def test_a_group_lost_again_right_after_it_was_created_waits(monkeypatch):
     bus._running = False
     await asyncio.wait_for(loop, 1)
     assert 3 <= client.reads <= 6
+
+
+async def test_a_claim_that_keeps_failing_is_logged_once_and_the_reads_go_on(monkeypatch, caplog):
+    monkeypatch.setattr(redis_bus, "READ_RETRY_SECONDS", 0, raising=False)
+    monkeypatch.setattr(redis_bus, "CLAIM_EVERY_SECONDS", 0, raising=False)  # a pass before every read
+    bus = RedisBus()
+    client = _FailingOnce(bus, None, reads_before_end=4)
+    client.claim_error = RedisConnectionError("Connection closed by server.")
+    monkeypatch.setattr(bus, "_redis", lambda: client)
+    bus._subscribers["a-topic"].append(lambda message: None)
+    bus._running = True
+    with caplog.at_level(logging.DEBUG, logger=redis_bus.__name__):
+        await asyncio.wait_for(bus._listen_loop(), 5)
+    assert (client.claims, client.reads) == (5, 5)
+    [record] = _ours(caplog)
+    assert record.levelno == logging.WARNING and record.exc_info is None
+    assert record.getMessage() == (
+        "Could not take over unacknowledged Redis stream entries (Connection closed by server.) — reading on")
+
+
+async def test_a_claim_that_finds_the_group_lost_creates_the_groups_again(monkeypatch, caplog):
+    monkeypatch.setattr(redis_bus, "READ_RETRY_SECONDS", 30, raising=False)
+    bus = RedisBus()
+    client = _FailingOnce(bus, None)
+    client.claim_error = ResponseError("NOGROUP No such key 'agenttel:stream:a-topic' or consumer group")
+    monkeypatch.setattr(bus, "_redis", lambda: client)
+    bus._subscribers["a-topic"].append(lambda message: None)
+    bus._running = True
+    with caplog.at_level(logging.DEBUG, logger=redis_bus.__name__):
+        await asyncio.wait_for(bus._listen_loop(), 5)
+    # Created, claim lost it, created again, then read: the next pass is CLAIM_EVERY_SECONDS away.
+    assert client.creates == [redis_bus.STREAM_PREFIX + "a-topic"] * 2
+    assert (client.claims, client.reads) == (1, 2)
+    [record] = _ours(caplog)
+    assert record.getMessage().startswith("A Redis stream lost its consumer group (NOGROUP ")
+
+
+def _claiming(monkeypatch, topics: tuple[str, ...]) -> tuple[RedisBus, _FailingOnce, list]:
+    monkeypatch.setattr(redis_bus, "READ_RETRY_SECONDS", 0, raising=False)
+    bus = RedisBus()
+    client = _FailingOnce(bus, None)
+    monkeypatch.setattr(bus, "_redis", lambda: client)
+    handled: list = []
+
+    async def dispatch(topic, fields, msg_id, rc, stream_key):
+        handled.append((topic, msg_id))
+
+    monkeypatch.setattr(bus, "_dispatch", dispatch)
+    for topic in topics:
+        bus._subscribers[topic].append(lambda message: None)
+    bus._running = True
+    return bus, client, handled
+
+
+async def test_a_stream_that_cant_be_taken_over_leaves_the_others_taken_over(monkeypatch, caplog):
+    bus, client, handled = _claiming(monkeypatch, ("a-topic", "b-topic"))
+    client.claim_replies = {
+        redis_bus.STREAM_PREFIX + "a-topic": RedisConnectionError("Connection closed by server."),
+        redis_bus.STREAM_PREFIX + "b-topic": ["0-0", [("5-0", {"data": "{}"})], []],
+    }
+    with caplog.at_level(logging.DEBUG, logger=redis_bus.__name__):
+        await asyncio.wait_for(bus._listen_loop(), 5)
+    assert handled == [("b-topic", "5-0")]
+    messages = [r.getMessage() for r in _ours(caplog)]
+    assert messages == [
+        "Could not take over unacknowledged Redis stream entries (Connection closed by server.) — reading on",
+        "Took over 1 unacknowledged Redis stream entries (0 more were trimmed)",
+    ]
+
+
+async def test_an_entry_trimmed_on_redis_6_is_counted_and_not_run(monkeypatch, caplog):
+    # Redis 6.2 answers an entry trimmed from the stream with nil, where 7 lists its id apart.
+    bus, client, handled = _claiming(monkeypatch, ("a-topic",))
+    client.claim_replies = {redis_bus.STREAM_PREFIX + "a-topic": ["0-0", [(None, None), ("7-0", {"data": "{}"})]]}
+    with caplog.at_level(logging.DEBUG, logger=redis_bus.__name__):
+        await asyncio.wait_for(bus._listen_loop(), 5)
+    assert handled == [("a-topic", "7-0")]
+    assert [r.getMessage() for r in _ours(caplog)] == [
+        "Took over 1 unacknowledged Redis stream entries (1 more were trimmed)"]
+
+
+async def test_removing_a_consumer_that_took_entries_meanwhile_says_so(monkeypatch, caplog):
+    # It had nothing pending when listed, then read again before the removal: its entries are dropped.
+    monkeypatch.setattr(redis_bus, "CONSUMER_MAX_IDLE_MS", 1000, raising=False)
+    bus, client, _ = _claiming(monkeypatch, ("a-topic",))
+    client.consumers = [{"name": "gone", "pending": 0, "idle": 5000}, {"name": bus._consumer_name, "pending": 0, "idle": 9000}]
+    client.dropped = 2
+    with caplog.at_level(logging.DEBUG, logger=redis_bus.__name__):
+        await asyncio.wait_for(bus._listen_loop(), 5)
+    assert client.removed == ["gone"]
+    [record] = _ours(caplog)
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == ("Removed consumer gone from Redis stream agenttel:stream:a-topic with 2 pending "
+                                   "entries, which no reader will take over")
+
+
+async def test_a_failed_consumer_removal_is_logged_as_a_failed_pass(monkeypatch, caplog):
+    bus, client, _ = _claiming(monkeypatch, ("a-topic",))
+
+    async def broken(name: str, groupname: str) -> list:
+        raise RedisConnectionError("Connection closed by server.")
+
+    client.xinfo_consumers = broken
+    with caplog.at_level(logging.DEBUG, logger=redis_bus.__name__):
+        await asyncio.wait_for(bus._listen_loop(), 5)
+    assert client.reads == 2
+    assert [r.getMessage() for r in _ours(caplog)] == [
+        "Could not take over unacknowledged Redis stream entries (Connection closed by server.) — reading on"]

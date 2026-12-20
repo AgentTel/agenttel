@@ -10,7 +10,10 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections import defaultdict
+import os
+import secrets
+import socket
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 
 from agenttel_server.platform.bus.base import BusMessage, BusResponse, HandlerFn, MessageBus
@@ -36,6 +39,19 @@ STREAM_PREFIX = "agenttel:stream:"
 READ_BLOCK_MS = 2000
 # How long the reader waits after a failed read before it reads again.
 READ_RETRY_SECONDS = 2
+# Entries read but never acknowledged (a worker that stopped, a reply or an XACK lost) are taken
+# over with XAUTOCLAIM once idle this long, checked this often, this many at a time.
+CLAIM_MIN_IDLE_MS = 60_000
+CLAIM_EVERY_SECONDS = 30
+CLAIM_COUNT = 50
+# A consumer with nothing pending and idle this long is removed from the group: each process
+# reads under a name of its own, so every restart leaves one behind.
+CONSUMER_MAX_IDLE_MS = 3_600_000
+# How many handled entry ids the reader remembers per stream, to acknowledge one it is given
+# again without running its handlers twice. The stream keeps 1,000 entries.
+SEEN_PER_STREAM = 2_000
+# How long stop() lets a running handler finish and acknowledge its entry before cancelling it.
+STOP_GRACE_SECONDS = 2
 
 
 def _lost_group(error: Exception) -> bool:
@@ -51,12 +67,27 @@ def _lost_group(error: Exception) -> bool:
     return text.startswith("NOGROUP") or text.startswith("UNBLOCKED the stream key")
 
 
+def _consumer_name() -> str:
+    """A name no other process, or later run of this one, reads under: host, pid and a random part."""
+    return f"{socket.gethostname()}-{os.getpid()}-{secrets.token_hex(4)}"
+
+
 class RedisBus(MessageBus):
     """Redis Streams-backed message bus.
 
     - publish/subscribe uses Redis Streams (XADD / XREAD via consumer groups)
     - send (point-to-point) uses local handler registry (same as InMemoryBus)
     - Maintains a local message log for observability via recent_messages()
+
+    Delivery from a stream is at least once. An entry is acknowledged after its handlers ran,
+    whether or not one raised (a handler that raises is logged, not run again). An entry that was
+    read and never acknowledged, because its worker stopped or a reply or an XACK was lost, is
+    taken over by a reader once it has been idle CLAIM_MIN_IDLE_MS and handled again. The reader
+    remembers the last SEEN_PER_STREAM entry ids it handled on each stream and acknowledges one
+    it is given again without running it: that covers a lost XACK, and a group created again from
+    the start of its stream for the entries this process handled. It can't cover a worker that stops between a handler and its XACK,
+    or another reader taking over the entries of a batch this one is still slowly working
+    through, so handlers should tolerate an event they have already seen.
     """
 
     def __init__(self) -> None:
@@ -66,11 +97,15 @@ class RedisBus(MessageBus):
         self._listen_task: asyncio.Task[None] | None = None
         self._running = False
         self._consumer_group = "agenttel-agents"
-        self._consumer_name = f"consumer-{id(self)}"
+        self._consumer_name = _consumer_name()
         # Topics whose stream has this group, as far as the reader knows: it makes sure of a
         # topic's group before it first reads it, and of every one again after a NOGROUP.
         self._grouped: set[str] = set()
         self._create_failing = False  # a run of failed group creates is logged once
+        self._seen: dict[str, OrderedDict[str, None]] = {}
+        self._next_claim = 0.0  # loop time of the next XAUTOCLAIM pass: the first read's
+        self._claim_failing = False  # a run of failed claim passes is logged once
+        self._dispatching = False  # handlers of an entry are running: stop() gives them time
 
     # ------------------------------------------------------------------
     # Helpers
@@ -227,9 +262,11 @@ class RedisBus(MessageBus):
     async def _listen_loop(self) -> None:
         """Poll subscribed Redis Streams and dispatch to local handlers.
 
-        Uses XREADGROUP to consume messages from the consumer group.  Messages
-        published by this same process are already delivered locally in
-        publish(), so we skip them (identified by sender matching our consumer).
+        Uses XREADGROUP to consume messages from the consumer group, and every
+        CLAIM_EVERY_SECONDS takes over entries left unacknowledged (see the
+        class docstring). publish() also delivers to this process's own
+        subscribers, so a process that published to a topic it reads would
+        handle its own message twice; none does.
         """
         created = False  # groups were just created, and no read has worked since
         while self._running:
@@ -251,6 +288,16 @@ class RedisBus(MessageBus):
                     continue
                 created = True
 
+            # Here, between batches, not in a task of its own: entries late in a slow batch grow
+            # idle while the batch runs, and a second task would take them over and run them twice.
+            if asyncio.get_running_loop().time() >= self._next_claim:
+                self._next_claim = asyncio.get_running_loop().time() + CLAIM_EVERY_SECONDS
+                if await self._claim_idle(rc, topics):
+                    self._grouped.clear()
+                    continue
+                if not self._running:
+                    break
+
             streams = {self._stream_key(t): ">" for t in topics}
             try:
                 results = await rc.xreadgroup(
@@ -271,14 +318,17 @@ class RedisBus(MessageBus):
                         topic = topic[len(STREAM_PREFIX):]
 
                     for msg_id, fields in messages:
-                        await self._dispatch_stream_message(topic, fields, msg_id, rc, stream_key)
+                        if not self._running:
+                            break  # stopping: the rest stay pending, for a reader to take over
+                        await self._dispatch(topic, fields, msg_id, rc, stream_key)
 
             except RedisTimeoutError as e:
                 # A reply has the command timeout less the block (3 s) to arrive, a new connection
                 # the connect timeout: Redis, or this process, stalled for longer. It happens now and
                 # then and the reader carries on, so one line, not a traceback. redis-py's text says
                 # which wait ran out and names only the host. Entries Redis had sent in a reply that
-                # came too late stay pending for this consumer: nothing here reads them back.
+                # came too late stay pending for this consumer, and a claim pass takes them over
+                # once they have been idle CLAIM_MIN_IDLE_MS.
                 logger.warning("Reading Redis streams timed out (%s) — retrying", e)
                 await asyncio.sleep(READ_RETRY_SECONDS)
             except Exception as e:
@@ -293,25 +343,42 @@ class RedisBus(MessageBus):
                 logger.warning("Error reading Redis streams — retrying", exc_info=True)
                 await asyncio.sleep(READ_RETRY_SECONDS)
 
+    async def _dispatch(self, topic: str, fields: dict[str, str] | None, msg_id: str, rc: object,
+                        stream_key: str) -> None:
+        """Dispatch one entry, telling stop() that handlers are running meanwhile."""
+        self._dispatching = True
+        try:
+            await self._dispatch_stream_message(topic, fields, msg_id, rc, stream_key)
+        finally:
+            self._dispatching = False
+
     async def _dispatch_stream_message(
         self,
         topic: str,
-        fields: dict[str, str],
+        fields: dict[str, str] | None,
         msg_id: str,
         rc: object,
         stream_key: str,
     ) -> None:
-        """Dispatch a single stream message to local subscribers and ACK it."""
-        try:
-            payload = json.loads(fields.get("payload", "{}"))
-            sender = fields.get("sender", "")
-            timestamp_str = fields.get("timestamp", "")
+        """Dispatch a single stream message to local subscribers and ACK it.
 
+        An entry already handled is acknowledged and not run again. One that can't be decoded is
+        acknowledged with a warning, or it would come back with every claim pass.
+        """
+        seen = self._seen.setdefault(stream_key, OrderedDict())
+        if msg_id in seen:
+            await self._ack(rc, stream_key, msg_id)
+            return
+        try:
+            payload = json.loads((fields or {}).get("payload", "{}"))
+            sender = (fields or {}).get("sender", "")
+            timestamp_str = (fields or {}).get("timestamp", "")
+            if not isinstance(payload, dict):
+                raise TypeError(f"payload is a {type(payload).__name__}, not an object")
             try:
                 timestamp = datetime.fromisoformat(timestamp_str) if timestamp_str else datetime.now(timezone.utc)
             except (ValueError, TypeError):
                 timestamp = datetime.now(timezone.utc)
-
             bus_msg = BusMessage(
                 from_agent=sender,
                 to_agent="*",
@@ -319,31 +386,144 @@ class RedisBus(MessageBus):
                 payload=payload,
                 timestamp=timestamp,
             )
+        except (ValueError, TypeError, AttributeError) as e:  # a pydantic ValidationError is a ValueError
+            logger.warning("Skipped entry %s on Redis stream %s that can't be decoded (%s)", msg_id, stream_key, e)
+            self._remember(seen, msg_id)
+            await self._ack(rc, stream_key, msg_id)
+            return
 
-            for handler in self._subscribers.get(topic, []):
-                try:
-                    if asyncio.iscoroutinefunction(handler):
-                        await handler(bus_msg)
-                    else:
-                        handler(bus_msg)  # type: ignore[misc]
-                except Exception as e:
-                    logger.exception("Error in stream subscriber for topic %s: %s", topic, e)
+        for handler in self._subscribers.get(topic, []):
+            try:
+                if asyncio.iscoroutinefunction(handler):
+                    await handler(bus_msg)
+                else:
+                    handler(bus_msg)  # type: ignore[misc]
+            except Exception as e:
+                logger.exception("Error in stream subscriber for topic %s: %s", topic, e)
 
-            # ACK the message
-            await rc.xack(stream_key, self._consumer_group, msg_id)  # type: ignore[union-attr]
-        except Exception:
-            logger.exception("Error dispatching stream message %s on topic %s", msg_id, topic)
+        # Remembered before the XACK, so that one that fails doesn't run the entry again.
+        self._remember(seen, msg_id)
+        await self._ack(rc, stream_key, msg_id)
+
+    @staticmethod
+    def _remember(seen: OrderedDict[str, None], msg_id: str) -> None:
+        seen[msg_id] = None
+        while len(seen) > SEEN_PER_STREAM:
+            seen.popitem(last=False)
+
+    async def _ack(self, rc: object, stream_key: str, msg_id: str) -> None:
+        try:
+            await rc.xack(stream_key, self._consumer_group, msg_id)  # type: ignore[attr-defined]
+        except Exception as e:
+            # It stays pending: a claim pass gives it back, and it is acknowledged then, unrun.
+            logger.warning("Could not acknowledge entry %s on Redis stream %s (%s)", msg_id, stream_key, e)
+
+    # ------------------------------------------------------------------
+    # Entries never acknowledged, and consumers gone
+    # ------------------------------------------------------------------
+
+    async def _claim_idle(self, rc: object, topics: list[str]) -> bool:
+        """Take over and handle each stream's entries idle CLAIM_MIN_IDLE_MS, then remove consumers
+        gone for good. Whether a stream's group was lost (the caller creates the groups again).
+
+        Each stream, and each removal, is tried on its own. A failure never stops the reads, and a
+        run of failed passes is logged once.
+        """
+        claimed = gone = 0
+        failure: Exception | None = None
+        for topic in topics:
+            if not self._running:
+                break
+            stream_key = self._stream_key(topic)
+            try:
+                took, trimmed = await self._claim_stream(rc, topic, stream_key)
+                claimed, gone = claimed + took, gone + trimmed
+            except Exception as e:
+                if _lost_group(e):
+                    logger.warning("A Redis stream lost its consumer group (%s) — creating the groups again", e)
+                    return True
+                failure = failure or e
+                continue
+            try:
+                await self._remove_gone_consumers(rc, stream_key)
+            except Exception as e:
+                failure = failure or e
+        if failure is not None:
+            if not self._claim_failing:
+                logger.warning("Could not take over unacknowledged Redis stream entries (%s) — reading on", failure)
+            self._claim_failing = True
+        else:
+            if self._claim_failing:
+                logger.info("Taking over unacknowledged Redis stream entries works again")
+            self._claim_failing = False
+        if claimed or gone:
+            logger.info("Took over %d unacknowledged Redis stream entries (%d more were trimmed)", claimed, gone)
+        return False
+
+    async def _claim_stream(self, rc: object, topic: str, stream_key: str) -> tuple[int, int]:
+        """XAUTOCLAIM one stream, following its cursor. (entries handled, entries already trimmed)."""
+        claimed = gone = 0
+        cursor = "0-0"
+        while self._running:
+            reply = await rc.xautoclaim(  # type: ignore[attr-defined]
+                stream_key, self._consumer_group, self._consumer_name,
+                min_idle_time=CLAIM_MIN_IDLE_MS, start_id=cursor, count=CLAIM_COUNT,
+            )
+            cursor, entries = reply[0], reply[1] or []
+            # Redis 7 lists the ids of entries trimmed from the stream, and drops them itself.
+            gone += len(reply[2]) if len(reply) > 2 and reply[2] else 0
+            for msg_id, fields in entries:
+                if not self._running:
+                    break
+                if msg_id is None:
+                    # Redis 6.2 answers an entry trimmed from the stream with nil, and keeps it
+                    # pending: with no id to acknowledge, it is counted and left.
+                    gone += 1
+                    continue
+                claimed += 1
+                if not fields:
+                    await self._ack(rc, stream_key, msg_id)  # nothing to run
+                    continue
+                await self._dispatch(topic, fields, msg_id, rc, stream_key)
+            if cursor in ("0-0", b"0-0"):
+                break
+        return claimed, gone
+
+    async def _remove_gone_consumers(self, rc: object, stream_key: str) -> None:
+        """Remove consumers with nothing pending, idle CONSUMER_MAX_IDLE_MS. Never this one, and never
+        one with pending entries: removing it would drop them."""
+        for consumer in await rc.xinfo_consumers(stream_key, self._consumer_group):  # type: ignore[attr-defined]
+            name = consumer.get("name")
+            if (name and name != self._consumer_name and int(consumer.get("pending", 1)) == 0
+                    and int(consumer.get("idle", 0)) > CONSUMER_MAX_IDLE_MS):
+                # Two calls, so a consumer back after an hour away could read entries in between.
+                dropped = await rc.xgroup_delconsumer(  # type: ignore[attr-defined]
+                    stream_key, self._consumer_group, name,
+                )
+                if dropped:
+                    logger.warning("Removed consumer %s from Redis stream %s with %s pending entries, "
+                                   "which no reader will take over", name, stream_key, dropped)
+                else:
+                    logger.debug("Removed consumer %s from Redis stream %s", name, stream_key)
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     async def stop(self) -> None:
-        """Stop the background listener."""
+        """Stop the background listener, between entries.
+
+        A handler that is running gets STOP_GRACE_SECONDS to finish and acknowledge its entry
+        before it is cancelled; the rest of its batch stays pending, for a reader to take over.
+        A read waiting for entries is cancelled at once.
+        """
         self._running = False
-        if self._listen_task is not None:
-            self._listen_task.cancel()
+        task = self._listen_task
+        if task is not None:
+            if self._dispatching and not task.done():
+                await asyncio.wait({task}, timeout=STOP_GRACE_SECONDS)
+            task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self._listen_task
+                await task
             self._listen_task = None
             logger.debug("Stopped Redis stream listener")
