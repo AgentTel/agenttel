@@ -141,7 +141,7 @@ export function Notifications() {
         <EmptyState
           icon="agents"
           title="No notifications yet"
-          description="Notifications will appear here when agents send alerts through configured channels."
+          description="Notifications will appear here when agents send alerts."
         />
       )}
 
