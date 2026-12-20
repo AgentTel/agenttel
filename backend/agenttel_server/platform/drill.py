@@ -406,13 +406,15 @@ def after_as_of(pin: Pin) -> tuple[datetime, datetime] | None:
     return (end, counted_to) if end < counted_to else None
 
 
-def open_cell(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:
+def open_cell(pin: Pin, cell: timedelta, held_from: datetime | None = None) -> tuple[datetime, datetime] | None:
     """The span end times a bucket still filling's last cell (``cell`` wide, as a read at By time's cell has
     it) counted when the bar was drawn: [the cell's start, ``raw_end``). Its rollups also hold what ended after
     as_of in it (``after_as_of``) and can't say what they held at as_of, so a drill counts it from the stored
     spans over this instead, as its list reads them: every number then counts to as_of. Empty when as_of is
     the cell's start. From the selection's start when that's inside the cell, as the cell's rollups are
-    (``from_range_start``). None when nothing is counted past as_of: a closed bucket's cells, every one. A cell
+    (``from_range_start``), and from where the store's counting starts (``held_from``, its ``sli_held_from``) when
+    that's inside it: spans from before it are in no rollup read, so in no bar. Where that's at as_of or after it,
+    empty too. None when nothing is counted past as_of: a closed bucket's cells, every one. A cell
     after it (a ``to`` a little past as_of, a clock ahead) holds only what ended after as_of: it counts none.
 
         rollup cells   [ ─ closed ─ ][ ─ closed ─ ][ ── the cell holding as_of ── )[ after )
@@ -421,7 +423,8 @@ def open_cell(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:
     if after_as_of(pin) is None:
         return None
     end = raw_end(pin)
-    return max(pin.start, floor_to(end, cell)), end
+    start = max(pin.start, floor_to(end, cell))
+    return (start if held_from is None else max(start, min(to_utc(held_from), end))), end
 
 
 def open_tail(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:

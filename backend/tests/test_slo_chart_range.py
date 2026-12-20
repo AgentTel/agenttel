@@ -4,6 +4,7 @@
          │             only from the range's start, as the budget's window does
          ├──▶ its buckets added up == the budget measured at the same now, total and bad
          └──▶ the first bar opened: /breakdown and /bad-requests hold what it counted, and nothing before it
+    a store that began inside the window ──▶ nothing that ended before it did, in any of them
 
 The server's clock is held still at a time that leaves requests between the first bucket's start and the
 range's: 47 past an hour for the 7-day chart's hours, 13:38 for the 30-day chart's 6-hour steps.
@@ -17,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, floor_to
@@ -169,3 +170,102 @@ async def test_a_selection_starting_inside_the_cell_that_holds_now_counts_from_i
     assert resp.status_code == 200, resp.text
     page = resp.json()["data"]
     assert (page["matched"], len(page["spans"])) == (3.0, 3)
+
+
+async def _young_store(store, clock: Clock) -> datetime:  # noqa: F811
+    """A store that began 3 days before the read, at 14:23. It was sent 50 failed requests that ended half an
+    hour before that, in the hour before, and since: 190 good and 10 bad 5 minutes in, 300 good a day ago."""
+    began = floor_to(clock.at, DAY) - 3 * DAY + 14 * HOUR + 23 * MINUTE
+    store._started_at = began + 10 * SECOND
+    older = [_span(began - 30 * MINUTE - i * SECOND, ms=SLOW_MS, error=True) for i in range(50)]
+    since = [
+        _span(began + 5 * MINUTE, ms=20.0, weight=190.0),
+        *[_span(began + 5 * MINUTE, ms=SLOW_MS, error=True) for _ in range(10)],
+        _span(clock.at - DAY, ms=20.0, weight=300.0),
+    ]
+    await store.write_spans(get_tenant_id(), older + since)
+    return began
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("window_days", list(WINDOWS))
+async def test_nothing_from_before_the_store_began_is_counted_anywhere(client, memory_telemetry_store, clock, window_days, kind):  # noqa: F811
+    """Over a window that starts before the store did, the charts, the status history and a bar opened count what
+    the budget counts: nothing that ended before the store began. The charts and the status history say the
+    store's start to the minute, or to the hour where they read in hours (a 30-day chart, and a status history from
+    7 whole days back). The budget says the SLO's own start, to the minute, over any window."""
+    await _read_at(clock, window_days)
+    slo = await _slo_of(kind, window_days)
+    began = await _young_store(memory_telemetry_store, clock)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now=clock.at))[slo.id].budget
+    chart = await _chart(client, slo, f"now-{window_days}d")
+    resp = await client.get(f"/api/slos/{slo.id}/status-history", params={"from": f"now-{window_days}d"})
+
+    assert (budget.total, budget.bad) == (500, 10)
+    assert (sum(b["total"] for b in chart["buckets"]), sum(b["bad"] for b in chart["buckets"])) == (500, 10)
+    assert resp.status_code == 200, resp.text
+    history = resp.json()["data"]
+    # An hour each, or the hours merged while the status holds: the outage's, then the quiet one a day ago.
+    assert [segment["avg_sli"] for segment in history["segments"]] == [pytest.approx(0.95), pytest.approx(1.0)]
+    assert _time(history["segments"][0]["start"]) == floor_to(began, HOUR)
+    assert _time(chart["covered_from"]) == floor_to(began, MINUTE if window_days <= 7 else HOUR)
+    assert _time(history["covered_from"]) == floor_to(began, HOUR)
+    assert budget.covered_from == floor_to(began, MINUTE)
+    holding = next(i for i, b in enumerate(chart["buckets"]) if b["total"])
+    _same_figures((await _drill(client, slo, _pin(chart, holding)))["figures"], chart["buckets"][holding])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("window_days", list(WINDOWS))
+async def test_a_store_that_began_in_the_cell_holding_now_counts_from_its_start(
+    client, memory_telemetry_store, clock, window_days, kind,  # noqa: F811
+):
+    """A store that began 27 minutes before the read, sent 50 failed requests from earlier the same day. The whole
+    chart dragged, its last cell is counted from the stored requests, and from the store's start, as its bars are:
+    the figures, By time and the list leave those 50 out too, and the list has no reason to give for any missing."""
+    slo = await _slo_of(kind, window_days)
+    clock.at = floor_to(clock.at, DAY) - DAY + 14 * HOUR + 50 * MINUTE + 20 * SECOND
+    began = floor_to(clock.at, HOUR) + 23 * MINUTE
+    memory_telemetry_store._started_at = began + 10 * SECOND
+    # Before the minute it began in, on a chart in minutes; before the hour, on one in hours
+    older = began - (18 * MINUTE if window_days <= 7 else 63 * MINUTE)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *[_span(older + i * SECOND, ms=SLOW_MS, error=True) for i in range(50)],
+        _span(began + 5 * MINUTE, ms=20.0, weight=190.0),
+        *[_span(began + 5 * MINUTE, ms=SLOW_MS, error=True) for _ in range(10)],
+    ])
+    chart = await _chart(client, slo, f"now-{window_days}d")
+    pin = _pin(chart, 0, len(chart["buckets"]) - 1)
+
+    data = await _drill(client, slo, pin)
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=pin)
+
+    assert (sum(b["total"] for b in chart["buckets"]), sum(b["bad"] for b in chart["buckets"])) == (200, 10)
+    assert (data["figures"]["total"], data["figures"]["bad"]) == (200.0, 10.0)
+    _by_time_adds_up(data)
+    assert resp.status_code == 200, resp.text
+    page = resp.json()["data"]
+    assert (page["matched"], len(page["spans"]), page["limited_by"]) == (10.0, 10, [])
+
+
+@pytest.mark.parametrize("window_days", list(WINDOWS))
+async def test_a_budget_is_its_chart_less_a_correction_across_the_stores_start(
+    client, memory_telemetry_store, clock, window_days,  # noqa: F811
+):
+    """The charts keep the requests a correction covers. So the budget is the charts' less what the correction covers,
+    with the failures from before the store began in neither."""
+    await _read_at(clock, window_days)
+    slo = await _slo_of(KINDS[0], window_days)
+    began = await _young_store(memory_telemetry_store, clock)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [_span(began + 2 * HOUR, ms=SLOW_MS, error=True, weight=4.0)])
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=began - HOUR, end=began + HOUR, reason="moved stores",
+    ))
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now=clock.at))[slo.id].budget
+    chart = await _chart(client, slo, f"now-{window_days}d")
+
+    total, bad = (sum(b[count] for b in chart["buckets"]) for count in ("total", "bad"))
+    assert (total, bad) == (504, 14)
+    assert (budget.total, budget.bad) == (total - 200, bad - 10)

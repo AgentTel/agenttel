@@ -715,6 +715,10 @@ def test_a_live_buckets_cell_holding_as_of_is_counted_up_to_as_of():
     on_the_minute = _t("2026-11-12T16:02:00Z")
     empty = _pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:30Z", 900, 60, as_of=on_the_minute)
     assert open_cell(empty, MINUTE) == (on_the_minute, on_the_minute)
+    # A store whose counting starts inside the cell: from there. Before it, from the cell's start; past as_of, empty
+    assert open_cell(live, 5 * MINUTE, _t("2026-11-12T16:01:00Z")) == (_t("2026-11-12T16:01:00Z"), AS_OF)
+    assert open_cell(live, 5 * MINUTE, _t("2026-11-12T15:59:00Z")) == (_t("2026-11-12T16:00:00Z"), AS_OF)
+    assert open_cell(live, 5 * MINUTE, _t("2026-11-12T16:03:00Z")) == (AS_OF, AS_OF)
     # as_of on the minute with to there too: nothing after it, so nothing to count apart.
     assert open_cell(_pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:00Z", 900, 60, as_of=on_the_minute), MINUTE) is None
 

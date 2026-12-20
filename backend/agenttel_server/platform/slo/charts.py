@@ -142,7 +142,7 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
         as_of=now,
         settle_seconds=int(SETTLE.total_seconds()),
         slo_updated_at=slo.updated_at,
-        covered_from=await covered_from(counted_from, now),
+        covered_from=await covered_from(start, now),
         buckets=[series_bucket(slo, b) for b in found.buckets] if found else [],
     )
 

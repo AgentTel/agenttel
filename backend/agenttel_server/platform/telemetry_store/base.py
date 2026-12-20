@@ -18,7 +18,8 @@ Rules every implementation keeps:
                       (lookup=True) under the store's lookup limit, as sli_breakdown.
                       from_range_start=True counts the first bucket only from the range's
                       start, so the series adds up to sli_window over the same range
-    held ───────────▶ sli_held_from: the first whole bucket a series at a resolution counts;
+    held ───────────▶ sli_held_from: the first whole bucket a series at a resolution counts, after
+                      retention's cut and the store's own start, as sli_window's start is;
                       span_retention_horizon: the oldest raw span kept; both as of the caller's now
     sli_breakdown ──▶ one key's sli_series, planned and held as it is, split by operation: each
                       counted by the key's rule, ranked over the whole read and folded in the store,
@@ -258,9 +259,10 @@ class TelemetryStore(ABC):
         now: datetime,
     ) -> SliBreakdown:
         """``sli_series`` for one key, planned and held exactly as it is with this ``now``, ``resolution``
-        and ``from_range_start``, with its operations apart: each counted by the key's rule, ranked by ``rank`` over the whole read, the
-        first ``max_operations`` named and the rest summed as ``others``, in the store, so a service with
-        thousands of operations still returns ``max_operations`` + 1 rows a bucket. Always with histograms;
+        and ``from_range_start``, with its operations apart: each counted by the key's rule, ranked by
+        ``rank`` over the whole read, the first ``max_operations`` named and the rest summed as ``others``,
+        in the store, so a service with thousands of operations still returns ``max_operations`` + 1 rows a
+        bucket. Always with histograms;
         percentiles on its series only, since a caller adds an operation's buckets up and reads its
         percentiles from their merged histogram. Its operations and others add up to its series, bucket by
         bucket (``series.assemble_breakdown``).
@@ -306,9 +308,9 @@ class TelemetryStore(ABC):
     async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
         """The first whole bucket of ``resolution`` (MINUTE or HOUR) the store holds as of ``now``, None while
         it holds everything: where every ``sli_series`` read at that resolution starts counting, whatever its
-        start, since a bucket retention cut through reads as empty. Retention alone, as the series' cut is: a
-        store's own start isn't one. A read at a finer resolution than a chart's holds the chart's spans only
-        from here on."""
+        start, since a bucket retention cut through reads as empty. No earlier than the bucket the store's own
+        start falls in, as ``sli_window`` starts: a span that ended before it is in no series, breakdown or
+        window. A read at a finer resolution than a chart's holds the chart's spans only from here on."""
 
     @abstractmethod
     async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:

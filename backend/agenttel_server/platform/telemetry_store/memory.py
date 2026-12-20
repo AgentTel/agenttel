@@ -71,10 +71,10 @@ from agenttel_server.platform.telemetry_store.series import (
     assemble_breakdown,
     assemble_series,
     assemble_window,
-    ceil_to,
     check_resolution,
     entry_cutoff,
     first_by_key,
+    first_counted,
     floor_to,
     join_inside,
     last_by_key,
@@ -195,7 +195,7 @@ class MemoryTelemetryStore(TelemetryStore):
     def _cells(
         self, tenant_id: str, services: set[str], plan: SeriesPlan, *, with_histograms: bool,
     ) -> dict[CellKey, SliCell]:
-        """The series' cells of some services' operations, from where retention holds whole buckets on."""
+        """The series' cells of some services' operations, from where reads at its resolution start counting on (``_held_from``)."""
         held = self._held_from(plan.resolution)
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
@@ -289,9 +289,10 @@ class MemoryTelemetryStore(TelemetryStore):
         return self._horizon
 
     def _held_from(self, resolution: timedelta) -> datetime | None:
-        """The first whole bucket after where its last retention pass cut: one the pass cut through reads as
-        empty, whatever it still holds."""
-        return ceil_to(self._horizon, resolution) if self._horizon is not None else None
+        """Where every read at the resolution starts counting (``series.first_counted``): the first whole bucket
+        after where its last retention pass cut, since one the pass cut through reads as empty, whatever it
+        still holds, and no earlier than the bucket the store began in."""
+        return first_counted(resolution, horizon=self._horizon, store_start=self._started_at)
 
     async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
         self._check()

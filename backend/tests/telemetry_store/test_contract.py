@@ -1140,6 +1140,54 @@ async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_cloc
         assert [b.total for b in series.buckets] == [0.0] * buckets + [resolution / MINUTE] * buckets, resolution
 
 
+@pytest.mark.parametrize("resolution", [MINUTE, HOUR], ids=["in minutes", "in hours"])
+async def test_no_sli_read_counts_spans_from_before_the_store_began(store, monkeypatch, resolution):
+    """A store that began at 14:23 today, sent spans that ended before: each SLI read starts at the minute, or the
+    hour, it began in, as sli_window does, and says so (sli_held_from). Spans before that are in no bucket of a
+    series or a breakdown, are no key's last, and a correction over them has nothing to take out. Postgres keeps
+    no start of its own: there every read counts them, alike."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    began = floor_to(now, timedelta(days=1)) - timedelta(days=3) + 14 * HOUR + 23 * MINUTE + timedelta(seconds=10)
+    has_start = hasattr(store, "_started_at")
+    if has_start:
+        monkeypatch.setattr(store, "_started_at", began)
+    first = floor_to(began, resolution)
+    start, end = first - 6 * HOUR, floor_to(began, HOUR) + 6 * HOUR
+    op, whole, gone = OperationKey("svc", "op"), OperationKey("svc", None), OperationKey("svc", "gone")
+    await store.write_spans(tenant, [
+        _span("svc", "op", first - timedelta(seconds=1), error=True, weight=100.0, kind="SERVER"),
+        _span("svc", "gone", first - 2 * HOUR, weight=1000.0, kind="SERVER"),
+        _span("svc", "op", first + timedelta(seconds=1), error=True, weight=2.0, kind="SERVER"),
+        _span("svc", "op", began + HOUR, weight=5.0, kind="SERVER"),
+    ])
+    # Where the store has no start of its own.
+    before = {op: (0.0, 0.0), whole: (0.0, 0.0), gone: (0.0, 0.0)} if has_start else {
+        op: (100.0, 100.0), whole: (1100.0, 100.0), gone: (1000.0, 0.0),
+    }
+    since = {op: (7.0, 2.0), whole: (7.0, 2.0), gone: (0.0, 0.0)}
+    expected = {key: tuple(a + b for a, b in zip(before[key], since[key])) for key in since}
+
+    def counted(buckets: list[SliBucket]) -> tuple[float, float]:
+        return sum(b.total for b in buckets), sum(b.errors for b in buckets)
+
+    series = await store.sli_series(tenant, list(since), start, end, HOUR, resolution=resolution, now=now)
+    inside = await store.sli_inside(tenant, list(since), floor_to(start, HOUR), end, now=now)
+    last = await store.sli_last_bucket(tenant, [op, gone], now - timedelta(days=6), now, HOUR, now=now)
+
+    assert {key: counted(series[key].buckets) for key in since} == expected
+    for key in since:
+        split = await store.sli_breakdown(
+            tenant, key, start, end, HOUR, resolution=resolution, rank=SliRank(by="errors"), now=now,
+        )
+        assert counted(split.series.buckets) == expected[key], key
+        assert counted([b for row in split.operations for b in row.buckets]) == expected[key], key
+    if resolution == MINUTE:  # a correction is read in minutes while they're held, at any age
+        assert {key: counted(inside[key]) for key in since} == expected
+    assert last[op] == floor_to(began + HOUR, HOUR)
+    assert (last[gone] is None) == has_start
+    assert await store.sli_held_from(resolution, now=now) == (first if has_start else None)
+
+
 async def test_span_retention_horizon_is_where_spans_start(store):
     """Raw spans start where raw retention cuts, as of the caller's now: none from before it is found, one
     3 minutes after it is. Before any retention a store deleting nothing says None (ClickHouse's spans are

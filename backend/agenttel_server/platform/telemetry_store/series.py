@@ -565,6 +565,24 @@ class WindowPlan:
         return self.start <= floor_to(when, self.resolution) < self.end
 
 
+def first_counted(
+    resolution: timedelta, *, horizon: datetime | None = None, store_start: datetime | None = None,
+) -> datetime | None:
+    """Where SLI reads at a resolution start counting, None when nothing cuts them: the later of
+
+    - ``horizon``, the oldest time retention still keeps, rounded up: a bucket it cuts through isn't whole.
+    - ``store_start``, when the store began holding telemetry, rounded down: the bucket it falls in is whole,
+      since the store holds all there is of it. A span that ended before that (written later, with its own
+      older time) is counted by no read.
+    """
+    cuts = []
+    if horizon is not None:
+        cuts.append(ceil_to(horizon, resolution))
+    if store_start is not None:
+        cuts.append(floor_to(store_start, resolution))
+    return max(cuts, default=None)
+
+
 def plan_window(
     start: datetime, end: datetime, *, now: datetime | None = None, horizon: datetime | None = None,
     minute_horizon: timedelta = MINUTE_HORIZON, store_start: datetime | None = None,
@@ -577,8 +595,8 @@ def plan_window(
     of the same now. A whole minute (or hour) after it is held; one it cuts through isn't.
     A retention pass after the caller read its now cuts a moment later than that, so on a store
     whose horizon is now less its retention, the first whole minute can be short what it took.
-    ``store_start``: when the store began holding telemetry; nothing exists before it, so
-    the bucket it falls in is complete.
+    ``store_start``: when the store began holding telemetry; the bucket it falls in is
+    complete, and none before it counts (``first_counted``, where a series is cut too).
     """
     start, end = to_utc(start), to_utc(end)
     if end <= start:
@@ -586,11 +604,9 @@ def plan_window(
     now = present(now)
     resolution = resolution_for(start, now, minute_horizon)
     covered = floor_to(start, resolution)
-    if horizon is not None:
-        # The first whole minute (or hour) the store still holds completely.
-        covered = max(covered, ceil_to(horizon, resolution))
-    if store_start is not None:
-        covered = max(covered, floor_to(store_start, resolution))
+    cut = first_counted(resolution, horizon=horizon, store_start=store_start)
+    if cut is not None:
+        covered = max(covered, cut)
     return WindowPlan(start=min(covered, end), end=end, resolution=resolution)
 
 

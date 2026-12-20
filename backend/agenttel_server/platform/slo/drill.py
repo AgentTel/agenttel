@@ -244,13 +244,18 @@ class OpenCell:
     failed ones can't be counted even so, that number is the rollups' as read.
 
     ``start`` is the cell's own, as the read's cells have it; ``counted_from`` is where it counts from, the
-    selection's start when that's inside the cell."""
+    selection's start or the store's when that's inside the cell."""
 
     start: datetime
     counted_from: datetime
     total: float
     errors: float
     bad: float
+
+
+async def _open_cell(pin: Pin, width: timedelta) -> tuple[datetime, datetime] | None:
+    """``drill.open_cell`` from where the store's counting starts, as the bars' read of it had it."""
+    return open_cell(pin, width, await telemetry_store.sli_held_from(pin.resolution, now=pin.as_of))
 
 
 async def _counted_weight(tenant_id: str, query: SpanQuery, *, now: datetime) -> float | None:
@@ -289,7 +294,7 @@ async def _open_counts(
     nothing bad; and when the bad ones can't be counted, which leaves the cell the rollups', as read, as the
     list's matched is then. A cell its rollups hold nothing in has nothing stored by as_of either: no read.
     """
-    found, bad = open_cell(pin, width), bad_spans(slo)
+    found, bad = await _open_cell(pin, width), bad_spans(slo)
     if found is None or bad is None:
         return None
     start, end = found
@@ -416,7 +421,7 @@ async def slo_bad_requests(
     window = raw_window(pin, traces)
     # In a bucket still filling, the rollups' cell holding as_of holds what ended after it too, until counted.
     width = bars_for(pin, pin.resolution).cell
-    opened = open_cell(pin, width)
+    opened = await _open_cell(pin, width)
     past_as_of = opened is not None
 
     found: list[SpanRecord] = []
