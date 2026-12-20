@@ -480,7 +480,9 @@ async def test_the_doors_answers_carry_cors_headers(strict_client):
         assert answer.headers.get("access-control-allow-origin") == ORIGIN["origin"]
 
 
-async def _call_the_door(headers: list[tuple[bytes, bytes]], chunks: int, chunk: bytes = b"x" * 65536) -> tuple[list[dict], dict]:
+async def _call_the_door(
+    headers: list[tuple[bytes, bytes]], chunks: int, chunk: bytes = b"x" * 65536, path: str = "/no/such/path",
+) -> tuple[list[dict], dict]:
     from agenttel_server.api.odd_input import RefuseOddRequest
 
     read = {"chunks": 0, "reached_app": False}
@@ -499,7 +501,7 @@ async def _call_the_door(headers: list[tuple[bytes, bytes]], chunks: int, chunk:
         await snd({"type": "http.response.start", "status": 200, "headers": []})
         await snd({"type": "http.response.body", "body": b""})
 
-    scope = {"type": "http", "method": "POST", "path": "/no/such/path", "query_string": b"", "headers": headers}
+    scope = {"type": "http", "method": "POST", "path": path, "query_string": b"", "headers": headers}
     await RefuseOddRequest(inner)(scope, receive, send)
     return sent, read
 
@@ -523,6 +525,21 @@ async def test_a_content_length_over_the_limit_is_a_413_without_reading_at_all()
 
     assert sent[0]["status"] == 413
     assert read["chunks"] == 0
+
+
+@pytest.mark.parametrize("path", ["/api/auth/login", "/api/auth/signup", "/api/team/users"])
+async def test_an_account_routes_body_has_a_limit_of_its_own(path):
+    from agenttel_server.api.odd_input import MAX_ACCOUNT_BODY_BYTES
+
+    json_body = (b"content-type", b"application/json")
+    declared, read_declared = await _call_the_door(
+        [json_body, (b"content-length", str(MAX_ACCOUNT_BODY_BYTES + 1).encode())], chunks=1, path=path,
+    )
+    sent, read = await _call_the_door([json_body], chunks=64, chunk=b"x" * 1024, path=path)
+    within, _ = await _call_the_door([json_body], chunks=16, chunk=b"x" * 1024, path=path)
+
+    assert [answer[0]["status"] for answer in (declared, sent, within)] == [413, 413, 200]
+    assert read_declared["chunks"] == 0 and read["chunks"] == 17
 
 
 async def test_a_body_within_the_limit_reaches_the_route():

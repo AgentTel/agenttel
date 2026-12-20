@@ -17,6 +17,7 @@ A user whose role can't do something gets ``ForbiddenRole``: 403 forbidden_role.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 
 from fastapi import Depends, Header, HTTPException, status
@@ -34,6 +35,32 @@ logger = logging.getLogger(__name__)
 security = HTTPBearer(auto_error=False)
 
 DEMO_VIEWER_ID = "demo-viewer"
+
+# Requests this process may have in hand that hash or check a password, the ones whose hash is running included.
+# At four hashes at once on two cores the last of fifty waits about five seconds.
+MAX_PASSWORD_REQUESTS = 50
+PASSWORDS_BUSY = "The server is busy. Try again in a few seconds."
+_password_requests = 0
+
+
+async def password_turn() -> AsyncIterator[None]:
+    """For a route that hashes or checks a password: 503 when MAX_PASSWORD_REQUESTS are in hand already.
+
+    Each takes a quarter of a second or more of CPU and stays in memory while it waits, and anyone can send
+    them, so without an end to the queue a flood of sign-ins fills the memory. It's decided before anyone is
+    looked up, so the answer is the same whether or not the user exists. The body has been read by then:
+    one still arriving doesn't take a place.
+    """
+    global _password_requests
+    if _password_requests >= MAX_PASSWORD_REQUESTS:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=PASSWORDS_BUSY, headers={"Retry-After": "5"},
+        )
+    _password_requests += 1
+    try:
+        yield
+    finally:
+        _password_requests -= 1
 
 
 def demo_viewer() -> UserResponse:

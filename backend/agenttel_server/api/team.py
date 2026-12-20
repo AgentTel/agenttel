@@ -17,6 +17,7 @@ from agenttel_server.auth.dependencies import (
     DEMO_VIEWER_ID,
     caller_is_a_key,
     get_current_user,
+    password_turn,
     require_role,
     security,
 )
@@ -67,7 +68,9 @@ async def list_teammates(user: UserResponse = Depends(get_current_user)) -> dict
     return {"data": data, "error": None}
 
 
-@router.post("/users", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/users", status_code=status.HTTP_201_CREATED, dependencies=[Depends(password_turn, scope="function")],
+)
 async def add_teammate(
     body: TeammateCreate,
     admin: UserResponse = Depends(require_role(Role.ADMIN)),
