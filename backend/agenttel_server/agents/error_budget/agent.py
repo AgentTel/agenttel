@@ -1686,7 +1686,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         if decision == PolicyDecision.RECORD_ONLY:
             return await self.record_only(action, asked=asked)
 
-        if decision == PolicyDecision.DENY:
+        # A rate-limited action is refused as a denied one is: nothing runs and nobody is asked
+        if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
             action.status = "denied"
             action.result = "Action denied by policy"
             # Nobody is asked, so no request keeps the SLO its ask would name: the row names it, from the read an
