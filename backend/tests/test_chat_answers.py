@@ -1081,6 +1081,26 @@ async def test_a_budget_that_cant_hold_keeps_todays_answer(ask, client: AsyncCli
     assert (await _insights(client)).get("warming_up_holds", []) == []
 
 
+@pytest.mark.parametrize(("burn", "after"), [
+    (3.0, "burning at 3× over the last hour."),
+    (0.0, "with none of it spent in the last hour."),
+    (None, "with no requests in the last hour."),
+])
+async def test_a_spent_warming_budget_holds_with_no_alert_firing(ask, client: AsyncClient, all_agents, burn, after):
+    """An outage in the first minutes spent the budget and no alert fires any more: hold, as a spent budget
+    does after the first day, in a freeze's words for its last hour."""
+    slo = await _holding("checkout", 0.0, severity=None, burn=burn)
+    await _holding("search", 0.0, severity=None, operation="GET /q", low_traffic=True)  # too few bad requests
+
+    assert await ask("Is it safe to deploy checkout?") == (
+        f"Hold deploys to checkout. Its budget is down to 0% left (measured over 40 minutes of 30 days), {after}"
+    )
+    assert await ask("Is it safe to deploy search?") == warming_up("search", "in about 24 hours")
+    assert (await _insights(client)).get("warming_up_holds") == [
+        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 0.0},
+    ]
+
+
 async def test_held_services_rank_as_red_by_the_holding_budget_then_name(ask, client: AsyncClient, all_agents):
     """Among several, a held one ranks as red, by its holding SLO's budget left, then by name; with several
     SLOs holding one service, the least budget left, then the fastest burn, then the one made first."""

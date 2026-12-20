@@ -1856,7 +1856,7 @@ export interface ActiveFreeze {
 }
 
 /**
- * A service whose deploys a budget still warming up holds (a critical burn alert fires on it), where that is
+ * A service whose deploys a budget still warming up holds (a critical burn alert fires on it, or it's spent), where that is
  * its answer: not over a freeze on a service with a row, nor over its own red zone. Its row, if it has one,
  * keeps its zone and takes this headline.
  */

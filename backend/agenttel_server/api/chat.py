@@ -14,7 +14,8 @@ from built-in rules, read from what the pages read for the same thing:
                        "Is it safe to deploy?"            naming none, with no key, a line for each service that
                                                           needs care, then one each for those safe, warming up
                                                           and not judged yet. A budget still warming up holds
-                                                          deploys while a critical burn alert fires on it
+                                                          deploys while a critical burn alert fires on it,
+                                                          or once it's spent
       anything else    what the rules answer, and where to add a key; with no telemetry yet, how to send some
 
 With a key set, a model call that failed, or one refused while the killswitch pauses calls after a failure,

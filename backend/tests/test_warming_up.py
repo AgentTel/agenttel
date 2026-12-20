@@ -282,6 +282,28 @@ async def test_the_deploy_tool_keeps_its_answer_for_a_frozen_or_red_held_service
     assert on_frozen.reason == "Deployment freeze started by alice: release train"
 
 
+async def test_the_deploy_tool_blocks_a_spent_warming_budget_with_no_alert(eb_agent_answers):
+    service = await _service(first_seen=_ago(hours=1))
+    await storage.save_slo_budget(_held_budget((await _slo(service)).id, firing_alert=None, burn_rate=None))
+
+    output = await _deploy_tool(service)
+
+    assert (output.can_deploy, output.zone, output.budget_remaining) == (False, None, 0.0)
+    assert output.to_synthesis().evidence == [
+        f"Deploy is blocked for {service} because its budget is down to 0% left (measured over 40 minutes of "
+        "30 days), with no requests in the last hour."
+    ]
+
+
+def test_a_spent_warming_budget_holds_with_no_alert():
+    """New function. Spent, with no alert firing any more; not on too few bad requests, nor with budget left."""
+    from agenttel_server.agents.error_budget.service_budgets import warming_up_holds
+
+    assert set(warming_up_holds([_def("x")], {"x": _held_budget("x", 0.0, firing_alert=None)})) == {"checkout"}
+    assert warming_up_holds([_def("x")], {"x": _held_budget("x", 0.0, firing_alert=None, low_traffic=True)}) == {}
+    assert warming_up_holds([_def("x")], {"x": _held_budget("x", 0.01, firing_alert=None)}) == {}
+
+
 @pytest.mark.parametrize("over", [
     pytest.param({"firing_alert": None, "budget_remaining": 0.4}, id="nothing wrong"),
     pytest.param({"firing_alert": {**CRITICAL, "severity": "high"}, "budget_remaining": 0.4}, id="a high alert"),

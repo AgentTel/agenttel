@@ -490,8 +490,8 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     # (the SLO API's are fractions). Services whose SLOs saw no requests are
     # left out: they have no budget, not a full one. Services still warming up
     # (under 24 h of history) have no zone yet: they're listed apart. One whose
-    # budget still warming up holds its deploys (a critical burn alert firing)
-    # is listed in warming_up_holds too, where that hold is its answer.
+    # budget still warming up holds its deploys (a critical burn alert firing,
+    # or spent) is listed in warming_up_holds too, where that hold is its answer.
     from agenttel_server.agents.error_budget.policy import deploy_headline
     from agenttel_server.agents.error_budget.service_budgets import (
         active_freezes,

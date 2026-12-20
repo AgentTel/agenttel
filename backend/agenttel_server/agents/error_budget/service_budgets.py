@@ -20,9 +20,10 @@ set a zone, a warning or a freeze. So is a low budget spent by too few bad reque
 (SloBudget.drives_zones): one failure isn't a reason to stop deploys.
 
 Burn alerts don't wait for the 24 hours, though, so a budget still warming up holds its service's deploys
-while a critical one fires on it (warming_up_holds). That is the answer to "Can I deploy?" alone, the same
-in Ask Agent, the insights and the check_deploy_safety tool: it sets no zone, and the agent warns of nothing
-and asks for no freeze over it. A freeze, then a red zone of the service's own, still come first.
+while a critical one fires on it, or once it's spent (warming_up_holds). That is the answer to "Can I
+deploy?" alone, the same in Ask Agent, the insights and the check_deploy_safety tool: it sets no zone, and
+the agent warns of nothing and asks for no freeze over it. A freeze, then a red zone of the service's own,
+still come first.
 
 A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
 SLO that held it low is gone, which isn't a recovery (held_freezes).
@@ -231,11 +232,12 @@ class WarmingUpHold:
 
 def holds_deploys(budget: SloBudget) -> bool:
     """Whether a budget still warming up holds its service's deploys: it has data, isn't spent by too few
-    bad requests (``low_traffic``), and a critical burn alert fires on it. One past its first day goes by
-    its zone instead, and one with no data never holds."""
+    bad requests (``low_traffic``), and a critical burn alert fires on it or it's spent, with an alert firing
+    or not: an outage in the first minutes holds deploys until enough good requests follow, as a spent budget
+    does after the first day. One past its first day goes by its zone instead, and one with no data never holds."""
     if not (budget.has_data and budget.warming_up) or budget.low_traffic:
         return False
-    return (budget.firing_alert or {}).get("severity") == "critical"
+    return (budget.firing_alert or {}).get("severity") == "critical" or budget.budget_remaining <= 0
 
 
 def warming_up_holds(
