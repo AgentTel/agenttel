@@ -1,12 +1,12 @@
 """Unit tests for ReactiveEventHandler mixin, circuit breaker, and metrics."""
 
 import asyncio
-import time
 from enum import Enum
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from agenttel_server.agents import reactive
 from agenttel_server.agents.reactive import (
     REACTIVE_EVENT_POLICIES,
     EventReactivity,
@@ -18,6 +18,7 @@ from agenttel_server.agents.reactive import (
 )
 from agenttel_server.models import events as events_module
 from agenttel_server.models.events import AgentEvent, EventType
+from tests.hand_clock import hand_clock
 
 # --- CircuitBreaker ---
 
@@ -47,18 +48,22 @@ class TestReactiveCircuitBreaker:
         cb.record_failure()
         assert cb.is_closed  # Reset after success
 
-    def test_half_open_after_recovery_timeout(self):
-        cb = ReactiveCircuitBreaker(failure_threshold=1, recovery_timeout=0.01)
+    def test_half_open_after_recovery_timeout(self, monkeypatch):
+        clock = hand_clock(monkeypatch, reactive)
+        cb = ReactiveCircuitBreaker(failure_threshold=1, recovery_timeout=60)
         cb.record_failure()
         assert cb.is_open
-        time.sleep(0.02)
+        clock.advance(59)
+        assert cb.is_open
+        clock.advance(1)
         assert cb.is_half_open
         assert cb.should_allow()
 
-    def test_half_open_to_closed_on_success(self):
-        cb = ReactiveCircuitBreaker(failure_threshold=1, recovery_timeout=0.01)
+    def test_half_open_to_closed_on_success(self, monkeypatch):
+        clock = hand_clock(monkeypatch, reactive)
+        cb = ReactiveCircuitBreaker(failure_threshold=1, recovery_timeout=60)
         cb.record_failure()
-        time.sleep(0.02)
+        clock.advance(60)
         assert cb.is_half_open
         cb.record_success()
         assert cb.is_closed
@@ -70,12 +75,13 @@ class TestReactiveCircuitBreaker:
         cb.reset()
         assert cb.is_closed
 
-    def test_state_property(self):
-        cb = ReactiveCircuitBreaker(failure_threshold=1, recovery_timeout=0.01)
+    def test_state_property(self, monkeypatch):
+        clock = hand_clock(monkeypatch, reactive)
+        cb = ReactiveCircuitBreaker(failure_threshold=1, recovery_timeout=60)
         assert cb.state == "CLOSED"
         cb.record_failure()
         assert cb.state == "OPEN"
-        time.sleep(0.02)
+        clock.advance(60)
         assert cb.state == "HALF_OPEN"
 
 

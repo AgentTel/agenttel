@@ -8,6 +8,9 @@ import { api, type AgentInfo, type ApprovalInfo, type SloProposalInfo } from '..
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { Decisions } from '../Decisions'
 
+// A local time, as the API sends it: the dates and clocks on the page then read the same in any time zone
+const at = (month: number, day: number, h: number, m = 0) => new Date(2026, month - 1, day, h, m).toISOString()
+
 const decided = (over: Partial<SloProposalInfo>): SloProposalInfo => ({
   id: 'p',
   agent_id: 'slo-agent',
@@ -75,19 +78,19 @@ describe('Decisions page', () => {
   it('lists decisions newest first in History, one row per card', async () => {
     // Dates read relative to now ("back 31 Oct", not "back tomorrow"): fix today
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-10-27T12:00:00Z'))
+    vi.setSystemTime(new Date(at(10, 27, 12)))
     setup({
       all: [
-        decided({ id: 'a', updated_at: '2026-10-22T16:05:00Z' }),
-        decided({ id: 'b', slo_type: 'latency', proposed_target: 643, statement_short: '99% under 643 ms', status: 'snoozed', updated_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
-        decided({ id: 'c', operation_name: 'GET /never', status: 'rejected', updated_at: '2026-10-23T10:00:00Z' }),
+        decided({ id: 'a', updated_at: at(10, 22, 16, 5) }),
+        decided({ id: 'b', slo_type: 'latency', proposed_target: 643, statement_short: '99% under 643 ms', status: 'snoozed', updated_at: at(10, 24, 9, 12), snoozed_until: at(10, 31, 9, 12) }),
+        decided({ id: 'c', operation_name: 'GET /never', status: 'rejected', updated_at: at(10, 23, 10) }),
         decided({ id: 'd', status: 'pending', operation_name: 'GET /cart' }),
       ],
       approvals: [
         {
           id: 'ap', agent_id: 'error-budget-agent', action_type: 'freeze_deploys', description: 'Freeze deploys to checkout',
-          reasoning: '', risk_level: 'high', status: 'approved', approver_role: 'operator', created_at: '2026-10-26T14:02:00Z',
-          resolved_at: '2026-10-26T14:21:00Z', resolved_by: 'admin', execution_status: 'executed',
+          reasoning: '', risk_level: 'high', status: 'approved', approver_role: 'operator', created_at: at(10, 26, 14, 2),
+          resolved_at: at(10, 26, 14, 21), resolved_by: 'admin', execution_status: 'executed',
         },
       ],
     })
@@ -111,20 +114,19 @@ describe('Decisions page', () => {
 
   it('says who decided each, and when, from decided_at', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-10-30T12:00:00Z'))
+    vi.setSystemTime(new Date(at(10, 30, 12)))
     const calls = setup({
       all: [
-        decided({ id: 'a', decided_by: 'sam', decided_at: '2026-10-30T09:15:00Z', updated_at: '2026-10-30T09:15:00Z', slo_id: 'slo-1' }),
+        decided({ id: 'a', decided_by: 'sam', decided_at: at(10, 30, 9, 15), updated_at: at(10, 30, 9, 15), slo_id: 'slo-1' }),
         // Re-checked since it was decided: updated_at moved, decided_at didn't
-        decided({ id: 'c', operation_name: 'GET /never', status: 'rejected', decided_by: 'admin', decided_at: '2026-10-23T10:00:00Z', updated_at: '2026-10-29T10:00:00Z' }),
+        decided({ id: 'c', operation_name: 'GET /never', status: 'rejected', decided_by: 'admin', decided_at: at(10, 23, 10), updated_at: at(10, 29, 10) }),
       ],
     })
     renderPage('/decisions?tab=history')
     const rows = within(await screen.findByRole('list', { name: 'Decision history' })).getAllByRole('listitem')
-    // Clock times are local: match the shape, not the zone
-    expect(rows[0]).toHaveTextContent(/by sam · 2 h ago · \d\d:\d\d/)
+    expect(rows[0]).toHaveTextContent('by sam · 2 h ago · 09:15')
     // decided_at, not the later updated_at
-    expect(rows[1]).toHaveTextContent(/by admin · 23 Oct · \d\d:\d\d/)
+    expect(rows[1]).toHaveTextContent('by admin · 23 Oct · 10:00')
     expect(calls.list).toHaveBeenCalledWith('all', 200, 'decided_at')
   })
 

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render } from '@testing-library/react'
 import { BrowserRouter, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { useTimeRange } from '@/contexts/TimeRangeContext'
-import { SlowBackRouter } from '@/test/slowBackRouter'
+import { SlowBackRouter, landed, nothingToLand } from '@/test/slowBackRouter'
 import { useDrillState, type DrillState } from '../useDrillState'
 
 // The panel lives in the URL: opening adds a history entry, so Back closes it, and a link opens it
@@ -47,13 +47,13 @@ function pages(seen: Seen) {
 }
 
 /**
- * The page at `url`; `before` is the entry before it, and `landsIn` how long Back and Forward take to land, as in a
- * browser. `setRange` is the top bar's time control, as it writes a range.
+ * The page at `url`; `before` is the entry before it, and with `slow` Back and Forward land when the test says so, not
+ * inside the call. `setRange` is the top bar's time control, as it writes a range.
  */
-function setup(url = '/slos/slo-1?from=now-24h', { before, landsIn }: { before?: string; landsIn?: number } = {}) {
+function setup(url = '/slos/slo-1?from=now-24h', { before, slow }: { before?: string; slow?: boolean } = {}) {
   const seen = {} as Seen
   render(
-    <SlowBackRouter initialEntries={before ? [before, url] : [url]} initialIndex={before ? 1 : 0} landsIn={landsIn}>
+    <SlowBackRouter initialEntries={before ? [before, url] : [url]} initialIndex={before ? 1 : 0} slow={slow}>
       {pages(seen)}
     </SlowBackRouter>,
   )
@@ -115,8 +115,7 @@ describe('useDrillState', () => {
   })
 
   it('closing shuts the panel at once, though Back lands a moment later; closing again goes back no second entry', async () => {
-    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', slow: true })
     act(() => seen.state.show('errors', at(1), at(2)))
     act(() => seen.state.close())
     expect(seen.state.drill).toBeNull()
@@ -135,8 +134,7 @@ describe('useDrillState', () => {
   })
 
   it('a move on its way as the panel closes goes with it: shut on the move too, Back lands one entry back, and Forward opens it there', async () => {
-    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', slow: true })
     act(() => seen.state.show('errors', at(1), at(2)))
     // Later, then the chat (or Esc) before the router has drawn the move, which it does before Back lands
     act(() => {
@@ -171,15 +169,14 @@ describe('useDrillState', () => {
 
   it('Zoom page to this on its way as the panel closes: the page zooms, no entry is gone back, and Back opens the panel again', async () => {
     vi.useFakeTimers({ now: at(20), toFake: ['Date'] })
-    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', slow: true })
     act(() => seen.state.show('errors', at(0), at(3)))
     act(() => {
       seen.state.zoom(at(0), at(3))
       seen.state.close()
     })
     expect(seen.state.drill).toBeNull()
-    await landed()
+    await nothingToLand()
     expect(seen.state.drill).toBeNull()
     expect(search().get('from')).toBe('2026-11-12T14:15:00Z')
     expect(search().get('drill')).toBeNull()
@@ -191,8 +188,7 @@ describe('useDrillState', () => {
   })
 
   it('the top bar’s range on its way as the panel closes: shut on it, taken out of it in place, no entry gone back; Back goes to the panel on the range before', async () => {
-    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', slow: true })
     act(() => seen.state.show('errors', at(1), at(2)))
     // A new entry, drill= kept, then Esc (or the chat) before the router has drawn it
     act(() => {
@@ -203,7 +199,7 @@ describe('useDrillState', () => {
     expect(search().toString()).toBe('from=now-6h&to=now')
     expect(seen.action).toBe('REPLACE')
     act(() => seen.state.close())
-    await landed()
+    await nothingToLand()
     expect(seen.pathname).toBe('/slos/slo-1')
     expect(search().toString()).toBe('from=now-6h&to=now')
     expect(seen.state.drill).toBeNull()
@@ -223,15 +219,14 @@ describe('useDrillState', () => {
 
   it('a panel a link opened, the top bar’s range on its way as it closes: the range kept without the panel, and Back goes to the link', async () => {
     const link = '/slos/slo-1?from=now-24h&drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z'
-    const { seen, search } = setup(link, { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup(link, { before: '/slos', slow: true })
     act(() => {
       seen.setRange('now-6h', 'now')
       seen.state.close()
     })
     expect(seen.state.drill).toBeNull()
     expect(search().toString()).toBe('from=now-6h&to=now')
-    await landed()
+    await nothingToLand()
     expect(search().toString()).toBe('from=now-6h&to=now')
     expect(seen.state.drill).toBeNull()
     act(() => seen.back())
@@ -244,8 +239,7 @@ describe('useDrillState', () => {
   })
 
   it('the top bar’s range as the panel’s close is on its way, Back not landed: the range waits for it and goes on the entry it lands on, so the panel never comes back; Back then goes to the page on the range before', async () => {
-    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', slow: true })
     act(() => seen.state.show('errors', at(1), at(2)))
     // Esc (or the chat), then a range before Back lands
     act(() => {
@@ -271,8 +265,7 @@ describe('useDrillState', () => {
 
   it('a panel a link opened, the top bar’s range as its close is still to be drawn: the range goes on the entry without the panel, which never comes back; Back goes to the link without it', async () => {
     const link = '/slos/slo-1?from=now-24h&drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z'
-    const { seen, search } = setup(link, { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup(link, { before: '/slos', slow: true })
     act(() => {
       seen.state.close()
       seen.setRange('now-6h', 'now')
@@ -280,7 +273,7 @@ describe('useDrillState', () => {
     expect(seen.state.drill).toBeNull()
     expect(search().toString()).toBe('from=now-6h&to=now')
     expect(seen.action).toBe('PUSH')
-    await landed()
+    await nothingToLand()
     expect(search().toString()).toBe('from=now-6h&to=now')
     expect(seen.state.drill).toBeNull()
     act(() => seen.back())
@@ -293,8 +286,7 @@ describe('useDrillState', () => {
   })
 
   it('the top bar’s range on its way as the panel moves (Later): the move lands on the range’s entry, the range kept; closing then takes the panel out of it in place, and Back goes to the panel where it opened', async () => {
-    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', landsIn: 100 })
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    const { seen, search } = setup('/slos/slo-1?from=now-24h', { before: '/slos', slow: true })
     act(() => seen.state.show('errors', at(1), at(2)))
     act(() => {
       seen.setRange('now-6h', 'now')
@@ -308,7 +300,7 @@ describe('useDrillState', () => {
     expect(seen.state.drill).toBeNull()
     expect(search().toString()).toBe('from=now-6h&to=now')
     expect(seen.action).toBe('REPLACE')
-    await landed()
+    await nothingToLand()
     expect(search().toString()).toBe('from=now-6h&to=now')
     expect(seen.state.drill).toBeNull()
     act(() => seen.back())

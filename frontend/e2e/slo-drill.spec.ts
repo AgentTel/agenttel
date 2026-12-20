@@ -326,6 +326,9 @@ test.describe('the panel heading’s focus ring', () => {
       await page.keyboard.press('Enter')
       const heading = page.getByRole('heading', { level: 2, name: /\d\d:\d\d/ })
       await expect(heading).toBeFocused()
+      // As it stays: for a few frames after focus lands, the width can still be on its way from the browser's 3 px,
+      // since the app's rule for reduced motion makes every transition short, not none
+      await expect(heading).toHaveCSS('outline-width', '2px')
 
       // The ring's box: the heading's, out by the outline's offset and width
       const at = await heading.evaluate(h => {

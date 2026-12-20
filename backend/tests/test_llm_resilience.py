@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +16,8 @@ from agenttel_server.llm.resilience import (
     ResilientLLMProvider,
 )
 from agenttel_server.llm.validation import LLMResponseValidator
+from agenttel_server.platform.llm import resilience
+from tests.hand_clock import hand_clock, recorded_sleeps
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -52,14 +53,15 @@ def _mock_provider(
 
 
 def _fast_config(**overrides) -> ResilienceConfig:
-    """ResilienceConfig with tiny delays for fast tests."""
+    """ResilienceConfig with tiny delays for fast tests. An open breaker stays open for a minute, longer than any
+    pause in a test: one that waits for it to half-open moves the clock (hand_clock)."""
     defaults = dict(
         max_retries=3,
         base_delay=0.001,
         max_delay=0.01,
         timeout_seconds=5.0,
         circuit_breaker_threshold=3,
-        circuit_breaker_reset_seconds=0.05,
+        circuit_breaker_reset_seconds=60.0,
     )
     defaults.update(overrides)
     return ResilienceConfig(**defaults)
@@ -96,33 +98,39 @@ class TestCircuitBreaker:
         with pytest.raises(CircuitBreakerOpenError):
             cb.before_call()
 
-    def test_open_transitions_to_half_open_after_timeout(self):
-        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=0.01)
+    def test_open_transitions_to_half_open_after_timeout(self, monkeypatch):
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
         cb.on_failure()
         assert cb.state is CircuitState.OPEN
-        time.sleep(0.02)
+        clock.advance(29)
+        assert cb.state is CircuitState.OPEN
+        clock.advance(1)
         assert cb.state is CircuitState.HALF_OPEN
 
-    def test_half_open_allows_one_call(self):
-        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=0.01)
+    def test_half_open_allows_one_call(self, monkeypatch):
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
         cb.on_failure()
-        time.sleep(0.02)
+        clock.advance(30)
         # Should NOT raise
         cb.before_call()
 
-    def test_half_open_success_closes(self):
-        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=0.01)
+    def test_half_open_success_closes(self, monkeypatch):
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
         cb.on_failure()
-        time.sleep(0.02)
+        clock.advance(30)
         assert cb.state is CircuitState.HALF_OPEN
         cb.on_success()
         assert cb.state is CircuitState.CLOSED
         assert cb.consecutive_failures == 0
 
-    def test_half_open_failure_reopens(self):
-        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=0.01)
+    def test_half_open_failure_reopens(self, monkeypatch):
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
         cb.on_failure()
-        time.sleep(0.02)
+        clock.advance(30)
         assert cb.state is CircuitState.HALF_OPEN
         cb.on_failure()
         assert cb.state is CircuitState.OPEN
@@ -179,28 +187,17 @@ class TestResilientLLMProviderComplete:
         assert provider.complete.await_count == 3  # max_retries=3
 
     @pytest.mark.asyncio
-    async def test_exponential_backoff_timing(self):
-        """Verify that delays increase between retries."""
-        call_times: list[float] = []
-        call_count = 0
-
-        async def _track_time(*args, **kwargs):
-            nonlocal call_count
-            call_times.append(time.monotonic())
-            call_count += 1
-            if call_count < 3:
-                raise RuntimeError("transient")
-            return _make_response()
-
-        provider = _mock_provider(side_effect=_track_time)
-        config = _fast_config(base_delay=0.02, max_delay=1.0)
+    async def test_exponential_backoff_timing(self, monkeypatch):
+        """The wait before each retry doubles, plus up to half of it again."""
+        delays = recorded_sleeps(monkeypatch, resilience)
+        provider = _mock_provider(side_effect=[RuntimeError("transient"), RuntimeError("transient"), _make_response()])
+        config = _fast_config(base_delay=1.0, max_delay=10.0)
         resilient = ResilientLLMProvider(provider, config=config)
         await resilient.complete("sys", "msg")
 
-        # Second gap should be >= first gap (exponential)
-        gap1 = call_times[1] - call_times[0]
-        gap2 = call_times[2] - call_times[1]
-        assert gap2 >= gap1 * 0.8  # allow for jitter variance
+        assert len(delays) == 2
+        assert 1.0 <= delays[0] <= 1.5
+        assert 2.0 <= delays[1] <= 3.0
 
     @pytest.mark.asyncio
     async def test_timeout_enforcement(self):
@@ -241,9 +238,10 @@ class TestResilientLLMProviderComplete:
             await resilient.complete("sys", "hello again")
 
     @pytest.mark.asyncio
-    async def test_circuit_breaker_half_open_closes_on_success(self):
+    async def test_circuit_breaker_half_open_closes_on_success(self, monkeypatch):
         from agenttel_server.platform.llm.killswitch import get_killswitch
 
+        clock = hand_clock(monkeypatch, resilience)
         call_count = 0
 
         async def _fail_then_succeed(*args, **kwargs):
@@ -256,7 +254,7 @@ class TestResilientLLMProviderComplete:
         provider = _mock_provider(side_effect=_fail_then_succeed)
         config = _fast_config(
             circuit_breaker_threshold=2,
-            circuit_breaker_reset_seconds=0.02,
+            circuit_breaker_reset_seconds=30,
             max_retries=2,
         )
         resilient = ResilientLLMProvider(provider, config=config)
@@ -270,7 +268,7 @@ class TestResilientLLMProviderComplete:
         get_killswitch().reset()
 
         # Wait for half-open
-        await asyncio.sleep(0.03)
+        clock.advance(30)
         assert resilient.circuit_breaker.state is CircuitState.HALF_OPEN
 
         # Next call succeeds -> closes
