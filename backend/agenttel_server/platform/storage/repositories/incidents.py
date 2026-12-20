@@ -45,8 +45,8 @@ class IncidentRepository:
         self, db: Any, tenant_id: str, incident: Incident
     ) -> None:
         if hasattr(db, 'transaction'):
-            async with db.transaction():
-                await self._do_save_incident(db, tenant_id, incident)
+            async with db.transaction() as tx:
+                await self._do_save_incident(tx, tenant_id, incident)
         else:
             await self._do_save_incident(db, tenant_id, incident)
             await db.commit()
