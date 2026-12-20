@@ -3481,6 +3481,40 @@ async def test_every_sli_reader_counts_only_what_the_operation_served(measured_o
     assert history and all(row["error_rate"] == 0.0 for row in history)
 
 
+async def test_the_running_hours_budget_is_the_budget_now_on_every_store(measured_on):
+    """At half past, 50 failures 10 minutes into a 7-day window still count, and leave it before the
+    hour is over: the running hour's point reads GET /budget's figure, a correction over part of the
+    hour taken out, where the old code read the window ending at the end of the hour, without them."""
+    tenant, service = get_tenant_id(), f"svc-{uuid.uuid4().hex[:8]}"
+    now = floor_to(datetime.now(timezone.utc) - timedelta(minutes=30), HOUR) + timedelta(minutes=30)
+    running, finished = floor_to(now, HOUR), floor_to(now, HOUR) - 5 * HOUR
+    await measured_on.write_spans(tenant, [
+        _span(service, OP, now - timedelta(days=3), weight=100_000.0),
+        _span(service, OP, now - timedelta(days=7) + timedelta(minutes=10), weight=50.0, error=True),
+        _span(service, OP, finished + timedelta(minutes=10), weight=1000.0),
+        *[_span(service, OP, running + timedelta(minutes=1 + 5 * step), weight=100.0) for step in range(6)],
+        _span(service, OP, running + timedelta(minutes=15), weight=20.0, error=True),
+    ])
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name=OP,
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=7,
+    )
+    await storage.save_slo(slo)
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=running + timedelta(minutes=10), end=running + timedelta(minutes=20),
+        reason="load test",
+    ))
+    measured = (await measure_slos(tenant, [slo], now))[slo.id].budget
+    assert (measured.total, measured.bad) == (101_450.0, 50.0)  # the corrected 220 out, the failures in
+
+    budgets = (await budget_series(tenant, [slo], now))[slo.id]
+
+    # The finished hour as before (50 of 101,050), the quiet hour after it left out.
+    assert {p["timestamp"]: p["budget_remaining"] for p in budgets} == {
+        finished.isoformat(): 0.5052, running.isoformat(): measured.budget_remaining,
+    }
+
+
 async def test_a_latency_slo_counts_only_what_the_operation_served(measured_on):
     """100 served fast, 20 calls out slow: nothing over the threshold, where the old code read 20 of 120."""
     tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"

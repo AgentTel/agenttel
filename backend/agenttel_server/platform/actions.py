@@ -4,6 +4,8 @@
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
                      ├─ the policy can't be read ──► PolicyUnreadableError: the tool call fails, nobody asked
                      ├─ record-only ──► one audit row, outcome skipped; nothing runs, nobody asked
+                     ├─ deny or rate-limited ──► one audit row, denied; nothing runs, nobody asked;
+                     │                           ActionRefusedError: the tool call fails, "Denied by policy"
                      └─ otherwise ──► ApprovalRequest holding the action (platform/approval.py)
                                         ├─ approved (Approvals page or approve_and_execute)
                                         │    ──► the agent's executor ──► run_action ──► handler
@@ -58,6 +60,19 @@ class PolicyUnreadableError(ToolFailedError):
 
     def __init__(self, agent_id: str) -> None:
         super().__init__(f"The policy of {agent_id} couldn't be read, so nothing was done and nobody was asked")
+
+
+# What a tool call the policy refused answers, and what its row reads (platform/audit_facts.py).
+REFUSED_BY_POLICY = "Denied by policy"
+
+
+class ActionRefusedError(ToolFailedError):
+    """The policy refused the action, denied or rate-limited: nothing ran and nobody was asked, whoever asked for it.
+    The tool call fails with these words, so no caller can read the refusal as waiting for approval, which a tool's
+    ``executed: False`` with no proposal would mean."""
+
+    def __init__(self) -> None:
+        super().__init__(REFUSED_BY_POLICY)
 
 
 class ActionProposal(BaseModel):
@@ -159,7 +174,9 @@ async def execute_or_propose(
       record-only: one audit row (outcome skipped), no handler, no approval request
     - executed=False, proposal={ActionProposal} for approval-required actions
 
-    Raises PolicyUnreadableError when the agent's policy can't be read.
+    Raises PolicyUnreadableError when the agent's policy can't be read, and ActionRefusedError when the policy
+    denies or rate-limits the action: one audit row (status denied), no handler, no approval request. A policy
+    engine that raises still asks for approval, or only records under record-only.
     """
     from agenttel_server.models.agent import AgentPolicy
     from agenttel_server.platform.policy import (
@@ -205,6 +222,11 @@ async def execute_or_propose(
             else AgentPolicy.REQUIRE_APPROVAL.value
         )
 
+    if decision in (PolicyDecision.DENY.value, PolicyDecision.RATE_LIMITED.value):
+        await _refused_row(
+            action_type, agent_id, params, description, service, person=context.person or None, asked=asked,
+        )
+        raise ActionRefusedError
     if decision == PolicyDecision.RECORD_ONLY.value:
         await record_action_only(
             action_id, action_type, agent_id, params, description, service, person=context.person or None,
@@ -308,9 +330,43 @@ async def record_action_only(
     or ``asked``, the read the agent made before policy, as a lift through the Error Budget agent's tool names
     the SLO of the freeze on its service."""
     from agenttel_server.models.agent import RECORDED_ONLY_STATUS
+    from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
+
+    await _unasked_row(
+        action_type, agent_id, params, description, service, RECORDED_ONLY_STATUS,
+        {"action_id": action_id, "result": RECORDED_ONLY_RESULT}, person=person, asked=asked,
+    )
+
+
+async def _refused_row(
+    action_type: str, agent_id: str, params: dict, description: str, service: str,
+    *,
+    person: str | None,
+    asked: AskedAbout | None,
+) -> None:
+    """The one audit row of an action the policy refused, denied or rate-limited: status denied, which reads
+    "Tried to …", "Denied by policy", with no output, as the agents' own refusals have none. A row that can't be
+    written is logged, and the refusal stands."""
+    try:
+        await _unasked_row(
+            action_type, agent_id, params, description, service, "denied", {}, person=person, asked=asked,
+        )
+    except Exception:
+        logger.warning("Couldn't write the row of %s that %s's policy refused", action_type, agent_id, exc_info=True)
+
+
+async def _unasked_row(
+    action_type: str, agent_id: str, params: dict, description: str, service: str, status: str,
+    output_data: dict[str, object],
+    *,
+    person: str | None,
+    asked: AskedAbout | None,
+) -> None:
+    """The one row of an action nobody is asked about, only recorded or refused by policy, with the params a real
+    run records. Nobody is asked, so no request keeps the SLO its ask would name: the row names it (record_action_only
+    says how it's read)."""
     from agenttel_server.platform.approval import asked_about
     from agenttel_server.platform.audit import audit_logger
-    from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
 
     if asked is None:
         asked = await asked_about(agent_id, action_type, params)
@@ -319,8 +375,8 @@ async def record_action_only(
         action_type=action_type,
         description=description,
         input_data={**params, **({"slo_id": asked.slo_id} if asked.slo_id else {})},
-        output_data={"action_id": action_id, "result": RECORDED_ONLY_RESULT},
-        status=RECORDED_ONLY_STATUS,
+        output_data=output_data,
+        status=status,
         person=person,
         service=service or None,
     )

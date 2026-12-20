@@ -724,6 +724,72 @@ async def test_record_only_through_the_action_gate_runs_nothing(spies, agent_id,
 
 
 # ---------------------------------------------------------------------------
+# Refused by policy: denied or rate-limited, nothing runs and nobody is asked
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("agent_id", "tool_name"), list(GATE_TOOLS))
+async def test_every_write_tool_its_policy_denies_fails_and_changes_nothing(spies, monkeypatch, agent_id, tool_name):
+    """Under a policy that would ask a person, a DENY for the tool's action type refuses it: call_tool answers
+    "Denied by policy", nothing runs, nobody is asked, nothing changes, and its one row says it was denied."""
+    from agenttel_server.agents.capabilities import capability_registry
+    from agenttel_server.platform.policy import PolicyDecision, policy_engine
+
+    await storage.save_agent_settings(get_tenant_id(), agent_id, AgentConfig(policy="require-approval"), "sweep")
+    action_type = _tool_action_type(agent_id, tool_name)
+    monkeypatch.setitem(policy_engine._overrides, action_type, PolicyDecision.DENY)
+    frozen = await _frozen_for(agent_id, tool_name)
+    slos = await storage.list_slos()
+    tools_before = capability_registry.get_tools(agent_id=agent_id)
+    capability_registry.register_tools(agent_id, _TOOLS[agent_id]())
+    try:
+        result = await capability_registry.call_tool(
+            agent_id, tool_name, GATE_TOOLS[(agent_id, tool_name)], ToolCallContext(tenant_id=get_tenant_id()),
+        )
+    finally:
+        capability_registry.register_tools(agent_id, tools_before)
+
+    assert (result.success, result.error and result.error.message) == (False, "Denied by policy")
+    _nothing_went_out(spies)
+    assert await approval_workflow.list_all() == []
+    assert (await storage.list_active_deploy_freezes(), await storage.list_slos()) == (frozen, slos)
+    [entry] = await audit_logger.list_entries(agent_id=agent_id)
+    assert (entry.action_type, entry.status, entry.outcome_detail) == (action_type, "denied", "Denied by policy")
+
+
+def _rate_limit_full(agent_id: str, monkeypatch) -> None:
+    """The policy engine singleton's sliding-window limit is full for ``agent_id``; put back after the test."""
+    from agenttel_server.platform.policy import policy_engine
+
+    monkeypatch.setattr(policy_engine, "_sliding_rate_limiter", policy_engine._sliding_rate_limiter)
+    policy_engine.set_rate_limit(1, 3600)
+    policy_engine._sliding_rate_limiter.record(agent_id)
+
+
+@pytest.mark.parametrize(("agent_id", "action_type"), _cases(only_recorded=True) + _cases(only_recorded=False))
+async def test_an_agents_rate_limited_action_is_denied_like_a_denied_one(spies, monkeypatch, agent_id, action_type):
+    """Each core agent's act() treats a rate-limited action as a denied one: nothing runs, nobody is asked, nothing
+    goes out, the action comes back denied, and it leaves one row, denied."""
+    make, table = AGENTS[agent_id]
+    agent = make()
+    agent.config = AgentConfig(policy="auto-approve")
+    _spy_execute(agent, spies, monkeypatch)
+    action = AgentAction(id=f"a-{action_type}", agent_id=agent_id, action_type=action_type,
+                         description=f"Sweep {action_type}", params=table[action_type], tenant_id=get_tenant_id())
+    frozen = await _frozen_for(agent_id, action_type) if action_type == "override_deployment_freeze" else []
+    _rate_limit_full(agent_id, monkeypatch)
+
+    result = await agent.act(action)
+
+    assert result.status == "denied"
+    _nothing_went_out(spies)
+    assert await approval_workflow.list_all() == []
+    assert await storage.list_active_deploy_freezes() == frozen
+    entries = await audit_logger.list_entries(agent_id=agent_id)
+    assert [(e.action_type, e.status, e.outcome_detail) for e in entries] == [(action_type, "denied", "Denied by policy")]
+
+
+# ---------------------------------------------------------------------------
 # Controls: under a policy that acts, the same actions are seen by the same spies
 # ---------------------------------------------------------------------------
 

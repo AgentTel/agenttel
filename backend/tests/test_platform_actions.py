@@ -75,6 +75,61 @@ async def test_governed_action_becomes_a_proposal_named_after_its_agent(gate):
     assert kwargs["reasoning"] == "error-budget-agent proposes: Freeze deploys"
 
 
+@pytest.mark.parametrize(("decision", "ran", "asked", "rows"), [
+    ("auto-approve", 1, 0, 1),
+    ("require-approval", 0, 1, 0),
+    ("record-only", 0, 0, 1),
+    ("deny", 0, 0, 1),
+    ("rate-limited", 0, 0, 1),
+])
+async def test_each_decision_runs_asks_and_records_what_it_says(gate, decision, ran, asked, rows):
+    """Of the five decisions, only auto-approve runs the handler and only require-approval asks a person. A denied
+    or rate-limited action is refused whoever asked for it: no handler, no request, one row, and the tool call fails
+    with "Denied by policy", so no caller reads it as waiting for approval."""
+    from agenttel_server.models.capabilities import ToolFailedError
+
+    calls: list = []
+    actions.register_action_handler("do_thing", _recording_handler(calls))
+    _decide(gate, decision)
+
+    try:
+        out = await actions.execute_or_propose(
+            "do_thing", "slo-agent", {"x": 1}, "Do the thing", "low", _ctx(), service="svc",
+        )
+    except ToolFailedError as refused:
+        out = str(refused)
+
+    counts = (len(calls), gate.workflow.create_request.await_count, gate.audit.log_action.await_count)
+    assert counts == (ran, asked, rows)
+    if decision in ("deny", "rate-limited"):
+        assert out == "Denied by policy"
+        [row] = gate.audit.log_action.await_args_list
+        assert {k: row.kwargs[k] for k in ("action_type", "description", "input_data", "output_data", "status")} == {
+            "action_type": "do_thing", "description": "Do the thing", "input_data": {"x": 1}, "output_data": {},
+            "status": "denied",
+        }
+    else:
+        assert isinstance(out, dict)
+
+
+@pytest.mark.parametrize("decision", ["deny", "rate-limited"])
+async def test_a_refusal_whose_row_cant_be_written_still_refuses(gate, decision, caplog):
+    """The row is logged as lost, and the action is still refused: nothing runs and nobody is asked."""
+    from agenttel_server.models.capabilities import ToolFailedError
+
+    calls: list = []
+    actions.register_action_handler("do_thing", _recording_handler(calls))
+    _decide(gate, decision)
+    gate.audit.log_action.side_effect = RuntimeError("db blip")
+
+    with pytest.raises(ToolFailedError, match="^Denied by policy$"):
+        await actions.execute_or_propose("do_thing", "slo-agent", {}, "Do the thing", "low", _ctx())
+
+    assert calls == []
+    gate.workflow.create_request.assert_not_awaited()
+    assert "Couldn't write the row of do_thing that slo-agent's policy refused" in caplog.text
+
+
 async def test_unknown_action_type_fails_cleanly(gate):
     _decide(gate, "auto-approve")
     out = await actions.execute_or_propose("no_such_action", "slo-agent", {}, "d", "low", _ctx())
