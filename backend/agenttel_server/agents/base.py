@@ -295,13 +295,17 @@ class BaseAgent(ABC):
         """Stamp a decided action's cadence (``key`` from cadence_key): the time, or ``value``.
         The action keeps the key: one that failed, or a "would have" whose row can't be written,
         gives it back (take_back_stamps), so that the stamp doesn't hold back what never happened."""
+        action.stamps.append(key)  # first: one whose save fails is in this process all the same, to be given back
         await self.memory.set(key, value if value is not None else datetime.now(timezone.utc).isoformat())  # type: ignore[attr-defined]
-        action.stamps.append(key)
 
     async def take_back_stamps(self, action: AgentAction) -> None:
-        """The stamps of a decided action that failed or has no row (see stamp_decided)."""
+        """The stamps of a decided action that failed or has no row (see stamp_decided). One whose save
+        fails is given back in this process, and stops none of the others."""
         for key in action.stamps:
-            await self.memory.set(key, None)  # type: ignore[attr-defined]
+            try:
+                await self.memory.set(key, None)  # type: ignore[attr-defined]
+            except Exception as exc:
+                logger.warning("Agent %s couldn't save that '%s' gave a stamp back: %s", self.id, action.action_type, type(exc).__name__)
 
     async def act_for_person(self, action: AgentAction) -> AgentAction:
         """Hand a person's request to the agent (e.g. asking to override a freeze).
@@ -614,6 +618,9 @@ class BaseAgent(ABC):
 
             try:
                 if result.status == RECORDED_ONLY_STATUS:  # act() recorded it only: nothing happened
+                    await self.action_handled(result)
+                    continue
+                if result.finishes:  # the earlier one was returned, announced and learnt from
                     await self.action_handled(result)
                     continue
                 self._append_action(result)

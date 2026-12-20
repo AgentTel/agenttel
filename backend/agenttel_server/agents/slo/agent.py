@@ -16,6 +16,7 @@ from agenttel_server.agents.parallel import gather_operation_metrics
 from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import SloDecideResponse, SloReasonResponse
 from agenttel_server.agents.schemas import SloProposal as SloProposalSchema
+from agenttel_server.agents.slo.alert_delivery import fired_stamp, owed_again, raised_within
 from agenttel_server.agents.slo.baselines import (
     analyze_baseline_shifts,
     compute_percentile_baselines,
@@ -121,8 +122,14 @@ from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliS
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.benchmarks import PROPOSAL_MIN_NORMAL_HOURS
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.notifications import (
+    IN_APP,
+    goes_to_channels,
+    inbox_severity,
+    notification_service,
+)
 from agenttel_server.platform.service_summary import record_service_statuses
-from agenttel_server.platform.slo.measure import ALERT_WINDOWS, measure_slos
+from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import (
     ROOMY_BUDGET_LEFT,
     availability_note,
@@ -170,8 +177,6 @@ logger = logging.getLogger(__name__)
 
 # How long budgets wait through a telemetry store outage before they read as stale.
 STORE_OUTAGE_GRACE = timedelta(minutes=5)
-# The alert table's severities, most severe first (two rows can share one).
-_SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
@@ -1870,24 +1875,24 @@ class SloAgent(BaseAgent):
         if len(kept) != len(alerts):
             await self.memory.set("active_alerts", kept)
 
-    def _alert_held_back(self, slo_id: str, alert: dict) -> bool:
-        """Whether this SLO's alert of the same or a higher severity fired within the alert's
-        own long window. A higher severity is never held back by a lower one. What's held back
-        is still in the SLO's firing rows and status word, but sends nothing: a slow burn of its
-        own right after a page raises no ticket for up to its row's long window."""
-        severity = alert["severity"]
-        at_or_above = _SEVERITIES[: _SEVERITIES.index(severity) + 1] if severity in _SEVERITIES else [severity]
-        for fired in at_or_above:
-            last_fired = self.cadence_stamp(f"alert_fired_{slo_id}_{fired}")
-            if not last_fired:
-                continue
-            try:
-                last_time = datetime.fromisoformat(str(last_fired))
-                if (datetime.now(timezone.utc) - last_time).total_seconds() < alert["long_window_hours"] * 3600:
-                    return True
-            except (ValueError, TypeError):
-                pass
-        return False
+    def _alert_held_back(self, slo_id: str, alert: dict) -> datetime | None:
+        """When this SLO's alert of the same or a higher severity fired, if within the alert's
+        own long window, which holds this one back; else None. A higher severity is never held
+        back by a lower one. What's held back is still in the SLO's firing rows and status word,
+        but sends nothing: a slow burn of its own right after a page raises no ticket for up to
+        its row's long window."""
+        return raised_within(
+            lambda fired: self.cadence_stamp(fired_stamp(slo_id, fired)),
+            alert["severity"], alert["long_window_hours"], datetime.now(timezone.utc),
+        )
+
+    async def _channels_on(self) -> list[str]:
+        """The tenant's channels an alert goes to, by id. Unreadable, nobody is tried again this run: new alerts still go."""
+        try:
+            return [channel.id for channel in await notification_service.channels_on()]
+        except Exception as exc:
+            logger.warning("Couldn't read the channels to see who missed an alert: %s", type(exc).__name__)
+            return []
 
     async def _decide_burn_rate_alerts(
         self,
@@ -1902,9 +1907,15 @@ class SloAgent(BaseAgent):
         up can alert: observe() only has alerts its rows let fire, the same rows the API's
         firing flags show. Each service gets one action a run: the worst SLO's, listing
         every SLO in ``params["slos"]``.
+
+        One held back that somebody missed (a channel that was down) is decided again for them, in an
+        action of its own that only ``finishes`` the first: see ``alert_delivery``. Nothing is stamped here:
+        a new alert is as it goes out, so a cycle that fails or stops before that raises it next time.
         """
-        by_service: dict[str, list[dict[str, object]]] = {}
-        stamps: dict[str, list[str]] = {}
+        by_service: dict[tuple[str, bool], list[dict[str, object]]] = {}
+        stamps: dict[str, str] = {}
+        raised: dict[str, datetime] = {}
+        channels: list[str] | None = None  # read once, and only when an alert is held back
         for budget in budgets:
             slo_id = str(budget.get("slo_id", ""))
             triggered = budget.get("burn_alerts") or []
@@ -1914,11 +1925,19 @@ class SloAgent(BaseAgent):
             burn_rate = burn_or_none(budget.get("burn_rate"))
 
             alert = triggered[0]  # Highest severity
-            if self._alert_held_back(slo_id, alert):
-                continue
-            dedup_key = self.cadence_key(f"alert_fired_{slo_id}_{alert['severity']}")
+            raised_at = self._alert_held_back(slo_id, alert)
+            if raised_at is not None:
+                if self.records_only_for_tenant:
+                    continue
+                if channels is None:
+                    channels = await self._channels_on()
+                to = [IN_APP, *(channels if goes_to_channels(inbox_severity(alert["severity"])) else [])]
+                if not owed_again(self.memory, slo_id, raised_at, to, datetime.now(timezone.utc)):
+                    continue
+                raised[slo_id] = raised_at
 
-            by_service.setdefault(str(budget.get("service", "")), []).append({
+            service = str(budget.get("service", ""))
+            by_service.setdefault((service, raised_at is not None), []).append({
                 "threshold": alert["threshold"],
                 "slo_id": slo_id,
                 "slo_name": budget.get("slo_name", slo_id),
@@ -1939,10 +1958,11 @@ class SloAgent(BaseAgent):
                 "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
                 "warming_up": bool(budget.get("warming_up", False)),
             })
-            stamps.setdefault(str(budget.get("service", "")), []).append(dedup_key)
+            if raised_at is None:
+                stamps[slo_id] = fired_stamp(slo_id, alert["severity"])
 
         actions: list[AgentAction] = []
-        for service, entries in by_service.items():
+        for (_service, again), entries in by_service.items():
             entries.sort(key=lambda entry: float(entry["threshold"]), reverse=True)  # type: ignore[arg-type]
             slos = [{k: v for k, v in entry.items() if k != "threshold"} for entry in entries]
             action = AgentAction(
@@ -1954,10 +1974,23 @@ class SloAgent(BaseAgent):
                 params={**slos[0], "slos": slos},
                 tenant_id=get_tenant_id(),
             )
+            for slo_id in (str(entry["slo_id"]) for entry in slos):
+                if again:
+                    action.finishes[slo_id] = raised[slo_id]
+                else:
+                    action.due_stamps[slo_id] = stamps[slo_id]
             actions.append(action)
-            for key in stamps[service]:
-                await self.stamp_decided(action, key)
         return actions
+
+    async def action_handled(self, action: AgentAction) -> None:
+        """A burn alert that was only recorded, or refused, is stamped by its row."""
+        await self._stamp_due(action)
+
+    async def _stamp_due(self, action: AgentAction) -> None:
+        """The stamps a burn alert is due, unless it has them from being sent (``execute_burn_rate_alert``)."""
+        for key in map(self.cadence_key, action.due_stamps.values()):
+            if key not in action.stamps:
+                await self.stamp_decided(action, key)
 
     async def _decide_target_adjustments(
         self,
@@ -2232,6 +2265,7 @@ class SloAgent(BaseAgent):
             return action
 
         if decision == PolicyDecision.REQUIRE_APPROVAL:
+            await self._stamp_due(action)  # first: a request without its row is still a request
             request = await approval_workflow.create_request(
                 agent_id=self.id,
                 action_id=action.id,

@@ -393,7 +393,7 @@ NON_ACT_CALLS = {
 OUTBOUND = {
     "coordinator": {"publish_event", "send"},
     "event_bus": {"publish"},
-    "notification_service": {"send", "send_later"},
+    "notification_service": {"send", "send_later", "send_alert"},
     "approval_workflow": {"create_request"},
 }
 READS = ("get_", "list_", "query", "find")

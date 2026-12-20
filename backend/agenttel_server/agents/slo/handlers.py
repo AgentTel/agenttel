@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timezone
 
 from ulid import ULID
 
 from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.agents.slo.alert_delivery import BurnAlertDelivery, Entry
 from agenttel_server.agents.slo.baselines import SHIFT_DAYS
 from agenttel_server.agents.slo.formatting import format_error_rate, format_p99, format_slo_target
 from agenttel_server.agents.slo.recheck import apply_update, still_waiting
@@ -24,7 +26,7 @@ from agenttel_server.models.slo import (
     format_objective,
     slo_subject,
 )
-from agenttel_server.platform.notifications import inbox_severity
+from agenttel_server.platform.notifications import Alert, inbox_severity
 from agenttel_server.platform.slo.windows import (
     burn_or_none,
     burn_words,
@@ -43,7 +45,7 @@ ALERT_NAMES_LISTED = 10
 # From this many SLOs burning on a service, the alert's title counts them rather than naming the worst.
 ALERT_COUNTED_FROM = 3
 
-# The burn-rate alert, in the bell and on Slack: the title says what's burning, the line under it how
+# The burn-rate alert, in the bell and on every channel: the title says what's burning, the line under it how
 # fast, what's left and how bad. An SLO is named as the screens name it, by its operation on its service
 # and its type, never by its stored name. {burn} is the burn over the long window of the alert that fired,
 # the window the SLO page names its row by ("72 h / 6 h alert"), and {window} that window ("hour", "72
@@ -96,7 +98,10 @@ def _format_target(action: AgentAction, key: str) -> str:
 
 def _slo_link(action: AgentAction) -> str:
     """Where an SLO notification leads: the SLO's page, else the SLO agent."""
-    slo_id = action.params.get("slo_id")
+    return _slo_page(action.params.get("slo_id"))
+
+
+def _slo_page(slo_id: object) -> str:
     return f"/slos/{slo_id}" if slo_id else "/agents/slo-agent"
 
 
@@ -357,7 +362,7 @@ def _figures(entry: Mapping[str, object], severity: str) -> dict[str, str]:
     }
 
 
-def _also_burning(entries: list[dict[str, object]], stored_kinds: Mapping[str, str] | None) -> str:
+def _also_burning(entries: Sequence[Mapping[str, object]], stored_kinds: Mapping[str, str] | None) -> str:
     """The SLOs after the worst, up to the cap of names: " Also burning: GET /cart latency, checkout
     availability.", or "… and 2 more." past it; "" for one SLO."""
     if len(entries) < 2:
@@ -368,7 +373,7 @@ def _also_burning(entries: list[dict[str, object]], stored_kinds: Mapping[str, s
 
 
 def burn_alert_notice(
-    entries: list[dict[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
+    entries: Sequence[Mapping[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     """A burn-rate alert's title and body, from the SLOs that fired on one service, the worst first: its
     figures, then the others by name. Under a title that counts them, the body names the worst.
@@ -390,7 +395,7 @@ def burn_alert_notice(
 
 
 def burn_alert_line(
-    entries: list[dict[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
+    entries: Sequence[Mapping[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
 ) -> str:
     """A burn-rate alert's description, its line in the activity on Home and on the service page: the body
     naming its worst SLO, however many fired, since the line has no title. "POST /pay availability is
@@ -485,17 +490,68 @@ def suggestion_line(params: Mapping[str, object], *, tighter: bool) -> str:
     return NONE_SUGGESTED_LINE.format(name=name) if new is None else SUGGESTED_LINE.format(new=new, old=old, name=name)
 
 
+def _burn_alert(entries: list[Entry], kinds: Mapping[str, str]) -> Alert:
+    """A burn alert's notice about these SLOs, as bad as the worst of them, leading to its page."""
+    severity = str(entries[0].get("severity", "medium"))
+    title, body = burn_alert_notice(entries, severity, kinds)
+    return Alert(subject=title, body=body, severity=inbox_severity(severity), link=_slo_page(entries[0].get("slo_id")))
+
+
 async def execute_burn_rate_alert(
     agent_id: str,
     memory: AgentMemory,
     action: AgentAction,
 ) -> AgentAction:
-    """Record a burn rate alert with severity-based notification channels."""
+    """Raise a burn rate alert: its audit row, its events, and its notice to the bell and, by its severity, to
+    the tenant's channels (``notification_service.send_alert``).
+
+    One decided again because somebody missed it (``finishes``, see ``alert_delivery``) goes to whoever is
+    still owed it and is the same alert: no second row, event or entry."""
+    # One action per service a run: the worst SLO's params, and every SLO that fired in "slos".
+    entries = action.params.get("slos") or [action.params]
+    try:
+        kinds = await _stored_kinds(entries)
+    except Exception:
+        logger.warning("Failed to read the SLO types for the burn rate alert on %s", action.params.get("service", ""))
+        kinds = {}
+    delivery = BurnAlertDelivery(memory, action, entries, lambda owed: _burn_alert(owed, kinds))
+    if delivery.entries and len(delivery.entries) < len(entries):
+        action.params = {**delivery.entries[0], "slos": delivery.entries}
+    entries = delivery.entries
+    try:
+        await delivery.save_stamps()
+        if action.finishes:
+            action.status = "executed"
+            action.executed_at = datetime.now(timezone.utc)
+            action.result = "Sent the burn rate alert again to whoever missed it"
+        else:
+            # Before it's sent: one whose row or entry can't be written is decided again, for everyone.
+            await _record_burn_alert(agent_id, action, entries, kinds)
+            await _remember_burn_alert(memory, action, entries)
+        await _send_burn_alert(action, delivery)
+    except asyncio.CancelledError:  # the server is stopping
+        await delivery.give_up_unless_handed_over()
+        raise
+    return action
+
+
+async def _send_burn_alert(action: AgentAction, delivery: BurnAlertDelivery) -> None:
+    try:
+        await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")
+    except Exception as exc:
+        logger.warning(
+            "Failed to send burn rate alert notification for %s: %s", action.params.get("slo_name", "unknown"), type(exc).__name__,
+        )
+        await delivery.give_up_unless_handed_over()
+
+
+async def _record_burn_alert(
+    agent_id: str, action: AgentAction, entries: Sequence[Mapping[str, object]], kinds: Mapping[str, str],
+) -> None:
+    """A new alert's result, audit row and events."""
     severity = str(action.params.get("severity", "medium"))
     # The last hour's burn; None without requests in it, though a longer window can still fire.
     burn_rate = burn_or_none(action.params.get("burn_rate"))
-    # One action per service a run: the worst SLO's params, and every SLO that fired in "slos".
-    entries = action.params.get("slos") or [action.params]
     others = f" and {len(entries) - 1} more on {action.params.get('service', '')}" if len(entries) > 1 else ""
     action.status = "executed"
     action.executed_at = datetime.now(timezone.utc)
@@ -506,11 +562,6 @@ async def execute_burn_rate_alert(
         f"{float(action.params.get('budget_remaining', 0)) * 100:.1f}% "
         f"budget remaining{_measured(action.params)}"
     )
-    try:
-        kinds = await _stored_kinds(entries)
-    except Exception:
-        logger.warning("Failed to read the SLO types for the burn rate alert on %s", action.params.get("service", ""))
-        kinds = {}
     # Its row says what its notice says, of the SLOs it alerts on now: one removed meanwhile is gone from both.
     action.description = burn_alert_line(entries, severity, kinds)
     await audit_logger.log_action(
@@ -538,33 +589,10 @@ async def execute_burn_rate_alert(
             },
         )
 
-    # Severity-based notification channel
-    channel = "slack" if severity in ("critical", "high") else "in_app"
-    slo_name = action.params.get("slo_name", "unknown")
 
-    async def try_again() -> None:
-        """A page that didn't get out holds nothing back: its stamps also stop the rows below it (see
-        ``_alert_held_back``), so a lost first page would otherwise silence the rest of the outage."""
-        for key in action.stamps:
-            await memory.set(key, None)
-
-    try:
-        title, body = burn_alert_notice(entries, severity, kinds)
-        await notification_service.send_later(
-            channel_type=channel,
-            recipient="ops-team",
-            subject=title,
-            body=body,
-            event_type="slo_alert",
-            severity=inbox_severity(severity),
-            link=_slo_link(action),
-            on_not_sent=try_again,
-        )
-    except Exception:
-        logger.warning("Failed to send burn rate alert notification for %s", slo_name)
-        await try_again()
-
-    # Store in active_alerts memory: observe() takes each out when its row stops firing.
+async def _remember_burn_alert(memory: AgentMemory, action: AgentAction, entries: Sequence[Mapping[str, object]]) -> None:
+    """A new alert in ``active_alerts``: observe() takes each out when its row stops firing."""
+    severity = str(action.params.get("severity", "medium"))
     await _remember_active_alerts(
         memory,
         [
@@ -586,8 +614,6 @@ async def execute_burn_rate_alert(
         ],
         max_items=50,
     )
-
-    return action
 
 
 async def execute_target_recommendation(
