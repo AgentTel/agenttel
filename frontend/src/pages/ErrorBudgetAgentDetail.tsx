@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, type ActiveFreeze, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo, type WarmingUpHold } from '../api/client'
@@ -9,7 +9,7 @@ import { formatBurn, formatHours, formatWhen } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
 import { BudgetRow, sloLabel } from '../components/agent-page/BudgetRow'
 import { NextStep, Verdict } from '../components/agent-page/Verdict'
-import { deployAnswer, tightest, warmingWithoutAdvice, worstFirst } from '../components/agent-page/deployAdvice'
+import { deployAnswer, servicesWorstFirst, tightest, warmingWithoutAdvice, worstFirst } from '../components/agent-page/deployAdvice'
 import { useDecisionActions } from '../components/decisions/useDecisionActions'
 import { useDecisionQueue, type ApprovalItem } from '../components/decisions/useDecisionQueue'
 import { Banner } from '@/ui/Banner'
@@ -127,6 +127,8 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
   const warming = insights.data.warming_up_services ?? []
   const holds = insights.data.warming_up_holds ?? []
   const allSlos = slos.data
+  // The SLO whose budget holds each held service, listed with it, its service's row or not
+  const heldSlos = holds.flatMap(h => allSlos.filter(s => s.id === h.slo_id))
   const noBudget = (services.data ?? []).filter(s => s.status === 'no_slo')
   const waitingProposals = noBudget.reduce((n, s) => n + (s.pending_proposals ?? 0), 0)
   const frozen = Object.values(insights.data.freeze_history).flat()
@@ -165,24 +167,31 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
           <p className="m-0 px-4 py-3 text-[13px] text-text-2">No service has a budget yet. The agent starts one for every SLO you accept.</p>
         ) : (
           <ul aria-label="Service budgets" className="m-0 mt-2 list-none p-0">
-            {budgets.map(b => {
-              const slo = tightest(allSlos, b.service)
-              if (!slo) return null
+            {/* Worst first, as the answer weighs them: a held service as red, its row and then the budget that holds it */}
+            {servicesWorstFirst(budgets, holds).map(service => {
+              const b = budgets.find(r => r.service === service)
+              const slo = b && tightest(allSlos, service)
+              const holding = heldSlos.find(s => s.service_name === service)
               return (
-                <BudgetRow
-                  key={b.service}
-                  slo={slo}
-                  name={
-                    <span className="inline-flex flex-wrap items-center gap-1.5">
-                      {b.service}
-                      {b.is_frozen && <Tag>Frozen</Tag>}
-                    </span>
-                  }
-                  sub={`${b.slo_count} SLO${b.slo_count === 1 ? '' : 's'} · budget from ${slo.operation_name ?? slo.service_name}, ${slo.statement}`}
-                />
+                <Fragment key={service}>
+                  {b && slo && (
+                    <BudgetRow
+                      slo={slo}
+                      name={
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          {b.service}
+                          {b.is_frozen && <Tag>Frozen</Tag>}
+                        </span>
+                      }
+                      sub={`${b.slo_count} SLO${b.slo_count === 1 ? '' : 's'} · budget from ${slo.operation_name ?? slo.service_name}, ${slo.statement}`}
+                    />
+                  )}
+                  {holding && <BudgetRow slo={holding} name={sloLabel(holding)} sub={holding.statement} />}
+                </Fragment>
               )
             })}
             {allSlos
+              .filter(s => !heldSlos.includes(s))
               .filter(s => warming.includes(s.service_name) && (s.budget_status === 'warming_up' || s.budget_warming_up))
               .map(s => (
                 <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={s.statement} />

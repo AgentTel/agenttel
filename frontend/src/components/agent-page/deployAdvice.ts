@@ -118,6 +118,14 @@ function weigh(budgets: ErrorBudgetServiceStatus[], holds: WarmingUpHold[]): Wei
   )
 }
 
+/**
+ * Every service judged or held, each once, worst first as the answer weighs them (`weigh`): the order the agent's
+ * page lists them in, so the service the answer names is the first one under it.
+ */
+export function servicesWorstFirst(budgets: ErrorBudgetServiceStatus[], holds: WarmingUpHold[]): string[] {
+  return weigh(budgets, holds).map(w => w.budget.service)
+}
+
 /** A held service's answer: its holding SLO's budget, over the span it covers, and that it's spent when it is. */
 function heldAnswer(worst: ErrorBudgetServiceStatus, hold: WarmingUpHold, slos: SloInfo[], others: Zone[], now: Date): DeployAnswer {
   const slo = slos.find(s => s.id === hold.slo_id)

@@ -1094,6 +1094,41 @@ describe('Error Budget agent page: a service a warming budget holds', () => {
     // ledger warms up with nothing wrong: it alone has no advice yet
     expect(verdict).toHaveTextContent('1 warming up, no advice yet')
   })
+
+  // The list under the answer goes worst first as the answer does: a held service as red, by its holding budget
+  const rowNames = async () =>
+    within(await screen.findByRole('list', { name: 'Service budgets' }))
+      .getAllByRole('listitem')
+      .map(li => li.querySelector(':scope > div > div')?.textContent)
+
+  it('lists a held service with no row first, above a safe one', async () => {
+    setup({
+      slos: [slo({ service_name: 'accounts', operation_name: 'GET /me' }), warming('checkout', 0.6)],
+      eb: ebInsights({
+        service_budgets: [budget({ service: 'accounts' })],
+        warming_up_services: ['checkout'],
+        warming_up_holds: [hold('checkout', 60)],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    await waitFor(async () => expect(await rowNames()).toEqual(['checkout · POST /orders', 'accounts']))
+  })
+
+  it('lists the budget that holds a service with a row, under that row, first', async () => {
+    setup({
+      slos: [
+        slo({ service_name: 'accounts', operation_name: 'GET /me' }),
+        slo({ id: 'slo-orders', service_name: 'orders', operation_name: 'GET /orders/{id}' }),
+        warming('orders', 0),
+      ],
+      eb: ebInsights({
+        service_budgets: [budget({ service: 'accounts', min_budget_remaining: 50 }), budget({ service: 'orders', headline: 'Hold deploys to orders' })],
+        warming_up_holds: [hold('orders', 0)],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    await waitFor(async () => expect(await rowNames()).toEqual(['orders', 'orders · POST /orders', 'accounts']))
+  })
 })
 
 describe('an agent without its own page', () => {
