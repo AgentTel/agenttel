@@ -71,7 +71,7 @@ vi.mock('@/hooks/useSlos', () => ({
     historyRange(range)
     return { data: history, isLoading: false, isError: false, refetch: vi.fn(), ...historyQuery }
   },
-  useSloSeries: () => ({ data: series, isLoading: false, error: null, refetch: vi.fn(), ...seriesQuery }),
+  useSloSeries: () => ({ data: series, isLoading: false, error: null, errorUpdatedAt: 0, refetch: vi.fn(), ...seriesQuery }),
   useSloBudgetHistory: () => ({
     data: {
       slo_id: 'slo-1',
@@ -82,6 +82,7 @@ vi.mock('@/hooks/useSlos', () => ({
     },
     isLoading: false,
     error: null,
+    errorUpdatedAt: 0,
     refetch: vi.fn(),
     ...burnDownQuery,
   }),

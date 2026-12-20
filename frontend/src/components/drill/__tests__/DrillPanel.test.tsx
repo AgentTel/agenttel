@@ -8,8 +8,8 @@ import { toastDone } from '@/ui/toast'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { Toasts } from '@/ui/Toasts'
 import { OFF_FACE } from '@/ui/Button'
-import { RING_ATTRIBUTE } from '@/lib/focus'
-import { DrillPanel, createOwedFocus, focusBack, onMovingOn, type DrillPanelProps } from '../DrillPanel'
+import { RING_ATTRIBUTE, onMovingOn } from '@/lib/focus'
+import { DrillPanel, createOwedFocus, focusBack, type DrillPanelProps } from '../DrillPanel'
 
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
 // put; docked beside the page from 1024 px, a sheet from the bottom under it.
@@ -543,7 +543,7 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
     vi.restoreAllMocks()
   })
 
-  type Holds = 'rows' | 'a link' | 'a button' | 'a disabled button'
+  type Holds = 'rows' | 'a link' | 'an inert link' | 'a button' | 'a disabled button'
   /** The panel, docked or a sheet, its sections holding long rows (each with its section's heading) and maybe more. */
   function Panel({ docked, holds }: { docked: boolean; holds: Holds }) {
     return (
@@ -566,6 +566,11 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
             <h3 tabIndex={-1}>What the agents did</h3>
             <p>admin · Added a correction window: a long reason, row after row</p>
             {holds === 'a link' && <a href="/traces">A request</a>}
+            {holds === 'an inert link' && (
+              <div ref={el => el?.setAttribute('inert', '')}>
+                <a href="/traces">A request</a>
+              </div>
+            )}
             {holds === 'a button' && <button type="button">Show more</button>}
             {holds === 'a disabled button' && (
               <button type="button" disabled>
@@ -646,6 +651,34 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
     sizes.box = 741
     await draw(docked, 'a disabled button')
     expect(scrollerOf()).toHaveAttribute('tabindex', '0')
+  })
+
+  it.each(forms)('%s, scrolling with only a link in an inert part of it: a Tab stop, as nobody can Tab to that link', async (_, docked) => {
+    sizes.tall = 1601
+    sizes.box = 741
+    await draw(docked, 'an inert link')
+    expect(screen.getByText('A request').closest('[inert]')).not.toBeNull()
+    expect(scrollerOf()).toHaveAttribute('tabindex', '0')
+  })
+
+  it.each(forms)('%s, with focus on it as a link comes in: still a Tab stop with its name and ring, until focus leaves it', async (_, docked) => {
+    sizes.tall = 1601
+    sizes.box = 741
+    const { rerender } = await draw(docked, 'rows')
+    const scroller = scrollerOf()
+    act(() => scroller.focus())
+    // Its size read again as well as its content: the link in, and it no longer scrolls
+    rerender(<Panel docked={docked} holds="a link" />)
+    await act(async () => {})
+    sizes.box = 1700
+    resized()
+    expect(scroller).toHaveFocus()
+    expect(scroller).toHaveAttribute('tabindex', '0')
+    expect(scroller).toHaveAttribute('role', 'group')
+    expect(scroller).toHaveAccessibleName('12 Nov 14:30 – 14:45')
+    expect(scroller).toHaveClass(...RING)
+    act(() => screen.getByRole('button', { name: 'Zoom page to this' }).focus())
+    expectNoStop(scroller)
   })
 
   it.each(forms)('%s, not scrolling: not a Tab stop', async (_, docked) => {
