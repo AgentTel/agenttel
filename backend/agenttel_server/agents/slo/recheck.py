@@ -19,10 +19,16 @@
         ├─ the observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
+    an availability card whose operation serves but gets no target from today's metrics (as when
+      it fails 10% or more) ──▶ the same timetable; its target kept, and only the evidence refreshed:
+        observed_baseline and headroom_pct from today's normal, the share, its window, the hours,
+        provisional, risk, the note on what the target leaves, rechecked_at; and back from an ended
+        snooze. With no share from the store, nothing changes, and it's looked for again an hour later
     rejected ("Never") ──▶ never re-checked, never proposed again
     target a person edited (PATCH) ──▶ kept: only the evidence is refreshed
     what's due reads the store only if it can use the answer (``wants_baseline``)
-        no target from today's metrics, and a figure already ──▶ nothing to do, nothing read
+        no target from today's metrics, and a figure already ──▶ nothing to do, nothing read,
+          unless it's an availability card on an operation still serving (above)
         no figure, and the store had nothing for it last time ──▶ looked for hourly
         the daily check, with a target from today's metrics ───▶ always
 
@@ -129,9 +135,15 @@ def recheck_timed(proposal: SloProposal, now: datetime, every: timedelta = RECHE
 
 def wants_baseline(
     proposal: SloProposal, has_fresh_target: bool, looked_at: datetime | None, now: datetime, every: timedelta = RECHECK_EVERY,
+    *, untargeted: bool = False,
 ) -> bool:
     """Whether a due proposal can use this run's baseline read. ``has_fresh_target``: today's metrics
-    give a target for it. ``looked_at``: when the store last answered with nothing for it."""
+    give a target for it. ``untargeted``: they give none (as when it fails 10% or more), but it's an
+    availability card on an operation still serving, whose evidence is refreshed all the same (``recheck_update`` with ``keep_target``).
+    ``looked_at``: when the store last answered with nothing for it."""
+    if untargeted:
+        # Due on the usual timetable; a store that had nothing for it is asked again an hour later.
+        return looked_at is None or now - looked_at >= LOOK_FOR_COUNTS_EVERY
     if not missing_share(proposal):
         return has_fresh_target  # with no new target, only a card with no figure gets anything
     if has_fresh_target and recheck_timed(proposal, now, every):
@@ -156,6 +168,7 @@ def recheck_update(
     window: SliBucket | None = None,
     *,
     stands: bool = True,
+    keep_target: bool = False,
 ) -> dict[str, object]:
     """The fields a re-check sets on ``proposal`` (JSON-shaped, for the action's params).
 
@@ -172,6 +185,10 @@ def recheck_update(
     the model's give two answers to one question, and a card a person may be weighing doesn't swap one
     for the other. A kept availability target says what it leaves today, as the agent's own does. Once
     either has changed, the data have moved, and the card takes ``fresh`` as any other does.
+
+    ``keep_target``: today's metrics give no target of the agent's own for an availability card on an
+    operation still serving (as when it fails 10% or more), so ``fresh`` holds the card's target and today's normal as its
+    ``baseline``. The target is kept, as a person's is, and the evidence refreshed.
     """
     slo_type = proposal.slo_type
     baseline = float(fresh["baseline"])  # type: ignore[arg-type]
@@ -179,7 +196,7 @@ def recheck_update(
         proposal.agent_target is not None and stands
         and not target_moved(slo_type, proposal.agent_target, float(fresh["target"]))  # type: ignore[arg-type]
     )
-    if proposal.target_edited or held:
+    if proposal.target_edited or held or keep_target:
         # A person chose this target, or the model did and the data haven't moved: keep it, and say how
         # it fares on today's data.
         target = proposal.proposed_target
@@ -232,8 +249,10 @@ def recheck_update(
 
 
 def evidence_update(proposal: SloProposal, window: SliBucket | None, now: datetime) -> dict[str, object]:
-    """A re-check with nothing new to propose: no traffic in today's metrics, or no target from them.
-    The target and baseline stay; the share, the hours behind it and the risk come from the store's
+    """A re-check with nothing new to propose, for a card with no share yet: no traffic in today's
+    metrics, an operation that stopped serving, or for latency no target from them (an availability
+    card on an operation still serving takes ``recheck_update`` with ``keep_target`` instead). The
+    target and baseline stay; the share, the hours behind it and the risk come from the store's
     own history, so a card made before shares has a figure. A number an older agent wrote raw goes,
     and an availability card's note says what the share leaves, not what the normal rate does."""
     share = observed_share(proposal.slo_type, proposal.proposed_target, window)

@@ -33,6 +33,7 @@ from agenttel_server.agents.slo.recheck import recheck_due, recheck_update
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.llm.base import LLMResponse
 from agenttel_server.platform.slo.proposals import (
     budget_left_at,
@@ -807,3 +808,145 @@ async def test_a_held_target_under_todays_floor_gives_way(heuristic_slo_agent, m
     moved = await _card()
     assert (moved.proposed_target, moved.previous_target, moved.agent_target) == (own, 0.991, None)
     assert MODEL_SAID not in moved.reasoning
+
+
+# --- an operation that now fails 10% or more --------------------------------------------------------
+#
+# Today's metrics give it no availability target (a normal rate of 10% or more gets none), so there is
+# nothing new to propose. The card keeps its target, and its evidence is refreshed on the usual
+# timetable all the same: the share, the risk and the note say how bad it is now.
+
+FAILED, OF = 1_209, 6_470  # 18.7% failing: 81.3% good
+MADE_ON = "Availability SLO based on 255 requests so far. 90% leaves 53% of the budget over less than 1 hour."
+
+
+async def failing_card(store, *, made: timedelta = timedelta(hours=1, minutes=1), baseline: float | None = None, **fields) -> SloProposal:
+    """A card at 90% made ``made`` ago on 12 failed of 255; since then the operation has served 6,470
+    requests in all, 1,209 of them failed. ``baseline``: the operation's normal error rate, if it has one."""
+    now = datetime.now(timezone.utc)
+    await storage.save_service(Service(name=SERVICE, tier="standard", first_seen=now - made, last_seen=now))
+    await storage.save_operation(Operation(name=OPERATION, service_name=SERVICE, last_seen=now))
+    metrics = {"error_rate": FAILED / OF, "latency_p99_ms": 100.0, "throughput_rpm": 100.0}
+    if baseline is not None:
+        metrics["baseline_error_rate"] = baseline
+    await storage.record_metrics(SERVICE, OPERATION, metrics)
+    await write_traffic(store, SERVICE, OPERATION, requests=255, errors=12, at=now - made + timedelta(minutes=1))
+    await write_traffic(store, SERVICE, OPERATION, requests=OF - 255, errors=FAILED - 12, at=now - timedelta(minutes=2))
+    card = SloProposal(**{
+        "id": str(ULID()), "agent_id": "slo-agent", "service_name": SERVICE, "operation_name": OPERATION,
+        "slo_type": SloType.AVAILABILITY, "proposed_target": 0.9, "reasoning": MADE_ON,
+        "observed_baseline": 0.953, "headroom_pct": 5.6, "created_at": now - made, "provisional": True,
+        "data_hours": made.total_seconds() / 3600, "observed_share": 0.9529, "observed_share_days": 14,
+        "observed_share_from": (now - made).isoformat(), "risk": ProposalRisk.ROOMY, **fields,
+    })
+    await storage.save_slo_proposal(card)
+    return card
+
+
+async def test_a_card_whose_operation_now_fails_a_lot_is_still_rechecked_hourly(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    made = await failing_card(memory_telemetry_store, previous_target=0.95)
+
+    await _cycle(heuristic_slo_agent)
+    card = await storage.get_slo_proposal(made.id)
+    assert card.rechecked_at is not None
+    assert card.observed_share == pytest.approx(1 - FAILED / OF, abs=1e-4)  # 81.3%
+    assert card.risk == ProposalRisk.RISKY
+    assert (card.proposed_target, card.previous_target, card.status) == (0.9, None, "pending")
+    assert card.observed_baseline == pytest.approx(1 - FAILED / OF, abs=1e-6)  # where it is now: no normal yet
+    assert card.headroom_pct == headroom_pct(SloType.AVAILABILITY, card.observed_baseline, 0.9)
+    assert "90% leaves 0% of the budget over the last " in card.reasoning
+    assert card.reasoning.endswith("so staying at that rate would turn the zone red.")
+    assert "53% of the budget" not in card.reasoning  # the first minutes' evidence is gone
+    assert card.data_hours < 3
+
+    # The next cycle has nothing to do; an hour later it's checked again.
+    await _cycle(heuristic_slo_agent)
+    assert (await storage.get_slo_proposal(made.id)).rechecked_at == card.rechecked_at
+    _hours_pass(monkeypatch, 1)
+    await _cycle(heuristic_slo_agent)
+    assert (await storage.get_slo_proposal(made.id)).rechecked_at > card.rechecked_at
+
+
+async def test_a_card_whose_operation_fails_a_lot_as_normal_is_rechecked_daily(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    made = await failing_card(memory_telemetry_store, made=timedelta(hours=26), baseline=FAILED / OF)
+
+    await _cycle(heuristic_slo_agent)
+    card = await storage.get_slo_proposal(made.id)
+    assert card.rechecked_at is not None
+    assert (card.proposed_target, card.risk, card.provisional) == (0.9, ProposalRisk.RISKY, False)
+    assert card.observed_share == pytest.approx(1 - FAILED / OF, abs=1e-4)
+    assert card.data_hours > 24
+
+    _hours_pass(monkeypatch, 2)
+    await _cycle(heuristic_slo_agent)
+    assert (await storage.get_slo_proposal(made.id)).rechecked_at == card.rechecked_at  # daily, past a day of data
+    _hours_pass(monkeypatch, 25)
+    await _cycle(heuristic_slo_agent)
+    assert (await storage.get_slo_proposal(made.id)).rechecked_at > card.rechecked_at
+
+
+async def test_a_target_a_person_set_on_a_failing_operations_card_is_kept(heuristic_slo_agent, memory_telemetry_store):
+    made = await failing_card(
+        memory_telemetry_store, made=timedelta(hours=26), baseline=FAILED / OF, proposed_target=0.95, target_edited=True,
+    )
+
+    await _cycle(heuristic_slo_agent)
+    card = await storage.get_slo_proposal(made.id)
+    assert card.rechecked_at is not None
+    assert (card.proposed_target, card.target_edited, card.risk) == (0.95, True, ProposalRisk.RISKY)
+    assert card.observed_share == pytest.approx(1 - FAILED / OF, abs=1e-4)
+
+
+async def test_a_failing_operation_with_no_counts_is_looked_for_hourly_not_every_cycle(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """Today's metrics have it failing, but the store has no requests for it: nothing changes on the
+    card, and the store is asked again an hour later, not every 30 seconds."""
+    made = await failing_card(memory_telemetry_store, made=timedelta(hours=26), baseline=FAILED / OF)
+    entry = {
+        "service": SERVICE, "operation": OPERATION, "error_rate": FAILED / OF, "baseline_error_rate": FAILED / OF,
+        "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0,
+    }
+    seen: list[list[str | None]] = []
+
+    async def no_counts(keys):
+        if wanted := [key.operation_name for key in keys]:  # with no keys, nothing is read
+            seen.append(wanted)
+        return {}
+
+    monkeypatch.setattr(heuristic_slo_agent, "_baseline_counts", no_counts)
+
+    for _ in range(3):
+        assert await heuristic_slo_agent._decide_rechecks([entry]) == []
+    assert seen == [[OPERATION]]
+    stored = await storage.get_slo_proposal(made.id)
+    assert (stored.rechecked_at, stored.observed_share, stored.risk) == (None, made.observed_share, made.risk)  # nothing changed
+
+    looked = heuristic_slo_agent._no_counts_looked_at[get_tenant_id()]
+    looked[made.id] -= timedelta(minutes=61)
+    assert await heuristic_slo_agent._decide_rechecks([entry]) == []
+    assert seen == [[OPERATION], [OPERATION]]
+
+
+async def test_once_the_rate_falls_under_ten_percent_the_usual_recheck_takes_over(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    made = await failing_card(memory_telemetry_store)
+    await _cycle(heuristic_slo_agent)
+    failing = await storage.get_slo_proposal(made.id)
+    assert (failing.proposed_target, failing.risk) == (0.9, ProposalRisk.RISKY)
+    assert failing.rechecked_at is not None
+
+    await storage.record_metrics(SERVICE, OPERATION, {"error_rate": 0.001, "baseline_error_rate": 0.001})
+    _hours_pass(monkeypatch, 1)
+    await _cycle(heuristic_slo_agent)
+
+    card = await storage.get_slo_proposal(made.id)
+    own = heuristic_availability_target(0.001, 0.001, 0.0, "standard")[0]
+    assert (card.proposed_target, card.previous_target) == (own, 0.9)
+    assert card.reasoning.startswith("Availability SLO based on normal error rate 0.10%")
+    assert card.rechecked_at > failing.rechecked_at
