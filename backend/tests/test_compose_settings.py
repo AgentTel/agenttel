@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -14,14 +15,20 @@ DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile"
 
 
 @pytest.fixture
-def backend() -> dict:
-    return yaml.safe_load(COMPOSE.read_text())["services"]["backend"]
+def compose() -> dict:
+    return yaml.safe_load(COMPOSE.read_text())
+
+
+@pytest.fixture
+def backend(compose) -> dict:
+    return compose["services"]["backend"]
 
 
 @pytest.mark.parametrize("setting", [
     "MCP_ALLOWED_PRIVATE_DESTINATIONS",
     "MCP_SERVERS_CONFIG_PATH",
     "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS",
+    "PUBLIC_OTLP_ENDPOINT",
 ])
 def test_the_backend_is_passed(backend, setting):
     assert f"{setting}=${{{setting}:-}}" in backend["environment"]
@@ -65,3 +72,56 @@ def test_the_image_checks_only_that_the_process_serves():
     """/health/live, so a platform that restarts unhealthy containers doesn't restart one for an outage."""
     [check] = [line for line in DOCKERFILE.read_text().splitlines() if line.strip().startswith("CMD curl")]
     assert check.split() == ["CMD", "curl", "-f", "http://localhost:${PORT}/health/live", "||", "exit", "1"]
+
+
+# --- ports on this machine ---------------------------------------------------------------
+
+@pytest.mark.parametrize("service,mapping", [
+    ("frontend", "${UI_PORT:-3000}:3000"),
+    ("ingest", "${OTLP_PORT:-4318}:4318"),
+    ("backend", "${API_PORT:-8000}:8000"),
+    ("postgres", "${POSTGRES_PORT:-5433}:5432"),
+    ("redis", "${REDIS_PORT:-6380}:6379"),
+])
+def test_a_port_can_be_moved_and_stays_on_this_machine(compose, service, mapping):
+    assert compose["services"][service]["ports"] == [f"127.0.0.1:{mapping}"]
+
+
+def test_no_other_service_publishes_a_port(compose):
+    publishing = {name for name, service in compose["services"].items() if service.get("ports")}
+    assert publishing == {"frontend", "ingest", "backend", "postgres", "redis"}
+
+
+def test_the_backend_shows_the_port_the_install_chose(backend):
+    default = Settings.model_fields["otlp_port"].default
+    assert f"OTLP_PORT=${{OTLP_PORT:-{default}}}" in backend["environment"]
+
+
+# --- the network for other Compose projects ----------------------------------------------
+
+def test_only_ingest_is_on_the_otlp_network_as_agenttel(compose):
+    on_it = {name: s["networks"]["otlp"] for name, s in compose["services"].items() if "otlp" in s.get("networks", {})}
+    assert on_it == {"ingest": {"aliases": ["agenttel"]}}
+
+
+@pytest.mark.parametrize("store,setting", [
+    ("postgres", "DATABASE_URL"),
+    ("redis", "REDIS_URL"),
+    ("clickhouse", "CLICKHOUSE_URL"),
+])
+def test_ingest_looks_a_store_up_by_a_name_no_joined_container_has(compose, store, setting):
+    """A joined container called redis would be sent AgentTel's Redis password while its own is down."""
+    assert compose["services"][store]["networks"] == {"default": {"aliases": [f"agenttel-{store}"]}}
+    [url] = [e.partition("=")[2] for e in compose["services"]["ingest"]["environment"] if e.startswith(f"{setting}=")]
+    assert urlsplit(url).hostname == f"agenttel-{store}"
+
+
+def test_the_otlp_network_is_internal_so_a_joined_container_finds_its_own_project_first(compose):
+    """Compose also names ingest "ingest" there: on an ordinary network it could answer for the joined project's own."""
+    assert compose["networks"]["otlp"]["internal"] is True
+
+
+def test_the_otlp_network_is_named_by_port_so_two_installs_never_share_it(compose, backend):
+    name = compose["networks"]["otlp"]["name"]
+    assert name == "agenttel-otlp${OTLP_PORT:+-$OTLP_PORT}"
+    assert f"OTLP_NETWORK={name}" in backend["environment"]  # the name Connect your app shows

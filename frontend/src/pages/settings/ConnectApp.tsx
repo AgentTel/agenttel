@@ -9,9 +9,11 @@ import { useCreateIngestionKey } from '@/hooks/useIngestion'
 import { useFirstAppKey, useTelemetryVerification } from '@/hooks/useOnboarding'
 import { formatCount, formatRate, formatWhen } from '@/lib/format'
 import {
+  CONTAINER_ENDPOINT,
   KEY_PLACEHOLDER,
   SNIPPET_LABELS,
   SNIPPET_LANGS,
+  composeParts,
   isSnippetLang,
   snippetParts,
   type SnippetLang,
@@ -107,6 +109,7 @@ export function ConnectApp() {
   const lang = useRememberedLang()
 
   const endpoint = v?.otlp_endpoint ?? first?.otlp_endpoint ?? null
+  const network = v?.otlp_network ?? null
   const snippetKey = authOff ? null : (shown?.raw ?? firstRaw ?? KEY_PLACEHOLDER)
 
   // What step 3 watches for: the first span, or the service just set up
@@ -124,8 +127,8 @@ export function ConnectApp() {
           state: 'done' as const,
           body: (
             <Para>
-              Auth is off on this server, so it accepts data without a key. Turn auth on before you expose port 4318 beyond this
-              machine.
+              Auth is off on this server, so it accepts data without a key. Turn auth on before you let other machines send to
+              it.
             </Para>
           ),
         }
@@ -227,11 +230,31 @@ export function ConnectApp() {
             <Tabs tabs={SNIPPET_LANGS.map(id => ({ id, label: SNIPPET_LABELS[id] }))} label="Language" param="lang" className="mt-2.5">
               {active => {
                 const l = isSnippetLang(active) ? active : lang
+                // A Collector is usually in a container, where localhost is the container itself
+                const inContainer = l === 'collector' && !!network
                 return (
-                  <Snippet
-                    label={`${SNIPPET_LABELS[l]} snippet`}
-                    parts={snippetParts(l, { endpoint, key: snippetKey, service })}
-                  />
+                  <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+                    {inContainer && (
+                      <>
+                        <Para>
+                          A Collector in a container sends to <Address>{CONTAINER_ENDPOINT}</Address>, once these lines put it on
+                          AgentTel&apos;s network. One that runs directly on this machine sends to <Address>{endpoint}</Address>.
+                        </Para>
+                        <Snippet label="Compose snippet" parts={composeParts(network)} />
+                      </>
+                    )}
+                    <Snippet
+                      label={`${SNIPPET_LABELS[l]} snippet`}
+                      parts={snippetParts(l, { endpoint: inContainer ? CONTAINER_ENDPOINT : endpoint, key: snippetKey, service })}
+                    />
+                    {network && !inContainer && (
+                      <Para>
+                        Is your app in a container? There, localhost is the container itself: send to{' '}
+                        <Address>{CONTAINER_ENDPOINT}</Address> and join the <Address>{network}</Address> network, as on the
+                        Collector tab.
+                      </Para>
+                    )}
+                  </div>
                 )
               }}
             </Tabs>
@@ -321,6 +344,11 @@ export function ConnectApp() {
 
 function Para({ children }: { children: ReactNode }) {
   return <p className="max-w-[720px] text-[13px] text-text-2">{children}</p>
+}
+
+/** An address or network name inside a sentence: never broken across lines. */
+function Address({ children }: { children: string }) {
+  return <code className="whitespace-nowrap font-mono text-xs text-text">{children}</code>
 }
 
 /**

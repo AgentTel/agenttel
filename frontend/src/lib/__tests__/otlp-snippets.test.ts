@@ -4,6 +4,7 @@ import {
   KEY_PLACEHOLDER,
   SERVICE_PLACEHOLDER,
   SNIPPET_LANGS,
+  composeParts,
   snippetParts,
   snippetText,
   type SnippetValues,
@@ -63,6 +64,18 @@ describe('Connect your app snippets', () => {
     for (const lang of SNIPPET_LANGS) {
       expect(text(lang)).not.toMatch(/AgentTelSDK|sdk\.start\(\)|agenttel\.NewSDK/)
     }
+  })
+
+  it('give a Collector a config it can start with, batching included', () => {
+    const snippet = text('collector')
+    expect(snippet).toContain('processors:\n  batch: {}\nexporters:')
+    expect(snippet).toMatch(/receivers: \[otlp\]\n {6}processors: \[batch\]\n {6}exporters: \[otlphttp\/agenttel\]$/)
+  })
+
+  it("put a Collector on the server's network and leave it on its own", () => {
+    const snippet = snippetText(composeParts('agenttel-otlp-14318'))
+    expect(snippet).toContain("networks: [default, agenttel]  # keep any others it's on")
+    expect(snippet).toMatch(/networks:\n {2}agenttel:\n {4}external: true\n {4}name: agenttel-otlp-14318$/)
   })
 
   it('ask for the HTTP protocol wherever an SDK might default to gRPC', () => {
