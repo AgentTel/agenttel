@@ -50,6 +50,7 @@ from agenttel_server.agents.error_budget.service_budgets import (
     SetChange,
     ask_stands,
     asks_about,
+    burn_histories,
     counted_sets,
     freeze_slo,
     held_freezes,
@@ -57,7 +58,6 @@ from agenttel_server.agents.error_budget.service_budgets import (
     liftable_freezes,
     nothing_to_lift,
     recorded_sets,
-    service_burn_history,
     set_change,
     summarize,
 )
@@ -313,6 +313,44 @@ def _incident_from_event(entry: dict) -> dict:
     return {"timestamp": entry.get("timestamp"), **data}
 
 
+def _deploy_key(correlation: Mapping[str, object]) -> tuple[str, str]:
+    return str(correlation.get("deploy_version", "")), str(correlation.get("deployed_at", ""))
+
+
+def _named_by_its_slo(
+    found: list[dict[str, object]], deploys: list[dict[str, object]], histories: Mapping[str, object],
+) -> list[dict[str, object]]:
+    """The service's deploy correlations, each one the service's burn says a deploy likely caused naming the SLO
+    whose burn it moved: the deploy is correlated again with each of the service's SLOs alone (``histories``, its
+    SLOs' own burn, by SLO id). Of those it's also the likely cause for, the one burning fastest after the deploy
+    (a tie: the larger rise, then the id) is named, with its own burn before and after, change and confidence. When
+    no single SLO passes, it names none and keeps the service's numbers. The others are as they were."""
+    if not any(c.get("is_likely_cause") for c in found):
+        return found
+    by_slo = {
+        slo_id: {_deploy_key(c): c for c in correlate_burn_with_deploys(history, deploys)}
+        for slo_id, history in histories.items()
+        if isinstance(history, list) and history
+    }
+    named: list[dict[str, object]] = []
+    for correlation in found:
+        passing = [
+            (str(slo_id), own) for slo_id, owns in by_slo.items()
+            if (own := owns.get(_deploy_key(correlation))) is not None and own.get("is_likely_cause")
+        ] if correlation.get("is_likely_cause") else []
+        if not passing:
+            named.append(correlation)
+            continue
+        slo_id, own = min(passing, key=lambda p: (
+            -float(p[1].get("burn_rate_after", 0) or 0), -float(p[1].get("burn_rate_change", 0) or 0), p[0],  # type: ignore[arg-type]
+        ))
+        named.append({
+            **correlation, "slo_id": slo_id,
+            **{key: own[key] for key in ("burn_rate_before", "burn_rate_after", "burn_rate_change", "correlation_confidence")},
+        })
+    return named
+
+
 def _budgets_decide(heuristic: Mapping[str, object], answer: ErrorBudgetReasonResponse) -> dict[str, object]:
     """Budgets decide, and an LLM writes words. Every assessment is the budgets' own: its zone, figures,
     freeze and lift, for every service, whatever the answer left out. It takes an answer's words for a
@@ -520,13 +558,15 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             })
 
         # Each service's 5-minute burn and the hour's budget over the last day, from the
-        # SLI series: the trend, deploy and incident correlation read it.
+        # SLI series: the trend, deploy and incident correlation read it. Each SLO's own, from
+        # the same read: a deploy's warning names the SLO whose burn moved.
         measured = [slo for slo in all_slos if slo.service_name in by_service]
         try:
-            burn_history = await service_burn_history(get_tenant_id(), measured, datetime.now(timezone.utc))
+            histories = await burn_histories(get_tenant_id(), measured, datetime.now(timezone.utc))
+            burn_history, slo_burn_history = histories.services, histories.slos
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store can't answer: no burn history this run")
-            burn_history = {}
+            burn_history, slo_burn_history = {}, {}
 
         # Services with an active freeze (deploy_freezes)
         await self._move_memory_freezes_to_table()
@@ -559,6 +599,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             "sli_sets": counted_sets(all_slos, all_budgets),
             "service_summaries": service_summaries,
             "burn_history": burn_history,
+            # Each SLO's own, by service then SLO id (burn_histories)
+            "slo_burn_history": slo_burn_history,
             "active_freezes": active_freezes,
             "held_freezes": sorted(await held_freezes()),
             "operation_metrics": operation_metrics,
@@ -631,6 +673,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         burn_history = observations.get("burn_history", {})
         if not isinstance(burn_history, dict):
             burn_history = {}
+        slo_burn_history = observations.get("slo_burn_history", {})
+        if not isinstance(slo_burn_history, dict):
+            slo_burn_history = {}
 
         if not isinstance(summaries, list) or not summaries:
             return {}
@@ -655,8 +700,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             attributions = attribute_burn_to_operations(budgets, operation_metrics)
 
         # ----- Deploy correlation: did a deploy cause the burn spike? -----
+        # Whether it did is the service's answer. Where it did, the copies in named_correlations name the SLO
+        # whose burn it moved (_named_by_its_slo): the warnings and the insights read those; the LLM is shown
+        # the service's alone, as before.
         deploy_events = observations.get("deploy_events", [])
         deploy_correlations: list[dict[str, object]] = []
+        named_correlations: list[dict[str, object]] = []
         if isinstance(deploy_events, list) and deploy_events:
             for summary in summaries:
                 svc = str(summary["service"])
@@ -667,8 +716,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         if isinstance(d, dict) and str(d.get("service", "")) == svc
                     ]
                     if svc_deploys:
-                        deploy_correlations.extend(
-                            correlate_burn_with_deploys(history, svc_deploys)
+                        found = correlate_burn_with_deploys(history, svc_deploys)
+                        deploy_correlations.extend(found)
+                        own = slo_burn_history.get(svc)
+                        named_correlations.extend(
+                            _named_by_its_slo(found, svc_deploys, own if isinstance(own, dict) else {})
                         )
 
         # ----- Incident correlation: is an incident driving budget burn? -----
@@ -826,12 +878,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         analysis["forecasts"] = forecasts
         analysis["trends"] = trends
         analysis["attributions"] = attributions
-        analysis["deploy_correlations"] = deploy_correlations
+        analysis["deploy_correlations"] = named_correlations
         analysis["incident_correlations"] = incident_correlations
 
         # Persist correlation results for API access
-        if deploy_correlations:
-            await self.memory.set("deploy_correlation_results", deploy_correlations)
+        if named_correlations:
+            await self.memory.set("deploy_correlation_results", named_correlations)
         if incident_correlations:
             await self.memory.set("incident_correlation_results", incident_correlations)
 
@@ -1229,9 +1281,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         active_freezes: Collection[object] = (),
     ) -> list[AgentAction]:
         """Budget warnings for deploys that look like the cause of a burn. They rest on the budgets,
-        so they don't wait on an assessment. They name no SLO: their rows name the deploy and the
-        service's burn, its fastest SLO's every 5 minutes, which isn't any one SLO's. ``active_freezes``: the
-        services frozen now, whose advice is to hold deploys."""
+        so they don't wait on an assessment. Whether one goes out is the service's answer, from its burn, its
+        fastest SLO's every 5 minutes. One whose correlation names an SLO (reason, _named_by_its_slo) names it in
+        its params, so its rows are listed on that SLO's drill-down alone, and its burn before and after, change
+        and confidence are that SLO's own; one whose correlation names none names no SLO, with the service's.
+        The budget in its params and its notice is still the service's least left, whichever SLO it names.
+        ``active_freezes``: the services frozen now, whose advice is to hold deploys."""
         actions: list[AgentAction] = []
         # --- Deploy-correlated budget warnings ---
         for corr in deploy_correlations:
@@ -1280,6 +1335,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 ),
                 params={
                     "service": deploy_svc,
+                    **({"slo_id": str(corr["slo_id"])} if corr.get("slo_id") else {}),
                     "zone": deploy_zone,
                     "severity": "high",
                     "budget_remaining": deploy_budget_remaining,

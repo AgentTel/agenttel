@@ -6,9 +6,11 @@
                                               SLO with the least left, the span
                                               its budget covers (budget_span), and
                                               the shortest history (covered_from)
-    platform/slo burn_series + budget_series ──▶ service_burn_history ──▶
+    platform/slo burn_series + budget_series ──▶ burn_histories (one read) ──▶
                                               per service, every 5 minutes: fastest
                                               burn, and the hour's least budget left
+                                              (service_burn_history); and each SLO's
+                                              own burn and budget, by service
 
 The Error Budget agent, its insights and the forecast and what-if endpoints all
 read service budgets through here, so they agree. SLOs with no data are left
@@ -508,6 +510,17 @@ def _in_name_order(operations: set[str | None]) -> tuple[str | None, ...]:
 BURN_HISTORY_STEP = timedelta(minutes=5)
 
 
+@dataclass(frozen=True)
+class BurnHistories:
+    """Both histories from one read (burn_histories). ``services``: each service's (service_burn_history).
+    ``slos``: each SLO's own, by service, then SLO id: its burn and bad requests every 5 minutes, with its own
+    budget left at that hour (None when that hour has none), oldest first, the same buckets the service's are
+    made of."""
+
+    services: dict[str, list[dict[str, object]]]
+    slos: dict[str, dict[str, list[dict[str, object]]]]
+
+
 async def service_burn_history(
     tenant_id: str, slos: list[SloDefinition], now: datetime, hours: int = 24,
 ) -> dict[str, list[dict[str, object]]]:
@@ -517,6 +530,18 @@ async def service_burn_history(
 
     Five minutes, not hours, because deploy and incident correlation compare
     the burn just before and after an event.
+
+    Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
+    """
+    return (await burn_histories(tenant_id, slos, now, hours)).services
+
+
+async def burn_histories(
+    tenant_id: str, slos: list[SloDefinition], now: datetime, hours: int = 24,
+) -> BurnHistories:
+    """Each service's burn history (service_burn_history) and each SLO's own, from one read: the Error Budget
+    agent's deploy correlation reads the service's to decide whether a deploy looks like the cause, then its
+    SLOs' to name the one whose burn moved.
 
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
@@ -531,6 +556,7 @@ async def service_burn_history(
     }
 
     by_step: dict[str, dict[str, dict[str, float | None]]] = {}
+    own: dict[str, dict[str, list[dict[str, object]]]] = {}
     for slo in slos:
         for point in burns.get(slo.id, []):
             ts = str(point["timestamp"])
@@ -538,15 +564,25 @@ async def service_burn_history(
                 ts, {"burn_rate": 0.0, "budget_remaining": None, "bad": 0.0},
             )
             rate = float(point["burn_rate"])  # type: ignore[arg-type]
+            bad = float(point.get("bad", 0.0))  # type: ignore[arg-type]
             if rate >= (step["burn_rate"] or 0.0):  # the bad requests behind the burn it reports
                 step["burn_rate"] = rate
-                step["bad"] = float(point.get("bad", 0.0))  # type: ignore[arg-type]
+                step["bad"] = bad
             hour = floor_to(datetime.fromisoformat(ts), HOUR).isoformat()
             remaining = budget_at[slo.id].get(hour)
             if remaining is not None:
                 current = step["budget_remaining"]
                 step["budget_remaining"] = remaining if current is None else min(current, remaining)
-    return {
-        service: [{"timestamp": ts, **values} for ts, values in sorted(steps.items())]
-        for service, steps in by_step.items()
-    }
+            own.setdefault(slo.service_name, {}).setdefault(slo.id, []).append(
+                {"timestamp": ts, "burn_rate": rate, "budget_remaining": remaining, "bad": bad},
+            )
+    return BurnHistories(
+        services={
+            service: [{"timestamp": ts, **values} for ts, values in sorted(steps.items())]
+            for service, steps in by_step.items()
+        },
+        slos={
+            service: {slo_id: sorted(points, key=lambda p: str(p["timestamp"])) for slo_id, points in by_slo.items()}
+            for service, by_slo in own.items()
+        },
+    )
