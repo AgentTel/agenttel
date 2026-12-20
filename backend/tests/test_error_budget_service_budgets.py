@@ -21,6 +21,7 @@ from agenttel_server.agents.error_budget.service_budgets import service_burn_his
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.agents import _error_budget_agent_insights
 from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentConfig, AgentStatus
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.slo import SloBudget, SloType
 from agenttel_server.platform.context import get_tenant_id
@@ -144,6 +145,161 @@ async def test_a_deploy_that_raised_the_burn_is_correlated(memory_telemetry_stor
     [correlation] = analysis["deploy_correlations"]
     assert correlation["burn_rate_after"] > correlation["burn_rate_before"]
     assert correlation["is_likely_cause"] is True
+
+
+# --- a deploy's warning names the SLO whose burn it moved ---
+
+OTHER_OPERATION = "GET /cart"
+FIVE_MINUTES = timedelta(minutes=5)
+
+
+def _deployed_at() -> datetime:
+    """A deploy on a 5-minute bucket's start, half an hour or more ago, so each bucket is wholly before or after it."""
+    from agenttel_server.platform.telemetry_store.series import floor_to
+
+    return floor_to(_ago(minutes=30), FIVE_MINUTES)
+
+
+async def _burns(store, operation: str, deployed: datetime, before: list[float], after: list[float], requests=1000) -> None:
+    """``operation``'s errors in each 5-minute bucket: ``before`` the deploy, oldest first, ending just before it;
+    ``after`` it, from its bucket on."""
+    for k, errors in enumerate(before):
+        at = deployed - FIVE_MINUTES * (len(before) - k) + timedelta(minutes=1)
+        await write_traffic(store, SERVICE, operation, requests=requests, errors=errors, at=at)
+    for k, errors in enumerate(after):
+        await write_traffic(store, SERVICE, operation, requests=requests, errors=errors, at=deployed + FIVE_MINUTES * k + timedelta(minutes=1))
+
+
+async def _two_slos(store, moved_first: bool):
+    """Checkout availability on two operations, made in either order, with a long clean history, so every budget
+    stays green (no freeze, no zone warning)."""
+    from tests.sli_traffic import seed_operation
+
+    for operation in (OPERATION, OTHER_OPERATION):
+        await seed_operation(SERVICE, operation)
+        await write_traffic(store, SERVICE, operation, requests=1e7, at=_ago(days=3))
+    first, second = (OPERATION, OTHER_OPERATION) if moved_first else (OTHER_OPERATION, OPERATION)
+    made = {first: await save_slo(SloType.AVAILABILITY, 0.999, operation=first)}
+    made[second] = await save_slo(SloType.AVAILABILITY, 0.999, operation=second)
+    return made[OPERATION], made[OTHER_OPERATION]
+
+
+async def _deploy_warning(agent):
+    """The one budget warning about the deploy that one cycle's reason() and decide() give."""
+    actions = await agent.decide(await agent.reason(await agent.observe()))
+    [warning] = [a for a in actions if a.action_type == "budget_warning" and "deploy_correlation" in a.params]
+    return warning
+
+
+async def _with_a_deploy(deployed: datetime) -> ErrorBudgetAgent:
+    agent = ErrorBudgetAgent()
+    await agent.memory.set("deploy_events", [{"service": SERVICE, "version": "2.0", "deployed_at": deployed.isoformat()}])
+    return agent
+
+
+@pytest.mark.parametrize("moved_first", [True, False], ids=["moved-first", "moved-second"])
+async def test_a_deploys_warning_names_the_slo_whose_burn_it_moved_with_its_own_numbers(moved_first, memory_telemetry_store):
+    """Two SLOs on two operations of checkout. POST /pay is clean until the deploy, then fails 2% (burn 20); GET /cart
+    fails 0.5% (burn 5) throughout. The service's burn, its fastest SLO's, goes from 5 to 20, so the deploy looks
+    like the cause; POST /pay's own goes from 0 to 20. The warning names POST /pay's SLO, with its numbers, not the
+    service's (5 to 20, a 15x rise at 100%). Its budget is the service's least left, as before."""
+    moved, other = await _two_slos(memory_telemetry_store, moved_first)
+    deployed = _deployed_at()
+    await _burns(memory_telemetry_store, OPERATION, deployed, [0] * 6, [20] * 6)
+    await _burns(memory_telemetry_store, OTHER_OPERATION, deployed, [5] * 6, [5] * 6)
+
+    warning = await _deploy_warning(await _with_a_deploy(deployed))
+
+    assert warning.params.get("slo_id") == moved.id
+    assert warning.params["burn_rate"] == pytest.approx(20.0)
+    assert warning.description == f"Deploy {SERVICE} v2.0 correlated with burn rate increase of 20.00x (confidence: 50%)"
+    assert warning.params["reasoning"].endswith("Deploy correlation: burn rate went from 0.0000 to 20.0000 after deploy")
+    correlation = warning.params["deploy_correlation"]
+    assert (correlation["slo_id"], correlation["burn_rate_before"], correlation["burn_rate_change"]) == (moved.id, 0.0, 20.0)
+    assert warning.params["zone"] == "green" and warning.params["budget_remaining"] > 0.9
+
+
+async def test_a_deploys_warning_is_listed_on_its_slos_drill_down_alone_and_sent_once(client, memory_telemetry_store):
+    """After full cycles, GET /api/audit filtered by SLO lists the deploy's one warning on the SLO whose burn it
+    moved, and not on the other SLO of the service. A second cycle sends nothing more."""
+    from tests.test_freeze_request_closing import _cycle
+
+    moved, other = await _two_slos(memory_telemetry_store, True)
+    deployed = _deployed_at()
+    await _burns(memory_telemetry_store, OPERATION, deployed, [0] * 6, [20] * 6)
+    await _burns(memory_telemetry_store, OTHER_OPERATION, deployed, [5] * 6, [5] * 6)
+    agent = await _with_a_deploy(deployed)
+    agent.status = AgentStatus.RUNNING
+    agent.config = AgentConfig(policy="auto-approve")
+
+    await _cycle(agent)
+    await _cycle(agent)
+
+    def deploy_rows(entries):
+        return [e["id"] for e in entries if "deploy_correlation" in (e.get("input_data") or {})]
+
+    every = (await client.get(f"/api/audit?service={SERVICE}&action=budget_warning")).json()["data"]
+    [row] = deploy_rows(every)
+    on_moved = (await client.get(f"/api/audit?service={SERVICE}&slo={moved.id}&action=budget_warning")).json()["data"]
+    on_other = (await client.get(f"/api/audit?service={SERVICE}&slo={other.id}&action=budget_warning")).json()["data"]
+    assert (deploy_rows(on_moved), deploy_rows(on_other)) == ([row], [])
+
+
+async def test_a_deploy_that_moved_both_slos_warns_once_naming_the_one_burning_faster(memory_telemetry_store):
+    """POST /pay goes from 0 to 20 and GET /cart from 0 to 10: one warning, naming POST /pay's SLO, the higher burn
+    after the deploy, whichever was made first."""
+    moved, other = await _two_slos(memory_telemetry_store, False)
+    deployed = _deployed_at()
+    await _burns(memory_telemetry_store, OPERATION, deployed, [0] * 6, [20] * 6)
+    await _burns(memory_telemetry_store, OTHER_OPERATION, deployed, [0] * 6, [10] * 6)
+
+    warning = await _deploy_warning(await _with_a_deploy(deployed))
+
+    assert warning.params.get("slo_id") == moved.id
+    assert warning.params["burn_rate"] == pytest.approx(20.0)
+
+
+async def test_a_deploy_no_single_slo_moved_enough_still_warns_naming_none(memory_telemetry_store):
+    """Each operation fails in two buckets after the deploy, POST /pay in the first two and GET /cart in the next
+    two, 2 of 100 requests each time: the service's burn rises on 8 bad requests, but neither SLO's on its own 4
+    is a real signal. The warning still goes out, as the service's answer, names no SLO, and keeps the service's
+    numbers: from 0 to 13.33 (four buckets at 20, two at 0)."""
+    await _two_slos(memory_telemetry_store, True)
+    deployed = _deployed_at()
+    await _burns(memory_telemetry_store, OPERATION, deployed, [0] * 6, [2, 2, 0, 0, 0, 0], requests=100)
+    await _burns(memory_telemetry_store, OTHER_OPERATION, deployed, [0] * 6, [0, 0, 2, 2, 0, 0], requests=100)
+
+    warning = await _deploy_warning(await _with_a_deploy(deployed))
+
+    assert "slo_id" not in warning.params and "slo_id" not in warning.params["deploy_correlation"]
+    assert warning.params["burn_rate"] == pytest.approx(13.3333)
+
+
+async def test_the_llm_is_shown_the_services_deploy_correlation_naming_no_slo(memory_telemetry_store, monkeypatch):
+    """Every service green, one deploy: the LLM is asked about the correlation, and what it's shown is the service's,
+    as before: no SLO named, the service's numbers (5 to 20), not POST /pay's own (0 to 20)."""
+    from unittest.mock import AsyncMock
+
+    from agenttel_server.agents.error_budget import agent as agent_module
+    from agenttel_server.llm.base import LLMResponse
+
+    llm = AsyncMock()
+    llm.analyze = AsyncMock(return_value=LLMResponse(content="{}", model="m", usage={"input_tokens": 1, "output_tokens": 1}))
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _two_slos(memory_telemetry_store, True)
+    deployed = _deployed_at()
+    await _burns(memory_telemetry_store, OPERATION, deployed, [0] * 6, [20] * 6)
+    await _burns(memory_telemetry_store, OTHER_OPERATION, deployed, [5] * 6, [5] * 6)
+    agent = await _with_a_deploy(deployed)
+
+    await agent.reason(await agent.observe())
+
+    shown = llm.analyze.await_args.kwargs["data"]
+    assert shown["deploy_correlations"] == [{
+        "deploy_service": SERVICE, "deploy_version": "2.0", "deployed_at": deployed.isoformat(),
+        "burn_rate_before": 5.0, "burn_rate_after": 20.0, "burn_rate_change": 15.0, "is_likely_cause": True,
+        "correlation_confidence": 1.0,
+    }]
 
 
 async def test_an_incident_event_is_correlated_at_its_own_time(memory_telemetry_store):

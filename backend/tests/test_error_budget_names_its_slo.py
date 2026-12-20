@@ -39,7 +39,8 @@
             of the freeze's row fails is asked all the same, keeping the freeze and no SLO
     a freeze request closed ──▶ its close's rows name the SLO the request named (close_freeze_requests),
                                 whether its budget recovered or an SLO's edit closed it
-    a deploy's warning ──▶ the deploy and the service's burn, no one SLO's ──▶ names none
+    a deploy's warning ──▶ names the SLO whose burn the deploy moved, when its correlation names one
+                           (tests/test_error_budget_service_budgets.py); one whose correlation names none: none
 
 The SLO with the least budget left is made first or second (``tight_first``), so a row naming whichever
 SLO the store lists first doesn't pass.
@@ -1991,7 +1992,7 @@ async def test_under_record_only_the_close_it_would_have_made_names_the_slo_it_a
     assert (row.status, row.input_data["approval_id"], row.input_data["slo_id"]) == ("skipped", request, tight.id)
 
 
-async def test_a_deploys_warning_names_no_slo():
+async def test_a_deploys_warning_whose_correlation_names_no_slo_names_none():
     [warning] = await _agent()._deploy_warnings(
         [{
             "is_likely_cause": True, "deploy_service": SERVICE, "deploy_version": "1.2.0",
