@@ -10,6 +10,7 @@ import yaml
 from agenttel_server.config import Settings
 
 COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile"
 
 
 @pytest.fixture
@@ -50,6 +51,21 @@ def test_mcp_is_off_unless_the_install_turns_it_on(backend):
 def test_the_config_file_is_mounted_where_the_setting_says(backend):
     mounts = [v for v in backend["volumes"] if isinstance(v, str) and "MCP_SERVERS_CONFIG_PATH" in v]
     assert mounts == ["${MCP_SERVERS_CONFIG_PATH:-/dev/null}:${MCP_SERVERS_CONFIG_PATH:-/etc/agenttel/no_mcp_servers.json}:ro"]
+
+
+@pytest.mark.parametrize(("service", "port"), [("backend", 8000), ("ingest", 4318)])
+def test_compose_marks_each_server_unhealthy_by_its_health_endpoint(service, port):
+    """/health: 503 while PostgreSQL or a configured Redis doesn't answer. Compose shows it, and
+    restarts a container only when it exits."""
+    check = yaml.safe_load(COMPOSE.read_text())["services"][service]["healthcheck"]
+    assert check["test"] == ["CMD", "curl", "-f", f"http://localhost:{port}/health"]
+    assert (check["interval"], check["timeout"], check["retries"], check["start_period"]) == ("15s", "5s", 3, "15s")
+
+
+def test_the_image_checks_only_that_the_process_serves():
+    """/health/live, so a platform that restarts unhealthy containers doesn't restart one for an outage."""
+    [check] = [line for line in DOCKERFILE.read_text().splitlines() if line.strip().startswith("CMD curl")]
+    assert check.split() == ["CMD", "curl", "-f", "http://localhost:${PORT}/health/live", "||", "exit", "1"]
 
 
 # --- ports on this machine ---------------------------------------------------------------

@@ -16,8 +16,10 @@ SLOs in it need them (``needs_latency``).
            it, subtracted from every window it overlaps (without_corrections, which the
            Report's range counts use too): never anything outside the correction
     burn_series(tenant, slos, start, end, step) ──▶ {slo_id: [{burn_rate, timestamp}]}
-    budget_series(tenant, slos, now)            ──▶ hourly burn + rolling budget, last day
-                                                    (both have correction windows removed)
+    budget_series(tenant, slos, now)            ──▶ hourly burn + rolling budget, last day, the
+                                                    running hour's budget as of now (all with
+                                                    correction windows removed): the Error Budget
+                                                    agent's burn history and two insights
     sli_points(tenant, slo, start, end, step, now) ──▶ an SLO's status history, per step,
                                                        the store's step and resolution, and
                                                        the range it counted
@@ -273,16 +275,22 @@ async def sli_points(
 async def budget_series(
     tenant_id: str, slos: Sequence[SloDefinition], now: datetime, hours: int = 24,
 ) -> dict[str, list[dict[str, object]]]:
-    """Each SLO's burn rate and budget remaining at the end of each of the
-    last ``hours`` hours, oldest first: the SLO page's burn and budget charts.
+    """Each SLO's burn rate per hour over the last ``hours`` hours, oldest first, with the
+    budget remaining at the end of each finished hour and, for the running hour, as of
+    ``now``: the Error Budget agent's burn history and the two insights that read it.
 
     One hourly read per distinct SLO window covers the window plus ``hours``;
-    each point's budget is the rolling window ending at that hour, with correction
-    windows removed from it and the burn, as ``budget_history`` and GET /budget have them.
-    Hours without requests are left out, so a quiet hour is a gap, not a zero.
+    a finished hour's budget is the rolling window ending at that hour, with correction
+    windows removed from it and the burn. The running hour ends after ``now``, and a window
+    ending then would leave out failures still inside the window now, so its budget is
+    GET /budget's: ``read_slos`` at ``now``, corrections included, read once for every SLO
+    with a point in that hour. A batch too costly for the store is read SLO by SLO, as GET /budget
+    reads it; an SLO too costly alone has no budget for that hour. Hours without requests are left
+    out, so a quiet hour is a gap, not a zero.
 
         hourly buckets  [ ─────── window ─────── ][ last `hours` ]
-        point at hour i ◀── sum of the window ending at i
+        point at a finished hour i ◀── sum of the window ending at i
+        point at the running hour  ◀── the window ending at now, as GET /budget reads it
     """
     hour = timedelta(hours=1)
     end = now
@@ -293,6 +301,7 @@ async def budget_series(
             by_window.setdefault(slo.window_days, []).append(slo)
 
     result: dict[str, list[dict[str, object]]] = {slo.id: [] for slo in slos}
+    running_hour: dict[str, dict[str, object]] = {}  # each SLO's point in the hour that hasn't ended
     for window_days, group in by_window.items():
         window_hours = window_days * 24
         start = first_point - (window_hours - 1) * hour
@@ -319,8 +328,34 @@ async def budget_series(
                     "budget_remaining": round(remaining, 4) if remaining is not None else None,
                     "timestamp": bucket.start.isoformat(),
                 })
+                if at > now:
+                    running_hour[slo.id] = points[-1]
             del found, running  # before the next read: this key's histograms go first
+    if running_hour:
+        as_of_now = [slo for slo in slos if slo.id in running_hour]
+        readings = await _readings_now(tenant_id, as_of_now, now)
+        for slo in as_of_now:
+            reading = readings.get(slo.id)
+            remaining = budget_remaining(reading.slo_window, slo.objective) if reading is not None else None
+            running_hour[slo.id]["budget_remaining"] = round(remaining, 4) if remaining is not None else None
     return result
+
+
+async def _readings_now(tenant_id: str, slos: Sequence[SloDefinition], now: datetime) -> dict[str, SloReading]:
+    """GET /budget's read for the running hour: every SLO in one batch, or one by one when the
+    batch costs the store too much, as measure_slos reads them. An SLO too costly to read alone has
+    no reading, and its running hour no budget, rather than a figure from a window that isn't now's."""
+    try:
+        return await read_slos(tenant_id, slos, now, ())
+    except TelemetryQueryLimitError:
+        logger.warning("Reading %d SLOs as of now together cost too much: reading them one by one", len(slos))
+    readings: dict[str, SloReading] = {}
+    for slo in slos:
+        try:
+            readings.update(await read_slos(tenant_id, [slo], now, ()))
+        except TelemetryQueryLimitError:
+            logger.warning("SLO %s costs too much to read as of now: its running hour has no budget", slo.id)
+    return readings
 
 
 async def hourly_counts(

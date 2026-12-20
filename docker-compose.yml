@@ -343,6 +343,14 @@ services:
     volumes:
       - postgres-secret:/run/secrets/postgres:ro
       - redis-secret:/run/secrets/redis:ro
+    # /health, as the backend's: unhealthy while PostgreSQL or Redis doesn't answer. Compose only shows
+    # it; the container restarts only if it exits.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4318/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     deploy:
       resources:
         limits:

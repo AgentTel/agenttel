@@ -336,10 +336,10 @@ async def no_rejections():
 async def with_redis():
     """Redis connected, as in compose (the test app's lifespan doesn't run); closed again after."""
     initialized_here = False
-    if not redis_client.available:
+    if not redis_client.configured:
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
-    assert redis_client.available
+    assert redis_client.configured
     await rejected_keys.clear()
     yield
     await rejected_keys.clear()
@@ -451,7 +451,7 @@ async def test_signed_in_only_the_platform_admin_sees_rejected_keys(
 
 async def test_without_redis_this_process_keeps_the_last_minutes(monkeypatch):
     class NoRedis:
-        available = False
+        configured = False
 
     monkeypatch.setattr(ingest_rejections, "redis_client", NoRedis())
     keys = ingest_rejections.RejectedKeys()

@@ -212,8 +212,10 @@ async def test_redis_is_picked_when_connected_and_memory_otherwise(monkeypatch, 
     assert caplog.records == []
 
 
-async def test_a_redis_configured_but_not_reached_at_startup_leaves_tickets_in_memory_and_says_so(monkeypatch, caplog):
-    """Each worker then keeps its own: one that didn't issue a ticket refuses it, and the client asks again."""
+async def test_a_redis_url_that_cant_be_used_leaves_tickets_in_memory_and_says_so(monkeypatch, caplog):
+    """REDIS_URL set, but no client kept (no redis package, a URL that can't be parsed). Each worker then
+    keeps its own: one that didn't issue a ticket refuses it, and the client asks again. A Redis that is
+    only down at startup keeps its client, and tickets wait for it (test_redis_reconnect.py)."""
     monkeypatch.setattr(redis_client, "_client", None)
     monkeypatch.setattr(settings, "redis_url", "redis://redis:6379/0")
 
