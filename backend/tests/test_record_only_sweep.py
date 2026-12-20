@@ -724,6 +724,40 @@ async def test_record_only_through_the_action_gate_runs_nothing(spies, agent_id,
 
 
 # ---------------------------------------------------------------------------
+# Refused by policy: denied or rate-limited, nothing runs and nobody is asked
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("agent_id", "tool_name"), list(GATE_TOOLS))
+async def test_every_write_tool_its_policy_denies_fails_and_changes_nothing(spies, monkeypatch, agent_id, tool_name):
+    """Under a policy that would ask a person, a DENY for the tool's action type refuses it: call_tool answers
+    "Denied by policy", nothing runs, nobody is asked, nothing changes, and its one row says it was denied."""
+    from agenttel_server.agents.capabilities import capability_registry
+    from agenttel_server.platform.policy import PolicyDecision, policy_engine
+
+    await storage.save_agent_settings(get_tenant_id(), agent_id, AgentConfig(policy="require-approval"), "sweep")
+    action_type = _tool_action_type(agent_id, tool_name)
+    monkeypatch.setitem(policy_engine._overrides, action_type, PolicyDecision.DENY)
+    frozen = await _frozen_for(agent_id, tool_name)
+    slos = await storage.list_slos()
+    tools_before = capability_registry.get_tools(agent_id=agent_id)
+    capability_registry.register_tools(agent_id, _TOOLS[agent_id]())
+    try:
+        result = await capability_registry.call_tool(
+            agent_id, tool_name, GATE_TOOLS[(agent_id, tool_name)], ToolCallContext(tenant_id=get_tenant_id()),
+        )
+    finally:
+        capability_registry.register_tools(agent_id, tools_before)
+
+    assert (result.success, result.error and result.error.message) == (False, "Denied by policy")
+    _nothing_went_out(spies)
+    assert await approval_workflow.list_all() == []
+    assert (await storage.list_active_deploy_freezes(), await storage.list_slos()) == (frozen, slos)
+    [entry] = await audit_logger.list_entries(agent_id=agent_id)
+    assert (entry.action_type, entry.status, entry.outcome_detail) == (action_type, "denied", "Denied by policy")
+
+
+# ---------------------------------------------------------------------------
 # Controls: under a policy that acts, the same actions are seen by the same spies
 # ---------------------------------------------------------------------------
 
