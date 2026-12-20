@@ -922,6 +922,193 @@ async def test_with_no_service_named_another_tenants_services_never_reach_the_an
     assert await send("Is it safe to deploy payments?") == "Safe to deploy storefront"
 
 
+# --- deploy safety on the first day: a budget still warming up that holds deploys -----------------
+
+# A critical burn alert firing, as the saved budget holds it (firing_alert)
+CRITICAL = {
+    "severity": "critical", "threshold": 14.4, "long_window_hours": 1.0, "short_window_minutes": 5.0,
+    "long_burn_rate": 158.0, "short_burn_rate": 160.0, "covered": True,
+}
+
+
+def held(service: str, left: str = "0%", burn: str = "158×", span: str = "40 minutes of 30 days") -> str:
+    """The answer for a service a budget still warming up holds: the red headline, then that budget in a
+    freeze's words."""
+    return (
+        f"Hold deploys to {service}. Its budget is down to {left} left (measured over {span}), "
+        f"burning at {burn} over the last hour."
+    )
+
+
+async def _holding(
+    service: str, remaining: float = 0.0, *, severity: str | None = "critical", operation: str = "POST /pay",
+    burn: float = 158.0, **over,
+) -> SloDefinition:
+    """An SLO 40 minutes into its history, its budget warming up, with a burn alert of ``severity`` firing."""
+    await storage.save_service(Service(name=service, tier="standard"))
+    slo = await save_slo(SloType.AVAILABILITY, 0.999, service, operation)
+    now = datetime.now(timezone.utc)
+    await storage.save_slo_budget(SloBudget(**{
+        "slo_id": slo.id, "budget_remaining": remaining, "burn_rate": burn, "warming_up": True,
+        "warming_up_until": now + timedelta(hours=23, minutes=20), "covered_from": now - timedelta(minutes=40),
+        "computed_at": now, "firing_alert": {**CRITICAL, "severity": severity} if severity else None, **over,
+    }))
+    return slo
+
+
+async def _insights(client: AsyncClient) -> dict:
+    return (await client.get("/api/agents/error-budget-agent/insights")).json()["data"]
+
+
+async def test_a_warming_budget_with_a_critical_alert_holds_deploys_wherever_its_asked(ask, client: AsyncClient, all_agents):
+    """Every checkout order fails, a critical alert fires at 158×, and every budget is still warming up, which
+    gave no deploy advice. Its service now holds, named alone, beside a safe one, and
+    with none named; the insights give the same headline."""
+    await _holding("checkout")
+    await _budget("storefront", 0.9)
+    await _warming("ledger", _from_now(hours=5))
+
+    assert await ask("Is it safe to deploy checkout?") == held("checkout")
+    assert await ask("Is it safe to deploy storefront and checkout?") == held("checkout")
+    # Named first or last, the hold beats a safe service
+    assert await ask("Can I deploy checkout and storefront?") == held("checkout")
+    # None named: a line of its own, worst first, and out of the warming-up group
+    assert await ask("Is it safe to deploy?") == _lines(
+        held("checkout"), "Safe to deploy storefront", warming_up("ledger", "in about 5 hours"),
+    )
+
+    insights = await _insights(client)
+    [hold] = insights.get("warming_up_holds") or [None]
+    assert hold is not None and (hold["service"], hold["min_budget_remaining"]) == ("checkout", 0.0)
+    assert (await ask("Is it safe to deploy checkout?")).startswith(f"{hold['headline']}. ")
+    assert hold["headline"] == "Hold deploys to checkout"
+    # Warming up is listed as before, and no zone is counted for it
+    assert sorted(insights["warming_up_services"]) == ["checkout", "ledger"]
+    assert [s["service"] for s in insights["service_budgets"]] == ["storefront"]
+    assert insights["summary"]["zone_counts"] == {"green": 1, "yellow": 0, "orange": 0, "red": 0}
+
+
+@pytest.mark.parametrize(("remaining", "severity", "answer"), [
+    (0.0, "critical", held("checkout")),
+    (0.4, "critical", held("checkout", left="40.0%")),
+    # A high alert with budget left: today's words
+    (0.4, "high", warming_up("checkout", "in about 24 hours")),
+    (0.4, None, warming_up("checkout", "in about 24 hours")),
+])
+async def test_only_a_critical_alert_holds_a_warming_budget_with_budget_left(
+    ask, client: AsyncClient, all_agents, remaining, severity, answer,
+):
+    await _holding("checkout", remaining, severity=severity)
+
+    assert await ask("Is it safe to deploy checkout?") == answer
+    holds = (await _insights(client)).get("warming_up_holds") or []
+    assert [h["service"] for h in holds] == (["checkout"] if answer.startswith("Hold") else [])
+
+
+@pytest.mark.parametrize(("older", "headline"), [
+    (0.9, "Safe to deploy checkout"),
+    (0.4, "Deploy checkout with care"),
+    (0.2, "Deploy fixes only to checkout"),
+])
+async def test_a_hold_beats_the_zone_an_older_slo_sets(ask, client: AsyncClient, all_agents, older, headline):
+    """An older SLO of the service sets a green, yellow or orange zone; a newer one, still warming up, has a
+    critical alert firing: hold, with the warming SLO's reason. Its row keeps its zone and takes the hold's
+    headline."""
+    await _budget("checkout", older)
+    slo = await _holding("checkout", 0.4, operation="POST /orders")
+
+    assert await ask("Is it safe to deploy checkout?") == held("checkout", left="40.0%")
+    assert await ask("Is it safe to deploy?") == held("checkout", left="40.0%")
+
+    insights = await _insights(client)
+    [row] = insights["service_budgets"]
+    assert row["zone"] == {0.9: "green", 0.4: "yellow", 0.2: "orange"}[older]
+    assert row["headline"] == "Hold deploys to checkout" != headline
+    assert insights.get("warming_up_holds") == [
+        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 40.0},
+    ]
+
+
+async def test_a_red_zone_or_a_freeze_keeps_its_answer_over_a_hold(ask, client: AsyncClient, all_agents):
+    """Guard: a service red by an older SLO, or frozen, holds as it did, in today's words."""
+    await _budget("checkout", 0.05)
+    await _holding("checkout", 0.0, operation="POST /orders")
+    await _budget("payments", 0.9)
+    await _holding("payments", 0.0, operation="POST /orders")
+    await storage.start_deploy_freeze("payments", reason="release train", started_by="alice")
+
+    assert await ask("Is it safe to deploy checkout?") == "Hold deploys to checkout"
+    assert await ask("Is it safe to deploy payments?") == "Hold deploys to payments"
+    insights = await _insights(client)
+    assert insights.get("warming_up_holds", []) == []
+    assert {r["service"]: r["headline"] for r in insights["service_budgets"]} == {
+        "checkout": "Hold deploys to checkout", "payments": "Hold deploys to payments",
+    }
+
+
+async def test_a_frozen_service_with_only_warming_budgets_that_holds_keeps_todays_answer(ask, client: AsyncClient, all_agents):
+    """Ask Agent holds a frozen service in today's words; the insights give the hold, for the page, which
+    read "Budgets warming up" for it."""
+    slo = await _holding("checkout", 0.0)
+    await storage.start_deploy_freeze("checkout", reason="release train", started_by="alice")
+
+    assert await ask("Is it safe to deploy checkout?") == "Hold deploys to checkout"
+    insights = await _insights(client)
+    assert insights["service_budgets"] == []
+    assert insights.get("warming_up_holds") == [
+        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 0.0},
+    ]
+
+
+@pytest.mark.parametrize("budget", [
+    pytest.param({"has_data": False}, id="no data"),
+    pytest.param({"low_traffic": True}, id="too few bad requests"),
+    pytest.param({"warming_up": False, "remaining": 0.9}, id="past its first day, green"),
+])
+async def test_a_budget_that_cant_hold_keeps_todays_answer(ask, client: AsyncClient, all_agents, budget):
+    """Guard: a critical alert on a budget with no data, on one spent by too few bad requests, or on one past
+    its first 24 hours that its zone reads green (that zone rule is a change of its own) holds nothing."""
+    over = dict(budget)
+    remaining = over.pop("remaining", 0.0)
+    await _holding("checkout", remaining, **over)
+    answers = {
+        "has_data": none_to_judge("checkout"),
+        "low_traffic": warming_up("checkout", "in about 24 hours"),
+        "warming_up": "Safe to deploy checkout",
+    }
+
+    assert await ask("Is it safe to deploy checkout?") == answers[next(iter(budget))]
+    assert (await _insights(client)).get("warming_up_holds", []) == []
+
+
+async def test_held_services_rank_as_red_by_the_holding_budget_then_name(ask, client: AsyncClient, all_agents):
+    """Among several, a held one ranks as red, by its holding SLO's budget left, then by name; with several
+    SLOs holding one service, the least budget left, then the fastest burn, then the one made first."""
+    await _holding("payments", 0.0, burn=20.0)
+    await _holding("cart", 0.0, burn=30.0)
+    await _holding("checkout", 0.3)
+    await _budget("orders", 0.2)  # orange
+    await _budget("search", 0.05)  # red, 5% left
+    # Two SLOs of search hold it too, but its own zone is red: today's words
+    await _holding("search", 0.0, operation="POST /orders")
+    await _holding("ledger", 0.1, burn=50.0)
+    entries = await _holding("ledger", 0.1, burn=90.0, operation="GET /entries")  # the fastest burn names it
+    await _holding("ledger", 0.1, burn=90.0, operation="GET /later")  # the same, made later
+
+    assert await ask("Is it safe to deploy?") == _lines(
+        held("cart", burn="30×"),
+        held("payments", burn="20×"),
+        "Hold deploys to search",
+        held("ledger", left="10.0%", burn="90×"),
+        held("checkout", left="30.0%"),
+        "Deploy fixes only to orders",
+    )
+    assert await ask("Is it safe to deploy orders, checkout and ledger?") == held("ledger", left="10.0%", burn="90×")
+    # The same SLO, made first, is the one the insights name
+    holds = {hold["service"]: hold["slo_id"] for hold in (await _insights(client))["warming_up_holds"]}
+    assert holds["ledger"] == entries.id
+
+
 # --- a key that's set, with a model call that fails -----------------------------------------------
 
 

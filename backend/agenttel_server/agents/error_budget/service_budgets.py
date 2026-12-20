@@ -19,6 +19,11 @@ budgets still warming up (under 24 h of history): they swing too much to
 set a zone, a warning or a freeze. So is a low budget spent by too few bad requests
 (SloBudget.drives_zones): one failure isn't a reason to stop deploys.
 
+Burn alerts don't wait for the 24 hours, though, so a budget still warming up holds its service's deploys
+while a critical one fires on it (warming_up_holds). That is the answer to "Can I deploy?" alone, the same
+in Ask Agent, the insights and the check_deploy_safety tool: it sets no zone, and the agent warns of nothing
+and asks for no freeze over it. A freeze, then a red zone of the service's own, still come first.
+
 A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
 SLO that held it low is gone, which isn't a recovery (held_freezes).
 
@@ -65,6 +70,7 @@ under its name, which every span would count, go on.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -199,6 +205,65 @@ def warming_up_services(
     """Services with a measured budget that are all still warming up: no zone yet."""
     warming = {s.service_name for s in slos if (b := budgets.get(s.id)) and b.has_data and b.warming_up}
     return warming - set(summarize(slos, budgets))
+
+
+@dataclass(frozen=True)
+class WarmingUpHold:
+    """An SLO still warming up that holds its service's deploys (warming_up_holds), with what its reason
+    says (handlers.freeze_budget reads ``params``)."""
+
+    service: str
+    slo_id: str
+    budget_remaining: float
+    # The last hour's burn; None with no requests in it
+    burn_rate: float | None
+    # How much of its window its budget covers, as ServiceBudget.budget_span: "40 minutes of 30 days"
+    budget_span: str | None
+
+    @property
+    def params(self) -> dict[str, object]:
+        """The budget as a decision's params give it, for freeze_budget's sentence ("Its budget is down to
+        0% left (measured over 40 minutes of 30 days), burning at 158× over the last hour.")."""
+        return {
+            "budget_remaining": self.budget_remaining, "burn_rate": self.burn_rate, "budget_span": self.budget_span,
+        }
+
+
+def holds_deploys(budget: SloBudget) -> bool:
+    """Whether a budget still warming up holds its service's deploys: it has data, isn't spent by too few
+    bad requests (``low_traffic``), and a critical burn alert fires on it. One past its first day goes by
+    its zone instead, and one with no data never holds."""
+    if not (budget.has_data and budget.warming_up) or budget.low_traffic:
+        return False
+    return (budget.firing_alert or {}).get("severity") == "critical"
+
+
+def warming_up_holds(
+    slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
+) -> dict[str, WarmingUpHold]:
+    """For each service, the SLO still warming up that holds its deploys (holds_deploys). With several, the
+    one with the least budget left, then the fastest burn, then the one made first (the store lists SLOs
+    oldest first). Which answer wins is each reader's: a freeze, then the service's own red zone, come
+    before a hold, and a hold before any other zone."""
+    held: dict[str, tuple[tuple[float, float, int], SloDefinition, SloBudget]] = {}
+    for order, slo in enumerate(slos):
+        budget = budgets.get(slo.id)
+        if budget is None or not holds_deploys(budget):
+            continue
+        burn = budget.burn_rate if budget.burn_rate is not None else -math.inf
+        key = (budget.budget_remaining, -burn, order)
+        if slo.service_name not in held or key < held[slo.service_name][0]:
+            held[slo.service_name] = (key, slo, budget)
+    return {
+        service: WarmingUpHold(
+            service=service,
+            slo_id=slo.id,
+            budget_remaining=round(budget.budget_remaining, 4),
+            burn_rate=round(budget.burn_rate, 4) if budget.burn_rate is not None else None,
+            budget_span=coverage_span(budget.covered_from, slo.window_days, budget.computed_at),
+        )
+        for service, (_, slo, budget) in held.items()
+    }
 
 
 def default_zone(budget_remaining: float) -> str:

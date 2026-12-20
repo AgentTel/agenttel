@@ -12,6 +12,8 @@ Each test:
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from agenttel_server.agents.registry import agent_registry
@@ -320,6 +322,53 @@ async def test_error_budget_remaining_scale():
         # A 0.42 fraction is 42 % on the 0-100 scale the pages read
         assert sb["min_budget_remaining"] == 42.0
         assert sb["avg_budget_remaining"] == 42.0
+
+    finally:
+        agent_registry._agents.pop(agent.id, None)
+
+
+@pytest.mark.asyncio
+async def test_error_budget_warming_up_holds_contract():
+    """A service a budget still warming up holds deploys to (a critical burn alert firing) is listed in
+    warming_up_holds, as the frontend's WarmingUpHold reads it: its budget left on the 0-100 scale. It stays
+    in warming_up_services and sets no zone."""
+    from datetime import datetime, timedelta, timezone
+
+    from agenttel_server.agents.error_budget import ErrorBudgetAgent
+    from agenttel_server.api.agents import _error_budget_agent_insights
+    from agenttel_server.data.storage import storage
+    from agenttel_server.models.service import Service
+    from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+
+    agent = ErrorBudgetAgent()
+    agent_registry.register(agent)
+    now = datetime.now(timezone.utc)
+    # This file's tests share the "default" tenant: a service of its own
+    service = f"held-{uuid.uuid4().hex[:8]}"
+    await storage.save_service(Service(name=service, tier="critical", first_seen=now, last_seen=now))
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="API Availability", service_name=service, operation_name="GET /users",
+        slo_type=SloType.AVAILABILITY, target=99.9, window_days=30,
+    )
+    await storage.save_slo(slo)
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=0.123, burn_rate=40.0, warming_up=True, covered_from=now - timedelta(hours=2),
+        firing_alert={"severity": "critical", "threshold": 14.4, "long_window_hours": 1.0, "short_window_minutes": 5.0,
+                      "long_burn_rate": 40.0, "short_burn_rate": 41.0, "covered": True},
+    ))
+
+    try:
+        result = await _error_budget_agent_insights(agent)
+
+        assert isinstance(result.get("warming_up_holds"), list)
+        assert_list_items_have_fields(result["warming_up_holds"], {
+            "service": str, "slo_id": str, "headline": str, "min_budget_remaining": (int, float),
+        })
+        assert [h for h in result["warming_up_holds"] if h["service"] == service] == [
+            {"service": service, "slo_id": slo.id, "headline": f"Hold deploys to {service}", "min_budget_remaining": 12.3},
+        ]
+        assert service in result["warming_up_services"]
+        assert service not in {b["service"] for b in result["service_budgets"]}
 
     finally:
         agent_registry._agents.pop(agent.id, None)
