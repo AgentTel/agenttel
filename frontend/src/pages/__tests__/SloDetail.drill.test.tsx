@@ -109,6 +109,9 @@ function burnDownRead() {
 }
 let drillApi: ApiStub
 
+// For what no test looks at: these hooks run at each draw, and Vitest keeps every vi.fn() to the end of the file
+const { noop } = vi.hoisted(() => ({ noop: () => {} }))
+
 vi.mock('@/hooks/useSlos', async importOriginal => {
   const actual = await importOriginal<typeof import('@/hooks/useSlos')>()
   return {
@@ -120,10 +123,10 @@ vi.mock('@/hooks/useSlos', async importOriginal => {
       },
       () => budgetWire.reads,
     )
-    return budgetWire.held || budgetWire.heldId === id ? { data: undefined, isLoading: true, isError: false, refetch: vi.fn() } : budget
+    return budgetWire.held || budgetWire.heldId === id ? { data: undefined, isLoading: true, isError: false, refetch: noop } : budget
   },
-  useSloStatusHistory: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
-  useSloStatusHistoryInRange: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
+  useSloStatusHistory: () => ({ data: undefined, isLoading: true, isError: false, refetch: noop }),
+  useSloStatusHistoryInRange: () => ({ data: undefined, isLoading: true, isError: false, refetch: noop }),
   useSloSeries: (id: string, range: { from: string; to: string }, options?: { frozen?: boolean }) => {
     seriesAsked(options)
     // The app's own query, its SLO's id left out (so it reads nothing) unless the test asks for the real read
@@ -172,10 +175,10 @@ vi.mock('@/hooks/useSlos', async importOriginal => {
   }
 })
 vi.mock('@/hooks/useSloAgent', () => ({
-  useEditSloTarget: () => ({ mutate: vi.fn(), isPending: false }),
+  useEditSloTarget: () => ({ mutate: noop, isPending: false }),
   useSloCorrectionWindows: () => ({ data: [] }),
-  useCreateCorrectionWindow: () => ({ mutate: vi.fn(), isPending: false, error: null, reset: vi.fn() }),
-  useRemoveCorrectionWindow: () => ({ mutate: vi.fn(), isPending: false }),
+  useCreateCorrectionWindow: () => ({ mutate: noop, isPending: false, error: null, reset: noop }),
+  useRemoveCorrectionWindow: () => ({ mutate: noop, isPending: false }),
 }))
 vi.mock('@/components/slo/sloForm', async importOriginal => ({
   ...(await importOriginal<typeof import('@/components/slo/sloForm')>()),
@@ -225,7 +228,7 @@ vi.mock('@/components/decisions/useDecisionQueue', async importOriginal => ({
   useDecisionCount: () => 0,
 }))
 vi.mock('@/components/layout/SidebarAgentList', () => ({ SidebarAgentList: () => null }))
-vi.mock('@/auth/useAuth', () => ({ useAuth: () => ({ logout: vi.fn() }) }))
+vi.mock('@/auth/useAuth', () => ({ useAuth: () => ({ logout: noop }) }))
 
 import { SloDetail } from '../SloDetail'
 import { ChatPanelProvider, useChatPanel } from '@/contexts/ChatPanelContext'
@@ -266,8 +269,13 @@ const path = () => screen.getByTestId('search').getAttribute('data-path')
 /** How the router came to the location it has drawn: PUSH, REPLACE (in place), or POP (Back, Forward). */
 const action = () => screen.getByTestId('search').getAttribute('data-action')
 
+// Hundreds of tests draw a page here, so nothing may keep a finished one: each would slow the tests after it down.
+// A query's cache would, for the five minutes of its timer
+const newClient = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { gcTime: Infinity } } })
+
 function renderPage(url = '/slos/slo-1') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = newClient()
   return render(
     <QueryClientProvider client={client}>
       <WriteAccessProvider readOnlyDemo={false} role="operator">
@@ -303,6 +311,8 @@ function pickWithKeys(back: number) {
 }
 
 beforeEach(() => {
+  // sonner's stylesheet, which nothing here reads: jsdom keeps every element it checks against its :nth-child rules
+  for (const style of document.querySelectorAll('style')) if (style.textContent?.includes('[data-sonner-toaster]')) style.remove()
   viewport = 1440
   coarse = false
   window.matchMedia = (query: string) =>
@@ -1307,7 +1317,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       chatEscape?: boolean
     } = {},
   ) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = newClient()
     const routes = (
       <Routes>
         <Route path="/slos" element={<Where />} />
