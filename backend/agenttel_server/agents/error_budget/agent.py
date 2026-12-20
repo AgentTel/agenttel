@@ -2097,13 +2097,27 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         }, max_items=50)
 
     async def _on_deploy_detected(self, event: AgentEvent) -> None:
-        """Handle DEPLOY_DETECTED events."""
+        """Handle DEPLOY_DETECTED events.
+
+        A deploy already listed (same service, version and time) is not listed again: the event
+        bus delivers at least once, and each listed deploy makes a correlation of its own.
+        """
         try:
-            await self.memory.append_to_list("deploy_events", {
+            deploy = {
                 "service": event.data.get("service", ""),
                 "version": event.data.get("version", ""),
-                "timestamp": event.data.get("timestamp", datetime.now(timezone.utc).isoformat()),
-            }, max_items=100)
+                # The event's time, not now: the same event handled twice is the same deploy.
+                "timestamp": event.data.get("timestamp") or event.timestamp.isoformat(),
+            }
+            listed = await self.memory.aget("deploy_events", [])
+            if isinstance(listed, list) and any(
+                isinstance(known, dict)
+                and all(known.get(field) == deploy[field] for field in ("service", "version", "timestamp"))
+                for known in listed
+            ):
+                logger.debug("Deploy of %s %s already listed", deploy["service"], deploy["version"])
+                return
+            await self.memory.append_to_list("deploy_events", deploy, max_items=100)
         except (KeyError, TypeError, ValueError) as exc:
             logger.exception("Failed to record deploy event: %s", exc)
 
