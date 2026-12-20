@@ -89,6 +89,14 @@ describe('Settings → General', () => {
     expect(await platform().findByText(text)).toBe(factOf('Up'));
   });
 
+  it('reads the uptime of a server that answers 503 because its database or Redis does not', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: false, status: 503, json: async () => ({ status: 'degraded', uptime_seconds: 23 * 3600 + 40 * 60 }),
+    })));
+    renderGeneral();
+    expect(await platform().findByText('23 h')).toBe(factOf('Up'));
+  });
+
   it('names the LLM mode: on, or paused since when', () => {
     state.llm = { configured: true, mode: null, disabledAt: null };
     const { unmount } = renderGeneral();

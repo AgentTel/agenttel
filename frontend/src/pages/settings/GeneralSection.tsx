@@ -36,11 +36,15 @@ function telemetryHistory(detail: Pick<HealthDetail, 'history_from' | 'telemetry
   return formatHistorySpan(detail.history_from) ?? <span className="text-text-3">No data</span>
 }
 
-/** GET /health: how long this server has been up. */
+/**
+ * GET /health: how long this server has been up. It answers 503 while its database or Redis
+ * doesn't, still with its uptime: the server is up, so that one reads as up too.
+ */
 async function fetchUptime(): Promise<number | null> {
   const res = await fetch('/health')
-  if (!res.ok) throw new Error(`health: ${res.status}`)
+  if (!res.ok && res.status !== 503) throw new Error(`health: ${res.status}`)
   const body = (await res.json()) as { uptime_seconds?: number }
+  if (!res.ok && typeof body.uptime_seconds !== 'number') throw new Error(`health: ${res.status}`)
   return body.uptime_seconds ?? null
 }
 

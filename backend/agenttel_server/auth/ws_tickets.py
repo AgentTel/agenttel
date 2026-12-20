@@ -10,13 +10,15 @@ are logged (uvicorn's lines, nginx's access log, a proxy's). The web app asks
     30 seconds pass ───────▶ gone, redeemed or not
     the store can't answer ▶ an error, never a ticket: the request fails, or the socket is refused
 
-The store is Redis when it is connected, so a ticket one worker issues opens a socket on another, and
+The store is Redis when REDIS_URL is set, so a ticket one worker issues opens a socket on another, and
 otherwise this process's memory (one process: dev, tests). It is picked once, as ``create_bus`` picks
-the bus, and a Redis that stops answering never sends it to memory:
+the bus, and a Redis that doesn't answer never sends it to memory:
 
-    Redis connected when the store is picked ───▶ Redis; it stops answering: 503 for a ticket, 4001 for a socket
-    REDIS_URL set, Redis not reached at startup ▶ memory, with a warning: another worker refuses its tickets
-    no REDIS_URL ───────────────────────────────▶ memory (one process)
+    REDIS_URL set ──────────────────▶ Redis; while it doesn't answer, at startup or later: 503 for a ticket,
+                                      4001 for a socket
+    REDIS_URL set but unusable ─────▶ memory, with a warning: another worker refuses its tickets
+    (no redis package, a URL that can't be parsed)
+    no REDIS_URL ───────────────────▶ memory (one process)
 
 Redis needs GETDEL, so 6.2 or later.
 """
@@ -129,19 +131,19 @@ _store: TicketStore | None = None
 
 
 def create_ticket_store() -> TicketStore:
-    """Redis when it's connected, otherwise this process's memory: the choice ``create_bus`` makes."""
-    if redis_client.available:
+    """Redis when a client is kept, otherwise this process's memory: the choice ``create_bus`` makes."""
+    if redis_client.configured:
         return RedisTicketStore(lambda: redis_client.client)
     if settings.redis_url:
         logger.warning(
-            "Redis is configured but wasn't reached at startup: WebSocket tickets are kept in this "
-            "process's memory, so another worker refuses them until a restart finds Redis",
+            "Redis is configured but can't be used: WebSocket tickets are kept in this "
+            "process's memory, so another worker refuses them",
         )
     return MemoryTicketStore()
 
 
 def ticket_store() -> TicketStore:
-    """The store in use, picked on first use (after startup has connected Redis, or found none)."""
+    """The store in use, picked on first use (after startup has kept a Redis client, or found none)."""
     global _store
     if _store is None:
         _store = create_ticket_store()

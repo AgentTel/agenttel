@@ -33,7 +33,7 @@ async def _redis_clean():
     from agenttel_server.config import settings
 
     initialized_here = False
-    if not redis_client.available:
+    if not redis_client.configured:
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     try:
@@ -78,7 +78,7 @@ async def test_two_instances_merge_within_2pct(_redis_clean, seed: int) -> None:
     )
 
     aggregator = agg_module.SketchAggregator()
-    merged = await aggregator._merge_recent_buckets(tenant_id, svc, op)
+    merged, _ = await aggregator._merge_recent_buckets(tenant_id, svc, op)
     assert merged is not None, "merge returned None — SCAN didn't find the keys"
     merged_p99 = merged.get_quantile_value(0.99)
 

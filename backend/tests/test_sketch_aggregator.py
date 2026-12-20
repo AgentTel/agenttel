@@ -43,13 +43,13 @@ async def _redis_clean():
 
     Resets ``redis_client._client`` on teardown when this fixture is the one
     that initialized it, so subsequent tests that rely on
-    ``redis_client.available == False`` aren't poisoned by session-wide
+    ``redis_client.configured == False`` aren't poisoned by session-wide
     state leakage.
     """
     from agenttel_server.config import settings
 
     initialized_here = False
-    if not redis_client.available:
+    if not redis_client.configured:
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     try:
@@ -158,9 +158,9 @@ async def test_aggregate_falls_back_to_local_when_redis_unavailable(monkeypatch)
     for _ in range(100):
         sketch_store.add(tenant_id, "svc-b", "op-b", now_bucket, 2500.0)
 
-    # Simulate Redis unavailable by patching the redis_client.available property.
+    # Simulate Redis unavailable by patching the redis_client.configured property.
     monkeypatch.setattr(
-        type(redis_client), "available", property(lambda self: False),
+        type(redis_client), "configured", property(lambda self: False),
     )
 
     await sketch_aggregator._aggregate_once()
@@ -182,12 +182,12 @@ async def test_flush_drops_stale_local_when_redis_down() -> None:
     assert sketch_store.total_count() == 2
 
     # Force "Redis unavailable" path.
-    original = type(redis_client).available
-    type(redis_client).available = property(lambda self: False)
+    original = type(redis_client).configured
+    type(redis_client).configured = property(lambda self: False)
     try:
         await sketch_aggregator._flush_once()
     finally:
-        type(redis_client).available = original
+        type(redis_client).configured = original
 
     # The 20-min-old bucket is dropped; the 1-min-old bucket is kept for local merge.
     assert sketch_store.total_count() == 1
@@ -242,7 +242,7 @@ async def test_merge_sees_the_just_closed_minute_before_its_flush(_redis_clean) 
     for _ in range(50):
         sketch_store.add(tenant_id, "svc-r", "op-r", closed_bucket, 3000.0)
 
-    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-r", "op-r")
+    merged, _ = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-r", "op-r")
 
     assert merged is not None
     assert 2970 <= merged.get_quantile_value(0.99) <= 3030
@@ -281,7 +281,7 @@ async def test_minute_stays_visible_while_its_flush_is_in_flight(_redis_clean, m
     real_set = redis_client.client.set
 
     async def set_with_a_pass_in_between(*args, **kwargs):
-        seen.append(await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-f", "op-f"))
+        seen.append((await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-f", "op-f"))[0])
         return await real_set(*args, **kwargs)
 
     monkeypatch.setattr(redis_client.client, "set", set_with_a_pass_in_between)
@@ -306,7 +306,7 @@ async def test_failed_flush_keeps_the_minute_for_the_next_flush(_redis_clean, mo
     await sketch_aggregator._flush_once()
 
     assert sketch_store.total_count() == 1
-    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-x", "op-x")
+    merged, _ = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-x", "op-x")
     assert merged is not None and merged.count == 1
 
     monkeypatch.undo()
