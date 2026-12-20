@@ -135,6 +135,20 @@ generates new passwords.
   **Settings → Team**, which shows each new account's generated password once.
   Turn sign-up on only for multi-tenant hosting: every sign-up creates a new
   tenant on your server.
+- **Sign-up is limited to 5 an hour for each client.** A sign-up is counted
+  under the address it came from. `X-Forwarded-For` is believed only from a
+  proxy listed in `TRUSTED_PROXIES` (host names, addresses or CIDRs), read
+  from the right, so what a client writes to the left of the address its
+  proxy saw is never read; `*` and a `/0` are ignored. docker-compose.yml
+  lists the bundled `frontend`. A proxy you put in front of AgentTel has to
+  be added to it, and has to set or append the header itself; otherwise
+  everyone behind it shares one count. Compose publishes port 3000 on
+  127.0.0.1 only, so a proxy on the host reaches nginx from the Docker
+  network's gateway: people get their own limit once you add that gateway's
+  address. That also believes the header from anyone who can reach port 8000
+  on the host, so it's safe only while 8000 is published on 127.0.0.1 and the
+  host's users are trusted. Outside Docker, uvicorn itself already believes
+  the header from 127.0.0.1 and ::1; that doesn't change.
 - **A read-only demo is off** (`READ_ONLY_DEMO=false`). Turned on, anyone who
   can open the web app is a viewer of the install's own tenant, without
   signing in. Every request that would change something is refused, except

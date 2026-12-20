@@ -37,7 +37,7 @@ async def _redis_clean():
     from agenttel_server.config import settings
 
     initialized_here = False
-    if not redis_client.available:
+    if not redis_client.configured:
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     try:

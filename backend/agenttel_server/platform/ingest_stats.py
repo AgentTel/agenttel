@@ -107,7 +107,7 @@ class IngestStats:
 
     async def _incr_redis(self, increments: list[tuple[str, str, int]], *, last_ingest: bool = False) -> None:
         """Apply hash increments (and the last-ingest time) in one round trip."""
-        if not redis_client.available:
+        if not redis_client.configured:
             return
         with contextlib.suppress(Exception):
             pipe = redis_client.client.pipeline(transaction=False)
@@ -161,7 +161,7 @@ class IngestStats:
         """Return current global ingestion statistics."""
         uptime = time.monotonic() - self._started_at
 
-        if redis_client.available:
+        if redis_client.configured:
             try:
                 raw = await redis_client.hgetall(_PREFIX)
                 spans_total = int(raw.get("spans_total", 0))
@@ -201,7 +201,7 @@ class IngestStats:
             },
             "last_ingest_at": last_ingest,
             "uptime_seconds": round(uptime, 2),
-            "redis_backed": redis_client.available,
+            "redis_backed": redis_client.configured,
         }
 
     async def get_tenant_stats(self, tenant_id: str) -> dict:
@@ -209,10 +209,12 @@ class IngestStats:
 
         Returns both all-time totals and current-month usage.
         """
-        if redis_client.available:
+        read_redis = False
+        if redis_client.configured:
             try:
                 all_time = await redis_client.hgetall(_tenant_key(tenant_id))
                 monthly = await redis_client.hgetall(_monthly_key(tenant_id))
+                read_redis = True
             except Exception:
                 all_time = self._local_tenant.get(tenant_id, {})
                 monthly = {}
@@ -245,7 +247,8 @@ class IngestStats:
             "all_time": _extract(all_time, local),
             "current_month": {
                 "period": month,
-                **_extract(monthly, local if not redis_client.available else None),
+                # Without a Redis read, this process's counts, as for the totals.
+                **_extract(monthly, local if not read_redis else None),
             },
         }
 
@@ -257,7 +260,7 @@ class IngestStats:
             month: Calendar month in ``YYYY-MM`` format.
         """
         key = f"{_MONTHLY_PREFIX}:{tenant_id}:{month}"
-        if redis_client.available:
+        if redis_client.configured:
             try:
                 raw = await redis_client.hgetall(key)
             except Exception:
@@ -291,7 +294,7 @@ class IngestStats:
         self._local_tenant.clear()
         self._pending_usage.clear()
         self._started_at = time.monotonic()
-        if redis_client.available:
+        if redis_client.configured:
             try:
                 await redis_client.delete(_PREFIX)
                 await redis_client.delete(f"{_PREFIX}:last_ingest")

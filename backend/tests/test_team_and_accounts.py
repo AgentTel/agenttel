@@ -221,10 +221,7 @@ async def test_reset_password_for_an_unknown_user(auth_on, capsys):
 
 @pytest.mark.parametrize(("local", "kept"), [("o1", "o1-"), ("o", "o-"), ("a" * 120, "a" * 40)])
 async def test_signup_derives_a_valid_username_from_any_email(client, auth_on, monkeypatch, local, kept):
-    from agenttel_server.api import auth as auth_api
-
     monkeypatch.setattr(settings, "signup_enabled", True)
-    auth_api._signup_attempts.clear()
     email = f"{local}@{uuid.uuid4().hex[:8]}.example.com"
 
     answer = await client.post("/api/auth/signup", json={

@@ -438,6 +438,27 @@ def fresh_ws_tickets():
 
 
 @pytest.fixture(autouse=True)
+def fresh_signup_count():
+    """Each test's sign-ups start uncounted, in this process's memory: other files sign up too, and the
+    count mustn't depend on which test last connected the shared Redis. A test that counts in Redis
+    gives ``_signup_redis`` a client of its own. Set and put back by hand, not with monkeypatch: an
+    autouse fixture that takes monkeypatch sets it up first in every test, so it would be torn down
+    last, after fixtures that rely on a test's own monkeypatch being undone before their teardown."""
+    from agenttel_server.api import auth as auth_api
+
+    missing = object()
+    real = auth_api.__dict__.get("_signup_redis", missing)
+    auth_api._signup_attempts.clear()
+    auth_api._signup_redis = lambda: None
+    yield
+    if real is missing:
+        del auth_api._signup_redis
+    else:
+        auth_api._signup_redis = real
+    auth_api._signup_attempts.clear()
+
+
+@pytest.fixture(autouse=True)
 def reset_llm_killswitch():
     """Reset LLM killswitch between tests so state does not leak."""
     from agenttel_server.platform.llm.killswitch import get_killswitch

@@ -226,6 +226,8 @@ services:
       - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-}
       # Off: admins add teammates in Settings → Team. On only when each sign-up should get its own tenant.
       - SIGNUP_ENABLED=${SIGNUP_ENABLED:-false}
+      # The sign-up limit believes X-Forwarded-For only from these (names, addresses, CIDRs). Empty = none.
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES-frontend}
       # A public, read-only demo: every change refused, visitors signed in as a viewer.
       - READ_ONLY_DEMO=${READ_ONLY_DEMO:-false}
       # Hosts and CIDRs notification channels may send to though they are private.
@@ -331,6 +333,14 @@ services:
     volumes:
       - postgres-secret:/run/secrets/postgres:ro
       - redis-secret:/run/secrets/redis:ro
+    # /health, as the backend's: unhealthy while PostgreSQL or Redis doesn't answer. Compose only shows
+    # it; the container restarts only if it exits.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4318/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     deploy:
       resources:
         limits:

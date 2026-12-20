@@ -79,7 +79,7 @@ def _clean_stores():
 
 @pytest.fixture(autouse=True)
 async def _redis():
-    initialized_here = not redis_client.available
+    initialized_here = not redis_client.configured
     if initialized_here:
         await redis_client.initialize(settings.redis_url)
     for pattern in ("sketch*", "errcount*"):

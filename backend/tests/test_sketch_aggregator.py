@@ -44,13 +44,13 @@ async def _redis_clean():
 
     Resets ``redis_client._client`` on teardown when this fixture is the one
     that initialized it, so subsequent tests that rely on
-    ``redis_client.available == False`` aren't poisoned by session-wide
+    ``redis_client.configured == False`` aren't poisoned by session-wide
     state leakage.
     """
     from agenttel_server.config import settings
 
     initialized_here = False
-    if not redis_client.available:
+    if not redis_client.configured:
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     try:
@@ -165,9 +165,9 @@ async def test_aggregate_falls_back_to_local_when_redis_unavailable(monkeypatch)
     for _ in range(100):
         sketch_store.add(tenant_id, "svc-b", "op-b", now_bucket, 2500.0)
 
-    # Simulate Redis unavailable by patching the redis_client.available property.
+    # Simulate Redis unavailable by patching the redis_client.configured property.
     monkeypatch.setattr(
-        type(redis_client), "available", property(lambda self: False),
+        type(redis_client), "configured", property(lambda self: False),
     )
 
     await sketch_aggregator._aggregate_once()
@@ -189,12 +189,12 @@ async def test_flush_drops_stale_local_when_redis_down() -> None:
     assert sketch_store.total_count() == 2
 
     # Force "Redis unavailable" path.
-    original = type(redis_client).available
-    type(redis_client).available = property(lambda self: False)
+    original = type(redis_client).configured
+    type(redis_client).configured = property(lambda self: False)
     try:
         await sketch_aggregator._flush_once()
     finally:
-        type(redis_client).available = original
+        type(redis_client).configured = original
 
     # The 20-min-old bucket is dropped; the 1-min-old bucket is kept for local merge.
     assert sketch_store.total_count() == 1

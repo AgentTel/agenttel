@@ -102,12 +102,7 @@ async def admin_stats(
         pass
 
     # Redis status
-    redis_ok = redis_client.available
-    if redis_ok:
-        try:
-            await redis_client.client.ping()
-        except Exception:
-            redis_ok = False
+    redis_ok = await redis_client.answering() is True
 
     # Uptime
     from agenttel_server.main import _start_time

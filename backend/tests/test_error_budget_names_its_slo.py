@@ -39,7 +39,8 @@
             of the freeze's row fails is asked all the same, keeping the freeze and no SLO
     a freeze request closed ──▶ its close's rows name the SLO the request named (close_freeze_requests),
                                 whether its budget recovered or an SLO's edit closed it
-    a deploy's warning ──▶ the deploy and the service's burn, no one SLO's ──▶ names none
+    a deploy's warning ──▶ names the SLO whose burn the deploy moved, when its correlation names one
+                           (tests/test_error_budget_service_budgets.py); one whose correlation names none: none
 
 The SLO with the least budget left is made first or second (``tight_first``), so a row naming whichever
 SLO the store lists first doesn't pass.
@@ -904,6 +905,7 @@ async def test_the_agents_ask_lifts_nothing_when_its_freeze_is_replaced_as_its_a
     [run] = [row for row in await _rows("lift_deploy_freeze") if row.outcome == "failed"]
     assert (run.input_data, run.outcome_detail) == ({**request.params, "slo_id": froze_on.id}, ENDED)
     assert run.output_data == REFUSED_OUTPUT
+    assert run.description == f"Lift the deployment freeze on {SERVICE}?"  # its question: the approver's words only once it lifted
     assert (await storage.get_approval(request.id)).execution_result == ENDED
 
 
@@ -1220,7 +1222,8 @@ async def test_a_persons_lift_keeps_the_freeze_it_read_before_policy_and_reads_i
     """With checkout frozen, a person's override or lift through the tool reads the freeze once, before its policy
     decides, and that read is what's kept, never read again: its request keeps that freeze and the SLO it named, and
     the row of one only recorded or refused names that SLO. Run at once, it lifts the freeze, as before. Its answer
-    says what happened, the override API's in approval_status and result."""
+    says what happened, the override API's in approval_status and result; the tool's, refused by its policy, is the
+    error "Denied by policy", as nobody is asked."""
     from agenttel_server.agents.error_budget import service_budgets
     from agenttel_server.core.policy import policy_engine
 
@@ -1251,9 +1254,7 @@ async def test_a_persons_lift_keeps_the_freeze_it_read_before_policy_and_reads_i
     assert order == ["read", "policy"]
     lifted = policy == "runs-at-once"
     requests = await approval_workflow.list_all()
-    # The gate turns a policy's refusal of a tool's action into a request (a follow-up): it keeps that read too
-    asks = policy == "asks" or (policy == "refuses" and asked == "tool")
-    if asks:
+    if policy == "asks":
         [request] = requests
         assert (request.ask_freeze_id, request.ask_slo_id) == (freeze.id, froze_on.id)
         assert sent == [request.description]
@@ -1261,8 +1262,9 @@ async def test_a_persons_lift_keeps_the_freeze_it_read_before_policy_and_reads_i
         assert requests == []
         assert sent == ([f"Deployment freeze lifted on {SERVICE}"] if lifted and asked == "override" else [])
     unasked = [row for row in await _lift_rows() if row.status in ("skipped", "denied")]
-    if policy == "record-only" or (policy == "refuses" and asked == "override"):
+    if policy in ("record-only", "refuses"):
         [row] = unasked
+        assert row.status == ("skipped" if policy == "record-only" else "denied")
         assert row.input_data == {**(LIFT_TOOL_PARAMS if asked == "tool" else {"service": SERVICE}), "slo_id": froze_on.id}
     else:
         assert unasked == []
@@ -1272,6 +1274,8 @@ async def test_a_persons_lift_keeps_the_freeze_it_read_before_policy_and_reads_i
         assert (answer["approval_status"], bool(answer["result"])) == (status, True)
         if lifted:
             assert answer["result"] == f"Deployment freeze overridden for {SERVICE}"
+    elif policy == "refuses":
+        assert answer == "Denied by policy"
     else:
         assert (answer["executed"], answer["recorded_only"]) == (lifted, policy == "record-only")
 
@@ -1547,13 +1551,14 @@ async def test_the_close_of_the_agents_ask_to_lift_a_freeze_that_named_no_slo_na
 # --- an ask nobody is asked: only recorded, or refused by its policy ---
 
 # How each asks nobody, and its row's label: a person's override under a record-only policy, or one its policy
-# refuses; the agent's own ask, the same two; a lift through the tool under record-only (the gate's row)
+# refuses; the agent's own ask, the same two; a lift through the tool, the same two (the gate's row)
 UNASKED = {
     "override-recorded": ("override_deployment_freeze", "skipped", "Would have overridden a freeze"),
     "override-refused": ("override_deployment_freeze", "denied", "Tried to override a freeze"),
     "its-ask-recorded": ("lift_deploy_freeze", "skipped", "Would have lifted a freeze"),
     "its-ask-refused": ("lift_deploy_freeze", "denied", "Tried to lift a freeze"),
     "tool-recorded": ("lift_deploy_freeze", "skipped", "Would have lifted a freeze"),
+    "tool-refused": ("lift_deploy_freeze", "denied", "Tried to lift a freeze"),
 }
 
 
@@ -1578,7 +1583,13 @@ async def _asks_nobody(how: str, client, mcp, operator: dict[str, str], monkeypa
     elif how.startswith("tool"):
         resp = await mcp.post("/mcp", json=LIFT_TOOL_CALL, headers=operator)
         assert resp.status_code == 200, resp.text
-        action_id = json.loads(resp.json()["result"]["content"][0]["text"])["action_id"]
+        body = resp.json()
+        # A refused lift's answer is an error, with no action id: its row has none either
+        if status == "denied":
+            assert body.get("error", {}).get("message") == "Denied by policy", body
+            action_id = None
+        else:
+            action_id = json.loads(body["result"]["content"][0]["text"])["action_id"]
         params, description = LIFT_TOOL_PARAMS, f"Lift deploy freeze on {SERVICE}: Release train"
         by = {"actor_kind": "person", "actor": (await client.get("/api/auth/me", headers=operator)).json()["username"]}
     else:
@@ -1991,7 +2002,7 @@ async def test_under_record_only_the_close_it_would_have_made_names_the_slo_it_a
     assert (row.status, row.input_data["approval_id"], row.input_data["slo_id"]) == ("skipped", request, tight.id)
 
 
-async def test_a_deploys_warning_names_no_slo():
+async def test_a_deploys_warning_whose_correlation_names_no_slo_names_none():
     [warning] = await _agent()._deploy_warnings(
         [{
             "is_likely_cause": True, "deploy_service": SERVICE, "deploy_version": "1.2.0",

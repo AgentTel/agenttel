@@ -80,6 +80,14 @@ from agenttel_server.platform.telemetry.sketches import (
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
 
+try:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    _STALLS: tuple[type[BaseException], ...] = (RedisConnectionError, RedisTimeoutError)
+except ImportError:  # redis is optional (redis_client.py); without it no client is kept
+    _STALLS = ()
+
 logger = logging.getLogger(__name__)
 
 FLUSH_INTERVAL_SEC = 10
@@ -177,7 +185,7 @@ class _Recent:
     total: float = 0.0  # weighted, as the counters are
     errors: float = 0.0
     sketch: DDSketch | None = None
-    unread: bool = False  # it has a key that can't be read, so nothing counted needn't mean no spans
+    unread: bool = False  # Redis, or a key of its own, couldn't be read: nothing counted needn't mean no spans
 
     def add_counts(self, total: float, errors: float) -> None:
         self.total += total
@@ -208,7 +216,7 @@ class _Window:
     operations: dict[OperationId, _Recent]
     start: datetime
     end: datetime
-    complete: bool  # False when Redis couldn't be read, so only this process's own operations are in it
+    complete: bool  # False when a client is kept but Redis couldn't be read: only this process's own operations
 
     @property
     def minutes(self) -> float:
@@ -221,7 +229,17 @@ def _batches(items: list[tuple[str, OperationId]]) -> Iterator[list[tuple[str, O
 
 
 class SketchAggregator:
-    """Owns the two background loops described in the module docstring."""
+    """Owns the two background loops described in the module docstring.
+
+    Redis down or not answering (a client is kept, but Redis refuses, or times out):
+
+        flush      the first connection error or timeout ends that flush; what wasn't written stays
+                   local for the next one, up to LOCAL_UNFLUSHED_DROP_MIN minutes, then is dropped
+        aggregate  the first one ends the pass's Redis reads, so a Redis that never answers costs one
+                   timeout a pass, not one per operation. An operation with local data is written from
+                   it; one with none keeps its last values (an ingest-free worker has none, and 0
+                   would read as no traffic)
+    """
 
     def __init__(self) -> None:
         # Held while a minute moves from local memory to Redis, and while a pass reads both, so
@@ -250,29 +268,35 @@ class SketchAggregator:
 
     async def _flush_once(self) -> None:
         now_bucket = current_minute_bucket()
-        await self._flush_sketches(now_bucket)
-        await self._flush_counters(now_bucket)
+        try:
+            if redis_client.configured:
+                await self._flush_sketches(now_bucket)
+                await self._flush_counters(now_bucket)
+        except _STALLS as e:
+            # Redis refused or didn't answer: the rest would wait as long each. Next flush.
+            logger.warning("Redis not answering (%s); sketches and counters wait for the next flush", e)
+        finally:
+            # Whatever wasn't written (no client, a failed or a skipped write) is kept for the next
+            # flush, and a pass still counts it, but only for so long: bound local memory.
+            self._drop_stale(now_bucket)
+
+    def _drop_stale(self, now_bucket: int) -> None:
+        dropped = 0
+        for store in (sketch_store, error_counter_store):
+            for key in store.closed_buckets(now_bucket):
+                if (now_bucket - key.bucket) > LOCAL_UNFLUSHED_DROP_MIN:
+                    store.pop(key)
+                    dropped += 1
+        if dropped:
+            logger.warning(
+                "Redis unavailable; dropped %d stale local closed buckets",
+                dropped,
+            )
 
     async def _flush_sketches(self, now_bucket: int) -> None:
         start = time.monotonic()
         closed = sketch_store.closed_buckets(now_bucket)
         if not closed:
-            return
-
-        if not redis_client.available:
-            # Redis is down — bound local memory by dropping anything too old
-            # to be useful. The aggregate pass still reads the rest from here,
-            # so we don't lose live data.
-            dropped = 0
-            for key in closed:
-                if (now_bucket - key.bucket) > LOCAL_UNFLUSHED_DROP_MIN:
-                    sketch_store.pop(key)
-                    dropped += 1
-            if dropped:
-                logger.warning(
-                    "Redis unavailable; dropped %d stale local closed buckets",
-                    dropped,
-                )
             return
 
         flushed = 0
@@ -285,7 +309,8 @@ class SketchAggregator:
         logger.info("sketch flush: wrote %d sketches in %.2fs", flushed, duration)
 
     async def _flush_sketch(self, key: SketchKey) -> bool:
-        """Move one closed minute to Redis. A failed write puts it back for the next flush."""
+        """Move one closed minute to Redis. A failed write puts it back for the next flush, and
+        raises when it was a connection error or a timeout, which ends this one."""
         sketch = sketch_store.take_for_flush(key)
         if sketch is None:
             return False
@@ -302,6 +327,8 @@ class SketchAggregator:
                 redis_key, _serialize_sketch(sketch), ex=REDIS_KEY_TTL_SEC,
             )
             ok = True
+        except _STALLS:
+            raise
         except Exception:
             logger.warning("Failed to flush sketch %s", key, exc_info=True)
         finally:
@@ -311,13 +338,6 @@ class SketchAggregator:
     async def _flush_counters(self, now_bucket: int) -> None:
         closed = error_counter_store.closed_buckets(now_bucket)
         if not closed:
-            return
-        if not redis_client.available:
-            # Same bound as sketches: keep recent minutes for the local-only
-            # aggregate, drop the ones too old to matter.
-            for key in closed:
-                if (now_bucket - key.bucket) > LOCAL_UNFLUSHED_DROP_MIN:
-                    error_counter_store.pop(key)
             return
         async with self._moving:
             await self._move_counters(closed)
@@ -522,22 +542,22 @@ class SketchAggregator:
 
         An operation known only from minutes too old to count is in it with nothing
         counted, so its last values don't stand. When Redis can't be read, only this
-        instance's own minutes count, and an operation it has none of is left out: not
-        knowing is no reason to write 0 over it. One key that can't be read costs only its
-        own operation that key's minute, and for the same reason is never written as 0.
+        instance's own minutes count, and an operation it has none of keeps its last values:
+        not knowing is no reason to write 0 over them. One key that can't be read costs only
+        its own operation that key's minute, and for the same reason is never written as 0.
         """
         async with self._moving:
             oldest = current_minute_bucket() - AGGREGATE_WINDOW_BUCKETS
             operations: dict[OperationId, _Recent] = {}
             complete = True
-            if redis_client.available:
+            if redis_client.configured:
                 try:
                     operations = await self._read_redis(oldest)
                 except Exception:
                     complete = False
                     logger.warning("Redis read failed; using only this process's own minutes", exc_info=True)
             for operation in sketch_store.active_keys() | error_counter_store.active_keys():
-                operations.setdefault(operation, _Recent())
+                operations.setdefault(operation, _Recent(unread=not complete))
             for operation, (total, errors) in error_counter_store.counts_by_operation(oldest).items():
                 operations.setdefault(operation, _Recent()).add_counts(total, errors)
             local = [(op, s) for op, found in sketch_store.sketches_by_operation(oldest).items() for s in found]

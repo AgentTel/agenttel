@@ -79,7 +79,13 @@ from agenttel_server.platform.llm.base import llm_configured
 from agenttel_server.platform.notifications import notification_service, warn_about_unusable_senders
 from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.retention import retention_policy
-from agenttel_server.platform.roles import ProcessRoles, StartupPlan, parse_roles, startup_plan
+from agenttel_server.platform.roles import (
+    ProcessRoles,
+    RedisRequiredError,
+    StartupPlan,
+    parse_roles,
+    startup_plan,
+)
 from agenttel_server.platform.secrets_bootstrap import ensure_jwt_secret
 from agenttel_server.platform.storage import create_storage
 from agenttel_server.platform.telemetry.ingest_events import ingest_events
@@ -131,8 +137,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     warn_about_unusable_allowlist()
 
     # Startup — initialize Redis (optional for "all", required for split roles)
-    await redis_client.initialize(settings.redis_url)
-    plan = startup_plan(process_roles, redis_available=redis_client.available)
+    redis_answered = await redis_client.initialize(settings.redis_url)
+    try:
+        plan = startup_plan(process_roles, redis_available=redis_answered)
+    except RedisRequiredError:
+        await redis_client.close()  # the process won't start: leave no pool open
+        raise
     logger.info("Process roles: %s", process_roles.label)
 
     # Initialize PostgreSQL storage (only the worker applies the schema)
@@ -260,15 +270,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
-    if scheduler_task is not None:
+
+    async def stop_scheduler() -> None:
+        if scheduler_task is None:
+            return
         try:
             await asyncio.wait_for(scheduler_task, timeout=5.0)
         except (asyncio.TimeoutError, asyncio.CancelledError):
             scheduler_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await scheduler_task
-    if events_bus is not None and hasattr(events_bus, "stop"):
-        await events_bus.stop()
+
+    async def stop_bus() -> None:
+        if events_bus is not None and hasattr(events_bus, "stop"):
+            await events_bus.stop()
+
+    # Side by side: the bus lets a running handler finish (up to 2 s) while the scheduler's
+    # cycle ends (up to 5 s), inside compose's 20 s with the drain and the sends.
+    await asyncio.gather(stop_scheduler(), stop_bus())
     if plan.run_agents:
         await task_queue.stop()
     if plan.sketch_flush:
@@ -426,6 +445,15 @@ def mount_routes(target: FastAPI, roles: ProcessRoles) -> None:
     target.include_router(probe_router)
 
 
+async def _database_answers() -> bool:
+    try:
+        async with storage.db.execute("SELECT 1") as cur:
+            row = await cur.fetchone()
+            return row is not None and row[0] == 1
+    except Exception:
+        return False
+
+
 @probe_router.get(
     "/health",
     tags=["health"],
@@ -434,14 +462,13 @@ def mount_routes(target: FastAPI, roles: ProcessRoles) -> None:
     response_model=dict,
 )
 async def health() -> dict:
-    """Public health check — minimal info, no internal details."""
-    db_ok = False
-    try:
-        async with storage.db.execute("SELECT 1") as cur:
-            row = await cur.fetchone()
-            db_ok = row is not None and row[0] == 1
-    except Exception:
-        db_ok = False
+    """Health: tell a person. 503 when the database or a configured Redis doesn't answer (Redis
+    within 1 s), so an uptime check alerts; it doesn't say which. Minimal, with no internal details.
+    """
+    from fastapi.responses import JSONResponse
+
+    db_ok, redis_answers = await asyncio.gather(_database_answers(), redis_client.answering())
+    healthy = db_ok and redis_answers is not False
 
     from agenttel_server.platform.llm.base import llm_configured
     from agenttel_server.platform.llm.killswitch import get_killswitch
@@ -455,45 +482,36 @@ async def health() -> dict:
         llm_state = "ok"
 
     uptime = time.monotonic() - _start_time
-    return {
-        "status": "ok" if db_ok else "degraded",
+    body = {
+        "status": "ok" if healthy else "degraded",
         "llm": llm_state,
         "uptime_seconds": round(uptime, 2),
     }
+    if not healthy:
+        return JSONResponse(status_code=503, content=body)
+    return body
 
 
+# 200 while the process serves requests, whatever its stores say: restarting for a database or
+# Redis outage wouldn't end it (split roles won't even start without Redis), so the image's
+# HEALTHCHECK uses this one.
 @probe_router.get("/health/live", tags=["health"])
 async def health_live() -> dict:
-    """Lightweight liveness probe for container orchestrators."""
+    """Liveness: restart me."""
     return {"status": "ok"}
 
 
+# 503 only when the database doesn't answer, so load balancers and orchestrators route around an
+# instance that can't serve. Redis is reported but not required: requests are served while it's down.
 @probe_router.get("/health/ready", tags=["health"])
 async def health_ready() -> dict:
-    """Readiness probe — checks database and Redis connectivity.
-
-    Returns HTTP 503 when the database is unreachable so that load balancers
-    and orchestrators can route traffic away from unhealthy instances.
-    """
+    """Readiness: send me traffic."""
     from fastapi.responses import JSONResponse
 
-    db_ok = False
-    try:
-        async with storage.db.execute("SELECT 1") as cur:
-            row = await cur.fetchone()
-            db_ok = row is not None and row[0] == 1
-    except Exception:
-        pass
+    db_ok, redis_answers = await asyncio.gather(_database_answers(), redis_client.answering())
+    redis_ok = redis_answers is True
 
-    redis_ok = False
-    if redis_client.available:
-        try:
-            await redis_client.client.ping()
-            redis_ok = True
-        except Exception:
-            pass
-
-    ready = db_ok  # DB is required; Redis is optional
+    ready = db_ok  # DB is required; Redis is reported, not required
     body = {
         "status": "ready" if ready else "not_ready",
         "database": "connected" if db_ok else "unavailable",

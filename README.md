@@ -252,9 +252,9 @@ newer code with `git checkout -` and run `docker compose --profile demo up -d --
   valid for its 60 minutes even after signing out or a password change. API keys work until
   deleted, and ingest keys until revoked. Deactivating a user cuts off their sign-ins and API keys
   at once.
-- **Point uptime checks at `/health/ready`, not `/health`.** `/health/ready` answers 503 when
-  PostgreSQL is down, while `/health`, which Docker's health check uses, still answers 200. Neither
-  checks ClickHouse.
+- **Point uptime checks at `/health`, and load balancers at `/health/ready`.** `/health` answers 503
+  when PostgreSQL, or Redis when it's configured, doesn't answer. `/health/ready` answers 503 only
+  when PostgreSQL is down, as requests are still served while Redis is. Neither checks ClickHouse.
 - **Logs are stored but can't be searched.** There are no host or container metrics.
 - **Images are built on your machine,** from your clone, and we haven't timed a first build.
 

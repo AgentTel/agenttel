@@ -45,8 +45,10 @@ USER agenttel
 # PORT: 8000 for the backend (api, worker), 4318 for the ingest role (OTLP/HTTP's default).
 ENV PORT=8000
 
+# /health/live: whether the process serves. A platform that restarts unhealthy containers would
+# otherwise restart it for a database or Redis outage, which a restart can't end. Compose checks /health.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:${PORT}/health || exit 1
+    CMD curl -f http://localhost:${PORT}/health/live || exit 1
 
 EXPOSE 8000 4318
 

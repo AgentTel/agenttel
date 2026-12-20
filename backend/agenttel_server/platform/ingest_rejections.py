@@ -78,7 +78,7 @@ class RejectedKeys:
         keep = prefix is not None and (prefix in bucket.prefixes or len(bucket.prefixes) < MAX_PREFIXES)
         if keep:
             bucket.prefixes[prefix] = now  # type: ignore[index]
-        if not redis_client.available:
+        if not redis_client.configured:
             return
         with contextlib.suppress(Exception):
             key = _bucket_key(minute)
@@ -94,7 +94,7 @@ class RejectedKeys:
         now_minute = int(self._now() // 60)
         minutes = range(now_minute - WINDOW_MINUTES, now_minute + 1)
         buckets: list[tuple[int, dict[str, float]]] = []
-        if redis_client.available:
+        if redis_client.configured:
             try:
                 buckets = await self._read_redis(minutes)
             except Exception:
@@ -135,7 +135,7 @@ class RejectedKeys:
         """Forget every rejection (tests)."""
         now_minute = int(self._now() // 60)
         self._minutes.clear()
-        if redis_client.available:
+        if redis_client.configured:
             with contextlib.suppress(Exception):
                 for minute in range(now_minute - WINDOW_MINUTES - 2, now_minute + 2):
                     await redis_client.delete(_bucket_key(minute))
