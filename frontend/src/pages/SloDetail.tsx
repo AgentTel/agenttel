@@ -3,7 +3,7 @@ import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
-import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, onMovingOn, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
+import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
 import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
 import { useDock, useDockedWidth } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
@@ -42,6 +42,7 @@ import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInR
 import { copyWithToast } from '@/lib/clipboard'
 import { copyDrillLink, moveSelection, snapSelection } from '@/lib/drill'
 import { CLICK_FOR_DETAILS, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
+import { onMovingOn } from '@/lib/focus'
 import {
   formatAt,
   formatBudgetLeft,

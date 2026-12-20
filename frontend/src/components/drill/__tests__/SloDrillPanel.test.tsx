@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -2321,6 +2321,164 @@ describe('the list’s length', () => {
     expect(within(list).queryByRole('button', { name: 'Show 20 more' })).not.toBeInTheDocument()
     expect(within(list).getByText('The list stops at 100. Zoom the page to this bucket for shorter ones.')).toBeInTheDocument()
     expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('limit'))).toEqual(['20', '40', '60', '80', '100'])
+  })
+
+  describe('a reader who moves on while the longer list loads', () => {
+    const end = at(12, 14, 45)
+    /** The list open on 20 of 402, its longer one answered when the test says, with Show 20 more pressed. */
+    async function pressed(longer: () => ReturnType<typeof requestPage>, hasMore = true) {
+      let release = () => {}
+      const gate = new Promise<void>(resolve => (release = resolve))
+      serveDrill(api, {
+        [from]: {
+          requests: async req => {
+            if (req.query.get('limit') === '20') return ok(requestPage({ spans: newestErrors(end, 20) }), { has_more: true })
+            await gate
+            return ok(longer(), { has_more: hasMore })
+          },
+        },
+      })
+      const user = userEvent.setup()
+      const view = open({ from, to: from + Q })
+      const list = await findRegion('The errors')
+      await within(list).findByText('Showing 20 of 402 · newest first · each opens its trace')
+      const more = within(list).getByRole('button', { name: 'Show 20 more' })
+      await user.click(more)
+      await waitFor(() => expect(more).toHaveAttribute('aria-disabled', 'true'))
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      const arrive = async (rows: number) => {
+        await act(async () => release())
+        await within(list).findByText(`Showing ${rows} of 402 · newest first · each opens its trace`)
+        await act(async () => {})
+      }
+      return { user, list, more, focus, arrive, ...view }
+    }
+    const forty = () => requestPage({ spans: newestErrors(end, 40) })
+    afterEach(() => vi.restoreAllMocks())
+
+    it('nothing done meanwhile: focus goes to the first row added, scrolled to as ever', async () => {
+      const { focus, arrive } = await pressed(forty)
+      await arrive(40)
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+      expect(focus.mock.calls).toEqual([[]])
+    })
+
+    it('Tab: focus stays where it went, and nothing scrolls', async () => {
+      const { user, more, focus, arrive } = await pressed(forty)
+      await user.tab({ shift: true })
+      const went = document.activeElement
+      expect(went).not.toBe(more)
+      focus.mockClear()
+      await arrive(40)
+      expect(went).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['the wheel', (el: HTMLElement) => fireEvent.wheel(el)],
+      ['a pointer pressed', (el: HTMLElement) => fireEvent.pointerDown(el)],
+      ['a touch', (el: HTMLElement) => fireEvent.touchStart(el)],
+      ['a second press on the button', (el: HTMLElement) => fireEvent.keyDown(el, { key: 'Enter' })],
+    ])('%s: focus stays on the button, and nothing scrolls', async (_, input) => {
+      const { more, focus, arrive } = await pressed(forty)
+      input(more)
+      await arrive(40)
+      expect(more).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a held key’s repeats', { key: 'Enter', repeat: true }],
+      ['Escape', { key: 'Escape' }],
+    ])('%s isn’t moving on', async (_, key) => {
+      const { arrive } = await pressed(forty)
+      fireEvent.keyDown(document.body, key)
+      await arrive(40)
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+    })
+
+    it('the button gone with focus on it: the first row added takes focus, and nothing scrolls', async () => {
+      const { focus, arrive } = await pressed(() => requestPage({ spans: newestErrors(end, 31) }), false)
+      fireEvent.wheel(document.body)
+      await arrive(31)
+      expect(screen.queryByRole('button', { name: 'Show 20 more' })).not.toBeInTheDocument()
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+    })
+
+    it('the button gone with focus elsewhere: focus stays there', async () => {
+      const { user, focus, arrive } = await pressed(() => requestPage({ spans: newestErrors(end, 31) }), false)
+      await user.tab({ shift: true })
+      const went = document.activeElement
+      focus.mockClear()
+      await arrive(31)
+      expect(went).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it('focus moved elsewhere with no input the page hears of, as a screen reader can: it stays there', async () => {
+      const { focus, arrive } = await pressed(forty)
+      const close = screen.getByRole('button', { name: 'Close' })
+      act(() => close.focus())
+      focus.mockClear()
+      await arrive(40)
+      expect(close).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['focus on the button: the section’s heading takes it, as the rows and the button go', false],
+      ['focus elsewhere: it stays there', true],
+    ])('the longer list failing, %s', async (_, away) => {
+      let release = () => {}
+      const gate = new Promise<void>(resolve => (release = resolve))
+      serveDrill(api, {
+        [from]: {
+          requests: async req => {
+            if (req.query.get('limit') === '20') return ok(requestPage({ spans: newestErrors(end, 20) }), { has_more: true })
+            await gate
+            return refused(400, 'Bad range')
+          },
+        },
+      })
+      const user = userEvent.setup()
+      open({ from, to: from + Q })
+      const list = await findRegion('The errors')
+      const more = await within(list).findByRole('button', { name: 'Show 20 more' })
+      const close = screen.getByRole('button', { name: 'Close' })
+      await user.click(more)
+      await waitFor(() => expect(more).toHaveAttribute('aria-disabled', 'true'))
+      if (away) act(() => close.focus())
+      await act(async () => release())
+      expect(await within(list).findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+      expect(more).not.toBeInTheDocument()
+      expect(away ? close : within(list).getByRole('heading', { level: 3 })).toHaveFocus()
+    })
+
+    it('requests that came meanwhile, at the top: focus goes to the row after the one that was last', async () => {
+      const { arrive } = await pressed(() => requestPage({ spans: [...newestErrors(end + 7000, 2), ...newestErrors(end, 38)] }))
+      const last = requestLinks('The errors')[19]
+      await arrive(40)
+      expect(requestLinks('The errors')[21]).toBe(last)
+      expect(requestLinks('The errors')[22]).toHaveFocus()
+    })
+
+    it('the row that was last gone from the list: focus goes by its place', async () => {
+      const { arrive } = await pressed(() => requestPage({ spans: newestErrors(end, 40).filter((_, i) => i !== 19) }))
+      await arrive(39)
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+    })
+
+    it('another bucket opened meanwhile: its list takes no focus, and input is no longer listened for', async () => {
+      const remove = vi.spyOn(document, 'removeEventListener')
+      const { move, focus, list } = await pressed(forty)
+      remove.mockClear()
+      move({ from: from - Q, to: from })
+      expect(remove.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining(['pointerdown', 'wheel', 'touchstart', 'keydown']))
+      await within(list).findByText(/^Showing 20 of/)
+      await act(async () => {})
+      expect(focus).not.toHaveBeenCalled()
+    })
   })
 
   it('has no Show 20 more when the list has all there is', async () => {

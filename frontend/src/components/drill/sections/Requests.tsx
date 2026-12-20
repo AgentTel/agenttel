@@ -11,8 +11,9 @@ import {
   type SloBreakdown,
 } from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
+import { useShowMoreFocus } from '@/hooks/useShowMoreFocus'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText, listCut, listStartText, nothingToList } from '@/lib/drill'
+import { clockText, listCut, listStartText, nothingToList, pinKey } from '@/lib/drill'
 import {
   badWords,
   keptFor,
@@ -77,6 +78,9 @@ function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords, un
   return lines.filter((l): l is string => l != null)
 }
 
+/** A request's own key: a trace can hold several of its operation's spans. */
+const rowKey = (span: DrillSpan) => `${span.trace_id}:${span.span_id}`
+
 function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: boolean; wide: boolean; dated: boolean }) {
   // The code By status counts it under, as the server read it: a gRPC code over an HTTP one, so the two agree
   const status = rowStatus(span.scheme, span.code)
@@ -124,20 +128,37 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const tooMany = unit === 'bucket' ? tooManyToListBucket(words.noun, drill.zoomsFiner) : tooManyToList(words.noun)
   const stops = unit === 'bucket' ? listStopsBucket(MAX_REQUESTS, drill.zoomsFiner) : listStops(MAX_REQUESTS)
   const list = useRef<HTMLUListElement>(null)
-  const grow = useRef<number | null>(null)
+  // The list as Show more was pressed: its last row, how many it had, and its section's heading
+  const grow = useRef<{ last: string; rows: number; heading: HTMLElement | null } | null>(null)
+  const focus = useShowMoreFocus()
   // What the list shows: on a bucket still filling up, a read that counts more than the figures waits as it loads until
   // the figures are read again (useSloDrill), so "of N" is never below the rows shown
   const shown = requests.list
   const page = shown.data?.page
-  const rows = page?.spans.length ?? 0
+  const spans = page?.spans
+  const rows = spans?.length ?? 0
 
-  // Show more moves focus to the first row it added, once the longer list is in
+  // Another selection, or the same one on a chart read again, is another list: what was pressed on this one is off
+  const selection = pinKey(drill.pin)
+  useLayoutEffect(
+    () => () => {
+      grow.current = null
+      focus.drop()
+    },
+    [selection, focus],
+  )
+  // Show more moves focus to the first row it added, once the longer list is in (useShowMoreFocus): the row after the
+  // one that was last. Not row number `rows`, since requests that came meanwhile move every row down. With that last
+  // row gone from the list, that number is the nearest there is. Where the longer list couldn't be read, its rows and the
+  // button go, and focus the button had goes to the section's heading, which stays
   useLayoutEffect(() => {
     const from = grow.current
     if (from == null || shown.loadingMore) return
     grow.current = null
-    if (rows > from) list.current?.querySelectorAll<HTMLAnchorElement>(':scope > li > a')[from]?.focus()
-  }, [rows, shown.loadingMore])
+    const last = (spans ?? []).findIndex(span => rowKey(span) === from.last)
+    const first = last < 0 ? from.rows : last + 1
+    focus.land(list.current?.querySelectorAll<HTMLAnchorElement>(':scope > li > a')[first], from.heading)
+  }, [spans, shown.loadingMore, focus])
 
   if (breakdown.isError) {
     return (
@@ -206,7 +227,7 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
       {rows > 0 && (
         <ul ref={list} role="list">
           {page.spans.map(span => (
-            <RequestRow key={`${span.trace_id}:${span.span_id}`} span={span} latency={latency} wide={wide} dated={dated} />
+            <RequestRow key={rowKey(span)} span={span} latency={latency} wide={wide} dated={dated} />
           ))}
         </ul>
       )}
@@ -215,9 +236,11 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
           {/* aria-disabled, not disabled, while it loads: a disabled button would drop keyboard focus */}
           <Button
             aria-disabled={loadingMore}
-            onClick={() => {
+            onClick={e => {
               if (loadingMore) return
-              grow.current = rows
+              const last = page.spans[rows - 1]
+              grow.current = last ? { last: rowKey(last), rows, heading: e.currentTarget.closest('section')?.querySelector('h3') ?? null } : null
+              focus.press(e.currentTarget)
               requests.showMore()
             }}
           >

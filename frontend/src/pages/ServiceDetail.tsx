@@ -24,6 +24,7 @@ import { useAuditLog } from '@/hooks/useAudit'
 import { useDeployments } from '@/hooks/useDeployments'
 import { chartResolution, chartStep, useRangeTimeseries } from '@/hooks/useMetrics'
 import { useService, useServiceStatusHistory } from '@/hooks/useServices'
+import { useShowMoreFocus } from '@/hooks/useShowMoreFocus'
 import { useSloProposals, useSlos } from '@/hooks/useSlos'
 import { useTopology } from '@/hooks/useTopology'
 import { formatCount, formatMs, formatPercent, formatRate, formatRequests, formatSince, formatWhen } from '@/lib/format'
@@ -346,7 +347,8 @@ const NOT_LOADED = "Couldn't load the audit log."
  * What the agents did for this service over the range, newest first, 10 rows at a time: Show 10
  * more reads the next page with the cursor the server returned, as the audit log does. It
  * refreshes every minute while only the first page is loaded. Focus stays on the button while
- * a page loads, then moves to the first row it added, and the count is read out after that.
+ * a page loads, then moves to the first row it added, unless the person has moved on meanwhile
+ * (useShowMoreFocus), and the count is read out after that either way.
  * Its parent keys it on the service and range, so a new range starts again at its first page.
  */
 function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue }) {
@@ -354,6 +356,7 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
   const entries = audit.data?.pages.flatMap(p => p.data) ?? []
   const list = useRef<HTMLUListElement>(null)
   const pressed = useRef(false)
+  const focus = useShowMoreFocus()
   // The row Show more moves focus to, and what's read out once it's there
   const [moved, setMoved] = useState<{ id: string; said: string } | null>(null)
   // What a press brought, and nothing else: a refresh that changes the total isn't read out
@@ -361,14 +364,16 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
   // A next page or a refresh that failed keeps the rows, with the line under them until it tries again
   const failed = audit.isError && !audit.isFetching
 
-  const showMore = async () => {
+  const showMore = async (button: HTMLElement) => {
     if (pressed.current) return
     pressed.current = true
+    focus.press(button)
     setSaid('') // first, so the same words are read out again
     try {
       const before = audit.data?.pages.length ?? 0
       const next = await audit.fetchNextPage()
       if (next.isFetchNextPageError) {
+        focus.drop()
         setSaid(NOT_LOADED)
         return
       }
@@ -379,7 +384,10 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
       // The first row it added. A last page that came back empty takes the button away: the last row
       const to = pages[before]?.data[0] ?? (next.hasNextPage ? undefined : rows[rows.length - 1])
       if (to) setMoved({ id: to.id, said: count })
-      else setSaid(count)
+      else {
+        focus.drop()
+        setSaid(count)
+      }
     } finally {
       pressed.current = false
     }
@@ -387,11 +395,11 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
   // Before paint. The render setMoved starts reads the query as it stands, so the rows are in
   useLayoutEffect(() => {
     if (!moved) return
-    Array.from(list.current?.querySelectorAll<HTMLElement>(':scope > li') ?? []).find(li => li.dataset.id === moved.id)?.focus()
+    focus.land(Array.from(list.current?.querySelectorAll<HTMLElement>(':scope > li') ?? []).find(li => li.dataset.id === moved.id))
     // After the focus move, which would cut off a count already queued
     setSaid(moved.said)
     setMoved(null)
-  }, [moved])
+  }, [moved, focus])
 
   return (
     <Card>
@@ -442,7 +450,7 @@ function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue 
               <Button
                 size="sm"
                 aria-disabled={audit.isFetchingNextPage}
-                onClick={() => void showMore()}
+                onClick={e => void showMore(e.currentTarget)}
               >
                 {audit.isFetchingNextPage ? 'Loading…' : `Show ${ACTIVITY_PAGE} more`}
               </Button>

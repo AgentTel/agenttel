@@ -228,32 +228,6 @@ export function createOwedFocus<T>(): OwedFocus<T> {
   return { owe, owed: () => owed, drop, movedOn: () => movedOnAt != null, settle }
 }
 
-const MOVING_ON = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const
-
-/**
- * Listens for the person moving on while the page holds its panel back (its chart's figures on their way after the top
- * bar's range has moved): drawn again once they're in, the panel takes focus back and the page keeps its card in view,
- * a move that waits, so OwedFocus's let-go rule holds for it as for any move that waits: any
- * input from the person meanwhile, and it isn't made. A pointer pressed, the wheel, a touch, or a key, but not a held
- * key's repeats, nor Escape, the hold's own key, which closes the drill-down the panel is held for, as its X would
- * (useHeldDrillEscape). Focus moved elsewhere needs no listening: the panel drawn again reads where focus is then. The
- * listeners are the document's, in the capture phase. Calls `then` once, at the first such input; the function returned
- * stops listening.
- */
-export function onMovingOn(then: () => void): () => void {
-  if (typeof document === 'undefined') return () => {}
-  const stop = () => {
-    for (const type of MOVING_ON) document.removeEventListener(type, heard, { capture: true })
-  }
-  const heard = (e: Event) => {
-    if (e.type === 'keydown' && ((e as KeyboardEvent).repeat || (e as KeyboardEvent).key === 'Escape')) return
-    stop()
-    then()
-  }
-  for (const type of MOVING_ON) document.addEventListener(type, heard, { capture: true, passive: true })
-  return stop
-}
-
 /**
  * What happened in a bucket or a range of a chart: a header naming the chart and the selection, with
  * Earlier, Later and Close; the sections, which scroll; and a footer that stays put. From 1024 px it's

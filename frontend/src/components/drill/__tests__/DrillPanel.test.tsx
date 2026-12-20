@@ -8,8 +8,8 @@ import { toastDone } from '@/ui/toast'
 import { ThemeProvider } from '@/contexts/ThemeContext'
 import { Toasts } from '@/ui/Toasts'
 import { OFF_FACE } from '@/ui/Button'
-import { RING_ATTRIBUTE } from '@/lib/focus'
-import { DrillPanel, createOwedFocus, focusBack, onMovingOn, type DrillPanelProps } from '../DrillPanel'
+import { RING_ATTRIBUTE, onMovingOn } from '@/lib/focus'
+import { DrillPanel, createOwedFocus, focusBack, type DrillPanelProps } from '../DrillPanel'
 
 // The panel's shell: the header with Earlier, Later and Close, the sections, and a footer that stays
 // put; docked beside the page from 1024 px, a sheet from the bottom under it.
