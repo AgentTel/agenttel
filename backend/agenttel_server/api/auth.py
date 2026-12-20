@@ -46,7 +46,9 @@ from agenttel_server.auth.storage import (
 )
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
+from agenttel_server.middleware.client_address import client_address
 from agenttel_server.platform.context import set_tenant_id
+from agenttel_server.platform.redis_client import redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -55,25 +57,73 @@ router = APIRouter()
 _MIN_USERNAME, _MAX_USERNAME = 3, 50  # UserCreate's limits
 _SUFFIX_LENGTH = 7  # "-" and 3 random bytes in hex
 
-# Signup rate limiting: max 5 signups per IP per hour
+# Sign-up rate limiting: 5 an hour for each client (middleware/client_address.py), counted in Redis when
+# it's there, so every instance shares one count; in this process's memory when it isn't, or fails.
 _signup_attempts: dict[str, list[float]] = defaultdict(list)
 _SIGNUP_MAX_PER_HOUR = 5
+_SIGNUP_WINDOW_SECONDS = 3600.0
+_SIGNUP_KEY_PREFIX = "agenttel:signup:"
+_SIGNUP_REDIS_WAIT_SECONDS = 1.0
+_TOO_MANY_SIGNUPS = "Too many sign-up attempts. Try again later."
 
 
-def _check_signup_rate_limit(request: Request) -> None:
-    """Enforce per-IP signup rate limiting."""
-    client_ip = request.client.host if request.client else "unknown"
+def _signup_redis():
+    """The shared Redis client, or None. Read as ``client``, set only while it's connected."""
+    return redis_client.client
+
+
+async def _signups_in_redis(client, key: str, member: str) -> int:
+    """This attempt counted in a sorted set per address, in one MULTI: older than an hour dropped,
+    this one added, the hour's count read, the key's expiry set."""
+    now = time.time()
+    pipe = client.pipeline(transaction=True)
+    pipe.zremrangebyscore(key, "-inf", now - _SIGNUP_WINDOW_SECONDS)
+    pipe.zadd(key, {member: now})
+    pipe.zcard(key)
+    pipe.expire(key, int(_SIGNUP_WINDOW_SECONDS))
+    return int((await pipe.execute())[2])
+
+
+async def _uncount_in_redis(client, key: str, member: str) -> None:
+    """A refused attempt taken out again, so refusals don't hold the count up. The refusal stands
+    whether or not this works: at worst the attempt stays counted for its hour."""
+    try:
+        await asyncio.wait_for(client.zrem(key, member), _SIGNUP_REDIS_WAIT_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Sign-up limit: a refused attempt stays counted in Redis (%s)", exc or type(exc).__name__)
+
+
+def _signups_in_memory(address: str) -> int:
+    """This attempt counted in this process; over the limit it isn't kept. An address whose hour is
+    over is dropped."""
     now = time.monotonic()
-    window = 3600.0  # 1 hour
-    attempts = _signup_attempts[client_ip]
-    # Prune old attempts
-    _signup_attempts[client_ip] = [t for t in attempts if now - t < window]
-    if len(_signup_attempts[client_ip]) >= _SIGNUP_MAX_PER_HOUR:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many sign-up attempts. Try again later.",
-        )
-    _signup_attempts[client_ip].append(now)
+    for other in [a for a, times in _signup_attempts.items() if not times or now - times[-1] >= _SIGNUP_WINDOW_SECONDS]:
+        del _signup_attempts[other]
+    attempts = [t for t in _signup_attempts.get(address, []) if now - t < _SIGNUP_WINDOW_SECONDS]
+    if len(attempts) >= _SIGNUP_MAX_PER_HOUR:
+        _signup_attempts[address] = attempts
+        return len(attempts) + 1
+    _signup_attempts[address] = [*attempts, now]
+    return len(attempts) + 1
+
+
+async def _check_signup_rate_limit(request: Request) -> None:
+    """Enforce the sign-up limit for the client the request came from."""
+    address = await client_address(request)
+    client = _signup_redis()
+    if client is not None:
+        key, member = f"{_SIGNUP_KEY_PREFIX}{address}", f"{time.time():.6f}:{secrets.token_hex(4)}"
+        try:
+            count = await asyncio.wait_for(_signups_in_redis(client, key, member), _SIGNUP_REDIS_WAIT_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - a Redis that fails or doesn't answer: count here
+            logger.warning("Sign-up limit: Redis didn't count (%s); counting in this process", exc or type(exc).__name__)
+        else:
+            if count > _SIGNUP_MAX_PER_HOUR:
+                await _uncount_in_redis(client, key, member)
+                raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_TOO_MANY_SIGNUPS)
+            return
+    if _signups_in_memory(address) > _SIGNUP_MAX_PER_HOUR:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_TOO_MANY_SIGNUPS)
 
 
 def _get_jwt_manager() -> JWTManager:
@@ -212,7 +262,7 @@ async def signup(form: SignupRequest, request: Request):
     jane@ are one address) and a team name that's taken, so someone signing up again hears
     about their email. A refusal leaves no team behind.
     """
-    _check_signup_rate_limit(request)
+    await _check_signup_rate_limit(request)
     admin = UserCreate(
         username=_username_from_email(form.email),
         password=form.password,
