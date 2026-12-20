@@ -17,6 +17,7 @@ from agenttel_server.auth.models import MAX_PASSWORD_BYTES
 # loop would hold up every other request. bcrypt lets go of the GIL, so a thread is enough. They're threads of its
 # own because the default executor also runs every to_thread in the app and its DNS lookups, which a flood of
 # sign-ins would hold up. Four, because it's all CPU: more would take the cores from the rest of the server.
+# Their queue has no end of its own: a route that uses them takes a ``password_turn`` first (auth/dependencies.py).
 _PASSWORD_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="password")
 
 

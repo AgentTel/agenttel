@@ -20,6 +20,7 @@ from agenttel_server.auth.dependencies import (
     caller_is_a_key,
     get_current_user,
     is_platform_admin,
+    password_turn,
     require_role,
     security,
 )
@@ -53,6 +54,8 @@ from agenttel_server.platform.redis_client import redis_client
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_password_turn = Depends(password_turn, scope="function")  # its place is free again once the route is done
 
 _MIN_USERNAME, _MAX_USERNAME = 3, 50  # UserCreate's limits
 _SUFFIX_LENGTH = 7  # "-" and 3 random bytes in hex
@@ -174,7 +177,7 @@ def _get_jwt_manager() -> JWTManager:
 # ------------------------------------------------------------------
 
 
-@router.post("/register", response_model=UserResponse, status_code=201)
+@router.post("/register", response_model=UserResponse, status_code=201, dependencies=[_password_turn])
 async def register(
     user: UserCreate,
     current_user: UserResponse = Depends(require_role(Role.ADMIN)),
@@ -203,7 +206,7 @@ async def register(
 _NO_USER_HASH = JWTManager.hash_password(secrets.token_urlsafe(32))
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login", response_model=TokenResponse, dependencies=[_password_turn])
 async def login(form: LoginRequest):
     """Sign in with a username or an email, and a password. Returns a JWT access token.
 
@@ -290,7 +293,10 @@ async def _create_team_admin(admin: UserCreate, team: NewTeam) -> UserResponse:
     return await auth_storage.create_user(admin, team=team)
 
 
-@router.post("/signup", response_model=TokenResponse, status_code=201, dependencies=[Depends(_signup_enabled)])
+# The turn before the limit: an attempt refused because the server is busy isn't one of the client's five.
+@router.post(
+    "/signup", response_model=TokenResponse, status_code=201, dependencies=[Depends(_signup_enabled), _password_turn],
+)
 async def signup(form: SignupRequest, request: Request):
     """Public sign-up: a new team (tenant) and its admin, made together. Returns a JWT.
 
@@ -411,7 +417,7 @@ class PasswordChange(BaseModel):
     new_password: NewPassword
 
 
-@router.post("/password")
+@router.post("/password", dependencies=[_password_turn])
 async def change_password(
     body: PasswordChange,
     current_user: UserResponse = Depends(get_current_user),
