@@ -905,6 +905,7 @@ async def test_the_agents_ask_lifts_nothing_when_its_freeze_is_replaced_as_its_a
     [run] = [row for row in await _rows("lift_deploy_freeze") if row.outcome == "failed"]
     assert (run.input_data, run.outcome_detail) == ({**request.params, "slo_id": froze_on.id}, ENDED)
     assert run.output_data == REFUSED_OUTPUT
+    assert run.description == f"Lift the deployment freeze on {SERVICE}?"  # its question: the approver's words only once it lifted
     assert (await storage.get_approval(request.id)).execution_result == ENDED
 
 
