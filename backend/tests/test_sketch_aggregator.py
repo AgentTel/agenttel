@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 
 import pytest
@@ -39,7 +40,7 @@ def _clean_sketches():
 
 @pytest.fixture
 async def _redis_clean():
-    """Ensure Redis is initialized and free of leftover sketch keys.
+    """Ensure Redis is initialized and free of leftover sketch and counter keys.
 
     Resets ``redis_client._client`` on teardown when this fixture is the one
     that initialized it, so subsequent tests that rely on
@@ -53,8 +54,9 @@ async def _redis_clean():
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     try:
-        async for k in redis_client.client.scan_iter(match="sketch:*", count=200):
-            await redis_client.client.delete(k)
+        for pattern in ("sketch*", "errcount*"):
+            async for k in redis_client.client.scan_iter(match=pattern, count=200):
+                await redis_client.client.delete(k)
     except Exception:
         pass
     yield
@@ -62,6 +64,11 @@ async def _redis_clean():
         with contextlib.suppress(Exception):
             await redis_client.close()
         redis_client._client = None
+
+
+async def _merged(tenant_id: str, svc: str, op: str) -> DDSketch | None:
+    """The sketch a pass would read one operation's percentiles from."""
+    return (await sketch_aggregator._read_window()).operations[(tenant_id, svc, op)].sketch
 
 
 def test_imports_clean() -> None:
@@ -92,8 +99,8 @@ def test_redis_key_format_includes_instance_id() -> None:
     """Per-instance keys avoid cross-instance write races (Section 2.3 step 7)."""
     key = SketchKey("t-1", "svc-x", "op-y", bucket=42)
     rk = _redis_key(key)
-    # sketch:{tenant}:{svc}:{op}:{bucket}:{instance_id}
-    assert rk.startswith("sketch:t-1:svc-x:op-y:42:")
+    # sketch2:{tenant}:{svc}:{op}:{bucket}:{instance_id}
+    assert rk.startswith("sketch2:t-1:svc-x:op-y:42:")
     # Has instance suffix and 6 colon-separated parts.
     assert len(rk.split(":")) == 6
 
@@ -118,7 +125,7 @@ async def test_flush_writes_closed_buckets_to_redis(_redis_clean) -> None:
 
     # Key present in Redis with TTL ≤ 900s.
     keys = []
-    async for k in redis_client.client.scan_iter(match="sketch:*", count=100):
+    async for k in redis_client.client.scan_iter(match="sketch*", count=100):
         keys.append(k)
     assert len(keys) == 1
     key = keys[0] if isinstance(keys[0], str) else keys[0].decode()
@@ -242,7 +249,7 @@ async def test_merge_sees_the_just_closed_minute_before_its_flush(_redis_clean) 
     for _ in range(50):
         sketch_store.add(tenant_id, "svc-r", "op-r", closed_bucket, 3000.0)
 
-    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-r", "op-r")
+    merged = await _merged(tenant_id, "svc-r", "op-r")
 
     assert merged is not None
     assert 2970 <= merged.get_quantile_value(0.99) <= 3030
@@ -269,27 +276,62 @@ async def test_aggregate_across_a_minute_rollover_writes_the_real_p99(_redis_cle
     assert 3950 <= metrics.get("computed_latency_p99_ms", 0) <= 4050
 
 
-@pytest.mark.asyncio
-async def test_minute_stays_visible_while_its_flush_is_in_flight(_redis_clean, monkeypatch) -> None:
-    """A pass that runs during the Redis write still sees the minute."""
-    tenant_id = get_tenant_id()
-    closed_bucket = current_minute_bucket() - 1
+def _fifty_spans(tenant_id: str, svc: str, op: str) -> None:
+    """In the minute that just closed, not flushed yet."""
     for _ in range(50):
-        sketch_store.add(tenant_id, "svc-f", "op-f", closed_bucket, 2000.0)
+        sketch_store.add(tenant_id, svc, op, current_minute_bucket() - 1, 2000.0)
+        error_counter_store.add(tenant_id, svc, op, current_minute_bucket() - 1, False)
 
-    seen = []
+
+@pytest.mark.asyncio
+async def test_a_pass_during_a_flush_counts_the_minute_once(_redis_clean, monkeypatch) -> None:
+    """A pass that starts while a minute is on its way to Redis finds it there or here, never both or neither."""
+    _fifty_spans(get_tenant_id(), "svc-f", "op-f")
+    aggregator = SketchAggregator()  # its own lock: the tasks below wait on it
+    passes = []
     real_set = redis_client.client.set
 
-    async def set_with_a_pass_in_between(*args, **kwargs):
-        seen.append(await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-f", "op-f"))
+    async def set_with_a_pass_started_before_it(*args, **kwargs):
+        passes.append(asyncio.create_task(aggregator._aggregate_once()))
+        await asyncio.wait(passes, timeout=0.3)  # as far as it gets before the write
         return await real_set(*args, **kwargs)
 
-    monkeypatch.setattr(redis_client.client, "set", set_with_a_pass_in_between)
-    await sketch_aggregator._flush_once()
+    monkeypatch.setattr(redis_client.client, "set", set_with_a_pass_started_before_it)
+    await aggregator._flush_once()
+    await asyncio.gather(*passes)
 
-    assert len(seen) == 1 and seen[0] is not None
-    assert 1980 <= seen[0].get_quantile_value(0.99) <= 2020
+    assert len(passes) == 1
+    metrics = await storage.get_metrics("svc-f", "op-f")
+    assert metrics["computed_span_count"] == 50
+    assert 1980 <= metrics["computed_latency_p99_ms"] <= 2020
     assert sketch_store.total_count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_scan", [1, 2, 3])
+async def test_a_flush_during_a_pass_counts_the_minute_once(_redis_clean, monkeypatch, at_scan: int) -> None:
+    """A flush due at any point of a pass's reads: a pass that read a minute here and, once the flush had
+    moved it, in Redis as well would count its spans twice."""
+    _fifty_spans(get_tenant_id(), "svc-g", "op-g")
+    aggregator = SketchAggregator()
+    flushes, scans = [], []
+    real_scan = redis_client.client.scan_iter
+
+    async def scan_with_a_flush_started_before_it(*args, **kwargs):
+        scans.append(args)
+        if len(scans) == at_scan:
+            flushes.append(asyncio.create_task(aggregator._flush_once()))
+            await asyncio.wait(flushes, timeout=0.3)  # as far as it gets before the read
+        async for key in real_scan(*args, **kwargs):
+            yield key
+
+    monkeypatch.setattr(redis_client.client, "scan_iter", scan_with_a_flush_started_before_it)
+    await aggregator._aggregate_once()
+    await asyncio.gather(*flushes)
+
+    metrics = await storage.get_metrics("svc-g", "op-g")
+    assert metrics["computed_span_count"] == 50
+    assert 1980 <= metrics["computed_latency_p99_ms"] <= 2020
 
 
 @pytest.mark.asyncio
@@ -306,7 +348,7 @@ async def test_failed_flush_keeps_the_minute_for_the_next_flush(_redis_clean, mo
     await sketch_aggregator._flush_once()
 
     assert sketch_store.total_count() == 1
-    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-x", "op-x")
+    merged = await _merged(tenant_id, "svc-x", "op-x")
     assert merged is not None and merged.count == 1
 
     monkeypatch.undo()

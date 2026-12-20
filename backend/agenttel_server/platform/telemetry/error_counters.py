@@ -29,7 +29,7 @@ class ErrorCounterStore:
         self._counts: dict[SketchKey, list[float]] = {}  # key -> [total, errors], weighted
         self._tenant_counts: dict[str, int] = {}
         # Closed minutes taken out for a Redis write that hasn't finished yet;
-        # local_counts still includes them.
+        # counts_by_operation still includes them.
         self._flushing: dict[SketchKey, tuple[float, float]] = {}
 
     def add(
@@ -75,7 +75,7 @@ class ErrorCounterStore:
         return counts[0], counts[1]
 
     def take_for_flush(self, key: SketchKey) -> tuple[float, float] | None:
-        """Remove a closed minute for flushing; ``local_counts`` keeps counting it.
+        """Remove a closed minute for flushing; ``counts_by_operation`` keeps counting it.
 
         Call ``finish_flush`` once the Redis write has succeeded or failed.
         """
@@ -97,22 +97,17 @@ class ErrorCounterStore:
             current[0] += counts[0]
             current[1] += counts[1]
 
-    def local_counts(
-        self, tenant_id: str, service_name: str, operation_name: str, oldest_bucket: int,
-    ) -> tuple[float, float]:
-        """Unflushed and flushing ``(total, errors)`` for one operation, from ``oldest_bucket`` on."""
-        total = errors = 0.0
+    def counts_by_operation(self, oldest_bucket: int) -> dict[tuple[str, str, str], tuple[float, float]]:
+        """Unflushed and flushing ``(total, errors)`` per (tenant, service, operation), from
+        ``oldest_bucket`` on. One walk over the minutes held, however many operations there are."""
+        found: dict[tuple[str, str, str], tuple[float, float]] = {}
         for store in (self._counts, self._flushing):
-            for key, (t, e) in store.items():
-                if (
-                    key.tenant_id == tenant_id
-                    and key.service_name == service_name
-                    and key.operation_name == operation_name
-                    and key.bucket >= oldest_bucket
-                ):
-                    total += t
-                    errors += e
-        return total, errors
+            for key, (total, errors) in store.items():
+                if key.bucket >= oldest_bucket:
+                    operation = (key.tenant_id, key.service_name, key.operation_name)
+                    so_far = found.get(operation, (0.0, 0.0))
+                    found[operation] = (so_far[0] + total, so_far[1] + errors)
+        return found
 
     def active_keys(self) -> set[tuple[str, str, str]]:
         """Unique (tenant, service, operation) tuples with unflushed counts."""

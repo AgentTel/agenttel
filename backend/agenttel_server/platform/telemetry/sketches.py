@@ -56,8 +56,7 @@ class SketchStore:
         self._tenant_counts: dict[str, int] = {}
         self._last_warning_at: dict[str, float] = {}  # tenant_id -> monotonic epoch
         # Closed buckets taken out for a Redis write that hasn't finished yet.
-        # Merges still see them, so a pass during the write doesn't miss the
-        # minute.
+        # sketches_by_operation still returns them.
         self._flushing: dict[SketchKey, DDSketch] = {}
 
     def add(
@@ -178,7 +177,8 @@ class SketchStore:
         return sketch
 
     def take_for_flush(self, key: SketchKey) -> DDSketch | None:
-        """Remove a closed bucket for flushing; it stays visible to ``local_sketches``.
+        """Remove a closed bucket for flushing; it stays visible to
+        ``sketches_by_operation``.
 
         Call ``finish_flush`` once the Redis write has succeeded or failed.
         """
@@ -200,23 +200,18 @@ class SketchStore:
         self._sketches[key] = sketch
         self._tenant_counts[key.tenant_id] = self._tenant_counts.get(key.tenant_id, 0) + 1
 
-    def local_sketches(
-        self, tenant_id: str, service_name: str, operation_name: str, oldest_bucket: int,
-    ) -> list[DDSketch]:
-        """Every sketch this instance holds for one operation from ``oldest_bucket`` on.
+    def sketches_by_operation(self, oldest_bucket: int) -> dict[tuple[str, str, str], list[DDSketch]]:
+        """Every sketch this instance holds from ``oldest_bucket`` on, per (tenant, service, operation).
 
         Covers the current minute, closed minutes not yet flushed, and minutes
         whose flush is in progress. Callers must not mutate the result.
         """
-        return [
-            sketch
-            for store in (self._sketches, self._flushing)
-            for k, sketch in store.items()
-            if k.tenant_id == tenant_id
-            and k.service_name == service_name
-            and k.operation_name == operation_name
-            and k.bucket >= oldest_bucket
-        ]
+        found: dict[tuple[str, str, str], list[DDSketch]] = {}
+        for store in (self._sketches, self._flushing):
+            for k, sketch in store.items():
+                if k.bucket >= oldest_bucket:
+                    found.setdefault((k.tenant_id, k.service_name, k.operation_name), []).append(sketch)
+        return found
 
     def active_keys(self) -> set[tuple[str, str, str]]:
         """Return unique (tenant, svc, op) tuples currently in the store."""
