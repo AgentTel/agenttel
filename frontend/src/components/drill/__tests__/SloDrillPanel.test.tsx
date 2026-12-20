@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -2321,6 +2321,164 @@ describe('the list’s length', () => {
     expect(within(list).queryByRole('button', { name: 'Show 20 more' })).not.toBeInTheDocument()
     expect(within(list).getByText('The list stops at 100. Zoom the page to this bucket for shorter ones.')).toBeInTheDocument()
     expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('limit'))).toEqual(['20', '40', '60', '80', '100'])
+  })
+
+  describe('a reader who moves on while the longer list loads', () => {
+    const end = at(12, 14, 45)
+    /** The list open on 20 of 402, its longer one answered when the test says, with Show 20 more pressed. */
+    async function pressed(longer: () => ReturnType<typeof requestPage>, hasMore = true) {
+      let release = () => {}
+      const gate = new Promise<void>(resolve => (release = resolve))
+      serveDrill(api, {
+        [from]: {
+          requests: async req => {
+            if (req.query.get('limit') === '20') return ok(requestPage({ spans: newestErrors(end, 20) }), { has_more: true })
+            await gate
+            return ok(longer(), { has_more: hasMore })
+          },
+        },
+      })
+      const user = userEvent.setup()
+      const view = open({ from, to: from + Q })
+      const list = await findRegion('The errors')
+      await within(list).findByText('Showing 20 of 402 · newest first · each opens its trace')
+      const more = within(list).getByRole('button', { name: 'Show 20 more' })
+      await user.click(more)
+      await waitFor(() => expect(more).toHaveAttribute('aria-disabled', 'true'))
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      const arrive = async (rows: number) => {
+        await act(async () => release())
+        await within(list).findByText(`Showing ${rows} of 402 · newest first · each opens its trace`)
+        await act(async () => {})
+      }
+      return { user, list, more, focus, arrive, ...view }
+    }
+    const forty = () => requestPage({ spans: newestErrors(end, 40) })
+    afterEach(() => vi.restoreAllMocks())
+
+    it('nothing done meanwhile: focus goes to the first row added, scrolled to as ever', async () => {
+      const { focus, arrive } = await pressed(forty)
+      await arrive(40)
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+      expect(focus.mock.calls).toEqual([[]])
+    })
+
+    it('Tab: focus stays where it went, and nothing scrolls', async () => {
+      const { user, more, focus, arrive } = await pressed(forty)
+      await user.tab({ shift: true })
+      const went = document.activeElement
+      expect(went).not.toBe(more)
+      focus.mockClear()
+      await arrive(40)
+      expect(went).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['the wheel', (el: HTMLElement) => fireEvent.wheel(el)],
+      ['a pointer pressed', (el: HTMLElement) => fireEvent.pointerDown(el)],
+      ['a touch', (el: HTMLElement) => fireEvent.touchStart(el)],
+      ['a second press on the button', (el: HTMLElement) => fireEvent.keyDown(el, { key: 'Enter' })],
+    ])('%s: focus stays on the button, and nothing scrolls', async (_, input) => {
+      const { more, focus, arrive } = await pressed(forty)
+      input(more)
+      await arrive(40)
+      expect(more).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a held key’s repeats', { key: 'Enter', repeat: true }],
+      ['Escape', { key: 'Escape' }],
+    ])('%s isn’t moving on', async (_, key) => {
+      const { arrive } = await pressed(forty)
+      fireEvent.keyDown(document.body, key)
+      await arrive(40)
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+    })
+
+    it('the button gone with focus on it: the first row added takes focus, and nothing scrolls', async () => {
+      const { focus, arrive } = await pressed(() => requestPage({ spans: newestErrors(end, 31) }), false)
+      fireEvent.wheel(document.body)
+      await arrive(31)
+      expect(screen.queryByRole('button', { name: 'Show 20 more' })).not.toBeInTheDocument()
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+    })
+
+    it('the button gone with focus elsewhere: focus stays there', async () => {
+      const { user, focus, arrive } = await pressed(() => requestPage({ spans: newestErrors(end, 31) }), false)
+      await user.tab({ shift: true })
+      const went = document.activeElement
+      focus.mockClear()
+      await arrive(31)
+      expect(went).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it('focus moved elsewhere with no input the page hears of, as a screen reader can: it stays there', async () => {
+      const { focus, arrive } = await pressed(forty)
+      const close = screen.getByRole('button', { name: 'Close' })
+      act(() => close.focus())
+      focus.mockClear()
+      await arrive(40)
+      expect(close).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['focus on the button: the section’s heading takes it, as the rows and the button go', false],
+      ['focus elsewhere: it stays there', true],
+    ])('the longer list failing, %s', async (_, away) => {
+      let release = () => {}
+      const gate = new Promise<void>(resolve => (release = resolve))
+      serveDrill(api, {
+        [from]: {
+          requests: async req => {
+            if (req.query.get('limit') === '20') return ok(requestPage({ spans: newestErrors(end, 20) }), { has_more: true })
+            await gate
+            return refused(400, 'Bad range')
+          },
+        },
+      })
+      const user = userEvent.setup()
+      open({ from, to: from + Q })
+      const list = await findRegion('The errors')
+      const more = await within(list).findByRole('button', { name: 'Show 20 more' })
+      const close = screen.getByRole('button', { name: 'Close' })
+      await user.click(more)
+      await waitFor(() => expect(more).toHaveAttribute('aria-disabled', 'true'))
+      if (away) act(() => close.focus())
+      await act(async () => release())
+      expect(await within(list).findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+      expect(more).not.toBeInTheDocument()
+      expect(away ? close : within(list).getByRole('heading', { level: 3 })).toHaveFocus()
+    })
+
+    it('requests that came meanwhile, at the top: focus goes to the row after the one that was last', async () => {
+      const { arrive } = await pressed(() => requestPage({ spans: [...newestErrors(end + 7000, 2), ...newestErrors(end, 38)] }))
+      const last = requestLinks('The errors')[19]
+      await arrive(40)
+      expect(requestLinks('The errors')[21]).toBe(last)
+      expect(requestLinks('The errors')[22]).toHaveFocus()
+    })
+
+    it('the row that was last gone from the list: focus goes by its place', async () => {
+      const { arrive } = await pressed(() => requestPage({ spans: newestErrors(end, 40).filter((_, i) => i !== 19) }))
+      await arrive(39)
+      expect(requestLinks('The errors')[20]).toHaveFocus()
+    })
+
+    it('another bucket opened meanwhile: its list takes no focus, and input is no longer listened for', async () => {
+      const remove = vi.spyOn(document, 'removeEventListener')
+      const { move, focus, list } = await pressed(forty)
+      remove.mockClear()
+      move({ from: from - Q, to: from })
+      expect(remove.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining(['pointerdown', 'wheel', 'touchstart', 'keydown']))
+      await within(list).findByText(/^Showing 20 of/)
+      await act(async () => {})
+      expect(focus).not.toHaveBeenCalled()
+    })
   })
 
   it('has no Show 20 more when the list has all there is', async () => {
@@ -4947,8 +5105,9 @@ describe('a bucket past local midnight, by one helper', () => {
 // same as_of, a moment apart, and a span stored in between made the list count more than the figures: "Showing 7 of 6".
 // A list that counts more reads the figures again, once a list read, at the same pin, never the chart. Until
 // they're in, the list keeps its loading state, so "Showing X of N" is never drawn with X above N, not for one commit;
-// the figures change in place, with no placeholder, and focus stays where it was. If that read fails, the list shows as
-// it did before. A closed bucket keeps its own path (the one reading of the chart again, above)
+// the figures change in place, with no placeholder, and focus stays where it was. If that read fails, the list's
+// rows show under the panel's failed line, with Try again, and no count. A closed bucket keeps its own path (the one
+// reading of the chart again, above)
 describe('a bucket still filling up whose list counts more than its figures', () => {
   const live = at(12, 16)
   const figuresOf = (bad: number) =>
@@ -5065,15 +5224,131 @@ describe('a bucket still filling up whose list counts more than its figures', ()
     showing.expectNeverAbove()
   })
 
-  it('the figures read again failing: the list shows as it did before, the figures as they were', async () => {
-    serveDrill(api, { [live]: { breakdown: inTurn(ok(figuresOf(6)), refused(400, 'Bad range')), requests: () => listOf(7) } })
+  it.each([
+    ['no errors', 830],
+    ['no requests at all', 0],
+  ])('figures that counted %s, their read again failing: the list’s row shows under the failed line, never "No errors in this bucket."', async (_, total) => {
+    const none = { ...figuresOf(0), figures: { total, errors: 0, bad: 0, sli: total ? 1 : null, burn_rate: total ? 0 : null, p99_ms: null } }
+    serveDrill(api, { [live]: { breakdown: inTurn(ok(none), refused(400, 'Bad range')), requests: () => listOf(1) } })
     open({ from: live, to: live + Q })
-    expect(await screen.findByText('Showing 7 of 6 · newest first · each opens its trace')).toBeInTheDocument()
+    // With no requests counted, the section goes until the list's row shows: found again once it has
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    const list = await findRegion('The errors')
+    expect(within(list).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(requestLinks('The errors')).toHaveLength(1)
+    expect(within(list).queryByText(/^No errors/)).not.toBeInTheDocument()
+    expect(within(list).queryByText(/^Showing/)).not.toBeInTheDocument()
+    expect(within(panel()).getByRole('link', { name: 'Open in Traces' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['no errors', 830],
+    ['no requests at all', 0],
+  ])('figures that counted %s, their read again failing and then the longer list: the failed line, with focus on the section’s heading', async (_, total) => {
+    const none = { ...figuresOf(0), figures: { total, errors: 0, bad: 0, sli: total ? 1 : null, burn_rate: total ? 0 : null, p99_ms: null } }
+    serveDrill(api, {
+      [live]: {
+        breakdown: inTurn(ok(none), refused(400, 'Bad range')),
+        requests: req => (req.query.get('limit') === '20' ? listOf(21, 20, true) : refused(400, 'Bad range')),
+      },
+    })
+    const user = userEvent.setup()
+    open({ from: live, to: live + Q })
+    const more = await screen.findByRole('button', { name: 'Show 20 more' })
+    await user.click(more)
+    await waitFor(() => expect(more).not.toBeInTheDocument())
+    const list = await findRegion('The errors')
+    expect(within(list).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(within(list).queryByText(/^No errors/)).not.toBeInTheDocument()
+    expect(within(list).getByRole('heading', { level: 3 })).toHaveFocus()
+    expect(within(panel()).getByRole('link', { name: 'Open in Traces' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['no errors', 830],
+    ['no requests at all', 0],
+  ])('figures that counted %s and a longer list that failed, back from another bucket: the list loads, never "No errors in this bucket."', async (_, total) => {
+    const none = { ...figuresOf(0), figures: { total, errors: 0, bad: 0, sli: total ? 1 : null, burn_rate: total ? 0 : null, p99_ms: null } }
+    const longer = later()
+    const longerReads = () => api.callsTo('GET /api/slos/:id/bad-requests').filter(c => c.query.get('limit') === '40')
+    serveDrill(api, {
+      [live]: {
+        breakdown: inTurn(ok(none), refused(400, 'Bad range')),
+        requests: req => {
+          if (req.query.get('limit') === '20') return listOf(21, 20, true)
+          return longerReads().length < 2 ? refused(400, 'Bad range') : longer.answer
+        },
+      },
+    })
+    const user = userEvent.setup()
+    const { move } = open({ from: live, to: live + Q })
+    await user.click(await screen.findByRole('button', { name: 'Show 20 more' }))
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    move({ from: at(12, 14, 30), to: at(12, 14, 45) })
+    await waitFor(() => expect(requestLinks('The errors').length).toBeGreaterThan(0))
+    move({ from: live, to: live + Q })
+    await waitFor(() => expect(longerReads()).toHaveLength(2))
+    // On its way, with no shorter list to show: the other bucket's was the last read
+    await waitFor(() => expect(region('The errors')).toHaveAttribute('aria-busy', 'true'))
+    expect(requestLinks('The errors')).toHaveLength(0)
+    expect(within(panel()).queryByText(/^No errors/)).not.toBeInTheDocument()
+    expect(within(panel()).getByRole('link', { name: 'Open in Traces' })).toBeInTheDocument()
+    await longer.give(listOf(21))
+    await waitFor(() => expect(requestLinks('The errors')).toHaveLength(21))
+  })
+
+  it('the failed line going as a longer list’s own figures come in, focus on its Try again: the section’s heading takes it', async () => {
+    const third = later()
+    serveDrill(api, {
+      [live]: {
+        breakdown: inTurn(ok(figuresOf(20)), refused(400, 'Bad range'), third.answer),
+        requests: req => (req.query.get('limit') === '20' ? listOf(21, 20, true) : listOf(24)),
+      },
+    })
+    const user = userEvent.setup()
+    open({ from: live, to: live + Q })
+    const list = await findRegion('The errors')
+    const retry = await within(list).findByRole('button', { name: 'Try again' })
+    await user.click(within(list).getByRole('button', { name: 'Show 20 more' }))
+    await waitFor(() => expect(figureReads()).toHaveLength(3))
+    act(() => retry.focus())
+    await user.keyboard('{Shift}')
+    expect(retry).toHaveFocus()
+    await third.give(ok(figuresOf(24)))
+    expect(await within(list).findByText('Showing 24 of 24 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(retry).not.toBeInTheDocument()
+    expect(within(list).getByRole('heading', { level: 3 })).toHaveFocus()
+  })
+
+  it('the figures read again failing: the list’s rows show under "Couldn\'t load this. Try again", never "Showing 7 of 6"; Try again reads the figures', async () => {
+    const third = later()
+    serveDrill(api, { [live]: { breakdown: inTurn(ok(figuresOf(6)), refused(400, 'Bad range'), third.answer), requests: () => listOf(7) } })
+    const user = userEvent.setup()
+    const showing = watchShowing()
+    open({ from: live, to: live + Q }, showing.onCommit)
+    const list = await findRegion('The errors')
+    const retry = await within(list).findByRole('button', { name: 'Try again' })
+    expect(retry.closest('p')).toHaveTextContent("Couldn't load this. Try again")
+    expect(requestLinks('The errors')).toHaveLength(7)
+    // The figures as they were, and the rest of the panel with them
     expect(cells()[0]).toBe('Errors · 6 · of 830 requests so far')
-    expect(within(panel()).queryByText("Couldn't load this.")).not.toBeInTheDocument()
+    expect(within(panel()).getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
     await act(async () => {})
     expect(figureReads()).toHaveLength(2)
+    // Try again: its line goes while the figures are on their way, the rows stay, focus on the section's heading
+    await user.click(retry)
+    expect(within(list).queryByText(/Couldn't load this/)).not.toBeInTheDocument()
+    expect(list).toHaveAttribute('aria-busy', 'true')
+    expect(requestLinks('The errors')).toHaveLength(7)
+    expect(within(list).getByRole('heading', { level: 3 })).toHaveFocus()
+    await third.give(ok(figuresOf(7)))
+    expect(await within(list).findByText('Showing 7 of 7 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(cells()[0]).toBe('Errors · 7 · of 830 requests so far')
+    expect(list).not.toHaveAttribute('aria-busy')
+    expect(figureReads()).toHaveLength(3)
+    expect(new Set(figureReads()).size).toBe(1)
     expect(refetchChart).not.toHaveBeenCalled()
+    showing.expectNeverAbove()
   })
 
   it('figures counting as many as the list: nothing read again, the list drawn as soon as it’s in', async () => {

@@ -8,11 +8,11 @@ import {
   type DrillRequestPage,
   type DrillSpan,
   type DrillTraces,
-  type SloBreakdown,
 } from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
+import { useShowMoreFocus } from '@/hooks/useShowMoreFocus'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText, listCut, listStartText, nothingToList } from '@/lib/drill'
+import { clockText, listCut, listStartText, nothingToList, pinKey } from '@/lib/drill'
 import {
   badWords,
   keptFor,
@@ -53,10 +53,10 @@ function startsLate(traces: DrillTraces, unit: SelectionUnit): string {
 
 /**
  * What the list can't reach, in its own place under the heading: the first reason, and a line for
- * sampled traces besides. Exhausted or capped counts change nothing here: the list shows what it found.
+ * sampled traces besides. `bad` is how many there are to list. Exhausted or capped counts change nothing here: the list shows what it found.
  */
-function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords, unit: SelectionUnit): string[] {
-  const n = formatWhole(b.figures.bad)
+function limitLines(page: DrillRequestPage, bad: number, words: BadWords, unit: SelectionUnit): string[] {
+  const n = formatWhole(bad)
   const line = (reason: DrillLimit | undefined): string | null => {
     switch (reason) {
       case 'expired_before':
@@ -64,7 +64,7 @@ function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords, un
       case 'sampled':
         return onlySomeKept(n)
       case 'not_kept': {
-        const missing = Math.round(Math.max(0, b.figures.bad - (page.stored.weight ?? 0)))
+        const missing = Math.round(Math.max(0, bad - (page.stored.weight ?? 0)))
         return missing > 0 ? noKeptTrace(missing, formatWhole(missing), words.noun) : null
       }
       default:
@@ -76,6 +76,30 @@ function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords, un
   if (first !== 'sampled' && page.limited_by.includes('sampled')) lines.push(line('sampled'))
   return lines.filter((l): l is string => l != null)
 }
+
+/**
+ * The failed line in the count's place. It can go without its Try again being pressed: a longer list comes in, and its
+ * own read of the figures with it. Focus on Try again then goes to the section's heading, as it does on a press, and
+ * nothing scrolls.
+ */
+function FiguresFailed({ onRetry }: { onRetry: () => void }) {
+  const line = useRef<HTMLDivElement>(null)
+  // A layout effect, so the line is still in the panel as it goes
+  useLayoutEffect(() => {
+    const el = line.current
+    return () => {
+      if (el?.contains(document.activeElement)) el.closest('section')?.querySelector<HTMLElement>('h3')?.focus({ preventScroll: true })
+    }
+  }, [])
+  return (
+    <div ref={line} className="mb-1.5">
+      <FailedLine onRetry={onRetry} />
+    </div>
+  )
+}
+
+/** A request's own key: a trace can hold several of its operation's spans. */
+const rowKey = (span: DrillSpan) => `${span.trace_id}:${span.span_id}`
 
 function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: boolean; wide: boolean; dated: boolean }) {
   // The code By status counts it under, as the server read it: a gRPC code over an HTTP one, so the two agree
@@ -113,7 +137,9 @@ function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: 
 /**
  * The requests behind the bar, each opening its trace: "Showing 20 of 402 · newest first", the slowest
  * first on a latency SLO. "of 402" is always the figures' count; when the stored traces can't reach all of
- * it, a line says why, and when they reach none of it, that line stands alone under the heading. Show 20 more
+ * it, a line says why, and when they reach none of it, that line stands alone under the heading. Where the list counts
+ * more than the figures and they couldn't be read again, the panel's failed line, with Try again, takes the count's
+ * place, the rows still showing: never "Showing 7 of 6". Show 20 more
  * reads a longer list, up to 100. A list too costly to read, or one that stops at 100, says what shows more: on
  * a range, a shorter one; on one bucket, the page zoomed to it, where that gives shorter buckets.
  */
@@ -124,20 +150,37 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const tooMany = unit === 'bucket' ? tooManyToListBucket(words.noun, drill.zoomsFiner) : tooManyToList(words.noun)
   const stops = unit === 'bucket' ? listStopsBucket(MAX_REQUESTS, drill.zoomsFiner) : listStops(MAX_REQUESTS)
   const list = useRef<HTMLUListElement>(null)
-  const grow = useRef<number | null>(null)
+  // The list as Show more was pressed: its last row, how many it had, and its section's heading
+  const grow = useRef<{ last: string; rows: number; heading: HTMLElement | null } | null>(null)
+  const focus = useShowMoreFocus()
   // What the list shows: on a bucket still filling up, a read that counts more than the figures waits as it loads until
   // the figures are read again (useSloDrill), so "of N" is never below the rows shown
   const shown = requests.list
   const page = shown.data?.page
-  const rows = page?.spans.length ?? 0
+  const spans = page?.spans
+  const rows = spans?.length ?? 0
 
-  // Show more moves focus to the first row it added, once the longer list is in
+  // Another selection, or the same one on a chart read again, is another list: what was pressed on this one is off
+  const selection = pinKey(drill.pin)
+  useLayoutEffect(
+    () => () => {
+      grow.current = null
+      focus.drop()
+    },
+    [selection, focus],
+  )
+  // Show more moves focus to the first row it added, once the longer list is in (useShowMoreFocus): the row after the
+  // one that was last. Not row number `rows`, since requests that came meanwhile move every row down. With that last
+  // row gone from the list, that number is the nearest there is. Where the longer list couldn't be read, its rows and the
+  // button go, and focus the button had goes to the section's heading, which stays
   useLayoutEffect(() => {
     const from = grow.current
     if (from == null || shown.loadingMore) return
     grow.current = null
-    if (rows > from) list.current?.querySelectorAll<HTMLAnchorElement>(':scope > li > a')[from]?.focus()
-  }, [rows, shown.loadingMore])
+    const last = (spans ?? []).findIndex(span => rowKey(span) === from.last)
+    const first = last < 0 ? from.rows : last + 1
+    focus.land(list.current?.querySelectorAll<HTMLAnchorElement>(':scope > li > a')[first], from.heading)
+  }, [spans, shown.loadingMore, focus])
 
   if (breakdown.isError) {
     return (
@@ -159,8 +202,9 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
       </DrillSection>
     )
   }
-  if (!(b.figures.total > 0)) return null
-  if (!(b.figures.bad > 0)) {
+  const counted = requests.figuresSay
+  if (counted && !(b.figures.total > 0)) return null
+  if (counted && !(b.figures.bad > 0)) {
     return (
       <DrillSection title={words.list}>
         <EmptyLine>{words.none(unit)}</EmptyLine>
@@ -197,16 +241,18 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   // A service-wide SLO's requests come from many operations, whatever it counts: each row names its own
   const wide = drill.serviceWide
   // With nothing to list, the lines below the heading say why, with no "Showing 0 of …" over them
-  const description = nothingToList(page) ? undefined : showing(formatWhole(rows), formatWhole(b.figures.bad), page.order)
+  const description = nothingToList(page) || !counted ? undefined : showing(formatWhole(rows), formatWhole(b.figures.bad), page.order)
   return (
-    <DrillSection title={words.list} description={description} busy={loadingMore}>
-      {limitLines(page, b, words, unit).map(line => (
+    <DrillSection title={words.list} description={description} busy={loadingMore || requests.figures === 'reading'}>
+      {requests.figures === 'failed' && <FiguresFailed onRetry={requests.retryFigures} />}
+      {requests.figures === 'reading' && <PendingLine className="mb-1.5" />}
+      {limitLines(page, counted ? b.figures.bad : page.matched, words, unit).map(line => (
         <LimitLine key={line}>{line}</LimitLine>
       ))}
       {rows > 0 && (
         <ul ref={list} role="list">
           {page.spans.map(span => (
-            <RequestRow key={`${span.trace_id}:${span.span_id}`} span={span} latency={latency} wide={wide} dated={dated} />
+            <RequestRow key={rowKey(span)} span={span} latency={latency} wide={wide} dated={dated} />
           ))}
         </ul>
       )}
@@ -215,9 +261,11 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
           {/* aria-disabled, not disabled, while it loads: a disabled button would drop keyboard focus */}
           <Button
             aria-disabled={loadingMore}
-            onClick={() => {
+            onClick={e => {
               if (loadingMore) return
-              grow.current = rows
+              const last = page.spans[rows - 1]
+              grow.current = last ? { last: rowKey(last), rows, heading: e.currentTarget.closest('section')?.querySelector('h3') ?? null } : null
+              focus.press(e.currentTarget)
               requests.showMore()
             }}
           >

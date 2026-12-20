@@ -143,7 +143,8 @@ interface TimeChartBaseProps extends TimeChartData {
   selection?: TimeChartSelection | null
   /**
    * A chart nobody picks on that takes focus from a script, never a Tab stop (tabIndex -1), with the ring the chart a
-   * reader picks on has, which shows only if a script's focus asks for it: its card hands its focus to it as it comes in,
+   * reader picks on has, which shows if the script's focus asks for it, or once a key is pressed with focus on it after a
+   * click (the browser's own rule for :focus-visible): its card hands its focus to it as it comes in,
    * after Try again or its placeholder (ChartCard), so focus never falls to the page on the way. Its
    * name is its own, its label (or, with no data, the figure's that says so). A chart a reader picks on is a Tab stop
    * already, and takes no notice of it.
@@ -1950,7 +1951,7 @@ export function TimeChart({
         data-empty-range={onSelect ? '' : undefined}
         className={cn(
           'min-w-0',
-          focusable && 'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+          focusable && 'rounded-token-sm focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
           className,
         )}
       >
@@ -1962,7 +1963,8 @@ export function TimeChart({
   }
 
   const { band } = pick
-  // A chart nobody picks on, taking focus from a script: outside the Tab order
+  // A chart nobody picks on, taking focus from a script: outside the Tab order. Where a chart has focus and no ring,
+  // forced colours draw focus:outline-none's transparent outline, so focus shows there; nothing else does
   const scriptFocus = !pick.picking && takesFocus
   return (
     <figure
@@ -1973,7 +1975,7 @@ export function TimeChart({
         'min-w-0',
         pick.banded && 'relative',
         (pick.picking || scriptFocus) &&
-          'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+          'rounded-token-sm focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
         // A chart that picks says so under the pointer. ECharts sets its own cursor on the element it draws in,
         // inline, as the pointer moves: this rule wins over that
         pick.picking && 'cursor-pointer [&_div]:!cursor-pointer',

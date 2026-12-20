@@ -3,7 +3,7 @@ import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
-import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, onMovingOn, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
+import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
 import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
 import { useDock, useDockedWidth } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
@@ -41,7 +41,8 @@ import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
 import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
 import { copyDrillLink, moveSelection, snapSelection } from '@/lib/drill'
-import { CLICK_FOR_DETAILS, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
+import { CLICK_FOR_DETAILS, NBHY, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
+import { onMovingOn } from '@/lib/focus'
 import {
   formatAt,
   formatBudgetLeft,
@@ -1139,7 +1140,7 @@ function CorrectionsNote({ slo, range, fallbackFocus }: { slo: SloInfo; range: T
   return (
     <div className="text-[13px] text-text-2">
       <p>
-        {what} left out of the budget and burn-rate alerts. The status bar and charts{sloKind(slo) === 'latency' ? ', p99 included,' : ''} still show
+        {what} left out of the budget and burn{NBHY}rate alerts. The status bar and charts{sloKind(slo) === 'latency' ? ', p99 included,' : ''} still show
         what the service did.{one && <> <RemoveLink correction={first} onAsk={ask} /></>}
       </p>
       {!one && (

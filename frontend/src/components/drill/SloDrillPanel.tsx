@@ -21,12 +21,13 @@ export function SloDrillPanel({ panel, ...input }: SloDrillPanelProps) {
   const { slo } = input
   const b = drill.breakdown.data
   const page = drill.requests.query.data?.page
-  // Open in Traces lands on the list's own population, whatever the list's read is doing: where the list reads once it's
-  // in, and while it's read or when its read failed, where the figures' traces say it reads, as the server gives it. As
-  // the list's own section, it waits for the figures: there's none to open with nothing bad, or nothing kept, and once
-  // the list is in holding none because it has nothing to list, there's none either: it would open an empty list
+  // Open in Traces lands on the list's own population, whatever the list's read is doing: where the list reads once
+  // it's in, and while it's read or when its read failed, where the figures' traces say it reads, as the server gives
+  // it. As the list's own section, it waits for the figures: there's none to open where they say there's nothing bad,
+  // or with nothing kept, and once the list is in holding none because it has nothing to list, there's none either: it
+  // would open an empty list
   const href =
-    b && b.figures.bad > 0 && !(b.traces.expired || page?.traces.expired) && !(page && nothingToList(page))
+    b && (b.figures.bad > 0 || !drill.requests.figuresSay) && !(b.traces.expired || page?.traces.expired) && !(page && nothingToList(page))
       ? tracesHref(page ? page.traces_link : listTracesLink(slo, drill.pin, b.traces, b.rule.sli_set))
       : null
 
