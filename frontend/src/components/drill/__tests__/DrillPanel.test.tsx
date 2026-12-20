@@ -543,7 +543,7 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
     vi.restoreAllMocks()
   })
 
-  type Holds = 'rows' | 'a link' | 'a button' | 'a disabled button'
+  type Holds = 'rows' | 'a link' | 'an inert link' | 'a button' | 'a disabled button'
   /** The panel, docked or a sheet, its sections holding long rows (each with its section's heading) and maybe more. */
   function Panel({ docked, holds }: { docked: boolean; holds: Holds }) {
     return (
@@ -566,6 +566,11 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
             <h3 tabIndex={-1}>What the agents did</h3>
             <p>admin · Added a correction window: a long reason, row after row</p>
             {holds === 'a link' && <a href="/traces">A request</a>}
+            {holds === 'an inert link' && (
+              <div ref={el => el?.setAttribute('inert', '')}>
+                <a href="/traces">A request</a>
+              </div>
+            )}
             {holds === 'a button' && <button type="button">Show more</button>}
             {holds === 'a disabled button' && (
               <button type="button" disabled>
@@ -645,6 +650,14 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
     sizes.tall = 1601
     sizes.box = 741
     await draw(docked, 'a disabled button')
+    expect(scrollerOf()).toHaveAttribute('tabindex', '0')
+  })
+
+  it.each(forms)('%s, scrolling with only a link in an inert part of it: a Tab stop, as nobody can Tab to that link', async (_, docked) => {
+    sizes.tall = 1601
+    sizes.box = 741
+    await draw(docked, 'an inert link')
+    expect(screen.getByText('A request').closest('[inert]')).not.toBeNull()
     expect(scrollerOf()).toHaveAttribute('tabindex', '0')
   })
 

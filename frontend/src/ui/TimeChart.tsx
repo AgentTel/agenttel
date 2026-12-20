@@ -143,7 +143,8 @@ interface TimeChartBaseProps extends TimeChartData {
   selection?: TimeChartSelection | null
   /**
    * A chart nobody picks on that takes focus from a script, never a Tab stop (tabIndex -1), with the ring the chart a
-   * reader picks on has, which shows only if a script's focus asks for it: its card hands its focus to it as it comes in,
+   * reader picks on has, which shows if the script's focus asks for it, or once a key is pressed with focus on it after a
+   * click (the browser's own rule for :focus-visible): its card hands its focus to it as it comes in,
    * after Try again or its placeholder (ChartCard), so focus never falls to the page on the way. Its
    * name is its own, its label (or, with no data, the figure's that says so). A chart a reader picks on is a Tab stop
    * already, and takes no notice of it.
