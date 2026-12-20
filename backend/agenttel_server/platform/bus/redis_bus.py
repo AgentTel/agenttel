@@ -19,9 +19,13 @@ from datetime import datetime, timezone
 from agenttel_server.platform.bus.base import BusMessage, BusResponse, HandlerFn, MessageBus
 
 try:
+    from redis.exceptions import ConnectionError as RedisConnectionError
     from redis.exceptions import ResponseError as RedisResponseError
     from redis.exceptions import TimeoutError as RedisTimeoutError
 except ImportError:  # redis is optional (redis_client.py); without it this bus never reads
+
+    class RedisConnectionError(Exception):  # type: ignore[no-redef]
+        """Stands in for redis-py's, which nothing raises without redis-py."""
 
     class RedisTimeoutError(Exception):  # type: ignore[no-redef]
         """Stands in for redis-py's, which nothing raises without redis-py."""
@@ -102,6 +106,7 @@ class RedisBus(MessageBus):
         # topic's group before it first reads it, and of every one again after a NOGROUP.
         self._grouped: set[str] = set()
         self._create_failing = False  # a run of failed group creates is logged once
+        self._read_failures: set[str] = set()  # what this run of failed reads has logged, each once
         self._seen: dict[str, OrderedDict[str, None]] = {}
         self._next_claim = 0.0  # loop time of the next XAUTOCLAIM pass: the first read's
         self._claim_failing = False  # a run of failed claim passes is logged once
@@ -308,6 +313,9 @@ class RedisBus(MessageBus):
                     block=READ_BLOCK_MS,
                 )
                 created = False
+                if self._read_failures:
+                    logger.info("Reading Redis streams works again")
+                    self._read_failures.clear()
                 if not results:
                     continue
 
@@ -329,7 +337,14 @@ class RedisBus(MessageBus):
                 # which wait ran out and names only the host. Entries Redis had sent in a reply that
                 # came too late stay pending for this consumer, and a claim pass takes them over
                 # once they have been idle CLAIM_MIN_IDLE_MS.
-                logger.warning("Reading Redis streams timed out (%s) — retrying", e)
+                if self._new_read_failure(type(e).__name__):
+                    logger.warning("Reading Redis streams timed out (%s) — retrying", e)
+                await asyncio.sleep(READ_RETRY_SECONDS)
+            except RedisConnectionError as e:
+                # Redis is down, still loading, or refuses this client's login: redis-py's text says
+                # which. Each is an error of its own type, so one that follows another is logged too.
+                if self._new_read_failure(type(e).__name__):
+                    logger.warning("Error reading Redis streams (%s) — retrying", e)
                 await asyncio.sleep(READ_RETRY_SECONDS)
             except Exception as e:
                 if _lost_group(e):
@@ -340,8 +355,16 @@ class RedisBus(MessageBus):
                     if created:
                         await asyncio.sleep(READ_RETRY_SECONDS)
                     continue
-                logger.warning("Error reading Redis streams — retrying", exc_info=True)
+                if self._new_read_failure(f"{type(e).__name__}: {e}"):
+                    logger.warning("Error reading Redis streams — retrying", exc_info=True)
                 await asyncio.sleep(READ_RETRY_SECONDS)
+
+    def _new_read_failure(self, failure: str) -> bool:
+        """Whether ``failure`` is the first of its kind since a read last worked: the rest aren't logged,
+        as Redis may be down for hours and the reader tries every READ_RETRY_SECONDS."""
+        new = failure not in self._read_failures
+        self._read_failures.add(failure)
+        return new
 
     async def _dispatch(self, topic: str, fields: dict[str, str] | None, msg_id: str, rc: object,
                         stream_key: str) -> None:
