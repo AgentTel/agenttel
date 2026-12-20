@@ -228,32 +228,6 @@ export function createOwedFocus<T>(): OwedFocus<T> {
   return { owe, owed: () => owed, drop, movedOn: () => movedOnAt != null, settle }
 }
 
-const MOVING_ON = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const
-
-/**
- * Listens for the person moving on while the page holds its panel back (its chart's figures on their way after the top
- * bar's range has moved): drawn again once they're in, the panel takes focus back and the page keeps its card in view,
- * a move that waits, so OwedFocus's let-go rule holds for it as for any move that waits: any
- * input from the person meanwhile, and it isn't made. A pointer pressed, the wheel, a touch, or a key, but not a held
- * key's repeats, nor Escape, the hold's own key, which closes the drill-down the panel is held for, as its X would
- * (useHeldDrillEscape). Focus moved elsewhere needs no listening: the panel drawn again reads where focus is then. The
- * listeners are the document's, in the capture phase. Calls `then` once, at the first such input; the function returned
- * stops listening.
- */
-export function onMovingOn(then: () => void): () => void {
-  if (typeof document === 'undefined') return () => {}
-  const stop = () => {
-    for (const type of MOVING_ON) document.removeEventListener(type, heard, { capture: true })
-  }
-  const heard = (e: Event) => {
-    if (e.type === 'keydown' && ((e as KeyboardEvent).repeat || (e as KeyboardEvent).key === 'Escape')) return
-    stop()
-    then()
-  }
-  for (const type of MOVING_ON) document.addEventListener(type, heard, { capture: true, passive: true })
-  return stop
-}
-
 /**
  * What happened in a bucket or a range of a chart: a header naming the chart and the selection, with
  * Earlier, Later and Close; the sections, which scroll; and a footer that stays put. From 1024 px it's
@@ -581,15 +555,20 @@ function holdsTabStop(el: HTMLElement): boolean {
  * has otherwise (PanelBody) doesn't take the stop away. Never while it doesn't scroll, or while it holds a control,
  * the way in that's there already. Read
  * again as its size or its content changes, not only as it's drawn: the sections' reads coming in, a row wrapping as
- * the window narrows.
+ * the window narrows. Once a stop, it stays one while it has focus, whatever comes in: a link arriving in a section
+ * would take the ring and the name from under a person reading with the keys. It's read again as focus leaves it.
  */
 function useScrollerTabStop(scroller: RefObject<HTMLElement>, heading: RefObject<HTMLElement>): string | null {
   const [named, setNamed] = useState<string | null>(null)
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
-    const read = () => setNamed(el.scrollHeight > el.clientHeight && !holdsTabStop(el) ? (heading.current?.id ?? '') : null)
+    const read = () => {
+      const stop = el.scrollHeight > el.clientHeight && !holdsTabStop(el) ? (heading.current?.id ?? '') : null
+      setNamed(was => stop ?? (document.activeElement === el ? was : null))
+    }
     read()
+    el.addEventListener('blur', read)
     // Its own box, and each section's: a section's rows wrapping, or its height changing as nothing in the page moves
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
     const watchSizes = () => {
@@ -610,6 +589,7 @@ function useScrollerTabStop(scroller: RefObject<HTMLElement>, heading: RefObject
           })
     content?.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'tabindex', 'disabled', 'contenteditable', 'inert'] })
     return () => {
+      el.removeEventListener('blur', read)
       sizes?.disconnect()
       content?.disconnect()
     }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { act, render } from '@testing-library/react'
 import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom'
-import { SlowBackRouter } from '@/test/slowBackRouter'
+import { SlowBackRouter, land, landed } from '@/test/slowBackRouter'
 import { useHistoryEntry, withParams, type HistoryEntry } from '../useHistoryEntry'
 
 interface Seen {
@@ -64,7 +64,7 @@ describe('useHistoryEntry', () => {
   it('a move made while a Back it asked for is on its way waits for it, and is made on the entry it lands on', async () => {
     const seen = {} as Seen
     render(
-      <SlowBackRouter initialEntries={['/slos?a=1', '/slos?a=1&p=1']} initialIndex={1} landsIn={100}>
+      <SlowBackRouter initialEntries={['/slos?a=1', '/slos?a=1&p=1']} initialIndex={1} slow>
         <Page seen={seen} />
       </SlowBackRouter>,
     )
@@ -74,11 +74,11 @@ describe('useHistoryEntry', () => {
     })
     // Not made on the entry Back leaves, where Back would take it off again as it landed
     expect(seen.search).toBe('?a=1&p=1')
-    await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    await landed()
     expect(seen.search).toBe('?a=1&b=1')
     // Made, and once only: Back goes to the entry it landed on
     act(() => seen.navigate(-1))
-    await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    await landed()
     expect(seen.search).toBe('?a=1')
   })
 
@@ -88,19 +88,19 @@ describe('useHistoryEntry', () => {
   it('a Back that lands before the router has drawn the entry it leaves has landed: a move on that entry later is made at once', async () => {
     const seen = {} as Seen
     render(
-      <SlowBackRouter initialEntries={['/slos?a=1', '/slos?a=1&p=1']} initialIndex={0} landsIn={100}>
+      <SlowBackRouter initialEntries={['/slos?a=1', '/slos?a=1&p=1']} initialIndex={0} slow>
         <Page seen={seen} />
       </SlowBackRouter>,
     )
     await act(async () => {
       seen.navigate(1)
-      await new Promise(resolve => setTimeout(resolve, 120))
+      await land()
       seen.history.back()
-      await new Promise(resolve => setTimeout(resolve, 120))
+      await land()
     })
     expect(seen.search).toBe('?a=1')
     act(() => seen.navigate(1))
-    await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    await landed()
     expect(seen.search).toBe('?a=1&p=1')
     act(() => setOn(seen, 'b', '1'))
     expect(seen.search).toBe('?a=1&p=1&b=1')
@@ -108,7 +108,8 @@ describe('useHistoryEntry', () => {
 
   it('the same with the app’s own BrowserRouter, whose Back and Forward land with the window’s popstate', async () => {
     window.history.replaceState(null, '', '/slos?a=1')
-    const traversed = () => act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    const landing = () => new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+    const traversed = () => act(async () => void (await landing()))
     try {
       const seen = {} as Seen
       render(
@@ -122,9 +123,9 @@ describe('useHistoryEntry', () => {
       expect(seen.search).toBe('?a=1')
       await act(async () => {
         seen.navigate(1)
-        await new Promise(resolve => setTimeout(resolve, 50))
+        await landing()
         seen.history.back()
-        await new Promise(resolve => setTimeout(resolve, 50))
+        await landing()
       })
       expect(window.location.search).toBe('?a=1')
       act(() => seen.navigate(1))

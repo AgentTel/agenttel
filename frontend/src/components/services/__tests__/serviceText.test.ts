@@ -2,13 +2,14 @@ import { describe, it, expect } from 'vitest'
 import type { ServiceInfo, SloInfo } from '@/api/client'
 import { healthBreakdown, serviceVerdict, worstSlo } from '../serviceText'
 
-const NOW = new Date('2026-10-29T15:30:00Z')
+// Local times, so the dates and clocks in the words read the same in any time zone
+const NOW = new Date(2026, 9, 29, 15, 30)
 
 const service = (over: Partial<ServiceInfo> = {}): ServiceInfo => ({
   name: 'checkout',
   tier: 'critical',
   first_seen: '2026-10-22T01:05:00Z',
-  last_seen: '2026-10-29T15:29:00Z',
+  last_seen: new Date(2026, 9, 29, 15, 29).toISOString(),
   status: 'healthy',
   requests_per_second: 38.2,
   error_rate: 0.0013,
@@ -122,11 +123,9 @@ describe('service verdict', () => {
   })
 
   it('says when an idle service last sent a span', () => {
-    const idle = service({ status: 'no_data', requests_per_second: 0, last_seen: '2026-10-24T18:02:00Z' })
+    const idle = service({ status: 'no_data', requests_per_second: 0, last_seen: new Date(2026, 9, 24, 18, 2).toISOString() })
     expect(serviceVerdict(idle, [slo({ budget_status: 'no_data' })], 0, 'Last 1 hour', NOW)).toBe(
-      "No requests in the last 1 hour. Its last span arrived 24 Oct · " +
-        new Date('2026-10-24T18:02:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) +
-        ". Its SLOs measure nothing while it is idle, so they can't alert.",
+      "No requests in the last 1 hour. Its last span arrived 24 Oct · 18:02. Its SLOs measure nothing while it is idle, so they can't alert.",
     )
   })
 })

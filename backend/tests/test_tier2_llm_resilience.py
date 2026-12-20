@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from agenttel_server.platform.llm import resilience
 from agenttel_server.platform.llm.base import LLMProvider, LLMResponse
 from agenttel_server.platform.llm.resilience import (
     CircuitBreaker,
@@ -21,6 +22,7 @@ from agenttel_server.platform.llm.resilience import (
     ResilienceConfig,
     ResilientLLMProvider,
 )
+from tests.hand_clock import hand_clock, recorded_sleeps
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,14 +65,15 @@ def _mock_provider(
 
 
 def _fast_config(**overrides) -> ResilienceConfig:
-    """ResilienceConfig with tiny delays for fast tests."""
+    """ResilienceConfig with tiny delays for fast tests. An open breaker stays open for a minute, longer than any
+    pause in a test: one that waits for it to half-open moves the clock (hand_clock)."""
     defaults = dict(
         max_retries=3,
         base_delay=0.001,
         max_delay=0.01,
         timeout_seconds=5.0,
         circuit_breaker_threshold=3,
-        circuit_breaker_reset_seconds=0.05,
+        circuit_breaker_reset_seconds=60.0,
     )
     defaults.update(overrides)
     return ResilienceConfig(**defaults)
@@ -128,36 +131,20 @@ class TestRetryLogicTier2:
         assert provider.complete.await_count == 1
         assert resilient.metrics.total_retries == 0
 
-    async def test_retry_backoff_delays_increase_monotonically(self):
-        """Verify that the gap between retry attempts increases (exponential backoff)."""
-        call_timestamps: list[float] = []
-        call_count = 0
-
-        async def _record_and_fail(*args, **kwargs):
-            nonlocal call_count
-            call_timestamps.append(time.monotonic())
-            call_count += 1
-            if call_count < 4:
-                raise RuntimeError("keep failing")
-            return _make_response()
-
-        provider = _mock_provider(side_effect=_record_and_fail)
-        # Use larger base_delay so timing differences are measurable.
+    async def test_retry_backoff_delays_increase_monotonically(self, monkeypatch):
+        """The wait before retry n is base_delay x 2^(n-1), plus up to half of it again, so each is longer than the last."""
+        delays = recorded_sleeps(monkeypatch, resilience)
+        provider = _mock_provider(side_effect=[RuntimeError("keep failing")] * 3 + [_make_response()])
         # Set circuit_breaker_threshold high so it doesn't trip before the 4th attempt.
-        config = _fast_config(base_delay=0.02, max_delay=1.0, max_retries=4, circuit_breaker_threshold=10)
+        config = _fast_config(base_delay=1.0, max_delay=10.0, max_retries=4, circuit_breaker_threshold=10)
         resilient = ResilientLLMProvider(provider, config=config)
 
         await resilient.complete("sys", "msg")
-        assert len(call_timestamps) == 4
+        assert provider.complete.await_count == 4
 
-        # Gaps between attempts should be non-decreasing (within jitter)
-        gaps = [
-            call_timestamps[i + 1] - call_timestamps[i]
-            for i in range(len(call_timestamps) - 1)
-        ]
-        # Gap 2 should be at least 1.5x gap 1 (exponential factor is 2x, but jitter adds noise)
-        # Using a generous 0.5x threshold to avoid flaky tests
-        assert gaps[1] >= gaps[0] * 0.5, f"Expected increasing gaps: {gaps}"
+        assert len(delays) == 3
+        for delay, shortest in zip(delays, (1.0, 2.0, 4.0)):
+            assert shortest <= delay <= 1.5 * shortest
 
     async def test_retry_with_max_retries_one(self):
         """With max_retries=1, only one attempt is made — no retries."""
@@ -213,34 +200,39 @@ class TestCircuitBreakerStateMachineTier2:
         with pytest.raises(CircuitBreakerOpenError):
             cb.before_call()
 
-    def test_circuit_half_open_after_reset_timeout(self):
+    def test_circuit_half_open_after_reset_timeout(self, monkeypatch):
         """After reset_timeout_seconds, OPEN transitions to HALF_OPEN on state check."""
-        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=0.02)
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
         cb.on_failure()
         assert cb.state is CircuitState.OPEN
-        time.sleep(0.03)
+        clock.advance(29)
+        assert cb.state is CircuitState.OPEN
+        clock.advance(1)
         assert cb.state is CircuitState.HALF_OPEN
 
-    def test_circuit_half_open_closes_on_success(self):
+    def test_circuit_half_open_closes_on_success(self, monkeypatch):
         """HALF_OPEN + on_success() -> CLOSED with zero consecutive failures."""
-        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=0.01)
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
         cb.on_failure()
-        time.sleep(0.02)
+        clock.advance(30)
         assert cb.state is CircuitState.HALF_OPEN
 
         cb.on_success()
         assert cb.state is CircuitState.CLOSED
         assert cb.consecutive_failures == 0
 
-    def test_circuit_half_open_reopens_on_failure(self):
+    def test_circuit_half_open_reopens_on_failure(self, monkeypatch):
         """HALF_OPEN + on_failure() -> OPEN immediately (no need to reach threshold again)."""
-        cb = CircuitBreaker(failure_threshold=3, reset_timeout_seconds=0.01)
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=3, reset_timeout_seconds=30)
         # Open the circuit
         for _ in range(3):
             cb.on_failure()
         assert cb.state is CircuitState.OPEN
 
-        time.sleep(0.02)
+        clock.advance(30)
         assert cb.state is CircuitState.HALF_OPEN
 
         # Single failure in HALF_OPEN reopens immediately
@@ -264,9 +256,10 @@ class TestCircuitBreakerStateMachineTier2:
             cb.on_failure()
         assert cb.state is CircuitState.CLOSED
 
-    def test_full_cycle_closed_open_half_open_closed(self):
+    def test_full_cycle_closed_open_half_open_closed(self, monkeypatch):
         """Complete state machine cycle: CLOSED -> OPEN -> HALF_OPEN -> CLOSED."""
-        cb = CircuitBreaker(failure_threshold=2, reset_timeout_seconds=0.01)
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=2, reset_timeout_seconds=30)
         assert cb.state is CircuitState.CLOSED
 
         # CLOSED -> OPEN
@@ -275,7 +268,7 @@ class TestCircuitBreakerStateMachineTier2:
         assert cb.state is CircuitState.OPEN
 
         # OPEN -> HALF_OPEN
-        time.sleep(0.02)
+        clock.advance(30)
         assert cb.state is CircuitState.HALF_OPEN
 
         # HALF_OPEN -> CLOSED
@@ -283,15 +276,16 @@ class TestCircuitBreakerStateMachineTier2:
         assert cb.state is CircuitState.CLOSED
         assert cb.consecutive_failures == 0
 
-    def test_full_cycle_closed_open_half_open_open(self):
+    def test_full_cycle_closed_open_half_open_open(self, monkeypatch):
         """CLOSED -> OPEN -> HALF_OPEN -> OPEN (probe failure)."""
-        cb = CircuitBreaker(failure_threshold=2, reset_timeout_seconds=0.01)
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=2, reset_timeout_seconds=30)
 
         cb.on_failure()
         cb.on_failure()
         assert cb.state is CircuitState.OPEN
 
-        time.sleep(0.02)
+        clock.advance(30)
         assert cb.state is CircuitState.HALF_OPEN
 
         cb.on_failure()
@@ -302,11 +296,12 @@ class TestCircuitBreakerStateMachineTier2:
         cb = CircuitBreaker(failure_threshold=5)
         cb.before_call()  # Should not raise
 
-    def test_before_call_allows_in_half_open(self):
+    def test_before_call_allows_in_half_open(self, monkeypatch):
         """before_call() does not raise in HALF_OPEN state."""
-        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=0.01)
+        clock = hand_clock(monkeypatch, resilience)
+        cb = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
         cb.on_failure()
-        time.sleep(0.02)
+        clock.advance(30)
         assert cb.state is CircuitState.HALF_OPEN
         cb.before_call()  # Should not raise
 
@@ -376,7 +371,7 @@ class TestCircuitBreakerIntegration:
             await resilient.complete("sys", "msg")
         assert call_count == calls_after_trip, "Provider should not be called when killswitch is active"
 
-    async def test_half_open_probe_success_restores_normal_operation(self):
+    async def test_half_open_probe_success_restores_normal_operation(self, monkeypatch):
         """After circuit opens and resets to HALF_OPEN, a successful probe closes it.
 
         The killswitch must be reset (simulating user re-enable) before the
@@ -384,6 +379,7 @@ class TestCircuitBreakerIntegration:
         """
         from agenttel_server.platform.llm.killswitch import get_killswitch
 
+        clock = hand_clock(monkeypatch, resilience)
         call_count = 0
 
         async def _fail_then_recover(*args, **kwargs):
@@ -398,7 +394,7 @@ class TestCircuitBreakerIntegration:
         config = _fast_config(
             circuit_breaker_threshold=2,
             max_retries=2,
-            circuit_breaker_reset_seconds=0.02,
+            circuit_breaker_reset_seconds=30,
         )
         resilient = ResilientLLMProvider(provider, config=config)
 
@@ -411,7 +407,7 @@ class TestCircuitBreakerIntegration:
         get_killswitch().reset()
 
         # Wait for half-open
-        await asyncio.sleep(0.03)
+        clock.advance(30)
         assert resilient.circuit_breaker.state is CircuitState.HALF_OPEN
 
         # Probe call succeeds
@@ -419,7 +415,7 @@ class TestCircuitBreakerIntegration:
         assert result.content == "recovered"
         assert resilient.circuit_breaker.state is CircuitState.CLOSED
 
-    async def test_half_open_probe_failure_reopens_circuit(self):
+    async def test_half_open_probe_failure_reopens_circuit(self, monkeypatch):
         """In HALF_OPEN, a failed probe sends circuit back to OPEN.
 
         The killswitch must be reset (simulating user re-enable) before the
@@ -427,11 +423,12 @@ class TestCircuitBreakerIntegration:
         """
         from agenttel_server.platform.llm.killswitch import get_killswitch
 
+        clock = hand_clock(monkeypatch, resilience)
         provider = _mock_provider(error=RuntimeError("persistent"))
         config = _fast_config(
             circuit_breaker_threshold=2,
             max_retries=2,
-            circuit_breaker_reset_seconds=0.02,
+            circuit_breaker_reset_seconds=30,
         )
         resilient = ResilientLLMProvider(provider, config=config)
 
@@ -444,7 +441,7 @@ class TestCircuitBreakerIntegration:
         get_killswitch().reset()
 
         # Wait for half-open
-        await asyncio.sleep(0.03)
+        clock.advance(30)
         assert resilient.circuit_breaker.state is CircuitState.HALF_OPEN
 
         # Probe also fails (no fallback)

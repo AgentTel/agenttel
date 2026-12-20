@@ -16,7 +16,8 @@ import {
   type Budget,
 } from '../sloText'
 
-const NOW = new Date('2026-10-29T15:30:00Z')
+// A local time, so the clocks in the words read the same in any time zone
+const NOW = new Date(2026, 9, 29, 15, 30)
 const H = 3_600_000
 
 const checkout: SloInfo = {
@@ -69,7 +70,7 @@ describe('SLO words', () => {
     })
     expect(statusDetail(checkout, 'at_risk', firing, NOW)).toBe('6 h / 30 min alert firing')
     expect(statusSentence(checkout, 'at_risk', firing, NOW)).toMatch(
-      /^At risk: the 6 h \/ 30 min alert has been firing since \d\d:\d\d \(47 min\)\. Errors ran at 6\.2× the sustainable rate over the last 6 h and 7× over the last 30 min\. Both are over the 6× line\.$/,
+      /^At risk: the 6 h \/ 30 min alert has been firing since 14:43 \(47 min\)\. Errors ran at 6\.2× the sustainable rate over the last 6 h and 7× over the last 30 min\. Both are over the 6× line\.$/,
     )
     expect(statusDetail(checkout, 'at_risk', budget({ status: 'at_risk' }), NOW)).toBe('25% or less of the budget left')
   })
