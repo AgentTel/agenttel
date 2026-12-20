@@ -13,7 +13,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from starlette.requests import Request
 
-from agenttel_server.api.onboarding import otlp_endpoint
+from agenttel_server.api.onboarding import otlp_endpoint, otlp_network
 from agenttel_server.auth.models import Role
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
@@ -257,6 +257,29 @@ def test_otlp_endpoint_otherwise_is_the_ingest_port_on_the_request_host(monkeypa
     assert otlp_endpoint(_request(X_Forwarded_Proto="https")) == "http://localhost:4318"
     assert otlp_endpoint(_request(X_Forwarded_Proto="javascript", X_Forwarded_Host="x.com")) == "http://localhost:4318"
     assert otlp_endpoint(_request(X_Forwarded_Proto="https", X_Forwarded_Host="x.com/evil")) == "http://localhost:4318"
+
+
+def test_otlp_endpoint_follows_the_port_the_install_chose(monkeypatch):
+    monkeypatch.setattr(settings, "public_otlp_endpoint", "")
+    monkeypatch.setattr(settings, "otlp_port", 14318)
+    assert otlp_endpoint(_request("localhost:13000")) == "http://localhost:14318"
+
+
+@pytest.mark.parametrize("endpoint,needed", [
+    ("http://localhost:4318", True),
+    ("http://127.0.0.1:14318", True),
+    ("http://[::1]:4318", True),
+    ("http://192.168.1.20:4318", False),  # reached from a container as from anywhere else
+    ("https://agenttel.example.com", False),
+])
+def test_a_container_needs_the_network_only_where_the_endpoint_is_loopback(monkeypatch, endpoint, needed):
+    monkeypatch.setattr(settings, "otlp_network", "agenttel-otlp")
+    assert otlp_network(endpoint) == ("agenttel-otlp" if needed else None)
+
+
+def test_an_install_without_the_network_names_none(monkeypatch):
+    monkeypatch.setattr(settings, "otlp_network", "")
+    assert otlp_network("http://localhost:4318") is None
 
 
 # --- last_used_at -----------------------------------------------------------------------

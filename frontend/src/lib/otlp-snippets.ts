@@ -7,6 +7,8 @@
 export const INGEST_KEY_HEADER = 'X-AgentTel-API-Key'
 /** Where the key goes when the snippet can't show it (a viewer, or after the first span). */
 export const KEY_PLACEHOLDER = 'YOUR_INGEST_KEY'
+/** This server's address for a container on its otlp_network (docker-compose.yml). */
+export const CONTAINER_ENDPOINT = 'http://agenttel:4318'
 /** The service name until one is typed. */
 export const SERVICE_PLACEHOLDER = 'your-service'
 
@@ -113,14 +115,16 @@ tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter))
 defer tp.Shutdown(context.Background())
 otel.SetTracerProvider(tp)`,
 
-  collector: ({ endpoint, key }) => s`${comment('# An OpenTelemetry Collector in front (for gRPC exporters, say)')}
+  collector: ({ endpoint, key }) => s`${comment('# Have a config already? Add the exporter, and list it under traces')}
 receivers:
   otlp:
     protocols:
       grpc:
         endpoint: 0.0.0.0:4317
+processors:
+  batch: {}
 exporters:
-  otlphttp/agenttel:
+  otlphttp/agenttel:  ${comment('# newer Collectors call this otlp_http')}
     endpoint: ${fill(endpoint)}
 ${key ? s`    headers:
       ${INGEST_KEY_HEADER}: ${fill(key)}
@@ -128,6 +132,7 @@ ${key ? s`    headers:
   pipelines:
     traces:
       receivers: [otlp]
+      processors: [batch]
       exporters: [otlphttp/agenttel]`,
 
   // One real span, so step 3 sees it arrive; the times are now, from the shell
@@ -142,6 +147,18 @@ ${key ? s`  -H "${INGEST_KEY_HEADER}: ${fill(key)}" \\
 export function snippetParts(lang: SnippetLang, values: SnippetValues): SnippetPart[] {
   const service = values.service.trim() || SERVICE_PLACEHOLDER
   return BUILDERS[lang]({ ...values, endpoint: values.endpoint.replace(/\/+$/, ''), service })
+}
+
+/** The docker-compose.yml lines that put a Collector on this server's network. */
+export function composeParts(network: string): SnippetPart[] {
+  return s`${comment("# docker-compose.yml of your Collector's project")}
+services:
+  otel-collector:  ${comment("# your Collector's service name")}
+    networks: [default, agenttel]
+networks:
+  agenttel:
+    external: true
+    name: ${fill(network)}`
 }
 
 /** The text to copy. */

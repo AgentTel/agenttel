@@ -2247,6 +2247,11 @@ export interface TelemetryVerification {
   tenant_id: string
   /** Where apps send OTLP (OTEL_EXPORTER_OTLP_ENDPOINT). */
   otlp_endpoint?: string
+  /**
+   * The Docker network where a container reaches this server as http://agenttel:4318. Null when
+   * it needs none: otlp_endpoint isn't localhost, or the install has no such network.
+   */
+  otlp_network?: string | null
   /** When ingest first saw one of the tenant's services, and which. */
   first_span_at?: string | null
   first_span_service?: string | null

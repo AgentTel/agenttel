@@ -7,6 +7,7 @@
     GET  /api/onboarding/verify-telemetry ──▶ the checklist the first-run screen polls
 
 ``otlp_endpoint`` (in all three) is where the user's app sends OTLP: see ``otlp_endpoint()``.
+``otlp_network`` (in verify-telemetry) is for an app in a container: see ``otlp_network()``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -43,8 +45,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# The ingest service's port in docker-compose.yml (the OpenTelemetry default).
-INGEST_PORT = 4318
 # Spans per second and the services sending are measured over this window.
 RECENT = timedelta(minutes=5)
 CHECK_UNAVAILABLE = "We couldn't read your services just now, so we can't tell what has arrived. Try again in a moment."
@@ -67,7 +67,7 @@ def otlp_endpoint(request: Request) -> str:
                                                   this page serves /v1/* on the same origin,
                                                   so no ingest port (a forwarded host keeps
                                                   its own port, if it names one)
-        otherwise ──────────────────────────────▶ http://<request host>:4318, the ingest port
+        otherwise ──────────────────────────────▶ http://<request host>:<OTLP_PORT>, ingest
 
     Forwarded values that don't look like a scheme and a host are ignored.
     """
@@ -82,7 +82,18 @@ def otlp_endpoint(request: Request) -> str:
         name = "localhost"
     if ":" in name:
         name = f"[{name}]"  # IPv6
-    return f"http://{name}:{INGEST_PORT}"
+    return f"http://{name}:{settings.otlp_port}"
+
+
+def otlp_network(endpoint: str) -> str | None:
+    """The Docker network an app in a container joins to send to http://agenttel:4318.
+
+    None when it needs none: ``endpoint`` isn't this machine's loopback address, so it
+    means the same inside a container, or the install has no such network.
+    """
+    host = urlsplit(endpoint).hostname or ""
+    loopback = host in {"localhost", "::1"} or host.startswith("127.")
+    return settings.otlp_network.strip() or None if loopback else None
 
 
 def _may_see_raw_key() -> bool:
@@ -241,6 +252,8 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
     if user.role == Role.ADMIN and user.tenant_id == PLATFORM_TENANT:
         rejected_recent = await rejected_keys.recent()
 
+    endpoint = otlp_endpoint(request)
+
     # None: unread. One step read and unfinished settles it; otherwise an unread one leaves it open.
     slo_step = None if slos_proposed is None else slos_proposed or slo_count > 0
     steps = [api_key_created, telemetry_received, services_discovered, slo_step]
@@ -263,7 +276,8 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
             },
             "all_steps_complete": all_steps_complete,
             "tenant_id": tenant_id,
-            "otlp_endpoint": otlp_endpoint(request),
+            "otlp_endpoint": endpoint,
+            "otlp_network": otlp_network(endpoint),
             "first_span_at": _iso(sightings.first_seen),
             "first_span_service": sightings.first_service if sightings.first_seen else None,
             "last_span_at": _iso(last_span_at),

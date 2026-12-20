@@ -1,3 +1,5 @@
+# Ports on this machine (127.0.0.1 only). To move one, set UI_PORT, OTLP_PORT, API_PORT,
+# POSTGRES_PORT or REDIS_PORT in a .env file next to this one.
 services:
   secrets-init:
     # One-shot, before the stores: settles their passwords, generating any that .env doesn't
@@ -27,7 +29,7 @@ services:
     build: deploy/postgres
     image: agenttel-postgres:16.13-pgvector0.8.1
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     depends_on:
       secrets-init:
         condition: service_completed_successfully
@@ -104,7 +106,7 @@ services:
     stop_grace_period: 15s  # it saves its data on the way out
     image: redis:7-alpine
     ports:
-      - "127.0.0.1:6380:6379"
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
     depends_on:
       secrets-init:
         condition: service_completed_successfully
@@ -182,7 +184,7 @@ services:
       context: backend
       dockerfile: Dockerfile
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     extra_hosts:
       # Lets LLM_BASE_URL reach a model server on this machine (Ollama) on Linux too.
       - "host.docker.internal:host-gateway"
@@ -251,6 +253,11 @@ services:
       - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-120}
       - LLM_CIRCUIT_BREAKER_RESET_SECONDS=${LLM_CIRCUIT_BREAKER_RESET_SECONDS:-300}
       - UVICORN_WORKERS=${UVICORN_WORKERS:-1}
+      # The addresses Connect your app shows: the OTLP port on this machine, the network other
+      # containers join (its name, at the end of this file), and a public address if there is one.
+      - OTLP_PORT=${OTLP_PORT:-4318}
+      - OTLP_NETWORK=agenttel-otlp${OTLP_PORT:+-$OTLP_PORT}
+      - PUBLIC_OTLP_ENDPOINT=${PUBLIC_OTLP_ENDPOINT:-}
       # An ingest key for the demo traffic generator (agenttel-data volume).
       - QUICKSTART_INGEST_KEY_FILE=/app/data/quickstart-ingest-key
       # GET /metrics adds up the uvicorn workers' Prometheus samples kept here.
@@ -295,7 +302,12 @@ services:
       context: backend
       dockerfile: Dockerfile
     ports:
-      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:${OTLP_PORT:-4318}:4318"
+    networks:
+      default:
+      # http://agenttel:4318 for containers of other Compose projects that join it.
+      otlp:
+        aliases: [agenttel]
     # The group that can read the password files. No ClickHouse admin password here: the
     # ingest user's comes from Postgres.
     group_add: ["7100"]
@@ -376,7 +388,7 @@ services:
       context: frontend
       dockerfile: Dockerfile
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${UI_PORT:-3000}:3000"
     depends_on:
       backend:
         condition: service_healthy
@@ -393,6 +405,16 @@ services:
       options:
         max-size: "5m"
         max-file: "3"
+
+networks:
+  # For containers of other Compose projects that send telemetry. Only ingest is on it, not
+  # the stores. Named agenttel-otlp, with "-<port>" added when OTLP_PORT is set: two
+  # installs running on one machine need different ports, so they never share this network.
+  otlp:
+    name: agenttel-otlp${OTLP_PORT:+-$OTLP_PORT}
+    # Docker looks a name up on internal networks last, so ingest still finds its own "redis" when
+    # a container of that name joins. A joined container keeps its own way out to the internet.
+    internal: true
 
 volumes:
   pgdata:

@@ -110,8 +110,9 @@ AgentTel is pre-1.0, so settings and APIs can change.
   on a Mac with Docker Desktop, the demo's first proposal came about 6 minutes after its traffic
   started.
 - **Ports are bound to `127.0.0.1`, with no TLS.** The stack publishes 3000, 4318, 8000, 5433 and 6380,
-  and `up` fails if another program holds one. To reach AgentTel from another machine, change the port
-  mappings and put your own TLS in front.
+  and `up` fails if another program holds one: set `UI_PORT`, `OTLP_PORT`, `API_PORT`, `POSTGRES_PORT`
+  or `REDIS_PORT` in `.env` to move it. To reach AgentTel from another machine, put your own TLS proxy in
+  front of port 3000, which serves the web app and OTLP.
 - **Channel delivery ignores `HTTP_PROXY` and `HTTPS_PROXY`.**
 - **Changing retention means editing `docker-compose.yml`.** Compose doesn't pass the `RETENTION_*`
   settings through from `.env` yet, so add them to the backend's `environment`.

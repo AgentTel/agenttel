@@ -193,6 +193,40 @@ describe('Connect your app: a fresh install', () => {
   })
 })
 
+describe('Connect your app: from a container', () => {
+  const LOCAL = { ...FRESH, otlp_endpoint: 'http://localhost:14318', otlp_network: 'agenttel-otlp-14318' }
+  const compose = () => screen.queryByLabelText('Compose snippet')
+
+  it('gives a Collector the address that works in a container, and the lines that make it work', async () => {
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect(<ConnectApp />, '/settings/connect?lang=collector')
+    await screen.findByLabelText('ingest key')
+    expect(screen.getByLabelText('Collector snippet')).toHaveTextContent('endpoint: http://agenttel:4318')
+    expect(screen.getByLabelText('Collector snippet')).toHaveTextContent(RAW_FIRST)
+    expect(compose()).toHaveTextContent('name: agenttel-otlp-14318')
+    expect(screen.getByText(/One that runs directly on this machine sends to/)).toHaveTextContent('http://localhost:14318')
+  })
+
+  it('says under the other snippets what an app in a container uses', async () => {
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect()
+    await screen.findByLabelText('ingest key')
+    expect(snippet()).toHaveTextContent('OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:14318')
+    expect(screen.getByText(/Is your app in a container\?/)).toHaveTextContent(
+      'Is your app in a container? There, localhost is the container itself: send to http://agenttel:4318 and join the agenttel-otlp-14318 network, as on the Collector tab.',
+    )
+    expect(compose()).not.toBeInTheDocument()
+  })
+
+  it('says nothing about containers where the address works in one too', async () => {
+    renderConnect(<ConnectApp />, '/settings/connect?lang=collector')
+    await screen.findByLabelText('ingest key')
+    expect(snippet()).toHaveTextContent(`endpoint: ${ENDPOINT}`)
+    expect(compose()).not.toBeInTheDocument()
+    expect(screen.queryByText(/in a container/)).not.toBeInTheDocument()
+  })
+})
+
 describe('Connect your app: once data flows', () => {
   beforeEach(() => api.verifyTelemetry.mockResolvedValue(RUNNING))
 
@@ -275,7 +309,7 @@ describe('Connect your app: who can see keys', () => {
     auth.value = { authEnabled: false, user: null, readOnlyDemo: false, quickstartUrl: null }
     renderConnect()
     expect(await screen.findByText('No key needed')).toBeInTheDocument()
-    expect(screen.getByText(/Turn auth on before you expose port 4318/)).toBeInTheDocument()
+    expect(screen.getByText(/Turn auth on before you let other machines send to it/)).toBeInTheDocument()
     expect(snippet()).not.toHaveTextContent('X-AgentTel-API-Key')
     expect(screen.getByText('Not used while auth is off')).toBeInTheDocument()
     expect(api.createFirstAppKey).not.toHaveBeenCalled()
