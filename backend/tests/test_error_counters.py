@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from datetime import datetime, timedelta, timezone
 
@@ -14,7 +15,11 @@ from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.telemetry import error_counters
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
-from agenttel_server.platform.telemetry.sketch_aggregator import _counter_key, sketch_aggregator
+from agenttel_server.platform.telemetry.sketch_aggregator import (
+    SketchAggregator,
+    _counter_key,
+    sketch_aggregator,
+)
 from agenttel_server.platform.telemetry.sketches import (
     SketchKey,
     current_minute_bucket,
@@ -190,32 +195,39 @@ async def test_flag_off_aggregate_writes_no_error_rate(monkeypatch, _redis_clean
     assert await _error_rate("svc-off", "op-off") is None
 
 
-# --- counts stay counted while their flush is in flight -------------------------
+# --- flushes in flight --------------------------------------------------------
 
 
-async def test_counts_stay_counted_while_their_flush_is_in_flight(_redis_clean, monkeypatch):
+async def test_a_pass_during_a_counter_flush_counts_the_minute_once(_redis_clean, monkeypatch):
+    """A pass that starts while counts are on their way to Redis waits, then finds them there."""
     tenant = get_tenant_id()
-    now = current_minute_bucket()
-    _add(tenant, "svc-fl", "op-fl", now - 1, total=40, errors=4)
-    seen = []
+    _add(tenant, "svc-fl", "op-fl", current_minute_bucket() - 1, total=40, errors=4)
+    aggregator = SketchAggregator()  # its own lock: the task below waits on it
+    passes = []
     real_pipeline = redis_client.client.pipeline
 
-    def pipeline_with_a_read_in_between(*args, **kwargs):
+    def pipeline_with_a_pass_started_before_it(*args, **kwargs):
         pipe = real_pipeline(*args, **kwargs)
         real_execute = pipe.execute
 
         async def execute(*a, **kw):
-            seen.append(_local(tenant, "svc-fl", "op-fl", now - 5))
+            if not passes:  # the flush's write, not one of the pass's own reads
+                passes.append(asyncio.create_task(aggregator._aggregate_once()))
+                await asyncio.wait(passes, timeout=0.3)  # as far as it gets before the write
             return await real_execute(*a, **kw)
 
         pipe.execute = execute
         return pipe
 
-    monkeypatch.setattr(redis_client.client, "pipeline", pipeline_with_a_read_in_between)
-    await sketch_aggregator._flush_once()
+    monkeypatch.setattr(redis_client.client, "pipeline", pipeline_with_a_pass_started_before_it)
+    await aggregator._flush_once()
+    await asyncio.gather(*passes)
 
-    assert seen == [(40, 4)]
-    assert _local(tenant, "svc-fl", "op-fl", now - 5) == (0, 0)
+    assert len(passes) == 1
+    metrics = await storage.get_metrics("svc-fl", "op-fl")
+    assert metrics["computed_span_count"] == 40
+    assert metrics["computed_error_rate"] == pytest.approx(0.10)
+    assert error_counter_store.active_keys() == set()
 
 
 async def test_failed_counter_flush_keeps_the_counts(_redis_clean, monkeypatch):

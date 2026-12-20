@@ -559,10 +559,10 @@ class SketchAggregator:
             for operation in sketch_store.active_keys() | error_counter_store.active_keys():
                 operations.setdefault(operation, _Recent(unread=not complete))
             for operation, (total, errors) in error_counter_store.counts_by_operation(oldest).items():
-                operations.setdefault(operation, _Recent()).add_counts(total, errors)
+                operations[operation].add_counts(total, errors)
             local = [(op, s) for op, found in sketch_store.sketches_by_operation(oldest).items() for s in found]
             for i, (operation, sketch) in enumerate(local, 1):
-                operations.setdefault(operation, _Recent()).add_sketch(sketch)
+                operations[operation].add_sketch(sketch)
                 if i % READ_BATCH == 0:
                     await asyncio.sleep(0)
             return _Window(

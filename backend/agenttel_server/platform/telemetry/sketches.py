@@ -55,8 +55,7 @@ class SketchStore:
         self._sketches: dict[SketchKey, DDSketch] = {}
         self._tenant_counts: dict[str, int] = {}
         self._last_warning_at: dict[str, float] = {}  # tenant_id -> monotonic epoch
-        # Closed buckets taken out for a Redis write that hasn't finished yet.
-        # sketches_by_operation still returns them.
+        # Closed buckets taken out for a Redis write, kept to put back if it fails.
         self._flushing: dict[SketchKey, DDSketch] = {}
 
     def add(
@@ -177,10 +176,10 @@ class SketchStore:
         return sketch
 
     def take_for_flush(self, key: SketchKey) -> DDSketch | None:
-        """Remove a closed bucket for flushing; it stays visible to
-        ``sketches_by_operation``.
+        """Remove a closed bucket for flushing.
 
-        Call ``finish_flush`` once the Redis write has succeeded or failed.
+        Call ``finish_flush`` once the Redis write has succeeded or failed. Until then the
+        bucket is in no read here, so reads wait for it (``SketchAggregator._moving``).
         """
         sketch = self.pop(key)
         if sketch is not None:
@@ -203,14 +202,12 @@ class SketchStore:
     def sketches_by_operation(self, oldest_bucket: int) -> dict[tuple[str, str, str], list[DDSketch]]:
         """Every sketch this instance holds from ``oldest_bucket`` on, per (tenant, service, operation).
 
-        Covers the current minute, closed minutes not yet flushed, and minutes
-        whose flush is in progress. Callers must not mutate the result.
+        Covers the current minute and closed minutes not yet flushed. Callers must not mutate the result.
         """
         found: dict[tuple[str, str, str], list[DDSketch]] = {}
-        for store in (self._sketches, self._flushing):
-            for k, sketch in store.items():
-                if k.bucket >= oldest_bucket:
-                    found.setdefault((k.tenant_id, k.service_name, k.operation_name), []).append(sketch)
+        for k, sketch in self._sketches.items():
+            if k.bucket >= oldest_bucket:
+                found.setdefault((k.tenant_id, k.service_name, k.operation_name), []).append(sketch)
         return found
 
     def active_keys(self) -> set[tuple[str, str, str]]:
