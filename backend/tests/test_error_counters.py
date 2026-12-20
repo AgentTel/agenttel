@@ -13,6 +13,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.telemetry import error_counters
+from agenttel_server.platform.telemetry import sketch_aggregator as aggregator_module
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
 from agenttel_server.platform.telemetry.sketch_aggregator import (
@@ -94,9 +95,11 @@ def test_store_respects_the_tenant_cap(monkeypatch):
 # --- flush + aggregate --------------------------------------------------------
 
 
-async def test_1000_spans_with_20_errors_over_3_minutes_give_2_percent(_redis_clean):
+async def test_1000_spans_with_20_errors_over_3_minutes_give_2_percent(_redis_clean, monkeypatch):
     tenant = get_tenant_id()
     now = current_minute_bucket()
+    # The flush must see the same minute, or it takes the current one as ended too.
+    monkeypatch.setattr(aggregator_module, "current_minute_bucket", lambda: now)
     _add(tenant, "svc-err", "op-err", now - 3, total=400, errors=8)
     _add(tenant, "svc-err", "op-err", now - 2, total=300, errors=6)
     _add(tenant, "svc-err", "op-err", now - 1, total=200, errors=4)
