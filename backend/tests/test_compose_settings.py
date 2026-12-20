@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -94,12 +95,24 @@ def test_the_backend_shows_the_port_the_install_chose(backend):
 # --- the network for other Compose projects ----------------------------------------------
 
 def test_only_ingest_is_on_the_otlp_network_as_agenttel(compose):
-    on_it = {name: s["networks"] for name, s in compose["services"].items() if "networks" in s}
-    assert on_it == {"ingest": {"default": None, "otlp": {"aliases": ["agenttel"]}}}
+    on_it = {name: s["networks"]["otlp"] for name, s in compose["services"].items() if "otlp" in s.get("networks", {})}
+    assert on_it == {"ingest": {"aliases": ["agenttel"]}}
 
 
-def test_the_otlp_network_is_internal_so_ingest_finds_its_own_stores_first(compose):
-    """On an ordinary network, a joined container called redis would answer for AgentTel's."""
+@pytest.mark.parametrize("store,setting", [
+    ("postgres", "DATABASE_URL"),
+    ("redis", "REDIS_URL"),
+    ("clickhouse", "CLICKHOUSE_URL"),
+])
+def test_ingest_looks_a_store_up_by_a_name_no_joined_container_has(compose, store, setting):
+    """A joined container called redis would be sent AgentTel's Redis password while its own is down."""
+    assert compose["services"][store]["networks"] == {"default": {"aliases": [f"agenttel-{store}"]}}
+    [url] = [e.partition("=")[2] for e in compose["services"]["ingest"]["environment"] if e.startswith(f"{setting}=")]
+    assert urlsplit(url).hostname == f"agenttel-{store}"
+
+
+def test_the_otlp_network_is_internal_so_a_joined_container_finds_its_own_project_first(compose):
+    """Compose also names ingest "ingest" there: on an ordinary network it could answer for the joined project's own."""
     assert compose["networks"]["otlp"]["internal"] is True
 
 

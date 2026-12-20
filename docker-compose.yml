@@ -30,6 +30,11 @@ services:
     image: agenttel-postgres:16.13-pgvector0.8.1
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    # The name ingest looks up, as on the other stores. It shares the otlp network with other
+    # projects' containers, and one of those may be called postgres, redis or clickhouse too.
+    networks:
+      default:
+        aliases: [agenttel-postgres]
     depends_on:
       secrets-init:
         condition: service_completed_successfully
@@ -107,6 +112,9 @@ services:
     image: redis:7-alpine
     ports:
       - "127.0.0.1:${REDIS_PORT:-6380}:6379"
+    networks:
+      default:
+        aliases: [agenttel-redis]
     depends_on:
       secrets-init:
         condition: service_completed_successfully
@@ -138,6 +146,9 @@ services:
     # Telemetry: spans, logs, metric points, SLI rollups.
     # Postgres keeps everything else. No host port.
     image: clickhouse/clickhouse-server:26.8.32.14
+    networks:
+      default:
+        aliases: [agenttel-clickhouse]
     depends_on:
       secrets-init:
         condition: service_completed_successfully
@@ -327,13 +338,13 @@ services:
       - PORT=4318
       - UVICORN_WORKERS=${INGEST_WORKERS:-2}
       - INGEST_MAX_INFLIGHT=${INGEST_MAX_INFLIGHT:-8}
-      - DATABASE_URL=postgresql://agenttel@postgres:5432/agenttel
+      - DATABASE_URL=postgresql://agenttel@agenttel-postgres:5432/agenttel
       - DATABASE_PASSWORD_FILE=/run/secrets/postgres/password
       - STORAGE_BACKEND=postgres
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://agenttel-redis:6379/0
       - REDIS_PASSWORD_FILE=/run/secrets/redis/password
       - TELEMETRY_STORE=${TELEMETRY_STORE:-clickhouse}
-      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_URL=http://agenttel-clickhouse:8123
       - AUTH_ENABLED=${AUTH_ENABLED:-true}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       # GET /metrics adds up the uvicorn workers' Prometheus samples kept here.
@@ -415,13 +426,14 @@ services:
         max-file: "3"
 
 networks:
-  # For containers of other Compose projects that send telemetry. Only ingest is on it, not
-  # the stores. Named agenttel-otlp, with "-<port>" added when OTLP_PORT is set: two
-  # installs running on one machine need different ports, so they never share this network.
+  # For containers of other Compose projects that send telemetry. Only ingest is on it, not the
+  # stores. What joins can reach ingest's whole port, /metrics included, and what else joined.
+  # Named agenttel-otlp, with "-<port>" added when OTLP_PORT is set: two installs running on
+  # one machine need different ports, so they never share this network.
   otlp:
     name: agenttel-otlp${OTLP_PORT:+-$OTLP_PORT}
-    # Docker looks a name up on internal networks last, so ingest still finds its own "redis" when
-    # a container of that name joins. A joined container keeps its own way out to the internet.
+    # Docker looks a name up on internal networks last, so a joined container still finds its own
+    # project's "ingest" first. It keeps its own way out to the internet.
     internal: true
 
 volumes:

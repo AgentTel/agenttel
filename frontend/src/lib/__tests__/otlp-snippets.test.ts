@@ -74,7 +74,7 @@ describe('Connect your app snippets', () => {
 
   it("put a Collector on the server's network and leave it on its own", () => {
     const snippet = snippetText(composeParts('agenttel-otlp-14318'))
-    expect(snippet).toContain('networks: [default, agenttel]')
+    expect(snippet).toContain("networks: [default, agenttel]  # keep any others it's on")
     expect(snippet).toMatch(/networks:\n {2}agenttel:\n {4}external: true\n {4}name: agenttel-otlp-14318$/)
   })
 

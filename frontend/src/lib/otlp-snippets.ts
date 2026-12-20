@@ -154,7 +154,7 @@ export function composeParts(network: string): SnippetPart[] {
   return s`${comment("# docker-compose.yml of your Collector's project")}
 services:
   otel-collector:  ${comment("# your Collector's service name")}
-    networks: [default, agenttel]
+    networks: [default, agenttel]  ${comment("# keep any others it's on")}
 networks:
   agenttel:
     external: true
