@@ -260,15 +260,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
-    if scheduler_task is not None:
+
+    async def stop_scheduler() -> None:
+        if scheduler_task is None:
+            return
         try:
             await asyncio.wait_for(scheduler_task, timeout=5.0)
         except (asyncio.TimeoutError, asyncio.CancelledError):
             scheduler_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await scheduler_task
-    if events_bus is not None and hasattr(events_bus, "stop"):
-        await events_bus.stop()
+
+    async def stop_bus() -> None:
+        if events_bus is not None and hasattr(events_bus, "stop"):
+            await events_bus.stop()
+
+    # Side by side: the bus lets a running handler finish (up to 2 s) while the scheduler's
+    # cycle ends (up to 5 s), inside compose's 20 s with the drain and the sends.
+    await asyncio.gather(stop_scheduler(), stop_bus())
     if plan.run_agents:
         await task_queue.stop()
     if plan.sketch_flush:
