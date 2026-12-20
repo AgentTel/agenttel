@@ -15,6 +15,7 @@ import asyncio
 import logging
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -161,7 +162,14 @@ async def redis_clients():
         await client.aclose()
 
 
-async def test_two_instances_share_one_count_in_redis(signup_on, monkeypatch, redis_clients):
+@pytest.fixture
+def redis_gets_long_to_answer(monkeypatch):
+    """Redis's one second is also how long a busy machine may take to read its answer. A test of what Redis
+    counts gives it far longer, so it can't turn into a test of what happens without Redis."""
+    monkeypatch.setattr(auth_api, "_SIGNUP_REDIS_WAIT_SECONDS", 20.0)
+
+
+async def test_two_instances_share_one_count_in_redis(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
     instance_a, instance_b = redis_clients
     async with _peer(PROXY) as http:
         monkeypatch.setattr(auth_api, "_signup_redis", lambda: instance_a, raising=False)
@@ -171,10 +179,11 @@ async def test_two_instances_share_one_count_in_redis(signup_on, monkeypatch, re
         codes += [await _signup(http, "192.0.2.80") for _ in range(3)]
 
     assert _five_then_429(codes)
-    assert auth_api._signup_attempts == {}  # Redis counted them all
+    assert await instance_a.zcard("agenttel:signup:192.0.2.80") == LIMIT  # Redis counted them all
+    assert len(auth_api._signup_attempts["192.0.2.80"]) == 2  # this instance's own: too few to refuse by
 
 
-async def test_six_sign_ups_at_once_let_five_through(signup_on, monkeypatch, redis_clients):
+async def test_six_sign_ups_at_once_let_five_through(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
     monkeypatch.setattr(auth_api, "_signup_redis", lambda: redis_clients[0], raising=False)
     async with _peer(PROXY) as http:
         codes = await asyncio.gather(*(_signup(http, "192.0.2.81") for _ in range(LIMIT + 1)))
@@ -213,6 +222,129 @@ async def test_a_refusal_in_redis_stands_when_the_attempt_cant_be_taken_out(sign
     assert _five_then_429(codes)
 
 
+# --- Redis counts some attempts and not others ----------------------------------------------------
+
+
+class _Unsteady:
+    """The real Redis client, whose reply to each count is the next in ``replies``, then "counted".
+
+    "lost" runs the count and gives no answer, as when the second to wait has run out. "failed" doesn't run
+    it. Both fail at once, so nothing here depends on how fast the machine is. ``hold`` makes each count
+    wait until that many are under way.
+    """
+
+    def __init__(self, real, replies: list[str], hold: int = 1) -> None:
+        self.real, self.replies, self.hold = real, list(replies), hold
+        self.all_here = asyncio.Event()
+
+    def __getattr__(self, name: str):
+        return getattr(self.real, name)
+
+    def pipeline(self, **options):
+        pipe = self.real.pipeline(**options)
+        reply = self.replies.pop(0) if self.replies else "counted"
+        run = pipe.execute
+
+        async def execute():
+            self.hold -= 1
+            if self.hold <= 0:
+                self.all_here.set()
+            await self.all_here.wait()
+            if reply == "failed":
+                raise ConnectionError("gone")
+            answer = await run()
+            if reply == "lost":
+                raise TimeoutError  # its text is empty
+            return answer
+
+        pipe.execute = execute
+        return pipe
+
+
+COUNTED, LOST, FAILED = "counted", "lost", "failed"
+
+
+@pytest.mark.parametrize("replies", [
+    [COUNTED] * 5 + [LOST],
+    [COUNTED] * 5 + [FAILED],
+    [LOST, COUNTED, LOST, COUNTED, LOST, COUNTED],
+    [FAILED, COUNTED, FAILED, COUNTED, COUNTED, FAILED],
+    [LOST] * 6,
+    [LOST] + [COUNTED] * 5,
+], ids=", ".join)
+async def test_five_get_through_whichever_attempts_redis_counts(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer, replies,
+):
+    """What this process let through counts when Redis doesn't answer, and an attempt Redis counted without
+    saying so counts once: the fifth still gets through. The sixth is refused, and isn't left counted."""
+    unsteady = _Unsteady(redis_clients[0], replies)
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = [await _signup(http, "192.0.2.85") for _ in replies]
+
+    assert _five_then_429(codes)
+    counted = [reply for reply in replies[:LIMIT] if reply != FAILED]
+    assert await redis_clients[0].zcard("agenttel:signup:192.0.2.85") == len(counted)
+
+
+async def test_five_of_six_at_once_get_through_when_redis_fails_for_one(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer,
+):
+    """The one it fails for is refused: the other five are still asking Redis, and may all get through."""
+    unsteady = _Unsteady(redis_clients[0], [FAILED], hold=LIMIT + 1)
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = await asyncio.gather(*(_signup(http, "192.0.2.86") for _ in range(LIMIT + 1)))
+
+    assert sorted(codes) == [201] * LIMIT + [429]
+
+
+async def test_redis_decides_again_once_it_answers(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
+    """This process has let five through without Redis. Once Redis answers, its count is the one that matters."""
+    unsteady = _Unsteady(redis_clients[0], [FAILED] * (LIMIT + 1))
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        without_redis = [await _signup(http, "192.0.2.87") for _ in range(LIMIT + 1)]
+        with_redis = await _signup(http, "192.0.2.87")
+
+    assert _five_then_429(without_redis) and with_redis == 201
+
+
+async def test_memory_drops_an_address_once_its_hour_is_over(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: redis_clients[0])
+    async with _peer(PROXY) as http:
+        await _signup(http, "192.0.2.88")
+        assert list(auth_api._signup_attempts) == ["192.0.2.88"]
+        later = time.monotonic() + 3601
+        monkeypatch.setattr(auth_api, "time", SimpleNamespace(time=time.time, monotonic=lambda: later))
+        await _signup(http, "192.0.2.89")
+
+    assert list(auth_api._signup_attempts) == ["192.0.2.89"]
+
+
+async def test_the_warnings_name_an_error_that_has_no_text(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer, caplog,
+):
+    async def no_answer(*_):
+        raise TimeoutError
+
+    unsteady = _Unsteady(redis_clients[0], [COUNTED] * LIMIT + [LOST])
+    unsteady.zrem = no_answer
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    with caplog.at_level(logging.WARNING, logger=auth_api.logger.name):
+        async with _peer(PROXY) as http:
+            for _ in range(LIMIT + 1):
+                await _signup(http, "192.0.2.90")
+
+    assert [r.getMessage() for r in caplog.records if r.name == auth_api.logger.name] == [
+        "Sign-up limit: Redis didn't count (TimeoutError); counting in this process",
+        "Sign-up limit: a refused attempt stays counted in Redis (TimeoutError)",
+    ]
+
+
+# --- no Redis to count in ---------------------------------------------------------------------------
+
+
 async def test_a_redis_that_refuses_still_leaves_a_limit_of_five(signup_on, monkeypatch):
     import redis.asyncio as aioredis
 
@@ -227,7 +359,7 @@ async def test_a_redis_that_refuses_still_leaves_a_limit_of_five(signup_on, monk
     assert _five_then_429(codes)
 
 
-async def test_a_redis_that_never_answers_leaves_a_limit_of_five_and_a_second_each(signup_on, monkeypatch):
+async def test_a_redis_that_never_answers_leaves_a_limit_of_five_and_a_short_wait(signup_on, monkeypatch):
     import redis.asyncio as aioredis
 
     async def silent(reader, writer):
@@ -249,4 +381,5 @@ async def test_a_redis_that_never_answers_leaves_a_limit_of_five_and_a_second_ea
         server.close()
 
     assert _five_then_429(codes)
-    assert max(took) < 2.5
+    # A second for the count, and for the one refused a second more to take it out of Redis again
+    assert max(took[:LIMIT]) < 2.5 and took[LIMIT] < 3.5
