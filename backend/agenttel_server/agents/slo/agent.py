@@ -477,7 +477,9 @@ def _with_sli_normals(entry: dict[str, object], normals: Mapping[str, float]) ->
     """A proposal is measured on the SLI, its backtest, share and budget counting what the operation
     serves, so its normals are the SLI's too: its baselines taken as the server takes its own,
     over the same hours, the median of the hourly readings of the last 7 days, a day of them at least
-    (``reads.baseline_normals``). For an operation whose spans all count they're the server's figures.
+    (``reads.baseline_normals``), or for a quiet operation's error rate the median of its daily rates,
+    where a clean hour proves nothing (``baselines.sli_baselines``). For an operation whose spans all
+    count they're the server's figures, except that quiet operation's error rate.
     The server's own baselines are of every span under the name, as the current ``error_rate`` and
     ``latency_p99_ms`` are: kept as ``all_spans_baseline_*``, only to compare the two.
 
@@ -1424,6 +1426,10 @@ class SloAgent(BaseAgent):
                 _optional_float(entry["all_spans_baseline_error_rate"])
                 if "all_spans_baseline_error_rate" in entry else normal_error_rate
             )
+            if compared_with == 0 and baseline_error_rate is not None and baseline_error_rate > 0:
+                # The server's median over every span is 0 and the SLI's normal isn't, as for a quiet
+                # operation read over days (baselines.sli_baselines): compared with the SLI's normal.
+                compared_with = baseline_error_rate
             # With no baseline the target rests on the sample: built from the error rate it supports at
             # 95%, not from its point estimate, and never above what it supports (sample.py). With
             # nothing counted, or less supported than an SLO accepts, there's no target to give.
