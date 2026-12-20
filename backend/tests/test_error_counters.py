@@ -33,7 +33,7 @@ def _clean_stores():
 @pytest.fixture
 async def _redis_clean():
     initialized_here = False
-    if not redis_client.available:
+    if not redis_client.configured:
         await redis_client.initialize(settings.redis_url)
         initialized_here = True
     with contextlib.suppress(Exception):
@@ -134,7 +134,7 @@ async def test_no_spans_in_the_window_writes_no_rate_and_a_zero_count(_redis_cle
 
 async def test_local_only_when_redis_is_down(monkeypatch):
     tenant = get_tenant_id()
-    monkeypatch.setattr(type(redis_client), "available", property(lambda self: False))
+    monkeypatch.setattr(type(redis_client), "configured", property(lambda self: False))
     _add(tenant, "svc-local", "op-local", current_minute_bucket() - 1, total=50, errors=5)
     await sketch_aggregator._flush_once()  # keeps recent minutes locally
     await sketch_aggregator._aggregate_once()

@@ -93,7 +93,7 @@ async def test_split_roles_with_redis_down_refuse_to_start_and_leave_no_client_o
     with pytest.raises(RedisRequiredError):
         async with main.lifespan(main.app):
             pass
-    assert not rc.available
+    assert not rc.configured
     assert [client.aclose.await_count for client in built] == [1]
 
 

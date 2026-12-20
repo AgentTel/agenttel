@@ -30,7 +30,7 @@ class Cache:
         """Return the raw redis client, or None."""
         from agenttel_server.platform.redis_client import redis_client
 
-        if redis_client.available:
+        if redis_client.configured:
             return redis_client.client
         return None
 

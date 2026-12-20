@@ -15,7 +15,7 @@ def create_bus() -> MessageBus:
     """
     from agenttel_server.platform.redis_client import redis_client
 
-    if redis_client.available:
+    if redis_client.configured:
         from agenttel_server.platform.bus.redis_bus import RedisBus
 
         return RedisBus()

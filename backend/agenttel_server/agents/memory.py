@@ -278,7 +278,7 @@ def create_agent_memory(agent_id: str) -> AgentMemory:
     """
     from agenttel_server.platform.redis_client import redis_client
 
-    if redis_client.available:
+    if redis_client.configured:
         from agenttel_server.agents.memory_redis import RedisAgentMemory
 
         return RedisAgentMemory(agent_id)

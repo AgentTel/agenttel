@@ -102,7 +102,7 @@ async def admin_stats(
         pass
 
     # Redis status
-    redis_ok = redis_client.available
+    redis_ok = redis_client.configured
     if redis_ok:
         try:
             await redis_client.client.ping()

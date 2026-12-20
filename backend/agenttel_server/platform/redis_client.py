@@ -2,9 +2,10 @@
 the ingest counters and the latency sketches.
 
 When REDIS_URL is empty, the redis package isn't installed or the URL can't be used, no client is
-kept and each user does without Redis for the life of the process. Otherwise the client is kept
-whether or not Redis answers at startup: a Redis that starts later is used once it answers, and
-until then each user fails at once, as in any outage, and falls back as it does then.
+kept (``configured`` is False) and each user does without Redis for the life of the process.
+Otherwise the client is kept whether or not Redis answers at startup: a Redis that starts later is
+used once it answers, and until then each user fails at once, as in any outage, and falls back as it
+does then.
 
 The pool is built for a Redis that restarts or drops connections (redis-py 8.1):
 
@@ -114,7 +115,7 @@ class RedisClient:
         self._url: str = ""
 
     @property
-    def available(self) -> bool:
+    def configured(self) -> bool:
         """True when a client is kept: REDIS_URL is set and usable, whether or not Redis answers now."""
         return self._client is not None
 
@@ -167,45 +168,45 @@ class RedisClient:
     # Convenience methods for common operations
 
     async def get(self, key: str) -> str | None:
-        if not self.available:
+        if not self.configured:
             return None
         return await self._client.get(key)
 
     async def set(self, key: str, value: str, ex: int | None = None) -> bool:
-        if not self.available:
+        if not self.configured:
             return False
         await self._client.set(key, value, ex=ex)
         return True
 
     async def delete(self, key: str) -> bool:
-        if not self.available:
+        if not self.configured:
             return False
         await self._client.delete(key)
         return True
 
     async def incr(self, key: str) -> int:
-        if not self.available:
+        if not self.configured:
             return 0
         return await self._client.incr(key)
 
     async def hset(self, key: str, mapping: dict[str, str]) -> bool:
-        if not self.available:
+        if not self.configured:
             return False
         await self._client.hset(key, mapping=mapping)
         return True
 
     async def hgetall(self, key: str) -> dict[str, str]:
-        if not self.available:
+        if not self.configured:
             return {}
         return await self._client.hgetall(key)
 
     async def hincrby(self, key: str, field: str, amount: int = 1) -> int:
-        if not self.available:
+        if not self.configured:
             return 0
         return await self._client.hincrby(key, field, amount)
 
     async def hincrbyfloat(self, key: str, field: str, amount: float) -> float:
-        if not self.available:
+        if not self.configured:
             return 0.0
         return await self._client.hincrbyfloat(key, field, amount)
 

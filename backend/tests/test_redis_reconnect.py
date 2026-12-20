@@ -75,7 +75,7 @@ async def ours(name):
     """A RedisClient of this test's own, connected as startup connects the shared one."""
     rc = RedisClient()
     await rc.initialize(settings.redis_url, client_name=name)
-    assert rc.available
+    assert rc.configured
     yield rc
     await rc.close()
 
@@ -251,7 +251,7 @@ async def test_a_redis_user_that_may_not_name_its_connections_still_gets_redis(a
             await named.aclose()
 
         await rc.initialize(url)
-        assert rc.available
+        assert rc.configured
         await round_trip(RedisTicketStore(lambda: rc.client))
     finally:
         await rc.close()
@@ -377,7 +377,7 @@ async def test_while_redis_restarts_callers_fail_at_once_and_after_it_every_one_
 ):
     rc = RedisClient()
     await rc.initialize(restarting.url, client_name=name)
-    assert rc.available
+    assert rc.configured
     monkeypatch.setattr(redis_client_module, "redis_client", rc)
     store = RedisTicketStore(lambda: rc.client)
     bus = RedisBus()
@@ -416,7 +416,7 @@ async def test_a_command_that_times_out_is_never_sent_again(restarting, admin, n
     monkeypatch.setattr(redis_client_module, "COMMAND_TIMEOUT_SECONDS", 0.3)
     rc = RedisClient()
     await rc.initialize(restarting.url, client_name=name)
-    assert rc.available
+    assert rc.configured
     key, stream = _key(), _key()
     try:
         for command in (lambda: rc.client.hincrby(key, "n", 1), lambda: rc.client.xadd(stream, {"n": "1"})):
@@ -469,11 +469,11 @@ async def test_a_redis_not_reached_at_startup_keeps_its_client(monkeypatch):
     rc = RedisClient()
     answered = await rc.initialize(f"redis://127.0.0.1:{_free_port()}/0")
 
-    assert rc.available and rc.client is built[0]  # used once Redis answers
+    assert rc.configured and rc.client is built[0]  # used once Redis answers
     assert built[0].aclose.await_count == 0
     assert answered is False
     await rc.close()
-    assert not rc.available and built[0].aclose.await_count == 1
+    assert not rc.configured and built[0].aclose.await_count == 1
 
 
 async def test_an_initialize_replaces_the_client_it_had_whether_or_not_redis_answers(monkeypatch):
@@ -501,7 +501,7 @@ async def test_a_client_that_fails_to_close_is_not_kept(monkeypatch):
 async def test_no_client_is_kept_without_a_usable_url(url):
     rc = RedisClient()
     assert await rc.initialize(url) is False
-    assert not rc.available and rc.client is None
+    assert not rc.configured and rc.client is None
 
 
 async def test_a_redis_that_starts_after_this_process_is_used_without_initializing_again(admin, monkeypatch):
@@ -510,7 +510,7 @@ async def test_a_redis_that_starts_after_this_process_is_used_without_initializi
     await late.stop()  # its port, with nothing listening: Redis isn't up yet
     rc = RedisClient()
     answered = await rc.initialize(late.url)
-    assert rc.available and answered is False
+    assert rc.configured and answered is False
     monkeypatch.setattr(redis_client_module, "redis_client", rc)
     monkeypatch.setattr(ws_tickets, "redis_client", rc)
     client = rc.client

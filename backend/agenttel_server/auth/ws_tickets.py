@@ -132,7 +132,7 @@ _store: TicketStore | None = None
 
 def create_ticket_store() -> TicketStore:
     """Redis when a client is kept, otherwise this process's memory: the choice ``create_bus`` makes."""
-    if redis_client.available:
+    if redis_client.configured:
         return RedisTicketStore(lambda: redis_client.client)
     if settings.redis_url:
         logger.warning(

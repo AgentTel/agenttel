@@ -496,7 +496,7 @@ async def health_ready() -> dict:
         pass
 
     redis_ok = False
-    if redis_client.available:
+    if redis_client.configured:
         try:
             await redis_client.client.ping()
             redis_ok = True

@@ -105,7 +105,7 @@ async def _add_install_detail(detail: dict, killswitch: dict, configured: bool, 
     all_agents = agent_registry.list_all()
     running = agent_registry.running_agents
 
-    redis_ok = redis_client.available
+    redis_ok = redis_client.configured
     if redis_ok:
         try:
             await redis_client.client.ping()
