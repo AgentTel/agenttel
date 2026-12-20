@@ -1,8 +1,10 @@
 """The one Redis client every user shares: the bus, WebSocket tickets, agent memory, the LLM cache,
 the ingest counters and the latency sketches.
 
-When REDIS_URL is empty, or Redis isn't reached at startup, ``available`` stays False and each user
-does without Redis for the life of the process.
+When REDIS_URL is empty, the redis package isn't installed or the URL can't be used, no client is
+kept and each user does without Redis for the life of the process. Otherwise the client is kept
+whether or not Redis answers at startup: a Redis that starts later is used once it answers, and
+until then each user fails at once, as in any outage, and falls back as it does then.
 
 The pool is built for a Redis that restarts or drops connections (redis-py 8.1):
 
@@ -113,7 +115,7 @@ class RedisClient:
 
     @property
     def available(self) -> bool:
-        """True when a Redis connection is active."""
+        """True when a client is kept: REDIS_URL is set and usable, whether or not Redis answers now."""
         return self._client is not None
 
     @property
@@ -121,39 +123,45 @@ class RedisClient:
         """Return the underlying redis.asyncio client, or None."""
         return self._client
 
-    async def initialize(self, url: str, *, client_name: str | None = None) -> None:
-        """Connect to Redis. Silently skips if URL is empty or redis not installed."""
+    async def initialize(self, url: str, *, client_name: str | None = None) -> bool:
+        """Build and keep the client for ``url``. Whether Redis answered its first PING.
+
+        Skips (no client kept) when the URL is empty, the redis package isn't installed or the URL
+        can't be used. A Redis that doesn't answer yet keeps the client: it is used once Redis answers.
+        """
         if not url:
             logger.info("Redis not configured (REDIS_URL empty) — using in-memory fallbacks")
-            return
+            return False
 
         if aioredis is None:
             logger.warning("redis package not installed — using in-memory fallbacks")
-            return
+            return False
 
         previous, self._client = self._client, None
         if previous is not None:  # from an earlier initialize: this one replaces it, failed or not
             with contextlib.suppress(Exception):
                 await previous.aclose()
         self._url = url
-        client = None
         try:
             client = build_client(url, client_name=client_name)
+        except Exception as e:
+            logger.warning("REDIS_URL can't be used (%s) — using in-memory fallbacks", e)
+            return False
+        self._client = client
+        where = url.split("@")[-1] if "@" in url else url
+        try:
             await client.ping()
         except Exception as e:
-            logger.warning("Redis connection failed (%s) — using in-memory fallbacks", e)
-            if client is not None:
-                with contextlib.suppress(Exception):
-                    await client.aclose()  # nothing else would close its pool
-            return
-        self._client = client
-        logger.info("Redis connected: %s", url.split("@")[-1] if "@" in url else url)
+            logger.warning("Redis not reached (%s) — it is used once it answers", e)
+            return False
+        logger.info("Redis connected: %s", where)
+        return True
 
     async def close(self) -> None:
         """Close the Redis connection pool."""
         if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+            client, self._client = self._client, None  # not kept, even if closing it fails
+            await client.aclose()
             logger.info("Redis connection closed")
 
     # Convenience methods for common operations

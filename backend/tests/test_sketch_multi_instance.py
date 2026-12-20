@@ -78,7 +78,7 @@ async def test_two_instances_merge_within_2pct(_redis_clean, seed: int) -> None:
     )
 
     aggregator = agg_module.SketchAggregator()
-    merged = await aggregator._merge_recent_buckets(tenant_id, svc, op)
+    merged, _ = await aggregator._merge_recent_buckets(tenant_id, svc, op)
     assert merged is not None, "merge returned None — SCAN didn't find the keys"
     merged_p99 = merged.get_quantile_value(0.99)
 

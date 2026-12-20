@@ -242,7 +242,7 @@ async def test_merge_sees_the_just_closed_minute_before_its_flush(_redis_clean) 
     for _ in range(50):
         sketch_store.add(tenant_id, "svc-r", "op-r", closed_bucket, 3000.0)
 
-    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-r", "op-r")
+    merged, _ = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-r", "op-r")
 
     assert merged is not None
     assert 2970 <= merged.get_quantile_value(0.99) <= 3030
@@ -281,7 +281,7 @@ async def test_minute_stays_visible_while_its_flush_is_in_flight(_redis_clean, m
     real_set = redis_client.client.set
 
     async def set_with_a_pass_in_between(*args, **kwargs):
-        seen.append(await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-f", "op-f"))
+        seen.append((await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-f", "op-f"))[0])
         return await real_set(*args, **kwargs)
 
     monkeypatch.setattr(redis_client.client, "set", set_with_a_pass_in_between)
@@ -306,7 +306,7 @@ async def test_failed_flush_keeps_the_minute_for_the_next_flush(_redis_clean, mo
     await sketch_aggregator._flush_once()
 
     assert sketch_store.total_count() == 1
-    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-x", "op-x")
+    merged, _ = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-x", "op-x")
     assert merged is not None and merged.count == 1
 
     monkeypatch.undo()

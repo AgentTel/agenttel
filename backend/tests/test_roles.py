@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import socket
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 
+from agenttel_server import main
 from agenttel_server.main import mount_routes
 from agenttel_server.middleware.load_shedding import INGEST_PATH_PREFIXES
 from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.platform import redis_client as redis_client_module
 from agenttel_server.platform.bus.base import BusMessage
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.redis_client import RedisClient, build_client
 from agenttel_server.platform.roles import (
     ProcessRoles,
     RedisRequiredError,
@@ -64,6 +69,32 @@ def test_split_roles_refuse_to_start_without_redis():
         startup_plan(parse_roles("ingest"), redis_available=False)
     with pytest.raises(RedisRequiredError, match="AGENTTEL_ROLE=api,worker"):
         startup_plan(parse_roles("api,worker"), redis_available=False)
+
+
+@pytest.mark.parametrize("roles", ["api,worker", "ingest"])
+async def test_split_roles_with_redis_down_refuse_to_start_and_leave_no_client_open(monkeypatch, roles):
+    built = []
+
+    def build(url: str, **kwargs):
+        client = build_client(url, **kwargs)
+        client.aclose = AsyncMock(wraps=client.aclose)
+        built.append(client)
+        return client
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    rc = RedisClient()
+    monkeypatch.setattr(redis_client_module, "build_client", build)
+    monkeypatch.setattr(main, "redis_client", rc)
+    monkeypatch.setattr(main, "process_roles", parse_roles(roles))
+    monkeypatch.setattr(main.settings, "redis_url", f"redis://127.0.0.1:{port}/0")
+
+    with pytest.raises(RedisRequiredError):
+        async with main.lifespan(main.app):
+            pass
+    assert not rc.available
+    assert [client.aclose.await_count for client in built] == [1]
 
 
 def test_all_runs_everything_without_redis():

@@ -79,7 +79,13 @@ from agenttel_server.platform.llm.base import llm_configured
 from agenttel_server.platform.notifications import notification_service, warn_about_unusable_senders
 from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.retention import retention_policy
-from agenttel_server.platform.roles import ProcessRoles, StartupPlan, parse_roles, startup_plan
+from agenttel_server.platform.roles import (
+    ProcessRoles,
+    RedisRequiredError,
+    StartupPlan,
+    parse_roles,
+    startup_plan,
+)
 from agenttel_server.platform.secrets_bootstrap import ensure_jwt_secret
 from agenttel_server.platform.storage import create_storage
 from agenttel_server.platform.telemetry.ingest_events import ingest_events
@@ -131,8 +137,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     warn_about_unusable_allowlist()
 
     # Startup — initialize Redis (optional for "all", required for split roles)
-    await redis_client.initialize(settings.redis_url)
-    plan = startup_plan(process_roles, redis_available=redis_client.available)
+    redis_answered = await redis_client.initialize(settings.redis_url)
+    try:
+        plan = startup_plan(process_roles, redis_available=redis_answered)
+    except RedisRequiredError:
+        await redis_client.close()  # the process won't start: leave no pool open
+        raise
     logger.info("Process roles: %s", process_roles.label)
 
     # Initialize PostgreSQL storage (only the worker applies the schema)

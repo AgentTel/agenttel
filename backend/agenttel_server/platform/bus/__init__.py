@@ -9,8 +9,9 @@ __all__ = ["InMemoryBus", "MessageBus", "create_bus"]
 def create_bus() -> MessageBus:
     """Create the best available MessageBus implementation.
 
-    Returns a RedisBus when Redis is connected, otherwise falls back
-    to InMemoryBus for single-process operation.
+    Returns a RedisBus when a Redis client is kept (REDIS_URL is set and usable,
+    whether or not Redis answers yet), otherwise falls back to InMemoryBus for
+    single-process operation.
     """
     from agenttel_server.platform.redis_client import redis_client
 

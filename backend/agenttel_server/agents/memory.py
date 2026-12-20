@@ -272,8 +272,9 @@ async def import_legacy_files(memory_dir: Path | None = None) -> int:
 def create_agent_memory(agent_id: str) -> AgentMemory:
     """Create the best available AgentMemory implementation.
 
-    Returns a RedisAgentMemory when Redis is connected, otherwise the
-    Postgres-backed AgentMemory.
+    Returns a RedisAgentMemory when a Redis client is kept (REDIS_URL set and
+    usable, whether or not Redis answers yet), otherwise the Postgres-backed
+    AgentMemory.
     """
     from agenttel_server.platform.redis_client import redis_client
 

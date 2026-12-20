@@ -209,10 +209,12 @@ class IngestStats:
 
         Returns both all-time totals and current-month usage.
         """
+        read_redis = False
         if redis_client.available:
             try:
                 all_time = await redis_client.hgetall(_tenant_key(tenant_id))
                 monthly = await redis_client.hgetall(_monthly_key(tenant_id))
+                read_redis = True
             except Exception:
                 all_time = self._local_tenant.get(tenant_id, {})
                 monthly = {}
@@ -245,7 +247,8 @@ class IngestStats:
             "all_time": _extract(all_time, local),
             "current_month": {
                 "period": month,
-                **_extract(monthly, local if not redis_client.available else None),
+                # Without a Redis read, this process's counts, as for the totals.
+                **_extract(monthly, local if not read_redis else None),
             },
         }
 

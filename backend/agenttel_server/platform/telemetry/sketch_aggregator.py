@@ -62,6 +62,14 @@ from agenttel_server.platform.telemetry.sketches import (
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
 
+try:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    _STALLS: tuple[type[BaseException], ...] = (RedisConnectionError, RedisTimeoutError)
+except ImportError:  # redis is optional (redis_client.py); without it no client is kept
+    _STALLS = ()
+
 logger = logging.getLogger(__name__)
 
 FLUSH_INTERVAL_SEC = 10
@@ -116,12 +124,33 @@ def _deserialize_sketch(payload: str | bytes | None) -> DDSketch | None:
 
 
 class SketchAggregator:
-    """Owns the two background loops described in the module docstring."""
+    """Owns the two background loops described in the module docstring.
+
+    Redis down or not answering (a client is kept, but Redis refuses, or times out):
+
+        flush      the first connection error or timeout ends that flush; what wasn't written stays
+                   local for the next one, up to LOCAL_UNFLUSHED_DROP_MIN minutes, then is dropped
+        aggregate  the first connection error or timeout stops Redis reads for the rest of the pass,
+                   so a Redis that never answers costs one timeout a pass, not one per operation. An
+                   operation with local data is written from it; one with none keeps its last values
+                   (an ingest-free worker has none, and 0 would read as no traffic)
+    """
 
     def __init__(self) -> None:
         self._baselines_written_at: float | None = None  # monotonic
         # Server-computed metric points queued during a pass, per tenant (_flush_points).
         self._pending_points: dict[str, list[MetricPoint]] = {}
+        # Redis stalled during this aggregate pass: no more Redis reads until the next one.
+        self._redis_stalled = False
+
+    def _reads_redis(self) -> bool:
+        return redis_client.available and not self._redis_stalled
+
+    def _stalled(self, error: BaseException) -> bool:
+        """Note a connection error or timeout: Redis reads stop for the rest of the pass."""
+        if isinstance(error, _STALLS):
+            self._redis_stalled = True
+        return self._redis_stalled
 
     async def flush_loop(self) -> None:
         while True:
@@ -141,30 +170,36 @@ class SketchAggregator:
 
     async def _flush_once(self) -> None:
         now_bucket = current_minute_bucket()
-        await self._flush_sketches(now_bucket)
-        await self._flush_counters(now_bucket)
+        try:
+            if redis_client.available and await self._flush_sketches(now_bucket):
+                await self._flush_counters(now_bucket)
+        finally:
+            # Whatever wasn't written (no client, a failed or a skipped write) is kept for the next
+            # flush, and the local merge still serves it, but only for so long: bound local memory.
+            self._drop_stale(now_bucket)
 
-    async def _flush_sketches(self, now_bucket: int) -> None:
+    def _drop_stale(self, now_bucket: int) -> None:
+        dropped = 0
+        for key in sketch_store.closed_buckets(now_bucket):
+            if (now_bucket - key.bucket) > LOCAL_UNFLUSHED_DROP_MIN:
+                sketch_store.pop(key)
+                dropped += 1
+        for key in error_counter_store.closed_buckets(now_bucket):
+            if (now_bucket - key.bucket) > LOCAL_UNFLUSHED_DROP_MIN:
+                error_counter_store.pop(key)
+                dropped += 1
+        if dropped:
+            logger.warning(
+                "Redis unavailable; dropped %d stale local closed buckets",
+                dropped,
+            )
+
+    async def _flush_sketches(self, now_bucket: int) -> bool:
+        """Write closed minutes to Redis. False when Redis stalled, which ends the flush."""
         start = time.monotonic()
         closed = sketch_store.closed_buckets(now_bucket)
         if not closed:
-            return
-
-        if not redis_client.available:
-            # Redis is down — bound local memory by dropping anything too old
-            # to be useful. The local-merge fallback in _merge_recent_buckets
-            # still serves the current bucket, so we don't lose live data.
-            dropped = 0
-            for key in closed:
-                if (now_bucket - key.bucket) > LOCAL_UNFLUSHED_DROP_MIN:
-                    sketch_store.pop(key)
-                    dropped += 1
-            if dropped:
-                logger.warning(
-                    "Redis unavailable; dropped %d stale local closed buckets",
-                    dropped,
-                )
-            return
+            return True
 
         flushed = 0
         for key in closed:
@@ -187,24 +222,22 @@ class SketchAggregator:
                 )
                 ok = True
                 flushed += 1
-            except Exception:
+            except Exception as e:
+                if isinstance(e, _STALLS):
+                    # Redis refused or didn't answer: the rest would wait as long each. Next flush.
+                    logger.warning("Redis not answering (%s); sketches and counters wait for the next flush", e)
+                    return False
                 logger.warning("Failed to flush sketch %s", key, exc_info=True)
             finally:
                 sketch_store.finish_flush(key, ok)
 
         duration = time.monotonic() - start
         logger.info("sketch flush: wrote %d sketches in %.2fs", flushed, duration)
+        return True
 
     async def _flush_counters(self, now_bucket: int) -> None:
         closed = error_counter_store.closed_buckets(now_bucket)
         if not closed:
-            return
-        if not redis_client.available:
-            # Same bound as sketches: keep recent minutes for the local-only
-            # aggregate, drop the ones too old to matter.
-            for key in closed:
-                if (now_bucket - key.bucket) > LOCAL_UNFLUSHED_DROP_MIN:
-                    error_counter_store.pop(key)
             return
         # Taken out but still counted until the write ends; a failed write puts
         # them back for the next flush.
@@ -235,11 +268,13 @@ class SketchAggregator:
         # Each operation is written under its own tenant; put the caller's
         # tenant back afterwards so a direct call doesn't leak the last one.
         caller_tenant = get_tenant_id()
+        self._redis_stalled = False
         try:
             with prometheus.background_pass("aggregate"):
                 await self._aggregate_all()
         finally:
             set_tenant_id(caller_tenant)
+            self._redis_stalled = False  # a stall lasts one pass, not until the next one starts
 
     async def _aggregate_all(self) -> None:
         start = time.monotonic()
@@ -251,7 +286,7 @@ class SketchAggregator:
         # Redis keys — covers the post-restart case where Redis has fresh
         # data for ops not yet receiving new spans on this instance.
         tuples = set(sketch_store.active_keys()) | error_counter_store.active_keys()
-        if redis_client.available:
+        if self._reads_redis():
             try:
                 for match, min_parts in (("sketch:*", 6), ("errcount:*", 5)):
                     async for raw in redis_client.client.scan_iter(match=match, count=200):
@@ -259,7 +294,8 @@ class SketchAggregator:
                         parts = key_str.split(":")
                         if len(parts) >= min_parts:
                             tuples.add((parts[1], parts[2], parts[3]))
-            except Exception:
+            except Exception as e:
+                self._stalled(e)
                 logger.warning(
                     "Redis SCAN for tuple discovery failed", exc_info=True,
                 )
@@ -276,7 +312,10 @@ class SketchAggregator:
                 if not settings.slo_streaming_p99_enabled:
                     processed += 1
                     continue
-                merged = await self._merge_recent_buckets(tenant_id, svc, op)
+                merged, complete = await self._merge_recent_buckets(tenant_id, svc, op)
+                if merged is None and not complete:
+                    # Redis couldn't be read and this process has no data: keep the last values.
+                    continue
                 if merged is None:
                     # No data in window — write 0, which readers of the
                     # operation metrics treat as absent (prefer_server).
@@ -391,7 +430,10 @@ class SketchAggregator:
         right however many ingest processes share the traffic (the old
         per-process arrival-rate estimate saw only its own share).
         """
-        total, errors = await self._sum_recent_counts(tenant_id, svc, op)
+        total, errors, complete = await self._sum_recent_counts(tenant_id, svc, op)
+        if total == 0 and not complete:
+            # Redis couldn't be read and this process has no counts: keep the last values.
+            return
         now = datetime.now(timezone.utc)
         window_start_minute = current_minute_bucket() - AGGREGATE_WINDOW_BUCKETS
         window_minutes = max((now.timestamp() - window_start_minute * 60) / 60.0, 1.0)
@@ -411,15 +453,19 @@ class SketchAggregator:
             "computed_error_rate": rate, "computed_throughput_rpm": throughput,
         })
 
-    async def _sum_recent_counts(self, tenant_id: str, svc: str, op: str) -> tuple[float, float]:
-        """(total, errors) over the window: flushed minutes in Redis plus unflushed local ones.
+    async def _sum_recent_counts(self, tenant_id: str, svc: str, op: str) -> tuple[float, float, bool]:
+        """(total, errors, complete) over the window: flushed minutes in Redis plus unflushed local
+        ones. ``complete`` is False when a client is kept but Redis couldn't be read.
 
         Flushing pops a minute from the local store, so nothing is counted twice.
         """
         oldest = current_minute_bucket() - AGGREGATE_WINDOW_BUCKETS
         total, errors = error_counter_store.local_counts(tenant_id, svc, op, oldest)
         if not redis_client.available:
-            return total, errors
+            return total, errors, True
+        if self._redis_stalled:
+            return total, errors, False
+        local_total, local_errors = total, errors
         prefix = f"errcount:{tenant_id}:{svc}:{op}:"
         try:
             async for raw in redis_client.client.scan_iter(match=f"{prefix}*", count=100):
@@ -433,17 +479,20 @@ class SketchAggregator:
                 fields = await redis_client.client.hgetall(key_str)
                 total += float(fields.get("total", 0))
                 errors += float(fields.get("errors", 0))
-        except Exception:
+        except Exception as e:
+            self._stalled(e)
             logger.warning(
                 "Redis SCAN failed for error counts %s/%s/%s; using local counts only",
                 tenant_id, svc, op, exc_info=True,
             )
-        return total, errors
+            return local_total, local_errors, False
+        return total, errors, True
 
     async def _merge_recent_buckets(
         self, tenant_id: str, svc: str, op: str,
-    ) -> DDSketch | None:
-        """Merge sketches for (tenant, svc, op) across instances and recent buckets.
+    ) -> tuple[DDSketch | None, bool]:
+        """Merge sketches for (tenant, svc, op) across instances and recent buckets, and whether
+        that is complete: False when a client is kept but Redis couldn't be read.
 
         DDSketch.merge mutates ``self``, so we always merge into a FRESH
         sketch and never mutate stored ones (the current local bucket is
@@ -455,7 +504,9 @@ class SketchAggregator:
         dropped the just-closed one for up to a flush interval.
         """
         if not redis_client.available:
-            return self._merge_local_only(tenant_id, svc, op)
+            return self._merge_local_only(tenant_id, svc, op), True
+        if self._redis_stalled:
+            return self._merge_local_only(tenant_id, svc, op), False
 
         pattern = _scan_pattern(tenant_id, svc, op)
         now_bucket = current_minute_bucket()
@@ -484,12 +535,13 @@ class SketchAggregator:
                     continue
                 merged.merge(sketch)
                 merged_any = True
-        except Exception:
+        except Exception as e:
+            self._stalled(e)
             logger.warning(
                 "Redis SCAN failed for %s/%s/%s; falling back to local-only",
                 tenant_id, svc, op, exc_info=True,
             )
-            return self._merge_local_only(tenant_id, svc, op)
+            return self._merge_local_only(tenant_id, svc, op), False
 
         # Also merge this instance's unflushed minutes, each through a
         # serialize round-trip so we never mutate a sketch ingest is still
@@ -500,7 +552,7 @@ class SketchAggregator:
                 merged.merge(copy)
                 merged_any = True
 
-        return merged if merged_any else None
+        return (merged if merged_any else None), True
 
     def _merge_local_only(
         self, tenant_id: str, svc: str, op: str,

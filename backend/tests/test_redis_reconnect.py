@@ -26,10 +26,11 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from agenttel_server.auth import ws_tickets
 from agenttel_server.auth.ws_tickets import RedisTicketStore, TicketStoreUnavailableError, WsTicket
 from agenttel_server.config import settings
 from agenttel_server.platform import redis_client as redis_client_module
-from agenttel_server.platform.bus import redis_bus
+from agenttel_server.platform.bus import create_bus, redis_bus
 from agenttel_server.platform.bus.redis_bus import RedisBus
 from agenttel_server.platform.redis_client import RedisClient, build_client
 
@@ -449,7 +450,8 @@ async def test_a_redis_that_isnt_there_fails_at_once(where):
         await client.aclose()
 
 
-async def test_a_redis_not_reached_at_startup_leaves_no_pool_open(monkeypatch):
+def _spy_builds(monkeypatch) -> list:
+    """Every client initialize builds, its aclose counted."""
     built = []
 
     def build(url: str, **kwargs):
@@ -459,27 +461,72 @@ async def test_a_redis_not_reached_at_startup_leaves_no_pool_open(monkeypatch):
         return client
 
     monkeypatch.setattr(redis_client_module, "build_client", build)
+    return built
+
+
+async def test_a_redis_not_reached_at_startup_keeps_its_client(monkeypatch):
+    built = _spy_builds(monkeypatch)
     rc = RedisClient()
-    await rc.initialize(f"redis://127.0.0.1:{_free_port()}/0")
+    answered = await rc.initialize(f"redis://127.0.0.1:{_free_port()}/0")
 
-    assert not rc.available
-    assert [client.aclose.await_count for client in built] == [1]
+    assert rc.available and rc.client is built[0]  # used once Redis answers
+    assert built[0].aclose.await_count == 0
+    assert answered is False
+    await rc.close()
+    assert not rc.available and built[0].aclose.await_count == 1
 
 
-async def test_an_initialize_that_fails_replaces_the_client_it_had(monkeypatch):
-    built = []
-
-    def build(url: str, **kwargs):
-        client = build_client(url, **kwargs)
-        client.aclose = AsyncMock(wraps=client.aclose)
-        built.append(client)
-        return client
-
-    monkeypatch.setattr(redis_client_module, "build_client", build)
+async def test_an_initialize_replaces_the_client_it_had_whether_or_not_redis_answers(monkeypatch):
+    built = _spy_builds(monkeypatch)
     rc = RedisClient()
-    await rc.initialize(settings.redis_url)
-    assert rc.available
-    await rc.initialize(f"redis://127.0.0.1:{_free_port()}/0")
+    answers = [await rc.initialize(settings.redis_url), await rc.initialize(f"redis://127.0.0.1:{_free_port()}/0")]
 
-    assert not rc.available  # not left on the client to the earlier URL
-    assert [client.aclose.await_count for client in built] == [1, 1]
+    assert rc.client is built[1]  # not left on the client to the earlier URL
+    assert [client.aclose.await_count for client in built] == [1, 0]
+    assert answers == [True, False]
+    await rc.close()
+
+
+async def test_a_client_that_fails_to_close_is_not_kept(monkeypatch):
+    rc = RedisClient()
+    broken = AsyncMock()
+    broken.aclose.side_effect = OSError("socket already closed")
+    rc._client = broken
+    with pytest.raises(OSError):
+        await rc.close()
+    assert rc._client is None  # so the process reads as having no Redis
+
+
+@pytest.mark.parametrize("url", ["", "not-a-redis-url"])
+async def test_no_client_is_kept_without_a_usable_url(url):
+    rc = RedisClient()
+    assert await rc.initialize(url) is False
+    assert not rc.available and rc.client is None
+
+
+async def test_a_redis_that_starts_after_this_process_is_used_without_initializing_again(admin, monkeypatch):
+    late = RestartingRedis()
+    await late.start()
+    await late.stop()  # its port, with nothing listening: Redis isn't up yet
+    rc = RedisClient()
+    answered = await rc.initialize(late.url)
+    assert rc.available and answered is False
+    monkeypatch.setattr(redis_client_module, "redis_client", rc)
+    monkeypatch.setattr(ws_tickets, "redis_client", rc)
+    client = rc.client
+    topic = f"{_TOPICS}{uuid.uuid4().hex}"
+    try:
+        bus = create_bus()
+        assert isinstance(bus, RedisBus)
+        store = ws_tickets.create_ticket_store()
+        assert isinstance(store, RedisTicketStore)
+        await fails_at_once(lambda: store.put(f"{_TICKETS}{uuid.uuid4().hex}", TICKET, 30), TicketStoreUnavailableError)
+
+        await late.start()
+        await round_trip(store)
+        await bus.publish(topic, {"n": 1}, sender="a")
+        assert len(await admin.xrange(redis_bus.STREAM_PREFIX + topic)) == 1
+        assert rc.client is client  # the client kept at startup, never built again
+    finally:
+        await rc.close()
+        await late.stop()
