@@ -117,8 +117,9 @@ def series_bucket(slo: SloDefinition, bucket: SliBucket, counts: Counts | None =
 
 async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange) -> SloSeries:
     """The SLO's series over the range, in one store read. Every bucket is there, oldest
-    first; the last is still filling up when ``to`` is now. ``from`` and ``to`` come back as
-    what was counted (``counted_range``), and ``covered_from`` says when the store holds
+    first; the last is still filling up when ``to`` is now, and the first counts from where the
+    range starts, not from its own start: the buckets add up to what a budget over the same range
+    counts. ``from`` and ``to`` come back as what was counted (``counted_range``), and ``covered_from`` says when the store holds
     only part of it. ``as_of``, ``step_seconds`` and ``resolution_seconds`` are the plan the
     store read with: a drill-down planned with them counts what the buckets counted.
     ``settle_seconds`` is how long a closed bucket can still take late spans (``SETTLE``).
@@ -129,9 +130,9 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
     # The clock the range was parsed against: "7d" is then 7 days back from the now its read plans against.
     now = time_range.now or datetime.now(timezone.utc)
     step = chart_step(end - start)
-    found = (await slo_series(tenant_id, [slo], start, end, step, now=now)).get(slo.id)
+    found = (await slo_series(tenant_id, [slo], start, end, step, now=now, from_range_start=True)).get(slo.id)
     plan = found if found is not None else plan_series(start, end, step, now=now)
-    counted_from, counted_to = counted_range(found, start, end, now)
+    counted_from, counted_to = counted_range(found, start, end, now, from_range_start=True)
     return SloSeries(
         slo_id=slo.id,
         from_=counted_from,

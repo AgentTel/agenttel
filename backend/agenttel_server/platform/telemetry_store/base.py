@@ -15,7 +15,9 @@ Rules every implementation keeps:
     sli_series ─────▶ dense buckets, epoch-aligned, [start, end), resolution
                       by age (minutes within 7 days, hours beyond), or the caller's pin:
                       one of a chart's buckets reads as the chart read it; a drill-down's
-                      (lookup=True) under the store's lookup limit, as sli_breakdown
+                      (lookup=True) under the store's lookup limit, as sli_breakdown.
+                      from_range_start=True counts the first bucket only from the range's
+                      start, so the series adds up to sli_window over the same range
     held ───────────▶ sli_held_from: the first whole bucket a series at a resolution counts;
                       span_retention_horizon: the oldest raw span kept; both as of the caller's now
     sli_breakdown ──▶ one key's sli_series, planned and held as it is, split by operation: each
@@ -223,6 +225,7 @@ class TelemetryStore(ABC):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        from_range_start: bool = False,
         lookup: bool = False,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
@@ -232,6 +235,8 @@ class TelemetryStore(ABC):
         which the resolution and retention are measured back from (see the rules above).
         ``resolution``: MINUTE or HOUR, read at instead of what the range's age says
         (``series.plan_series``); retention still cuts where ``sli_held_from`` says for it.
+        ``from_range_start``: the first bucket, its start on the step's grid as ever, counts only from
+        ``start`` floored to the resolution, where ``sli_window`` starts too. Without it, from its own start.
         ``lookup``: a read someone waiting on a panel may give up on (a drill-down's), which runs under
         the store's lookup limit, as ``sli_breakdown`` always does, and past it raises
         TelemetryQueryLimitError; what it counts is the same."""
@@ -249,10 +254,11 @@ class TelemetryStore(ABC):
         rank: SliRank,
         max_operations: int = MAX_BREAKDOWN_OPERATIONS,
         all_spans: bool = False,
+        from_range_start: bool = False,
         now: datetime,
     ) -> SliBreakdown:
-        """``sli_series`` for one key, planned and held exactly as it is with this ``now`` and ``resolution``,
-        with its operations apart: each counted by the key's rule, ranked by ``rank`` over the whole read, the
+        """``sli_series`` for one key, planned and held exactly as it is with this ``now``, ``resolution``
+        and ``from_range_start``, with its operations apart: each counted by the key's rule, ranked by ``rank`` over the whole read, the
         first ``max_operations`` named and the rest summed as ``others``, in the store, so a service with
         thousands of operations still returns ``max_operations`` + 1 rows a bucket. Always with histograms;
         percentiles on its series only, since a caller adds an operation's buckets up and reads its

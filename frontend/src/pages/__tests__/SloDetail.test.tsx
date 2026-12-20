@@ -623,6 +623,29 @@ describe('SLO page', () => {
     expect(historyRange).toHaveBeenCalledWith({ from: 'now-30d', to: 'now' })
   })
 
+  it('draws the charts on their buckets’ own times when the chart counts from inside the first one', () => {
+    // Read at 16:38, 30 days of 6 h buckets count from 16:00, inside the bucket that starts at 12:00
+    const local = (day: number, h: number, m = 0) => new Date(2026, 9, day, h, m).getTime()
+    const bucket = (start: number, bad: number) => ({ start: new Date(start).toISOString(), total: 500, errors: bad, bad, sli: 1 - bad / 500, burn_rate: bad / 5, p99_ms: 120 })
+    series = {
+      ...series,
+      from: new Date(local(13, 16)).toISOString(),
+      to: new Date(local(14, 4, 38)).toISOString(),
+      as_of: new Date(local(14, 4, 38)).toISOString(),
+      buckets: [bucket(local(13, 12), 2), bucket(local(13, 18), 1), bucket(local(14, 0), 4)],
+    }
+    renderPage()
+    expect(screen.getByText('6 h buckets · 7 errors in 1.5k requests · click or drag for details')).toBeInTheDocument()
+
+    const chart = screen.getByRole('application', { name: /^Errors of/ })
+    const live = () => chart.closest('figure')?.querySelector('[aria-live="polite"]')?.textContent?.replace(/\u00a0/g, ' ')
+    const read = ['Home', 'ArrowRight', 'ArrowRight'].map(key => {
+      fireEvent.keyDown(chart, { key })
+      return live()
+    })
+    expect(read).toEqual(['13 Oct 12:00 – 18:00, 2 errors', '13 Oct 18:00 – 00:00, 1 error', '14 Oct 00:00 – 06:00 · in progress, 4 errors'])
+  })
+
   it("marks where the budget turns At risk at its service's own line, and says it in the answer row", () => {
     /** The At risk lines on the charts drawn, each once: "name @ value". */
     const marks = () => [

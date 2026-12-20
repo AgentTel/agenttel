@@ -1008,19 +1008,21 @@ async def list_proposals(
     "most 90 days, else 422). Steps: 1h is 1m, 6h is 5m, 24h is 15m, 7d is 1h, 30d is 6h, 90d is "
     "1d; any other range gets the finest of those keeping it to about 400 buckets, and a range "
     "starting over 7 days ago has whole hours: `step_seconds` is the step used. The response's "
-    "`from` and `to` are what was counted, which can be wider than asked: `from` is the first "
-    "bucket's start, `to` the asked end rounded up to the store's resolution (a minute, or an "
+    "`from` and `to` are what was counted, which can be wider than asked: `from` is the asked "
+    "start rounded down, `to` the asked end rounded up, to the store's resolution (a minute, or an "
     "hour for a range starting over 7 days ago), never past now. Every bucket is there, oldest "
-    "first; the last is still filling up when `to` is now. A bucket with no requests has null "
+    "first. The first one's `start` can be before `from`: it counts only from `from` on, so the "
+    "buckets add up to what a budget over the same range counts. The last is still filling up when "
+    "`to` is now. A bucket with no requests has null "
     "sli, burn_rate and p99_ms. `covered_from` is set when the store's retention starts inside "
     "the range: buckets before it are deleted history, not hours without requests. `sli` is the "
     "share of good requests and `burn_rate` the bad ratio over the allowed ratio, for both kinds; "
     "`p99_ms` is there to read and decides nothing. Correction windows "
     "stay in: this is what the service did. `as_of`, `step_seconds` and `resolution_seconds` "
     "are the plan the read made (the now it planned against, and 60 or 3600 for the store's "
-    "resolution): a drill-down sends them back with the selected buckets' from and to, and "
-    "counts what these buckets counted. `settle_seconds` is how long a closed bucket can still "
-    "take late spans (300): one that closed less than that before `as_of` is settling, as a "
+    "resolution): a drill-down sends them back with the selected buckets' from and to (the series' "
+    "own `from` when the first bucket is one of them), and counts what these buckets counted. "
+    "`settle_seconds` is how long a closed bucket can still take late spans (300): one that closed less than that before `as_of` is settling, as a "
     "drill-down on it says. `slo_updated_at` is when the SLO was last saved, as "
     "this read saw it. One telemetry read. 503 when the telemetry store "
     "can't answer, 422 when it refuses the read as too costly.",
@@ -1094,7 +1096,8 @@ def _check_readable_window(slo: SloDefinition) -> None:
     summary="Break down a selection of an SLO chart's bars",
     description="What the selected bars of an SLO chart counted, and how it splits, from one read of the "
     "chart's rollups planned as the chart's was. The query is the pin, taken from the chart's response: "
-    "`from` (the first selected bucket's start), `to` (the last one's end, never past the chart's `to`), "
+    "`from` (the first selected bucket's start, or the chart's `from` for its first bucket), `to` (the "
+    "last one's end, never past the chart's `to`), "
     "`step` and `resolution` (the chart's `step_seconds` and `resolution_seconds`) and `as_of`. "
     "`figures` are the selected bars added up: for one bucket every field of that bucket, `p99_ms` from "
     "the merged histogram. `by_time` has at most 60 bars that add up to them, `bar_seconds` wide: a "
@@ -1102,7 +1105,8 @@ def _check_readable_window(slo: SloDefinition) -> None:
     "chart's resolution that keeps them to 60, or on a step that isn't one of those a wider one where a "
     "breakdown couldn't read the cells finer bars need. `anchored` is `epoch` when that width divides "
     "the chart's step, one bar a cell, and `from` otherwise (a drag of more than 60 buckets, or such a "
-    "step), whose bars start at the selection's start, the last one shorter; on such a step a bar can "
+    "step), whose bars start at the first selected bucket's start, the last one shorter; on such a step a "
+    "bar can "
     "cut through the chart's buckets. `group_by` says how the bad requests are grouped: `operation` for a whole "
     "service's availability SLO (`operations`: the top 50 by bad, the rest in `others`, adding up to "
     "the figures; an operation the SLO doesn't count is 0), `duration` for a latency SLO (`durations`: "
@@ -1129,7 +1133,10 @@ def _check_readable_window(slo: SloDefinition) -> None:
 )
 async def get_slo_breakdown(
     slo_id: str,
-    from_: str = Query(..., alias="from", description="The first selected bucket's start, as the chart gave it"),
+    from_: str = Query(
+        ..., alias="from",
+        description="The first selected bucket's start, or the chart's from for its first bucket, as the chart gave it",
+    ),
     to: str = Query(..., description="The last selected bucket's end: its start + step, never past the chart's to"),
     step: int = Query(..., description="The chart's step_seconds"),
     resolution: int = Query(..., description="The chart's resolution_seconds: 60 or 3600"),
@@ -1139,7 +1146,7 @@ async def get_slo_breakdown(
     slo = await storage.get_slo(slo_id)
     if slo is None:
         return await _missing(slo_id)
-    pin = parse_pin(from_, to, step, resolution, as_of, now=now)
+    pin = parse_pin(from_, to, step, resolution, as_of, now=now, from_inside=True)
     breakdown = await slo_breakdown(get_tenant_id(), slo, pin, now=now)
     return {
         "data": breakdown.model_dump(by_alias=True),
@@ -1186,7 +1193,10 @@ async def get_slo_breakdown(
 )
 async def get_slo_bad_requests(
     slo_id: str,
-    from_: str = Query(..., alias="from", description="The first selected bucket's start, as the chart gave it"),
+    from_: str = Query(
+        ..., alias="from",
+        description="The first selected bucket's start, or the chart's from for its first bucket, as the chart gave it",
+    ),
     to: str = Query(..., description="The last selected bucket's end: its start + step, never past the chart's to"),
     step: int = Query(..., description="The chart's step_seconds"),
     resolution: int = Query(..., description="The chart's resolution_seconds: 60 or 3600"),
@@ -1203,7 +1213,7 @@ async def get_slo_bad_requests(
     slo = await storage.get_slo(slo_id)
     if slo is None:
         return await _missing(slo_id)
-    pin = parse_pin(from_, to, step, resolution, as_of, now=now)
+    pin = parse_pin(from_, to, step, resolution, as_of, now=now, from_inside=True)
     page = await slo_bad_requests(
         get_tenant_id(), slo, pin, now=now, order=order, limit=limit, operation=operation or None,
         by_status=group == "status",
@@ -1282,8 +1292,8 @@ def _check_period(period: str | None) -> None:
     "90d; 30d by default) or a range (from/to or window, at most 90 days; `to` alone gives the 7 "
     "days before it; a bad range is a 422, and asking for both a period and a range too). Slices are "
     "hourly, or the series' step for a range under 7 days, merged while the status holds. "
-    "`period_start` and `period_end` are what was counted, rounded out as /series rounds `from` "
-    "and `to`: a range starting over 7 days ago counts whole hours at both ends, never past now. "
+    "`period_start` and `period_end` are what was counted, rounded out: "
+    "a range starting over 7 days ago counts whole hours at both ends, never past now. "
     "A merged segment's `avg_sli` is good requests over all its requests, for both kinds. Time without requests is in no segment "
     "and counts as no data. `covered_from` is set when the store holds only part of the range: "
     "time before it is in no segment either and counts as `summary.not_held_pct`, not as no data. "

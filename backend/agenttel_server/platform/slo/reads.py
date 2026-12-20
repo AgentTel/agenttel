@@ -89,13 +89,17 @@ def slo_window(slo: SloDefinition) -> timedelta | None:
     return timedelta(days=slo.window_days) if 0 < slo.window_days <= MAX_WINDOW_DAYS else None
 
 
-def counted_range(series: SliSeries | None, start: datetime, end: datetime, now: datetime) -> tuple[datetime, datetime]:
-    """The range a series read over [start, end) counted: from its first bucket's start, to
-    the end rounded up to the store's resolution (spans count by their floored time), and
+def counted_range(
+    series: SliSeries | None, start: datetime, end: datetime, now: datetime, *, from_range_start: bool = False,
+) -> tuple[datetime, datetime]:
+    """The range a series read over [start, end) counted: from its first bucket's start, or with
+    ``from_range_start`` (as it was read) from ``start`` floored to the store's resolution, to
+    the end rounded up to that resolution (spans count by their floored time), and
     never past now. A range starting over 7 days ago counts whole hours at both ends."""
     if series is None or not series.buckets:
         return start, end
-    return series.buckets[0].start, min(ceil_to(end, series.resolution), max(end, now))
+    counted_from = floor_to(start, series.resolution) if from_range_start else series.buckets[0].start
+    return counted_from, min(ceil_to(end, series.resolution), max(end, now))
 
 
 async def covered_from(start: datetime, now: datetime) -> datetime | None:
@@ -144,34 +148,39 @@ def _chunks(keys: Sequence[OperationKey]) -> Iterable[list[OperationKey]]:
 
 async def _series(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, now: datetime, with_latency: bool = False, with_p99: bool = True,
+    *, now: datetime, with_latency: bool = False, with_p99: bool = True, from_range_start: bool = False,
 ) -> dict[OperationKey, SliSeries]:
     result: dict[OperationKey, SliSeries] = {}
     for chunk in _chunks(keys):
         result.update(await _series_splitting(
             tenant_id, chunk, start, end, step, now=now, with_latency=with_latency, with_p99=with_p99,
+            from_range_start=from_range_start,
         ))
     return result
 
 
 async def _series_splitting(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, now: datetime, with_latency: bool = False, with_p99: bool = True,
+    *, now: datetime, with_latency: bool = False, with_p99: bool = True, from_range_start: bool = False,
 ) -> dict[OperationKey, SliSeries]:
     """One read; a batch over the store's limit on rows is halved and read again, so only a key
     that costs too much alone raises ``TelemetryQueryLimitError``."""
     try:
         return await telemetry_store.sli_series(
-            tenant_id, keys, start, end, step, with_latency=with_latency, with_p99=with_p99, now=now,
+            tenant_id, keys, start, end, step, with_latency=with_latency, with_p99=with_p99,
+            from_range_start=from_range_start, now=now,
         )
     except TelemetryQueryLimitError:
         if len(keys) < 2:
             raise
     middle = len(keys) // 2
-    return {
-        **await _series_splitting(tenant_id, keys[:middle], start, end, step, now=now, with_latency=with_latency, with_p99=with_p99),
-        **await _series_splitting(tenant_id, keys[middle:], start, end, step, now=now, with_latency=with_latency, with_p99=with_p99),
-    }
+    found: dict[OperationKey, SliSeries] = {}
+    for half in (keys[:middle], keys[middle:]):
+        found.update(await _series_splitting(
+            tenant_id, half, start, end, step, now=now, with_latency=with_latency, with_p99=with_p99,
+            from_range_start=from_range_start,
+        ))
+    return found
 
 
 async def sli_window(
@@ -208,18 +217,26 @@ async def last_buckets(
 
 async def slo_series(
     tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
-    *, now: datetime, with_p99: bool = True,
+    *, now: datetime, with_p99: bool = True, from_range_start: bool = False,
 ) -> dict[str, SliSeries]:
     """Every SLO's SLI series over [start, end) in buckets of ``step`` (the store rounds the
     step up to its resolution and aligns the buckets to it), batched into as few calls as
     the store allows. Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
 
     What a histogram costs, it costs on every store: only SLOs that count from one read one.
-    ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone."""
+    ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone.
+    ``from_range_start``: the first bucket counts only from ``start`` (floored to the resolution), so the
+    series adds up to ``sli_window`` over the same range; otherwise from its own start."""
     latency = [slo for slo in slos if needs_latency([slo])]
     others = [slo for slo in slos if not needs_latency([slo])]
-    plain = await _series(tenant_id, [slo_key(slo) for slo in others], start, end, step, now=now, with_p99=with_p99)
-    counted = await _series(tenant_id, [slo_key(slo) for slo in latency], start, end, step, now=now, with_latency=True)
+    plain = await _series(
+        tenant_id, [slo_key(slo) for slo in others], start, end, step, now=now, with_p99=with_p99,
+        from_range_start=from_range_start,
+    )
+    counted = await _series(
+        tenant_id, [slo_key(slo) for slo in latency], start, end, step, now=now, with_latency=True,
+        from_range_start=from_range_start,
+    )
     return {
         **{slo.id: found for slo in others if (found := plain.get(slo_key(slo))) is not None},
         **{slo.id: found for slo in latency if (found := counted.get(slo_key(slo))) is not None},

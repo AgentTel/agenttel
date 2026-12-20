@@ -899,6 +899,51 @@ async def test_a_pinned_read_reproduces_the_charts_buckets(store, store_clock, l
             assert chart.resolution == HOUR
 
 
+@pytest.mark.parametrize("days, step", [
+    (1, 15 * MINUTE), (7, HOUR), (30, 6 * HOUR), (90, timedelta(days=1)),
+], ids=["24-hour chart", "7-day chart", "30-day chart", "90-day chart"])
+async def test_a_series_counted_from_its_ranges_start_adds_up_to_the_window(store, store_clock, days, step):
+    """Read at 13:38, each chart's range starts inside its first bucket. Asked to count from there
+    (from_range_start), the first bucket keeps its start and leaves out what came before the range, to the
+    resolution, and the series adds up to sli_window over the same range; so does a breakdown of it. Not
+    asked, the first bucket is a whole one, as ever."""
+    now = floor_to(datetime.now(timezone.utc), timedelta(days=1)) - 10 * HOUR - 22 * MINUTE + timedelta(seconds=30)
+    store_clock.run_from(now + LATE)
+    tenant, start, resolution = _tenant(), now - timedelta(days=days), MINUTE if days <= 7 else HOUR
+    first, counted = floor_to(start, step), floor_to(start, resolution)
+    assert first < counted
+    await store.write_spans(tenant, [
+        _span("svc", "op", first + timedelta(seconds=1), error=True, weight=100.0, kind="SERVER"),
+        _span("svc", "op", counted - timedelta(seconds=1), 20.0, weight=1000.0, kind="SERVER"),
+        _span("svc", "op", counted + timedelta(seconds=1), 500.0, error=True, weight=3.0, kind="SERVER"),
+        _span("svc", "refund", counted + timedelta(seconds=2), 40.0, weight=5.0, kind="SERVER"),
+        _span("svc", "op", now - timedelta(days=days) / 2, 60.0, weight=7.0, kind="SERVER"),
+        _span("svc", "op", now - MINUTE, 900.0, error=True, weight=11.0, kind="SERVER"),
+    ])
+
+    for key, refunds in ((OperationKey("svc", "op"), 0.0), (OperationKey("svc", None), 5.0)):
+        window = (await store.sli_window(tenant, [key], start, now, with_latency=True, now=now))[key]
+        whole = (await store.sli_series(tenant, [key], start, now, step, with_latency=True, now=now))[key]
+        series = (await store.sli_series(
+            tenant, [key], start, now, step, with_latency=True, from_range_start=True, now=now,
+        ))[key]
+        split = await store.sli_breakdown(
+            tenant, key, start, now, step, resolution=resolution, rank=SliRank(by="errors"), from_range_start=True, now=now,
+        )
+
+        assert window.start == counted
+        assert (window.total, window.errors) == (21.0 + refunds, 14.0)
+        assert _added_up(series.buckets) == _added_up([window]), key
+        assert (series.step, series.resolution) == (whole.step, whole.resolution) == (step, resolution)
+        assert [b.start for b in series.buckets] == [b.start for b in whole.buckets]
+        assert series.buckets[0].start == first
+        assert (series.buckets[0].total, series.buckets[0].errors) == (3.0 + refunds, 3.0)
+        assert (whole.buckets[0].total, whole.buckets[0].errors) == (1103.0 + refunds, 103.0)
+        assert [_counted(b) for b in series.buckets[1:]] == [_counted(b) for b in whole.buckets[1:]]
+        assert [_counted(b) for b in split.series.buckets] == [_counted(b) for b in series.buckets], key
+        assert _added_up([b for row in split.operations for b in row.buckets]) == _added_up(series.buckets), key
+
+
 @pytest.mark.parametrize("bad", ["availability", "latency"])
 async def test_a_list_over_an_hourly_bar_the_horizon_cuts_through_weighs_what_the_bar_counted(store, store_clock, bad):
     """The 30-day chart's 6-hour bucket the 7-day horizon cuts through, on a store keeping 7 days. Its bar counts

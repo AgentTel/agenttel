@@ -41,7 +41,8 @@ export interface SloDrillBar extends SloDrillFigures {
 /**
  * The selection a step finer: at most 60 bars that add up to the figures. `anchored: "epoch"` when the bars' width
  * divides the chart's step, one bar a cell; `"from"` otherwise (a drag of more than 60 buckets, or a step that isn't
- * one of the widths), the bars starting at the selection's start, its last bar shorter.
+ * one of the widths), the bars starting where the selection's first bucket does, the last one shorter. An SLO chart's
+ * first bucket counts from inside itself, so the first bar can be shorter too.
  */
 export interface SloDrillByTime {
   /** Only ever 60, 300, 900, 3600, 21600 or 86400, or a whole number of days. */

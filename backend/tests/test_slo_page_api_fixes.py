@@ -750,17 +750,21 @@ async def test_a_range_to_now_never_reports_a_time_past_now(client, memory_telem
     after = _now()
 
     assert before <= datetime.fromisoformat(data["to"]) <= after
-    assert datetime.fromisoformat(data["from"]) == datetime.fromisoformat(data["buckets"][0]["start"])
+    # Whole hours, from the one the range starts in: the first 6-hour bucket can start before it.
+    counted_from = datetime.fromisoformat(data["from"])
+    assert floor_to(before - timedelta(days=30), HOUR) <= counted_from <= floor_to(after - timedelta(days=30), HOUR)
+    assert datetime.fromisoformat(data["buckets"][0]["start"]) == floor_to(counted_from, 6 * HOUR)
 
 
-async def test_a_recent_range_counts_from_its_first_bucket(client, memory_telemetry_store):
+async def test_a_recent_range_counts_from_the_minute_it_starts_in(client, memory_telemetry_store):
     slo = await _slo()
     hour = floor_to(_now(), HOUR)
     frm, to = hour - timedelta(hours=6, seconds=30), hour - timedelta(seconds=30)
 
     data = (await client.get(f"/api/slos/{slo.id}/series", params={"from": frm.isoformat(), "to": to.isoformat()})).json()["data"]
 
-    assert datetime.fromisoformat(data["from"]) == datetime.fromisoformat(data["buckets"][0]["start"]) <= frm
+    assert datetime.fromisoformat(data["from"]) == floor_to(frm, timedelta(minutes=1))
+    assert datetime.fromisoformat(data["buckets"][0]["start"]) == floor_to(frm, timedelta(minutes=5))
     assert datetime.fromisoformat(data["to"]) == hour  # up to the whole minute it was read to
 
 

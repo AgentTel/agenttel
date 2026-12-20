@@ -592,6 +592,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        from_range_start: bool = False,
         lookup: bool = False,  # the reader profile's time limit holds every read already, sli_breakdown's too
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
@@ -599,6 +600,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         now = present(now)
         plan = plan_series(
             start, end, step, now=now, minute_horizon=self._sli_minute_horizon(), resolution=resolution,
+            from_range_start=from_range_start,
         )
         if not keys:
             return {}
@@ -623,7 +625,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while their partition is still on disk: the
         # retention run drops sli_minute a whole day and sli_hour a whole month at a time.
-        held = _held(plan.start, self._sli_held_from(plan.resolution, now), plan.end)
+        held = _held(plan.counts_from, self._sli_held_from(plan.resolution, now), plan.end)
         counts_only = not (with_p50 or with_latency or with_p99)
         rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
             "tenant_id": tenant_id,
@@ -653,13 +655,17 @@ class ClickHouseTelemetryStore(TelemetryStore):
         rank: SliRank,
         max_operations: int = MAX_BREAKDOWN_OPERATIONS,
         all_spans: bool = False,
+        from_range_start: bool = False,
         now: datetime,
     ) -> SliBreakdown:
         now = present(now)
-        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        plan = plan_breakdown(
+            start, end, step, now=now, resolution=resolution, max_operations=max_operations,
+            from_range_start=from_range_start,
+        )
         # The rule first: the query ranks and counts by it. Held as _series holds a series.
         rule = ALL_SPANS if all_spans else await self._entry_rule(tenant_id, [key], now)
-        held = _held(plan.start, self._sli_held_from(plan.resolution, now), plan.end)
+        held = _held(plan.counts_from, self._sli_held_from(plan.resolution, now), plan.end)
         params: dict[str, Any] = {
             "tenant_id": tenant_id,
             "service": key.service_name,

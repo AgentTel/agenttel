@@ -171,13 +171,14 @@ class MemoryTelemetryStore(TelemetryStore):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        from_range_start: bool = False,
         lookup: bool = False,  # no lookup limit: nothing here outlives its caller
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
         now = self._present(now)
-        plan = plan_series(start, end, step, now=now, resolution=resolution)
+        plan = plan_series(start, end, step, now=now, resolution=resolution, from_range_start=from_range_start)
         return self._series(
             tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
             all_spans=all_spans,
@@ -235,11 +236,15 @@ class MemoryTelemetryStore(TelemetryStore):
         rank: SliRank,
         max_operations: int = MAX_BREAKDOWN_OPERATIONS,
         all_spans: bool = False,
+        from_range_start: bool = False,
         now: datetime,
     ) -> SliBreakdown:
         self._check()
         now = self._present(now)
-        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        plan = plan_breakdown(
+            start, end, step, now=now, resolution=resolution, max_operations=max_operations,
+            from_range_start=from_range_start,
+        )
         return assemble_breakdown(
             plan, key, self._cells(tenant_id, {key.service_name}, plan, with_histograms=True),
             rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, [key], now),
