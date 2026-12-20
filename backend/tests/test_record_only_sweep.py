@@ -757,6 +757,38 @@ async def test_every_write_tool_its_policy_denies_fails_and_changes_nothing(spie
     assert (entry.action_type, entry.status, entry.outcome_detail) == (action_type, "denied", "Denied by policy")
 
 
+def _rate_limit_full(agent_id: str, monkeypatch) -> None:
+    """The policy engine singleton's sliding-window limit is full for ``agent_id``; put back after the test."""
+    from agenttel_server.platform.policy import policy_engine
+
+    monkeypatch.setattr(policy_engine, "_sliding_rate_limiter", policy_engine._sliding_rate_limiter)
+    policy_engine.set_rate_limit(1, 3600)
+    policy_engine._sliding_rate_limiter.record(agent_id)
+
+
+@pytest.mark.parametrize(("agent_id", "action_type"), _cases(only_recorded=True) + _cases(only_recorded=False))
+async def test_an_agents_rate_limited_action_is_denied_like_a_denied_one(spies, monkeypatch, agent_id, action_type):
+    """Each core agent's act() treats a rate-limited action as a denied one: nothing runs, nobody is asked, nothing
+    goes out, the action comes back denied, and it leaves one row, denied."""
+    make, table = AGENTS[agent_id]
+    agent = make()
+    agent.config = AgentConfig(policy="auto-approve")
+    _spy_execute(agent, spies, monkeypatch)
+    action = AgentAction(id=f"a-{action_type}", agent_id=agent_id, action_type=action_type,
+                         description=f"Sweep {action_type}", params=table[action_type], tenant_id=get_tenant_id())
+    frozen = await _frozen_for(agent_id, action_type) if action_type == "override_deployment_freeze" else []
+    _rate_limit_full(agent_id, monkeypatch)
+
+    result = await agent.act(action)
+
+    assert result.status == "denied"
+    _nothing_went_out(spies)
+    assert await approval_workflow.list_all() == []
+    assert await storage.list_active_deploy_freezes() == frozen
+    entries = await audit_logger.list_entries(agent_id=agent_id)
+    assert [(e.action_type, e.status, e.outcome_detail) for e in entries] == [(action_type, "denied", "Denied by policy")]
+
+
 # ---------------------------------------------------------------------------
 # Controls: under a policy that acts, the same actions are seen by the same spies
 # ---------------------------------------------------------------------------

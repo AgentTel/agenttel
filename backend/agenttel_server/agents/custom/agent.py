@@ -452,7 +452,8 @@ class CustomAgent(BaseAgent):
         if decision == PolicyDecision.RECORD_ONLY:
             return await self.record_only(action)
 
-        if decision == PolicyDecision.DENY:
+        # A rate-limited action is refused as a denied one is: nothing runs and nobody is asked
+        if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
             action.status = "denied"
             action.result = "Action denied by policy"
             await audit_logger.log_action(
