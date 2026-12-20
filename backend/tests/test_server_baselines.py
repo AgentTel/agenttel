@@ -114,6 +114,32 @@ async def test_baselines_are_written_once_an_hour(monkeypatch):
     assert sum(mine in c for c in calls) == 2
 
 
+async def test_baselines_missed_while_redis_was_down_are_written_once_it_answers(monkeypatch):
+    """A process that ingests nothing knows no operations then, and would wait an hour to try again."""
+    aggregator = SketchAggregator()
+    calls: list[set] = []
+
+    async def spy(tuples):
+        calls.append(set(tuples))
+
+    elsewhere = (get_tenant_id(), "svc-d", "op-d")
+    found = {elsewhere: agg_module._Recent()}
+    answers = iter([ConnectionError("redis went away"), ConnectionError("redis went away"), found, found])
+
+    async def read_redis(oldest):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer)
+
+    monkeypatch.setattr(aggregator, "_write_all_baselines", spy)
+    monkeypatch.setattr(aggregator, "_read_redis", read_redis)
+    monkeypatch.setattr(agg_module.redis_client, "_client", object())
+    for _ in range(4):
+        await aggregator._aggregate_once()
+    assert [elsewhere in c for c in calls] == [False, True]
+
+
 async def test_a_store_outage_skips_baselines_but_not_the_live_values(monkeypatch):
     tenant = get_tenant_id()
     await storage.record_metrics("svc-out", "op-out", {"computed_baseline_error_rate": 0.03})

@@ -296,7 +296,7 @@ export const api = {
   // Services: the summary covers the range (default the last hour)
   listServices: (range?: TimeRangeParams) => request<ServiceInfo[]>(`/services${rangeQuery(range)}`),
   getService: (name: string, range?: TimeRangeParams) =>
-    request<ServiceDetail>(`/services/${name}${rangeQuery(range)}`),
+    request<ServiceDetail>(`/services/${encodeURIComponent(name)}${rangeQuery(range)}`),
   getServiceStatusHistory: (name: string, range: SummaryRange & { slices?: number } = {}) => {
     const sp = new URLSearchParams()
     for (const [key, value] of Object.entries(range)) if (value !== undefined) sp.set(key, String(value))
@@ -507,11 +507,11 @@ export const api = {
 
   // Metrics
   getTimeseries: (service: string, operation: string, metric: string, start: string, end: string, resolution?: string) =>
-    request<TimeseriesPoint[]>(`/metrics/${service}/timeseries?metric=${metric}&operation=${encodeURIComponent(operation)}&start=${start}&end=${end}${resolution ? `&resolution=${resolution}` : ''}`),
+    request<TimeseriesPoint[]>(`/metrics/${encodeURIComponent(service)}/timeseries?metric=${metric}&operation=${encodeURIComponent(operation)}&start=${start}&end=${end}${resolution ? `&resolution=${resolution}` : ''}`),
   /** The same read, with the plan its points were read with (`meta`): for a chart, its as_of, the now it planned against. */
   getChartTimeseries: async (service: string, operation: string, metric: string, start: string, end: string, resolution?: string) => {
     const { data, meta } = await requestEnvelope<TimeseriesPoint[], TimeseriesMeta>(
-      `/metrics/${service}/timeseries?metric=${metric}&operation=${encodeURIComponent(operation)}&start=${start}&end=${end}${resolution ? `&resolution=${resolution}` : ''}`,
+      `/metrics/${encodeURIComponent(service)}/timeseries?metric=${metric}&operation=${encodeURIComponent(operation)}&start=${start}&end=${end}${resolution ? `&resolution=${resolution}` : ''}`,
     )
     return { points: data, meta: meta ?? null }
   },

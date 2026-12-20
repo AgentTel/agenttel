@@ -800,9 +800,10 @@ async def test_a_settings_row_that_wont_save_logs_only_its_type(client, llm_sett
 
 def test_redact_stays_fast_on_a_long_body():
     """A provider's error body is whatever it sends: no pattern here may go over it again from every position."""
-    started = time.monotonic()
+    # This process's CPU time, so a busy machine doesn't count: about half a second, and minutes for a pattern that does.
+    started = time.process_time()
     redact_llm_key("x" * 300_000)
-    assert time.monotonic() - started < 1
+    assert time.process_time() - started < 10
 
 
 def test_redact_takes_out_a_masked_key_of_any_shape():

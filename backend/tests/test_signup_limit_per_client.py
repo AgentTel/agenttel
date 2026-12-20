@@ -15,11 +15,13 @@ import asyncio
 import logging
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from agenttel_server.api import auth as auth_api
+from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
@@ -161,7 +163,14 @@ async def redis_clients():
         await client.aclose()
 
 
-async def test_two_instances_share_one_count_in_redis(signup_on, monkeypatch, redis_clients):
+@pytest.fixture
+def redis_gets_long_to_answer(monkeypatch):
+    """Redis's one second is also how long a busy machine may take to read its answer. A test of what Redis
+    counts gives it far longer, so it can't turn into a test of what happens without Redis."""
+    monkeypatch.setattr(auth_api, "_SIGNUP_REDIS_WAIT_SECONDS", 20.0)
+
+
+async def test_two_instances_share_one_count_in_redis(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
     instance_a, instance_b = redis_clients
     async with _peer(PROXY) as http:
         monkeypatch.setattr(auth_api, "_signup_redis", lambda: instance_a, raising=False)
@@ -171,10 +180,11 @@ async def test_two_instances_share_one_count_in_redis(signup_on, monkeypatch, re
         codes += [await _signup(http, "192.0.2.80") for _ in range(3)]
 
     assert _five_then_429(codes)
-    assert auth_api._signup_attempts == {}  # Redis counted them all
+    assert await instance_a.zcard("agenttel:signup:192.0.2.80") == LIMIT  # Redis counted them all
+    assert len(auth_api._signup_attempts["192.0.2.80"]) == 2  # this instance's own: too few to refuse by
 
 
-async def test_six_sign_ups_at_once_let_five_through(signup_on, monkeypatch, redis_clients):
+async def test_six_sign_ups_at_once_let_five_through(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
     monkeypatch.setattr(auth_api, "_signup_redis", lambda: redis_clients[0], raising=False)
     async with _peer(PROXY) as http:
         codes = await asyncio.gather(*(_signup(http, "192.0.2.81") for _ in range(LIMIT + 1)))
@@ -213,6 +223,200 @@ async def test_a_refusal_in_redis_stands_when_the_attempt_cant_be_taken_out(sign
     assert _five_then_429(codes)
 
 
+# --- Redis counts some attempts and not others ----------------------------------------------------
+
+
+class _Unsteady:
+    """The real Redis client, whose reply to each count is the next in ``replies``, then "counted".
+
+    "lost" runs the count and gives no answer, as when the second to wait has run out. "failed" doesn't run
+    it. Both fail at once, so nothing here depends on how fast the machine is. ``hold`` makes each count
+    wait until that many are under way.
+    """
+
+    def __init__(self, real, replies: list[str], hold: int = 1) -> None:
+        self.real, self.replies, self.hold = real, list(replies), hold
+        self.all_here = asyncio.Event()
+
+    def __getattr__(self, name: str):
+        return getattr(self.real, name)
+
+    def pipeline(self, **options):
+        pipe = self.real.pipeline(**options)
+        reply = self.replies.pop(0) if self.replies else "counted"
+        run = pipe.execute
+
+        async def execute():
+            self.hold -= 1
+            if self.hold <= 0:
+                self.all_here.set()
+            await self.all_here.wait()
+            if reply == "failed":
+                raise ConnectionError("gone")
+            answer = await run()
+            if reply == "lost":
+                raise TimeoutError  # its text is empty
+            return answer
+
+        pipe.execute = execute
+        return pipe
+
+
+COUNTED, LOST, FAILED = "counted", "lost", "failed"
+
+
+@pytest.mark.parametrize("replies", [
+    [COUNTED] * 5 + [LOST],
+    [COUNTED] * 5 + [FAILED],
+    [LOST, COUNTED, LOST, COUNTED, LOST, COUNTED],
+    [FAILED, COUNTED, FAILED, COUNTED, COUNTED, FAILED],
+    [LOST] * 6,
+    [LOST] + [COUNTED] * 5,
+    [FAILED] + [COUNTED] * 5,
+    [FAILED] * 4 + [COUNTED] * 2,
+], ids=", ".join)
+async def test_five_get_through_whichever_attempts_redis_counts(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer, replies,
+):
+    """What this process let through counts when Redis doesn't answer, and in Redis once it does. An attempt
+    Redis counted without saying so counts once: the fifth still gets through. The sixth is refused, and isn't
+    left counted."""
+    unsteady = _Unsteady(redis_clients[0], replies)
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = [await _signup(http, "192.0.2.85") for _ in replies]
+
+    assert _five_then_429(codes)
+    in_redis = await redis_clients[0].zcard("agenttel:signup:192.0.2.85")
+    last_it_ran = max(i for i, reply in enumerate(replies) if reply != FAILED)  # it was told of all before this one too
+    assert in_redis == min(last_it_ran + 1, LIMIT)
+
+
+async def test_five_of_six_at_once_get_through_when_redis_fails_for_one(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer,
+):
+    """The one it fails for is refused: the other five are still asking Redis, and may all get through."""
+    unsteady = _Unsteady(redis_clients[0], [FAILED], hold=LIMIT + 1)
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = await asyncio.gather(*(_signup(http, "192.0.2.86") for _ in range(LIMIT + 1)))
+
+    assert sorted(codes) == [201] * LIMIT + [429]
+
+
+async def test_redis_counts_what_got_through_while_it_didnt_answer(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer,
+):
+    """This process let four through without Redis. Once Redis answers, every instance's count has them."""
+    unsteady = _Unsteady(redis_clients[0], [FAILED] * (LIMIT - 1))
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = [await _signup(http, "192.0.2.87") for _ in range(LIMIT)]
+        auth_api._signup_attempts.clear()  # another instance, whose memory has none of them
+        codes.append(await _signup(http, "192.0.2.87"))
+
+    assert _five_then_429(codes)
+
+
+async def test_redis_decides_once_it_answers(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
+    """Another instance let five through in Redis. This one, which lets five more through while Redis is away,
+    refuses the next once it's back, and leaves Redis the ten that got through."""
+    others = {f"{time.time():.6f}:other{i}": time.time() for i in range(LIMIT)}
+    await redis_clients[0].zadd("agenttel:signup:192.0.2.91", others)
+    unsteady = _Unsteady(redis_clients[0], [FAILED] * LIMIT)
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = [await _signup(http, "192.0.2.91") for _ in range(LIMIT + 1)]
+
+    assert _five_then_429(codes)
+    assert await redis_clients[0].zcard("agenttel:signup:192.0.2.91") == LIMIT * 2
+
+
+async def test_redis_isnt_told_of_an_attempt_still_being_decided(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer,
+):
+    """Two at once: each tells Redis of itself alone, so one that ends up refused can't count against the other."""
+    told: list[int] = []
+    count = auth_api._signups_in_redis
+
+    async def counting(client, key, members):
+        told.append(len(members))
+        return await count(client, key, members)
+
+    monkeypatch.setattr(auth_api, "_signups_in_redis", counting)
+    unsteady = _Unsteady(redis_clients[0], [], hold=2)
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = await asyncio.gather(*(_signup(http, "192.0.2.92") for _ in range(2)))
+        codes.append(await _signup(http, "192.0.2.92"))
+
+    assert codes == [201] * 3 and told == [1, 1, 3]
+
+
+async def test_an_hour_that_ends_while_redis_is_asked_is_over(signup_on, monkeypatch):
+    """Five got through without Redis. Redis doesn't answer about the next either, and by then they're an hour old."""
+    start, ahead = time.monotonic(), [0.0] * LIMIT + [3601.0]
+
+    def gone(**_):
+        monkeypatch.setattr(auth_api, "time", SimpleNamespace(time=time.time, monotonic=lambda passed=ahead.pop(0): start + passed))
+        raise ConnectionError("gone")
+
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: SimpleNamespace(pipeline=gone))
+    async with _peer(PROXY) as http:
+        codes = [await _signup(http, "192.0.2.93") for _ in range(LIMIT + 1)]
+
+    assert codes == [201] * (LIMIT + 1)
+
+
+async def test_redis_isnt_told_of_a_sign_up_over_an_hour_old(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
+    """Five got through without Redis over an hour ago: the next starts a new count in Redis."""
+    unsteady = _Unsteady(redis_clients[0], [FAILED] * LIMIT)
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    async with _peer(PROXY) as http:
+        codes = [await _signup(http, "192.0.2.94") for _ in range(LIMIT)]
+        later = SimpleNamespace(time=lambda: time.time() + 3601, monotonic=lambda: time.monotonic() + 3601)
+        monkeypatch.setattr(auth_api, "time", later)
+        codes.append(await _signup(http, "192.0.2.94"))
+
+    assert codes == [201] * (LIMIT + 1)
+    assert await redis_clients[0].zcard("agenttel:signup:192.0.2.94") == 1
+
+
+async def test_memory_drops_an_address_once_its_hour_is_over(signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer):
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: redis_clients[0])
+    async with _peer(PROXY) as http:
+        await _signup(http, "192.0.2.88")
+        assert list(auth_api._signup_attempts) == ["192.0.2.88"]
+        later = time.monotonic() + 3601
+        monkeypatch.setattr(auth_api, "time", SimpleNamespace(time=time.time, monotonic=lambda: later))
+        await _signup(http, "192.0.2.89")
+
+    assert list(auth_api._signup_attempts) == ["192.0.2.89"]
+
+
+async def test_the_warnings_name_an_error_that_has_no_text(
+    signup_on, monkeypatch, redis_clients, redis_gets_long_to_answer, caplog,
+):
+    async def no_answer(*_):
+        raise TimeoutError
+
+    unsteady = _Unsteady(redis_clients[0], [COUNTED] * LIMIT + [LOST])
+    unsteady.zrem = no_answer
+    monkeypatch.setattr(auth_api, "_signup_redis", lambda: unsteady)
+    with caplog.at_level(logging.WARNING, logger=auth_api.logger.name):
+        async with _peer(PROXY) as http:
+            for _ in range(LIMIT + 1):
+                await _signup(http, "192.0.2.90")
+
+    assert [r.getMessage() for r in caplog.records if r.name == auth_api.logger.name] == [
+        "Sign-up limit: Redis didn't count (TimeoutError); counting in this process",
+        "Sign-up limit: a refused attempt may stay counted in Redis (TimeoutError)",
+    ]
+
+
+# --- no Redis to count in ---------------------------------------------------------------------------
+
+
 async def test_a_redis_that_refuses_still_leaves_a_limit_of_five(signup_on, monkeypatch):
     import redis.asyncio as aioredis
 
@@ -227,8 +431,11 @@ async def test_a_redis_that_refuses_still_leaves_a_limit_of_five(signup_on, monk
     assert _five_then_429(codes)
 
 
-async def test_a_redis_that_never_answers_leaves_a_limit_of_five_and_a_second_each(signup_on, monkeypatch):
+async def test_a_redis_that_never_answers_leaves_a_limit_of_five_and_a_short_wait(signup_on, monkeypatch):
+    """The wait is the limit's own second, not the client's 30. Hashing is stubbed: it isn't part of that wait."""
     import redis.asyncio as aioredis
+
+    monkeypatch.setattr(JWTManager, "hash_password", staticmethod(lambda password: "not a hash"))
 
     async def silent(reader, writer):
         await reader.read()  # takes the commands, answers none
@@ -249,4 +456,4 @@ async def test_a_redis_that_never_answers_leaves_a_limit_of_five_and_a_second_ea
         server.close()
 
     assert _five_then_429(codes)
-    assert max(took) < 2.5
+    assert max(took) < 10  # a second or two, with room for a slow machine

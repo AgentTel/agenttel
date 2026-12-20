@@ -1,7 +1,7 @@
 """One answer for odd input anywhere in the app, so no route has to think of it.
 
     half a surrogate pair in a JSON body ──▶ 422 invalid_input, before a route can keep it or repeat it
-    a JSON body over MAX_BODY_BYTES ───────▶ 413, without reading the rest
+    a JSON body over MAX_BODY_BYTES ───────▶ 413, without reading the rest (MAX_ACCOUNT_BODY_BYTES where accounts are)
     a value Postgres can't encode or read ─▶ 422 invalid_input, without the raw message
     NUL in a path ─────────────────────────▶ 404: Postgres text can't hold it, so nothing can have that name
     NUL in a query ────────────────────────▶ 422 invalid_input
@@ -73,6 +73,9 @@ _CASTS = (
 _METHODS_WITH_A_BODY = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # Nothing but ingest takes more, and it doesn't come through here: nginx allows it this much.
 MAX_BODY_BYTES = 1024 * 1024  # what nginx lets through to /api/ too. Each request holds its body until this check is done, with no credentials asked
+# A name, an email and a password, many times over: each is held while it waits for its password to be hashed or checked.
+MAX_ACCOUNT_BODY_BYTES = 16 * 1024
+_ACCOUNT_PATH_PREFIXES = ("/api/auth/", "/api/team/")
 _CHECKED_ON_THE_LOOP_BYTES = 64 * 1024  # a longer body is read escape by escape on a thread, so it can't hold every other request
 _SURROGATE = re.compile("[\\ud800-\\udfff]")  # undecoded bytes can hold one: json reads them with surrogatepass
 _MAYBE_SURROGATE_ESCAPE = re.compile(r"\\u[dD]")
@@ -186,12 +189,16 @@ def _reads_as_json(scope: Scope) -> bool:
     return media_type.startswith(b"application/") and (media_type.endswith(b"/json") or media_type.endswith(b"+json"))
 
 
+def _most_bytes(scope: Scope) -> int:
+    return MAX_ACCOUNT_BODY_BYTES if scope["path"].startswith(_ACCOUNT_PATH_PREFIXES) else MAX_BODY_BYTES
+
+
 def _declares_too_much(scope: Scope) -> bool:
     length = next((value for name, value in scope["headers"] if name == b"content-length"), b"")
-    return length.isdigit() and int(length) > MAX_BODY_BYTES
+    return length.isdigit() and int(length) > _most_bytes(scope)
 
 
-async def _whole_body(receive: Receive) -> list[Message] | None:
+async def _whole_body(receive: Receive, most: int) -> list[Message] | None:
     """The body as it came, or None once it is over the limit: the rest isn't read."""
     messages: list[Message] = []
     size = 0
@@ -199,7 +206,7 @@ async def _whole_body(receive: Receive) -> list[Message] | None:
         message = await receive()
         messages.append(message)
         size += len(message.get("body", b""))
-        if size > MAX_BODY_BYTES:
+        if size > most:
             return None
         if message["type"] != "http.request" or not message.get("more_body"):
             return messages
@@ -237,7 +244,7 @@ class RefuseOddRequest:
         if _declares_too_much(scope):
             await _too_large()(scope, receive, send)
             return
-        messages = await _whole_body(receive)
+        messages = await _whole_body(receive, _most_bytes(scope))
         if messages is None:
             await _too_large()(scope, receive, send)
             return

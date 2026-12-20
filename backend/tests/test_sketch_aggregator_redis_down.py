@@ -24,8 +24,16 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.redis_client import redis_client
 from agenttel_server.platform.telemetry import sketch_aggregator as aggregator_module
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
-from agenttel_server.platform.telemetry.sketch_aggregator import SketchAggregator
-from agenttel_server.platform.telemetry.sketches import current_minute_bucket, sketch_store
+from agenttel_server.platform.telemetry.sketch_aggregator import (
+    SketchAggregator,
+    _counter_key,
+    _redis_key,
+)
+from agenttel_server.platform.telemetry.sketches import (
+    SketchKey,
+    current_minute_bucket,
+    sketch_store,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -67,19 +75,19 @@ class DownRedis:
     async def set(self, key: str, value: str, ex: int | None = None):
         self._call("set")
 
-    async def hgetall(self, key: str):
-        self._call("hgetall")
-        return {}
-
     def pipeline(self, transaction: bool = True):
-        redis = self
+        redis, replies = self, []
 
         class Pipe:
-            def __getattr__(self, name):
-                return lambda *args, **kwargs: None
+            def execute_command(self, command: str, key: str, **options):
+                replies.append({} if command == "HGETALL" else None)
 
-            async def execute(self):
+            def __getattr__(self, name):
+                return lambda *args, **kwargs: replies.append(0)
+
+            async def execute(self, raise_on_error: bool = True):
                 redis._call("pipeline")
+                return replies
         return Pipe()
 
 
@@ -94,7 +102,8 @@ def redis_down(monkeypatch):
 
 def _fresh() -> SketchAggregator:
     aggregator = SketchAggregator()
-    aggregator._baselines_written_at = time.monotonic()  # baselines aren't what these tests are about
+    # Baselines aren't what these tests are about.
+    aggregator._baselines_written_at, aggregator._baselines_complete = time.monotonic(), True
     return aggregator
 
 
@@ -129,7 +138,7 @@ async def test_a_redis_that_doesnt_answer_costs_one_call_a_pass(redis_down, erro
 
     await _fresh()._aggregate_once()
 
-    assert down.calls == ["scan"]  # finding the operations; none of the three asked Redis again
+    assert down.calls == ["scan"]  # finding the keys; nothing asked Redis again
     for op in ("op-1", "op-2", "op-3"):  # written from this process's data
         metrics = await storage.get_metrics("svc-h", op)
         assert 39 <= metrics["computed_latency_p99_ms"] <= 41
@@ -137,34 +146,60 @@ async def test_a_redis_that_doesnt_answer_costs_one_call_a_pass(redis_down, erro
 
 
 async def test_a_stall_lasts_one_pass(redis_down):
-    # After a pass that stalled, a read outside a pass (as the tests' own calls) still asks Redis.
+    # After a pass that stalled, the next one asks Redis again.
     down = redis_down(RedisConnectionError("Connection closed by server."))
     aggregator = _fresh()
     await aggregator._aggregate_once()
     assert down.calls == ["scan"]
-    await aggregator._sum_recent_counts(get_tenant_id(), "svc-s", "op-s")
-    assert len(down.calls) > 1
+    await aggregator._aggregate_once()
+    assert down.calls == ["scan", "scan"]
 
 
-async def test_redis_failing_part_way_through_a_pass_leaves_operations_without_local_data_as_they_were(redis_down):
-    tenant = get_tenant_id()
-    stored = {
-        "computed_latency_p50_ms": 80.0, "computed_latency_p95_ms": 110.0, "computed_latency_p99_ms": 123.0,
-        "computed_error_rate": 0.02, "computed_span_count": 50.0, "computed_throughput_rpm": 10.0,
-    }
+STORED = {
+    "computed_latency_p50_ms": 80.0, "computed_latency_p95_ms": 110.0, "computed_latency_p99_ms": 123.0,
+    "computed_error_rate": 0.02, "computed_span_count": 50.0, "computed_throughput_rpm": 10.0,
+}
+
+
+@pytest.mark.parametrize("works", [1, 2, 3])
+async def test_redis_failing_part_way_through_a_pass_leaves_operations_without_local_data_as_they_were(
+    redis_down, works,
+):
     ops = ("op-a", "op-b", "op-c")
     for op in ops:
-        await storage.record_metrics("svc-p", op, stored)
-    keys = tuple(f"errcount:{tenant}:svc-p:{op}:{current_minute_bucket()}" for op in ops)
-    # The two discovery scans answer (an ingest-free worker learns its operations from Redis); then it goes.
-    down = redis_down(RedisConnectionError("Connection closed by server."), works=2, keys=keys)
+        await storage.record_metrics("svc-p", op, STORED)
+    minutes = [SketchKey(get_tenant_id(), "svc-p", op, current_minute_bucket()) for op in ops]
+    keys = tuple(to_key(minute) for minute in minutes for to_key in (_counter_key, _redis_key))
+    # At least the first scan answers (an ingest-free worker learns its operations from Redis); then it goes.
+    down = redis_down(RedisConnectionError("Connection closed by server."), works=works, keys=keys)
 
     await _fresh()._aggregate_once()
 
     for op in ops:
         metrics = await storage.get_metrics("svc-p", op)
-        assert {name: metrics[name] for name in stored} == stored
-    assert down.calls == ["scan", "scan", "scan"]
+        assert {name: metrics[name] for name in STORED} == STORED
+    assert down.calls == ["scan", "pipeline", "scan", "pipeline"][:works + 1]
+
+
+async def test_while_redis_is_down_only_what_this_process_has_in_the_window_is_written(redis_down):
+    """The minutes a failing flush leaves here outlast the window: an operation with only such minutes has
+    nothing to write, and Redis, which may hold other processes' minutes of it, wasn't read."""
+    tenant, now = get_tenant_id(), current_minute_bucket()
+    old = now - aggregator_module.AGGREGATE_WINDOW_BUCKETS - 2
+    for op in ("op-old", "op-counted"):
+        await storage.record_metrics("svc-w", op, STORED)
+        sketch_store.add(tenant, "svc-w", op, old, 1.0)
+        error_counter_store.add(tenant, "svc-w", op, old, False)
+    error_counter_store.add(tenant, "svc-w", "op-counted", now, False)  # no sketch for this minute
+    redis_down(STALLS[0])
+
+    await _fresh()._aggregate_once()
+
+    metrics = await storage.get_metrics("svc-w", "op-old")
+    assert {name: metrics[name] for name in STORED} == STORED
+    metrics = await storage.get_metrics("svc-w", "op-counted")
+    assert (metrics["computed_span_count"], metrics["computed_error_rate"]) == (1.0, 0.0)
+    assert metrics["computed_latency_p99_ms"] == 123.0
 
 
 async def test_with_no_client_an_operation_with_no_data_still_reads_as_none(monkeypatch):
