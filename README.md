@@ -1,18 +1,28 @@
 # AgentTel
 
-An open-source agent that watches your OpenTelemetry data and proposes SLOs, with the math shown.
+**Agents do the SRE work. You ship.**
 
-AgentTel runs on your own machine with Docker Compose. Point any OpenTelemetry SDK or Collector at
-it, and two agents read what arrives: the SLO agent proposes and tracks SLOs, and the Error Budget
-agent watches each service's budget. They need no SDK and no LLM key. A proposal does nothing until
-you accept it, and a deploy freeze asks you first.
+AgentTel is open source and runs on your own machine. Send it OpenTelemetry traces and two agents get
+to work:
+
+- **The SLO agent** proposes SLOs (reliability targets, such as 99.9% of requests succeeding) from your
+  real traffic and shows the math. It tracks the ones you accept, and alerts when failures come too
+  fast to keep one.
+- **The Error Budget agent** warns you as a budget, the failures a target allows, runs down. It asks you
+  before it records a deploy freeze: a note for your team, which doesn't block deploys.
+
+No SDK. No LLM key. No usage data sent. Nothing becomes an SLO until you accept it.
+
+It's for teams that send OpenTelemetry but have no SLOs, or have SLOs nobody keeps up to date.
+
+![A proposed SLO in AgentTel, with the traffic and the math behind its target](.github/images/proposal.png)
 
 AgentTel is pre-1.0. Read the [known limits](#known-limits) before you rely on it.
 
 ## Quickstart
 
-You need Docker with Compose v2.20 or newer. Give Docker at least 4 GB of memory to run it. We
-haven't measured a first build, which may need more.
+You need Docker with Compose v2.20 or newer, and at least 4 GB of memory for Docker. We haven't
+measured a first build, which may need more.
 
 **1. Start it, with demo traffic.**
 
@@ -22,21 +32,11 @@ cd agenttel
 docker compose --profile demo up -d --build
 ```
 
-`--build` builds the images on your machine from the clone, so the first run takes longer than later
-ones. Keep it after a `git pull`, so the images match the code. This starts PostgreSQL, ClickHouse,
-Redis, a backup service, the backend, the ingest service and the web app. `--profile demo` adds a
-[traffic generator](examples/traffic-generator/README.md) that sends plain OpenTelemetry spans from
-three demo services. The store passwords are generated on the first start: see
-[SECURITY.md](SECURITY.md#store-passwords).
+If it stops with `port is already allocated` or `address already in use`,
+[choose another port](#what-it-starts) and run it again.
 
-It publishes five ports, all on `127.0.0.1`: 3000 (web app), 4318 (ingest), 8000 (backend API), 5433
-(PostgreSQL) and 6380 (Redis). If another program holds one of them, `up` fails.
-
-The backup service writes a `pg_dump` of the database to `./backups` in your clone: the first once
-AgentTel has set up its database schema, then about once a day. The folder and each dump can be read
-only by their owner. It deletes dumps older than 7 days, and keeps the newest whatever its age.
-`docker compose logs postgres-backup` shows each backup and any that failed. To take one now or
-restore one, see [Back up, restore, upgrade](#back-up-restore-upgrade).
+Have your own app already? Leave out `--profile demo` and go to
+[Connect your app](#connect-your-app) once you've signed in.
 
 **2. Sign in.** The first start creates an `admin` account and prints its generated password once:
 
@@ -44,10 +44,16 @@ restore one, see [Back up, restore, upgrade](#back-up-restore-upgrade).
 docker compose logs backend | grep -A6 "created the admin account"
 ```
 
+If that prints nothing, for example because you changed a port after a first try, or if you lost the
+password, get a new one:
+
+```bash
+docker compose exec backend agenttel reset-password admin
+```
+
 Open http://localhost:3000 and sign in as `admin`. That log can keep the password until the backend
 container is recreated, so change it once you're in: **Change password** is the key icon at the
-bottom of the sidebar. Lost the password? `docker compose exec backend agenttel reset-password admin`
-prints a new one. To choose it yourself, set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to
+bottom of the sidebar. To choose it yourself, set `DEFAULT_ADMIN_PASSWORD` in a `.env` file next to
 `docker-compose.yml` before the first start.
 Sign-up is off: add teammates under **Settings → Team**.
 
@@ -89,7 +95,28 @@ The dumps belong to whoever owns `./backups`, which in a clone is you. If Docker
 `./backups`, root owns it and the dumps, and reading, restoring or deleting them needs `sudo`, as in
 `sudo find backups -name 'agenttel-*.sql.gz*' -delete`.
 
-Without `--profile demo`, `docker compose up -d --build` starts AgentTel with no demo traffic.
+### What it starts
+
+PostgreSQL, ClickHouse, Redis, a backup service, the backend, the ingest service and the web app.
+`--build` builds the images on your machine from the clone, so the first run takes longer than later
+ones. Keep it after a `git pull`, so the images match the code. `--profile demo` adds a
+[traffic generator](examples/traffic-generator/README.md) that sends plain OpenTelemetry spans from
+three demo services. The store passwords are generated on the first start: see
+[SECURITY.md](SECURITY.md#store-passwords). The backup service writes a daily database dump to
+`./backups`: see [Back up, restore, upgrade](#back-up-restore-upgrade).
+
+It uses five ports, all on `127.0.0.1`. If another program holds one, `up` fails: choose another in a
+`.env` file next to `docker-compose.yml`, and run the command again.
+
+| Port | For | To move it, set |
+|---|---|---|
+| 3000 | Web app | `UI_PORT` |
+| 4318 | Where your apps send data (OTLP) | `OTLP_PORT` |
+| 8000 | Backend API | `API_PORT` |
+| 5433 | PostgreSQL | `POSTGRES_PORT` |
+| 6380 | Redis | `REDIS_PORT` |
+
+After moving a port, use yours wherever this page says `localhost:3000`, port 3000 or `localhost:4318`.
 
 ## What you see
 
@@ -113,10 +140,10 @@ you before recording a deploy freeze on a service that stays in the red zone. It
 recorded once the budget is out of the red zone and back above 15%, and asks you instead if what the
 service's SLOs count has changed since the freeze.
 
-## Plain OpenTelemetry works, no SDK
+## Connect your app
 
-Create an ingest key under **Settings → Connect your app**, then set the variables every
-OpenTelemetry SDK reads:
+Plain OpenTelemetry works: there's no SDK to add. Create an ingest key under **Settings → Connect your
+app** (choose **Connect another app** if the demo is running), then set the variables every OpenTelemetry SDK reads:
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
@@ -125,12 +152,47 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export OTEL_SERVICE_NAME=checkout-api
 ```
 
+The address depends on where your app or Collector runs:
+
+| It runs | Send to |
+|---|---|
+| Directly on this machine | `http://localhost:4318` |
+| In a container, in another Compose project on this machine | `http://agenttel:4318`, once it has joined AgentTel's network |
+| On another machine, or in Kubernetes | `https://<your AgentTel hostname>`, through your own TLS proxy in front of port 3000 |
+
+Inside a container, `localhost` is the container itself. To join AgentTel's network, add this to
+**your** project's `docker-compose.yml`:
+
+```yaml
+services:
+  otel-collector:              # your Collector's service name
+    networks:                  # with any other networks it's on already
+      - default
+      - agenttel
+
+networks:
+  agenttel:
+    external: true             # AgentTel creates it
+    name: agenttel-otlp
+```
+
+Only the ingest service is on that network, not PostgreSQL, Redis or ClickHouse. A container that joins
+can reach that service's `/metrics` page and the other containers that joined, so join only containers
+you trust. If you set `OTLP_PORT`, the network's name ends in that port, such as `agenttel-otlp-14318`;
+the address stays `http://agenttel:4318`.
+
+The docs have [Collector settings](https://agenttel.dev/docs/plain-opentelemetry/),
+[a proxy example](https://agenttel.dev/docs/self-hosting/security/#4-put-tls-in-front), and a walkthrough
+with the [OpenTelemetry Demo](https://agenttel.dev/docs/opentelemetry-demo/).
+
+On its first day an operation needs about 10 requests a minute to get a proposal, and about 900
+requests in all if none fail. You can also create an SLO yourself under **SLOs**.
+
 From the spans alone, AgentTel works out services and operations, error rates (span status `ERROR`,
 or an HTTP 5xx on a server span), latency percentiles and, once 24 hours of data exist, baselines.
 
 It accepts OTLP over HTTP, as protobuf or JSON. For gRPC, put an OpenTelemetry Collector in front of
-it. The ports are bound to `127.0.0.1`, so an app on another machine can't reach it until you change
-the port mappings in `docker-compose.yml`.
+it.
 
 ## What the SDK adds
 
@@ -184,6 +246,11 @@ it ClickHouse. With the app open in a browser and an app sending its own spans, 
 Each figure is the sum of `docker stats` for every running service except the backup service.
 
 ## Back up, restore, upgrade
+
+The backup service writes a `pg_dump` of the database to `./backups` in your clone: the first once
+AgentTel has set up its database schema, then about once a day. The folder and each dump can be read
+only by their owner. It deletes dumps older than 7 days, and keeps the newest whatever its age.
+`docker compose logs postgres-backup` shows each backup and any that failed.
 
 Leave out `--profile demo` in the commands below if you don't run the demo traffic.
 
