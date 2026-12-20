@@ -8,7 +8,7 @@ import { api, type SloAgentInsights, type SloBudgetInfo, type SloInfo, type SloS
 import { WriteAccessProvider } from '@/ui'
 import { ok, stubApi, type ApiStub } from '@/test/apiStub'
 import { breakdown, newestErrors, requestPage, serveDrill } from '@/test/drillFixtures'
-import { SlowBackRouter } from '@/test/slowBackRouter'
+import { SlowBackRouter, land, landed, nothingToLand } from '@/test/slowBackRouter'
 import { modelFocusVisible } from '@/test/focusVisible'
 import { RING_ATTRIBUTE } from '@/lib/focus'
 
@@ -1278,8 +1278,8 @@ describe('the SLO page’s drill-down', () => {
 describe('the drill-down and the chat, one panel on the right at a time', () => {
   // The page as the app holds it: with the chat and its ways in (the sidebar's Ask Agent, the command palette's Open
   // Chat, Ctrl+Shift+C), told the pages that keep a drill-down as App.tsx tells it, the top bar's range, the drill the
-  // URL names held above the pages, and the SLO list as the entry before it, so Back says how far it goes. Back and
-  // Forward land `landsIn` ms after they're asked for, as a browser's do; at once with none. `page` is the SLO page, or
+  // URL names held above the pages, and the SLO list as the entry before it, so Back says how far it goes. With `slow`,
+  // Back and Forward land when the test says so (`landed`); without it, inside the call. `page` is the SLO page, or
   // the page as App.tsx has it, lazy; `seen` takes whether the chat is open on each render of its context, from the
   // first. `entries` and `index` are the history otherwise, and with `fallback` the pages are under one Suspense, as
   // App.tsx has them, so the router draws a page whose code isn't in yet once it is, the page before it drawn
@@ -1288,7 +1288,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
   function renderWithChat(
     url: InitialEntry = '/slos/slo-1',
     {
-      landsIn,
+      slow,
       page = <SloDetail />,
       seen,
       entries = ['/slos', url],
@@ -1297,7 +1297,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       more,
       chatEscape = false,
     }: {
-      landsIn?: number
+      slow?: boolean
       page?: ReactNode
       seen?: boolean[]
       entries?: InitialEntry[]
@@ -1317,7 +1317,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     return render(
       <QueryClientProvider client={client}>
         <WriteAccessProvider readOnlyDemo={false} role="operator">
-          <SlowBackRouter initialEntries={entries} initialIndex={index} landsIn={landsIn}>
+          <SlowBackRouter initialEntries={entries} initialIndex={index} slow={slow}>
             <ChatPanelProvider rightEdgePages={DRILL_PAGES}>
               <DrillLink />
               {seen && <ChatSeen seen={seen} />}
@@ -1866,9 +1866,6 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
   describe('with Back landing late, as on a slow machine', () => {
     // In a browser Back lands a moment after it's asked for, and the router draws the page in a transition after that
-    const LANDS_IN = 300
-    const landed = () => moment(LANDS_IN + 50)
-
     it.each([
       ['the sidebar’s Ask Agent', 'docked beside the page', 1440],
       ['Ctrl+Shift+C', 'docked beside the page', 1440],
@@ -1879,7 +1876,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
     ])('%s closes the panel %s at once, and focus goes straight to the question box', async (opener, _, width) => {
       viewport = width
       const user = userEvent.setup()
-      renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+      renderWithChat('/slos/slo-1', { slow: true })
       pickWithKeys(4)
       await waitFor(() => expect(drillHeading()).toHaveFocus())
       moves = []
@@ -1891,6 +1888,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       expect(moves).toEqual(straightToTheBox(opener))
       expect(search().get('drill')).toBe('errors')
       await landed()
+      await moment(250)
       expect(search().get('drill')).toBeNull()
       expect(path()).toBe('/slos/slo-1')
       expect(question()).toHaveFocus()
@@ -1916,7 +1914,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       }],
     ])('%s before Back lands go back the panel’s one entry, not two', async (_, chatStays, steps) => {
       const user = userEvent.setup()
-      renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+      renderWithChat('/slos/slo-1', { slow: true })
       pickWithKeys(4)
       await waitFor(() => expect(drillHeading()).toHaveFocus())
       await steps(user)
@@ -1980,7 +1978,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       ])('Later, then %s: the panel %s goes for good, as the move is drawn and as Back lands, and the chat keeps focus', async (opener, _, width) => {
         viewport = width
         const user = userEvent.setup()
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { later } = await openPanel()
         const { ready, now } = chatOpeners[opener]!
         await ready?.(user)
@@ -1995,6 +1993,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(chatOpen()).toBe(true)
         expect(moves).toEqual(straightToTheBox(opener))
         await landed()
+        await moment(250)
         expect(drillPanel()).toBeNull()
         expect(search().get('drill')).toBeNull()
         expect(path()).toBe('/slos/slo-1')
@@ -2014,7 +2013,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ['Esc', 'a sheet', 900],
       ])('Later, then its own %s: the panel %s goes for good, and focus goes back to the chart', async (how, _, width) => {
         viewport = width
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { later, close } = await openPanel()
         act(() => {
           later.click()
@@ -2023,6 +2022,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         })
         expect(drillPanel()).toBeNull()
         await landed()
+        await moment(250)
         expect(drillPanel()).toBeNull()
         expect(search().get('drill')).toBeNull()
         expect(path()).toBe('/slos/slo-1')
@@ -2038,7 +2038,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ['Close', 'docked beside the page', 1440],
       ])('Later, then %s, then Esc before Back lands: the panel %s goes back its one entry, not two', async (how, _, width) => {
         viewport = width
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { later, close } = await openPanel()
         act(() => {
           later.click()
@@ -2059,7 +2059,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'Zoom page to this, then %s: the page zooms, the panel goes with no entry gone back, focus lands once the chart is in, and Back opens the panel again',
         async how => {
           vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { zoom } = await openPanel()
           // The new range's series is still on its way once the zoom is drawn: the Errors card holds its placeholder
           seriesWire.held = utc(local(15))
@@ -2070,7 +2070,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             else ctrlShiftC()
           })
           expect(drillPanel()).toBeNull()
-          await landed()
+          await nothingToLand()
+          await moment(250)
           expect(drillPanel()).toBeNull()
           expect(search().get('from')).toBe(utc(local(15)))
           expect(search().get('to')).toBe(utc(local(15, 15)))
@@ -2090,13 +2091,13 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       it('Zoom page to this, then Later before the zoom is drawn: the move goes with the panel, so the page zooms and the panel doesn’t come back on it; Back opens it where it was', async () => {
         vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { zoom, later } = await openPanel()
         act(() => {
           zoom.click()
           later.click()
         })
-        await landed()
+        await nothingToLand()
         expect(search().get('from')).toBe(utc(local(15)))
         expect(search().get('to')).toBe(utc(local(15, 15)))
         expect(search().get('drill')).toBeNull()
@@ -2112,7 +2113,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range, then %s before it is drawn: the panel goes for good with the new range kept and no entry gone back, focus lands once the chart is in, and Back goes to the panel on the range before',
         async how => {
           const user = userEvent.setup()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           const opener = chatOpeners[how]
           await opener?.ready?.(user)
@@ -2143,7 +2144,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             expect(standIn).toHaveAccessibleName(/^Errors of POST \/checkout availability, Last 12 hours\. /)
             expect(standInName).not.toBe(chart.getAttribute('aria-label'))
           }
-          await landed()
+          await nothingToLand()
+          await moment(250)
           expect(drillPanel()).toBeNull()
           expect(path()).toBe('/slos/slo-1')
           expect(search().get('from')).toBe('now-12h')
@@ -2184,7 +2186,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range, then %s before it is drawn: focus back on the chart once it is in, the ring as the close came',
         async (how, ring) => {
           modelFocusVisible()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
           const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -2234,7 +2236,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range, then %s, docked, then the wheel, a touch and another key before the chart is in: focus still ends on the new chart',
         async (how, ring) => {
           modelFocusVisible()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
           act(() => {
@@ -2264,7 +2266,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it.each(gapInputs.flatMap(([input, fire]) => closes.map(([how]) => [how, input, fire] as const)))(
         'the top bar’s range, then %s, docked, then %s before the chart gives way: the placeholder takes no focus, and nothing moves once the chart is in',
         async (how, _, fire) => {
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
           const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -2282,7 +2284,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(errorsCard.querySelector('[aria-busy="true"]')).not.toHaveAttribute('tabindex')
           expect(document.activeElement).toBe(document.body)
           act(() => letSeriesIn())
-          await landed()
+          await nothingToLand()
           await moment(250)
           expect(errorsChart()).toBeInTheDocument()
           expect(document.activeElement).toBe(document.body)
@@ -2298,7 +2300,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it.each(laterInputs)(
         'the top bar’s range, then Esc, docked, then %s before the chart gives way; once that is drawn, the person’s own focus on the chart and the range again: the placeholder takes it, then the new chart',
         async (_, fire) => {
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
           act(() => {
@@ -2307,7 +2309,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             fire()
           })
           act(() => letSeriesIn())
-          await landed()
+          await nothingToLand()
           await moment(250)
           expect(document.activeElement).toBe(document.body)
           // Later, the person's own focus on the chart, then the top bar's range again
@@ -2319,7 +2321,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(held).not.toBeNull()
           expect(held).toHaveFocus()
           act(() => letSeriesIn())
-          await landed()
+          await nothingToLand()
+          await moment(250)
           expect(errorsChart()).toHaveFocus()
         },
       )
@@ -2351,7 +2354,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range, then %s before it is drawn, and the chart’s read fails: Try again keeps focus, and hands it to the chart a later read brings in',
         async (how, ring) => {
           modelFocusVisible()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
           const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -2375,12 +2378,12 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       it('Zoom page to this, and the new range’s read fails: focus stays on the page once a later read brings the chart in', async () => {
         vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { zoom } = await openPanel()
         seriesWire.held = utc(local(15))
         act(() => zoom.click())
         expect(drillPanel()).toBeNull()
-        await landed()
+        await nothingToLand()
         expect(search().get('from')).toBe(utc(local(15)))
         expect(document.activeElement).toBe(document.body)
         const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -2395,12 +2398,12 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       // browser decides for a focus a script moves, with no ring said either way
       it('Zoom page to this, the new range in: focus on the chart, focus() told nothing of the ring', async () => {
         vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { zoom } = await openPanel()
         seriesWire.held = utc(local(15))
         act(() => zoom.click())
         expect(drillPanel()).toBeNull()
-        await landed()
+        await nothingToLand()
         expect(document.activeElement).toBe(document.body)
         const focus = vi.spyOn(HTMLElement.prototype, 'focus')
         act(() => letSeriesIn())
@@ -2460,12 +2463,12 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         async (_, __, ___, width, input, paid) => {
           viewport = width
           vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { zoom } = await openPanel()
           seriesWire.held = utc(local(15))
           act(() => zoom.click())
           expect(drillPanel()).toBeNull()
-          await landed()
+          await nothingToLand()
           expect(document.activeElement).toBe(document.body)
           const focus = vi.spyOn(HTMLElement.prototype, 'focus')
           act(() => input())
@@ -2494,7 +2497,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range, then %s held down on Close (%s), its repeats before the new range is in: focus on the chart once it is in, with the ring',
         async (_, __, key, code, width) => {
           viewport = width
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           seriesWire.held = 'now-12h'
           act(() => close.focus())
@@ -2522,7 +2525,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           // Held on past it, the repeats reach the chart, and pick nothing there: a close never ends with a drill-down
           // opening
           for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key, code, repeat: true }))
-          await landed()
+          await nothingToLand()
+          await moment(250)
           expect(drillPanel()).toBeNull()
           expect(search().get('drill')).toBeNull()
           expect(errorsChart()).toHaveFocus()
@@ -2533,7 +2537,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       // repeats reach it there. They pick nothing: a close never ends with a drill-down opening
       it.each(viewports)('Enter held down on Close (%s): focus on the chart, and the repeats there open no drill-down', async (_, width) => {
         viewport = width
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { close } = await openPanel()
         act(() => close.focus())
         act(() => {
@@ -2545,6 +2549,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(errorsChart()).toHaveFocus()
         for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Enter', code: 'Enter', repeat: true }))
         await landed()
+        await moment(250)
         expect(drillPanel()).toBeNull()
         expect(search().get('drill')).toBeNull()
         expect(errorsChart()).toHaveFocus()
@@ -2555,12 +2560,12 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it.each(viewports)('Zoom page to this, then Enter held down, its repeats, before the new range is in (%s): paid, focus on the chart', async (_, width) => {
         viewport = width
         vi.useFakeTimers({ now: AS_OF, toFake: ['Date'] })
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const { zoom } = await openPanel()
         seriesWire.held = utc(local(15))
         act(() => zoom.click())
         expect(drillPanel()).toBeNull()
-        await landed()
+        await nothingToLand()
         expect(document.activeElement).toBe(document.body)
         const focus = vi.spyOn(HTMLElement.prototype, 'focus')
         for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.body, { key: 'Enter', code: 'Enter', repeat: true }))
@@ -2570,7 +2575,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(chartTold(focus)).toEqual([[]])
         // Held on past it, the repeats reach the chart, and pick nothing on the new range
         for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Enter', code: 'Enter', repeat: true }))
-        await landed()
+        await nothingToLand()
+        await moment(250)
         expect(drillPanel()).toBeNull()
         expect(search().get('drill')).toBeNull()
         expect(errorsChart()).toHaveFocus()
@@ -2580,7 +2586,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the panel held back after the top bar’s range with focus fallen to the page, Escape, then %s before the figures are in (%s): %s',
         async (_, __, ___, width, input, paid) => {
           viewport = width
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -2607,7 +2613,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it.each([['Later'], ['Earlier']])(
         'the top bar’s range, then %s, then Esc before either is drawn: the move and the close both land on the range’s entry, so the panel goes for good with the new range kept, and Back goes to the panel where it opened, on the range before',
         async how => {
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { earlier, later } = await openPanel()
           act(() => {
             setRange('now-12h', 'now')
@@ -2618,7 +2624,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(search().get('from')).toBe('now-12h')
           expect(search().get('drill')).toBeNull()
           // Nothing was gone back, so nothing lands
-          await landed()
+          await nothingToLand()
+          await moment(250)
           expect(drillPanel()).toBeNull()
           expect(path()).toBe('/slos/slo-1')
           expect(search().get('from')).toBe('now-12h')
@@ -2646,7 +2653,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         '%s, then the top bar’s range before the close is drawn: the range waits for Back to land and goes on the page without the panel, which never comes back; Back goes to the page on the range before',
         async how => {
           const user = userEvent.setup()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { close } = await openPanel()
           const opener = chatOpeners[how]
           await opener?.ready?.(user)
@@ -2665,6 +2672,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(search().get('drill')).toBe('errors')
           expect(search().get('from')).toBeNull()
           await landed()
+          await moment(250)
           expect(drillPanel()).toBeNull()
           expect(path()).toBe('/slos/slo-1')
           expect(search().get('from')).toBe('now-12h')
@@ -2691,7 +2699,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it.each([['Esc'], ['Ctrl+Shift+C']])(
         'a link to the panel, then %s, then the top bar’s range before the close is drawn: the range goes on the link’s entry without the panel, which never comes back; Back goes to the link without it',
         async how => {
-          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          renderWithChat(drillUrl(local(15), local(15, 15)), { slow: true })
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           act(() => {
             if (how === 'Esc') esc()
@@ -2701,7 +2709,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(drillPanel()).toBeNull()
           expect(search().get('from')).toBe('now-12h')
           expect(search().get('drill')).toBeNull()
-          await landed()
+          await nothingToLand()
           expect(drillPanel()).toBeNull()
           expect(path()).toBe('/slos/slo-1')
           expect(search().get('from')).toBe('now-12h')
@@ -2749,7 +2757,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range drawn, then %s: drill= leaves the range’s entry in place, the panel never comes back over the chat, and Back goes to the panel on the range before',
         async how => {
           const user = userEvent.setup()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -2759,7 +2767,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(search().get('drill')).toBe('errors')
           expect(drillPanel()).toBeNull()
           await openChat(how, user)
-          await landed()
+          await nothingToLand()
+          await moment(250)
           figuresIn(how)
           expect(path()).toBe('/slos/slo-1')
           expect(search().get('from')).toBe('now-12h')
@@ -2780,11 +2789,12 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           const user = userEvent.setup()
           // The SLO's own 30 days, the range the page opens on
           seriesWire.held = 'now-30d'
-          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          renderWithChat(drillUrl(local(15), local(15, 15)), { slow: true })
           expect(search().get('drill')).toBe('errors')
           expect(drillPanel()).toBeNull()
           await openChat(how, user)
-          await landed()
+          await nothingToLand()
+          await moment(250)
           figuresIn(how)
           expect(path()).toBe('/slos/slo-1')
           await act(async () => goBack())
@@ -2799,7 +2809,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       const elsewhere = () => screen.getByRole('link', { name: 'Services' })
 
       it('the top bar’s range drawn with focus outside the panel: the panel comes back on its bucket and leaves focus there', async () => {
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         pickWithKeys(4)
         await waitFor(() => expect(drillHeading()).toHaveFocus())
         act(() => elsewhere().focus())
@@ -2817,7 +2827,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       })
 
       it('the top bar’s range drawn with focus in the panel, then put outside it before the figures are in: the panel comes back and leaves focus there', async () => {
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         pickWithKeys(4)
         await waitFor(() => expect(drillHeading()).toHaveFocus())
         seriesWire.held = 'now-12h'
@@ -2833,7 +2843,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       })
 
       it('the top bar’s range drawn with focus in the panel, nothing taking it since: the panel comes back with focus on its heading', async () => {
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         pickWithKeys(4)
         await waitFor(() => expect(drillHeading()).toHaveFocus())
         seriesWire.held = 'now-12h'
@@ -2846,7 +2856,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         // wherever focus was
         act(() => esc())
         expect(drillPanel()).toBeNull()
-        await landed()
+        await nothingToLand()
         act(() => elsewhere().focus())
         await act(async () => goBack())
         await landed()
@@ -2883,7 +2893,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         async (_, __, input, movedOn) => {
           // The page in the app's DockProvider, as App.tsx has it: the docked panel's width is set as it's drawn, and the
           // page draws again with room made for it
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, page: <DockProvider inset={0}><SloDetail /></DockProvider> })
+          renderWithChat('/slos/slo-1', { slow: true, page: <DockProvider inset={0}><SloDetail /></DockProvider> })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           await moment(50)
@@ -2910,7 +2920,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           // Done with as it's drawn: closed, and opened again, the panel keeps its card in view, as an open does
           act(() => esc())
           expect(drillPanel()).toBeNull()
-          await landed()
+          await nothingToLand()
           scrolled.mockClear()
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
@@ -2929,7 +2939,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range drawn with the sheet open, then %s before the figures are in: the sheet comes back with focus on its heading',
         async (_, input) => {
           viewport = 900
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -2952,7 +2962,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range drawn, then Escape (%s): drill= leaves the range’s entry in place, the range kept, no panel comes once the figures are in, and Back goes to the panel on the range before',
         async (_, width) => {
           viewport = width
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -2982,7 +2992,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         async (_, width) => {
           viewport = width
           seriesWire.held = 'now-30d'
-          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          renderWithChat(drillUrl(local(15), local(15, 15)), { slow: true })
           expect(search().get('drill')).toBe('errors')
           act(() => esc())
           expect(path()).toBe('/slos/slo-1')
@@ -3007,7 +3017,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range drawn with focus in the panel, nothing taking it since, then Escape (%s): drill= out in place, and focus on the chart once its figures are in, with the ring',
         async (_, width) => {
           viewport = width
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -3046,7 +3056,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range drawn with focus in the panel, then %s, then Escape (%s): drill= out in place, and focus stays on the page once the figures are in',
         async (_, __, width, input) => {
           viewport = width
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -3075,7 +3085,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the top bar’s range drawn with %s, then Escape (%s): drill= out in place, and focus stays where it was put',
         async (_, __, width, before) => {
           viewport = width
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           if (before) act(() => elsewhere().focus())
@@ -3100,7 +3110,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         async (_, width) => {
           viewport = width
           seriesWire.held = 'now-30d'
-          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN })
+          renderWithChat(drillUrl(local(15), local(15, 15)), { slow: true })
           expect(document.activeElement).toBe(document.body)
           act(() => esc())
           expect(search().get('drill')).toBeNull()
@@ -3121,7 +3131,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'a link to the panel, its chart’s figures on their way as the page loads, then %s: it opens with focus on its heading and its card kept in view',
         async (_, input) => {
           seriesWire.held = 'now-30d'
-          renderWithChat(drillUrl(local(15), local(15, 15)), { landsIn: LANDS_IN, page: <DockProvider inset={0}><SloDetail /></DockProvider> })
+          renderWithChat(drillUrl(local(15), local(15, 15)), { slow: true, page: <DockProvider inset={0}><SloDetail /></DockProvider> })
           expect(drillPanel()).toBeNull()
           act(() => input())
           const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
@@ -3148,7 +3158,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         async (_, __, width, failFirst) => {
           viewport = width
           const user = userEvent.setup()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -3187,7 +3197,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       it('the top bar’s range drawn, the page’s More actions menu open, then Escape: the menu takes it and closes, drill= stays; the next Escape takes drill= out', async () => {
         const user = userEvent.setup()
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         pickWithKeys(4)
         await waitFor(() => expect(drillHeading()).toHaveFocus())
         seriesWire.held = 'now-12h'
@@ -3270,7 +3280,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           const user = userEvent.setup()
           const seen: boolean[] = []
           budgetWire.held = true
-          renderWithChat(link, { landsIn: LANDS_IN, seen })
+          renderWithChat(link, { slow: true, seen })
           expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
           expect(search().get('drill')).toBe('errors')
           await openChat(how, user, seen)
@@ -3292,7 +3302,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           const seen: boolean[] = []
           const { Page, codeIn } = lazySloPage()
           renderWithChat(link, {
-            landsIn: LANDS_IN,
+            slow: true,
             seen,
             page: (
               <Suspense fallback={<span>Loading...</span>}>
@@ -3321,7 +3331,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           const seen: boolean[] = []
           const { Page, codeIn } = lazySloPage()
           renderWithChat(link, {
-            landsIn: LANDS_IN,
+            slow: true,
             seen,
             page: <Page />,
             entries: ['/slos', link, '/slos'],
@@ -3353,7 +3363,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         const user = userEvent.setup()
         const seen: boolean[] = []
         budgetWire.held = true
-        renderWithChat(link, { landsIn: LANDS_IN, seen, entries: ['/slos', link, '/slos'] })
+        renderWithChat(link, { slow: true, seen, entries: ['/slos', link, '/slos'] })
         await act(async () => goBack())
         await landed()
         expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
@@ -3380,7 +3390,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           const seen: boolean[] = []
           budgetWire.held = true
           const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
-          renderWithChat(own, { landsIn: LANDS_IN, seen, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+          renderWithChat(own, { slow: true, seen, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
           expect(search().get('drill')).toBe('errors')
           await openChat(how, user, seen)
           await landed()
@@ -3447,7 +3457,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             const user = userEvent.setup()
             const seen: boolean[] = []
             budgetWire.held = true
-            renderWithChat(own(), { landsIn: LANDS_IN, seen, entries: reloaded() })
+            renderWithChat(own(), { slow: true, seen, entries: reloaded() })
             await openChat(how, user, seen)
             act(() => letBudgetIn())
             // In, on the panel's entry, Back still on its way
@@ -3466,7 +3476,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             const seen: boolean[] = []
             const { Page, codeIn } = lazySloPage()
             renderWithChat(own(), {
-              landsIn: LANDS_IN,
+              slow: true,
               seen,
               entries: reloaded(),
               page: (
@@ -3492,7 +3502,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             const user = userEvent.setup()
             const seen: boolean[] = []
             budgetWire.held = true
-            renderWithChat(link, { landsIn: LANDS_IN, seen })
+            renderWithChat(link, { slow: true, seen })
             const { ready, now } = chatOpeners[how]!
             await ready?.(user)
             moves = []
@@ -3519,7 +3529,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             const seen: boolean[] = []
             const { Page, codeIn } = lazySloPage()
             renderWithChat(own(), {
-              landsIn: LANDS_IN,
+              slow: true,
               seen,
               page: <Page />,
               entries: ['/slos', own()],
@@ -3554,7 +3564,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             viewport = width
             const user = userEvent.setup()
             const seen: boolean[] = []
-            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, seen })
+            renderWithChat('/slos/slo-1', { slow: true, seen })
             pickWithKeys(4)
             await waitFor(() => expect(drillHeading()).toHaveFocus())
             await act(async () => goBack())
@@ -3568,7 +3578,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             await act(async () => {
               goForward()
               // Landed: the browser is on the panel's entry, which the router draws once this act lets it
-              await new Promise(resolve => setTimeout(resolve, LANDS_IN + 20))
+              await land()
               seen.length = 0
               now()
             })
@@ -3586,7 +3596,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           /** Forward from the SLO list to the panel's own entry, the page's code held, and `how` there: Back lands first. */
           async function closedUndrawn(how: string, user: ReturnType<typeof userEvent.setup>, seen: boolean[]) {
             const { Page, codeIn } = lazySloPage()
-            renderWithChat(own(), { landsIn: LANDS_IN, seen, page: <Page />, entries: ['/slos', own()], index: 0, fallback: <span>Loading...</span> })
+            renderWithChat(own(), { slow: true, seen, page: <Page />, entries: ['/slos', own()], index: 0, fallback: <span>Loading...</span> })
             await act(async () => goForward())
             await landed()
             expect(path()).toBe('/slos')
@@ -3623,7 +3633,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
               viewport = width
               const user = userEvent.setup()
               const seen: boolean[] = []
-              renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, seen })
+              renderWithChat('/slos/slo-1', { slow: true, seen })
               pickWithKeys(4)
               await waitFor(() => expect(drillHeading()).toHaveFocus())
               await act(async () => goBack())
@@ -3636,10 +3646,10 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
               // In one act, the router draws neither Forward nor Back
               await act(async () => {
                 goForward()
-                await new Promise(resolve => setTimeout(resolve, LANDS_IN + 20))
+                await land()
                 seen.length = 0
                 now()
-                await new Promise(resolve => setTimeout(resolve, LANDS_IN + 20))
+                await land()
               })
               expect(path()).toBe('/slos/slo-1')
               expect(search().get('drill')).toBeNull()
@@ -3697,7 +3707,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           viewport = width
           const user = userEvent.setup()
           const seen: boolean[] = []
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, seen })
+          renderWithChat('/slos/slo-1', { slow: true, seen })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           const { ready, now } = chatOpeners[how]!
@@ -3743,7 +3753,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         async (how, _, dead) => {
           const user = userEvent.setup()
           const seen: boolean[] = []
-          renderWithChat(dead, { landsIn: LANDS_IN, seen })
+          renderWithChat(dead, { slow: true, seen })
           expect(errorsChart()).toBeInTheDocument()
           await moment(250)
           expect(drillPanel()).toBeNull()
@@ -3784,7 +3794,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           async (_, width) => {
             viewport = width
             budgetWire.held = true
-            renderWithChat(link, { landsIn: LANDS_IN })
+            renderWithChat(link, { slow: true })
             expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
             act(() => esc())
             takenOutInPlace()
@@ -3803,7 +3813,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             viewport = width
             const { Page, codeIn } = lazySloPage()
             renderWithChat(link, {
-              landsIn: LANDS_IN,
+              slow: true,
               page: (
                 <Suspense fallback={<span>Loading...</span>}>
                   <Page />
@@ -3828,7 +3838,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             viewport = width
             budgetWire.held = true
             const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
-            renderWithChat(own, { landsIn: LANDS_IN, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+            renderWithChat(own, { slow: true, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
             act(() => esc())
             act(() => esc())
             await landed()
@@ -3855,7 +3865,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           async (_, width) => {
             viewport = width
             const { Page, codeIn } = lazySloPage()
-            renderWithChat(link, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span> })
+            renderWithChat(link, { slow: true, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span> })
             await act(async () => goBack())
             await landed()
             expect(path()).toBe('/slos')
@@ -3880,7 +3890,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             viewport = width
             const { Page, codeIn } = lazySloPage()
             const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
-            renderWithChat(own, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', own], index: 0, fallback: <span>Loading...</span> })
+            renderWithChat(own, { slow: true, page: <Page />, entries: ['/slos', own], index: 0, fallback: <span>Loading...</span> })
             await act(async () => goForward())
             await landed()
             expect(path()).toBe('/slos')
@@ -3905,14 +3915,14 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             'a link to the panel loading, the SLO’s own read on its way',
             () => {
               budgetWire.held = true
-              renderWithChat(link, { landsIn: LANDS_IN })
+              renderWithChat(link, { slow: true })
             },
           ],
           [
             'a link to the panel loading, the SLO in and its chart’s figures on their way',
             () => {
               seriesWire.held = 'now-24h'
-              renderWithChat(link, { landsIn: LANDS_IN })
+              renderWithChat(link, { slow: true })
             },
           ],
           [
@@ -3920,14 +3930,14 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             () => {
               budgetWire.held = true
               const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
-              renderWithChat(own, { landsIn: LANDS_IN, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+              renderWithChat(own, { slow: true, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
             },
           ],
           [
             'Back from the SLO list to a link’s entry, the page’s code on its way',
             async () => {
               const { Page, codeIn } = lazySloPage()
-              renderWithChat(link, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span> })
+              renderWithChat(link, { slow: true, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span> })
               await act(async () => goBack())
               await landed()
               pendingCode = codeIn
@@ -3941,7 +3951,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ]
         it.each(noPanelYet.flatMap(([how, start]) => focusedOn.flatMap(([on, services]) => widths.map(([where, width]) => [how, on, where, width, start, services] as const))))(
           '%s, %s, then Escape (%s): no panel ever drawn there, so focus stays where it is and no chart is told focus once the page is in',
-          async (_, __, ___, width, start, onServices) => {
+          async (how, __, ___, width, start, onServices) => {
             viewport = width
             pendingCode = null
             await start(width)
@@ -3951,7 +3961,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             const focused = document.activeElement
             const focus = vi.spyOn(HTMLElement.prototype, 'focus')
             act(() => esc())
-            await landed()
+            // Back from the panel's own entry; a link's is changed in place
+            await (how.startsWith('a reload') ? landed() : nothingToLand())
             expect(search().get('drill')).toBeNull()
             if (pendingCode) await pendingCode()
             act(() => letBudgetIn())
@@ -3974,7 +3985,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             viewport = width
             seriesWire.failing = true
             const own: InitialEntry = { pathname: '/slos/slo-1', search: new URL(link, 'http://x').search, state: { [OPENED]: true } }
-            renderWithChat(own, { landsIn: LANDS_IN, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
+            renderWithChat(own, { slow: true, entries: ['/slos', '/slos/slo-1?from=now-24h&to=now', own] })
             expect(screen.getAllByRole('button', { name: 'Try again' })[0]).toBeInTheDocument()
             await moment(250)
             expect(drillPanel()).toBeNull()
@@ -3997,7 +4008,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           async (_, width) => {
             viewport = width
             seriesWire.failing = true
-            renderWithChat(link, { landsIn: LANDS_IN })
+            renderWithChat(link, { slow: true })
             expect(screen.getAllByRole('button', { name: 'Try again' })[0]).toBeInTheDocument()
             await moment(250)
             act(() => esc())
@@ -4014,7 +4025,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it (%s): the panel goes with its page, drill= leaves the new entry in place, and that page comes in with no panel; Back opens the first one again',
           async (_, width) => {
             viewport = width
-            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            renderWithChat('/slos/slo-1', { slow: true })
             pickWithKeys(4)
             await waitFor(() => expect(drillHeading()).toHaveFocus())
             act(() => {
@@ -4049,7 +4060,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           'the panel open, the browser on to another SLO’s link to its panel, the router still to draw it, then %s (%s): drill= leaves the new entry in place, that page comes in with no panel, and focus on its chart, the ring as the close came',
           async (how, _, width, ring) => {
             viewport = width
-            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            renderWithChat('/slos/slo-1', { slow: true })
             pickWithKeys(4)
             await waitFor(() => expect(drillHeading()).toHaveFocus())
             const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
@@ -4087,7 +4098,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           'the panel open, the browser on to another SLO’s link to its panel, its page to come in after that SLO’s own read, then %s (%s): drill= leaves the new entry in place, and focus on that page’s chart once it’s in, the ring as the close came',
           async (how, _, width, ring) => {
             viewport = width
-            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            renderWithChat('/slos/slo-1', { slow: true })
             pickWithKeys(4)
             await waitFor(() => expect(drillHeading()).toHaveFocus())
             const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
@@ -4115,7 +4126,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
         // What stays: focus put somewhere else before the docked panel's close is left there, its page come in or not
         it('the panel open, the browser on to another SLO’s link, its page to come in after its own read, then a mouse click on Close, and focus put somewhere else before that page is in: it stays there', async () => {
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           budgetWire.heldId = 'slo-2'
@@ -4138,7 +4149,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           'the panel held back after the top bar’s range, the browser on to another SLO’s link to its panel, the router still to draw it, then Escape (%s): drill= leaves the new entry in place, and that page comes in with no panel',
           async (_, width) => {
             viewport = width
-            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            renderWithChat('/slos/slo-1', { slow: true })
             pickWithKeys(4)
             await waitFor(() => expect(drillHeading()).toHaveFocus())
             seriesWire.held = 'now-12h'
@@ -4167,7 +4178,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         const plain = '/slos/slo-2?from=now-24h&to=now'
         /** The first SLO's panel held back after the top bar's range, focus fallen to the page, the other SLO's plain entry two back. */
         async function heldBackAfterPlain() {
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN, entries: ['/slos', plain, '/slos/slo-1'], index: 2 })
+          renderWithChat('/slos/slo-1', { slow: true, entries: ['/slos', plain, '/slos/slo-1'], index: 2 })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           seriesWire.held = 'now-12h'
@@ -4193,7 +4204,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             window.addEventListener('popstate', escOnLanding)
             await act(async () => goBy(-3))
             await landed()
-            await landed()
+            await nothingToLand()
             act(() => letSeriesIn())
             await moment(250)
             expect(path()).toBe('/slos/slo-2')
@@ -4213,7 +4224,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             const focus = vi.spyOn(HTMLElement.prototype, 'focus')
             await act(async () => goBy(-3))
             await landed()
-            await landed()
+            await nothingToLand()
             act(() => letSeriesIn())
             await moment(250)
             expect(path()).toBe('/slos/slo-2')
@@ -4227,7 +4238,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           async (_, width) => {
             viewport = width
             const theirOwn: InitialEntry = { pathname: '/slos/slo-2', search: new URL(theirs, 'http://x').search, state: { [OPENED]: true } }
-            renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos/slo-2?from=now-24h&to=now', theirOwn, link] })
+            renderWithChat(link, { slow: true, entries: ['/slos/slo-2?from=now-24h&to=now', theirOwn, link] })
             await waitFor(() => expect(drillPanel()).not.toBeNull())
             // The key comes as the browser lands, before the router draws where it landed
             const escOnLanding = () => {
@@ -4257,7 +4268,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           async (_, width) => {
             viewport = width
             const theirOwn: InitialEntry = { pathname: '/slos/slo-2', search: new URL(theirs, 'http://x').search, state: { [OPENED]: true } }
-            renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos/slo-2?from=now-24h&to=now', theirOwn, link] })
+            renderWithChat(link, { slow: true, entries: ['/slos/slo-2?from=now-24h&to=now', theirOwn, link] })
             await waitFor(() => expect(drillPanel()).not.toBeNull())
             const close = within(drillPanel() as HTMLElement).getByRole('button', { name: 'Close' })
             const clickOnLanding = () => {
@@ -4285,7 +4296,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ])(
           'a link to a drill-down the page can’t show (%s), the page in: drill= leaves the link’s entry in place, the key taken, and Back and Forward never land on that link again',
           async (_, dead) => {
-            renderWithChat(dead, { landsIn: LANDS_IN })
+            renderWithChat(dead, { slow: true })
             expect(errorsChart()).toBeInTheDocument()
             await moment(250)
             expect(drillPanel()).toBeNull()
@@ -4311,7 +4322,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
         it('a link whose chart’s read failed, the page in: drill= leaves the link’s entry in place, and the chart read again opens no panel', async () => {
           seriesWire.failing = true
-          renderWithChat(link, { landsIn: LANDS_IN })
+          renderWithChat(link, { slow: true })
           const again = () => screen.getAllByRole('button', { name: 'Try again' })[0]!
           expect(again()).toBeInTheDocument()
           await moment(250)
@@ -4332,7 +4343,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         /** A link to the panel loading, its SLO's own read on its way. */
         function loading(options: { more?: ReactNode } = {}) {
           budgetWire.held = true
-          renderWithChat(link, { landsIn: LANDS_IN, ...options })
+          renderWithChat(link, { slow: true, ...options })
           expect(screen.getByLabelText('Loading the SLO')).toBeInTheDocument()
         }
         /** The next Escape closes the drill, and the page comes in with no panel. */
@@ -4389,7 +4400,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         it('the chat open with focus in it, Back to a link’s entry with the page’s code on its way: the chat’s own Escape takes the key and closes it, drill= stays, and the page comes in with the panel', async () => {
           const user = userEvent.setup()
           const { Page, codeIn } = lazySloPage()
-          renderWithChat(link, { landsIn: LANDS_IN, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span>, chatEscape: true })
+          renderWithChat(link, { slow: true, page: <Page />, entries: ['/slos', link, '/slos'], fallback: <span>Loading...</span>, chatEscape: true })
           await user.click(askAgent())
           await waitFor(() => expect(question()).toHaveFocus())
           await act(async () => goBack())
@@ -4406,7 +4417,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         it('the chat open with focus in it, Back to a link’s entry with its SLO’s read on its way: an Escape that ends an IME’s composition is the IME’s, the chat’s own Escape takes the next, drill= staying through both; the next Escape takes drill= out of that entry in place, and the page comes in with no panel', async () => {
           const user = userEvent.setup()
           budgetWire.held = true
-          renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos', link, '/slos'], chatEscape: true })
+          renderWithChat(link, { slow: true, entries: ['/slos', link, '/slos'], chatEscape: true })
           await user.click(askAgent())
           await waitFor(() => expect(question()).toHaveFocus())
           await act(async () => goBack())
@@ -4436,7 +4447,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it('a page that keeps no drill-down, drill= in its URL all the same: the chat opens as it always has, and the URL stays as it is', async () => {
         const user = userEvent.setup()
         const list = `/slos?${new URLSearchParams({ drill: 'errors', dfrom: new Date(local(15)).toISOString(), dto: new Date(local(15, 15)).toISOString() })}`
-        renderWithChat(list, { landsIn: LANDS_IN, entries: [list] })
+        renderWithChat(list, { slow: true, entries: [list] })
         await user.click(askAgent())
         expect(chatOpen()).toBe(true)
         await waitFor(() => expect(question()).toHaveFocus())
@@ -4456,14 +4467,14 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         [
           'a link to it opened',
           async () => {
-            renderWithChat(link, { landsIn: LANDS_IN })
+            renderWithChat(link, { slow: true })
             await waitFor(() => expect(drillHeading()).toHaveFocus())
           },
         ],
         [
           'picked on the chart',
           async () => {
-            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            renderWithChat('/slos/slo-1', { slow: true })
             pickWithKeys(4)
             await waitFor(() => expect(drillHeading()).toHaveFocus())
           },
@@ -4471,7 +4482,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         [
           'Back to its entry',
           async () => {
-            renderWithChat(link, { landsIn: LANDS_IN, entries: ['/slos', link, '/slos'] })
+            renderWithChat(link, { slow: true, entries: ['/slos', link, '/slos'] })
             await act(async () => goBack())
             await landed()
             await waitFor(() => expect(drillHeading()).toHaveFocus())
@@ -4491,10 +4502,12 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         return document.activeElement
       }
       const toldFocus = (spy: { mock: { contexts: unknown[] } }) => spy.mock.contexts as Element[]
+      /** Back, as Escape closes the panel on its own entry; on a link's, drill= is out in place and nothing lands. */
+      const escLands = (how: string) => (how === 'picked on the chart' ? landed() : nothingToLand())
 
       it.each(drawn.flatMap(([how, draw]) => outside.map(([on, where]) => [how, on, draw, where] as const)))(
         'the panel %s, focus on %s: Escape closes it, and focus stays where it is with no focus() and no scroll',
-        async (_, __, draw, where) => {
+        async (how, _, draw, where) => {
           viewport = 1440
           await draw()
           expect(drillPanel()).toHaveAttribute('aria-label', expect.stringMatching(/^Errors, /))
@@ -4505,7 +4518,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
           act(() => esc())
           expect(drillPanel()).toBeNull()
-          await landed()
+          await escLands(how)
           await moment(250)
           expect(search().get('drill')).toBeNull()
           expect(drillPanel()).toBeNull()
@@ -4524,7 +4537,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         'the panel picked on the chart, focus on %s, the top bar’s range on its way as Escape closes it: once the chart is in, focus is where it was, on the chart kept across its reload',
         async (on, where) => {
           viewport = 1440
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           pickWithKeys(4)
           await waitFor(() => expect(drillHeading()).toHaveFocus())
           const focused = focusOn(where)
@@ -4537,7 +4550,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(drillPanel()).toBeNull()
           const standIn = document.querySelector('[role="img"][aria-busy="true"]')
           act(() => letSeriesIn())
-          await landed()
+          await nothingToLand()
           await moment(250)
           expect(errorsChart()).toBeInTheDocument()
           expect(search().get('from')).toBe('now-12h')
@@ -4556,7 +4569,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       it('what stays: Escape with focus in the panel puts focus back on the chart, with the ring', async () => {
         viewport = 1440
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         pickWithKeys(4)
         await waitFor(() => expect(drillHeading()).toHaveFocus())
         const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -4564,6 +4577,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         expect(drillPanel()).toBeNull()
         expect(errorsChart()).toHaveFocus()
         expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([[{ focusVisible: true }]])
+        await landed()
+        expect(errorsChart()).toHaveFocus()
       })
 
       // A click on the panel's plain text, on no control, puts focus in the panel: on the panel itself,
@@ -4584,7 +4599,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           },
         ],
       ]
-      it.each(drawn.flatMap(([how, draw]) => clickedOn.map(([on, where]) => [how, on, draw, where] as const)))('the panel %s, a click on %s, then Escape: focus on the chart, with the ring', async (_, __, draw, where) => {
+      it.each(drawn.flatMap(([how, draw]) => clickedOn.map(([on, where]) => [how, on, draw, where] as const)))('the panel %s, a click on %s, then Escape: focus on the chart, with the ring', async (how, _, draw, where) => {
         viewport = 1440
         const user = userEvent.setup()
         await draw()
@@ -4600,7 +4615,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         const focus = vi.spyOn(HTMLElement.prototype, 'focus')
         await user.keyboard('{Escape}')
         expect(drillPanel()).toBeNull()
-        await landed()
+        await escLands(how)
+        await moment(250)
         expect(search().get('drill')).toBeNull()
         expect(errorsChart()).toHaveFocus()
         expect(focus.mock.calls.filter((_c, i) => (focus.mock.contexts[i] as Element).matches('[role="application"]'))).toEqual([[{ focusVisible: true }]])
@@ -4626,7 +4642,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it.each(['a key', 'the mouse'] as const)(
         'the chart focused by %s, then the top bar’s range: its placeholder holds focus with the new chart’s name, then the chart on the new range takes it, the ring as it was',
         async by => {
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { chart, ring } = focusChart(by)
           seriesWire.held = 'now-12h'
           const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -4641,7 +4657,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
           expect(held).toHaveAttribute('tabindex', '-1')
           expect(held.matches(':focus-visible')).toBe(ring)
           act(() => letSeriesIn())
-          await landed()
+          await nothingToLand()
+          await moment(250)
           expect(errorsChart()).toHaveFocus()
           expect(errorsChart()).not.toBe(chart)
           expect(errorsChart()).toHaveAttribute('aria-label', heldName)
@@ -4658,7 +4675,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       it.each(['a key', 'the mouse'] as const)(
         'the chart focused by %s, then the top bar’s range, and its read fails: Try again takes focus from the placeholder, the ring as it was',
         async by => {
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const { ring } = focusChart(by)
           seriesWire.held = 'now-12h'
           act(() => setRange('now-12h', 'now'))
@@ -4684,9 +4701,9 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         within(screen.getByRole('heading', { name: 'Errors' }).closest('.rounded-token') as HTMLElement).getByRole('button', { name: 'Try again' })
       /** The chart on the 12 hours, focused, then its refresh failing, so its card says so with Try again. */
       async function failsStraight(by: 'a key' | 'the mouse') {
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         act(() => setRange('now-12h', 'now'))
-        await landed()
+        await nothingToLand()
         const { ring } = focusChart(by)
         const focus = vi.spyOn(HTMLElement.prototype, 'focus')
         act(() => {
@@ -4785,7 +4802,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ['to the sidebar’s Services', () => screen.getByRole('link', { name: 'Services' }).focus()],
         ['to the page, a click on no control', () => (document.activeElement as HTMLElement).blur()],
       ])('the chart focused, then the top bar’s range, then focus moved %s before the chart is in: nothing moves', async (_, move) => {
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         focusChart('a key')
         seriesWire.held = 'now-12h'
         act(() => setRange('now-12h', 'now'))
@@ -4794,7 +4811,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         const was = document.activeElement
         const focus = vi.spyOn(HTMLElement.prototype, 'focus')
         act(() => letSeriesIn())
-        await landed()
+        await nothingToLand()
         await moment(250)
         expect(errorsChart()).toBeInTheDocument()
         expect(document.activeElement).toBe(was)
@@ -4802,7 +4819,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
       })
 
       it('the top bar’s range with focus elsewhere: the placeholder takes none, and focus stays', async () => {
-        renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+        renderWithChat('/slos/slo-1', { slow: true })
         const services = screen.getByRole('link', { name: 'Services' })
         act(() => services.focus())
         seriesWire.held = 'now-12h'
@@ -4810,7 +4827,8 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         act(() => setRange('now-12h', 'now'))
         expect(standIn()).toBeNull()
         act(() => letSeriesIn())
-        await landed()
+        await nothingToLand()
+        await moment(250)
         expect(services).toHaveFocus()
         expect(focus).not.toHaveBeenCalled()
       })
@@ -4947,7 +4965,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
             card.fail()
             const user = userEvent.setup()
             modelFocusVisible()
-            renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+            renderWithChat('/slos/slo-1', { slow: true })
             const retry = within(cardOf(card.title)).getByRole('button', { name: 'Try again' })
             card.retryReads()
             const focus = vi.spyOn(HTMLElement.prototype, 'focus')
@@ -4981,7 +4999,7 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         ] as const)('%s: the Tab walk through the page never stops on those charts, and still stops on the one a reader picks on', async (_, latency) => {
           if (latency) budget = { ...budget, data: { ...budget.data, slo: latencySlo } }
           const user = userEvent.setup()
-          renderWithChat('/slos/slo-1', { landsIn: LANDS_IN })
+          renderWithChat('/slos/slo-1', { slow: true })
           const others = (latency ? [/^SLI of /, /^p99 of /] : [/^SLI of /, /^Burn rate of /]).concat([/^Error budget left of /]).map(name => screen.getByRole('img', { name }))
           for (const chart of others) {
             expect(chart).toHaveAttribute('tabindex', '-1')

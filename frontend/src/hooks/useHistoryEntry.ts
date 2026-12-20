@@ -29,7 +29,7 @@ export function entryOf(navigator: Navigator): Location | undefined {
  * the router draws where it landed, and with no draw at all when the router has that place drawn already: a Back that
  * lands before the router has drawn the entry it leaves (Forward landed on it while the page's code was on its way)
  * hands back the location drawn as it was, and nothing renders. In the app's tests, a router whose Back and Forward
- * land a moment later lands them with a popstate too (SlowBackRouter with `landsIn`); MemoryRouter's land inside the
+ * land after the call lands them with a popstate too (SlowBackRouter with `slow`); MemoryRouter's land inside the
  * call, with none. Returns how to stop.
  */
 export function onLanding(run: () => void): () => void {
