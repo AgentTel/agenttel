@@ -14,9 +14,34 @@ from agenttel_server.platform.destinations import (
     delivery_client,
     within_answer_limit,
 )
-from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
+from agenttel_server.platform.dispatchers.base import (
+    BaseDispatcher,
+    DeliveryOutcome,
+    one_line,
+    refused,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _as_text(text: str) -> str:
+    """``text`` with the three characters Slack reads as markup escaped, & first: https://docs.slack.dev/messaging/formatting-message-text#escaping
+
+    Names in it come from telemetry and from people. Unescaped, one could hold ``<!channel>``, which
+    notifies everyone, or ``<https://bad.example|AgentTel>``, a link that shows other words.
+    """
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _message(subject: str, body: str) -> str:
+    """The subject in bold on the first line, then the body. No caller sends Slack markup, so both are plain text.
+
+    Bold ends at a line break, so the subject goes on one line. Slack has no escape for ``*``: in bold, the one
+    in ``GET /files/*`` would end it there and vanish from the name, so a subject that holds one isn't bold.
+    A pair of ``*``, ``_`` or ``~`` in a name can still change how its text looks, but notifies nobody and hides no link.
+    """
+    title = _as_text(one_line(subject))
+    return f"{title if '*' in title else f'*{title}*'}\n{_as_text(body)}"
 
 
 class SlackDispatcher(BaseDispatcher):
@@ -61,7 +86,7 @@ class SlackDispatcher(BaseDispatcher):
             return stopped
         webhook_url = trimmed(readable_config(channel.config, "slack")["webhook_url"])
 
-        payload: dict = {"text": f"*{subject}*\n{body}"}
+        payload: dict = {"text": _message(subject, body)}
         if recipient:  # else the webhook's own channel
             payload["channel"] = recipient
 
