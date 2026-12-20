@@ -177,6 +177,7 @@ class _Recent:
     total: float = 0.0  # weighted, as the counters are
     errors: float = 0.0
     sketch: DDSketch | None = None
+    unread: bool = False  # it has a key that can't be read, so nothing counted needn't mean no spans
 
     def add_counts(self, total: float, errors: float) -> None:
         self.total += total
@@ -184,9 +185,20 @@ class _Recent:
 
     def add_sketch(self, sketch: DDSketch) -> None:
         """Merge a sketch in. ``sketch`` is only read: it may be one ingest is still writing to."""
-        if self.sketch is None:
-            self.sketch = DDSketch(relative_accuracy=DDSKETCH_ALPHA)
-        self.sketch.merge(sketch)
+        merged = DDSketch(relative_accuracy=DDSKETCH_ALPHA) if self.sketch is None else self.sketch
+        merged.merge(sketch)  # raises for a sketch of another accuracy, before changing anything
+        self.sketch = merged
+
+    def add_stored_counts(self, fields: dict[bytes, bytes]) -> None:
+        self.add_counts(float(fields.get(b"total", 0)), float(fields.get(b"errors", 0)))
+
+    def add_stored_sketch(self, payload: bytes | None) -> None:
+        if payload is None:  # expired since the SCAN
+            return
+        sketch = _deserialize_sketch(payload)
+        if sketch is None:
+            raise ValueError("not a sketch")
+        self.add_sketch(sketch)
 
 
 @dataclass
@@ -196,6 +208,7 @@ class _Window:
     operations: dict[OperationId, _Recent]
     start: datetime
     end: datetime
+    complete: bool  # False when Redis couldn't be read, so only this process's own operations are in it
 
     @property
     def minutes(self) -> float:
@@ -215,6 +228,7 @@ class SketchAggregator:
         # the pass finds each minute in exactly one of them.
         self._moving = asyncio.Lock()
         self._baselines_written_at: float | None = None  # monotonic
+        self._baselines_complete = False  # written for every operation then, not just this process's own
         # Server-computed metric points queued during a pass, per tenant (_flush_points).
         self._pending_points: dict[str, list[MetricPoint]] = {}
 
@@ -309,7 +323,7 @@ class SketchAggregator:
             await self._move_counters(closed)
 
     async def _move_counters(self, closed: list[SketchKey]) -> None:
-        """Add closed minutes to Redis in one round trip. A failed write puts them back for the next flush."""
+        """Add closed minutes to Redis in one round trip. One that isn't written is put back for the next flush."""
         taken = []
         for key in closed:
             counts = error_counter_store.take_for_flush(key)
@@ -317,7 +331,7 @@ class SketchAggregator:
                 taken.append((key, counts))
         if not taken:
             return
-        ok = False
+        written: set[SketchKey] = set()
         try:
             pipe = redis_client.client.pipeline(transaction=False)
             for key, (total, errors) in taken:
@@ -325,13 +339,22 @@ class SketchAggregator:
                 pipe.hincrbyfloat(redis_key, "total", total)
                 pipe.hincrbyfloat(redis_key, "errors", errors)
                 pipe.expire(redis_key, REDIS_KEY_TTL_SEC)
-            await pipe.execute()
-            ok = True
+            # An error comes back as its own key's reply. Raising it would put back the minutes
+            # Redis has added as well, and the next flush would add them again.
+            replies = await pipe.execute(raise_on_error=False)
+            failed: list[tuple[SketchKey, Exception]] = []
+            for (key, _), total_reply in zip(taken, replies[::3], strict=True):
+                if isinstance(total_reply, Exception):
+                    failed.append((key, total_reply))
+                else:
+                    written.add(key)
+            if failed:
+                logger.warning("Failed to flush %d error counters, %s among them: %s", len(failed), *failed[0])
         except Exception:
             logger.warning("Failed to flush %d error counters", len(taken), exc_info=True)
         finally:
             for key, _ in taken:
-                error_counter_store.finish_flush(key, ok)
+                error_counter_store.finish_flush(key, key in written)
 
     async def _aggregate_once(self) -> None:
         # Each operation is written under its own tenant; put the caller's
@@ -345,11 +368,12 @@ class SketchAggregator:
 
     async def _aggregate_all(self) -> None:
         start = time.monotonic()
+        window = await self._read_window()
         baselines_due = (
             self._baselines_written_at is None
             or start - self._baselines_written_at >= BASELINE_INTERVAL_SEC
+            or (window.complete and not self._baselines_complete)
         )
-        window = await self._read_window()
         processed = 0
         for operation, recent in window.operations.items():
             tenant_id, svc, op = operation
@@ -372,6 +396,7 @@ class SketchAggregator:
             # store outage skips only the baselines.
             await self._write_all_baselines(set(window.operations))
             self._baselines_written_at = start
+            self._baselines_complete = window.complete
         await self._flush_points()
         duration = time.monotonic() - start
         logger.info(
@@ -453,6 +478,8 @@ class SketchAggregator:
         per-process arrival-rate estimate saw only its own share).
         """
         if recent.total == 0:
+            if recent.unread:
+                return
             await storage.record_metrics(svc, op, {
                 "computed_span_count": 0.0, "computed_throughput_rpm": 0.0,
             })
@@ -476,6 +503,8 @@ class SketchAggregator:
         With no spans in it, writes 0, which readers of the operation metrics treat as
         absent (prefer_server), and no metric points.
         """
+        if recent.sketch is None and recent.unread:
+            return
         values = {
             f"computed_latency_{name}_ms": float(recent.sketch.get_quantile_value(q)) if recent.sketch else 0.0
             for name, q in (("p50", 0.5), ("p95", 0.95), ("p99", 0.99))
@@ -494,15 +523,18 @@ class SketchAggregator:
         An operation known only from minutes too old to count is in it with nothing
         counted, so its last values don't stand. When Redis can't be read, only this
         instance's own minutes count, and an operation it has none of is left out: not
-        knowing is no reason to write 0 over it.
+        knowing is no reason to write 0 over it. One key that can't be read costs only its
+        own operation that key's minute, and for the same reason is never written as 0.
         """
         async with self._moving:
             oldest = current_minute_bucket() - AGGREGATE_WINDOW_BUCKETS
             operations: dict[OperationId, _Recent] = {}
+            complete = True
             if redis_client.available:
                 try:
                     operations = await self._read_redis(oldest)
                 except Exception:
+                    complete = False
                     logger.warning("Redis read failed; using only this process's own minutes", exc_info=True)
             for operation in sketch_store.active_keys() | error_counter_store.active_keys():
                 operations.setdefault(operation, _Recent())
@@ -514,7 +546,10 @@ class SketchAggregator:
                 if i % READ_BATCH == 0:
                     await asyncio.sleep(0)
             return _Window(
-                operations, start=datetime.fromtimestamp(oldest * 60, timezone.utc), end=datetime.now(timezone.utc),
+                operations,
+                start=datetime.fromtimestamp(oldest * 60, timezone.utc),
+                end=datetime.now(timezone.utc),
+                complete=complete,
             )
 
     async def _read_redis(self, oldest: int) -> dict[OperationId, _Recent]:
@@ -539,19 +574,27 @@ class SketchAggregator:
                     found[key] = operation
             return list(found.items())
 
-        for batch in _batches(await recent_keys("errcount*")):
-            pipe = client.pipeline(transaction=False)
-            for key, _ in batch:
-                pipe.hgetall(key)
-            for (_, operation), fields in zip(batch, await pipe.execute(), strict=True):
-                operations[operation].add_counts(float(fields.get("total", 0)), float(fields.get("errors", 0)))
-
-        for batch in _batches(await recent_keys("sketch*")):
-            payloads = await client.mget([key for key, _ in batch])
-            for (_, operation), payload in zip(batch, payloads, strict=True):
-                sketch = _deserialize_sketch(payload)
-                if sketch is not None:
-                    operations[operation].add_sketch(sketch)
+        unread: list[tuple[str, Exception]] = []
+        for pattern, command, add in (
+            ("errcount*", "HGETALL", _Recent.add_stored_counts),
+            ("sketch*", "GET", _Recent.add_stored_sketch),
+        ):
+            for batch in _batches(await recent_keys(pattern)):
+                pipe = client.pipeline(transaction=False)
+                for key, _ in batch:
+                    # As bytes: text that isn't UTF-8 would fail the whole batch as it's decoded.
+                    pipe.execute_command(command, key, NEVER_DECODE=True)
+                # An error comes back as its own key's reply; only losing Redis itself raises.
+                for (key, operation), reply in zip(batch, await pipe.execute(raise_on_error=False), strict=True):
+                    try:
+                        if isinstance(reply, Exception):
+                            raise reply
+                        add(operations[operation], reply)
+                    except Exception as e:
+                        operations[operation].unread = True
+                        unread.append((key, e))
+        if unread:
+            logger.warning("%d keys in Redis can't be read, so aren't counted, %s among them: %s", len(unread), *unread[0])
         return operations
 
 

@@ -291,6 +291,67 @@ async def test_a_redis_failure_counts_local_minutes_and_zeroes_nothing(monkeypat
     assert {name: m["computed_span_count"] for name, m in written.items()} == {("shop", "GET /here"): 7}
 
 
+async def _other_accuracy(client, key: str) -> None:
+    sketch = DDSketch(relative_accuracy=0.05)
+    sketch.add(100.0)
+    await client.set(key, agg_module._serialize_sketch(sketch))
+
+
+UNREADABLE = {
+    "counter: text, not a hash": ("errcount2", lambda client, key: client.set(key, "x")),
+    "counter: a total that isn't a number": ("errcount2", lambda client, key: client.hset(key, "total", "x")),
+    "counter: a total that isn't text": ("errcount2", lambda client, key: client.hset(key, "total", b"\xff")),
+    "sketch: a hash": ("sketch2", lambda client, key: client.hset(key, "a", "b")),
+    "sketch: text": ("sketch2", lambda client, key: client.set(key, "x")),
+    "sketch: raw bytes": ("sketch2", lambda client, key: client.set(key, b"\xff\x80")),
+    "sketch: another accuracy": ("sketch2", _other_accuracy),
+}
+
+
+@pytest.mark.parametrize("kind, spoil", UNREADABLE.values(), ids=UNREADABLE.keys())
+async def test_a_key_that_cant_be_read_costs_no_other_operation(monkeypatch, written, kind, spoil):
+    """Nor is the operation it belongs to written as having had no requests: they weren't read."""
+    for op in ("GET /fine", "GET /spoiled"):
+        _add("shop", op, total=6)
+    await _flush_as(monkeypatch, "ingest-1")
+    client = redis_client.client
+    (key,) = [k async for k in client.scan_iter(match=f"{kind}:*spoiled*")]
+    await client.delete(key)
+    await spoil(client, key)
+
+    await SketchAggregator()._aggregate_once()
+
+    count, p99 = "computed_span_count", "computed_latency_p99_ms"
+    fine, spoiled = written[("shop", "GET /fine")], written[("shop", "GET /spoiled")]
+    assert (fine[count], fine[p99]) == (6, pytest.approx(100, rel=0.02))
+    if kind == "errcount2":
+        assert (spoiled.get(count), spoiled[p99]) == (None, pytest.approx(100, rel=0.02))
+    else:
+        assert (spoiled[count], spoiled.get(p99)) == (6, None)
+
+    _add("shop", "GET /spoiled", total=4, bucket=current_minute_bucket() - 2)  # a minute that can be read
+    await _flush_as(monkeypatch, "ingest-1")
+    await SketchAggregator()._aggregate_once()
+    assert written[("shop", "GET /spoiled")][count] == (4 if kind == "errcount2" else 10)
+    assert written[("shop", "GET /spoiled")][p99] == pytest.approx(100, rel=0.02)
+
+
+async def test_a_counter_that_cant_be_written_adds_no_other_twice():
+    """Both minutes go to Redis in one round trip. Putting both back when one fails sent the other again."""
+    bucket = current_minute_bucket() - 1
+    key = f"errcount2:{get_tenant_id()}:shop:%s:{bucket}"
+    await redis_client.client.set(key % "bad", "x")
+    for op in ("bad", "fine"):
+        _add("shop", op, total=6, bucket=bucket)
+    flusher = SketchAggregator()
+    await flusher._flush_once()
+    await flusher._flush_once()
+
+    assert await redis_client.client.hget(key % "fine", "total") == "6"
+    kept = error_counter_store.counts_by_operation(bucket)
+    assert {op: total for (_, _, op), (total, _) in kept.items()} == {"bad": 6}  # for the next flush
+
+
 # --- cost -----------------------------------------------------------------------
 
 
