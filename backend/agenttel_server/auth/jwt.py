@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
 from jose import JWTError, jwt  # noqa: F401 — JWTError re-exported for callers
 
 from agenttel_server.auth.models import MAX_PASSWORD_BYTES
+
+# Where the server runs bcrypt: each hash or check is a quarter of a second or more of work, which on the event
+# loop would hold up every other request. bcrypt lets go of the GIL, so a thread is enough. They're threads of its
+# own because the default executor also runs every to_thread in the app and its DNS lookups, which a flood of
+# sign-ins would hold up. Four, because it's all CPU: more would take the cores from the rest of the server.
+# Their queue has no end of its own: a route that uses them takes a ``password_turn`` first (auth/dependencies.py).
+_PASSWORD_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="password")
 
 
 class JWTManager:
@@ -82,6 +91,18 @@ class JWTManager:
             salt, hash_val = hashed.split(":", 1)
             return hashlib.sha256(f"{salt}{password}".encode()).hexdigest() == hash_val
         return False
+
+    @staticmethod
+    async def hash_password_in_thread(password: str) -> str:
+        """``hash_password`` for async code: the event loop keeps running while it's made."""
+        return await asyncio.get_running_loop().run_in_executor(_PASSWORD_POOL, JWTManager.hash_password, password)
+
+    @staticmethod
+    async def verify_password_in_thread(password: str, hashed: str) -> bool:
+        """``verify_password`` for async code: the event loop keeps running while it's checked."""
+        return await asyncio.get_running_loop().run_in_executor(
+            _PASSWORD_POOL, JWTManager.verify_password, password, hashed,
+        )
 
     @staticmethod
     def generate_api_key() -> str:

@@ -128,11 +128,12 @@ class AuthStorage:
 
         generated = not settings.default_admin_password
         password = generate_password() if generated else settings.default_admin_password
+        password_hash = await JWTManager.hash_password_in_thread(password)
         now = datetime.now(timezone.utc).isoformat()
         async with self.db.execute(
             "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
-            (str(ULID()), "admin", "admin@localhost", JWTManager.hash_password(password),
+            (str(ULID()), "admin", "admin@localhost", password_hash,
              Role.ADMIN.value, "default", 1, now),
         ) as cur:
             created = await cur.fetchone()
@@ -174,7 +175,7 @@ class AuthStorage:
         an email that is someone's username, or a username that is someone's email (both ignoring
         capitals), would let that user's sign-in shadow this one's.
         """
-        password_hash = JWTManager.hash_password(user.password)  # before the lock: it's the slow part
+        password_hash = await JWTManager.hash_password_in_thread(user.password)  # before the lock: it's the slow part
         now = datetime.now(timezone.utc).isoformat()
         user_id = str(ULID())
 
@@ -287,9 +288,10 @@ class AuthStorage:
 
     async def set_password(self, user_id: str, password: str) -> bool:
         """Replace a user's password. True if the user exists."""
+        password_hash = await JWTManager.hash_password_in_thread(password)
         cursor = await self.db.execute(
             "UPDATE users SET password_hash = ? WHERE id = ?",
-            (JWTManager.hash_password(password), user_id),
+            (password_hash, user_id),
         )
         await self.db.commit()
         return cursor.rowcount > 0
