@@ -38,6 +38,7 @@ def _message(subject: str, body: str) -> str:
 
     Bold ends at a line break, so the subject goes on one line. Slack has no escape for ``*``: in bold, the one
     in ``GET /files/*`` would end it there and vanish from the name, so a subject that holds one isn't bold.
+    A pair of ``*``, ``_`` or ``~`` in a name can still change how its text looks, but notifies nobody and hides no link.
     """
     title = _as_text(one_line(subject))
     return f"{title if '*' in title else f'*{title}*'}\n{_as_text(body)}"
