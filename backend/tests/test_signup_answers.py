@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from collections import defaultdict
 
 import pytest
 
@@ -29,7 +28,6 @@ TOO_MANY_ATTEMPTS = "Too many sign-up attempts. Try again later."
 async def signup_on(monkeypatch):
     monkeypatch.setattr(settings, "auth_enabled", True)
     monkeypatch.setattr(settings, "signup_enabled", True)
-    monkeypatch.setattr(auth_api, "_signup_attempts", defaultdict(list))
     await auth_storage.initialize(storage.db)
 
 

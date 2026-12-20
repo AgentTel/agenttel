@@ -32,6 +32,11 @@ def test_the_tenant_rate_limit_defaults_as_the_settings_do(backend):
     assert f"TENANT_RATE_LIMIT_RPM=${{TENANT_RATE_LIMIT_RPM:-{default}}}" in backend["environment"]
 
 
+def test_the_sign_up_limit_trusts_the_bundled_proxy_unless_the_install_empties_it(backend):
+    """"-" and not ":-": TRUSTED_PROXIES set to nothing in .env trusts no proxy, where ":-" would put frontend back."""
+    assert "TRUSTED_PROXIES=${TRUSTED_PROXIES-frontend}" in backend["environment"]
+
+
 def test_the_sign_in_lifetime_defaults_as_the_settings_do(backend):
     default = Settings.model_fields["jwt_expire_minutes"].default
     assert f"JWT_EXPIRE_MINUTES=${{JWT_EXPIRE_MINUTES:-{default}}}" in backend["environment"]
