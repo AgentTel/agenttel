@@ -201,15 +201,64 @@ describe('useSloDrill: a bucket still filling up whose list counts more than its
     for (const r of listIn) expect(r.rows).toBe(7)
   })
 
-  it('the figures read again failing: the list shows as it would without it, the figures as they were, and nothing more is read', async () => {
-    serveDrill(api, { [live]: { breakdown: inTurn(ok(figures(6)), refused(400, 'Bad range')), requests: () => listed(7) } })
+  it('the figures read again failing: the list’s rows show, and it says the figures failed; nothing more is read until asked', async () => {
+    const third = later()
+    serveDrill(api, { [live]: { breakdown: inTurn(ok(figures(6)), refused(400, 'Bad range'), refused(400, 'Bad range'), third.answer), requests: () => listed(7) } })
     const { result } = drill()
     await waitFor(() => expect(result.current.requests.list.data?.page.spans).toHaveLength(7))
     await settle()
     expect(figureReads()).toHaveLength(2)
+    expect(result.current.requests.figures).toBe('failed')
     expect(result.current.breakdown.isError).toBe(false)
     expect(result.current.breakdown.data?.figures.bad).toBe(6)
+    // Try again, failing again: as before it
+    act(() => result.current.requests.retryFigures())
+    expect(result.current.requests.figures).toBe('reading')
+    expect(result.current.requests.list.data?.page.spans).toHaveLength(7)
+    await waitFor(() => expect(result.current.requests.figures).toBe('failed'))
+    expect(figureReads()).toHaveLength(3)
+    // And again, coming in: the list has its "of N" back. Every read at the same pin
+    act(() => result.current.requests.retryFigures())
+    await waitFor(() => expect(figureReads()).toHaveLength(4))
+    await third.give(ok(figures(7)))
+    await waitFor(() => expect(result.current.requests.figures).toBeNull())
+    expect(result.current.breakdown.data?.figures.bad).toBe(7)
+    expect(new Set(figureReads()).size).toBe(1)
     expect(refetchChart).not.toHaveBeenCalled()
+  })
+
+  it('Try again pressed with a longer list on its way, the two reads of the figures answering in the other order: the newer one’s stay', async () => {
+    const [tryAgain, longer] = [later(), later()]
+    serveDrill(api, {
+      [live]: {
+        breakdown: inTurn(ok(figures(20)), refused(400, 'Bad range'), tryAgain.answer, longer.answer),
+        requests: req => (req.query.get('limit') === '20' ? listed(21, 20, true) : listed(24)),
+      },
+    })
+    const { result } = drill()
+    await waitFor(() => expect(result.current.requests.figures).toBe('failed'))
+    act(() => result.current.requests.retryFigures())
+    await waitFor(() => expect(figureReads()).toHaveLength(3))
+    act(() => result.current.requests.showMore())
+    await waitFor(() => expect(figureReads()).toHaveLength(4))
+    await longer.give(ok(figures(24)))
+    await waitFor(() => expect(result.current.requests.list.data?.page.spans).toHaveLength(24))
+    await tryAgain.give(ok(figures(21)))
+    await settle()
+    expect(result.current.breakdown.data?.figures.bad).toBe(24)
+    expect(result.current.requests.figures).toBeNull()
+  })
+
+  it('the figures read again refused as out of date: the chart is read again, once', async () => {
+    const stale = refused(422, 'This chart is out of date. Reload it.')
+    serveDrill(api, { [live]: { breakdown: inTurn(ok(figures(6)), stale), requests: () => listed(7) } })
+    const { result } = drill()
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    expect(result.current.requests.figures).toBe('failed')
+    act(() => result.current.requests.retryFigures())
+    await waitFor(() => expect(result.current.requests.figures).toBe('failed'))
+    expect(figureReads()).toHaveLength(3)
+    expect(refetchChart).toHaveBeenCalledTimes(1)
   })
 })
 

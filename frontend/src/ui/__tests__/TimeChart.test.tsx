@@ -2147,6 +2147,26 @@ describe('picking a bucket or a range', () => {
     expect(empty).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
   })
 
+  // Forced colours draw a transparent outline in the system's own colour: with focus and no ring, as after a click,
+  // Tailwind's focus:outline-none is what shows where focus is there
+  it('has focus:outline-none’s outline for forced colours wherever it takes focus: picked on, not picked on, and with no data', () => {
+    const { chart, rerender } = renderChart({})
+    expect(chart).toHaveClass('focus:outline-none')
+    const draw = (props: Partial<TimeChartProps>) =>
+      rerender(
+        <ThemeProvider>
+          <TimeChart label="Errors" series={[{ name: 'Errors', points: [] }]} from={FROM} to={TO} bucketMs={Q} {...props} />
+        </ThemeProvider>,
+      )
+    draw({ takesFocus: true, series: [{ name: 'Errors', points: [[FROM, 1]] }] })
+    expect(screen.getByRole('img', { name: 'Errors' })).toHaveClass('focus:outline-none')
+    draw({ takesFocus: true })
+    expect(screen.getByRole('img', { name: 'Errors: no data in this range' })).toHaveClass('focus:outline-none')
+    // One that takes no focus has no outline to show
+    draw({})
+    expect(screen.getByRole('img', { name: 'Errors: no data in this range' })).not.toHaveClass('focus:outline-none')
+  })
+
   it('takesFocus on a chart a reader picks on: still its one Tab stop', () => {
     const { chart } = renderChart({ takesFocus: true })
     expect(chart).toHaveAttribute('role', 'application')

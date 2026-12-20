@@ -555,15 +555,20 @@ function holdsTabStop(el: HTMLElement): boolean {
  * has otherwise (PanelBody) doesn't take the stop away. Never while it doesn't scroll, or while it holds a control,
  * the way in that's there already. Read
  * again as its size or its content changes, not only as it's drawn: the sections' reads coming in, a row wrapping as
- * the window narrows.
+ * the window narrows. Once a stop, it stays one while it has focus, whatever comes in: a link arriving in a section
+ * would take the ring and the name from under a person reading with the keys. It's read again as focus leaves it.
  */
 function useScrollerTabStop(scroller: RefObject<HTMLElement>, heading: RefObject<HTMLElement>): string | null {
   const [named, setNamed] = useState<string | null>(null)
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
-    const read = () => setNamed(el.scrollHeight > el.clientHeight && !holdsTabStop(el) ? (heading.current?.id ?? '') : null)
+    const read = () => {
+      const stop = el.scrollHeight > el.clientHeight && !holdsTabStop(el) ? (heading.current?.id ?? '') : null
+      setNamed(was => stop ?? (document.activeElement === el ? was : null))
+    }
     read()
+    el.addEventListener('blur', read)
     // Its own box, and each section's: a section's rows wrapping, or its height changing as nothing in the page moves
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
     const watchSizes = () => {
@@ -584,6 +589,7 @@ function useScrollerTabStop(scroller: RefObject<HTMLElement>, heading: RefObject
           })
     content?.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'tabindex', 'disabled', 'contenteditable', 'inert'] })
     return () => {
+      el.removeEventListener('blur', read)
       sizes?.disconnect()
       content?.disconnect()
     }

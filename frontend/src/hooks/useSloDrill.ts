@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ResponseError, type SloInfo, type SloSeries } from '@/api/client'
 import { REQUEST_PAGE, MAX_REQUESTS, drillApi, type DrillRequestPage, type SloBreakdown, type SloDrillGroupBy } from '@/api/drill'
@@ -86,14 +86,24 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
 
   // ── On a bucket still filling up, the list is read a moment after the figures, and can count spans stored in
   // between: more than its "of N". Each list read that does reads the figures again (below), and until they're in the
-  // list waits as it loads, so "Showing X of N" never shows more rows than N, even for a moment. `figuresIn` holds the
-  // list reads whose figures read again are in, or failed; a read still counting fewer is left as it is
-  const [figuresIn, setFiguresIn] = useState<ReadonlySet<BadRequests>>(() => new Set())
+  // list waits as it loads, so "Showing X of N" never shows more rows than N, even for a moment. `figuresAgain` says how
+  // each such list read's figures came out, read again: in (counting fewer still, they're left as they are), or failed,
+  // and then, on the person's own Try again, on their way. Failed, the rows show with no "of N" beside them
+  const [figuresAgain, setFiguresAgain] = useState<ReadonlyMap<BadRequests, 'in' | 'failed' | 'reading'>>(() => new Map())
   const listRead = requests.isPlaceholderData ? undefined : requests.data
-  const held = listRead != null && !breakdown.isError && listAhead(breakdown.data, listRead.page) && !figuresIn.has(listRead)
+  const held = listRead != null && !breakdown.isError && listAhead(breakdown.data, listRead.page) && !figuresAgain.has(listRead)
   // While it waits, the list as it was before this read: Show more's shorter one, as Show more loads, or none (a first read)
   const before = held && limit > REQUEST_PAGE ? queryClient.getQueryData<BadRequests>(requestsKey(limit - REQUEST_PAGE)) : undefined
   const list = held ? { data: before, loadingMore: before != null } : { data: requests.data, loadingMore: requests.isPlaceholderData }
+
+  // What's shown counts more than the figures, whose read again failed or is on its way after Try again: no "of N" to show
+  const again = list.data && listAhead(breakdown.data, list.data.page) ? figuresAgain.get(list.data) : undefined
+  const listFigures = again === 'failed' || again === 'reading' ? again : null
+  // Whether the figures say if there's anything to list. Figures the list counts more than, and which couldn't be read
+  // again, don't. Nor do any while a longer list failed or is read with no shorter one to show: it was asked for from
+  // rows that showed
+  const longerOut = limit > REQUEST_PAGE && (requests.isError || list.data == null)
+  const figuresSay = listFigures == null && !longerOut
 
   // ── What the agents did and what changed: the chart's service and this SLO, around the selection
   const subject = { service: slo.service_name, sloId: slo.id, from, to }
@@ -107,24 +117,47 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
   const readAgain = useRef(false)
   const staleFor = useRef<string | null>(null)
   const figuresFor = useRef(new Set<BadRequests>())
+  const readStaleChart = useCallback(() => {
+    if (staleFor.current === series.as_of) return
+    staleFor.current = series.as_of
+    refetchChart()
+  }, [series.as_of, refetchChart])
+  // Which of those reads' figures are in place, for each pin. Try again can be pressed with another read on its way, and
+  // the two can answer in either order: while the panel is open, an older read's figures never replace a newer one's
+  const turn = useRef(0)
+  const inPlace = useRef(new Map<string, number>())
+  // The figures read again for a list that counts more: at the same pin, put in place where the panel shows them, with no
+  // placeholder. Once they're in or the read has failed, the list shows; if they still count fewer, that's where it stops
+  const readFigures = useCallback(
+    (read: BadRequests) => {
+      const pinned = chartPin(series, from, to)
+      const key = pinKey(pinned)
+      const mine = ++turn.current
+      const done = (how: 'in' | 'failed') => setFiguresAgain(was => new Map(was).set(read, how))
+      void drillApi.getSloBreakdown(slo.id, pinned).then(
+        figures => {
+          if (mine > (inPlace.current.get(key) ?? 0)) {
+            inPlace.current.set(key, mine)
+            queryClient.setQueryData<SloBreakdown>(['slo-drill', 'breakdown', slo.id, key], figures)
+          }
+          done('in')
+        },
+        error => {
+          done('failed')
+          if (outOfDate(error, series.as_of)) readStaleChart()
+        },
+      )
+    },
+    [series, from, to, slo.id, queryClient, readStaleChart],
+  )
   useEffect(() => {
     if (outOfDate(breakdown.error, series.as_of) || outOfDate(requests.error, series.as_of)) {
-      if (staleFor.current === series.as_of) return
-      staleFor.current = series.as_of
-      refetchChart()
+      readStaleChart()
       return
     }
     if (held && listRead != null && !figuresFor.current.has(listRead)) {
-      // At the same pin, its figures put in place where the panel shows them, with no placeholder. Whether they come in
-      // or the read fails, the list then shows; if they still count fewer, that's where it stops
       figuresFor.current.add(listRead)
-      const read = listRead
-      const pinned = chartPin(series, from, to)
-      const done = () => setFiguresIn(was => new Set(was).add(read))
-      void drillApi.getSloBreakdown(slo.id, pinned).then(figures => {
-        queryClient.setQueryData<SloBreakdown>(['slo-drill', 'breakdown', slo.id, pinKey(pinned)], figures)
-        done()
-      }, done)
+      readFigures(listRead)
     }
     if (readAgain.current) return
     const b = breakdown.data
@@ -142,7 +175,14 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
       readAgain.current = true
       refetchChart()
     }
-  }, [breakdown.data, breakdown.error, requests.data, requests.error, series, from, to, refetchChart, held, listRead, slo.id, queryClient])
+  }, [breakdown.data, breakdown.error, requests.data, requests.error, series, from, to, refetchChart, held, listRead, readFigures, readStaleChart])
+
+  const retryFigures = () => {
+    const read = list.data
+    if (!read) return
+    setFiguresAgain(was => new Map(was).set(read, 'reading'))
+    readFigures(read)
+  }
 
   return {
     pin,
@@ -168,8 +208,12 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
     /**
      * The list: `query`, its read, and `list`, what it shows: on a bucket still filling up, while a read that counts more
      * than the figures waits for them, the list before it (loading more) or none (loading), else the read's own.
+     * `figures`: the list shown counts more than the figures, and their read again failed, or is on its way after
+     * Try again (`retryFigures`): the list has no "of N" to show. Null otherwise.
+     * `figuresSay`: the figures say whether there's anything to list. False with such figures, and while a longer list
+     * failed or is read with none to show.
      */
-    requests: { query: requests, list, limit, settled, showMore },
+    requests: { query: requests, list, limit, settled, showMore, figures: listFigures, figuresSay, retryFigures },
     activity,
     changes,
   }

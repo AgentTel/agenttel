@@ -648,6 +648,26 @@ describe('DrillPanel, the sections’ scroller as a Tab stop', () => {
     expect(scrollerOf()).toHaveAttribute('tabindex', '0')
   })
 
+  it.each(forms)('%s, with focus on it as a link comes in: still a Tab stop with its name and ring, until focus leaves it', async (_, docked) => {
+    sizes.tall = 1601
+    sizes.box = 741
+    const { rerender } = await draw(docked, 'rows')
+    const scroller = scrollerOf()
+    act(() => scroller.focus())
+    // Its size read again as well as its content: the link in, and it no longer scrolls
+    rerender(<Panel docked={docked} holds="a link" />)
+    await act(async () => {})
+    sizes.box = 1700
+    resized()
+    expect(scroller).toHaveFocus()
+    expect(scroller).toHaveAttribute('tabindex', '0')
+    expect(scroller).toHaveAttribute('role', 'group')
+    expect(scroller).toHaveAccessibleName('12 Nov 14:30 – 14:45')
+    expect(scroller).toHaveClass(...RING)
+    act(() => screen.getByRole('button', { name: 'Zoom page to this' }).focus())
+    expectNoStop(scroller)
+  })
+
   it.each(forms)('%s, not scrolling: not a Tab stop', async (_, docked) => {
     sizes.tall = 741
     sizes.box = 741
