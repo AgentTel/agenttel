@@ -41,7 +41,7 @@ import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
 import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
 import { copyDrillLink, moveSelection, snapSelection } from '@/lib/drill'
-import { CLICK_FOR_DETAILS, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
+import { CLICK_FOR_DETAILS, NBHY, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
 import {
   formatAt,
   formatBudgetLeft,
@@ -1139,7 +1139,7 @@ function CorrectionsNote({ slo, range, fallbackFocus }: { slo: SloInfo; range: T
   return (
     <div className="text-[13px] text-text-2">
       <p>
-        {what} left out of the budget and burn-rate alerts. The status bar and charts{sloKind(slo) === 'latency' ? ', p99 included,' : ''} still show
+        {what} left out of the budget and burn{NBHY}rate alerts. The status bar and charts{sloKind(slo) === 'latency' ? ', p99 included,' : ''} still show
         what the service did.{one && <> <RemoveLink correction={first} onAsk={ask} /></>}
       </p>
       {!one && (

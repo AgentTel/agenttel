@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import type { CorrectionWindowInfo, SloInfo } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useCreateCorrectionWindow, useRemoveCorrectionWindow } from '@/hooks/useSloAgent'
+import { NBHY } from '@/lib/drillWords'
 import { asSentence, formatAtSpan, localInputToIso } from '@/lib/format'
 import { Button } from '@/ui'
 import { DIALOG_MOTION, OVERLAY_MOTION } from '@/ui/motion'
@@ -71,7 +72,7 @@ export function AddCorrectionDialog({
     <Modal open={open} onClose={close} title="Add correction" returnFocus={returnFocus} initialFocus={startField}>
       <div className="space-y-3 text-[13px]">
         <Dialog.Description className="text-text-2">
-          Leaves this time out of the budget and burn-rate alerts for <b className="font-semibold text-text">{sloTitle(slo)}</b>. The status bar
+          Leaves this time out of the budget and burn{NBHY}rate alerts for <b className="font-semibold text-text">{sloTitle(slo)}</b>. The status bar
           and charts still show what the service did.
         </Dialog.Description>
         <div className="grid grid-cols-1 gap-x-2.5 gap-y-3 min-[480px]:grid-cols-2">
@@ -188,7 +189,7 @@ export function RemoveCorrectionDialog({
         >
           <Dialog.Title className="text-lg font-semibold text-[var(--color-text-primary)]">Remove this correction?</Dialog.Title>
           <Dialog.Description className="mt-3 text-[13px] text-text-2">
-            {shown ? formatAtSpan(shown.start, shown.end) : ''} goes back in the budget and burn-rate alerts. If that turns the service red, the
+            {shown ? formatAtSpan(shown.start, shown.end) : ''} goes back in the budget and burn{NBHY}rate alerts. If that turns the service red, the
             Error Budget agent can ask to freeze deployments.
           </Dialog.Description>
           <div className="mt-3 flex justify-end gap-2 pt-1">

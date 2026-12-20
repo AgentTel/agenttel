@@ -801,7 +801,7 @@ describe('SLO page', () => {
       corrections = [window(5, 3)]
       renderPage()
       expect(
-        screen.getByText(`The correction from ${at(5)} to ${at(3)} is left out of the budget and burn-rate alerts.`, { exact: false }),
+        screen.getByText(`The correction from ${at(5)} to ${at(3)} is left out of the budget and burn\u2011rate alerts.`, { exact: false }),
       ).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Remove correction' })).toBeInTheDocument()
     })
@@ -835,7 +835,7 @@ describe('SLO page', () => {
       await userEvent.click(link)
       const dialog = await screen.findByRole('alertdialog', { name: 'Remove this correction?' })
       expect(dialog).toHaveTextContent(
-        `${formatAtSpan(window(5, 3).start, window(5, 3).end)} goes back in the budget and burn-rate alerts. If that turns the service red, the Error Budget agent can ask to freeze deployments.`,
+        `${formatAtSpan(window(5, 3).start, window(5, 3).end)} goes back in the budget and burn\u2011rate alerts. If that turns the service red, the Error Budget agent can ask to freeze deployments.`,
       )
       const cancel = within(dialog).getByRole('button', { name: 'Cancel' })
       expect(cancel).toHaveFocus()
@@ -888,7 +888,7 @@ describe('SLO page', () => {
       renderPage()
       const dialog = await openFromMenu()
       expect(dialog).toHaveTextContent(
-        'Leaves this time out of the budget and burn-rate alerts for POST /checkout availability. The status bar and charts still show what the service did.',
+        'Leaves this time out of the budget and burn\u2011rate alerts for POST /checkout availability. The status bar and charts still show what the service did.',
       )
       expect(dialog).toHaveTextContent('At most 7 days, starting no more than 90 days ago. Your name and the reason go in the audit log.')
       await waitFor(() => expect(within(dialog).getByLabelText('Start')).toHaveFocus())
@@ -1186,7 +1186,7 @@ describe('SLO page', () => {
       withBudget(measured, latencySlo)
       corrections = [{ start: new Date(NOW - 3 * H).toISOString(), end: new Date(NOW - 2 * H).toISOString() } as CorrectionWindowInfo]
       renderPage()
-      expect(screen.getByText(/left out of the budget and burn-rate alerts\. The status bar and charts, p99 included, still show what the service did\./)).toBeInTheDocument()
+      expect(screen.getByText(/left out of the budget and burn\u2011rate alerts\. The status bar and charts, p99 included, still show what the service did\./)).toBeInTheDocument()
     })
 
     it('reads a quiet hour as that, with no p99 and no rate', () => {
