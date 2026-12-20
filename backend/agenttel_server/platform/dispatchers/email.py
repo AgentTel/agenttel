@@ -97,6 +97,7 @@ from agenttel_server.platform.dispatchers.base import (
     BaseDispatcher,
     DeliveryOutcome,
     DeliveryProblem,
+    one_line,
     refused,
 )
 
@@ -352,14 +353,9 @@ def _named_addresses(channel: NotificationChannel, recipient: str) -> list[Any]:
     return email_addresses(recipient) if "@" in recipient else _channels_addresses(channel)
 
 
-def _one_line(subject: str) -> str:
-    """A subject on one line: a header can't hold a break, and a custom rule's name can reach this."""
-    return " ".join(line.strip() for line in subject.splitlines() if line.strip())
-
-
 def _message(subject: str, body: str, sender: str, to_addresses: list[str]) -> str:
     """The message as it goes out. Raises ``ValueError`` or ``MessageError`` for text that can't be encoded."""
-    subject = _one_line(subject)
+    subject = one_line(subject)  # a header can't hold a break
     subject.encode("utf-8"), body.encode("utf-8")  # half a surrogate pair goes no further
     msg = MIMEText(body)
     msg["Subject"] = subject
