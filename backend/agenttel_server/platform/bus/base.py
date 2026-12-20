@@ -4,8 +4,8 @@ Two implementations:
 - InMemoryBus (memory.py): in-process async queues, for a single process.
 - RedisBus (redis_bus.py): Redis Streams for publish/subscribe.
 
-create_bus() (bus/__init__.py) returns a RedisBus when Redis is connected and an
-InMemoryBus otherwise.
+create_bus() (bus/__init__.py) returns a RedisBus when a Redis client is kept (REDIS_URL
+set and usable, whether or not Redis answers yet) and an InMemoryBus otherwise.
 """
 
 from __future__ import annotations
