@@ -33,6 +33,7 @@ within.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from typing import Any
@@ -48,6 +49,7 @@ else:
     from redis.asyncio.retry import Retry
     from redis.backoff import NoBackoff
     from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import MaxConnectionsError
     from redis.maint_notifications import MaintNotificationsConfig
 
 MAX_CONNECTIONS = 20
@@ -55,6 +57,9 @@ CONNECT_TIMEOUT_SECONDS = 2.0  # a new connection nothing accepts gives up after
 # Each reply waits up to this, the HELLO after a connect among them; not retried. Above the bus's
 # BLOCK (redis_bus.READ_BLOCK_MS), or its every quiet read would time out.
 COMMAND_TIMEOUT_SECONDS = 5.0
+# How long a health check waits for Redis's PING: a Redis that accepts and never replies would
+# otherwise hold the check for the command timeout.
+PING_TIMEOUT_SECONDS = 1.0
 
 
 def build_client(url: str, *, client_name: str | None = None) -> Any:
@@ -118,6 +123,29 @@ class RedisClient:
     def configured(self) -> bool:
         """True when a client is kept: REDIS_URL is set and usable, whether or not Redis answers now."""
         return self._client is not None
+
+    async def answering(self) -> bool | None:
+        """For health checks: None when no client is kept (not configured), else whether Redis
+        answered a PING within PING_TIMEOUT_SECONDS."""
+        if self._client is None:
+            return None
+        try:
+            return bool(await asyncio.wait_for(self._ping(), PING_TIMEOUT_SECONDS))
+        except Exception:
+            return False
+
+    async def _ping(self) -> bool:
+        try:
+            return bool(await self._client.ping())
+        except MaxConnectionsError:
+            # Every pooled connection is in use, which says nothing about Redis: ask on one of its own.
+            pool = self._client.connection_pool
+            connection = pool.connection_class(**pool.connection_kwargs)
+            try:
+                await connection.send_command("PING")
+                return await connection.read_response() in ("PONG", b"PONG", True)
+            finally:
+                await connection.disconnect()
 
     @property
     def client(self) -> Any:

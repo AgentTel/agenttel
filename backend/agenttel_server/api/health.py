@@ -41,6 +41,10 @@ async def health_detail(user: UserResponse = Depends(get_current_user)) -> dict:
     from agenttel_server.config import settings
     from agenttel_server.platform.llm.base import llm_configured
     from agenttel_server.platform.llm.killswitch import get_killswitch
+    from agenttel_server.platform.redis_client import redis_client
+
+    # Once, for every caller: a configured Redis that doesn't answer degrades the platform.
+    redis_answers = await redis_client.answering()
 
     db_ok = False
     try:
@@ -79,7 +83,10 @@ async def health_detail(user: UserResponse = Depends(get_current_user)) -> dict:
     from agenttel_server import __version__
 
     detail: dict = {
-        "status": "ok" if db_ok and not llm_down and telemetry["status"] == "connected" else "degraded",
+        "status": (
+            "ok" if db_ok and not llm_down and telemetry["status"] == "connected" and redis_answers is not False
+            else "degraded"
+        ),
         "version": __version__,
         "telemetry_store": telemetry,
         "history_from": history_from,
@@ -89,28 +96,22 @@ async def health_detail(user: UserResponse = Depends(get_current_user)) -> dict:
         },
     }
     if is_platform_admin(user):
-        await _add_install_detail(detail, killswitch, configured, llm_down)
+        await _add_install_detail(detail, killswitch, configured, llm_down, redis_answers)
     return detail
 
 
-async def _add_install_detail(detail: dict, killswitch: dict, configured: bool, llm_down: bool) -> None:
+async def _add_install_detail(
+    detail: dict, killswitch: dict, configured: bool, llm_down: bool, redis_answers: bool | None,
+) -> None:
     """What only the platform admin sees: numbers across every tenant, and how the install runs."""
     from agenttel_server.agents.registry import agent_registry
     from agenttel_server.agents.scheduler import agent_scheduler
     from agenttel_server.config import settings
     from agenttel_server.platform.ingest_stats import ingest_stats
-    from agenttel_server.platform.redis_client import redis_client
     from agenttel_server.platform.retention import retention_policy
 
     all_agents = agent_registry.list_all()
     running = agent_registry.running_agents
-
-    redis_ok = redis_client.configured
-    if redis_ok:
-        try:
-            await redis_client.client.ping()
-        except Exception:
-            redis_ok = False
 
     tenant_count = 0
     try:
@@ -134,8 +135,9 @@ async def _add_install_detail(detail: dict, killswitch: dict, configured: bool, 
     detail["database"]["table_counts"] = table_counts
     detail.update({
         "redis": {
-            "status": "connected" if redis_ok else "unavailable",
-            "configured": bool(settings.redis_url),
+            "status": "connected" if redis_answers else "unavailable",
+            # A client is kept: REDIS_URL set and usable (tests set it for apps that never connect).
+            "configured": redis_answers is not None,
         },
         "tenants": {"count": tenant_count},
         "agents": {"total": len(all_agents), "running": len(running)},
