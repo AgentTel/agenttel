@@ -59,7 +59,7 @@ from agenttel_server.platform.slo.windows import (
     burn_rate,
     without,
 )
-from agenttel_server.platform.telemetry.baselines import hourly_baselines, in_baseline_week
+from agenttel_server.platform.telemetry.baselines import in_baseline_week, sli_baselines
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
 from agenttel_server.platform.telemetry_store.series import (
@@ -774,8 +774,10 @@ async def baseline_normals(
 ) -> dict[OperationKey, dict[str, float]]:
     """Each operation's SLI baselines, from the read ``baseline_histories`` makes (and keeps): the
     ``error_rate`` and ``latency_p99_ms`` the server's baselines would be if they counted what an SLO
-    counts. ``baselines.hourly_baselines`` over the same hours as the server's, the one still going on
-    included, so for an operation whose spans all count they're the server's own figures. A figure
+    counts. ``baselines.sli_baselines`` over the same hours as the server's, the one still going on
+    included, so for an operation whose spans all count they're the server's own figures, except a
+    quiet operation's error rate: where its hourly median is 0 though under one failure is expected in
+    a typical hour, it's the median of its daily rates, once it has 5 days with requests. A figure
     without a day of hours with one is left out.
     """
     return (await _baseline_readings(tenant_id, keys, now))[1]
@@ -811,7 +813,7 @@ async def _baseline_readings(
             for b in s.buckets
             if b.total > 0 and b.start < end
         ]
-        normals[key] = hourly_baselines(b for b in s.buckets if in_baseline_week(b.start, now))
+        normals[key] = sli_baselines((b for b in s.buckets if in_baseline_week(b.start, now)), now)
         del s  # before the next read: this key's histograms go first
     # Drop expired entries (a tenant's key set changes as operations come and go).
     for cache_key in [k for k, (at, *_) in _baseline_cache.items() if (now - at).total_seconds() >= BASELINE_CACHE_SECONDS]:
