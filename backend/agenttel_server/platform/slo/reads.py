@@ -89,13 +89,17 @@ def slo_window(slo: SloDefinition) -> timedelta | None:
     return timedelta(days=slo.window_days) if 0 < slo.window_days <= MAX_WINDOW_DAYS else None
 
 
-def counted_range(series: SliSeries | None, start: datetime, end: datetime, now: datetime) -> tuple[datetime, datetime]:
-    """The range a series read over [start, end) counted: from its first bucket's start, to
-    the end rounded up to the store's resolution (spans count by their floored time), and
+def counted_range(
+    series: SliSeries | None, start: datetime, end: datetime, now: datetime, *, from_range_start: bool = False,
+) -> tuple[datetime, datetime]:
+    """The range a series read over [start, end) counted: from its first bucket's start, or with
+    ``from_range_start`` (as it was read) from ``start`` floored to the store's resolution, to
+    the end rounded up to that resolution (spans count by their floored time), and
     never past now. A range starting over 7 days ago counts whole hours at both ends."""
     if series is None or not series.buckets:
         return start, end
-    return series.buckets[0].start, min(ceil_to(end, series.resolution), max(end, now))
+    counted_from = floor_to(start, series.resolution) if from_range_start else series.buckets[0].start
+    return counted_from, min(ceil_to(end, series.resolution), max(end, now))
 
 
 async def covered_from(start: datetime, now: datetime) -> datetime | None:
@@ -103,6 +107,13 @@ async def covered_from(start: datetime, now: datetime) -> datetime | None:
     store still holds; None when it holds everything from ``start`` on."""
     held = await telemetry_store.sli_window_start(start, now, now=now)
     return held if is_cut_short(held, start) else None
+
+
+async def counted_start(start: datetime, end: datetime, now: datetime) -> datetime:
+    """Where a correction subtracted from a series read from ``start`` starts: ``start``, or later where the
+    store's own start or retention cuts that read. A read in minutes leaves out the minutes before the store
+    began, one in hours keeps them."""
+    return max(start, await telemetry_store.sli_window_start(start, end, now=now))
 
 
 def is_cut_short(held_from: datetime, start: datetime) -> bool:
@@ -144,34 +155,39 @@ def _chunks(keys: Sequence[OperationKey]) -> Iterable[list[OperationKey]]:
 
 async def _series(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, now: datetime, with_latency: bool = False, with_p99: bool = True,
+    *, now: datetime, with_latency: bool = False, with_p99: bool = True, from_range_start: bool = False,
 ) -> dict[OperationKey, SliSeries]:
     result: dict[OperationKey, SliSeries] = {}
     for chunk in _chunks(keys):
         result.update(await _series_splitting(
             tenant_id, chunk, start, end, step, now=now, with_latency=with_latency, with_p99=with_p99,
+            from_range_start=from_range_start,
         ))
     return result
 
 
 async def _series_splitting(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, now: datetime, with_latency: bool = False, with_p99: bool = True,
+    *, now: datetime, with_latency: bool = False, with_p99: bool = True, from_range_start: bool = False,
 ) -> dict[OperationKey, SliSeries]:
     """One read; a batch over the store's limit on rows is halved and read again, so only a key
     that costs too much alone raises ``TelemetryQueryLimitError``."""
     try:
         return await telemetry_store.sli_series(
-            tenant_id, keys, start, end, step, with_latency=with_latency, with_p99=with_p99, now=now,
+            tenant_id, keys, start, end, step, with_latency=with_latency, with_p99=with_p99,
+            from_range_start=from_range_start, now=now,
         )
     except TelemetryQueryLimitError:
         if len(keys) < 2:
             raise
     middle = len(keys) // 2
-    return {
-        **await _series_splitting(tenant_id, keys[:middle], start, end, step, now=now, with_latency=with_latency, with_p99=with_p99),
-        **await _series_splitting(tenant_id, keys[middle:], start, end, step, now=now, with_latency=with_latency, with_p99=with_p99),
-    }
+    found: dict[OperationKey, SliSeries] = {}
+    for half in (keys[:middle], keys[middle:]):
+        found.update(await _series_splitting(
+            tenant_id, half, start, end, step, now=now, with_latency=with_latency, with_p99=with_p99,
+            from_range_start=from_range_start,
+        ))
+    return found
 
 
 async def sli_window(
@@ -208,18 +224,26 @@ async def last_buckets(
 
 async def slo_series(
     tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
-    *, now: datetime, with_p99: bool = True,
+    *, now: datetime, with_p99: bool = True, from_range_start: bool = False,
 ) -> dict[str, SliSeries]:
     """Every SLO's SLI series over [start, end) in buckets of ``step`` (the store rounds the
     step up to its resolution and aligns the buckets to it), batched into as few calls as
     the store allows. Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
 
     What a histogram costs, it costs on every store: only SLOs that count from one read one.
-    ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone."""
+    ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone.
+    ``from_range_start``: the first bucket counts only from ``start`` (floored to the resolution), so the
+    series adds up to ``sli_window`` over the same range; otherwise from its own start."""
     latency = [slo for slo in slos if needs_latency([slo])]
     others = [slo for slo in slos if not needs_latency([slo])]
-    plain = await _series(tenant_id, [slo_key(slo) for slo in others], start, end, step, now=now, with_p99=with_p99)
-    counted = await _series(tenant_id, [slo_key(slo) for slo in latency], start, end, step, now=now, with_latency=True)
+    plain = await _series(
+        tenant_id, [slo_key(slo) for slo in others], start, end, step, now=now, with_p99=with_p99,
+        from_range_start=from_range_start,
+    )
+    counted = await _series(
+        tenant_id, [slo_key(slo) for slo in latency], start, end, step, now=now, with_latency=True,
+        from_range_start=from_range_start,
+    )
     return {
         **{slo.id: found for slo in others if (found := plain.get(slo_key(slo))) is not None},
         **{slo.id: found for slo in latency if (found := counted.get(slo_key(slo))) is not None},
@@ -238,7 +262,7 @@ async def burn_series(
     """Burn rate per bucket for every SLO, oldest first: the burn history, sparklines and
     target forecasts read. Correction windows are removed, as they are from the budget.
     Buckets without requests are left out (no data is not a burn of zero)."""
-    excluded = await _parts_by_slo(tenant_id, slos, start, end, now=now)
+    excluded = await _parts_by_slo(tenant_id, slos, await counted_start(start, end, now), end, now=now)
     result: dict[str, list[dict[str, object]]] = {}
     async for slo, found in _each_series(tenant_id, slos, start, end, step, now=now):
         points: list[dict[str, object]] = []
@@ -305,7 +329,7 @@ async def budget_series(
     for window_days, group in by_window.items():
         window_hours = window_days * 24
         start = first_point - (window_hours - 1) * hour
-        excluded = await _parts_by_slo(tenant_id, group, start, end, now=now)
+        excluded = await _parts_by_slo(tenant_id, group, await counted_start(start, end, now), end, now=now)
         async for slo, found in _each_series(tenant_id, group, start, end, hour, now=now):
             if not found:
                 continue
@@ -404,10 +428,15 @@ async def hourly_counts(
                 result[slo.id].append(Counts(0.0, 0.0, held=(hours_from - start) / hour))
         if hours_from >= now:
             continue
+        # The whole hours are read on their own, in minutes for a window of up to 7 days: from where that read counts.
+        hours_counted = await counted_start(hours_from, now, now)
         async for slo, found in _each_series(tenant_id, group, hours_from, now, hour, now=now):
             parts = excluded.get(slo.id, [])
             if found:
-                result[slo.id] += [_so_far(_corrected_counts(slo, b, hour, parts), b.start, hour, now) for b in found.buckets]
+                result[slo.id] += [
+                    _so_far(_corrected_counts(slo, b, hour, parts, counted_from=hours_counted), b.start, hour, now)
+                    for b in found.buckets
+                ]
             del found  # before the next read: this key's histograms go first
     return result
 
@@ -470,13 +499,16 @@ async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callab
 
 def _corrected_counts(
     slo: SloDefinition, bucket: SliBucket, step: timedelta, parts: Sequence[RunningCounts],
+    *, counted_from: datetime | None = None,
 ) -> Counts:
-    """A bucket's counts with what corrections cover inside it removed."""
+    """A bucket's counts with what corrections cover inside it removed: inside what the bucket counted, from
+    ``counted_from`` when its read starts counting after the bucket does (nothing, when after it ends)."""
     counts = sli_counts(slo, bucket)
     if not parts:
         return counts
     end = bucket.start + step
-    left = without(counts, [part.over(bucket.start, end) for part in parts])
+    lo = min(max(bucket.start, counted_from), end) if counted_from is not None else bucket.start
+    left = without(counts, [part.over(lo, end) for part in parts])
     if counts.total > 0:
         return Counts(left.total, left.bad, held=left.total / counts.total)
     # No requests to take a share of, so it's a share of the time: a job's idle hours under a
@@ -575,7 +607,9 @@ async def correction_parts(
 ) -> list[RunningCounts]:
     """What the SLO's correction windows overlapping [start, end) cover, in one read per
     correction: whole minutes while they're held, then whole hours (``sli_inside``), so
-    any window can subtract its own part and nothing outside a correction is removed.
+    any window can subtract its own part and nothing outside a correction is removed. Read by
+    retention alone, from ``start``: a caller starts it where its own read starts counting
+    (``counted_start``), or subtracts each part from a bucket's start, where that bucket's read does.
     Corrections that overlap or touch are read as one, so nothing is subtracted twice. A
     correction past ``end`` covers the minute ``end`` falls in, which a window ending then counts.
     """

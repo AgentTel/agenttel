@@ -114,6 +114,7 @@ from agenttel_server.platform.telemetry_store.series import (
     check_resolution,
     entry_cutoff,
     first_by_key,
+    first_counted,
     floor_to,
     join_inside,
     last_by_key,
@@ -525,9 +526,14 @@ class ClickHouseTelemetryStore(TelemetryStore):
         )
 
     def _sli_held_from(self, resolution: timedelta, now: datetime) -> datetime | None:
-        """The first whole bucket that rollup still keeps as of ``now``: where a series at it starts counting."""
-        horizon = self._sli_horizon(resolution, now)
-        return ceil_to(horizon, resolution) if horizon is not None else None
+        """Where a series read from that rollup starts counting as of ``now`` (``series.first_counted``): the first
+        whole bucket it still keeps, and no earlier than the bucket the store began in. ``sli_inside`` reads from
+        ``_sli_kept_from`` instead, by retention alone."""
+        return first_counted(resolution, horizon=self._sli_horizon(resolution, now), store_start=self._started_at)
+
+    def _sli_kept_from(self, resolution: timedelta, now: datetime) -> datetime | None:
+        """The first whole bucket that rollup still keeps as of ``now``, by retention alone."""
+        return first_counted(resolution, horizon=self._sli_horizon(resolution, now))
 
     def _span_horizon(self, now: datetime) -> datetime | None:
         """The oldest span time raw retention keeps as of ``now``: the retention run drops the days before
@@ -592,6 +598,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        from_range_start: bool = False,
         lookup: bool = False,  # the reader profile's time limit holds every read already, sli_breakdown's too
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
@@ -599,6 +606,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         now = present(now)
         plan = plan_series(
             start, end, step, now=now, minute_horizon=self._sli_minute_horizon(), resolution=resolution,
+            from_range_start=from_range_start,
         )
         if not keys:
             return {}
@@ -620,10 +628,13 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+        by_retention: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while their partition is still on disk: the
-        # retention run drops sli_minute a whole day and sli_hour a whole month at a time.
-        held = _held(plan.start, self._sli_held_from(plan.resolution, now), plan.end)
+        # retention run drops sli_minute a whole day and sli_hour a whole month at a time. So do
+        # those before the store began, as in sli_window, unless ``by_retention``.
+        held_from = (self._sli_kept_from if by_retention else self._sli_held_from)(plan.resolution, now)
+        held = _held(plan.counts_from, held_from, plan.end)
         counts_only = not (with_p50 or with_latency or with_p99)
         rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
             "tenant_id": tenant_id,
@@ -653,13 +664,17 @@ class ClickHouseTelemetryStore(TelemetryStore):
         rank: SliRank,
         max_operations: int = MAX_BREAKDOWN_OPERATIONS,
         all_spans: bool = False,
+        from_range_start: bool = False,
         now: datetime,
     ) -> SliBreakdown:
         now = present(now)
-        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        plan = plan_breakdown(
+            start, end, step, now=now, resolution=resolution, max_operations=max_operations,
+            from_range_start=from_range_start,
+        )
         # The rule first: the query ranks and counts by it. Held as _series holds a series.
         rule = ALL_SPANS if all_spans else await self._entry_rule(tenant_id, [key], now)
-        held = _held(plan.start, self._sli_held_from(plan.resolution, now), plan.end)
+        held = _held(plan.counts_from, self._sli_held_from(plan.resolution, now), plan.end)
         params: dict[str, Any] = {
             "tenant_id": tenant_id,
             "service": key.service_name,
@@ -755,7 +770,8 @@ class ClickHouseTelemetryStore(TelemetryStore):
         # Minute rollups are kept far longer than the 7 days default reads use them for.
         plans = plan_inside(start, end, minutes_from=self._sli_horizon(MINUTE, now))
         return join_inside(keys, [
-            await self._series(tenant_id, keys, plan, now, with_latency=with_latency) for plan in plans
+            await self._series(tenant_id, keys, plan, now, with_latency=with_latency, by_retention=True)
+            for plan in plans
         ])
 
     async def sli_last_bucket(
@@ -785,7 +801,8 @@ class ClickHouseTelemetryStore(TelemetryStore):
             return {}
         start, end, now = to_utc(start), to_utc(end), present(now)
         params = {"tenant_id": tenant_id, **_key_params(keys), "end": _ts(end)}
-        hours_held = self._sli_held_from(HOUR, now)
+        # Retention alone: when the store began can be inside an hour, whose minutes are still read below.
+        hours_held = self._sli_kept_from(HOUR, now)
         rows = await self._query(queries.SLI_FIRST[HOUR], {
             **params, "start": _ts(max(floor_to(start, HOUR), hours_held) if hours_held else floor_to(start, HOUR)),
         }, settings=SLI_SETTINGS)
@@ -795,7 +812,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             for part in (firsts, others)
         ]
         soonest = min((first for part in recent for first in part.values()), default=None)
-        minutes_held = self._sli_held_from(MINUTE, now)
+        minutes_held = self._sli_kept_from(MINUTE, now)
         if soonest is not None and (minutes_held is None or soonest >= minutes_held):
             rows = await self._query(
                 queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))}, settings=SLI_SETTINGS,

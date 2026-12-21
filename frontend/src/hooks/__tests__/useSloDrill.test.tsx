@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ok, refused, stubApi, type ApiStub, type StubHandler, type StubResponse } from '@/test/apiStub'
-import { AS_OF, Q, at, bars, breakdown, chartSeries, iso, newestErrors, paymentsSlo, requestPage, serveDrill } from '@/test/drillFixtures'
+import { AS_OF, Q, at, auditRow, bars, breakdown, chartSeries, iso, newestErrors, paymentsSlo, requestPage, serveDrill } from '@/test/drillFixtures'
 import type { PageDeploys } from '../useDrillContext'
 import { useSloDrill, type SloDrillInput } from '../useSloDrill'
 
@@ -64,8 +64,8 @@ function wrapper({ children }: { children: ReactNode }) {
  * reads, as Requests draws them (`rows` null while the list shows none), whether the list's own read is in (`listIn`,
  * not a placeholder), and whether the figures are loading (`fetching`).
  */
-function drill(from = live) {
-  const input: SloDrillInput = { slo: paymentsSlo, series: chartSeries(), from, to: from + Q, pageDeploys: NO_PAGE_DEPLOYS, refetchChart }
+function drill(from = live, over: Partial<SloDrillInput> = {}) {
+  const input: SloDrillInput = { slo: paymentsSlo, series: chartSeries(), from, to: from + Q, pageDeploys: NO_PAGE_DEPLOYS, refetchChart, ...over }
   const renders: { rows: number | null; of: number | null; loadingMore: boolean; listIn: boolean; fetching: boolean }[] = []
   const view = renderHook(
     () => {
@@ -259,6 +259,28 @@ describe('useSloDrill: a bucket still filling up whose list counts more than its
     await waitFor(() => expect(result.current.requests.figures).toBe('failed'))
     expect(figureReads()).toHaveLength(3)
     expect(refetchChart).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useSloDrill: a chart that counts from inside its first bucket', () => {
+  const counted = at(11, 16, 7)
+  /** 100 rows read in the first bucket, and the one left out in the next bucket or a later one. */
+  const log = (leftOut: number) =>
+    Array.from({ length: 101 }, (_, i) => auditRow(`a-${i}`, i < 100 ? at(11, 16, 8) + i * 1000 : leftOut))
+
+  it('pins its first bar from where the chart counts', () => {
+    serveDrill(api, {})
+    const { result } = drill(at(11, 16), { series: chartSeries({ from: iso(counted) }) })
+    expect(result.current.pin).toMatchObject({ from: iso(counted).replace('.000Z', 'Z'), to: iso(at(11, 16, 15)).replace('.000Z', 'Z') })
+  })
+
+  it('a later start is on its buckets’ own grid, never on one measured from where it counts', async () => {
+    // The row left out is at 16:17. A bucket starts at 16:15, after all 100 read; measured from 16:07 the latest start
+    // before the row would be 16:07 itself, where the drag already starts
+    serveDrill(api, { [at(11, 16)]: { activity: log(at(11, 16, 17)) } })
+    const { result } = drill(at(11, 16), { series: chartSeries({ from: iso(counted) }), to: at(11, 16, 45) })
+    await waitFor(() => expect(result.current.activity.leftOut).toBe(iso(at(11, 16, 17))))
+    expect(result.current.laterLists).toBe(true)
   })
 })
 

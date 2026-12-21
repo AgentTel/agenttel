@@ -131,12 +131,17 @@ export function sameCount(a: number, b: number): boolean {
 
 /**
  * The pin a drill sends for whole buckets [from, to) of the SLO series: the chart's own plan, so the drill
- * counts what the bars counted. `to` is the last bucket's end, cut at the chart's own `to` while it fills up.
+ * counts what the bars counted. `from` is the first bucket's start, or the chart's own `from` for its first bucket,
+ * which counts only from there. `to` is the last bucket's end, cut at the chart's own `to` while it fills up.
  */
-export function chartPin(series: Pick<SloSeries, 'to' | 'step_seconds' | 'resolution_seconds' | 'as_of'>, from: number, to: number): ChartPin {
+export function chartPin(
+  series: Pick<SloSeries, 'from' | 'to' | 'step_seconds' | 'resolution_seconds' | 'as_of'>,
+  from: number,
+  to: number,
+): ChartPin {
   const chartTo = Date.parse(series.to)
   return {
-    from: drillTime(from),
+    from: drillTime(Math.max(from, Date.parse(series.from))),
     to: to >= chartTo ? series.to : drillTime(to),
     step: series.step_seconds,
     resolution: series.resolution_seconds,
@@ -183,6 +188,14 @@ const MINUTE_HORIZON_MS = 7 * 24 * HOUR_MS
  */
 export function zoomGivesShorter(from: number, stepMs: number, asOf: number): boolean {
   return stepMs > (from >= asOf - MINUTE_HORIZON_MS ? MINUTE_MS : HOUR_MS)
+}
+
+/**
+ * Where an SLO chart's buckets start: its first bucket's own start, which can be before the chart's `from`, the time
+ * it counts from. The chart's `from` with no buckets.
+ */
+export function seriesGridStart(series: { from: string; buckets: readonly { start: string }[] }): string {
+  return series.buckets[0]?.start ?? series.from
 }
 
 /** A chart's buckets, as a pick snaps to them: one every `stepMs` from `from`, the last one starting before `to`. */

@@ -636,12 +636,13 @@ class PostgresTelemetryStore(TelemetryStore):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        from_range_start: bool = False,
         lookup: bool = False,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
         now = present(now)
-        plan = plan_series(start, end, step, now=now, resolution=resolution)
+        plan = plan_series(start, end, step, now=now, resolution=resolution, from_range_start=from_range_start)
         if not keys:
             return {}
         return await self._series(
@@ -678,7 +679,7 @@ class PostgresTelemetryStore(TelemetryStore):
         # A bucket the horizon, as of the read's now, cuts through reads as empty, whatever it still holds.
         # (One a pass cut after the caller read its now can still be read, short what it took: _horizon.)
         held_from = self._held_from(plan.resolution, now)
-        held = min(max(plan.start, held_from), plan.end) if held_from else plan.start
+        held = min(max(plan.counts_from, held_from), plan.end) if held_from else plan.counts_from
         rows = await conn.fetch(
             f"""{_SLI_SPANS_CTE}
                 SELECT service_name, operation_name,
@@ -741,10 +742,14 @@ class PostgresTelemetryStore(TelemetryStore):
         rank: SliRank,
         max_operations: int = MAX_BREAKDOWN_OPERATIONS,
         all_spans: bool = False,
+        from_range_start: bool = False,
         now: datetime,
     ) -> SliBreakdown:
         now = present(now)
-        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        plan = plan_breakdown(
+            start, end, step, now=now, resolution=resolution, max_operations=max_operations,
+            from_range_start=from_range_start,
+        )
         # A drill-down's read, under the lookup limit (someone waiting on a panel can give up), ranked here
         # from every operation's cells.
         async with self._lookup_conn() as conn:

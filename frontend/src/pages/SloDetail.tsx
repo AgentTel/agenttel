@@ -40,7 +40,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
 import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
-import { copyDrillLink, moveSelection, snapSelection } from '@/lib/drill'
+import { copyDrillLink, moveSelection, seriesGridStart, snapSelection } from '@/lib/drill'
 import { CLICK_FOR_DETAILS, NBHY, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
 import { onMovingOn } from '@/lib/focus'
 import {
@@ -674,7 +674,8 @@ function ChartsSection({
   const target = latency ? `Objective ${formatObjective(slo.objective)}` : `Target ${formatSloTarget('availability', slo.target)}`
   const warm = !!budget?.warming_up
   const common = {
-    from: series?.from ?? range.start,
+    // The buckets' own grid: the first can start before series.from, the time it counts from
+    from: series ? seriesGridStart(series) : range.start,
     to: series?.to ?? range.end,
     bucketMs: (series?.step_seconds ?? 0) * 1000,
     // The chart's now is when its figures were read, the series' as_of: one clock for which bucket is still filling up,
