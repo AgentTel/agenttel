@@ -49,6 +49,7 @@ from agenttel_server.platform.slo.reads import (
     SloReading,
     correction_parts,
     counted_range,
+    counted_start,
     covered_from,
     is_cut_short,
     read_slos,
@@ -295,7 +296,9 @@ async def _budget_reads(tenant_id: str, slo: SloDefinition, now: datetime) -> _B
     corrections = await storage.list_correction_windows(slo.id, ending_after=read_from)
     plan = series if series is not None else plan_series(read_from, now, step, now=now)
     held_from = await covered_from(read_from, now)
-    excluded = await correction_parts(tenant_id, slo, corrections, read_from, now, now=now)
+    excluded = await correction_parts(
+        tenant_id, slo, corrections, await counted_start(read_from, now, now), now, now=now,
+    )
     # As of now: the very reads and rule GET /budget's figure comes from, including its
     # coverage. The figure stands over what the store holds, and says from when.
     reading = (await read_slos(tenant_id, [slo], now, {CURRENT}, corrections=corrections))[slo.id]

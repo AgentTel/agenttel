@@ -194,9 +194,13 @@ class MemoryTelemetryStore(TelemetryStore):
 
     def _cells(
         self, tenant_id: str, services: set[str], plan: SeriesPlan, *, with_histograms: bool,
+        by_retention: bool = False,
     ) -> dict[CellKey, SliCell]:
-        """The series' cells of some services' operations, from where reads at its resolution start counting on (``_held_from``)."""
-        held = self._held_from(plan.resolution)
+        """The series' cells of some services' operations, from where reads at its resolution start counting on
+        (``_held_from``), or with ``by_retention`` from where retention alone cuts them."""
+        held = (
+            first_counted(plan.resolution, horizon=self._horizon) if by_retention else self._held_from(plan.resolution)
+        )
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
             if span.service_name not in services:
@@ -215,9 +219,11 @@ class MemoryTelemetryStore(TelemetryStore):
     def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+        by_retention: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         cells = self._cells(
             tenant_id, {k.service_name for k in keys}, plan, with_histograms=with_p50 or with_latency or with_p99,
+            by_retention=by_retention,
         )
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
@@ -289,9 +295,10 @@ class MemoryTelemetryStore(TelemetryStore):
         return self._horizon
 
     def _held_from(self, resolution: timedelta) -> datetime | None:
-        """Where every read at the resolution starts counting (``series.first_counted``): the first whole bucket
-        after where its last retention pass cut, since one the pass cut through reads as empty, whatever it
-        still holds, and no earlier than the bucket the store began in."""
+        """Where every read at the resolution but ``sli_inside`` starts counting (``series.first_counted``): the
+        first whole bucket after where its last retention pass cut, since one the pass cut through reads as empty,
+        whatever it still holds, and no earlier than the bucket the store began in. ``sli_inside`` cuts by
+        retention alone."""
         return first_counted(resolution, horizon=self._horizon, store_start=self._started_at)
 
     async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
@@ -318,7 +325,8 @@ class MemoryTelemetryStore(TelemetryStore):
         check_keys(keys)
         now = self._present(now)
         return join_inside(keys, [
-            self._series(tenant_id, keys, plan, now, with_latency=with_latency) for plan in plan_inside(start, end)
+            self._series(tenant_id, keys, plan, now, with_latency=with_latency, by_retention=True)
+            for plan in plan_inside(start, end)
         ])
 
     async def sli_first_request(

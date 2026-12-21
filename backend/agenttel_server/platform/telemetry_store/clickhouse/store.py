@@ -527,7 +527,8 @@ class ClickHouseTelemetryStore(TelemetryStore):
 
     def _sli_held_from(self, resolution: timedelta, now: datetime) -> datetime | None:
         """Where a series read from that rollup starts counting as of ``now`` (``series.first_counted``): the first
-        whole bucket it still keeps, and no earlier than the bucket the store began in."""
+        whole bucket it still keeps, and no earlier than the bucket the store began in. ``sli_inside`` reads from
+        ``_sli_kept_from`` instead, by retention alone."""
         return first_counted(resolution, horizon=self._sli_horizon(resolution, now), store_start=self._started_at)
 
     def _sli_kept_from(self, resolution: timedelta, now: datetime) -> datetime | None:
@@ -627,11 +628,13 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+        by_retention: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while their partition is still on disk: the
         # retention run drops sli_minute a whole day and sli_hour a whole month at a time. So do
-        # those before the store began, as in sli_window.
-        held = _held(plan.counts_from, self._sli_held_from(plan.resolution, now), plan.end)
+        # those before the store began, as in sli_window, unless ``by_retention``.
+        held_from = (self._sli_kept_from if by_retention else self._sli_held_from)(plan.resolution, now)
+        held = _held(plan.counts_from, held_from, plan.end)
         counts_only = not (with_p50 or with_latency or with_p99)
         rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
             "tenant_id": tenant_id,
@@ -767,7 +770,8 @@ class ClickHouseTelemetryStore(TelemetryStore):
         # Minute rollups are kept far longer than the 7 days default reads use them for.
         plans = plan_inside(start, end, minutes_from=self._sli_horizon(MINUTE, now))
         return join_inside(keys, [
-            await self._series(tenant_id, keys, plan, now, with_latency=with_latency) for plan in plans
+            await self._series(tenant_id, keys, plan, now, with_latency=with_latency, by_retention=True)
+            for plan in plans
         ])
 
     async def sli_last_bucket(

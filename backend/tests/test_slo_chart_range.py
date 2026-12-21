@@ -20,8 +20,10 @@ import pytest
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo.charts import budget_step
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, floor_to
+from agenttel_server.platform.slo.reads import budget_series, burn_series, hourly_counts
+from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, ceil_to, floor_to
 from tests.test_slo_drill import (
     OPERATION,
     SERVICE,
@@ -269,3 +271,44 @@ async def test_a_budget_is_its_chart_less_a_correction_across_the_stores_start(
     total, bad = (sum(b[count] for b in chart["buckets"]) for count in ("total", "bad"))
     assert (total, bad) == (504, 14)
     assert (budget.total, budget.bad) == (total - 200, bad - 10)
+
+
+@pytest.mark.parametrize("window_days,corrected_out", [(1, (0.0, 0.0)), (30, (20.0, 20.0))])
+async def test_a_correction_takes_out_what_each_read_counted_across_the_stores_start(
+    memory_telemetry_store, clock, window_days, corrected_out,  # noqa: F811
+):
+    """A store that began at 23 past an hour, sent 20 failed requests that ended at 16 past, and a correction from
+    5 past to 25 past. A read in hours counts the store's whole first hour, those 20 with it, and the correction
+    takes them out of it. A read in minutes counts from 23 past, so the correction has nothing there to take out:
+    the 1-day SLO's reads are all in minutes, the 30-day one's in hours, but for the last day's burn. Either way
+    the budget, the burndown's step, the hour's burn rate in the burn history and the last day's, and the window
+    by the hour are counted from the 200 requests that came after the store began."""
+    clock.at = floor_to(clock.at, DAY) - DAY + 13 * HOUR + 47 * MINUTE + 20 * SECOND
+    slo = await _slo_of(KINDS[0], window_days)
+    hour = floor_to(clock.at, HOUR) - 20 * HOUR
+    began = hour + 23 * MINUTE
+    memory_telemetry_store._started_at = began + 10 * SECOND
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *[_span(hour + 16 * MINUTE + i * SECOND, ms=SLOW_MS, error=True) for i in range(20)],
+        _span(began + 5 * MINUTE, ms=20.0, weight=190.0),
+        *[_span(began + 5 * MINUTE, ms=SLOW_MS, error=True) for _ in range(10)],
+        _span(clock.at - 2 * HOUR, ms=20.0, weight=300.0),
+    ])
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=hour + 5 * MINUTE, end=hour + 25 * MINUTE, reason="moved stores",
+    ))
+    step_ends = ceil_to(began, MINUTE * 15 if window_days == 1 else 6 * HOUR)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now=clock.at))[slo.id].budget
+    step = (await budget_step(get_tenant_id(), slo, step_ends, clock.at)).step
+    hours = (await budget_series(get_tenant_id(), [slo], clock.at))[slo.id]
+    burn = {point["timestamp"]: point["burn_rate"] for point in hours}
+    last_day = (await burn_series(get_tenant_id(), [slo], clock.at - DAY, clock.at, HOUR, now=clock.at))[slo.id]
+    window = (await hourly_counts(get_tenant_id(), [slo], clock.at))[slo.id]
+
+    assert (budget.total, budget.bad) == (500, 10)
+    assert (step.corrected_out.total, step.corrected_out.bad) == corrected_out
+    assert (step.total - step.corrected_out.total, step.bad - step.corrected_out.bad) == (200, 10)
+    assert burn[hour.isoformat()] == pytest.approx(5.0)
+    assert {point["timestamp"]: point["burn_rate"] for point in last_day}[hour.isoformat()] == pytest.approx(5.0)
+    assert (sum(c.total for c in window), sum(c.bad for c in window)) == (500, 10)

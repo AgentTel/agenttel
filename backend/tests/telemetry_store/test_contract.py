@@ -1144,8 +1144,9 @@ async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_cloc
 async def test_no_sli_read_counts_spans_from_before_the_store_began(store, monkeypatch, resolution):
     """A store that began at 14:23 today, sent spans that ended before: each SLI read starts at the minute, or the
     hour, it began in, as sli_window does, and says so (sli_held_from). Spans before that are in no bucket of a
-    series or a breakdown, are no key's last, and a correction over them has nothing to take out. Postgres keeps
-    no start of its own: there every read counts them, alike."""
+    series or a breakdown and are no key's last. A correction is read by retention alone, since a read in hours
+    counts the whole hour the store began in: each caller starts it where its own read starts counting. Postgres
+    keeps no start of its own: there every read counts them, alike."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
     began = floor_to(now, timedelta(days=1)) - timedelta(days=3) + 14 * HOUR + 23 * MINUTE + timedelta(seconds=10)
     has_start = hasattr(store, "_started_at")
@@ -1161,9 +1162,8 @@ async def test_no_sli_read_counts_spans_from_before_the_store_began(store, monke
         _span("svc", "op", began + HOUR, weight=5.0, kind="SERVER"),
     ])
     # Where the store has no start of its own.
-    before = {op: (0.0, 0.0), whole: (0.0, 0.0), gone: (0.0, 0.0)} if has_start else {
-        op: (100.0, 100.0), whole: (1100.0, 100.0), gone: (1000.0, 0.0),
-    }
+    kept = {op: (100.0, 100.0), whole: (1100.0, 100.0), gone: (1000.0, 0.0)}
+    before = {op: (0.0, 0.0), whole: (0.0, 0.0), gone: (0.0, 0.0)} if has_start else kept
     since = {op: (7.0, 2.0), whole: (7.0, 2.0), gone: (0.0, 0.0)}
     expected = {key: tuple(a + b for a, b in zip(before[key], since[key])) for key in since}
 
@@ -1181,8 +1181,9 @@ async def test_no_sli_read_counts_spans_from_before_the_store_began(store, monke
         )
         assert counted(split.series.buckets) == expected[key], key
         assert counted([b for row in split.operations for b in row.buckets]) == expected[key], key
-    if resolution == MINUTE:  # a correction is read in minutes while they're held, at any age
-        assert {key: counted(inside[key]) for key in since} == expected
+    assert {key: counted(inside[key]) for key in since} == {
+        key: tuple(a + b for a, b in zip(kept[key], since[key])) for key in since
+    }
     assert last[op] == floor_to(began + HOUR, HOUR)
     assert (last[gone] is None) == has_start
     assert await store.sli_held_from(resolution, now=now) == (first if has_start else None)
@@ -2641,6 +2642,60 @@ async def test_an_old_short_correction_removes_only_its_own_minutes_on_every_sto
     assert budget.budget_remaining == history.points[-1].budget_remaining == expected
     late = [p for p in history.points[:-1] if p.at > now - timedelta(days=1)]
     assert late and all(p.budget_remaining == expected for p in late)
+
+
+# A store that began at 23 past an hour, 2 days ago. Each case: whether 20 failed requests that ended at 10 past come in
+# late, and a correction's start and end in minutes after that hour began.
+CORRECTIONS_ACROSS_THE_START = {
+    "over the late failures and the start": (True, -30, 90),
+    "ending before the start": (True, -30, 20),
+    "in the first hour, nothing late": (False, 0, 50),
+}
+
+
+@pytest.mark.parametrize(
+    "late,starts,ends", CORRECTIONS_ACROSS_THE_START.values(), ids=CORRECTIONS_ACROSS_THE_START.keys(),
+)
+async def test_a_correction_takes_out_only_what_each_budget_counted_across_the_stores_start(
+    measured_on, monkeypatch, late, starts, ends,
+):
+    """A 30-day budget is read in hours, so it counts the late failures from the start of the hour the store began in;
+    a 3-day one is read in minutes, from the store's start, and never counts them. A correction over them takes them
+    out of the one that counted them, and out of nothing else, as it does on Postgres, which keeps no start and counts
+    them in both. Either way each budget is 10,000 good requests a day ago: the 100 good ones at 40 past are under the
+    correction, but where it ends before the store began. Each window by the hour adds up to its budget."""
+    now = datetime.now(timezone.utc)
+    hour = floor_to(now, HOUR) - timedelta(days=2)
+    if hasattr(measured_on, "_started_at"):
+        monkeypatch.setattr(measured_on, "_started_at", hour + timedelta(minutes=23, seconds=10))
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "POST /pay", hour + timedelta(minutes=40), weight=100.0),
+        _span(service, "POST /pay", now - timedelta(days=1), weight=10_000.0),
+        *([_span(service, "POST /pay", hour + timedelta(minutes=10), error=True, weight=20.0)] if late else []),
+    ])
+    slos = [
+        SloDefinition(
+            id=str(uuid.uuid4()), name="n", service_name=service, operation_name="POST /pay",
+            slo_type=SloType.AVAILABILITY, target=0.999, window_days=days,
+        )
+        for days in (30, 3)
+    ]
+    for slo in slos:
+        await storage.save_slo(slo)
+        await storage.create_correction_window(CorrectionWindow(
+            id=str(uuid.uuid4()), slo_id=slo.id, start=hour + timedelta(minutes=starts),
+            end=hour + timedelta(minutes=ends), reason="moved stores",
+        ))
+
+    measured = await measure_slos(get_tenant_id(), slos, now)
+    hours = await hourly_counts(get_tenant_id(), slos, now)
+
+    good = 10_000.0 if ends > 40 else 10_100.0
+    for slo in slos:
+        budget = measured[slo.id].budget
+        assert (budget.total, budget.bad) == (good, 0.0), slo.window_days
+        assert (sum(c.total for c in hours[slo.id]), sum(c.bad for c in hours[slo.id])) == (good, 0.0), slo.window_days
 
 
 async def test_a_point_cut_short_is_over_whats_held_on_every_store(measured_on):

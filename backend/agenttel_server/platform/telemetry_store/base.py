@@ -326,7 +326,9 @@ class TelemetryStore(ABC):
         """Per key, the buckets with requests lying wholly inside [start, end), oldest first:
         whole minutes while the store holds minutes, whole hours before that, at any age
         (``series.plan_inside``). What a correction window subtracts: a bucket only partly
-        inside stays counted, so nothing outside the correction is ever removed.
+        inside stays counted, so nothing outside the correction is ever removed. Cut by retention
+        alone, not where the store began: a read in hours counts the whole hour it began in, so
+        each caller starts a correction where the read it subtracts from starts counting.
         """
 
     @abstractmethod

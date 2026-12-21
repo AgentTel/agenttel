@@ -573,7 +573,8 @@ def first_counted(
     - ``horizon``, the oldest time retention still keeps, rounded up: a bucket it cuts through isn't whole.
     - ``store_start``, when the store began holding telemetry, rounded down: the bucket it falls in is whole,
       since the store holds all there is of it. A span that ended before that (written later, with its own
-      older time) is counted by no read.
+      older time) is counted by no read but ``sli_inside``, which cuts by retention alone: what a correction
+      covers is taken out only from where the read it's taken from counts.
     """
     cuts = []
     if horizon is not None:
