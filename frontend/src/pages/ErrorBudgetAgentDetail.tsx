@@ -91,7 +91,10 @@ function howItDecides(agent: AgentInfo) {
       term: 'Freezes',
       detail: `Under ${t.orange} for ${t.sustained} checks in a row it asks you to record a freeze. It warns, and lifts a freeze once the budget is back above ${t.lift}, by itself.`,
     },
-    { term: 'Warming up', detail: 'For a service’s first 24 hours of data it shows budgets but gives no advice and no warnings.' },
+    {
+      term: 'Warming up',
+      detail: 'Under 24 hours of data. The agent shows budgets but sets no zone and sends no warnings yet. It still says to hold deploys while a critical burn alert fires or the budget is spent.',
+    },
   ]
 }
 

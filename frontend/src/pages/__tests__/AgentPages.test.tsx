@@ -981,6 +981,12 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     renderAt('/agents/error-budget-agent?tab=settings', <ErrorBudgetAgentDetail />)
     expect(await screen.findByText(/Under 15% for 3 checks in a row it asks you to record a freeze/)).toBeInTheDocument()
     expect(screen.getByText(/back above 20%/)).toBeInTheDocument()
+    // A budget warming up still holds deploys in two cases, and its definition says so
+    expect(
+      screen.getByText(
+        'Under 24 hours of data. The agent shows budgets but sets no zone and sends no warnings yet. It still says to hold deploys while a critical burn alert fires or the budget is spent.',
+      ),
+    ).toBeInTheDocument()
   })
 })
 
