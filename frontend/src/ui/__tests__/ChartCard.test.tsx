@@ -592,6 +592,15 @@ describe('ChartCard, the chart’s focus across its own reload', () => {
     render(<Page holds="failed" />)
     expect(retry()).toHaveClass('focus-visible:outline', 'focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-accent')
   })
+
+  it('has focus:outline-none’s outline, which forced colours draw, on Try again and on the placeholder that takes its focus', () => {
+    const { rerender } = render(<Page holds="failed" />)
+    expect(retry()).toHaveClass('focus:outline-none')
+    act(() => retry().focus())
+    rerender(<Page holds="loading" />)
+    expect(placeholder()).toHaveFocus()
+    expect(placeholder()).toHaveClass('focus:outline-none')
+  })
 })
 
 // A refresh nobody asked for (the page's 30 s refetch, a window-focus refetch, any background read)
@@ -777,6 +786,41 @@ describe('ChartCard with its read: a refresh nobody asked for', () => {
   })
 })
 
+// A range whose read failed, another picked whose read is still on its way, then back to the first: its query kept that
+// failure, but the card has shown another range's placeholder since, so it's a first load again
+describe('ChartCard with its read: a range’s old failure', () => {
+  const NAME = 'SLI of POST /checkout availability'
+  it('isn’t shown on the way back to it from a range still loading; its new read failing is', async () => {
+    const reads: { range: string; reject: (e: Error) => void }[] = []
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    function Read({ range }: { range: string }) {
+      const query = useQuery({ queryKey: ['series', range], queryFn: () => new Promise<string>((_, reject) => reads.push({ range, reject })) })
+      return (
+        <ChartCard title="Availability (SLI)" description="15 min buckets" label={NAME} {...useChartRead(query)}>
+          <figure role="img" aria-label={NAME} tabIndex={-1} />
+        </ChartCard>
+      )
+    }
+    const page = (range: string) => (
+      <QueryClientProvider client={client}>
+        <Read range={range} />
+      </QueryClientProvider>
+    )
+    const placeholder = () => document.querySelector('[aria-busy="true"]')
+    const { rerender } = render(page('24h'))
+    await act(async () => reads[0]!.reject(new Error('The old failure')))
+    await screen.findByText(/The old failure/)
+    rerender(page('12h'))
+    expect(placeholder()).not.toBeNull()
+    rerender(page('24h'))
+    expect(reads.map(r => r.range)).toEqual(['24h', '12h', '24h'])
+    expect(screen.queryByText(/The old failure/)).toBeNull()
+    expect(placeholder()).not.toBeNull()
+    await act(async () => reads[2]!.reject(new Error('The new failure')))
+    expect(await screen.findByText(/The new failure/)).toBeInTheDocument()
+  })
+})
+
 // A refresh that fails once the card has drawn its figures says so the way a failed first load does, with Try again,
 // in place of the figures: a line that stopped coming in reads as a drop. Refreshes nobody asked for keep that on
 // screen, and the next read that succeeds brings the chart back, without a reload
@@ -951,6 +995,36 @@ function readTheAppsWay({ hold = false }: { hold?: boolean } = {}) {
     theChart: () => screen.queryByRole('img', { name: NAME }),
   }
 }
+
+// A refresh's first try fails, and another range is picked while the query still tries again: that range's first load
+// shows its placeholder, never the other range's failure
+it('useChartRead: a failed try of one range isn’t shown on another range’s first load', async () => {
+  const reads: { range: string; resolve: (v: string) => void; reject: (e: Error) => void }[] = []
+  const client = new QueryClient()
+  function Read({ range }: { range: string }) {
+    const query = useQuery({ queryKey: ['series', range], queryFn: () => new Promise<string>((resolve, reject) => reads.push({ range, resolve, reject })) })
+    return (
+      <ChartCard title="Requests" description="per minute" label="Requests" {...useChartRead(query)}>
+        <figure role="img" aria-label="Requests" tabIndex={-1} />
+      </ChartCard>
+    )
+  }
+  const page = (range: string) => (
+    <QueryClientProvider client={client}>
+      <Read range={range} />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(page('24h'))
+  await act(async () => reads[0]!.resolve('figures'))
+  await act(async () => void client.refetchQueries({ queryKey: ['series', '24h'] }))
+  await waitFor(() => expect(reads).toHaveLength(2))
+  await act(async () => reads[1]!.reject(new Error('The other range’s failure')))
+  expect(await screen.findByText(/The other range’s failure/)).toBeInTheDocument()
+  rerender(page('12h'))
+  expect(reads[2]?.range).toBe('12h')
+  expect(screen.queryByText(/The other range’s failure/)).toBeNull()
+  expect(document.querySelector('[aria-busy="true"]')).not.toBeNull()
+})
 
 // A drill-down open on a chart holds its figures, the panel's band on them: a read of the chart that fails meanwhile
 // takes nothing away, and once they're let go the card says the read failed

@@ -16,6 +16,7 @@ from agenttel_server.agents.parallel import gather_operation_metrics
 from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import SloDecideResponse, SloReasonResponse
 from agenttel_server.agents.schemas import SloProposal as SloProposalSchema
+from agenttel_server.agents.slo.alert_delivery import fired_stamp, owed_again, raised_within
 from agenttel_server.agents.slo.baselines import (
     analyze_baseline_shifts,
     compute_percentile_baselines,
@@ -121,8 +122,14 @@ from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliS
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.benchmarks import PROPOSAL_MIN_NORMAL_HOURS
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.notifications import (
+    IN_APP,
+    goes_to_channels,
+    inbox_severity,
+    notification_service,
+)
 from agenttel_server.platform.service_summary import record_service_statuses
-from agenttel_server.platform.slo.measure import ALERT_WINDOWS, measure_slos
+from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import (
     ROOMY_BUDGET_LEFT,
     availability_note,
@@ -170,8 +177,6 @@ logger = logging.getLogger(__name__)
 
 # How long budgets wait through a telemetry store outage before they read as stale.
 STORE_OUTAGE_GRACE = timedelta(minutes=5)
-# The alert table's severities, most severe first (two rows can share one).
-_SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
@@ -477,7 +482,9 @@ def _with_sli_normals(entry: dict[str, object], normals: Mapping[str, float]) ->
     """A proposal is measured on the SLI, its backtest, share and budget counting what the operation
     serves, so its normals are the SLI's too: its baselines taken as the server takes its own,
     over the same hours, the median of the hourly readings of the last 7 days, a day of them at least
-    (``reads.baseline_normals``). For an operation whose spans all count they're the server's figures.
+    (``reads.baseline_normals``), or for a quiet operation's error rate the median of its daily rates,
+    where a clean hour proves nothing (``baselines.sli_baselines``). For an operation whose spans all
+    count they're the server's figures, except that quiet operation's error rate.
     The server's own baselines are of every span under the name, as the current ``error_rate`` and
     ``latency_p99_ms`` are: kept as ``all_spans_baseline_*``, only to compare the two.
 
@@ -514,6 +521,15 @@ def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, 
     if slo_type == SloType.AVAILABILITY and window is not None and window.total > 0:
         return data_hours(window.start, now)
     return _entry_hours(entry, now)
+
+
+def _untargeted(proposal: SloProposal, entry: dict[str, object] | None) -> bool:
+    """An availability card on an operation in today's metrics and still serving, with a normal to read:
+    when they give it no target (as when it fails 10% or more), its evidence is still refreshed."""
+    return (
+        proposal.slo_type == SloType.AVAILABILITY and entry is not None and not entry.get("stopped_serving")
+        and _normal_availability(entry) is not None
+    )
 
 
 def _normal_availability(entry: dict[str, object]) -> float | None:
@@ -699,14 +715,16 @@ def _no_counts_after(
     read: Mapping[SloType, Mapping[OperationKey, SliBucket] | None],
     looked_at: Mapping[str, datetime],
     now: datetime,
+    untargeted: set[str] | None = None,
 ) -> dict[str, datetime]:
     """Which cards the store had nothing for, after this run's read, and when. Only cards still waiting
-    for a figure: the rest are forgotten. A card read this run counts only if the store answered: one
-    made in an outage is filled by the next run."""
+    for a figure, or refreshed with no target from today's metrics (``untargeted``, ids): the rest are
+    forgotten. A card read this run counts only if the store answered: one made in an outage is filled
+    by the next run."""
     read_ids = {p.id for p in read_for}
     after: dict[str, datetime] = {}
     for proposal in due:
-        if not missing_share(proposal):
+        if not missing_share(proposal) and proposal.id not in (untargeted or set()):
             continue
         if proposal.id not in read_ids:
             if proposal.id in looked_at:
@@ -1424,6 +1442,10 @@ class SloAgent(BaseAgent):
                 _optional_float(entry["all_spans_baseline_error_rate"])
                 if "all_spans_baseline_error_rate" in entry else normal_error_rate
             )
+            if compared_with == 0 and baseline_error_rate is not None and baseline_error_rate > 0:
+                # The server's median over every span is 0 and the SLI's normal isn't, as for a quiet
+                # operation read over days (baselines.sli_baselines): compared with the SLI's normal.
+                compared_with = baseline_error_rate
             # With no baseline the target rests on the sample: built from the error rate it supports at
             # 95%, not from its point estimate, and never above what it supports (sample.py). With
             # nothing counted, or less supported than an SLO accepts, there's no target to give.
@@ -1726,7 +1748,10 @@ class SloAgent(BaseAgent):
 
         Skipped while the telemetry store can't be read (there would be no data
         to re-check against), for operations with no traffic right now, and for a
-        latency card on one with no normal p99 to cap a new target at.
+        latency card on one with no normal p99 to cap a new target at. An availability
+        card on an operation still serving that gets no target from today's metrics (as
+        when it fails 10% or more) keeps its target, and its evidence is refreshed on the
+        same timetable.
         """
         tenant_id = get_tenant_id()
         if not isinstance(services, list) or not services or tenant_id in self._no_history_tenants:
@@ -1755,8 +1780,15 @@ class SloAgent(BaseAgent):
             p.id: [own] if (own := self._todays_own(entries.get((p.service_name, p.operation_name)), p.slo_type, histories)) else []
             for p in due
         }
+        untargeted = {
+            p.id for p in due
+            if not fresh_targets[p.id] and _untargeted(p, entries.get((p.service_name, p.operation_name)))
+        }
         looked_at = self._no_counts_looked_at.get(tenant_id, {})
-        wanted = [p for p in due if wants_baseline(p, bool(fresh_targets[p.id]), looked_at.get(p.id), now, every)]
+        wanted = [
+            p for p in due
+            if wants_baseline(p, bool(fresh_targets[p.id]), looked_at.get(p.id), now, every, untargeted=p.id in untargeted)
+        ]
         read = {
             SloType.LATENCY: await self._baseline_windows(
                 OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.LATENCY
@@ -1765,7 +1797,7 @@ class SloAgent(BaseAgent):
                 OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.AVAILABILITY
             ),
         }
-        self._no_counts_looked_at[tenant_id] = _no_counts_after(due, wanted, read, looked_at, now)
+        self._no_counts_looked_at[tenant_id] = _no_counts_after(due, wanted, read, looked_at, now, untargeted)
         rechecks: list[dict[str, object]] = []
         for proposal in due:
             windows = read[proposal.slo_type]
@@ -1774,7 +1806,26 @@ class SloAgent(BaseAgent):
             if not fresh:
                 # No traffic in today's metrics, or no target from them: nothing new to propose,
                 # but a card with no figure can still get one from the store's own history.
-                window = (windows or {}).get(OperationKey(proposal.service_name, proposal.operation_name or None))
+                key = OperationKey(proposal.service_name, proposal.operation_name or None)
+                window = (windows or {}).get(key)
+                if proposal.id in untargeted and entry is not None:
+                    # The card's target kept, the evidence of today: with no share from the store,
+                    # nothing changes, and it's looked for again in an hour (``_no_counts_after``).
+                    if observed_share(proposal.slo_type, proposal.proposed_target, window) is not None:
+                        hours = _hours_behind(proposal.slo_type, window, entry, now)
+                        today = {"target": proposal.proposed_target, "baseline": _normal_availability(entry)}
+                        rechecks.append({
+                            "proposal_id": proposal.id,
+                            "service": proposal.service_name,
+                            "operation": proposal.operation_name,
+                            "slo_type": proposal.slo_type.value,
+                            "from_target": proposal.proposed_target,
+                            "update": recheck_update(
+                                proposal, today, histories.get(key, []), hours, is_provisional(entry, hours), now, window,
+                                keep_target=True,
+                            ),
+                        })
+                    continue
                 if missing_share(proposal) and observed_share(proposal.slo_type, proposal.proposed_target, window) is not None:
                     rechecks.append({
                         "proposal_id": proposal.id,
@@ -1870,24 +1921,24 @@ class SloAgent(BaseAgent):
         if len(kept) != len(alerts):
             await self.memory.set("active_alerts", kept)
 
-    def _alert_held_back(self, slo_id: str, alert: dict) -> bool:
-        """Whether this SLO's alert of the same or a higher severity fired within the alert's
-        own long window. A higher severity is never held back by a lower one. What's held back
-        is still in the SLO's firing rows and status word, but sends nothing: a slow burn of its
-        own right after a page raises no ticket for up to its row's long window."""
-        severity = alert["severity"]
-        at_or_above = _SEVERITIES[: _SEVERITIES.index(severity) + 1] if severity in _SEVERITIES else [severity]
-        for fired in at_or_above:
-            last_fired = self.cadence_stamp(f"alert_fired_{slo_id}_{fired}")
-            if not last_fired:
-                continue
-            try:
-                last_time = datetime.fromisoformat(str(last_fired))
-                if (datetime.now(timezone.utc) - last_time).total_seconds() < alert["long_window_hours"] * 3600:
-                    return True
-            except (ValueError, TypeError):
-                pass
-        return False
+    def _alert_held_back(self, slo_id: str, alert: dict) -> datetime | None:
+        """When this SLO's alert of the same or a higher severity fired, if within the alert's
+        own long window, which holds this one back; else None. A higher severity is never held
+        back by a lower one. What's held back is still in the SLO's firing rows and status word,
+        but sends nothing: a slow burn of its own right after a page raises no ticket for up to
+        its row's long window."""
+        return raised_within(
+            lambda fired: self.cadence_stamp(fired_stamp(slo_id, fired)),
+            alert["severity"], alert["long_window_hours"], datetime.now(timezone.utc),
+        )
+
+    async def _channels_on(self) -> list[str]:
+        """The tenant's channels an alert goes to, by id. Unreadable, nobody is tried again this run: new alerts still go."""
+        try:
+            return [channel.id for channel in await notification_service.channels_on()]
+        except Exception as exc:
+            logger.warning("Couldn't read the channels to see who missed an alert: %s", type(exc).__name__)
+            return []
 
     async def _decide_burn_rate_alerts(
         self,
@@ -1902,9 +1953,15 @@ class SloAgent(BaseAgent):
         up can alert: observe() only has alerts its rows let fire, the same rows the API's
         firing flags show. Each service gets one action a run: the worst SLO's, listing
         every SLO in ``params["slos"]``.
+
+        One held back that somebody missed (a channel that was down) is decided again for them, in an
+        action of its own that only ``finishes`` the first: see ``alert_delivery``. Nothing is stamped here:
+        a new alert is as it goes out, so a cycle that fails or stops before that raises it next time.
         """
-        by_service: dict[str, list[dict[str, object]]] = {}
-        stamps: dict[str, list[str]] = {}
+        by_service: dict[tuple[str, bool], list[dict[str, object]]] = {}
+        stamps: dict[str, str] = {}
+        raised: dict[str, datetime] = {}
+        channels: list[str] | None = None  # read once, and only when an alert is held back
         for budget in budgets:
             slo_id = str(budget.get("slo_id", ""))
             triggered = budget.get("burn_alerts") or []
@@ -1914,11 +1971,19 @@ class SloAgent(BaseAgent):
             burn_rate = burn_or_none(budget.get("burn_rate"))
 
             alert = triggered[0]  # Highest severity
-            if self._alert_held_back(slo_id, alert):
-                continue
-            dedup_key = self.cadence_key(f"alert_fired_{slo_id}_{alert['severity']}")
+            raised_at = self._alert_held_back(slo_id, alert)
+            if raised_at is not None:
+                if self.records_only_for_tenant:
+                    continue
+                if channels is None:
+                    channels = await self._channels_on()
+                to = [IN_APP, *(channels if goes_to_channels(inbox_severity(alert["severity"])) else [])]
+                if not owed_again(self.memory, slo_id, raised_at, to, datetime.now(timezone.utc)):
+                    continue
+                raised[slo_id] = raised_at
 
-            by_service.setdefault(str(budget.get("service", "")), []).append({
+            service = str(budget.get("service", ""))
+            by_service.setdefault((service, raised_at is not None), []).append({
                 "threshold": alert["threshold"],
                 "slo_id": slo_id,
                 "slo_name": budget.get("slo_name", slo_id),
@@ -1939,10 +2004,11 @@ class SloAgent(BaseAgent):
                 "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
                 "warming_up": bool(budget.get("warming_up", False)),
             })
-            stamps.setdefault(str(budget.get("service", "")), []).append(dedup_key)
+            if raised_at is None:
+                stamps[slo_id] = fired_stamp(slo_id, alert["severity"])
 
         actions: list[AgentAction] = []
-        for service, entries in by_service.items():
+        for (_service, again), entries in by_service.items():
             entries.sort(key=lambda entry: float(entry["threshold"]), reverse=True)  # type: ignore[arg-type]
             slos = [{k: v for k, v in entry.items() if k != "threshold"} for entry in entries]
             action = AgentAction(
@@ -1954,10 +2020,23 @@ class SloAgent(BaseAgent):
                 params={**slos[0], "slos": slos},
                 tenant_id=get_tenant_id(),
             )
+            for slo_id in (str(entry["slo_id"]) for entry in slos):
+                if again:
+                    action.finishes[slo_id] = raised[slo_id]
+                else:
+                    action.due_stamps[slo_id] = stamps[slo_id]
             actions.append(action)
-            for key in stamps[service]:
-                await self.stamp_decided(action, key)
         return actions
+
+    async def action_handled(self, action: AgentAction) -> None:
+        """A burn alert that was only recorded, or refused, is stamped by its row."""
+        await self._stamp_due(action)
+
+    async def _stamp_due(self, action: AgentAction) -> None:
+        """The stamps a burn alert is due, unless it has them from being sent (``execute_burn_rate_alert``)."""
+        for key in map(self.cadence_key, action.due_stamps.values()):
+            if key not in action.stamps:
+                await self.stamp_decided(action, key)
 
     async def _decide_target_adjustments(
         self,
@@ -2232,6 +2311,7 @@ class SloAgent(BaseAgent):
             return action
 
         if decision == PolicyDecision.REQUIRE_APPROVAL:
+            await self._stamp_due(action)  # first: a request without its row is still a request
             request = await approval_workflow.create_request(
                 agent_id=self.id,
                 action_id=action.id,

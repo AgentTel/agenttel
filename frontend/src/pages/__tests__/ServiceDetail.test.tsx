@@ -386,14 +386,81 @@ describe('Service page', () => {
     expect(button.className).not.toMatch(/opacity/)
     expect(button.firstElementChild).toHaveClass(OFF_FACE)
     expect(saidIn()).toHaveTextContent(/^$/) // nothing read out until the rows are in
-    await userEvent.click(button) // a second press while it loads asks for nothing more
-    expect(auditCalls()).toHaveLength(2)
 
     release(auditPage(NOTICES, 'c2', 12))
     const list = (await screen.findByText(/POST \/cart availability/)).closest('ul')!
     await waitFor(() => expect(within(list).getAllByRole('listitem')[10]).toHaveFocus())
     expect(screen.getByRole('button', { name: 'Show 10 more' })).toHaveAttribute('aria-disabled', 'false')
     await waitFor(() => expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/))
+  })
+
+  describe('a reader who moves on while the next page loads', () => {
+    /** Show 10 more pressed with the next page held, to be given with `cursor` for the one after it, or the last. */
+    async function pressed(cursor: string | null) {
+      let release: (page: AuditPage) => void = () => {}
+      vi.mocked(api.listAuditPage).mockImplementation(params =>
+        params?.cursor ? new Promise<AuditPage>(resolve => (release = resolve)) : pagedAudit(params),
+      )
+      renderAt()
+      const button = await screen.findByRole('button', { name: 'Show 10 more' })
+      await userEvent.click(button)
+      expect(await screen.findByRole('button', { name: 'Loading…' })).toBe(button)
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      const arrive = async () => {
+        await act(async () => release(auditPage(NOTICES, cursor, 12)))
+        const list = (await screen.findByText(/POST \/cart availability/)).closest('ul')!
+        // The count is read out, moved on or not: after the focus move, so any has been made by then
+        await waitFor(() => expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/))
+        return within(list).getAllByRole('listitem')
+      }
+      return { button, focus, arrive }
+    }
+    afterEach(() => vi.mocked(HTMLElement.prototype.focus).mockRestore?.())
+
+    it('nothing done meanwhile: focus goes to the first row added, scrolled to as ever', async () => {
+      const { focus, arrive } = await pressed('c2')
+      expect((await arrive())[10]).toHaveFocus()
+      expect(focus.mock.calls).toEqual([[]])
+    })
+
+    it('Tab: focus stays where it went, nothing scrolls, and the count is read out', async () => {
+      const { button, focus, arrive } = await pressed('c2')
+      await userEvent.tab({ shift: true })
+      const went = document.activeElement
+      expect(went).not.toBe(button)
+      focus.mockClear()
+      await arrive()
+      expect(went).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['the wheel', (el: HTMLElement) => fireEvent.wheel(el)],
+      ['a pointer pressed', (el: HTMLElement) => fireEvent.pointerDown(el)],
+    ])('%s: focus stays on the button, nothing scrolls, and the count is read out', async (_, input) => {
+      const { button, focus, arrive } = await pressed('c2')
+      input(button)
+      await arrive()
+      expect(button).toHaveFocus()
+      expect(focus).not.toHaveBeenCalled()
+    })
+
+    it('a second press on the button asks for nothing more, and leaves focus on it', async () => {
+      const { button, arrive } = await pressed('c2')
+      await userEvent.click(button)
+      expect(auditCalls()).toHaveLength(2)
+      await arrive()
+      expect(button).toHaveFocus()
+    })
+
+    it('the button gone with focus on it: the first row added takes focus, and nothing scrolls', async () => {
+      const { focus, arrive } = await pressed(null)
+      fireEvent.wheel(document.body)
+      const rows = await arrive()
+      expect(screen.queryByRole('button', { name: /more/ })).not.toBeInTheDocument()
+      expect(rows[10]).toHaveFocus()
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+    })
   })
 
   it('moves focus to the last row when the next page comes back empty and the button goes', async () => {

@@ -19,6 +19,7 @@ from agenttel_server.core.notifications import NotificationService
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.dispatchers import slack as slack_module
+from agenttel_server.platform.dispatchers import webhook as webhook_module
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -179,7 +180,7 @@ class TestWebhookDispatcher:
 
         assert result is True
         call_args = mock_client.post.call_args
-        payload = call_args[1]["json"]
+        payload = json.loads(call_args[1]["content"])
         assert payload["event"] == "notification"
         assert payload["recipient"] == "ops@co.com"
         assert payload["subject"] == "Alert"
@@ -204,14 +205,28 @@ class TestWebhookDispatcher:
         assert result is True
         call_args = mock_client.post.call_args
         headers = call_args[1]["headers"]
-        assert "X-AgentTel-Signature" in headers
+        assert headers["X-AgentTel-Signature"] == hmac.new(b"my-secret", call_args[1]["content"], hashlib.sha256).hexdigest()
 
-        # Verify signature is a valid HMAC-SHA256 hex digest
-        sig = headers["X-AgentTel-Signature"]
-        payload = call_args[1]["json"]
-        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True)
-        expected = hmac.new(b"my-secret", raw.encode(), hashlib.sha256).hexdigest()
-        assert sig == expected
+    async def test_the_signature_is_of_the_bytes_sent(self, dispatcher: WebhookDispatcher, monkeypatch):
+        """As a receiver checks it: over the body as it came. One that reads the JSON and writes it sorted agrees too."""
+        sent: list[httpx.Request] = []
+
+        def receiver(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            return httpx.Response(200)
+
+        monkeypatch.setattr(webhook_module, "delivery_client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(receiver)))
+        channel = _make_channel(channel_type="webhook", config={"url": "https://example.com/hook", "secret": "my-secret"})
+
+        assert await dispatcher.dispatch(channel, "r", "Zahlung für Café ✓", "GET /menü\n99.9%") is True
+
+        (request,) = sent
+        payload = json.loads(request.content)
+        assert (payload["subject"], payload["body"]) == ("Zahlung für Café ✓", "GET /menü\n99.9%")
+        assert request.headers["Content-Type"] == "application/json"
+        rewritten = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+        for body in (request.content, rewritten):
+            assert request.headers["X-AgentTel-Signature"] == hmac.new(b"my-secret", body, hashlib.sha256).hexdigest()
 
     async def test_handles_timeout_gracefully(self, dispatcher: WebhookDispatcher):
         channel = _make_channel(

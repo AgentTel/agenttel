@@ -124,6 +124,26 @@ async def test_a_snooze_ends_and_the_same_proposal_comes_back(client, heuristic_
     assert pending_latency == [proposal.id]
 
 
+async def test_a_snooze_ends_on_an_operation_failing_ten_percent_or_more_and_the_card_comes_back(
+    heuristic_slo_agent, memory_telemetry_store,
+):
+    """Its operation gets no target from today's metrics, but the card is re-checked as any other: it comes
+    back with its target and says how bad it is now."""
+    from tests.test_slo_proposal_recheck import FAILED, OF, failing_card
+
+    snoozed = await failing_card(
+        memory_telemetry_store, status="snoozed", snoozed_until=datetime.now(timezone.utc) - timedelta(minutes=1),
+    )
+
+    await heuristic_slo_agent.run_cycle()
+
+    back = await storage.get_slo_proposal(snoozed.id)
+    assert (back.status, back.snoozed_until, back.decided_by) == ("pending", None, "agent")
+    assert back.decided_at is not None and back.rechecked_at is not None
+    assert back.proposed_target == 0.9
+    assert back.observed_share == pytest.approx(1 - FAILED / OF, abs=1e-4)
+
+
 async def test_a_snooze_that_hasnt_ended_stays(heuristic_slo_agent):
     await _seed_service()
     proposal = await _proposal(SloType.LATENCY, status="snoozed")

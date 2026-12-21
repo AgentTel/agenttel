@@ -1121,8 +1121,9 @@ async def test_slack_gets_the_inbox_words(heuristic_slo_agent, monkeypatch):
     ]))
     await notification_service.stop_background_sends(grace_seconds=5)
 
-    [record] = await storage.list_notifications(limit=None)
-    assert (record.channel_type, record.status) == ("slack", "sent")
+    records = await storage.list_notifications(limit=None)
+    assert sorted((record.channel_type, record.status) for record in records) == [("in_app", "sent"), ("slack", "sent")]
+    assert len({(record.subject, record.body) for record in records}) == 1
     assert posted == [{
         "text": "*POST /pay on checkout is burning its availability budget*\n"
                 "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",

@@ -15,6 +15,7 @@ import pytest
 
 from agenttel_server.agents.coordinator import AgentCoordinator
 from agenttel_server.models.events import AgentEvent, EventType
+from tests.hand_clock import hand_clock
 
 
 @pytest.mark.skip(
@@ -290,16 +291,17 @@ class TestCircuitBreakerFallback:
         assert handler._reactive_circuit_breaker.is_open
 
     @pytest.mark.asyncio
-    async def test_circuit_breaker_recovers(self):
+    async def test_circuit_breaker_recovers(self, monkeypatch):
         """Circuit breaker transitions OPEN -> HALF_OPEN -> CLOSED."""
-        from agenttel_server.agents.reactive import ReactiveCircuitBreaker
+        from agenttel_server.agents import reactive
 
-        cb = ReactiveCircuitBreaker(failure_threshold=2, recovery_timeout=0.05)
+        clock = hand_clock(monkeypatch, reactive)
+        cb = reactive.ReactiveCircuitBreaker(failure_threshold=2, recovery_timeout=60)
         cb.record_failure()
         cb.record_failure()
         assert cb.is_open
 
-        await asyncio.sleep(0.06)  # Wait for recovery timeout
+        clock.advance(60)  # The recovery timeout
         assert cb.is_half_open
         assert cb.should_allow()
 

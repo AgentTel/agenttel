@@ -278,9 +278,10 @@ async def test_aggregate_across_a_minute_rollover_writes_the_real_p99(_redis_cle
 
 def _fifty_spans(tenant_id: str, svc: str, op: str) -> None:
     """In the minute that just closed, not flushed yet."""
+    closed_bucket = current_minute_bucket() - 1  # read once, so all fifty are in one minute
     for _ in range(50):
-        sketch_store.add(tenant_id, svc, op, current_minute_bucket() - 1, 2000.0)
-        error_counter_store.add(tenant_id, svc, op, current_minute_bucket() - 1, False)
+        sketch_store.add(tenant_id, svc, op, closed_bucket, 2000.0)
+        error_counter_store.add(tenant_id, svc, op, closed_bucket, False)
 
 
 @pytest.mark.asyncio

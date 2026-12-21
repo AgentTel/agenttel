@@ -12,7 +12,7 @@ import {
   type Location,
 } from 'react-router-dom'
 import { ChatPanelProvider, useChatPanel, type ChatPanelContextValue } from '@/contexts/ChatPanelContext'
-import { SlowBackRouter } from '@/test/slowBackRouter'
+import { SlowBackRouter, land, landed, landsWhenTold } from '@/test/slowBackRouter'
 import { OPENED, useDrillLink, useDrillShut, useHeldDrillEscape, useLinkedDrillClose } from '../useDrillLink'
 
 // A drill-down the URL names holds the window's right edge before its page has the panel (the page's code or its SLO
@@ -51,10 +51,10 @@ function Page({ seen }: { seen: Seen }) {
   return null
 }
 
-function setup(entries: InitialEntry[], { landsIn, index = entries.length - 1 }: { landsIn?: number; index?: number } = {}) {
+function setup(entries: InitialEntry[], { slow, index = entries.length - 1 }: { slow?: boolean; index?: number } = {}) {
   const seen = { renders: [] as Seen['renders'] } as Seen
   render(
-    <SlowBackRouter initialEntries={entries} initialIndex={index} landsIn={landsIn}>
+    <SlowBackRouter initialEntries={entries} initialIndex={index} slow={slow}>
       <ChatPanelProvider>
         <App seen={seen} />
       </ChatPanelProvider>
@@ -86,17 +86,17 @@ describe('useDrillLink', () => {
   it('the panel’s own entry, as a reload of it has it: back to the entry before, as its Close goes; the chat opened again before Back lands goes back no second entry', async () => {
     const { seen, url } = setup(
       ['/slos', '/slos/slo-1?from=now-24h', { pathname: '/slos/slo-1', search: `?from=now-24h&${DRILL}`, state: { [OPENED]: true } }],
-      { landsIn: 100 },
+      { slow: true },
     )
     act(() => seen.chat.open())
     act(() => seen.chat.close())
     act(() => seen.chat.open())
-    await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    await landed()
     expect(url()).toBe('/slos/slo-1?from=now-24h')
     expect(seen.action).toBe('POP')
     expect(seen.chat.isOpen).toBe(true)
     await act(async () => seen.navigate(-1))
-    await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+    await landed()
     expect(url()).toBe('/slos')
   })
 
@@ -112,7 +112,6 @@ describe('useDrillLink', () => {
   })
 
   describe('the drill it closes is shut, for a page coming in before the router has drawn that close', () => {
-    const landed = () => act(() => new Promise(resolve => setTimeout(resolve, 150)))
     const own = { pathname: '/slos/slo-1', search: `?from=now-24h&${DRILL}`, state: { [OPENED]: true } }
 
     it('a link’s: on its location until the router draws drill= taken out', () => {
@@ -129,7 +128,7 @@ describe('useDrillLink', () => {
     })
 
     it('the panel’s own entry: shut until Back lands, and Forward to it later opens it', async () => {
-      const { seen, url } = setup(['/slos', '/slos/slo-1?from=now-24h', own], { landsIn: 100 })
+      const { seen, url } = setup(['/slos', '/slos/slo-1?from=now-24h', own], { slow: true })
       act(() => seen.chat.open())
       expect(url()).toBe(own.pathname + own.search)
       expect(seen.shut).toBe(true)
@@ -143,14 +142,14 @@ describe('useDrillLink', () => {
     })
 
     it('an entry Forward has landed on, and Back landing before the router has drawn it: the router hands back the location it had drawn, and Forward to that entry later opens it', async () => {
-      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { landsIn: 100, index: 0 })
+      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { slow: true, index: 0 })
       const before = seen.location
       // In one act, the router draws neither Forward nor Back
       await act(async () => {
         seen.navigate(1)
-        await new Promise(resolve => setTimeout(resolve, 120))
+        await land()
         seen.chat.open()
-        await new Promise(resolve => setTimeout(resolve, 120))
+        await land()
       })
       expect(seen.location).toBe(before)
       expect(url()).toBe('/slos/slo-1?from=now-24h')
@@ -161,12 +160,12 @@ describe('useDrillLink', () => {
     })
 
     it('the same, then the chat opened again on that entry: its drill closed at once, back one entry as its Close goes, with no Back of the first close’s still waited for', async () => {
-      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { landsIn: 100, index: 0 })
+      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { slow: true, index: 0 })
       await act(async () => {
         seen.navigate(1)
-        await new Promise(resolve => setTimeout(resolve, 120))
+        await land()
         seen.chat.open()
-        await new Promise(resolve => setTimeout(resolve, 120))
+        await land()
       })
       act(() => seen.navigate(1))
       await landed()
@@ -182,11 +181,7 @@ describe('useDrillLink', () => {
     it('an entry Forward has landed on, drawn by the router only once the close’s Back has landed: still shut, until the history lands again', async () => {
       // The router as BrowserRouter is, but drawn when the test says: the history lands, and the router draws late
       const history = createMemoryHistory({ initialEntries: ['/slos/slo-1?from=now-24h', own], initialIndex: 0, v5Compat: true })
-      const go = history.go
-      history.go = delta => void setTimeout(() => {
-        go(delta)
-        window.dispatchEvent(new PopStateEvent('popstate'))
-      }, 100)
+      landsWhenTold(history)
       const seen = { renders: [] as Seen['renders'] } as Seen
       let draw = (_: Location) => {}
       function Drawn() {
@@ -222,10 +217,10 @@ describe('useDrillLink', () => {
     })
 
     it('an entry Forward has landed on, not drawn yet: shut there once the router draws it, until Back lands; Forward to it later opens it', async () => {
-      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { landsIn: 100, index: 0 })
+      const { seen, url } = setup(['/slos/slo-1?from=now-24h', own], { slow: true, index: 0 })
       await act(async () => {
         seen.navigate(1)
-        await new Promise(resolve => setTimeout(resolve, 120))
+        await land()
         seen.chat.open()
       })
       expect(url()).toBe(own.pathname + own.search)
@@ -269,10 +264,10 @@ describe('useDrillLink', () => {
 
     it('the panel’s own entry: back to the entry before, as its Close goes', async () => {
       const own = { pathname: '/slos/slo-2', search: `?from=now-24h&${DRILL}`, state: { [OPENED]: true } }
-      const { seen, url } = setup(['/slos', '/slos/slo-2?from=now-24h', own], { landsIn: 100 })
+      const { seen, url } = setup(['/slos', '/slos/slo-2?from=now-24h', own], { slow: true })
       act(() => void seen.closeLinked())
       expect(seen.shut).toBe(true)
-      await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+      await landed()
       expect(url()).toBe('/slos/slo-2?from=now-24h')
       expect(seen.action).toBe('POP')
     })
@@ -329,15 +324,15 @@ describe('useDrillLink', () => {
     it('the panel’s own entry: back to the entry before, as its Close goes; a second Escape before Back lands goes back no second entry', async () => {
       const { seen, url } = setup(
         ['/slos', '/slos/slo-1?from=now-24h', { pathname: '/slos/slo-1', search: `?from=now-24h&${DRILL}`, state: { [OPENED]: true } }],
-        { landsIn: 100 },
+        { slow: true },
       )
       act(() => void escape())
       act(() => void escape())
-      await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+      await landed()
       expect(url()).toBe('/slos/slo-1?from=now-24h')
       expect(seen.action).toBe('POP')
       await act(async () => seen.navigate(-1))
-      await act(() => new Promise(resolve => setTimeout(resolve, 150)))
+      await landed()
       expect(url()).toBe('/slos')
     })
 

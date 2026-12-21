@@ -169,7 +169,7 @@ async def test_with_no_channel_of_that_type_its_inbox_record_is_there_when_the_c
 
 
 async def test_the_slo_agents_slack_alert_doesnt_wait_for_slack(monkeypatch, isolated_test_tenant):
-    """Critical and high go to Slack, on a URL the tenant named."""
+    """Critical and high go to the tenant's channels, Slack's on a URL the tenant named."""
     never, started = asyncio.Event(), asyncio.Event()
 
     async def hangs(channel, recipient, subject, body):
@@ -368,11 +368,11 @@ async def test_a_tenant_waiting_gets_its_turn_ahead_of_one_with_more_queued(bloc
     gate.set()
     await notification_service.stop_background_sends(grace_seconds=5)
 
-    assert order == [first, first, second, first]  # in turn: not all of the first's before the second's
+    assert order == [first, second, first, first]  # the one that hasn't had a turn, then the rest
 
 
 async def test_past_what_can_wait_a_send_isnt_tried_and_its_record_says_so(blocking, monkeypatch, isolated_test_tenant):
-    monkeypatch.setattr(notifications_module, "_SENDS_WAITING_PER_CHANNEL_TYPE", 3)
+    monkeypatch.setattr(notifications_module, "_SENDS_WAITING_PER_LINE", 3)
     tenant = isolated_test_tenant
 
     await _send_from(tenant, notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE + 3 + 2)

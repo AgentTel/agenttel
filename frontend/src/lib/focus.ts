@@ -69,3 +69,30 @@ function keepRingWhileFocused(el: HTMLElement): void {
   el.addEventListener('blur', clear)
   document.addEventListener('pointerdown', clear, true)
 }
+
+const MOVING_ON = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const
+
+/**
+ * Listens for the person moving on while a focus move waits: any input from them meanwhile, and it isn't made
+ * (OwedFocus's let-go rule holds for any move that waits). Two wait on it. The page holds its drill-down panel back
+ * while its chart's figures are on their way after the top bar's range has moved: drawn again once they're in, the
+ * panel takes focus back and the page keeps its card in view. And a list's Show more moves focus to the first row it
+ * added once the rows are in (useShowMoreFocus). A pointer pressed, the wheel, a touch, or a key, but not a held
+ * key's repeats, nor Escape, the held panel's own key, which closes the drill-down the panel is held for, as its X would
+ * (useHeldDrillEscape). Focus moved elsewhere needs no listening: what waits reads where focus is then. The
+ * listeners are the document's, in the capture phase. Calls `then` once, at the first such input; the function returned
+ * stops listening.
+ */
+export function onMovingOn(then: () => void): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const stop = () => {
+    for (const type of MOVING_ON) document.removeEventListener(type, heard, { capture: true })
+  }
+  const heard = (e: Event) => {
+    if (e.type === 'keydown' && ((e as KeyboardEvent).repeat || (e as KeyboardEvent).key === 'Escape')) return
+    stop()
+    then()
+  }
+  for (const type of MOVING_ON) document.addEventListener(type, heard, { capture: true, passive: true })
+  return stop
+}

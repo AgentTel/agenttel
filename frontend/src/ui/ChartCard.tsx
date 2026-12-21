@@ -44,7 +44,7 @@ export interface ChartRead {
 /**
  * The parts of a chart's read (a TanStack query's result) that decide what its card shows. errorUpdatedAt says which
  * failure the query last had: kept as a read on the same query starts again, never on another query's (another range).
- * isFetching: a read on its way, figures held or not (isLoading where it isn't given). failureReason: why the read's
+ * No failure yet is 0, as TanStack has it. isFetching: a read on its way, figures held or not (isLoading where it isn't given). failureReason: why the read's
  * last try failed, while the read is still trying again (TanStack's retries), until it gives up (error) or succeeds.
  */
 export interface ChartQuery {
@@ -53,7 +53,7 @@ export interface ChartQuery {
   isLoading: boolean
   isFetching?: boolean
   failureReason?: Error | null
-  errorUpdatedAt?: number
+  errorUpdatedAt: number
   refetch: () => unknown
 }
 
@@ -79,20 +79,22 @@ export interface ChartReadOptions {
 export function useChartRead(read: ChartQuery, { holdFigures = false }: ChartReadOptions = {}): ChartRead {
   // The person's own Try again, from its press until the read it asked for is done
   const [asked, setAsked] = useState(false)
-  // The failed state on screen: its error, and which failure of the query that was
-  const [failed, setFailed] = useState<{ error: Error; at: number | undefined } | null>(null)
+  // The failed state on screen: its error, and which failure of the query that was (errorUpdatedAt). Null for a try that
+  // failed with the read still trying again: the query has no time for it yet, and no other query's time is the same
+  const [failed, setFailed] = useState<{ error: Error; at: number | null } | null>(null)
   // TanStack keeps the error of a failed refresh beside the figures held, through the reads after it, until one succeeds;
   // while a refresh with figures held tries again, its failed try says so
   const held = read.data !== undefined
   const error = held && holdFigures ? null : (read.error ?? (held ? (read.failureReason ?? null) : null))
   const fetching = read.isFetching ?? read.isLoading
   // A failure not on screen yet: another one (errorUpdatedAt), or another message
-  if (error != null && (failed == null || failed.at !== read.errorUpdatedAt || failed.error.message !== error.message)) {
-    setFailed({ error, at: read.errorUpdatedAt })
+  const at = read.error ? read.errorUpdatedAt : null
+  if (error != null && (failed == null || failed.at !== at || failed.error.message !== error.message)) {
+    setFailed({ error, at })
   }
-  // Figures in from a read that succeeded: done with that failure, so a range read again later, that query's failure
-  // kept, loads as a first load
-  if (error == null && read.data !== undefined && failed != null) setFailed(null)
+  // Figures in from a read that succeeded, or another query in hand (another range's, its last failure not this one):
+  // done with that failure, so a range read again later, that query's failure kept, loads as a first load
+  if (error == null && failed != null && (read.data !== undefined || failed.at !== read.errorUpdatedAt)) setFailed(null)
   if (asked && !fetching) setAsked(false)
   // A read on its way again for the query whose failure is on screen, with no figures, nobody having asked: keep that
   // on screen (TanStack clears the error of a query with no figures as it reads again)
@@ -162,10 +164,11 @@ function asSentence(message: string): string {
 
 /**
  * Try again, the failed state's one control: the design system's ring, as the app's other buttons have it, never the
- * browser's own. Focus comes to it from the chart or its placeholder, with the ring after a key.
+ * browser's own. Focus comes to it from the chart or its placeholder, with the ring after a key. Tailwind's
+ * focus:outline-none otherwise: a transparent outline while it has focus, which forced colours draw.
  */
 const RETRY =
-  'font-medium text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+  'font-medium text-accent-text hover:underline focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 /** What the card's place for its chart holds: the chart, a placeholder while its data is on its way, or why it isn't there. */
 type Shows = 'chart' | 'placeholder' | 'failed'
@@ -207,9 +210,10 @@ const FOCUSABLE = '[tabindex], a[href], button:not([disabled]), input:not([disab
 
 /**
  * The ring the chart has, which its placeholder has while it holds the chart's focus: on the placeholder's own element,
- * which never pulses, so the ring is never faded by the pulse inside it.
+ * which never pulses, so the ring is never faded by the pulse inside it. With focus and no ring, forced colours draw
+ * focus:outline-none's transparent outline, as on the chart.
  */
-const RING = 'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+const RING = 'rounded-token-sm focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 interface ChartPlaceProps {
   card: { readonly current: HTMLElement | null }

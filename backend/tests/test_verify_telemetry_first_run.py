@@ -8,6 +8,7 @@ import pytest
 from httpx import AsyncClient
 from ulid import ULID
 
+from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Service
 from agenttel_server.models.slo import SloBudget, SloProposal, SloType
@@ -165,6 +166,14 @@ async def test_proposals_and_slos_are_counted(client: AsyncClient):
 async def test_the_endpoint_follows_the_request(client: AsyncClient, header, expected):
     resp = await client.get(URL, headers=header)
     assert resp.json()["data"]["otlp_endpoint"] == expected
+
+
+async def test_a_local_install_names_the_network_for_containers(client: AsyncClient, monkeypatch):
+    monkeypatch.setattr(settings, "otlp_network", "agenttel-otlp")
+    local = await client.get(URL, headers={"Host": "localhost:3000"})
+    assert local.json()["data"]["otlp_network"] == "agenttel-otlp"
+    proxied = await client.get(URL, headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "agenttel.example.com"})
+    assert proxied.json()["data"]["otlp_network"] is None
 
 
 # --- a failed read is never an empty install ----------------------------------------------------
