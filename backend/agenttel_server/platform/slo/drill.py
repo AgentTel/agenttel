@@ -53,7 +53,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 
 from agenttel_server.models.drill import (
@@ -125,7 +125,7 @@ from agenttel_server.platform.slo.reads import slo_key
 from agenttel_server.platform.slo.windows import Counts
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import DRILL_SPANS_SECONDS
-from agenttel_server.platform.telemetry_store.series import MINUTE, to_utc
+from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to, to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,8 @@ async def _read_one(tenant_id: str, key: OperationKey, pin: Pin, bars: BarPlan, 
     """Read 1: the key's cells with the chart's plan, at By time's cell, split by operation. The breakdown
     and a request list for one of its named operations read the same, so they name the same rows."""
     return await telemetry_store.sli_breakdown(
-        tenant_id, key, pin.start, pin.end, bars.cell, resolution=pin.resolution, rank=rank, now=pin.as_of,
+        tenant_id, key, pin.start, pin.end, bars.cell, resolution=pin.resolution, rank=rank, from_range_start=True,
+        now=pin.as_of,
     )
 
 
@@ -190,7 +191,7 @@ async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: da
         by_time=DrillByTime(
             bar_seconds=int(bars.width.total_seconds()),
             anchored=bars.anchored,
-            bars=[_bar(slo, bar, cells, opened) for bar in regroup(cells, pin, bars)],
+            bars=[_bar(slo, bar, cells, bars.cell, opened) for bar in regroup(cells, pin, bars)],
         ),
         group_by=defaults.group,
         operations=_operations(slo, read, pin, any_bad=any_bad) if defaults.group == "operation" else None,
@@ -217,7 +218,7 @@ async def by_time_cells(
         return cells, bars
     found = (await telemetry_store.sli_series(
         tenant_id, [key], pin.start, pin.end, finer.cell, with_latency=True, all_spans=all_spans, resolution=MINUTE,
-        lookup=True, now=pin.as_of,
+        from_range_start=True, lookup=True, now=pin.as_of,
     )).get(key)
     minutes = found.buckets if found is not None else []
     in_minutes = merge_buckets(minutes, pin.start)
@@ -240,12 +241,21 @@ class OpenCell:
     by as_of (``drill.open_cell``), by the bars' rule (the read's sli_set, weights summed). Its rollups, read
     since, also hold what ended after. Where a count can't be made that way (out of time, or at the cap), it's
     the rollups' as read less what ended after as_of in the cell (``_to_as_of``); where every request or the
-    failed ones can't be counted even so, that number is the rollups' as read."""
+    failed ones can't be counted even so, that number is the rollups' as read.
+
+    ``start`` is the cell's own, as the read's cells have it; ``counted_from`` is where it counts from, the
+    selection's start or the store's when that's inside the cell."""
 
     start: datetime
+    counted_from: datetime
     total: float
     errors: float
     bad: float
+
+
+async def _open_cell(pin: Pin, width: timedelta) -> tuple[datetime, datetime] | None:
+    """``drill.open_cell`` from where the store's counting starts, as the bars' read of it had it."""
+    return open_cell(pin, width, await telemetry_store.sli_held_from(pin.resolution, now=pin.as_of))
 
 
 async def _counted_weight(tenant_id: str, query: SpanQuery, *, now: datetime) -> float | None:
@@ -284,13 +294,14 @@ async def _open_counts(
     nothing bad; and when the bad ones can't be counted, which leaves the cell the rollups', as read, as the
     list's matched is then. A cell its rollups hold nothing in has nothing stored by as_of either: no read.
     """
-    found, bad = open_cell(pin, width), bad_spans(slo)
+    found, bad = await _open_cell(pin, width), bad_spans(slo)
     if found is None or bad is None:
         return None
     start, end = found
-    rolled = merge_buckets([cell for cell in cells if to_utc(cell.start) == start], start)
+    cell_start = floor_to(start, width)
+    rolled = merge_buckets([cell for cell in cells if to_utc(cell.start) == cell_start], start)
     if start >= end or not rolled.total > 0:
-        return OpenCell(start=start, total=0.0, errors=0.0, bad=0.0)
+        return OpenCell(start=cell_start, counted_from=start, total=0.0, errors=0.0, bad=0.0)
     tail = open_tail(pin, width)
     every = SpanQuery(
         service_name=key.service_name, operation_name=key.operation_name, entry_only=sli_set == SliSet.SERVED,
@@ -308,7 +319,8 @@ async def _open_counts(
         )
         total = await _to_as_of(tenant_id, every, found, tail, rolled.total, now=now)
     return OpenCell(
-        start=start,
+        start=cell_start,
+        counted_from=start,
         total=total if total is not None else rolled.total,
         errors=failed if failed is not None else rolled.errors,
         bad=counted,
@@ -326,19 +338,22 @@ def _so_far(slo: SloDefinition, cells: Sequence[SliBucket], start: datetime, ope
     held = [cell for cell in cells if to_utc(cell.start) <= opened.start]
     closed = merge_buckets([cell for cell in held if to_utc(cell.start) < opened.start], start)
     counts = sli_counts(slo, closed)
-    here = opened if start <= opened.start else OpenCell(start=opened.start, total=0.0, errors=0.0, bad=0.0)
+    here = opened if start <= opened.counted_from else replace(opened, total=0.0, errors=0.0, bad=0.0)
     counted = merge_buckets(held, start).model_copy(update={
         "total": closed.total + here.total, "errors": closed.errors + here.errors, "latency": None,
     })
     return series_bucket(slo, counted, Counts(counts.total + here.total, counts.bad + here.bad))
 
 
-def _bar(slo: SloDefinition, bar: Bar, cells: Sequence[SliBucket], opened: OpenCell | None) -> SloDrillBar:
-    """One of By time's bars, counted as the chart counts a bucket; from a bucket still filling's cell holding
+def _bar(
+    slo: SloDefinition, bar: Bar, cells: Sequence[SliBucket], width: timedelta, opened: OpenCell | None,
+) -> SloDrillBar:
+    """One of By time's bars, from cells ``width`` wide, counted as the chart counts a bucket; from a bucket still filling's cell holding
     as_of on, as of as_of (``_so_far``), so the bars add up to the figures."""
     if opened is None or bar.end <= opened.start:
         return SloDrillBar(**series_bucket(slo, bar.bucket).model_dump(), end=bar.end)
-    inside = [cell for cell in cells if bar.start <= to_utc(cell.start) < bar.end]
+    # By where a cell ends: the first bar can start inside its first cell, at the selection's start.
+    inside = [cell for cell in cells if to_utc(cell.start) < bar.end and to_utc(cell.start) + width > bar.start]
     return SloDrillBar(**_so_far(slo, inside, bar.start, opened).model_dump(), end=bar.end)
 
 
@@ -406,7 +421,7 @@ async def slo_bad_requests(
     window = raw_window(pin, traces)
     # In a bucket still filling, the rollups' cell holding as_of holds what ended after it too, until counted.
     width = bars_for(pin, pin.resolution).cell
-    opened = open_cell(pin, width)
+    opened = await _open_cell(pin, width)
     past_as_of = opened is not None
 
     found: list[SpanRecord] = []
@@ -423,12 +438,13 @@ async def slo_bad_requests(
         )
         async with raw_slot(tenant_id):
             if opened is not None:
-                rolled = merge_buckets([cell for cell in cells if to_utc(cell.start) == opened[0]], opened[0])
+                open_start = floor_to(opened[0], width)
+                rolled = merge_buckets([cell for cell in cells if to_utc(cell.start) == open_start], opened[0])
                 counted = await _to_as_of(
                     tenant_id, query, opened, open_tail(pin, width), sli_counts(slo, rolled).bad, now=now,
                 )
                 if counted is not None:  # a cell after it holds only what ended after as_of
-                    closed = [cell for cell in cells if to_utc(cell.start) < opened[0]]
+                    closed = [cell for cell in cells if to_utc(cell.start) < open_start]
                     matched, past_as_of = sli_counts(slo, merge_buckets(closed, pin.start)).bad + counted, False
             if matched > 0:
                 count = await count_stored(tenant_id, query, by_status=by_status, now=now)
@@ -467,7 +483,7 @@ async def _list_cells(
     if operation is None:
         found = (await telemetry_store.sli_series(
             tenant_id, [key], pin.start, pin.end, bars.cell, with_latency=histograms, with_p99=False,
-            resolution=pin.resolution, lookup=True, now=pin.as_of,
+            resolution=pin.resolution, from_range_start=True, lookup=True, now=pin.as_of,
         )).get(key)
         return key, found.buckets if found is not None else []
     if key.operation_name is not None:
@@ -531,7 +547,8 @@ async def guide(
         return late is None or to_utc(cell.start) + width <= window[1]
 
     if query.order == SpanOrder.SLOWEST:
-        held = [cell for cell in cells if to_utc(cell.start) >= window[0] and ends_inside(cell)]
+        # The first cell counts from the selection's start, which can be inside it.
+        held = [cell for cell in cells if max(to_utc(cell.start), pin.start) >= window[0] and ends_inside(cell)]
         above = slowest_bucket(merge_buckets(held, window[0]).latency or {}, query.limit, query.over_bucket)
         return query.model_copy(update={"over_bucket": above})
     weighed = [(to_utc(cell.start), weigh(cell) if ends_inside(cell) else 0.0) for cell in cells]
@@ -541,7 +558,7 @@ async def guide(
         if start < end:
             found = (await telemetry_store.sli_series(
                 tenant_id, [key], start, end, MINUTE, with_latency=with_latency, with_p99=False, all_spans=all_spans,
-                resolution=MINUTE, lookup=True, now=pin.as_of,
+                resolution=MINUTE, from_range_start=True, lookup=True, now=pin.as_of,
             )).get(key)
             minutes = [(bucket.start, weigh(bucket)) for bucket in (found.buckets if found is not None else [])]
             weighed = split_cell(weighed, reached, minutes)

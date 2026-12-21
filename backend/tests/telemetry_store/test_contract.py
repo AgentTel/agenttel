@@ -899,6 +899,51 @@ async def test_a_pinned_read_reproduces_the_charts_buckets(store, store_clock, l
             assert chart.resolution == HOUR
 
 
+@pytest.mark.parametrize("days, step", [
+    (1, 15 * MINUTE), (7, HOUR), (30, 6 * HOUR), (90, timedelta(days=1)),
+], ids=["24-hour chart", "7-day chart", "30-day chart", "90-day chart"])
+async def test_a_series_counted_from_its_ranges_start_adds_up_to_the_window(store, store_clock, days, step):
+    """Read at 13:38, each chart's range starts inside its first bucket. Asked to count from there
+    (from_range_start), the first bucket keeps its start and leaves out what came before the range, to the
+    resolution, and the series adds up to sli_window over the same range; so does a breakdown of it. Not
+    asked, the first bucket is a whole one, as ever."""
+    now = floor_to(datetime.now(timezone.utc), timedelta(days=1)) - 10 * HOUR - 22 * MINUTE + timedelta(seconds=30)
+    store_clock.run_from(now + LATE)
+    tenant, start, resolution = _tenant(), now - timedelta(days=days), MINUTE if days <= 7 else HOUR
+    first, counted = floor_to(start, step), floor_to(start, resolution)
+    assert first < counted
+    await store.write_spans(tenant, [
+        _span("svc", "op", first + timedelta(seconds=1), error=True, weight=100.0, kind="SERVER"),
+        _span("svc", "op", counted - timedelta(seconds=1), 20.0, weight=1000.0, kind="SERVER"),
+        _span("svc", "op", counted + timedelta(seconds=1), 500.0, error=True, weight=3.0, kind="SERVER"),
+        _span("svc", "refund", counted + timedelta(seconds=2), 40.0, weight=5.0, kind="SERVER"),
+        _span("svc", "op", now - timedelta(days=days) / 2, 60.0, weight=7.0, kind="SERVER"),
+        _span("svc", "op", now - MINUTE, 900.0, error=True, weight=11.0, kind="SERVER"),
+    ])
+
+    for key, refunds in ((OperationKey("svc", "op"), 0.0), (OperationKey("svc", None), 5.0)):
+        window = (await store.sli_window(tenant, [key], start, now, with_latency=True, now=now))[key]
+        whole = (await store.sli_series(tenant, [key], start, now, step, with_latency=True, now=now))[key]
+        series = (await store.sli_series(
+            tenant, [key], start, now, step, with_latency=True, from_range_start=True, now=now,
+        ))[key]
+        split = await store.sli_breakdown(
+            tenant, key, start, now, step, resolution=resolution, rank=SliRank(by="errors"), from_range_start=True, now=now,
+        )
+
+        assert window.start == counted
+        assert (window.total, window.errors) == (21.0 + refunds, 14.0)
+        assert _added_up(series.buckets) == _added_up([window]), key
+        assert (series.step, series.resolution) == (whole.step, whole.resolution) == (step, resolution)
+        assert [b.start for b in series.buckets] == [b.start for b in whole.buckets]
+        assert series.buckets[0].start == first
+        assert (series.buckets[0].total, series.buckets[0].errors) == (3.0 + refunds, 3.0)
+        assert (whole.buckets[0].total, whole.buckets[0].errors) == (1103.0 + refunds, 103.0)
+        assert [_counted(b) for b in series.buckets[1:]] == [_counted(b) for b in whole.buckets[1:]]
+        assert [_counted(b) for b in split.series.buckets] == [_counted(b) for b in series.buckets], key
+        assert _added_up([b for row in split.operations for b in row.buckets]) == _added_up(series.buckets), key
+
+
 @pytest.mark.parametrize("bad", ["availability", "latency"])
 async def test_a_list_over_an_hourly_bar_the_horizon_cuts_through_weighs_what_the_bar_counted(store, store_clock, bad):
     """The 30-day chart's 6-hour bucket the 7-day horizon cuts through, on a store keeping 7 days. Its bar counts
@@ -1093,6 +1138,55 @@ async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_cloc
             resolution=resolution, now=now,
         ))[key]
         assert [b.total for b in series.buckets] == [0.0] * buckets + [resolution / MINUTE] * buckets, resolution
+
+
+@pytest.mark.parametrize("resolution", [MINUTE, HOUR], ids=["in minutes", "in hours"])
+async def test_no_sli_read_counts_spans_from_before_the_store_began(store, monkeypatch, resolution):
+    """A store that began at 14:23 today, sent spans that ended before: each SLI read starts at the minute, or the
+    hour, it began in, as sli_window does, and says so (sli_held_from). Spans before that are in no bucket of a
+    series or a breakdown and are no key's last. A correction is read by retention alone, since a read in hours
+    counts the whole hour the store began in: each caller starts it where its own read starts counting. Postgres
+    keeps no start of its own: there every read counts them, alike."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    began = floor_to(now, timedelta(days=1)) - timedelta(days=3) + 14 * HOUR + 23 * MINUTE + timedelta(seconds=10)
+    has_start = hasattr(store, "_started_at")
+    if has_start:
+        monkeypatch.setattr(store, "_started_at", began)
+    first = floor_to(began, resolution)
+    start, end = first - 6 * HOUR, floor_to(began, HOUR) + 6 * HOUR
+    op, whole, gone = OperationKey("svc", "op"), OperationKey("svc", None), OperationKey("svc", "gone")
+    await store.write_spans(tenant, [
+        _span("svc", "op", first - timedelta(seconds=1), error=True, weight=100.0, kind="SERVER"),
+        _span("svc", "gone", first - 2 * HOUR, weight=1000.0, kind="SERVER"),
+        _span("svc", "op", first + timedelta(seconds=1), error=True, weight=2.0, kind="SERVER"),
+        _span("svc", "op", began + HOUR, weight=5.0, kind="SERVER"),
+    ])
+    # Where the store has no start of its own.
+    kept = {op: (100.0, 100.0), whole: (1100.0, 100.0), gone: (1000.0, 0.0)}
+    before = {op: (0.0, 0.0), whole: (0.0, 0.0), gone: (0.0, 0.0)} if has_start else kept
+    since = {op: (7.0, 2.0), whole: (7.0, 2.0), gone: (0.0, 0.0)}
+    expected = {key: tuple(a + b for a, b in zip(before[key], since[key])) for key in since}
+
+    def counted(buckets: list[SliBucket]) -> tuple[float, float]:
+        return sum(b.total for b in buckets), sum(b.errors for b in buckets)
+
+    series = await store.sli_series(tenant, list(since), start, end, HOUR, resolution=resolution, now=now)
+    inside = await store.sli_inside(tenant, list(since), floor_to(start, HOUR), end, now=now)
+    last = await store.sli_last_bucket(tenant, [op, gone], now - timedelta(days=6), now, HOUR, now=now)
+
+    assert {key: counted(series[key].buckets) for key in since} == expected
+    for key in since:
+        split = await store.sli_breakdown(
+            tenant, key, start, end, HOUR, resolution=resolution, rank=SliRank(by="errors"), now=now,
+        )
+        assert counted(split.series.buckets) == expected[key], key
+        assert counted([b for row in split.operations for b in row.buckets]) == expected[key], key
+    assert {key: counted(inside[key]) for key in since} == {
+        key: tuple(a + b for a, b in zip(kept[key], since[key])) for key in since
+    }
+    assert last[op] == floor_to(began + HOUR, HOUR)
+    assert (last[gone] is None) == has_start
+    assert await store.sli_held_from(resolution, now=now) == (first if has_start else None)
 
 
 async def test_span_retention_horizon_is_where_spans_start(store):
@@ -2548,6 +2642,60 @@ async def test_an_old_short_correction_removes_only_its_own_minutes_on_every_sto
     assert budget.budget_remaining == history.points[-1].budget_remaining == expected
     late = [p for p in history.points[:-1] if p.at > now - timedelta(days=1)]
     assert late and all(p.budget_remaining == expected for p in late)
+
+
+# A store that began at 23 past an hour, 2 days ago. Each case: whether 20 failed requests that ended at 10 past come in
+# late, and a correction's start and end in minutes after that hour began.
+CORRECTIONS_ACROSS_THE_START = {
+    "over the late failures and the start": (True, -30, 90),
+    "ending before the start": (True, -30, 20),
+    "in the first hour, nothing late": (False, 0, 50),
+}
+
+
+@pytest.mark.parametrize(
+    "late,starts,ends", CORRECTIONS_ACROSS_THE_START.values(), ids=CORRECTIONS_ACROSS_THE_START.keys(),
+)
+async def test_a_correction_takes_out_only_what_each_budget_counted_across_the_stores_start(
+    measured_on, monkeypatch, late, starts, ends,
+):
+    """A 30-day budget is read in hours, so it counts the late failures from the start of the hour the store began in;
+    a 3-day one is read in minutes, from the store's start, and never counts them. A correction over them takes them
+    out of the one that counted them, and out of nothing else, as it does on Postgres, which keeps no start and counts
+    them in both. Either way each budget is 10,000 good requests a day ago: the 100 good ones at 40 past are under the
+    correction, but where it ends before the store began. Each window by the hour adds up to its budget."""
+    now = datetime.now(timezone.utc)
+    hour = floor_to(now, HOUR) - timedelta(days=2)
+    if hasattr(measured_on, "_started_at"):
+        monkeypatch.setattr(measured_on, "_started_at", hour + timedelta(minutes=23, seconds=10))
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "POST /pay", hour + timedelta(minutes=40), weight=100.0),
+        _span(service, "POST /pay", now - timedelta(days=1), weight=10_000.0),
+        *([_span(service, "POST /pay", hour + timedelta(minutes=10), error=True, weight=20.0)] if late else []),
+    ])
+    slos = [
+        SloDefinition(
+            id=str(uuid.uuid4()), name="n", service_name=service, operation_name="POST /pay",
+            slo_type=SloType.AVAILABILITY, target=0.999, window_days=days,
+        )
+        for days in (30, 3)
+    ]
+    for slo in slos:
+        await storage.save_slo(slo)
+        await storage.create_correction_window(CorrectionWindow(
+            id=str(uuid.uuid4()), slo_id=slo.id, start=hour + timedelta(minutes=starts),
+            end=hour + timedelta(minutes=ends), reason="moved stores",
+        ))
+
+    measured = await measure_slos(get_tenant_id(), slos, now)
+    hours = await hourly_counts(get_tenant_id(), slos, now)
+
+    good = 10_000.0 if ends > 40 else 10_100.0
+    for slo in slos:
+        budget = measured[slo.id].budget
+        assert (budget.total, budget.bad) == (good, 0.0), slo.window_days
+        assert (sum(c.total for c in hours[slo.id]), sum(c.bad for c in hours[slo.id])) == (good, 0.0), slo.window_days
 
 
 async def test_a_point_cut_short_is_over_whats_held_on_every_store(measured_on):

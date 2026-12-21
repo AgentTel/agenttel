@@ -7,14 +7,21 @@
                  retention, if shorter), else 1 hour; or the one the caller pins
     step       = requested step rounded up to a multiple of the resolution
     start      = floored to a multiple of the step since the Unix epoch (UTC)
+    counted    = that start, or, where the caller asks (``from_range_start``), the
+                 requested start floored to the resolution, as a window's is
             │
             ▼
     buckets [start, start + step), …, up to the last one that begins before end
 
 A span belongs to the series when its time, floored to the resolution, is in
-[start, end); it lands in the bucket whose range holds that floored time.
+[counted, end); it lands in the bucket whose range holds that floored time.
 Flooring to the resolution first is what lets a store answer from minute or
 hourly rollups and still agree exactly with a store that reads raw spans.
+
+Counted from the range's start, a series adds up to ``sli_window`` over the same range: its
+first bucket keeps its start on the step's grid and holds only its part from there on, as its
+last holds only its part before the end. An SLO's charts ask for it, so they count what the
+budget counts. Counted from the first bucket's start, every bucket but the last is a whole one.
 
 A pinned resolution reads one of a chart's buckets as the chart read it. Planned by its own
 start the bucket can read otherwise: the 7-day chart's first bucket starts up to an hour
@@ -137,6 +144,12 @@ class SeriesPlan:
     end: datetime  # exclusive
     step: timedelta
     resolution: timedelta
+    counted_from: datetime | None = None  # inside the first bucket, on the resolution's grid; None: from start
+
+    @property
+    def counts_from(self) -> datetime:
+        """Where the first bucket starts counting: its own start, or later where the caller asked."""
+        return self.start if self.counted_from is None else self.counted_from
 
     def bucket_starts(self) -> list[datetime]:
         starts = []
@@ -149,7 +162,7 @@ class SeriesPlan:
     def bucket_of(self, when: datetime) -> datetime | None:
         """The bucket a span at ``when`` counts in, or None when it's outside the series."""
         floored = floor_to(when, self.resolution)
-        if floored < self.start or floored >= self.end:
+        if floored < self.counts_from or floored >= self.end:
             return None
         return floor_to(floored, self.step)
 
@@ -236,6 +249,7 @@ def check_resolution(resolution: timedelta) -> None:
 def plan_series(
     start: datetime, end: datetime, step: timedelta, *, now: datetime | None = None,
     minute_horizon: timedelta = MINUTE_HORIZON, resolution: timedelta | None = None,
+    from_range_start: bool = False,
 ) -> SeriesPlan:
     """Apply the resolution rule. Raises ValueError for an empty or oversized series.
 
@@ -244,6 +258,8 @@ def plan_series(
     for less than 7 days passes its retention, so older ranges read the hourly ones).
     ``resolution``: MINUTE or HOUR, used instead of the rule: a bucket of a chart read again
     at the resolution the chart's plan chose (see the module's notes).
+    ``from_range_start``: count from ``start`` floored to the resolution, as ``plan_window`` does, not from
+    the first bucket's start.
     """
     start, end = to_utc(start), to_utc(end)
     if end <= start:
@@ -261,7 +277,10 @@ def plan_series(
         raise TelemetryRequestError(
             f"series would have more than {MAX_BUCKETS_PER_KEY} buckets; use a larger step",
         )
-    return SeriesPlan(start=aligned, end=end, step=step, resolution=resolution)
+    return SeriesPlan(
+        start=aligned, end=end, step=step, resolution=resolution,
+        counted_from=floor_to(start, resolution) if from_range_start else None,
+    )
 
 
 @dataclass
@@ -363,6 +382,7 @@ def assemble_series(
 
 def plan_breakdown(
     start: datetime, end: datetime, step: timedelta, *, now: datetime, resolution: timedelta, max_operations: int,
+    from_range_start: bool = False,
 ) -> SeriesPlan:
     """``sli_breakdown``'s plan: ``plan_series`` pinned to ``resolution``, as a chart's bucket is read again.
     Raises TelemetryRequestError over MAX_BREAKDOWN_BUCKETS buckets, or for naming fewer than one operation
@@ -370,7 +390,7 @@ def plan_breakdown(
     others."""
     if not 1 <= max_operations <= MAX_BREAKDOWN_OPERATIONS:
         raise TelemetryRequestError(f"a breakdown names between 1 and {MAX_BREAKDOWN_OPERATIONS} operations")
-    plan = plan_series(start, end, step, now=now, resolution=resolution)
+    plan = plan_series(start, end, step, now=now, resolution=resolution, from_range_start=from_range_start)
     if math.ceil((plan.end - plan.start) / plan.step) > MAX_BREAKDOWN_BUCKETS:
         raise TelemetryRequestError(
             f"a breakdown has at most {MAX_BREAKDOWN_BUCKETS} buckets; use a larger step",
@@ -545,6 +565,25 @@ class WindowPlan:
         return self.start <= floor_to(when, self.resolution) < self.end
 
 
+def first_counted(
+    resolution: timedelta, *, horizon: datetime | None = None, store_start: datetime | None = None,
+) -> datetime | None:
+    """Where SLI reads at a resolution start counting, None when nothing cuts them: the later of
+
+    - ``horizon``, the oldest time retention still keeps, rounded up: a bucket it cuts through isn't whole.
+    - ``store_start``, when the store began holding telemetry, rounded down: the bucket it falls in is whole,
+      since the store holds all there is of it. A span that ended before that (written later, with its own
+      older time) is counted by no read but ``sli_inside``, which cuts by retention alone: what a correction
+      covers is taken out only from where the read it's taken from counts.
+    """
+    cuts = []
+    if horizon is not None:
+        cuts.append(ceil_to(horizon, resolution))
+    if store_start is not None:
+        cuts.append(floor_to(store_start, resolution))
+    return max(cuts, default=None)
+
+
 def plan_window(
     start: datetime, end: datetime, *, now: datetime | None = None, horizon: datetime | None = None,
     minute_horizon: timedelta = MINUTE_HORIZON, store_start: datetime | None = None,
@@ -557,8 +596,8 @@ def plan_window(
     of the same now. A whole minute (or hour) after it is held; one it cuts through isn't.
     A retention pass after the caller read its now cuts a moment later than that, so on a store
     whose horizon is now less its retention, the first whole minute can be short what it took.
-    ``store_start``: when the store began holding telemetry; nothing exists before it, so
-    the bucket it falls in is complete.
+    ``store_start``: when the store began holding telemetry; the bucket it falls in is
+    complete, and none before it counts (``first_counted``, where a series is cut too).
     """
     start, end = to_utc(start), to_utc(end)
     if end <= start:
@@ -566,11 +605,9 @@ def plan_window(
     now = present(now)
     resolution = resolution_for(start, now, minute_horizon)
     covered = floor_to(start, resolution)
-    if horizon is not None:
-        # The first whole minute (or hour) the store still holds completely.
-        covered = max(covered, ceil_to(horizon, resolution))
-    if store_start is not None:
-        covered = max(covered, floor_to(store_start, resolution))
+    cut = first_counted(resolution, horizon=horizon, store_start=store_start)
+    if cut is not None:
+        covered = max(covered, cut)
     return WindowPlan(start=min(covered, end), end=end, resolution=resolution)
 
 

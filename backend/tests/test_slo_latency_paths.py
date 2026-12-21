@@ -286,7 +286,10 @@ class _HeavyStore:
     def __getattr__(self, name: str):
         return getattr(self.inner, name)
 
-    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False, with_p99=True, now=None):
+    async def sli_series(
+        self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False, with_p99=True,
+        from_range_start=False, now=None,
+    ):
         wants_histograms = with_p50 or with_latency or with_p99
         if wants_histograms:
             gc.collect()

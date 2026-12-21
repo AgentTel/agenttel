@@ -323,7 +323,7 @@ describe('sameCount', () => {
 })
 
 describe('the pin a drill sends', () => {
-  const chart = { to: '2026-11-12T16:02:13.418Z', step_seconds: 900, resolution_seconds: 60, as_of: '2026-11-12T16:02:13.418Z' }
+  const chart = { from: '2026-11-12T14:15:00Z', to: '2026-11-12T16:02:13.418Z', step_seconds: 900, resolution_seconds: 60, as_of: '2026-11-12T16:02:13.418Z' }
 
   it('is the buckets with the chart’s own plan', () => {
     expect(chartPin(chart, at(1), at(4))).toEqual({
@@ -333,6 +333,14 @@ describe('the pin a drill sends', () => {
       resolution: 60,
       as_of: '2026-11-12T16:02:13.418Z',
     })
+  })
+
+  it('starts where the chart counts from on its first bucket, which starts before that', () => {
+    const inside = { ...chart, from: '2026-11-12T14:20:00+00:00' }
+    expect(chartPin(inside, at(0), at(1))).toMatchObject({ from: '2026-11-12T14:20:00Z', to: '2026-11-12T14:30:00Z' })
+    expect(chartPin(inside, at(0), at(4)).from).toBe('2026-11-12T14:20:00Z')
+    // Any other bucket counts whole
+    expect(chartPin(inside, at(1), at(4)).from).toBe('2026-11-12T14:30:00Z')
   })
 
   it('ends at the chart’s own end while the last bucket fills up, as the chart gave it', () => {

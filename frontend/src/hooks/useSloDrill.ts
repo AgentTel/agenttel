@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ResponseError, type SloInfo, type SloSeries } from '@/api/client'
 import { REQUEST_PAGE, MAX_REQUESTS, drillApi, type DrillRequestPage, type SloBreakdown, type SloDrillGroupBy } from '@/api/drill'
-import { chartPin, laterStartLists, pickedBars, pinKey, sameCount, selectionUnit, zoomGivesShorter } from '@/lib/drill'
+import { chartPin, laterStartLists, pickedBars, pinKey, sameCount, selectionUnit, seriesGridStart, zoomGivesShorter } from '@/lib/drill'
 import { sloKind } from '@/components/slo/sloText'
 import { DRILL_READ, useDrillActivity, useDrillChanges, type PageDeploys } from './useDrillContext'
 
@@ -199,7 +199,7 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
       unit,
       from,
       to,
-      grid: { from: Date.parse(series.from), to: Date.parse(series.to), stepMs: series.step_seconds * 1000 },
+      grid: { from: Date.parse(seriesGridStart(series)), to: Date.parse(series.to), stepMs: series.step_seconds * 1000 },
       read: activity.readTimes,
       leftOut: activity.leftOut,
     }),
