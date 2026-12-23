@@ -1,4 +1,4 @@
-import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import { Count } from './Chip'
@@ -25,16 +25,35 @@ export interface TabsProps {
 
 /**
  * Tabs kept in the URL (?tab=slos). Arrow keys, Home and End move between tabs
- * and select them. On a narrow screen the row scrolls sideways instead of wrapping.
+ * and select them. On a narrow screen the row scrolls sideways instead of wrapping,
+ * and brings the selected tab into view.
  */
 export function Tabs({ tabs, label, param = 'tab', defaultTab, children, className }: TabsProps) {
   const [params, setParams] = useSearchParams()
   const base = useId()
+  const row = useRef<HTMLDivElement>(null)
   const refs = useRef<(HTMLButtonElement | null)[]>([])
 
   const requested = params.get(param)
   const fallback = tabs.some(t => t.id === defaultTab) ? defaultTab : tabs[0]?.id
   const active = tabs.some(t => t.id === requested) ? requested! : fallback
+
+  // The whole selected tab in view, as the page opens, as it's selected, and as a count that arrives later moves it,
+  // unless a person has scrolled the row since. Only the row scrolls, by its own scrollLeft: scrollIntoView would
+  // scroll the page too
+  const shown = useRef({ index: -1, scrollLeft: 0 })
+  const selectedIndex = tabs.findIndex(t => t.id === active)
+  const labels = tabs.map(t => `${t.label} ${t.count ?? ''}`).join('|')
+  useLayoutEffect(() => {
+    const tab = refs.current[selectedIndex]
+    if (!row.current || !tab) return
+    if (shown.current.index === selectedIndex && shown.current.scrollLeft !== row.current.scrollLeft) return
+    const edges = row.current.getBoundingClientRect()
+    const { left, right } = tab.getBoundingClientRect()
+    if (left < edges.left) row.current.scrollLeft -= Math.ceil(edges.left - left)
+    else if (right > edges.right) row.current.scrollLeft += Math.ceil(right - edges.right)
+    shown.current = { index: selectedIndex, scrollLeft: row.current.scrollLeft }
+  }, [selectedIndex, labels])
 
   const select = (index: number) => {
     const tab = tabs[index]
@@ -61,6 +80,7 @@ export function Tabs({ tabs, label, param = 'tab', defaultTab, children, classNa
   return (
     <div className={className}>
       <div
+        ref={row}
         role="tablist"
         aria-label={label}
         className="flex gap-1 overflow-x-auto border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
