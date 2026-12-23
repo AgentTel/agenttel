@@ -173,6 +173,13 @@ describe('Trace detail', () => {
     expect(chip.className).not.toMatch(/var\(--(bad|warn|ok)/)
   })
 
+  // An ID has no space to break at: on a phone it ran past its card, over the one beside it, and past the page's edge
+  it("breaks the trace's ID where its card or the page ends", async () => {
+    renderAt('/traces/60c7fe5b4d52cb4d876ec845c0cf1f92')
+    expect(await screen.findByText('60c7fe5b4d52cb4d876e...')).toHaveClass('break-all')
+    expect(screen.getByText('Trace 60c7fe5b4d52cb4d876ec845c0cf1f92')).toHaveClass('[overflow-wrap:anywhere]')
+  })
+
   it('says when the trace is missing', async () => {
     answer = { status: 200, body: { data: null, error: null } }
     renderAt('/traces/trace-gone')
