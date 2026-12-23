@@ -219,6 +219,15 @@ describe('agent pages: the shell', () => {
     expect(within(screen.getByRole('tab', { name: /Decisions/ })).getByText('3')).toHaveClass('bg-accent-soft', 'text-accent-text')
   })
 
+  // The tabs' row scrolls by itself; a column as wide as its content made the page scroll with it at 320px
+  it('lets its column be narrower than its tabs, as it loads and once it has', async () => {
+    setup()
+    const { container } = renderAt('/agents/slo-agent', <SloAgentDetail />)
+    expect(screen.getByRole('status', { name: 'Loading the agent' })).toHaveClass('grid-cols-[minmax(0,1fr)]')
+    await screen.findByRole('heading', { level: 1, name: 'SLO Agent' })
+    expect(container.firstElementChild).toHaveClass('grid', 'grid-cols-[minmax(0,1fr)]')
+  })
+
   it('says it is running, when it last checked and what it watches', async () => {
     setup()
     renderAt('/agents/slo-agent', <SloAgentDetail />)
