@@ -107,8 +107,8 @@ export function Notifications() {
         title="Notifications"
         subtitle={`${items.length} notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
         actions={
-          <div className="flex items-center gap-3">
-            <div className="flex gap-1">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="flex flex-wrap gap-1">
               <FilterButton
                 label="All"
                 active={channelFilter === 'all'}
