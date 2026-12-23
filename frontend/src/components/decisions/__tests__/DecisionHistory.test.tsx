@@ -86,8 +86,14 @@ describe('Decision history: what a removed SLO closed', () => {
     expect(closed.parentElement).not.toHaveTextContent('by agent')
   })
 
-  it('still reads as timed out on an approval expired with no reason', async () => {
-    history([], [approval({ status: 'expired' })])
-    expect(await screen.findByText('Expired: nobody decided in time')).toBeInTheDocument()
+  // Requests have no time limit, so one never closes for want of an answer
+  it.each([
+    ['no reason', {}],
+    ['an empty reason', { closed_reason: '' }],
+  ])('says an approval closed with %s was no longer needed', async (_name, over) => {
+    history([], [approval({ status: 'expired', ...over })])
+    const row = (await screen.findByText('Tighten checkout')).closest('li')!
+    expect(row).toHaveTextContent('Closed: no longer needed')
+    expect(row).not.toHaveTextContent('nobody decided in time')
   })
 })
