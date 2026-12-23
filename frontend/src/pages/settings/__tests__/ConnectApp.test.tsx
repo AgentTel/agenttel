@@ -204,6 +204,7 @@ describe('Connect your app: from a container', () => {
     expect(screen.getByLabelText('Collector snippet')).toHaveTextContent('endpoint: http://agenttel:4318')
     expect(screen.getByLabelText('Collector snippet')).toHaveTextContent(RAW_FIRST)
     expect(compose()).toHaveTextContent('name: agenttel-otlp-14318')
+    expect(screen.getByText('Its receivers must listen on 0.0.0.0, not on a hostname.')).toBeInTheDocument()
     expect(screen.getByText(/One that runs directly on this machine sends to/)).toHaveTextContent('http://localhost:14318')
   })
 

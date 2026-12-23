@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CONTAINER_ENDPOINT,
   INGEST_KEY_HEADER,
   KEY_PLACEHOLDER,
   SERVICE_PLACEHOLDER,
@@ -70,6 +71,19 @@ describe('Connect your app snippets', () => {
     const snippet = text('collector')
     expect(snippet).toContain('processors:\n  batch: {}\nexporters:')
     expect(snippet).toMatch(/receivers: \[otlp\]\n {6}processors: \[batch\]\n {6}exporters: \[otlphttp\/agenttel\]$/)
+  })
+
+  // Apps that send OTLP/HTTP reach a Collector only through an http receiver
+  it('give a Collector in a container an http receiver on 4318', () => {
+    const snippet = text('collector', { ...VALUES, endpoint: CONTAINER_ENDPOINT })
+    expect(snippet).toContain('grpc:\n        endpoint: 0.0.0.0:4317\n')
+    expect(snippet).toContain('http:\n        endpoint: 0.0.0.0:4318\n')
+  })
+
+  it("give a Collector on AgentTel's machine an http receiver on 4319, since AgentTel holds 4318 there", () => {
+    const snippet = text('collector')
+    expect(snippet).toContain("http:\n        endpoint: 0.0.0.0:4319  # 4318 is AgentTel's on this machine: point your apps here\n")
+    expect(snippet).not.toContain('0.0.0.0:4318')
   })
 
   it("put a Collector on the server's network and leave it on its own", () => {

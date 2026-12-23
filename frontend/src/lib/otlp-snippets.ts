@@ -115,13 +115,20 @@ tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter))
 defer tp.Shutdown(context.Background())
 otel.SetTracerProvider(tp)`,
 
+  // Apps that send OTLP/HTTP need the http receiver. Beside AgentTel, its ingest already
+  // holds 4318 (docker-compose.yml), so a Collector there listens on 4319.
   collector: ({ endpoint, key }) => s`${comment('# Have a config already? Add the exporter, and list it under traces')}
 receivers:
   otlp:
     protocols:
       grpc:
         endpoint: 0.0.0.0:4317
-processors:
+      http:
+${endpoint === CONTAINER_ENDPOINT
+    ? s`        endpoint: 0.0.0.0:4318
+`
+    : s`        endpoint: 0.0.0.0:4319  ${comment("# 4318 is AgentTel's on this machine: point your apps here")}
+`}processors:
   batch: {}
 exporters:
   otlphttp/agenttel:  ${comment('# newer Collectors call this otlp_http')}
