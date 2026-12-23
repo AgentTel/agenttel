@@ -384,6 +384,13 @@ describe('Home once set up', () => {
     expect(await screen.findByRole('tab', { name: 'Observe' })).toHaveAttribute('aria-selected', 'true')
   })
 
+  it("heads each card on Decide with an h2, so it doesn't read as part of the last agent's card", async () => {
+    api.listProposalsByStatus.mockResolvedValue([proposal('checkout', 0)])
+    renderHome()
+    const panel = await screen.findByRole('tabpanel')
+    expect((await within(panel).findByRole('heading', { name: 'checkout · GET /op0' })).tagName).toBe('H2')
+  })
+
   it('offers no tab to click until the queue has answered, so no click is lost', async () => {
     api.listProposalsByStatus.mockReturnValue(never())
     api.listApprovals.mockReturnValue(never())

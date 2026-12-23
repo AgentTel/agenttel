@@ -18,6 +18,8 @@ export interface DecisionQueueProps extends DecisionFilter {
   tools?: boolean
   /** What to show when nothing waits; a short line by default, the agents' state on the full page. */
   empty?: ReactNode
+  /** The cards' heading level: h2 by default, right under a page's h1; h3 under a section's own h2. */
+  as?: 'h2' | 'h3'
 }
 
 /**
@@ -26,7 +28,7 @@ export interface DecisionQueueProps extends DecisionFilter {
  * an agent's Decisions tab and a service page all show it, filtered by `agentId` or
  * `service`. A decided card leaves at once, with Undo.
  */
-export function DecisionQueue({ service, agentId, tools = false, empty }: DecisionQueueProps) {
+export function DecisionQueue({ service, agentId, tools = false, empty, as = 'h2' }: DecisionQueueProps) {
   const queue = useDecisionQueue({ service, agentId })
   const [svc, setSvc] = useState('all')
   const [risk, setRisk] = useState<RiskFilter>('all')
@@ -135,9 +137,9 @@ export function DecisionQueue({ service, agentId, tools = false, empty }: Decisi
                     className="rounded-token focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
                     {item.kind === 'proposals' ? (
-                      <ProposalDecision item={item} onDecided={() => focusAfter(item.key)} onRestored={() => focusOn(item.key)} />
+                      <ProposalDecision item={item} as={as} onDecided={() => focusAfter(item.key)} onRestored={() => focusOn(item.key)} />
                     ) : (
-                      <ApprovalDecision item={item} onDecided={() => focusAfter(item.key)} onRestored={() => focusOn(item.key)} />
+                      <ApprovalDecision item={item} as={as} onDecided={() => focusAfter(item.key)} onRestored={() => focusOn(item.key)} />
                     )}
                   </li>
                 ))}

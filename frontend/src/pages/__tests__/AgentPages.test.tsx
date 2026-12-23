@@ -20,6 +20,7 @@ import {
 } from '../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { UNDO_MS } from '../../components/decisions/held'
+import { headingJumps, headingLevels } from '../../test/headings'
 import { AgentDetail } from '../AgentDetail'
 import { ErrorBudgetAgentDetail } from '../ErrorBudgetAgentDetail'
 import { SloAgentDetail } from '../SloAgentDetail'
@@ -250,6 +251,17 @@ describe('agent pages: the shell', () => {
     setup()
     renderAt('/agents/slo-agent?tab=decisions', <SloAgentDetail />)
     expect(await screen.findByRole('article', { name: 'checkout · POST /payments' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ["an SLO proposal's card", '/agents/slo-agent?tab=decisions', <SloAgentDetail />, 'checkout · POST /payments'],
+    ["an agent's request", '/agents/error-budget-agent?tab=decisions', <ErrorBudgetAgentDetail />, 'Freeze deploys to checkout'],
+  ])('has no jump in its heading levels down to %s', async (_name, path, page, title) => {
+    setup({ approvals: [FREEZE] })
+    renderAt(path, page)
+    await screen.findByRole('article', { name: title })
+    expect(headingJumps(headingLevels())).toEqual([])
+    expect(screen.getByRole('heading', { name: title }).tagName).toBe('H2')
   })
 
   it.each(['budget recovered', 'SLO changed'])('words a closed freeze request from its reason: %s', async reason => {

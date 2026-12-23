@@ -308,6 +308,7 @@ function OverviewTab({
         {/* The same cards and verbs as Decisions, filtered to this service */}
         <DecisionQueue
           service={name}
+          as="h3"
           empty={
             <Card className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
               <span className="text-text-2">Nothing needs you for {name}.</span>

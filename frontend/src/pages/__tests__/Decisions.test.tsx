@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import { api, type AgentInfo, type ApprovalInfo, type SloProposalInfo } from '../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
+import { headingJumps, headingLevels } from '../../test/headings'
 import { Decisions } from '../Decisions'
 
 // A local time, as the API sends it: the dates and clocks on the page then read the same in any time zone
@@ -66,6 +67,15 @@ describe('Decisions page', () => {
     const waiting = screen.getByRole('tab', { name: /Waiting/ })
     expect(waiting).toHaveAttribute('aria-selected', 'true')
     expect(within(waiting).getByText('2')).toHaveClass('bg-accent-soft', 'text-accent-text')
+  })
+
+  it('has no jump in its heading levels: each card is an h2 under the h1', async () => {
+    setup({ pending: [decided({ id: 'a', status: 'pending' })] })
+    renderPage()
+    await screen.findByRole('article', { name: 'checkout · POST /checkout' })
+    const levels = headingLevels()
+    expect(headingJumps(levels)).toEqual([])
+    expect(levels).toEqual([1, 2])
   })
 
   it("says nothing needs you, and what the agents are doing, when the queue's empty", async () => {
