@@ -158,6 +158,19 @@ async def test_an_urgent_alert_reaches_every_channel_and_the_bell(agent, receive
     assert sorted(sent) == [("email", "sent"), (BELL, "sent"), ("slack", "sent"), ("webhook", "sent"), ("webhook", "sent")]
 
 
+async def test_a_channels_message_ends_with_the_slos_page_and_the_bells_doesnt(agent, receivers, monkeypatch):
+    monkeypatch.setattr(settings, "frontend_url", "https://agenttel.example.com/")
+    channels = [await _channel(channel_type) for channel_type in CONFIG]
+
+    await _cycle(agent)
+
+    [(bell, _read)] = await storage.list_inbox("someone", limit=5)
+    assert bell.link == "/slos/slo-1" and "https://" not in bell.body
+    assert sorted((channel, body) for channel, _, body in receivers.got) == sorted(
+        (channel, f"{bell.body}\n\nhttps://agenttel.example.com/slos/slo-1") for channel in channels
+    )
+
+
 async def test_the_bell_has_it_before_any_channel_answers(agent, receivers):
     slack = await _channel("slack")
     receivers.held[slack] = asyncio.Event()

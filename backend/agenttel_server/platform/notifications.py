@@ -626,10 +626,10 @@ def _message(channel_type: str, recipient: str, event_type: InboxEventType, aler
 
 
 def _with_link(message: _Message) -> str:
-    """The body a channel gets: the bell's, then where to answer, on a line of its own. ``FRONTEND_URL`` says where
+    """The body a channel gets: the bell's, then the page its link leads to, on a line of its own. ``FRONTEND_URL`` says where
     the app is; without it, or with one that isn't an address, there's no such line. The bell has a link of its own."""
     base = settings.frontend_url.strip().rstrip("/")
-    if message.event_type != "approval" or not message.link or not base.startswith(("http://", "https://")):
+    if not message.link or not base.startswith(("http://", "https://")):
         return message.body
     return f"{message.body}\n\n{base}{message.link}"
 
