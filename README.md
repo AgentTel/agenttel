@@ -230,7 +230,7 @@ if you give a setting as a secret's ARN ([SECURITY.md](SECURITY.md#secrets)). Yo
 the stack you run: spans, logs and metrics in ClickHouse, the default telemetry store, and SLOs,
 decisions, settings and the audit log in PostgreSQL. Your retention settings decide how long
 telemetry, the audit log and notification history stay:
-[what retention does](ROADMAP.md#retention-on-your-own-install). Retention doesn't remove services,
+[what retention does](ROADMAP.md#retention). Retention doesn't remove services,
 operations, SLOs, decisions, agent memory or user accounts.
 
 AgentTel stores span attributes and log text without redacting them, and anyone signed in, a viewer
