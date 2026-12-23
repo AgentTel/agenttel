@@ -941,3 +941,16 @@ describe('Open in Traces', () => {
     await waitFor(() => expect(where()).toBe('/traces?tab=errors&service=checkout'))
   })
 })
+
+// jsdom lays nothing out, so this reads the classes: at 320 px the wider padding with counts of two digits is past the screen
+describe('Traces tabs on a phone', () => {
+  it('sit closer together, so the three fit with their counts', async () => {
+    renderAt('/traces')
+    const tabs = await screen.findAllByRole('tab')
+    expect(tabs).toHaveLength(3)
+    for (const t of tabs) {
+      expect(t).toHaveClass('px-2', 'sm:px-4')
+      expect(t).not.toHaveClass('px-4')
+    }
+  })
+})
