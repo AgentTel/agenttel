@@ -13,7 +13,9 @@ from built-in rules, read from what the pages read for the same thing:
       deploy safety    "Is it safe to deploy checkout?"   the Error Budget agent's answer for the services named;
                        "Is it safe to deploy?"            naming none, with no key, a line for each service that
                                                           needs care, then one each for those safe, warming up
-                                                          and not judged yet
+                                                          and not judged yet. A budget still warming up holds
+                                                          deploys while a critical burn alert fires on it,
+                                                          or once it's spent
       anything else    what the rules answer, and where to add a key; with no telemetry yet, how to send some
 
 With a key set, a model call that failed, or one refused while the killswitch pauses calls after a failure,
@@ -33,10 +35,13 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
+from agenttel_server.agents.error_budget.handlers import freeze_budget
 from agenttel_server.agents.error_budget.policy import deploy_headline
 from agenttel_server.agents.error_budget.service_budgets import (
     ServiceBudget,
+    WarmingUpHold,
     summarize,
+    warming_up_holds,
     warming_up_services,
     zone_of,
 )
@@ -689,15 +694,22 @@ async def _deploy(message: str, *, every_service: bool = True) -> str | None:
 
 def _judged(
     service: str, by_service: Mapping[str, ServiceBudget], frozen: set[str], agent: object,
-) -> tuple[str, float] | None:
-    """(zone, budget left) for a service the agent judges, or for a frozen one, red whatever its budget; None
-    for one it can't judge yet. Its budget is its tightest SLO's, of those that can set a zone (summarize)."""
+    holds: Mapping[str, WarmingUpHold],
+) -> tuple[str, float, WarmingUpHold | None] | None:
+    """(zone, budget left, hold) for a service the agent judges, or for a frozen one, red whatever its budget;
+    None for one it can't judge yet. Its budget is its tightest SLO's, of those that can set a zone (summarize).
+    A budget still warming up that holds its deploys (warming_up_holds) ranks it as red, by that budget, over
+    any zone but its own red: a freeze, then a red zone, keep their answer."""
     sb = by_service.get(service)
     left = sb.min_budget_remaining if sb is not None else -1.0  # frozen with no budget: nothing left to go by
     if service in frozen:
-        return "red", left
-    if sb is not None:
-        return zone_of(agent, left, service), left
+        return "red", left, None
+    zone = zone_of(agent, left, service) if sb is not None else None
+    hold = holds.get(service)
+    if hold is not None and zone != "red":
+        return "red", hold.budget_remaining, hold
+    if zone is not None:
+        return zone, left, None
     return None
 
 
@@ -709,21 +721,23 @@ def _every_service(
     first; then the services that are safe, those warming up and those it can't judge yet get one line per
     group. Every line is the answer to a question naming just its services (_deploy_answer), so a service with
     several SLOs reads as it does there, and a group's line names its services worst first. Worst first is
-    worst zone, a frozen one's being red, then least budget left, then name by code point (the rule
-    deployAdvice.ts's worstFirst picks the headline by, though it compares names with localeCompare); those
-    warming up, and those it can't judge yet, go by their oldest SLO. It isn't the Error Budget agent's page's
+    worst zone, a frozen or held one's being red, then least budget left, then name by code point (the rule
+    deployAdvice.ts's worstFirst picks the headline by, though it compares names with localeCompare); a held one
+    goes by its holding SLO's budget, and has a line of its own, out of those warming up. Those warming up, and
+    those it can't judge yet, go by their oldest SLO. It isn't the Error Budget agent's page's
     order, which lists budgets warming up or not judged by SLO, and frozen services with no budget last. One
     line is the answer alone; several are a markdown list, one per line."""
     services = list(dict.fromkeys([slo.service_name for slo in slos]))
     services += sorted(frozen - set(services))
     by_service = summarize(slos, budgets)
+    holds = warming_up_holds(slos, budgets)
     warming = warming_up_services(slos, budgets)
     care: list[tuple[tuple[int, float, str], str]] = []
     safe: list[tuple[tuple[int, float, str], str]] = []
     warming_up: list[str] = []
     not_judged: list[str] = []
     for service in services:
-        judged = _judged(service, by_service, frozen, agent)  # a frozen one's zone is red
+        judged = _judged(service, by_service, frozen, agent, holds)  # a frozen or held one's zone is red
         if judged is None:
             (warming_up if service in warming else not_judged).append(service)
         else:
@@ -741,19 +755,27 @@ def _deploy_answer(
     """The Error Budget agent's answer to deploying the services the question names, as its page gives
     it (deployAdvice.ts, worstFirst): the headline of the one that needs care first (policy.deploy_headline),
     by its zone, a frozen one's being to hold deploys, then by the least budget left; with every one safe,
-    that it's safe to deploy them all. Services it can't judge yet have no say there. With none it can judge,
-    its page's verdict then, as sentences naming the services: warming up, those warming up, and when advice
-    starts (_advice_starts); otherwise those with an SLO. Every service it lists is one the question names, and
-    it lists every one, in the question's order: "and N more" is only for services a question didn't name, so
-    one the person asked about is never hidden."""
+    that it's safe to deploy them all. A budget still warming up that holds a service's deploys (warming_up_holds)
+    ranks it as red, by that budget, and its answer says why, in a freeze's words: "Hold deploys to checkout. Its
+    budget is down to 0% left (measured over 40 minutes of 30 days), burning at 158× over the last hour."
+    Services it can't judge yet have no say there. With none it can judge, its page's verdict then, as
+    sentences naming the services: warming up, those warming up, and when advice starts (_advice_starts);
+    otherwise those with an SLO. Every service it lists is one the question names, and it lists every one,
+    in the question's order: "and N more" is only for services a question didn't name, so one the person
+    asked about is never hidden."""
     own = [slo for slo in slos if slo.service_name in named]
     by_service = summarize(own, budgets)
-    # (zone, budget left, service) for each named service the agent judges, or that's frozen
-    judged = [(j[0], j[1], service) for service in named if (j := _judged(service, by_service, frozen, agent))]
+    holds = warming_up_holds(own, budgets)
+    # (zone, budget left, service, hold) for each named service the agent judges, that's frozen or held
+    judged = [
+        (j[0], j[1], service, j[2]) for service in named if (j := _judged(service, by_service, frozen, agent, holds))
+    ]
     if judged:
-        zone, _, worst = min(judged, key=lambda j: (-_ZONE_RANK[j[0]], j[1], j[2]))
+        zone, _, worst, hold = min(judged, key=lambda j: (-_ZONE_RANK[j[0]], j[1], j[2]))
         if zone == "green" and len(judged) > 1:
-            return deploy_headline(_list_of([s for _, _, s in judged], most=None), "green")
+            return deploy_headline(_list_of([s for _, _, s, _ in judged], most=None), "green")
+        if hold is not None:
+            return f"{deploy_headline(worst, 'red')}. {freeze_budget(hold.params)}"
         return deploy_headline(worst, zone, frozen=worst in frozen)
     if not own:
         return NO_BUDGETS

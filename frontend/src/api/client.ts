@@ -1856,6 +1856,21 @@ export interface ActiveFreeze {
   has_budget: boolean
 }
 
+/**
+ * A service whose deploys a budget still warming up holds (a critical burn alert fires on it, or it's spent), where that is
+ * its answer: not over a freeze on a service with a row, nor over its own red zone. Its row, if it has one,
+ * keeps its zone and takes this headline.
+ */
+export interface WarmingUpHold {
+  service: string
+  /** The SLO whose budget holds them. */
+  slo_id: string
+  /** "Hold deploys to checkout" */
+  headline: string
+  /** That SLO's budget left as a percentage (0-100), NOT a fraction (0.0-1.0) */
+  min_budget_remaining: number
+}
+
 export interface ErrorBudgetAgentInsights {
   agent: AgentInfo
   summary: {
@@ -1870,6 +1885,8 @@ export interface ErrorBudgetAgentInsights {
   active_freezes?: ActiveFreeze[]
   /** Services whose SLOs all have under 24 hours of history: no zone yet. */
   warming_up_services?: string[]
+  /** Services a budget still warming up holds deploys to, ranked with the others as red. */
+  warming_up_holds?: WarmingUpHold[]
   recent_actions: Record<string, unknown>[]
   budget_snapshots: Record<string, unknown>[]
   burn_rate_trends: Record<string, BurnRateTrendEntry[]>

@@ -17,6 +17,7 @@ import {
   type SloAgentInsights,
   type SloInfo,
   type SloProposalInfo,
+  type WarmingUpHold,
 } from '../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { UNDO_MS } from '../../components/decisions/held'
@@ -980,6 +981,159 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     renderAt('/agents/error-budget-agent?tab=settings', <ErrorBudgetAgentDetail />)
     expect(await screen.findByText(/Under 15% for 3 checks in a row it asks you to record a freeze/)).toBeInTheDocument()
     expect(screen.getByText(/back above 20%/)).toBeInTheDocument()
+    // A budget warming up still holds deploys in two cases, and its definition says so
+    expect(
+      screen.getByText(
+        'Under 24 hours of data. The agent shows budgets but sets no zone and sends no warnings yet. It still says to hold deploys while a critical burn alert fires or the budget is spent.',
+      ),
+    ).toBeInTheDocument()
+  })
+})
+
+// A budget still warming up with a critical burn alert firing holds its service's deploys (the API's warming_up_holds)
+describe('Error Budget agent page: a service a warming budget holds', () => {
+  const FORTY_MINUTES_AGO = () => new Date(Date.now() - 40 * 60_000).toISOString()
+  const hold = (service: string, left: number, slo_id = `w-${service}`): WarmingUpHold => ({
+    service,
+    slo_id,
+    headline: `Hold deploys to ${service}`,
+    min_budget_remaining: left,
+  })
+  const warming = (service: string, left: number) =>
+    slo({
+      id: `w-${service}`,
+      service_name: service,
+      operation_name: 'POST /orders',
+      budget_status: 'warming_up',
+      budget_warming_up: true,
+      budget_warming_up_until: new Date(Date.now() + 23 * 3_600_000).toISOString(),
+      budget_remaining: left,
+      budget_status_reason: left <= 0 ? 'budget_spent' : undefined,
+      budget_exhaustion_hours: left <= 0 ? 0 : 0.2,
+      budget_covered_from: FORTY_MINUTES_AGO(),
+      burn_rate: 158,
+    })
+
+  it('says to hold, with the budget and that it is spent, in place of "Budgets warming up"', async () => {
+    setup({
+      slos: [warming('checkout', 0)],
+      eb: ebInsights({ service_budgets: [], warming_up_services: ['checkout'], warming_up_holds: [hold('checkout', 0)] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    const heading = within(verdict).getByRole('heading', { level: 2 })
+    await waitFor(() => expect(heading).toHaveTextContent(/^Hold deploys to checkout$/))
+    expect(heading.className).toContain('text-bad-text')
+    expect(verdict).toHaveTextContent('0% of budget left (measured over 40 minutes of 30 days)')
+    expect(verdict).toHaveTextContent('budget spent')
+    expect(verdict).toHaveTextContent('Burn is 158× over the last hour on checkout · POST /orders, its tightest SLO.')
+    expect(verdict).not.toHaveTextContent(/Budgets warming up|warming up, no advice yet|runs out/)
+    // No freeze, no zone: nothing to record or lift
+    expect(within(verdict).queryByRole('button', { name: /freeze/i })).not.toBeInTheDocument()
+  })
+
+  it('says to hold a frozen service with no row, where it said "Budgets warming up"', async () => {
+    setup({
+      slos: [warming('checkout', 0)],
+      eb: ebInsights({
+        service_budgets: [],
+        warming_up_services: ['checkout'],
+        warming_up_holds: [hold('checkout', 0)],
+        active_freezes: [{ service: 'checkout', reason: 'release train', started_at: NOW, started_by: 'alice', lifts_by_itself: false, has_budget: false }],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('Hold deploys to checkout'))
+    expect(verdict).not.toHaveTextContent('Budgets warming up')
+  })
+
+  it.each(['green', 'yellow', 'orange'] as const)(
+    "holds over the %s zone an older SLO sets, and doesn't call the holding SLO tightest when it isn't",
+    async zone => {
+      setup({
+        slos: [slo({ budget_remaining: 0.3, budget_status: 'at_risk' }), warming('checkout', 0.4)],
+        eb: ebInsights({
+          service_budgets: [budget({ zone, min_budget_remaining: 30, headline: 'Hold deploys to checkout' })],
+          warming_up_holds: [hold('checkout', 40)],
+        }),
+      })
+      renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+      const verdict = await answer()
+      const heading = within(verdict).getByRole('heading', { level: 2 })
+      await waitFor(() => expect(heading).toHaveTextContent(/^Hold deploys to checkout$/))
+      expect(heading.className).toContain('text-bad-text')
+      expect(verdict).toHaveTextContent('40.0% of budget left (measured over 40 minutes of 30 days)')
+      expect(verdict).not.toHaveTextContent(/tightest SLO|budget spent|runs out/)
+    },
+  )
+
+  it('never calls a held service safe, even when its row is green', async () => {
+    setup({
+      slos: [slo({}), warming('checkout', 0.4), warming('payments', 0)],
+      eb: ebInsights({
+        service_budgets: [budget({ headline: 'Hold deploys to checkout' })],
+        warming_up_services: ['payments'],
+        warming_up_holds: [hold('checkout', 40), hold('payments', 0)],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('Hold deploys to payments'))
+    expect(verdict).toHaveTextContent('1 other service listed below')
+    expect(verdict).not.toHaveTextContent(/other service safe|warming up, no advice yet/)
+  })
+
+  it('counts a safe service beside a held one with no row', async () => {
+    setup({
+      slos: [slo({ service_name: 'storefront', operation_name: 'GET /products' }), warming('checkout', 0)],
+      eb: ebInsights({
+        service_budgets: [budget({ service: 'storefront' })],
+        warming_up_services: ['checkout', 'ledger'],
+        warming_up_holds: [hold('checkout', 0)],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('Hold deploys to checkout'))
+    expect(verdict).toHaveTextContent('1 other service safe')
+    // ledger warms up with nothing wrong: it alone has no advice yet
+    expect(verdict).toHaveTextContent('1 warming up, no advice yet')
+  })
+
+  // The list under the answer goes worst first as the answer does: a held service as red, by its holding budget
+  const rowNames = async () =>
+    within(await screen.findByRole('list', { name: 'Service budgets' }))
+      .getAllByRole('listitem')
+      .map(li => li.querySelector(':scope > div > div')?.textContent)
+
+  it('lists a held service with no row first, above a safe one', async () => {
+    setup({
+      slos: [slo({ service_name: 'accounts', operation_name: 'GET /me' }), warming('checkout', 0.6)],
+      eb: ebInsights({
+        service_budgets: [budget({ service: 'accounts' })],
+        warming_up_services: ['checkout'],
+        warming_up_holds: [hold('checkout', 60)],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    await waitFor(async () => expect(await rowNames()).toEqual(['checkout · POST /orders', 'accounts']))
+  })
+
+  it('lists the budget that holds a service with a row, under that row, first', async () => {
+    setup({
+      slos: [
+        slo({ service_name: 'accounts', operation_name: 'GET /me' }),
+        slo({ id: 'slo-orders', service_name: 'orders', operation_name: 'GET /orders/{id}' }),
+        warming('orders', 0),
+      ],
+      eb: ebInsights({
+        service_budgets: [budget({ service: 'accounts', min_budget_remaining: 50 }), budget({ service: 'orders', headline: 'Hold deploys to orders' })],
+        warming_up_holds: [hold('orders', 0)],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    await waitFor(async () => expect(await rowNames()).toEqual(['orders', 'orders · POST /orders', 'accounts']))
   })
 })
 

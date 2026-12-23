@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, type ActiveFreeze, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo } from '../api/client'
+import { api, type ActiveFreeze, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo, type WarmingUpHold } from '../api/client'
 import { useErrorBudgetAgentInsights } from '../hooks/useAgentInsights'
 import { useServices } from '../hooks/useServices'
 import { useSlos } from '../hooks/useSlos'
@@ -9,7 +9,7 @@ import { formatBurn, formatHours, formatWhen } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
 import { BudgetRow, sloLabel } from '../components/agent-page/BudgetRow'
 import { NextStep, Verdict } from '../components/agent-page/Verdict'
-import { deployAnswer, tightest, worstFirst, zoneOf } from '../components/agent-page/deployAdvice'
+import { deployAnswer, servicesWorstFirst, tightest, warmingWithoutAdvice, worstFirst } from '../components/agent-page/deployAdvice'
 import { useDecisionActions } from '../components/decisions/useDecisionActions'
 import { useDecisionQueue, type ApprovalItem } from '../components/decisions/useDecisionQueue'
 import { Banner } from '@/ui/Banner'
@@ -91,7 +91,10 @@ function howItDecides(agent: AgentInfo) {
       term: 'Freezes',
       detail: `Under ${t.orange} for ${t.sustained} checks in a row it asks you to record a freeze. It warns, and lifts a freeze once the budget is back above ${t.lift}, by itself.`,
     },
-    { term: 'Warming up', detail: 'For a service’s first 24 hours of data it shows budgets but gives no advice and no warnings.' },
+    {
+      term: 'Warming up',
+      detail: 'Under 24 hours of data. The agent shows budgets but sets no zone and sends no warnings yet. It still says to hold deploys while a critical burn alert fires or the budget is spent.',
+    },
   ]
 }
 
@@ -125,7 +128,10 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 
   const budgets = worstFirst(insights.data.service_budgets)
   const warming = insights.data.warming_up_services ?? []
+  const holds = insights.data.warming_up_holds ?? []
   const allSlos = slos.data
+  // The SLO whose budget holds each held service, listed with it, its service's row or not
+  const heldSlos = holds.flatMap(h => allSlos.filter(s => s.id === h.slo_id))
   const noBudget = (services.data ?? []).filter(s => s.status === 'no_slo')
   const waitingProposals = noBudget.reduce((n, s) => n + (s.pending_proposals ?? 0), 0)
   const frozen = Object.values(insights.data.freeze_history).flat()
@@ -138,7 +144,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 
   return (
     <>
-      <DeployVerdict budgets={budgets} warming={warming} slos={allSlos} freezes={freezes} queue={queue.items} lift={lift} reaskHours={reaskHours} staleSince={staleSince}>
+      <DeployVerdict budgets={budgets} warming={warming} holds={holds} slos={allSlos} freezes={freezes} queue={queue.items} lift={lift} reaskHours={reaskHours} staleSince={staleSince}>
         {waitingProposals > 0 && (
           <NextStep
             action={
@@ -164,24 +170,31 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
           <p className="m-0 px-4 py-3 text-[13px] text-text-2">No service has a budget yet. The agent starts one for every SLO you accept.</p>
         ) : (
           <ul aria-label="Service budgets" className="m-0 mt-2 list-none p-0">
-            {budgets.map(b => {
-              const slo = tightest(allSlos, b.service)
-              if (!slo) return null
+            {/* Worst first, as the answer weighs them: a held service as red, its row and then the budget that holds it */}
+            {servicesWorstFirst(budgets, holds).map(service => {
+              const b = budgets.find(r => r.service === service)
+              const slo = b && tightest(allSlos, service)
+              const holding = heldSlos.find(s => s.service_name === service)
               return (
-                <BudgetRow
-                  key={b.service}
-                  slo={slo}
-                  name={
-                    <span className="inline-flex flex-wrap items-center gap-1.5">
-                      {b.service}
-                      {b.is_frozen && <Tag>Frozen</Tag>}
-                    </span>
-                  }
-                  sub={`${b.slo_count} SLO${b.slo_count === 1 ? '' : 's'} · budget from ${slo.operation_name ?? slo.service_name}, ${slo.statement}`}
-                />
+                <Fragment key={service}>
+                  {b && slo && (
+                    <BudgetRow
+                      slo={slo}
+                      name={
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          {b.service}
+                          {b.is_frozen && <Tag>Frozen</Tag>}
+                        </span>
+                      }
+                      sub={`${b.slo_count} SLO${b.slo_count === 1 ? '' : 's'} · budget from ${slo.operation_name ?? slo.service_name}, ${slo.statement}`}
+                    />
+                  )}
+                  {holding && <BudgetRow slo={holding} name={sloLabel(holding)} sub={holding.statement} />}
+                </Fragment>
               )
             })}
             {allSlos
+              .filter(s => !heldSlos.includes(s))
               .filter(s => warming.includes(s.service_name) && (s.budget_status === 'warming_up' || s.budget_warming_up))
               .map(s => (
                 <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={s.statement} />
@@ -242,6 +255,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 function DeployVerdict({
   budgets,
   warming,
+  holds,
   slos,
   freezes,
   queue,
@@ -252,6 +266,8 @@ function DeployVerdict({
 }: {
   budgets: ErrorBudgetServiceStatus[]
   warming: string[]
+  /** Services a budget still warming up holds deploys to: their answer, so no "Budgets warming up" while there are any. */
+  holds: WarmingUpHold[]
   slos: SloInfo[]
   freezes: ActiveFreeze[]
   queue: ReturnType<typeof useDecisionQueue>['items']
@@ -260,7 +276,7 @@ function DeployVerdict({
   staleSince: string | null
   children?: ReactNode
 }) {
-  if (budgets.length === 0 && warming.length > 0) {
+  if (budgets.length === 0 && warming.length > 0 && holds.length === 0) {
     const until = slos
       .map(s => s.budget_warming_up_until)
       .filter((t): t is string => !!t)
@@ -278,7 +294,7 @@ function DeployVerdict({
       </Verdict>
     )
   }
-  const answer = deployAnswer(budgets, slos)
+  const answer = deployAnswer(budgets, slos, undefined, holds)
   if (!answer) {
     return (
       <Verdict
@@ -297,18 +313,19 @@ function DeployVerdict({
     )
   }
 
-  // Warming services aren't in service_budgets: they get no advice yet
-  const { worst, slo, allSafe, headline, tone } = answer
-  const others = budgets.slice(1)
+  // Warming services aren't in service_budgets: they get no advice yet, unless a budget holds them.
+  // The others are every service judged or held but the one in the headline, each once; a held one is never safe.
+  const { worst, slo, allSafe, headline, tone, others } = answer
   const facts = [...answer.facts]
   if (others.length && !allSafe) {
-    const safe = others.filter(b => zoneOf(b) === 'green').length
+    const safe = others.filter(zone => zone === 'green').length
     facts.push(safe === others.length ? `${safe} other service${safe === 1 ? '' : 's'} safe` : `${others.length} other service${others.length === 1 ? '' : 's'} listed below`)
   }
-  if (warming.length) facts.push(`${warming.length} warming up, no advice yet`)
+  const unadvised = warmingWithoutAdvice(warming, holds)
+  if (unadvised) facts.push(`${unadvised} warming up, no advice yet`)
   const burn = slo?.burn_rate
   const detail =
-    burn != null && slo
+    burn != null && slo && answer.sloIsTightest
       ? `Burn is ${formatBurn(burn)} over the last hour on ${sloLabel(slo)}, its tightest SLO.`
       : undefined
 

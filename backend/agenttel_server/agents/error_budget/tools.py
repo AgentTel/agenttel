@@ -176,7 +176,10 @@ class DeploySafetyOutput(MeasuredOver):
     service: str = ""
     can_deploy: bool = True
     reason: str = ""
-    zone: str | None = ""  # None, with budget_remaining None: no budget can set a zone yet
+    # None, with budget_remaining None: no budget can set a zone yet. None with a budget_remaining and
+    # can_deploy False: a budget still warming up holds deploys (service_budgets.warming_up_holds), and that
+    # budget is its own, whatever zone an older SLO sets.
+    zone: str | None = ""
     budget_remaining: float | None = 1.0
     policy: dict[str, object] = Field(default_factory=dict)
     forecast: dict[str, object] = Field(default_factory=dict)
@@ -191,6 +194,11 @@ class DeploySafetyOutput(MeasuredOver):
                 f"Error budget is healthy with {self.budget_remaining:.0%} remaining{measured_over(self.measured_over)}."
             )
             summary_text = f"Deploy is safe for {self.service}."
+        elif self.zone is None and self.budget_remaining is not None:
+            # A budget still warming up holds deploys: its reason is a sentence with the figure and the span
+            # in it ("Its budget is down to 0% left (...), burning at 158× over the last hour"), said once
+            evidence_text = f"Deploy is blocked for {self.service} because {self.reason[:1].lower()}{self.reason[1:]}."
+            summary_text = f"Deploy is blocked for {self.service}: {self.reason}"
         else:
             # One answer gives the span once, after its first budget figure: the reason's, when it gives one
             said = bool(self.measured_over) and f"measured over {self.measured_over}" in self.reason

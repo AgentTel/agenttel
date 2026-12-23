@@ -489,12 +489,15 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     # response are percentages (0-100), as the Error Budget pages read them
     # (the SLO API's are fractions). Services whose SLOs saw no requests are
     # left out: they have no budget, not a full one. Services still warming up
-    # (under 24 h of history) have no zone yet: they're listed apart.
+    # (under 24 h of history) have no zone yet: they're listed apart. One whose
+    # budget still warming up holds its deploys (a critical burn alert firing,
+    # or spent) is listed in warming_up_holds too, where that hold is its answer.
     from agenttel_server.agents.error_budget.policy import deploy_headline
     from agenttel_server.agents.error_budget.service_budgets import (
         active_freezes,
         service_burn_history,
         summarize,
+        warming_up_holds,
         warming_up_services,
         zone_of,
     )
@@ -534,6 +537,23 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         }
 
     at_risk = zone_counts.get("orange", 0) + zone_counts.get("red", 0)
+
+    # Where a budget still warming up holds a service's deploys and that is its answer: not over a freeze
+    # on a service with a row, nor over its own red zone, which keep theirs. A frozen service with no row
+    # has no answer of its own here, so the hold gives it. A row the hold answers for keeps its zone, and
+    # takes the hold's headline. Zones, counts and trends don't change.
+    holds: list[dict[str, object]] = []
+    for svc, hold in sorted(warming_up_holds(all_slos, all_budgets).items()):
+        row = service_budgets.get(svc)
+        if row is not None and (row["is_frozen"] or row["zone"] == "red"):
+            continue
+        headline = deploy_headline(svc, "red")
+        if row is not None:
+            row["headline"] = headline
+        holds.append({
+            "service": svc, "slo_id": hold.slo_id, "headline": headline,
+            "min_budget_remaining": _pct(hold.budget_remaining),
+        })
 
     # Burn rate trends: each service's 5-minute burn and the hour's budget, last day
     measured = [slo for slo in all_slos if slo.service_name in by_service]
@@ -619,6 +639,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         },
         "service_budgets": list(service_budgets.values()),
         "warming_up_services": warming,
+        "warming_up_holds": holds,
         # Every active freeze, with has_budget False for a service with no row above (its only
         # SLO was removed, or it has no measured budget): the row can't offer its Lift freeze.
         "active_freezes": [{**f, "has_budget": f["service"] in service_budgets} for f in freezes],

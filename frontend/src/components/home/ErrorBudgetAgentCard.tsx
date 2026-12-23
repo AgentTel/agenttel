@@ -7,7 +7,7 @@ import { useSlos } from '../../hooks/useSlos'
 import { formatCountOf, formatWhen } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { BudgetCell, STATUS_RANK } from '../../ui'
-import { deployAnswer, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
+import { deployAnswer, warmingWithoutAdvice, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
 import { needsOperation, noDataText } from '../slo/sloText'
 import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
@@ -37,7 +37,8 @@ const ANSWER_TONE: Record<DeployAnswer['tone'], string> = {
  * The Error Budget agent on Home: "No budgets yet" until an SLO
  * exists, then each budget with the status the API gives it, worst first, and the
  * agent's answer to "Can I deploy?", the same one its page gives. No deploy advice
- * while budgets warm up (the first 24 h swing too much), or from a stopped agent.
+ * while budgets warm up (the first 24 h swing too much), unless one of them holds its
+ * service's deploys (the insights' warming_up_holds), and none from a stopped agent.
  */
 export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
   const latest = useLatestAgentAction(agent.id)
@@ -55,8 +56,10 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
   const insights = useErrorBudgetAgentInsights(agent.id, { refetchInterval: 60_000 })
   // A stopped agent's answer is its last one: not advice for a deploy now
   const checking = agent.status !== 'stopped' && agent.status !== 'error'
-  const answer = checking && insights.data ? deployAnswer(worstFirst(insights.data.service_budgets), slos) : null
-  const warmingServices = insights.data?.warming_up_services?.length ?? 0
+  const holds = insights.data?.warming_up_holds ?? []
+  const answer = checking && insights.data ? deployAnswer(worstFirst(insights.data.service_budgets), slos, undefined, holds) : null
+  // A held service has its advice: it isn't counted as warming up with none
+  const warmingServices = warmingWithoutAdvice(insights.data?.warming_up_services ?? [], holds)
 
   let body
   if (query.isPending) {

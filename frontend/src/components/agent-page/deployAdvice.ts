@@ -1,11 +1,13 @@
-import type { ErrorBudgetServiceStatus, SloInfo } from '@/api/client'
+import type { ErrorBudgetServiceStatus, SloInfo, WarmingUpHold } from '@/api/client'
 import { formatBudgetLeft, formatHours, measuredOver } from '@/lib/format'
 import type { VerdictTone } from './Verdict'
 
 /**
  * "Can I deploy?": one rule, from the Error Budget agent's zones, for its page and
  * its card on Home. The zone and each service's answer come from the API, which Ask
- * Agent answers with too; nothing here judges a budget.
+ * Agent answers with too; nothing here judges a budget. So do the services a budget
+ * still warming up holds (`warming_up_holds`): the API gives a hold only where it is
+ * the service's answer, and it ranks as red, by that budget.
  */
 export type Zone = ErrorBudgetServiceStatus['zone']
 
@@ -58,41 +60,134 @@ export interface DeployAnswer {
   tone: VerdictTone
   /** "Safe to deploy checkout", "Hold deploys to checkout", "Safe to deploy all 3 services". */
   headline: string
-  /** Every service judged is safe. */
+  /** Every service judged is safe, and none is held. */
   allSafe: boolean
   /** The service that sets the answer. */
   worst: ErrorBudgetServiceStatus
-  /** Its tightest SLO, when the SLO list has it. */
+  /** Its tightest SLO, when the SLO list has it; for a held service, the SLO whose budget holds it. */
   slo: SloInfo | undefined
+  /** Whether `slo` is its service's tightest SLO, as the page's detail calls it. */
+  sloIsTightest: boolean
+  /** The zone of every other service judged or held, each once; a held one's is red, whatever its row's. */
+  others: Zone[]
   /**
    * "76.3% of budget left", "17.7% of budget left (measured over 1.1 of 30 days)" while its SLO's history is
-   * shorter than its window, then when it runs out. With several services safe, it names the tightest.
+   * shorter than its window, then when it runs out. With several services safe, it names the tightest. For a
+   * held service, its holding SLO's budget, and "budget spent" when it is: nothing on when it runs out.
    */
   facts: string[]
 }
 
+/** A service the answer weighs, once: judged, held, or both. */
+interface Weighed {
+  budget: ErrorBudgetServiceStatus
+  zone: Zone
+  /** Its budget left as a percentage: a held one's holding SLO's. */
+  left: number
+  hold: WarmingUpHold | undefined
+}
+
 /**
- * The answer, from services worst first (`worstFirst`); null when the agent has judged
- * none, as while every budget warms up: no budget, no verdict.
+ * Every service judged or held, once, worst first as `worstFirst` ranks them: a held one as red, by its
+ * holding SLO's budget left, whatever zone its row has. One held with no row is weighed from its hold alone.
  */
-export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[], now: Date = new Date()): DeployAnswer | null {
-  const worst = budgets[0]
-  if (!worst) return null
-  const zone = zoneOf(worst)
-  const allSafe = budgets.every(b => zoneOf(b) === 'green')
-  const several = allSafe && budgets.length > 1
+function weigh(budgets: ErrorBudgetServiceStatus[], holds: WarmingUpHold[]): Weighed[] {
+  const held = new Map(holds.map(h => [h.service, h]))
+  const weighed: Weighed[] = budgets.map(b => {
+    const hold = held.get(b.service)
+    return hold
+      ? { budget: b, zone: 'red' as const, left: hold.min_budget_remaining, hold }
+      : { budget: b, zone: zoneOf(b), left: b.min_budget_remaining, hold: undefined }
+  })
+  for (const hold of holds) {
+    if (budgets.some(b => b.service === hold.service)) continue
+    const budget: ErrorBudgetServiceStatus = {
+      service: hold.service,
+      slo_count: 0,
+      min_budget_remaining: hold.min_budget_remaining,
+      avg_budget_remaining: hold.min_budget_remaining,
+      max_burn_rate: null,
+      zone: 'red',
+      is_frozen: false,
+      headline: hold.headline,
+    }
+    weighed.push({ budget, zone: 'red', left: hold.min_budget_remaining, hold })
+  }
+  return weighed.sort(
+    (a, b) => ZONE_RANK[b.zone] - ZONE_RANK[a.zone] || a.left - b.left || a.budget.service.localeCompare(b.budget.service),
+  )
+}
+
+/**
+ * Every service judged or held, each once, worst first as the answer weighs them (`weigh`): the order the agent's
+ * page lists them in, so the service the answer names is the first one under it.
+ */
+export function servicesWorstFirst(budgets: ErrorBudgetServiceStatus[], holds: WarmingUpHold[]): string[] {
+  return weigh(budgets, holds).map(w => w.budget.service)
+}
+
+/** A held service's answer: its holding SLO's budget, over the span it covers, and that it's spent when it is. */
+function heldAnswer(worst: ErrorBudgetServiceStatus, hold: WarmingUpHold, slos: SloInfo[], others: Zone[], now: Date): DeployAnswer {
+  const slo = slos.find(s => s.id === hold.slo_id)
+  const remaining = slo?.budget_remaining ?? hold.min_budget_remaining / 100
+  const over = slo ? measuredOver(slo.budget_covered_from, slo.window_days, now) : ''
+  const spent = remaining <= 0 || slo?.budget_status_reason === 'budget_spent'
+  // Its tightest SLO only while no other measured budget of the service has less left
+  const sloIsTightest =
+    !!slo &&
+    !slos.some(
+      s => s.service_name === slo.service_name && s.id !== slo.id && s.budget_status !== 'no_data' && s.budget_remaining != null && s.budget_remaining < remaining,
+    )
+  return {
+    tone: 'bad',
+    headline: hold.headline,
+    allSafe: false,
+    worst,
+    slo,
+    sloIsTightest,
+    others,
+    facts: [`${formatBudgetLeft(remaining)} of budget left${over}`, ...(spent ? ['budget spent'] : [])],
+  }
+}
+
+/**
+ * The answer, from services worst first (`worstFirst`) and those a budget still warming up holds (the API's
+ * `warming_up_holds`); null when the agent has judged none and none is held, as while every budget warms
+ * up with nothing wrong: no budget, no verdict.
+ */
+export function deployAnswer(
+  budgets: ErrorBudgetServiceStatus[],
+  slos: SloInfo[],
+  now: Date = new Date(),
+  holds: WarmingUpHold[] = [],
+): DeployAnswer | null {
+  const weighed = weigh(budgets, holds)
+  const first = weighed[0]
+  if (!first) return null
+  const others = weighed.slice(1).map(w => w.zone)
+  const worst = first.budget
+  if (first.hold) return heldAnswer(worst, first.hold, slos, others, now)
+  const allSafe = weighed.every(w => w.zone === 'green')
+  const several = allSafe && weighed.length > 1
   const slo = tightest(slos, worst.service)
   // The same number as the service's budget cell: its tightest SLO's, formatted the same way, and over
   // that SLO's history when it covers less than its window, as the agent's messages say it
   const left = slo ? formatBudgetLeft(slo.budget_remaining) : formatBudgetLeft(worst.min_budget_remaining / 100)
   const over = slo ? measuredOver(slo.budget_covered_from, slo.window_days, now) : ''
   return {
-    tone: TONE[zone],
-    headline: several ? `Safe to deploy all ${budgets.length} services` : worst.headline,
+    tone: TONE[first.zone],
+    headline: several ? `Safe to deploy all ${weighed.length} services` : worst.headline,
     allSafe,
     worst,
     slo,
+    sloIsTightest: !!slo,
+    others,
     // "All 3 services" with one number: say whose it is, the one with the least left
     facts: [`${several ? `tightest is ${worst.service}: ` : ''}${left} of budget left${over}`, runsOut(slo)].filter((f): f is string => !!f),
   }
+}
+
+/** How many services warm up with no advice yet: those warming up that no budget holds. */
+export function warmingWithoutAdvice(warming: string[], holds: WarmingUpHold[]): number {
+  return warming.filter(s => !holds.some(h => h.service === s)).length
 }

@@ -2313,8 +2313,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     ) -> dict[str, object]:
         """Determine whether a service is allowed to deploy.
 
-        Uses the graduated policy module for zone-aware deployment rules.
+        Uses the graduated policy module for zone-aware deployment rules. A freeze, then a red zone, come
+        first; then a budget still warming up that holds its deploys (warming_up_holds): blocked, with no zone,
+        its budget and why in a freeze's words, though the agent records no freeze and asks for none.
         """
+        from agenttel_server.agents.error_budget.service_budgets import warming_up_holds
+
         service = str(message.params.get("service", ""))
         if not service:
             return {"status": "error", "error": "Missing 'service' parameter"}
@@ -2355,6 +2359,20 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         all_budgets = await storage.get_all_slo_budgets()
         # The budgets that can set a zone, as for the zone itself; the SLO with the least left sets it.
         sb = summarize(slos, all_budgets).get(service)
+        zone = self._classify_zone(sb.min_budget_remaining, service=service) if sb is not None else None
+        hold = warming_up_holds(slos, all_budgets).get(service) if zone != "red" else None
+        if hold is not None:
+            return {
+                "status": "ok",
+                "service": service,
+                "can_deploy": False,
+                # Its own sentence, which the tool's answer follows "because" with
+                "reason": (freeze_budget(hold.params) or "").removesuffix("."),
+                "zone": None,
+                "budget_remaining": hold.budget_remaining,
+                **measured_over_field(hold.budget_span),
+                "policy": get_deployment_policy("red"),
+            }
         if sb is None:
             return {
                 "status": "ok",
