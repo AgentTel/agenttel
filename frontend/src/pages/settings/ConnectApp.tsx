@@ -241,6 +241,7 @@ export function ConnectApp() {
                           AgentTel&apos;s network. One that runs directly on this machine sends to <Address>{endpoint}</Address>.
                         </Para>
                         <Snippet label="Compose snippet" parts={composeParts(network)} />
+                        <Para>Its receivers must listen on 0.0.0.0, not on a hostname.</Para>
                       </>
                     )}
                     <Snippet
