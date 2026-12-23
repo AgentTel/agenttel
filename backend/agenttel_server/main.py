@@ -70,7 +70,7 @@ from agenttel_server.middleware.rate_limit_tenant import TenantRateLimitMiddlewa
 from agenttel_server.middleware.read_only_demo import ReadOnlyDemo
 from agenttel_server.middleware.response_meta import ResponseMetaMiddleware
 from agenttel_server.middleware.tenant import TenantContextMiddleware
-from agenttel_server.platform import prometheus
+from agenttel_server.platform import approval_delivery, prometheus
 from agenttel_server.platform.bus import create_bus
 from agenttel_server.platform.destinations import warn_about_unusable_allowlist
 from agenttel_server.platform.ingest_keys import ensure_quickstart_ingest_key, reveal_sweep_loop
@@ -225,6 +225,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         background.append(asyncio.create_task(derive_pass.run_loop()))
         # The first-app key's kept copy goes 24 h after it was made, if no span came first.
         background.append(asyncio.create_task(reveal_sweep_loop()))
+        # Every 30 s, a request for approval still waiting on a person goes to whoever is owed it by then.
+        background.append(asyncio.create_task(approval_delivery.sweep_loop()))
 
     # Streaming pipeline — feeds computed_latency_p99_ms from
     # in-memory DDSketches and computed_error_rate from error counters, via Redis:

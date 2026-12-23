@@ -166,7 +166,7 @@ async def test_a_failure_after_a_request_is_saved_keeps_its_stamps(agent, monkey
 
 
 async def test_a_request_is_saved_even_if_telling_people_fails(monkeypatch):
-    monkeypatch.setattr(approval_module.notification_service, "send", _down)
+    monkeypatch.setattr(notification_service, "send_alert", _down)
 
     request = await approval_module.approval_workflow.create_request(
         agent_id="slo-agent", action_id=str(uuid.uuid4()), action_type="note", description="A note", reasoning="because",

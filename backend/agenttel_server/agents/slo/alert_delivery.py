@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.platform.notifications import IN_APP, Alert
+from agenttel_server.platform.notifications import IN_APP, Alert, due_again
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS
 
 logger = logging.getLogger(__name__)
@@ -62,16 +62,14 @@ def _is_handed(record: object, raised_at: datetime) -> bool:
 
 
 def _owed_now(record: object, raised_at: datetime, now: datetime) -> bool:
-    """Whether a recipient with this record is owed the alert raised then, and it's time to try them.
-
-    The wait is half the time the alert had been out when it last missed them: none to speak of for a blip."""
+    """Whether a recipient with this record is owed the alert raised then, and it's time to try them (``due_again``)."""
     handed = _time(record.get("raised_at")) if isinstance(record, dict) else None
     if handed is None or handed < raised_at:
         return True
     if handed > raised_at:  # it has had a later one since, from another cycle
         return False
     missed_at = _time(record["missed_at"])  # type: ignore[index]
-    return missed_at is not None and now - missed_at >= min((missed_at - raised_at) / 2, _LONGEST_WAIT)
+    return missed_at is not None and due_again(raised_at, missed_at, now, _LONGEST_WAIT)
 
 
 def owed_again(memory: AgentMemory, slo_id: str, raised_at: datetime, recipients: Iterable[str], now: datetime) -> bool:
@@ -142,11 +140,12 @@ class BurnAlertDelivery:
         entries = self._owed_entries(to)
         return self._words(entries) if entries else None
 
-    async def taken(self, to: str) -> None:
+    async def taken(self, to: str) -> bool:
         self._taken[to] = self._owed_entries(to)
         await self._write(self._taken[to], to, missed_at=None)
+        return True
 
-    def still_wanted(self, to: str) -> bool:
+    async def still_wanted(self, to: str) -> bool:
         return not self._raised_at or any(self._is_latest(entry, to) for entry in self._taken.get(to, []))
 
     async def not_sent(self, to: str) -> None:

@@ -3,12 +3,14 @@
 Who gets what is decided here, and no agent names a channel type for an alert of its own:
 
     send_alert ──▶ the bell, always ──▶ critical or high: every channel the tenant has on, each on its own
+                                    └─▶ ``every_channel`` (a request for approval): the same, however bad it is
     send_later ──▶ one channel type, in the background (a custom agent's own list of types)
     send ────────▶ one channel type, waited for (a notice in the app, the digest)
 
 An alert some got and others didn't: each channel answers for itself. One that took the alert is never
-sent it again; one that failed, after the three tries a send makes, is owed it, and the agent raises it again
-for that one alone for as long as it fires (``OwedAlert``). The bell is one more that can have it or be owed
+sent it again; one that failed, after the three tries a send makes, is owed it, and it's raised again for that one
+alone (``OwedAlert``): a burn alert by its agent for as long as it fires, a request for approval by a sweep for as
+long as it waits on a person. The bell is one more that can have it or be owed
 it. No answer counts as not sent: a receiver that took the alert and whose answer was lost can get a second,
 rather than nobody knowing whether it got one.
 """
@@ -22,12 +24,14 @@ import logging
 from collections import Counter, deque
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import partial
 from time import monotonic
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from ulid import ULID
 
+from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import (
     InboxEventType,
@@ -107,6 +111,8 @@ class GivenUp:
 
 
 _Work = Callable[[], Coroutine[Any, Any, None]]
+_StillWanted = Callable[[], Coroutine[Any, Any, bool]]
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -120,19 +126,22 @@ class Alert:
 
 
 class OwedAlert(Protocol):
-    """An agent's alert, and who still has to get it. ``to`` is a channel's id, or ``IN_APP`` for the bell.
+    """An agent's alert, or a request for approval, and who still has to get it. ``to`` is a channel's id, or
+    ``IN_APP`` for the bell.
 
-    The agent keeps it where it keeps when it last alerted, so it outlives a restart.
+    Who has it is kept where it outlives a restart: where the agent keeps when it last alerted, or on the request.
     """
 
     def owed(self, to: str) -> Alert | None:
         """What ``to`` hasn't been sent of this alert, or None when it has it all."""
 
-    def still_wanted(self, to: str) -> bool:
-        """Whether what's on its way to ``to`` still stands: False once a later alert about the same has gone there."""
+    async def still_wanted(self, to: str) -> bool:
+        """Whether what's on its way to ``to`` still stands: False once a later alert about the same has gone there, or
+        the request is answered or closed."""
 
-    async def taken(self, to: str) -> None:
-        """What ``to`` was owed is on its way: it's owed nothing from here on, so nothing sends it a second copy meanwhile."""
+    async def taken(self, to: str) -> bool:
+        """What ``to`` was owed is on its way: it's owed nothing from here on, so nothing sends it a second copy meanwhile.
+        False when it isn't this one's to send: another sender has it, or nobody wants it any more. Then nothing goes."""
 
     async def not_sent(self, to: str) -> None:
         """It didn't reach ``to``, which is owed it again."""
@@ -159,12 +168,20 @@ class _Message:
     link: str
 
 
-async def _note(told: Callable[[str], Coroutine[Any, Any, None]], to: str) -> None:
-    """Tells an alert what became of it. One that can't write that down doesn't stop the alert going to the others."""
+def due_again(raised_at: datetime, missed_at: datetime, now: datetime, longest: timedelta) -> bool:
+    """Whether it's time to try someone again who missed an alert. The wait is half the time it had been out when it
+    last missed them, none to speak of for a blip, and at most ``longest``."""
+    return now - missed_at >= min((missed_at - raised_at) / 2, longest)
+
+
+async def _note(told: Callable[[str], Coroutine[Any, Any, _T]], to: str) -> _T | None:
+    """Tells an alert what became of it, and gives its answer: None from one that can't write that down, which
+    doesn't stop the alert going out."""
     try:
-        await told(to)
+        return await told(to)
     except Exception as exc:
         logger.warning("Couldn't keep who an alert was sent to: %s", type(exc).__name__)
+        return None
 
 
 class _BackgroundSends:
@@ -407,9 +424,11 @@ class NotificationService:
             logger.warning("Too many '%s' notifications are waiting for this tenant; not trying this one", channel_type)
             await self._record_not_sent(message, TOO_MANY_WAITING_MESSAGE)
 
-    async def send_alert(self, alert: OwedAlert, *, recipient: str, event_type: InboxEventType) -> None:
-        """An agent's alert, to everyone still owed it: the bell, and for a critical or high one every
-        channel the tenant has on, whatever its type.
+    async def send_alert(
+        self, alert: OwedAlert, *, recipient: str, event_type: InboxEventType, every_channel: bool = False,
+    ) -> None:
+        """An agent's alert, to everyone still owed it: the bell, and for a critical or high one, or any with
+        ``every_channel``, every channel the tenant has on, whatever its type.
 
         The bell first: it waits for nobody's server. Each channel then gets its own send in the
         background, in its own line, with its own limit and its own record, so one that's down or
@@ -421,7 +440,7 @@ class NotificationService:
             await self._hand_over(alert, IN_APP, partial(self._send, _message(IN_APP, recipient, event_type, in_app)))
         for channel in await self.channels_on():
             owed = alert.owed(channel.id)
-            if owed is not None and goes_to_channels(owed.severity):
+            if owed is not None and (every_channel or goes_to_channels(owed.severity)):
                 message = _message(channel.channel_type, recipient, event_type, owed)
                 await self._hand_over(alert, channel.id, partial(self._queue_alert, channel.id, message, alert))
 
@@ -432,7 +451,8 @@ class NotificationService:
     async def _hand_over(self, alert: OwedAlert, to: str, send: _Work) -> None:
         """``to`` is down as having it before it's sent, and owed it again if that fails or the server stops here."""
         try:
-            await _note(alert.taken, to)
+            if await _note(alert.taken, to) is False:
+                return
             await send()
         except BaseException as exc:
             logger.error("Couldn't hand an alert to %s: %s", to, type(exc).__name__)
@@ -452,16 +472,18 @@ class NotificationService:
     async def _send_alert_to(self, channel_id: str, message: _Message, alert: OwedAlert) -> None:
         """One alert through one channel, as it's set up by now. One turned off since gets nothing until it's on
         again, and one whose later alert is also waiting gets that one alone."""
-        if not alert.still_wanted(channel_id):
-            return
         ends_at = monotonic() + _SEND_LIMIT_SECONDS
         try:
+            if not await alert.still_wanted(channel_id):  # a read, for some: one that fails, or is cut off, is a miss
+                return
             channel = await storage.get_channel(channel_id)
             if channel is None or not channel.enabled:
                 await _note(alert.not_sent, channel_id)
                 return
+            # A person can answer a request between two tries of one send. A burn alert's tries go on.
+            check = {"still_wanted": partial(alert.still_wanted, channel_id)} if message.event_type == "approval" else {}
             outcome = await self._dispatch_until(
-                ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(message.body),
+                ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(_with_link(message)), **check,
             )
             if not outcome.delivered:
                 await _note(alert.not_sent, channel_id)
@@ -554,15 +576,16 @@ class NotificationService:
         recipient: str,
         subject: str,
         body: str,
+        **check: _StillWanted,
     ) -> DeliveryOutcome:
         """``_dispatch``, cut off at ``ends_at`` by ``monotonic``, if there is one."""
         if ends_at is None:
-            return await self._dispatch(channel, recipient, subject, body)
+            return await self._dispatch(channel, recipient, subject, body, **check)
         left = ends_at - monotonic()
         if left <= 0:
             return DeliveryOutcome(delivered=False, problem="timeout")
         try:
-            return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body), left)
+            return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body, **check), left)
         except asyncio.TimeoutError:
             return DeliveryOutcome(delivered=False, problem="timeout")
 
@@ -572,6 +595,7 @@ class NotificationService:
         recipient: str,
         subject: str,
         body: str,
+        **check: _StillWanted,
     ) -> DeliveryOutcome:
         """Dispatch a notification through a specific channel, and say what happened."""
         if channel.channel_type == "in_app":
@@ -583,7 +607,7 @@ class NotificationService:
             logger.warning("Unknown channel type: %s", channel.channel_type)
             return DeliveryOutcome(delivered=False, problem="error")
 
-        return await dispatcher.deliver_with_retry(channel, recipient, subject, body)
+        return await dispatcher.deliver_with_retry(channel, recipient, subject, body, **check)
 
 
 @dataclass(frozen=True)
@@ -599,6 +623,15 @@ def goes_to_channels(severity: InboxSeverity) -> bool:
 
 def _message(channel_type: str, recipient: str, event_type: InboxEventType, alert: Alert) -> _Message:
     return _Message(channel_type, recipient, alert.subject, alert.body, event_type, alert.severity, alert.link)
+
+
+def _with_link(message: _Message) -> str:
+    """The body a channel gets: the bell's, then the page its link leads to, on a line of its own. ``FRONTEND_URL`` says where
+    the app is; without it, or with one that isn't an address, there's no such line. The bell has a link of its own."""
+    base = settings.frontend_url.strip().rstrip("/")
+    if not message.link or not base.startswith(("http://", "https://")):
+        return message.body
+    return f"{message.body}\n\n{base}{message.link}"
 
 
 def _storable(text: str) -> str:

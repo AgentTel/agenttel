@@ -97,6 +97,20 @@ class ApprovalRequest(BaseModel):
         return "admin" if admin_only else "operator"
 
 
+# Whether a channel, or the bell, has a request: {"missed_at": null}, it has, or it's on its way; {"missed_at":
+# "<when>"}, it turned out not to reach it, so it's owed it again. With no record, nobody has sent it there yet.
+HandoverRecord = dict[str, str | None]
+
+
+class WaitingHandover(BaseModel):
+    """A request waiting on a person, and who has it. Kept apart from ApprovalRequest, which the API answers with:
+    neither who has it nor who asked is on that."""
+
+    request: ApprovalRequest
+    asked_by: str | None = None  # the person who made it through a tool; None: nobody did, and its message names the agent
+    handed: dict[str, HandoverRecord]  # by a channel's id, or the bell
+
+
 class ApprovalDecision(BaseModel):
     """Human decision on an approval request."""
 

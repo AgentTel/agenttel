@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 
 target_metadata = MetaData()
 
@@ -195,6 +196,8 @@ approvals = Table(
     Column("created_at", Text, nullable=False),
     Column("resolved_at", Text, nullable=True),
     Column("resolved_by", Text, nullable=True),
+    Column("asked_by", Text, nullable=True),
+    Column("handed", JSONB, nullable=True),
 )
 
 # ------------------------------------------------------------------
