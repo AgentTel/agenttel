@@ -8,8 +8,9 @@ Who gets what is decided here, and no agent names a channel type for an alert of
     send ────────▶ one channel type, waited for (a notice in the app, the digest)
 
 An alert some got and others didn't: each channel answers for itself. One that took the alert is never
-sent it again; one that failed, after the three tries a send makes, is owed it, and the agent raises it again
-for that one alone for as long as it fires (``OwedAlert``). The bell is one more that can have it or be owed
+sent it again; one that failed, after the three tries a send makes, is owed it, and it's raised again for that one
+alone (``OwedAlert``): a burn alert by its agent for as long as it fires, a request for approval by a sweep for as
+long as it waits on a person. The bell is one more that can have it or be owed
 it. No answer counts as not sent: a receiver that took the alert and whose answer was lost can get a second,
 rather than nobody knowing whether it got one.
 """
@@ -30,6 +31,7 @@ from typing import Any, Protocol, TypeVar
 
 from ulid import ULID
 
+from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import (
     InboxEventType,
@@ -109,6 +111,7 @@ class GivenUp:
 
 
 _Work = Callable[[], Coroutine[Any, Any, None]]
+_StillWanted = Callable[[], Coroutine[Any, Any, bool]]
 _T = TypeVar("_T")
 
 
@@ -123,16 +126,18 @@ class Alert:
 
 
 class OwedAlert(Protocol):
-    """An agent's alert, and who still has to get it. ``to`` is a channel's id, or ``IN_APP`` for the bell.
+    """An agent's alert, or a request for approval, and who still has to get it. ``to`` is a channel's id, or
+    ``IN_APP`` for the bell.
 
-    The agent keeps it where it keeps when it last alerted, so it outlives a restart.
+    Who has it is kept where it outlives a restart: where the agent keeps when it last alerted, or on the request.
     """
 
     def owed(self, to: str) -> Alert | None:
         """What ``to`` hasn't been sent of this alert, or None when it has it all."""
 
     async def still_wanted(self, to: str) -> bool:
-        """Whether what's on its way to ``to`` still stands: False once a later alert about the same has gone there."""
+        """Whether what's on its way to ``to`` still stands: False once a later alert about the same has gone there, or
+        the request is answered or closed."""
 
     async def taken(self, to: str) -> bool:
         """What ``to`` was owed is on its way: it's owed nothing from here on, so nothing sends it a second copy meanwhile.
@@ -475,8 +480,10 @@ class NotificationService:
             if channel is None or not channel.enabled:
                 await _note(alert.not_sent, channel_id)
                 return
+            # A person can answer a request between two tries of one send. A burn alert's tries go on.
+            check = {"still_wanted": partial(alert.still_wanted, channel_id)} if message.event_type == "approval" else {}
             outcome = await self._dispatch_until(
-                ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(message.body),
+                ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(_with_link(message)), **check,
             )
             if not outcome.delivered:
                 await _note(alert.not_sent, channel_id)
@@ -569,15 +576,16 @@ class NotificationService:
         recipient: str,
         subject: str,
         body: str,
+        **check: _StillWanted,
     ) -> DeliveryOutcome:
         """``_dispatch``, cut off at ``ends_at`` by ``monotonic``, if there is one."""
         if ends_at is None:
-            return await self._dispatch(channel, recipient, subject, body)
+            return await self._dispatch(channel, recipient, subject, body, **check)
         left = ends_at - monotonic()
         if left <= 0:
             return DeliveryOutcome(delivered=False, problem="timeout")
         try:
-            return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body), left)
+            return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body, **check), left)
         except asyncio.TimeoutError:
             return DeliveryOutcome(delivered=False, problem="timeout")
 
@@ -587,6 +595,7 @@ class NotificationService:
         recipient: str,
         subject: str,
         body: str,
+        **check: _StillWanted,
     ) -> DeliveryOutcome:
         """Dispatch a notification through a specific channel, and say what happened."""
         if channel.channel_type == "in_app":
@@ -598,7 +607,7 @@ class NotificationService:
             logger.warning("Unknown channel type: %s", channel.channel_type)
             return DeliveryOutcome(delivered=False, problem="error")
 
-        return await dispatcher.deliver_with_retry(channel, recipient, subject, body)
+        return await dispatcher.deliver_with_retry(channel, recipient, subject, body, **check)
 
 
 @dataclass(frozen=True)
@@ -614,6 +623,15 @@ def goes_to_channels(severity: InboxSeverity) -> bool:
 
 def _message(channel_type: str, recipient: str, event_type: InboxEventType, alert: Alert) -> _Message:
     return _Message(channel_type, recipient, alert.subject, alert.body, event_type, alert.severity, alert.link)
+
+
+def _with_link(message: _Message) -> str:
+    """The body a channel gets: the bell's, then where to answer, on a line of its own. ``FRONTEND_URL`` says where
+    the app is; without it, or with one that isn't an address, there's no such line. The bell has a link of its own."""
+    base = settings.frontend_url.strip().rstrip("/")
+    if message.event_type != "approval" or not message.link or not base.startswith(("http://", "https://")):
+        return message.body
+    return f"{message.body}\n\n{base}{message.link}"
 
 
 def _storable(text: str) -> str:

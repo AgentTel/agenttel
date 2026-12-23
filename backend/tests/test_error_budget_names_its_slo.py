@@ -1040,14 +1040,18 @@ LIFT_ROW_TYPES = ("override_deployment_freeze", "lift_deployment_freeze", "lift_
 @pytest.fixture
 def sent(monkeypatch):
     """The subjects of the notices that go out, from the approval workflow's or an agent's."""
-    from agenttel_server.platform.notifications import notification_service
+    from agenttel_server.platform.notifications import IN_APP, notification_service
 
     subjects: list[str] = []
 
     async def send(**kwargs):
         subjects.append(kwargs.get("subject"))
 
+    async def send_alert(alert, **_):
+        subjects.append(alert.owed(IN_APP).subject)
+
     monkeypatch.setattr(notification_service, "send", send)
+    monkeypatch.setattr(notification_service, "send_alert", send_alert)
     return subjects
 
 

@@ -29,7 +29,9 @@ Agents register their executor (``register_executor``), with their name, what ea
 action types needs and what their asks name, when they're added to the agent registry, so the
 platform runs approvals, and says who asks, without knowing any agent.
 
-    the notice to approvers ──▶ title: the request's own description, as its card in Decisions has it
+    the notice to approvers ──▶ the bell and every channel the tenant has on, whatever the risk; one that fails is
+                                tried again while the request waits (approval_delivery.py)
+                                title: the request's own description, as its card in Decisions has it
                                 body: "The Error Budget agent is asking for your approval. Risk: high.",
                                 or, for a person's own request, "priya is asking for your approval. Risk: medium."
 """
@@ -56,7 +58,6 @@ from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.audit_labels import label_for_actor
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.notifications import inbox_severity, notification_service
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -146,7 +147,7 @@ def _ask_named(request: ApprovalRequest) -> dict[str, object]:
     return {}
 
 
-def _asking(agent_id: str, risk_level: str, person: str | None) -> str:
+def asking(agent_id: str, risk_level: str, person: str | None) -> str:
     """Who asks, by the name the audit log's Who column gives them, and the risk: the person who made
     the request ("priya is asking …"), else the agent ("The Error Budget agent is asking …")."""
     if person:
@@ -178,8 +179,9 @@ class ApprovalWorkflow:
         person: str | None = None,
         asked: AskedAbout | None = None,
     ) -> ApprovalRequest:
-        """Save a request for a person to decide on, and tell the approvers. ``person``: who asked, when
-        a person made the request (through a tool), rather than the agent; the notice names them. Its
+        """Save a request for a person to decide on, and tell the approvers, in the app and on every channel
+        that's on (approval_delivery.py). ``person``: who asked, when a person made the request (through a tool),
+        rather than the agent; the notice names them. Its
         ask_slo_id and ask_freeze_id are what the agent says its ask names and is about (register_executor's
         ``ask_slo``): read once, here, together (asked_about), and the row saying it was asked names the SLO from
         the request. ``asked``: that read, made already by the agent before policy (read_ask), kept as it is and
@@ -223,17 +225,11 @@ class ApprovalWorkflow:
             )
 
             # Tell the approvers, in the request's own words, as its card in Decisions has them
-            await notification_service.send(
-                channel_type="in_app",
-                recipient="approvers",
-                subject=description,
-                body=_asking(agent_id, risk_level, person),
-                event_type="approval",
-                severity=inbox_severity(risk_level),
-                link="/approvals",
-            )
-        except Exception:
-            logger.warning("Approval request %s is saved, but telling people about it failed", request.id, exc_info=True)
+            from agenttel_server.platform import approval_delivery  # it takes who asks from here
+
+            await approval_delivery.send(request, {}, asked_by=person)
+        except Exception as exc:  # only the type: an error reading a channel can quote its config
+            logger.warning("Approval request %s is saved, but telling people about it failed: %s", request.id, type(exc).__name__)
 
         return request
 

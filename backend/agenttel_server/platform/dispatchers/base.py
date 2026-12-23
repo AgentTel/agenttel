@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -99,13 +100,14 @@ class BaseDispatcher(ABC):
         subject: str,
         body: str,
         max_retries: int = 3,
+        still_wanted: Callable[[], Awaitable[bool]] | None = None,
     ) -> DeliveryOutcome:
         """Deliver with exponential backoff retry, and say what the last attempt did.
 
         Makes up to *max_retries* attempts with delays of 1s, 2s, 4s, ...
         What isn't a failure to deliver stops at once (an address this install doesn't
         send to, no mail server, a message that can't be built): another try would
-        end the same way.
+        end the same way. ``still_wanted`` is asked before each try after the first: once it says no, there is none.
         """
         outcome = DeliveryOutcome(delivered=False, problem="error")
         for attempt in range(1, max_retries + 1):
@@ -136,6 +138,8 @@ class BaseDispatcher(ABC):
                 delay = 2 ** (attempt - 1)  # 1, 2, 4, ...
                 logger.info("Retrying in %ds ...", delay)
                 await asyncio.sleep(delay)
+                if still_wanted is not None and not await still_wanted():
+                    return outcome
 
         logger.error(
             "All %d dispatch attempts exhausted for channel %s",
