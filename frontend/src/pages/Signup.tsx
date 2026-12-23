@@ -44,7 +44,7 @@ export function Signup() {
   return signupEnabled ? <SignupForm /> : <SignupClosed />
 }
 
-/** Self-hosted installs: teammates are added by an admin, not by signing up. */
+/** Sign-up is off unless SIGNUP_ENABLED is set: teammates are added by an admin, not by signing up. */
 function SignupClosed() {
   return (
     <div className="min-h-screen bg-[var(--color-bg-secondary)] flex items-center justify-center px-4">

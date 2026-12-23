@@ -20,7 +20,7 @@ export interface AuthContextValue {
   token: string | null
   isAuthenticated: boolean
   authEnabled: boolean | null  // null = still loading
-  signupEnabled: boolean  // public sign-up (off on self-hosted installs)
+  signupEnabled: boolean  // public sign-up (SIGNUP_ENABLED, off by default)
   /** The public read-only demo: every write is refused, and actions explain why. */
   readOnlyDemo: boolean
   /** Where "Run it yourself in a few minutes" goes; null for the default. */

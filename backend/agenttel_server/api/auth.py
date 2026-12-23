@@ -245,7 +245,7 @@ async def login(form: LoginRequest):
 
 
 def _signup_enabled() -> None:
-    """Off unless SIGNUP_ENABLED: on a self-hosted install, sign-up would hand
+    """Off unless SIGNUP_ENABLED, which is off by default: sign-up would hand
     strangers a workspace on the server (and its LLM key), and a teammate who
     signs up lands in a new, empty tenant. Admins add teammates instead.
 

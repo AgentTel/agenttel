@@ -118,7 +118,7 @@ export function TeamSettings() {
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-text-2">
-        People who can sign in. Sign-up is off on a self-hosted install, so admins add teammates here.
+        People who can sign in. Sign-up is off unless the server sets SIGNUP_ENABLED, so admins add teammates here.
       </p>
 
       {added && (
