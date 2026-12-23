@@ -38,9 +38,24 @@ describe('WaterfallChart', () => {
   })
 
   it('keeps each axis label on one line, so "12 ms" never breaks before its unit', () => {
-    // A phone leaves the axis about 70px: formatMs's "12 ms" is two words, where "12ms" was one
+    // A phone leaves the axis about 115px: formatMs's "12 ms" is two words, where "12ms" was one
     render(<WaterfallChart spans={SPANS} />)
     expect(screen.getByText('325 ms').parentElement!.className).toContain('whitespace-nowrap')
+  })
+
+  // The card is 254px wide inside at 320px: a 280px label column pushed the bars out of it and the page sideways
+  it('leaves a phone room for the bars: a narrower label column and three axis labels, all five from sm up', () => {
+    render(<WaterfallChart spans={SPANS} />)
+    const axis = screen.getByText('325 ms').parentElement!
+    expect(axis).toHaveClass('pl-[136px]', 'sm:pl-[280px]')
+    expect([...axis.children].filter(tick => !tick.classList.contains('hidden')).map(tick => tick.textContent)).toEqual(['0 ms', '650 ms', '1.3 s'])
+    for (const quarter of [screen.getByText('325 ms'), screen.getByText('975 ms')]) expect(quarter).toHaveClass('hidden', 'sm:inline')
+    // The same widths as the axis's padding, so its 0 stays over the bars' start
+    const label = screen.getByText('checkout (SERVER)').parentElement!
+    expect(label).toHaveClass('w-[136px]', 'sm:w-[280px]')
+    // Each level steps in by --step, which the same column sets: a smaller one on a phone
+    expect(label).toHaveClass('[--step:6px]', 'sm:[--step:16px]')
+    expect(label.getAttribute('style')).toContain('var(--step)')
   })
 
   it('labels each bar, and a hovered span, with formatMs', () => {
