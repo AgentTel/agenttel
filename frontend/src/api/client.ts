@@ -1217,8 +1217,9 @@ export interface SloSeriesBucket {
 
 /**
  * GET /slos/{id}/series. `from` and `to` are what was counted, which can be wider than asked: `from` is the
- * first bucket's start, `to` the asked end rounded up to the store's resolution (whole hours for a range
- * starting over 7 days ago), never past now. The last bucket is still filling up when `to` is now.
+ * asked start rounded down, `to` the asked end rounded up, to the store's resolution (whole hours for a range
+ * starting over 7 days ago), never past now. The first bucket's start can be before `from`: it counts only from
+ * there. The last bucket is still filling up when `to` is now.
  */
 export interface SloSeries {
   slo_id: string

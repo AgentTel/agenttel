@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from weakref import WeakKeyDictionary
 
@@ -166,6 +167,25 @@ def test_a_pin_a_chart_could_send_is_taken(from_, to, step, resolution, as_of):
     pin = parse_pin(from_, to, step, resolution, as_of.isoformat(), now=NOW)
 
     assert (pin.start, pin.end, pin.as_of) == (_t(from_), _t(to), as_of)
+
+
+def test_an_slo_charts_first_bar_pins_from_inside_its_bucket():
+    """The 30-day chart read at 16:02 counts from 16:00, inside its 12:00 bucket. Its pin is taken only where
+    the route says the chart counts from there (from_inside), still holds that one bucket and closes when it
+    does. Off the resolution's grid, no chart counts from there either."""
+    first = ("2026-10-13T16:00:00Z", "2026-10-13T18:00:00Z", 21600, 3600, AS_OF.isoformat())
+
+    pin = parse_pin(*first, now=NOW, from_inside=True)
+
+    assert (pin.start, pin.grid_start, pin.end) == (
+        _t("2026-10-13T16:00:00Z"), _t("2026-10-13T12:00:00Z"), _t("2026-10-13T18:00:00Z"),
+    )
+    assert (pin.buckets, pin.closes) == (1, _t("2026-10-13T18:00:00Z"))
+    to_now = parse_pin(first[0], AS_OF.isoformat(), *first[2:], now=NOW, from_inside=True)
+    assert (to_now.buckets, to_now.closes) == (121, _t("2026-11-12T18:00:00Z"))
+    for bad, inside in ((first, False), (("2026-10-13T16:01:00Z", *first[1:]), True)):
+        with pytest.raises(DrillRequestError, match="from must be the start of one of the chart's buckets"):
+            parse_pin(*bad, now=NOW, from_inside=inside)
 
 
 def test_pin_times_are_utc_and_a_naive_one_is_utc():
@@ -466,6 +486,37 @@ def test_cells_on_the_epochs_grid_are_the_bars():
     ]
 
 
+@pytest.mark.parametrize(("what", "start", "end", "step", "finest", "expected"), [
+    # (width, anchored, how many bars, the first bar's end)
+    ("a 6-hour bucket from its fifth hour, in hours", "2026-10-13T16:00:00Z", "2026-10-13T18:00:00Z", 21600, 3600,
+     (HOUR, "epoch", 2, "2026-10-13T17:00:00Z")),
+    ("the same in minutes", "2026-10-13T16:00:00Z", "2026-10-13T18:00:00Z", 21600, 60,
+     (15 * MINUTE, "epoch", 8, "2026-10-13T16:15:00Z")),
+    ("60 one-day buckets, the first from its afternoon", "2026-08-14T16:00:00Z", "2026-10-13T00:00:00Z", 86400, 3600,
+     (DAY, "epoch", 60, "2026-08-15T00:00:00Z")),
+    # 61 buckets but under 60 days: measured from 16:00 it read as 60 one-day bars, and drew 61.
+    ("61 one-day buckets, the first from its afternoon and the last to its morning", "2026-08-14T16:00:00Z", "2026-10-13T10:00:00Z", 86400, 3600,
+     (2 * DAY, "from", 31, "2026-08-16T00:00:00Z")),
+])
+def test_bars_from_inside_the_first_bucket_tile_the_selection(what, start, end, step, finest, expected):
+    """A selection holding an SLO chart's first bucket starts inside it. Its bars sit where the bucket's do, the
+    first starting at the selection's start, with none before it and never more than 60, and hold every cell."""
+    pin = _pin(start, end, step, 3600)
+    width, anchored, count, first_end = expected
+    bars = bars_for(pin, timedelta(seconds=finest))
+    cells = [_cell(at, total=1.0) for at in _starts(replace(pin, start=floor_to(pin.start, bars.cell)), bars.cell)]
+
+    drawn = regroup(cells, pin, bars)
+
+    assert (bars.width, bars.anchored, len(drawn)) == (width, anchored, count)
+    assert len(drawn) <= MAX_BARS
+    assert (drawn[0].start, drawn[0].end, drawn[-1].end) == (pin.start, _t(first_end), pin.end)
+    assert all(a.end == b.start for a, b in zip(drawn, drawn[1:]))
+    assert sum(bar.bucket.total for bar in drawn) == len(cells)
+    with pytest.raises(ValueError, match="outside the selection"):
+        regroup([_cell(cells[0].start - bars.cell, total=3)], pin, bars)
+
+
 def test_a_cell_outside_the_selection_is_never_dropped():
     pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
 
@@ -664,6 +715,10 @@ def test_a_live_buckets_cell_holding_as_of_is_counted_up_to_as_of():
     on_the_minute = _t("2026-11-12T16:02:00Z")
     empty = _pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:30Z", 900, 60, as_of=on_the_minute)
     assert open_cell(empty, MINUTE) == (on_the_minute, on_the_minute)
+    # A store whose counting starts inside the cell: from there. Before it, from the cell's start; past as_of, empty
+    assert open_cell(live, 5 * MINUTE, _t("2026-11-12T16:01:00Z")) == (_t("2026-11-12T16:01:00Z"), AS_OF)
+    assert open_cell(live, 5 * MINUTE, _t("2026-11-12T15:59:00Z")) == (_t("2026-11-12T16:00:00Z"), AS_OF)
+    assert open_cell(live, 5 * MINUTE, _t("2026-11-12T16:03:00Z")) == (AS_OF, AS_OF)
     # as_of on the minute with to there too: nothing after it, so nothing to count apart.
     assert open_cell(_pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:00Z", 900, 60, as_of=on_the_minute), MINUTE) is None
 

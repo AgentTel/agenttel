@@ -1262,7 +1262,7 @@ async def test_a_pin_no_chart_sent_or_an_old_one_is_a_422(client, memory_telemet
     slo = await _slo()
     pin = _pin(await _chart(client, slo, "now-24h"), 3)
 
-    off_grid = {**pin, "from": _iso(_time(pin["from"]) + MINUTE)}
+    off_grid = {**pin, "from": _iso(_time(pin["from"]) + 30 * SECOND)}  # no chart's from: it's on the minute
     resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=off_grid)
     assert resp.status_code == 422
     assert resp.json() == {"detail": "from must be the start of one of the chart's buckets"}

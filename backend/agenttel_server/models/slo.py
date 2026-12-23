@@ -514,8 +514,9 @@ class SloSeries(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     slo_id: str
-    # What was counted: the first bucket's start, and the requested end rounded up to the
-    # store's resolution (never past now). Whole hours for a range starting over 7 days ago.
+    # What was counted: the requested start rounded down, and the requested end rounded up, to the
+    # store's resolution (never past now). Whole hours for a range starting over 7 days ago. The first
+    # bucket's start can be before from_: it counts from from_ on.
     from_: datetime = Field(alias="from")
     to: datetime
     step_seconds: int

@@ -98,11 +98,13 @@ def _span(
 
 
 def _marks(now: datetime) -> list[datetime]:
-    """A time in the first, a middle and the last bucket of every range's chart as of ``now``."""
+    """A time in the first, a middle and the last bucket of every range's chart as of ``now``. In the first,
+    one just after the range starts, which the chart counts, and the bucket's middle, which it counts only
+    when that's after the range's start too."""
     marks = []
     for _, length, step_seconds, _ in RANGES.values():
         step = timedelta(seconds=step_seconds)
-        marks += [floor_to(now - length, step) + step / 2, floor_to(now - length / 2, step) + step / 3, now - SECOND]
+        marks += [now - length + SECOND, floor_to(now - length, step) + step / 2, floor_to(now - length / 2, step) + step / 3, now - SECOND]
     return marks
 
 
@@ -137,12 +139,13 @@ async def _chart(client, slo: SloDefinition, since: str) -> dict:
 
 
 def _pin(chart: dict, first: int, last: int | None = None) -> dict:
-    """The pin for buckets ``first`` to ``last`` of a chart, as the panel takes it: the last one's end, but
-    never past the chart's to."""
+    """The pin for buckets ``first`` to ``last`` of a chart, as the panel takes it: the first one's start, or
+    the chart's from for its first bucket, which counts from there; the last one's end, but never past the
+    chart's to."""
     buckets, step = chart["buckets"], timedelta(seconds=chart["step_seconds"])
     end = _time(buckets[first if last is None else last]["start"]) + step
     return {
-        "from": buckets[first]["start"], "to": _iso(min(end, _time(chart["to"]))),
+        "from": buckets[first]["start"] if first else chart["from"], "to": _iso(min(end, _time(chart["to"]))),
         "step": chart["step_seconds"], "resolution": chart["resolution_seconds"], "as_of": chart["as_of"],
     }
 
@@ -549,7 +552,7 @@ async def test_a_pin_no_chart_sent_or_an_old_one_is_a_422(client, memory_telemet
     chart = await _chart(client, slo, "now-24h")
     pin = _pin(chart, 3)
 
-    off_grid = {**pin, "from": _iso(_time(pin["from"]) + MINUTE)}
+    off_grid = {**pin, "from": _iso(_time(pin["from"]) + 30 * SECOND)}  # no chart's from: it's on the minute
     resp = await client.get(f"/api/slos/{slo.id}/breakdown", params=off_grid)
     assert resp.status_code == 422
     assert resp.json() == {"detail": "from must be the start of one of the chart's buckets"}

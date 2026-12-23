@@ -119,10 +119,12 @@ class DrillBusyError(Exception):
 class Pin:
     """A selection on a chart, and the plan the chart read it with.
 
-    [start, end) is the selected buckets (``from``, ``to``): start is a bucket's, end a bucket's end or
-    the chart's own ``to`` for its last one, which can be inside that bucket. Reads plan with
-    ``now=as_of`` and ``resolution=resolution``, as the chart's did, so a span counts when its end,
-    floored to the resolution, is in [start, end).
+    [start, end) is the selected buckets (``from``, ``to``): start is a bucket's, or an SLO chart's own
+    ``from`` for its first one, which can be inside that bucket; end a bucket's end or the chart's own
+    ``to`` for its last one, which can be inside that one. Reads plan with ``now=as_of`` and
+    ``resolution=resolution``, as the chart's did, and count from ``start`` (``from_range_start``), so a
+    span counts when its end, floored to the resolution, is in [start, end). Buckets, cells and bars are
+    measured from ``grid_start``, the start of the bucket ``start`` is in.
     """
 
     start: datetime
@@ -132,14 +134,20 @@ class Pin:
     as_of: datetime
 
     @property
+    def grid_start(self) -> datetime:
+        """The first selected bucket's own start: ``start``, or before it where the chart counted only from
+        inside that bucket."""
+        return floor_to(self.start, self.step)
+
+    @property
     def buckets(self) -> int:
-        """How many of the chart's buckets the selection holds."""
-        return -((self.start - self.end) // self.step)
+        """How many of the chart's buckets the selection holds, the first and last whole or not."""
+        return -((self.grid_start - self.end) // self.step)
 
     @property
     def closes(self) -> datetime:
         """When the last selected bucket closes: its nominal end, after ``end`` for a chart's last bucket."""
-        return self.start + self.buckets * self.step
+        return self.grid_start + self.buckets * self.step
 
     @property
     def in_progress(self) -> bool:
@@ -163,9 +171,12 @@ def _instant(name: str, value: str) -> datetime:
 
 def parse_pin(
     from_: str, to: str, step_seconds: int, resolution_seconds: int, as_of: str, *, now: datetime | None = None,
+    from_inside: bool = False,
 ) -> Pin:
     """The pin a drill-down sends: the selected buckets' ``from`` and ``to``, and the clicked chart's
     ``step_seconds``, ``resolution_seconds`` and ``as_of``, each as its response gave it.
+    ``from_inside``: the chart counts its first bucket from its range's start (an SLO's, charts.chart_series),
+    so a selection holding that bucket starts at the chart's own ``from``, inside it.
 
     Raises DrillRequestError for a pin plan_series couldn't have planned for a chart, and for one
     planned more than PIN_FRESH_FOR before ``now`` (the request's): "the chart is out of date".
@@ -175,7 +186,8 @@ def parse_pin(
         as_of within [now − 1 h, now + CLOCK_SKEW]
         from no earlier than 1970, as a chart's range (and before flooring it, which past the
         calendar's start can't be done)
-        from on the step's grid (the plan's aligned start is then from, as the chart's was for that bucket)
+        from on the step's grid (the plan's aligned start is then from, as the chart's was for that bucket);
+        with from_inside, on the resolution's, which every chart's from is
         from < to ≤ as_of + CLOCK_SKEW (to can be inside the last bucket: the chart's own to)
         to − from ≤ MAX_RANGE + CLOCK_SKEW + step (a 90-day chart's first bucket starts before its from),
         and no more buckets than a chart has (MAX_BREAKDOWN_BUCKETS: its reads are breakdowns, refused
@@ -195,7 +207,7 @@ def parse_pin(
     step, resolution = timedelta(seconds=step_seconds), timedelta(seconds=resolution_seconds)
     if start < _EPOCH:
         raise DrillRequestError("from can't be before 1970")
-    if floor_to(start, step) != start:
+    if floor_to(start, resolution if from_inside else step) != start:
         raise DrillRequestError("from must be the start of one of the chart's buckets")
     if end <= start:
         raise DrillRequestError("to must be after from")
@@ -250,7 +262,8 @@ class BarPlan:
     anchored: Anchored
 
     def count(self, pin: Pin) -> int:
-        return -((pin.start - pin.end) // self.width)
+        """How many bars the selection's buckets take, from the first one's own start."""
+        return -((pin.grid_start - pin.end) // self.width)
 
 
 def named_widths() -> Iterator[timedelta]:
@@ -271,23 +284,25 @@ def bars_for(pin: Pin, finest: timedelta) -> BarPlan:
     that keeps it to MAX_BARS bars, from cells a read can count, adding up to it exactly.
 
     The cells are the longest time both the width and the chart's step are a whole number of, on the
-    epoch's grid: they tile the selection, whose start is on the step's grid, and every bar, each a whole
-    number of widths after it. They are always a whole number of ``finest``, the resolution they're read at:
+    epoch's grid: they tile the selection's buckets, whose first starts on the step's grid, and every bar,
+    each a whole number of widths after it. They are always a whole number of ``finest``, the resolution they're read at:
     it's the chart's resolution or a minute, so the step (a whole number of the resolution, ``parse_pin``)
     and every named width no finer than it are too. A width is taken when a breakdown can read them all
     (MAX_BREAKDOWN_BUCKETS); one bar holding the whole selection is always taken, from the chart's buckets.
 
         the width divides the step ──▶ one bar a cell, on the epoch's grid ("epoch"): every selection of
                                        up to 60 buckets of a chart whose step is on LADDER
-        otherwise ───────────────────▶ bars from the selection's start, the last one shorter ("from"): a
+        otherwise ───────────────────▶ bars from the first bucket's start, the last one shorter ("from"): a
                                        drag of more than 60 buckets, each bar a whole number of them on a
                                        LADDER step; on a step off it (a status bar's 168-minute slices, a
                                        service chart asked for no resolution), bars that can cut its buckets
 
     ``finest`` is the chart's resolution, or minutes inside an hourly chart's selection (``minute_bars``).
-    One bar means the selection is already the finest step.
+    One bar means the selection is already the finest step. A selection starting inside its first bucket is
+    measured from that bucket's start, so it never takes more bars than MAX_BARS (``regroup`` drops those
+    before it).
     """
-    length = pin.end - pin.start
+    length = pin.end - pin.grid_start
     for width in named_widths():
         if width < finest or width * MAX_BARS < length:
             continue
@@ -349,18 +364,22 @@ def merge_buckets(buckets: Sequence[SliBucket], start: datetime) -> SliBucket:
 
 def regroup(buckets: Sequence[SliBucket], pin: Pin, bars: BarPlan) -> list[Bar]:
     """A read's cells (at ``bars.cell``, over the pin) as By time's bars, every one there, oldest first:
-    each the cells inside it added up (``merge_buckets``), the last ending at the selection's end. The
+    each the cells inside it added up (``merge_buckets``), the first starting at the selection's start and the
+    last ending at its end; a bar of its first bucket that ends by then isn't one of them. The
     bars add up to the cells; a cell outside the selection is an error, never dropped."""
     parts: list[list[SliBucket]] = [[] for _ in range(bars.count(pin))]
     for bucket in buckets:
-        index = (to_utc(bucket.start) - pin.start) // bars.width
-        if not 0 <= index < len(parts):
+        at = to_utc(bucket.start)
+        index = (at - pin.grid_start) // bars.width
+        if at + bars.cell <= pin.start or not 0 <= index < len(parts):
             raise ValueError(f"a cell at {bucket.start.isoformat()} is outside the selection")
         parts[index].append(bucket)
     result = []
     for index, cells in enumerate(parts):
-        start = pin.start + index * bars.width
-        result.append(Bar(start=start, end=min(start + bars.width, pin.end), bucket=merge_buckets(cells, start)))
+        on_grid = pin.grid_start + index * bars.width
+        start, end = max(on_grid, pin.start), min(on_grid + bars.width, pin.end)
+        if end > pin.start:
+            result.append(Bar(start=start, end=end, bucket=merge_buckets(cells, start)))
     return result
 
 
@@ -387,12 +406,15 @@ def after_as_of(pin: Pin) -> tuple[datetime, datetime] | None:
     return (end, counted_to) if end < counted_to else None
 
 
-def open_cell(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:
+def open_cell(pin: Pin, cell: timedelta, held_from: datetime | None = None) -> tuple[datetime, datetime] | None:
     """The span end times a bucket still filling's last cell (``cell`` wide, as a read at By time's cell has
     it) counted when the bar was drawn: [the cell's start, ``raw_end``). Its rollups also hold what ended after
     as_of in it (``after_as_of``) and can't say what they held at as_of, so a drill counts it from the stored
     spans over this instead, as its list reads them: every number then counts to as_of. Empty when as_of is
-    the cell's start. None when nothing is counted past as_of: a closed bucket's cells, every one. A cell
+    the cell's start. From the selection's start when that's inside the cell, as the cell's rollups are
+    (``from_range_start``), and from where the store's counting starts (``held_from``, its ``sli_held_from``) when
+    that's inside it: spans from before it are in no rollup read, so in no bar. Where that's at as_of or after it,
+    empty too. None when nothing is counted past as_of: a closed bucket's cells, every one. A cell
     after it (a ``to`` a little past as_of, a clock ahead) holds only what ended after as_of: it counts none.
 
         rollup cells   [ ─ closed ─ ][ ─ closed ─ ][ ── the cell holding as_of ── )[ after )
@@ -401,7 +423,8 @@ def open_cell(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:
     if after_as_of(pin) is None:
         return None
     end = raw_end(pin)
-    return max(pin.start, floor_to(end, cell)), end
+    start = max(pin.start, floor_to(end, cell))
+    return (start if held_from is None else max(start, min(to_utc(held_from), end))), end
 
 
 def open_tail(pin: Pin, cell: timedelta) -> tuple[datetime, datetime] | None:
