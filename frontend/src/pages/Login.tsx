@@ -177,7 +177,7 @@ export function Login() {
             {loading ? 'Signing in...' : 'Sign in'}
           </button>
 
-          {/* Until the first span. Self-hosted only: with public sign-up, visitors have their own accounts */}
+          {/* Until the first span, while sign-up is off (SIGNUP_ENABLED, the default): with sign-up on, visitors have their own accounts */}
           {firstRun && !signupEnabled && (
             <Banner tone="info" title="First sign-in?">
               The username is <b className="font-medium text-text">admin</b>; the password is in the backend log:{' '}

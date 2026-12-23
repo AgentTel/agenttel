@@ -90,6 +90,12 @@ describe('Settings → Team', () => {
     expect(screen.getByText('Sees everything, changes nothing.')).toBeInTheDocument()
     expect(screen.getByText('Also manages settings and the team.')).toBeInTheDocument()
   })
+
+  it('says why admins add teammates: the setting that keeps sign-up off', () => {
+    listTeam.mockResolvedValue([])
+    render(<TeamSettings />)
+    expect(screen.getByText('People who can sign in. Sign-up is off unless the server sets SIGNUP_ENABLED, so admins add teammates here.')).toBeInTheDocument()
+  })
 })
 
 describe.each([
