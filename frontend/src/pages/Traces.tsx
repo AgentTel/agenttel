@@ -142,7 +142,7 @@ export function Traces() {
               role="tab"
               aria-selected={activeTab === tab.key}
               onClick={() => setActiveTab(tab.key)}
-              className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+              className={`px-2 sm:px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
                 activeTab === tab.key
                   ? 'border-primary-600 text-primary-700'
                   : 'border-transparent text-surface-500 hover:text-surface-700 hover:border-surface-300'

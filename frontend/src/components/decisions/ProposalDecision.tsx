@@ -208,9 +208,11 @@ export interface DecisionItemProps {
   onDecided?: () => void
   /** Called after Undo has put the card back: the list puts focus on it. */
   onRestored?: () => void
+  /** The card title's heading level: DecisionCard's, h3 by default. */
+  as?: 'h2' | 'h3'
 }
 
-export function ProposalDecision({ item, onDecided, onRestored }: { item: ProposalItem } & DecisionItemProps) {
+export function ProposalDecision({ item, onDecided, onRestored, as }: { item: ProposalItem } & DecisionItemProps) {
   const raw = useDecisionActions()
   const hooks = { onUndo: onRestored }
   // A repeat (a double click, a held key) is ignored, and doesn't move focus either
@@ -249,6 +251,7 @@ export function ProposalDecision({ item, onDecided, onRestored }: { item: Propos
   return (
     <div ref={card}>
     <DecisionCard
+      as={as}
       agent={agentName(item.agentId)}
       meta={meta}
       title={opLabel(item)}

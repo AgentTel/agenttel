@@ -35,6 +35,23 @@ function renderPage() {
   )
 }
 
+describe('the Notifications page on a phone', () => {
+  // On one line at 320px, the filters and Mark All Read pushed the page wider than the screen
+  it("puts the filters and Mark All Read on lines of their own where they don't fit beside the title", async () => {
+    renderPage()
+
+    const markAll = await screen.findByRole('button', { name: 'Mark All Read' })
+    const filters = screen.getByRole('button', { name: 'All' }).parentElement!
+    const heading = screen.getByRole('heading', { level: 1, name: 'Notifications' })
+    let header = heading.parentElement!
+    while (!header.contains(markAll)) header = header.parentElement!
+
+    expect(header).toHaveClass('flex', 'flex-wrap')
+    expect(markAll.parentElement).toHaveClass('flex', 'flex-wrap')
+    expect(filters).toHaveClass('flex', 'flex-wrap')
+  })
+})
+
 describe('the Notifications page links only to pages this build has', () => {
   it('shows and reads one whose page only an extension has, and stays put', async () => {
     renderPage()

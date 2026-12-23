@@ -438,7 +438,7 @@ function SummaryCard({ label, value, mono }: { label: string; value: string; mon
   return (
     <div className="rounded-lg border border-surface-200 bg-surface p-4">
       <p className="text-xs text-surface-600 mb-1">{label}</p>
-      <p className={`text-lg font-semibold text-surface-800 ${mono ? 'font-mono text-sm' : ''}`}>{value}</p>
+      <p className={`text-lg font-semibold text-surface-800 ${mono ? 'font-mono text-sm break-all' : ''}`}>{value}</p>
     </div>
   )
 }

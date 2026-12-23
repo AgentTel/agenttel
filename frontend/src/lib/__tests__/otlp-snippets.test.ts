@@ -61,6 +61,31 @@ describe('Connect your app snippets', () => {
     expect(snippet).toContain('"service.name"')
   })
 
+  it('send a new span from a later cURL run: both IDs come from the clock', () => {
+    const [, traceId] = text('curl').match(/"traceId":"([^"]*)"/)!
+    const [, spanId] = text('curl').match(/"spanId":"([^"]*)"/)!
+    expect(traceId).toContain(`'$(date +%s)'`)
+    expect(spanId).toContain(`'$(date +%s)'`)
+  })
+
+  it.each([
+    ['with a key', VALUES],
+    ['with no key', { ...VALUES, key: null }],
+    ['with a quote in the service name', { ...VALUES, service: "Bob's shop" }],
+  ])('send valid JSON from cURL once the shell has filled in the clock, %s', (_name, values) => {
+    const now = 1790000000
+    // What the shell does with -d's argument: the clock's seconds filled in, then the quoting taken off
+    const quoted = text('curl', values).split(' -d ')[1]!.replaceAll('$(date +%s)', String(now))
+    const body = quoted.replaceAll(`'\\''`, '\0').replaceAll(`'`, '').replaceAll('\0', `'`)
+    const [resource] = JSON.parse(body).resourceSpans
+    expect(resource.resource.attributes[0].value.stringValue).toBe(values.service)
+    const [span] = resource.scopeSpans[0].spans
+    expect(span.traceId).toMatch(/^(?!0+$)[0-9a-f]{32}$/)
+    expect(span.spanId).toMatch(/^(?!0+$)[0-9a-f]{16}$/)
+    expect(span.traceId).toContain(String(now))
+    expect(span.spanId).toContain(String(now))
+  })
+
   it('use plain OpenTelemetry, not an AgentTel SDK API that does not exist', () => {
     for (const lang of SNIPPET_LANGS) {
       expect(text(lang)).not.toMatch(/AgentTelSDK|sdk\.start\(\)|agenttel\.NewSDK/)

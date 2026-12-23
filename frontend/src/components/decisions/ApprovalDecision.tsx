@@ -35,7 +35,7 @@ function paramValue(value: unknown): string {
 }
 
 /** An agent asking to act. Approve runs the action once; Reject means it won't. */
-export function ApprovalDecision({ item, onDecided, onRestored }: { item: ApprovalItem } & DecisionItemProps) {
+export function ApprovalDecision({ item, onDecided, onRestored, as }: { item: ApprovalItem } & DecisionItemProps) {
   const raw = useDecisionActions()
   const hooks = { onUndo: onRestored }
   const then = (taken: boolean) => {
@@ -72,6 +72,7 @@ export function ApprovalDecision({ item, onDecided, onRestored }: { item: Approv
 
   return (
     <DecisionCard
+      as={as}
       agent={agentName(item.agentId)}
       meta={meta}
       title={approval.description}

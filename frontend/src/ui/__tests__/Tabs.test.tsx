@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, onTestFinished, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -81,5 +81,73 @@ describe('Tabs', () => {
     const panel = screen.getByRole('tabpanel')
     expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-controls', panel.id)
     expect(panel).toHaveAccessibleName('Overview')
+  })
+})
+
+// jsdom lays nothing out: a phone's row from 16 to 304 px, and tabs in it 100 px wide, or 130 with a count
+describe('Tabs in a row narrower than its tabs', () => {
+  function layOut() {
+    const rect = (left: number, right: number) => ({ left, right }) as DOMRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const row = this.closest('[role=tablist]')
+      if (!row || row === this) return rect(16, 304)
+      let left = 16 - row.scrollLeft
+      for (const tab of row.children) {
+        const right = left + (/\d$/.test(tab.textContent ?? '') ? 130 : 100)
+        if (tab === this) return rect(left, right)
+        left = right
+      }
+      return rect(0, 0)
+    })
+    onTestFinished(() => void vi.restoreAllMocks())
+  }
+  const tabRow = () => screen.getByRole('tablist')
+
+  it('opens with the whole selected tab in view', () => {
+    layOut()
+    renderAt('/services/checkout?tab=traces')
+    // 100 + 130 + 100 is 42 past the row's 288
+    expect(tabRow().scrollLeft).toBe(42)
+  })
+
+  it('brings a tab cut by either edge into view as it is selected', async () => {
+    layOut()
+    renderAt('/services/checkout')
+    expect(tabRow().scrollLeft).toBe(0)
+    screen.getByRole('tab', { name: 'Overview' }).focus()
+    await userEvent.keyboard('{End}')
+    expect(tabRow().scrollLeft).toBe(42)
+    await userEvent.keyboard('{Home}')
+    expect(tabRow().scrollLeft).toBe(0)
+  })
+
+  const page = (count?: number) => (
+    <MemoryRouter initialEntries={['/?tab=settings']}>
+      <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'decisions', label: 'Decisions', count }, { id: 'settings', label: 'Settings' }]} label="Agent sections">
+        {active => <p>panel {active}</p>}
+      </Tabs>
+    </MemoryRouter>
+  )
+
+  it('keeps the selected tab in view when a count arrives and moves it', () => {
+    layOut()
+    const { rerender } = render(page())
+    expect(tabRow().scrollLeft).toBe(12)
+    rerender(page(3))
+    expect(tabRow().scrollLeft).toBe(42)
+  })
+
+  it('leaves the row where a person scrolled it when a count changes, until they pick a tab', async () => {
+    layOut()
+    const { rerender } = render(page(3))
+    expect(tabRow().scrollLeft).toBe(42)
+    tabRow().scrollLeft = 0
+    rerender(page(4))
+    expect(tabRow().scrollLeft).toBe(0)
+    rerender(page(5))
+    expect(tabRow().scrollLeft).toBe(0)
+    screen.getByRole('tab', { name: 'Overview' }).focus()
+    await userEvent.keyboard('{Home}{End}')
+    expect(tabRow().scrollLeft).toBe(42)
   })
 })

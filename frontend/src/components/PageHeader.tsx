@@ -47,12 +47,13 @@ export function PageHeader({ title, subtitle, actions, breadcrumbs }: PageHeader
           ))}
         </nav>
       )}
-      <div className="flex items-center justify-between">
+      {/* The actions go under the title where a phone has no room beside it */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div>
           <PageHeading text={title} className="text-2xl font-semibold text-[var(--color-text-primary)]" />
-          {subtitle && <p className="text-sm text-[var(--color-text-secondary)] mt-1">{subtitle}</p>}
+          {subtitle && <p className="text-sm text-[var(--color-text-secondary)] mt-1 [overflow-wrap:anywhere]">{subtitle}</p>}
         </div>
-        {actions && <div className="flex gap-2">{actions}</div>}
+        {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
       </div>
     </div>
   )

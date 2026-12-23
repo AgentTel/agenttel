@@ -21,6 +21,7 @@ import {
 } from '../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { UNDO_MS } from '../../components/decisions/held'
+import { headingJumps, headingLevels } from '../../test/headings'
 import { AgentDetail } from '../AgentDetail'
 import { ErrorBudgetAgentDetail } from '../ErrorBudgetAgentDetail'
 import { SloAgentDetail } from '../SloAgentDetail'
@@ -219,6 +220,15 @@ describe('agent pages: the shell', () => {
     expect(within(screen.getByRole('tab', { name: /Decisions/ })).getByText('3')).toHaveClass('bg-accent-soft', 'text-accent-text')
   })
 
+  // The tabs' row scrolls by itself; a column as wide as its content made the page scroll with it at 320px
+  it('lets its column be narrower than its tabs, as it loads and once it has', async () => {
+    setup()
+    const { container } = renderAt('/agents/slo-agent', <SloAgentDetail />)
+    expect(screen.getByRole('status', { name: 'Loading the agent' })).toHaveClass('grid-cols-[minmax(0,1fr)]')
+    await screen.findByRole('heading', { level: 1, name: 'SLO Agent' })
+    expect(container.firstElementChild).toHaveClass('grid', 'grid-cols-[minmax(0,1fr)]')
+  })
+
   it('says it is running, when it last checked and what it watches', async () => {
     setup()
     renderAt('/agents/slo-agent', <SloAgentDetail />)
@@ -251,6 +261,17 @@ describe('agent pages: the shell', () => {
     setup()
     renderAt('/agents/slo-agent?tab=decisions', <SloAgentDetail />)
     expect(await screen.findByRole('article', { name: 'checkout · POST /payments' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ["an SLO proposal's card", '/agents/slo-agent?tab=decisions', <SloAgentDetail />, 'checkout · POST /payments'],
+    ["an agent's request", '/agents/error-budget-agent?tab=decisions', <ErrorBudgetAgentDetail />, 'Freeze deploys to checkout'],
+  ])('has no jump in its heading levels down to %s', async (_name, path, page, title) => {
+    setup({ approvals: [FREEZE] })
+    renderAt(path, page)
+    await screen.findByRole('article', { name: title })
+    expect(headingJumps(headingLevels())).toEqual([])
+    expect(screen.getByRole('heading', { name: title }).tagName).toBe('H2')
   })
 
   it.each(['budget recovered', 'SLO changed'])('words a closed freeze request from its reason: %s', async reason => {

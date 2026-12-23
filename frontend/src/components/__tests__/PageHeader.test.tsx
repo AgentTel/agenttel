@@ -75,6 +75,11 @@ describe('PageHeader', () => {
     expect(subtitle.className).toContain('text-[var(--color-text-secondary)]');
   });
 
+  it('breaks a subtitle with no spaces, such as a trace ID, where the line ends', () => {
+    render(<PageHeader title="Trace Detail" subtitle="Trace 60c7fe5b4d52cb4d876ec845c0cf1f92" />);
+    expect(screen.getByText('Trace 60c7fe5b4d52cb4d876ec845c0cf1f92')).toHaveClass('[overflow-wrap:anywhere]');
+  });
+
   it('renders all three props together', () => {
     render(
       <PageHeader

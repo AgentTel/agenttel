@@ -199,12 +199,13 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
       </div>
 
       {/* Time axis: text-3, since faint is for decoration and these are readings. No wrap: a
-          phone leaves it about 70px, and "12 ms" must not break before its unit. */}
-      <div className="flex justify-between whitespace-nowrap text-[10px] text-text-3 mb-1 pl-[280px]">
+          phone leaves it about 115px, and "12 ms" must not break before its unit. That holds
+          three labels, so the quarters are left out there. */}
+      <div className="flex justify-between whitespace-nowrap text-[10px] text-text-3 mb-1 pl-[136px] sm:pl-[280px]">
         <span>{formatMs(0)}</span>
-        <span>{formatMs(totalDuration * 0.25)}</span>
+        <span className="hidden sm:inline">{formatMs(totalDuration * 0.25)}</span>
         <span>{formatMs(totalDuration * 0.5)}</span>
-        <span>{formatMs(totalDuration * 0.75)}</span>
+        <span className="hidden sm:inline">{formatMs(totalDuration * 0.75)}</span>
         <span>{formatMs(totalDuration)}</span>
       </div>
 
@@ -259,10 +260,10 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
                 onMouseEnter={() => setHoveredSpan(spanId)}
                 onMouseLeave={() => setHoveredSpan(null)}
               >
-                {/* Label column */}
+                {/* Label column: narrower on a phone, with a smaller step in per level, so the bars have room beside it */}
                 <div
-                  className="w-[280px] shrink-0 px-3 py-2 border-r border-surface-200 overflow-hidden"
-                  style={{ paddingLeft: `${12 + node.depth * 16}px` }}
+                  className="w-[136px] sm:w-[280px] shrink-0 px-3 py-2 border-r border-surface-200 overflow-hidden [--step:6px] sm:[--step:16px]"
+                  style={{ paddingLeft: `calc(12px + ${node.depth} * var(--step))` }}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
                     {node.depth > 0 && (

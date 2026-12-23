@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, onTestFinished, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import dayjs from 'dayjs'
@@ -112,14 +112,22 @@ vi.mock('@/api/client', async importOriginal => {
     },
   }
 })
-vi.mock('@/components/decisions', () => ({
-  DecisionQueue: ({ service, empty }: { service?: string; empty?: import('react').ReactNode }) => (
-    <div data-testid="queue">
-      queue for {service}
-      {empty}
-    </div>
-  ),
-}))
+// The decision queue: a stand-in, by default. Or, with realQueue.on, the queue itself
+const realQueue = vi.hoisted(() => ({ on: false }))
+vi.mock('@/components/decisions', async importOriginal => {
+  const { DecisionQueue } = await importOriginal<typeof import('@/components/decisions')>()
+  return {
+    DecisionQueue: (props: import('@/components/decisions').DecisionQueueProps) =>
+      realQueue.on ? (
+        <DecisionQueue {...props} />
+      ) : (
+        <div data-testid="queue">
+          queue for {props.service}
+          {props.empty}
+        </div>
+      ),
+  }
+})
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 // The charts draw nothing in jsdom: each option a chart is handed is noted, as ECharts would draw it
 vi.mock('echarts-for-react/lib/core', () => ({
@@ -132,6 +140,7 @@ vi.mock('echarts-for-react/lib/core', () => ({
 import { api } from '@/api/client'
 import { OFF_FACE } from '@/ui/Button'
 import { formatBucket } from '@/ui/timeBuckets'
+import { headingLevels } from '../../test/headings'
 import { ServiceDetail } from '../ServiceDetail'
 import { ONE_ASK_THREE_WAYS, STORED_AS_THE_AGENTS } from './auditRows'
 
@@ -322,6 +331,26 @@ describe('Service page', () => {
     expect(within(queue).getByText('Nothing needs you for checkout.')).toBeInTheDocument()
     expect(within(queue).getByRole('link', { name: 'All decisions' })).toHaveAttribute('href', '/decisions')
     expect(await screen.findByText(/Raised a burn-rate alert: POST \/payments at 6\.2×/)).toBeInTheDocument()
+  })
+
+  it('keeps each decision card an h3, under the h2 over the queue', async () => {
+    realQueue.on = true
+    onTestFinished(() => {
+      realQueue.on = false
+      vi.restoreAllMocks()
+    })
+    vi.spyOn(api, 'listAgents').mockResolvedValue([])
+    vi.spyOn(api, 'listApprovals').mockResolvedValue([])
+    vi.spyOn(api, 'listProposalsByStatus').mockResolvedValue([
+      {
+        id: 'p', agent_id: 'slo-agent', service_name: 'checkout', operation_name: 'POST /cart', slo_type: 'availability', proposed_target: 0.999,
+        reasoning: '', observed_baseline: 0.9998, headroom_pct: 0, created_at: new Date(NOW).toISOString(), status: 'pending',
+      },
+    ])
+    renderAt()
+    const section = screen.getByRole('region', { name: 'Decisions for checkout' })
+    await within(section).findByRole('article', { name: 'checkout · POST /cart' })
+    expect(headingLevels(section)).toEqual([2, 3])
   })
 
   it("gives a person's decision by its label alone in what the agents did; other rows keep their description", async () => {

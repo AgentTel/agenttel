@@ -28,7 +28,7 @@ export function SidebarGroup({ label, children, defaultOpen = true, role, ariaLa
     <div className="mt-1">
       <button
         onClick={() => setOpen(o => !o)}
-        className="flex items-center justify-between w-full px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-surface-400 hover:text-surface-600 transition-colors"
+        className="flex items-center justify-between w-full px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-3 hover:text-text-2 transition-colors"
       >
         {label}
         <ChevronDown className={`w-3 h-3 transition-transform ${open ? '' : '-rotate-90'}`} />

@@ -70,7 +70,8 @@ export function AgentPage({ agentId, description, scope, overview, asksAbout, ho
   ]
 
   return (
-    <div className="mx-auto grid w-full max-w-[960px] gap-4">
+    // The column may be narrower than what's in it: on a phone the tabs then scroll in their own row, not the page
+    <div className="mx-auto grid w-full max-w-[960px] grid-cols-[minmax(0,1fr)] gap-4">
       <header className="flex items-start gap-3">
         <span
           aria-hidden="true"
@@ -156,7 +157,7 @@ function StatusLine({ agent, scope }: { agent: AgentInfo; scope?: ReactNode }) {
 
 function AgentPageSkeleton() {
   return (
-    <div role="status" aria-label="Loading the agent" className="mx-auto grid w-full max-w-[960px] gap-4">
+    <div role="status" aria-label="Loading the agent" className="mx-auto grid w-full max-w-[960px] grid-cols-[minmax(0,1fr)] gap-4">
       <div className="h-10 w-72 animate-pulse rounded-lg bg-surface-2" />
       <div className="h-4 w-96 max-w-full animate-pulse rounded bg-surface-2" />
       <div className="h-32 animate-pulse rounded-token bg-surface-2" />

@@ -41,6 +41,8 @@ export interface DecisionCardProps {
    * proposal in place (Change target). It brings its own buttons.
    */
   editor?: ReactNode
+  /** The title's heading level: h3 by default, under a section's own h2; h2 when the cards are the page's sections. */
+  as?: 'h2' | 'h3'
   className?: string
 }
 
@@ -51,7 +53,7 @@ export interface DecisionCardProps {
  * Its actions explain instead of acting where this person can't decide (the live
  * demo, a viewer, an operator on what takes an admin); the evidence stays open to everyone.
  */
-export function DecisionCard({ agent, meta, title, lines, evidence, accept, secondary, notNow, editor, className }: DecisionCardProps) {
+export function DecisionCard({ agent, meta, title, lines, evidence, accept, secondary, notNow, editor, as: Heading = 'h3', className }: DecisionCardProps) {
   const [showEvidence, setShowEvidence] = useState(false)
   const evidenceId = useId()
   const titleId = useId()
@@ -62,9 +64,9 @@ export function DecisionCard({ agent, meta, title, lines, evidence, accept, seco
         <Tag>{agent}</Tag>
         {meta && <span>{meta}</span>}
       </div>
-      <h3 id={titleId} className="break-words px-4 pt-1 text-[15px] font-semibold text-text">
+      <Heading id={titleId} className="break-words px-4 pt-1 text-[15px] font-semibold text-text">
         {title}
-      </h3>
+      </Heading>
 
       {editor ? (
         <div className="px-4 pb-3 pt-2">{editor}</div>

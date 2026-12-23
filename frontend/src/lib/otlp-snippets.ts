@@ -142,12 +142,12 @@ ${key ? s`    headers:
       processors: [batch]
       exporters: [otlphttp/agenttel]`,
 
-  // One real span, so step 3 sees it arrive; the times are now, from the shell
+  // One real span, so step 3 sees it arrive. Its IDs and times come from the shell's clock, so a later run sends a new one
   curl: ({ endpoint, key, service }) => s`${comment('# Sends one test span; a 200 means the address and the key work')}
 curl -i -X POST ${fill(shellWord(`${endpoint}/v1/traces`))} \\
   -H "Content-Type: application/json" \\
 ${key ? s`  -H "${INGEST_KEY_HEADER}: ${fill(key)}" \\
-` : []}  -d '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":${fill(jsonInShell(service))}}}]},"scopeSpans":[{"spans":[{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","name":"GET /agenttel-test","kind":2,"startTimeUnixNano":'$(date +%s)000000000',"endTimeUnixNano":'$(date +%s)000000000'}]}]}]}'`,
+` : []}  -d '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":${fill(jsonInShell(service))}}}]},"scopeSpans":[{"spans":[{"traceId":"0000000000000000000000'$(date +%s)'","spanId":"000000'$(date +%s)'","name":"GET /agenttel-test","kind":2,"startTimeUnixNano":'$(date +%s)'000000000,"endTimeUnixNano":'$(date +%s)'000000000}]}]}]}'`,
 }
 
 /** The snippet for a language, in parts: the filled-in values and comments kept apart. */

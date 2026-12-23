@@ -33,6 +33,13 @@ describe('DecisionCard', () => {
     expect(screen.getByText('99.9% of requests succeed')).toBeInTheDocument()
   })
 
+  it('heads the card with an h3, or an h2 when asked', () => {
+    card()
+    expect(screen.getByRole('heading', { level: 3, name: 'Add 2 SLOs for checkout' })).toBeInTheDocument()
+    card({ as: 'h2', title: 'Add 1 SLO for accounts' })
+    expect(screen.getByRole('heading', { level: 2, name: 'Add 1 SLO for accounts' })).toBeInTheDocument()
+  })
+
   it('runs the primary and change actions', async () => {
     const h = card()
     await userEvent.click(screen.getByRole('button', { name: 'Accept 2 SLOs' }))
