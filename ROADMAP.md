@@ -5,20 +5,20 @@ ships when it passes its checks.
 
 ## What's included
 
-Everything in this repository stays Apache-2.0, and you host it yourself.
+Everything here is Apache-2.0, and you host it yourself.
 
 | Part | What it does |
 |---|---|
 | **SLO agent** | Availability and latency SLO proposals, budgets, burn rates, burn-rate alerts |
 | **Error Budget agent** | Per-service budgets and zones, budget warnings, freeze recommendations |
 | **Platform** | OTLP ingest, storage, the web app, the decision queue, the audit log, notifications (Slack, webhook, email), MCP endpoints (off by default), viewer, operator and admin roles, and one team per install by default; multi-tenant sign-up is there but off |
-| **Retention** | Yours to set: [what it does](#retention-on-your-own-install) |
+| **Retention** | Yours to set: [what it does](#retention) |
 | **LLM** | Bring your own (Anthropic, OpenAI, Google Gemini, an OpenAI-compatible server), or run with none |
 
-## Retention on your own install
+## Retention
 
-You set how long your data stays, and we put no ceiling on it. A pass runs 5 minutes after start and
-every 24 hours after that, and removes what's older than these settings:
+You set how long your data stays. A pass runs 5 minutes after start and every 24 hours after that,
+and removes what's older than these settings:
 
 | Setting | Default | What it covers |
 |---|---|---|
