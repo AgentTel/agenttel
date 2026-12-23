@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from agenttel_server.models.approval import ApprovalCount, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.approval import (
+    ApprovalCount,
+    ApprovalRequest,
+    ApprovalStatus,
+    HandoverRecord,
+    WaitingHandover,
+)
 from agenttel_server.models.slo import AGENT_DECIDER, SLO_REMOVED_REASON, RemovedSlo, slo_subject
 
 
@@ -42,13 +48,16 @@ class ApprovalRepository:
     """Approval CRUD operations."""
 
     async def save_approval(
-        self, db: Any, tenant_id: str, approval: ApprovalRequest
+        self, db: Any, tenant_id: str, approval: ApprovalRequest,
+        *, asked_by: str | None = None, handed: Mapping[str, HandoverRecord] | None = None,
     ) -> None:
+        """``asked_by`` and ``handed`` are the first save's: saving it again leaves who has it alone."""
         await db.execute(
             """INSERT INTO approvals
                  (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
-                  risk_level, status, created_at, resolved_at, resolved_by, params, ask_slo_id, ask_freeze_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                  risk_level, status, created_at, resolved_at, resolved_by, params, ask_slo_id, ask_freeze_id,
+                  asked_by, handed)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
@@ -69,7 +78,49 @@ class ApprovalRepository:
                 json.dumps(approval.params, default=str),
                 approval.ask_slo_id,
                 approval.ask_freeze_id,
+                asked_by,
+                None if handed is None else json.dumps(handed),
             ),
+        )
+        await db.commit()
+
+    async def list_waiting_handovers(self, db: Any, tenant_id: str) -> list[WaitingHandover]:
+        async with db.execute(
+            """SELECT * FROM approvals WHERE tenant_id = ? AND status = 'pending' AND handed IS NOT NULL
+               ORDER BY created_at, id""",
+            (tenant_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            WaitingHandover(
+                request=self._row_to_approval(r), asked_by=r["asked_by"],
+                handed=json.loads(r["handed"]) if isinstance(r["handed"], str) else r["handed"],
+            )
+            for r in rows
+        ]
+
+    async def take_handover(
+        self, db: Any, tenant_id: str, approval_id: str, to: str, expected: HandoverRecord | None,
+    ) -> bool:
+        """In one statement, so two senders (or two processes) can't both have it, and one that comes after
+        the answer has nothing: the second waits for the first's write, and then finds the record changed."""
+        async with db.execute(
+            """UPDATE approvals SET handed = handed || jsonb_build_object(?::text, '{"missed_at": null}'::jsonb)
+               WHERE tenant_id = ? AND id = ? AND status = 'pending' AND handed IS NOT NULL
+                 AND (handed -> ?::text) IS NOT DISTINCT FROM ?::jsonb
+               RETURNING id""",
+            (to, tenant_id, approval_id, to, None if expected is None else json.dumps(expected)),
+        ) as cur:
+            row = await cur.fetchone()
+        await db.commit()
+        return row is not None
+
+    async def missed_handover(self, db: Any, tenant_id: str, approval_id: str, to: str, at: datetime) -> None:
+        """Only where ``to`` is down as having it. A miss already written keeps its time."""
+        await db.execute(
+            """UPDATE approvals SET handed = handed || jsonb_build_object(?::text, jsonb_build_object('missed_at', ?::text))
+               WHERE tenant_id = ? AND id = ? AND (handed -> ?::text) = '{"missed_at": null}'::jsonb""",
+            (to, at.isoformat(), tenant_id, approval_id, to),
         )
         await db.commit()
 

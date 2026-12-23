@@ -201,7 +201,7 @@ class ApprovalWorkflow:
             ask_slo_id=asked.slo_id,
             ask_freeze_id=asked.freeze_id,
         )
-        await storage.save_approval(request)
+        await storage.save_approval(request, asked_by=person, handed={})  # {}: nobody has it yet, and everyone is owed it
         logger.info("Approval request %s created for %s", request.id, action_type)
         event_data = {
             "approval_id": request.id,

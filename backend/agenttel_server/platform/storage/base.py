@@ -12,7 +12,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.agent import AgentConfig
-from agenttel_server.models.approval import ApprovalCount, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.approval import (
+    ApprovalCount,
+    ApprovalRequest,
+    ApprovalStatus,
+    HandoverRecord,
+    WaitingHandover,
+)
 from agenttel_server.models.audit import (
     AuditActivityCount,
     AuditEntry,
@@ -388,7 +394,29 @@ class StorageBackend(abc.ABC):
     # ------------------------------------------------------------------
 
     @abc.abstractmethod
-    async def save_approval(self, approval: ApprovalRequest) -> None: ...
+    async def save_approval(
+        self, approval: ApprovalRequest, *, asked_by: str | None = None, handed: Mapping[str, HandoverRecord] | None = None,
+    ) -> None:
+        """Save a request. ``asked_by``: the person who made it, if one did. ``handed``: who has it so far, {} for
+        nobody yet; None keeps it out of the channels. Saving it again changes neither."""
+        ...
+
+    @abc.abstractmethod
+    async def list_waiting_handovers(self) -> list[WaitingHandover]:
+        """The requests still waiting on a person that go to channels, oldest first, and who has each."""
+        ...
+
+    @abc.abstractmethod
+    async def take_handover(self, approval_id: str, to: str, expected: HandoverRecord | None) -> bool:
+        """Put ``to`` (a channel's id, or the bell) down as having the request, if it still waits on a person and
+        ``to``'s record is still ``expected`` (None: it has none). Whether it did: of two senders, one is told True
+        (ApprovalRepository.take_handover)."""
+        ...
+
+    @abc.abstractmethod
+    async def missed_handover(self, approval_id: str, to: str, at: datetime) -> None:
+        """The request didn't reach ``to``, which was down as having it: it's owed it again."""
+        ...
 
     @abc.abstractmethod
     async def get_approval(self, approval_id: str) -> ApprovalRequest | None: ...

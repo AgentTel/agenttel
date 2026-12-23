@@ -17,7 +17,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.agent import AgentConfig
-from agenttel_server.models.approval import ApprovalCount, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.approval import (
+    ApprovalCount,
+    ApprovalRequest,
+    ApprovalStatus,
+    HandoverRecord,
+    WaitingHandover,
+)
 from agenttel_server.models.audit import (
     AuditActivityCount,
     AuditEntry,
@@ -295,6 +301,11 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS closed_reason TEXT;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS ask_slo_id TEXT;
 -- The freeze its ask was about that its params don't name: approved, it lifts that or nothing (ask_freeze_id).
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS ask_freeze_id TEXT;
+-- The person who asked through a tool, whom its message names. NULL: nobody did, and it names the agent.
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS asked_by TEXT;
+-- Who has the request, as JSON {channel id, or 'in_app': {"missed_at": null | when}} (platform/approval_delivery.py).
+-- NULL: saved before requests went to channels, so it stays in the app.
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS handed JSONB;
 CREATE INDEX IF NOT EXISTS idx_approvals_tenant_action ON approvals(tenant_id, action_id);
 
 CREATE TABLE IF NOT EXISTS audit_entries (
@@ -1214,8 +1225,19 @@ class PostgresStorage(StorageBackend):
     # Approvals
     # ------------------------------------------------------------------
 
-    async def save_approval(self, approval: ApprovalRequest) -> None:
-        return await self._approvals.save_approval(self.db, get_tenant_id(), approval)
+    async def save_approval(
+        self, approval: ApprovalRequest, *, asked_by: str | None = None, handed: Mapping[str, HandoverRecord] | None = None,
+    ) -> None:
+        return await self._approvals.save_approval(self.db, get_tenant_id(), approval, asked_by=asked_by, handed=handed)
+
+    async def list_waiting_handovers(self) -> list[WaitingHandover]:
+        return await self._approvals.list_waiting_handovers(self.db, get_tenant_id())
+
+    async def take_handover(self, approval_id: str, to: str, expected: HandoverRecord | None) -> bool:
+        return await self._approvals.take_handover(self.db, get_tenant_id(), approval_id, to, expected)
+
+    async def missed_handover(self, approval_id: str, to: str, at: datetime) -> None:
+        return await self._approvals.missed_handover(self.db, get_tenant_id(), approval_id, to, at)
 
     async def get_approval(self, approval_id: str) -> ApprovalRequest | None:
         return await self._approvals.get_approval(self.db, get_tenant_id(), approval_id)
