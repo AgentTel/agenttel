@@ -88,7 +88,30 @@ class TestSlackDispatcher:
         payload = call_args[1]["json"]
         assert "*Alert*" in payload["text"]
         assert "Server is down" in payload["text"]
-        assert payload["channel"] == "#alerts"
+        assert "channel" not in payload  # the caller's recipient isn't a Slack channel: the webhook's own stands
+
+    @pytest.mark.parametrize(("config", "named"), [
+        ({}, None),
+        ({"channel_name": "#reliability"}, "#reliability"),
+        ({"channel": " #alerts "}, "#alerts"),
+        ({"channel_name": "#reliability", "channel": "#alerts"}, "#reliability"),
+        ({"channel": ["#alerts"]}, None),
+    ], ids=["none", "channel_name", "channel, trimmed", "channel_name first", "not text"])
+    @pytest.mark.parametrize("recipient", ["approvers", "ops-team", "#somewhere-else", ""])
+    async def test_slack_is_named_only_the_channel_its_config_names(self, dispatcher: SlackDispatcher, config, named, recipient):
+        """A role a message is for never reaches Slack as its channel; the channel's own config can name one."""
+        channel = _make_channel(config={"webhook_url": "https://hooks.slack.com/services/T/B/X", **config})
+
+        with patch("agenttel_server.core.dispatchers.slack.httpx.AsyncClient") as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.post.return_value = _ok_response()
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=False)
+            mock_cls.return_value = mock_client
+
+            assert await dispatcher.dispatch(channel, recipient, "Alert", "Server is down") is True
+
+        assert mock_client.post.call_args.kwargs["json"].get("channel") == named
 
     async def test_webhook_returns_500(self, dispatcher: SlackDispatcher):
         channel = _make_channel(config={"webhook_url": "https://hooks.slack.com/services/T/B/X"})

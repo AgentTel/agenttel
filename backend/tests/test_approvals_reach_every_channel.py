@@ -32,6 +32,7 @@ import pytest
 
 from agenttel_server.agents.custom.agent import CustomAgent
 from agenttel_server.agents.registry import agent_registry
+from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction, AgentConfig, AgentStatus
@@ -52,7 +53,9 @@ from agenttel_server.platform.storage.schema import approvals
 from tests.test_alerts_reach_every_channel import (
     BELL,
     CONFIG,
+    _budget,
     _channel,
+    _cycle,
     _Receivers,
     _settled,
 )
@@ -332,6 +335,25 @@ async def test_each_kind_of_channel_gets_it_in_its_own_form(posted, monkeypatch,
     assert sorted((one.channel_type, one.status) for one in await storage.list_notifications()) == [
         ("email", "sent"), (BELL, "sent"), ("slack", "sent"), ("webhook", "sent"),
     ]
+
+
+@named
+async def test_slack_is_named_no_role_for_a_request_or_a_burn_alert(posted):
+    """A request is for "approvers" and a burn alert for "ops-team": neither is a Slack channel, so neither reaches
+    Slack as its ``channel``, and the webhook's own channel stands. One the channel's own settings name still goes."""
+    await _channel("slack")
+    await _channel("slack", "named", config={**CONFIG["slack"], "channel_name": "#reliability"})
+
+    agent = SloAgent()
+    agent.status, agent.config = AgentStatus.RUNNING, AgentConfig(policy="auto-approve")
+
+    await _asked()
+    await _cycle(agent, _budget())
+
+    sent = sorted(
+        ("burning" in payload["text"], payload.get("channel", "")) for payload in (json.loads(one.content) for one in posted)
+    )
+    assert sent == [(False, ""), (False, "#reliability"), (True, ""), (True, "#reliability")]
 
 
 # --- one that misses it --------------------------------------------------------------------------------

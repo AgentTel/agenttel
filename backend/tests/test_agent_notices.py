@@ -1127,8 +1127,7 @@ async def test_slack_gets_the_inbox_words(heuristic_slo_agent, monkeypatch):
     assert posted == [{
         "text": "*POST /pay on checkout is burning its availability budget*\n"
                 "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",
-        "channel": "ops-team",
-    }]
+    }]  # no "channel": the alert is for "ops-team", which is no Slack channel, so the webhook's own stands
 
 
 # --- the SLO agent's target recommendation and risk warning -----------------------------------------------

@@ -44,6 +44,17 @@ def _message(subject: str, body: str) -> str:
     return f"{title if '*' in title else f'*{title}*'}\n{_as_text(body)}"
 
 
+def _named_channel(channel: NotificationChannel) -> str:
+    """The Slack channel this channel's own config names (``channel_name``, else ``channel``), or "" for the webhook's own.
+
+    Never the caller's recipient: that is who a message is for in AgentTel ("approvers", "ops-team"), not a Slack
+    channel, and a webhook that honours ``channel`` would post it somewhere else or refuse it.
+    """
+    config = channel.config
+    named = trimmed(config.get("channel_name") or config.get("channel"))
+    return named if isinstance(named, str) else ""
+
+
 class SlackDispatcher(BaseDispatcher):
     """Sends notifications via Slack incoming webhook."""
 
@@ -87,8 +98,9 @@ class SlackDispatcher(BaseDispatcher):
         webhook_url = trimmed(readable_config(channel.config, "slack")["webhook_url"])
 
         payload: dict = {"text": _message(subject, body)}
-        if recipient:  # else the webhook's own channel
-            payload["channel"] = recipient
+        named = _named_channel(channel)
+        if named:  # else the webhook's own channel
+            payload["channel"] = named
 
         try:
             async with delivery_client(status_only=True) as client:
