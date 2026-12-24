@@ -44,6 +44,13 @@ def test_the_sign_up_limit_trusts_the_bundled_proxy_unless_the_install_empties_i
     assert "TRUSTED_PROXIES=${TRUSTED_PROXIES-frontend}" in backend["environment"]
 
 
+def test_channel_messages_link_to_the_web_app_unless_the_install_says_otherwise(compose, backend):
+    """The default is where the web app is published, so its port moves with UI_PORT. "-" and not ":-": a
+    FRONTEND_URL in .env is kept, and one set to nothing means no link, where ":-" would put the default back."""
+    assert "FRONTEND_URL=${FRONTEND_URL-http://localhost:${UI_PORT:-3000}}" in backend["environment"]
+    assert "127.0.0.1:${UI_PORT:-3000}:3000" in compose["services"]["frontend"]["ports"]
+
+
 def test_the_sign_in_lifetime_defaults_as_the_settings_do(backend):
     default = Settings.model_fields["jwt_expire_minutes"].default
     assert f"JWT_EXPIRE_MINUTES=${{JWT_EXPIRE_MINUTES:-{default}}}" in backend["environment"]

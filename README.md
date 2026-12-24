@@ -118,6 +118,10 @@ It uses five ports, all on `127.0.0.1`. If another program holds one, `up` fails
 
 After moving a port, use yours wherever this page says `localhost:3000`, port 3000 or `localhost:4318`.
 
+Messages to your notification channels end with a link back to the web app, at `http://localhost:3000`
+or your `UI_PORT`. If people open it at another address, set `FRONTEND_URL` to that address in `.env`;
+set it to nothing for no link.
+
 ## What you see
 
 | Screen | What's on it |
