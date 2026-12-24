@@ -133,6 +133,8 @@ _TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
 # what the Settings form saves; the other channel form saves ``to`` or ``recipients``.
 EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
 _RECIPIENT_FIELDS = frozenset({*EMAIL_RECIPIENT_KEYS, "cc"})
+# Where a Slack channel can name the Slack channel it posts in, in the order they are read.
+SLACK_CHANNEL_KEYS = ("channel_name", "channel")
 MAX_CHANNEL_ADDRESSES = 100  # on one channel, counted after splitting: one comma-separated string is one value to ``check_config_size``
 # One address, as it goes on an SMTP RCPT line: no name, no list, no ESMTP parameters, no
 # control character or line break. ASCII: smtplib can't send anything else without SMTPUTF8.
@@ -715,6 +717,13 @@ def _slack_webhook_url(config: dict[str, Any], channel_type: str | None, *, save
 def trimmed(value: Any) -> Any:
     """A destination as it is used: text without the space or line break a paste left around it. A row saved before saves were trimmed can hold one."""
     return value.strip() if isinstance(value, str) else value
+
+
+def slack_channel_key(config: dict[str, Any]) -> str | None:
+    """The key of the Slack channel a Slack channel's config names: the first of ``SLACK_CHANNEL_KEYS`` that holds
+    text once trimmed, or None. A ``channel_name`` of only spaces names nothing, so a ``channel`` beside it is read.
+    """
+    return next((key for key in SLACK_CHANNEL_KEYS if isinstance(config.get(key), str) and config[key].strip()), None)
 
 
 def _trimmed_destinations(config: dict[str, Any]) -> dict[str, Any]:

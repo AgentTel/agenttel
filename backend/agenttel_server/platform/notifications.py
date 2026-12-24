@@ -44,10 +44,12 @@ from agenttel_server.platform.channel_secrets import (
     EMAIL_RECIPIENT_KEYS,
     MAX_CHANNEL_ADDRESSES,
     SENDER_KEY,
+    SLACK_CHANNEL_KEYS,
     clean_sender,
     mask_config,
     readable_config,
     shown_host,
+    slack_channel_key,
     trimmed,
 )
 from agenttel_server.platform.context import get_tenant_id
@@ -662,7 +664,7 @@ def _recipient(channel: NotificationChannel) -> tuple[tuple[str | int, ...], Any
     """Where a test's recipient is in the config, and its value: the Slack channel or first email recipient."""
     config = channel.config
     if channel.channel_type == "slack":
-        key = "channel_name" if config.get("channel_name") else "channel"
+        key = slack_channel_key(config) or SLACK_CHANNEL_KEYS[-1]
         return (key,), config.get(key)
     if channel.channel_type == "email":
         key = next((name for name in EMAIL_RECIPIENT_KEYS if config.get(name)), EMAIL_RECIPIENT_KEYS[0])

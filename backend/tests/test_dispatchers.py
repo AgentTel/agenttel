@@ -96,7 +96,11 @@ class TestSlackDispatcher:
         ({"channel": " #alerts "}, "#alerts"),
         ({"channel_name": "#reliability", "channel": "#alerts"}, "#reliability"),
         ({"channel": ["#alerts"]}, None),
-    ], ids=["none", "channel_name", "channel, trimmed", "channel_name first", "not text"])
+        ({"channel_name": "   ", "channel": "#ops"}, "#ops"),
+        ({"channel_name": " \n", "channel": " "}, None),
+        ({"channel_name": ["#alerts"], "channel": "#ops"}, "#ops"),
+    ], ids=["none", "channel_name", "channel, trimmed", "channel_name first", "not text", "a blank channel_name",
+            "both blank", "a channel_name that isn't text"])
     @pytest.mark.parametrize("recipient", ["approvers", "ops-team", "#somewhere-else", ""])
     async def test_slack_is_named_only_the_channel_its_config_names(self, dispatcher: SlackDispatcher, config, named, recipient):
         """A role a message is for never reaches Slack as its channel; the channel's own config can name one."""

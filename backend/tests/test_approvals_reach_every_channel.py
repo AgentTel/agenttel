@@ -340,9 +340,11 @@ async def test_each_kind_of_channel_gets_it_in_its_own_form(posted, monkeypatch,
 @named
 async def test_slack_is_named_no_role_for_a_request_or_a_burn_alert(posted):
     """A request is for "approvers" and a burn alert for "ops-team": neither is a Slack channel, so neither reaches
-    Slack as its ``channel``, and the webhook's own channel stands. One the channel's own settings name still goes."""
+    Slack as its ``channel``, and the webhook's own channel stands. One the channel's own settings name still goes,
+    also from ``channel`` when ``channel_name`` is only spaces."""
     await _channel("slack")
     await _channel("slack", "named", config={**CONFIG["slack"], "channel_name": "#reliability"})
+    await _channel("slack", "blank", config={**CONFIG["slack"], "channel_name": "   ", "channel": "#ops"})
 
     agent = SloAgent()
     agent.status, agent.config = AgentStatus.RUNNING, AgentConfig(policy="auto-approve")
@@ -353,7 +355,7 @@ async def test_slack_is_named_no_role_for_a_request_or_a_burn_alert(posted):
     sent = sorted(
         ("burning" in payload["text"], payload.get("channel", "")) for payload in (json.loads(one.content) for one in posted)
     )
-    assert sent == [(False, ""), (False, "#reliability"), (True, ""), (True, "#reliability")]
+    assert sent == [(False, ""), (False, "#ops"), (False, "#reliability"), (True, ""), (True, "#ops"), (True, "#reliability")]
 
 
 # --- one that misses it --------------------------------------------------------------------------------
