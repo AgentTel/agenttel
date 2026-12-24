@@ -253,6 +253,8 @@ services:
       - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
       - SMTP_FROM=${SMTP_FROM:-}
       - QUICKSTART_URL=${QUICKSTART_URL:-}
+      # Where people open the web app: channel messages link to it, and the API allows it (CORS). Set to nothing: no link.
+      - FRONTEND_URL=${FRONTEND_URL-http://localhost:${UI_PORT:-3000}}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - AGENT_DEFAULT_POLICY=${AGENT_DEFAULT_POLICY:-require-approval}
       # API requests a minute for each tenant's signed-in users together. 0 = no limit.
