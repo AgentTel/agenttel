@@ -118,7 +118,7 @@ async def test_read_markers_go_with_their_notifications(setup_storage, isolated_
 
 
 # ---------------------------------------------------------------------------
-# A self-hosted install follows its settings, with real rows and a real pass.
+# Retention follows its settings, with real rows and a real pass.
 # ---------------------------------------------------------------------------
 
 
