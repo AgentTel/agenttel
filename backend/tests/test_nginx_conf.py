@@ -40,3 +40,18 @@ def test_every_location_that_proxies_the_api_to_the_backend_sends_the_client_add
     assert set(to_backend) >= {"/api/", "/api/digest/send"}
     for path, body in to_backend.items():
         assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in body, path
+
+
+def test_the_ingest_locations_send_the_client_address_too():
+    """Ingest's failed-key-lookup limit counts each client behind the bundled proxy, not the proxy itself."""
+    locations = dict(re.findall(r"location\s+(?:(?:=|~\*?|\^~)\s*)?(\S+)\s*\{([^{}]*)\}", CONF))
+    to_ingest = {path: body for path, body in locations.items() if "proxy_pass $ingest;" in body}
+    assert set(to_ingest) == {"/v1/", "/api/ingest/spans"}
+    for path, body in to_ingest.items():
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in body, path
+        assert "proxy_set_header X-Real-IP $remote_addr;" in body, path
+
+
+def test_compose_gives_ingest_the_same_trusted_proxies_as_the_backend():
+    compose = (Path(__file__).parents[2] / "docker-compose.yml").read_text()
+    assert compose.count("- TRUSTED_PROXIES=${TRUSTED_PROXIES-frontend}") == 2

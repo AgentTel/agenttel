@@ -13,15 +13,18 @@ Includes per-key rate limiting via an in-memory token bucket.
 Lookups go through a per-process cache:
 
     key hash ──▶ cache hit (known 60 s, unknown 10 s) ──▶ row or 401
-             └─▶ miss ──▶ this client IP over its failed lookups? ──▶ 429 + Retry-After
-                       └─▶ Postgres ──▶ cached ──▶ row, or 401 (a failed lookup for the IP)
+             └─▶ miss ──▶ this client over its failed lookups? ──▶ 429 + Retry-After
+                       └─▶ Postgres ──▶ cached ──▶ row, or 401 (a failed lookup for the client)
                                └─ error ──▶ 503 + Retry-After (never 401: exporters drop data on 401)
 
-Successful traffic is limited per key; failed lookups per client IP, checked
-after the cache, so a flood of random keys costs no Postgres lookups. Behind a
-proxy all clients share one IP, so while it's throttled a key that worked here
-before keeps working from its expired entry instead of getting 429. Unknown
-keys have their own LRU, so a flood can't evict the real keys' entries.
+Successful traffic is limited per key; failed lookups per client, checked
+after the cache, so a flood of random keys costs no Postgres lookups. The
+client is the address the request came from, or behind a proxy listed in
+TRUSTED_PROXIES the one that proxy saw (middleware/client_address.py; compose
+lists the bundled nginx). Behind a proxy not listed, all clients share its
+address, so while it's throttled a key that worked here before keeps working
+from its expired entry instead of getting 429. Unknown keys have their own
+LRU, so a flood can't evict the real keys' entries.
 
 A revoked key stops working within 60 s (at once in the process that revoked it).
 
@@ -43,6 +46,7 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
 
 from agenttel_server.config import settings
+from agenttel_server.middleware.client_address import client_address
 from agenttel_server.platform import prometheus, tenant_status
 from agenttel_server.platform.context import set_tenant_id
 from agenttel_server.platform.ingest_keys import hash_ingest_key, key_is_revoked, note_key_used
@@ -70,7 +74,7 @@ KEY_CACHE_TTL_SEC = 60.0
 UNKNOWN_KEY_CACHE_TTL_SEC = 10.0
 KEY_CACHE_SIZE = 10_000  # per kind: known keys and unknown keys each
 STORE_RETRY_AFTER_SEC = "5"
-FAILED_LOOKUPS_PER_MINUTE = 60  # per client IP
+FAILED_LOOKUPS_PER_MINUTE = 60  # per client (middleware/client_address.py)
 FAILED_LOOKUP_IPS = 10_000
 
 _MISS = object()
@@ -131,7 +135,7 @@ ingest_key_cache = IngestKeyCache()
 
 
 class FailedLookupLimiter:
-    """Failed key lookups per client IP, in one-minute windows."""
+    """Failed key lookups per client address, in one-minute windows."""
 
     def __init__(self) -> None:
         self._windows: OrderedDict[str, tuple[float, int]] = OrderedDict()  # ip -> (window start, failures)
@@ -171,7 +175,7 @@ async def _lookup_key(key_hash: str, client_ip: str) -> dict | None:
 
     wait = failed_lookups.retry_after(client_ip)
     if wait is not None:
-        # Behind a proxy every client shares its IP: while a flood throttles it, keys
+        # Behind a proxy not trusted, every client shares its address: while a flood throttles it, keys
         # that worked here recently keep working (their revocation waits for the flood).
         last_known = ingest_key_cache.last_known(key_hash)
         if last_known is not None:
@@ -270,7 +274,7 @@ async def verify_ingest_api_key(
     if not x_agenttel_api_key:
         raise HTTPException(status_code=401, detail="X-AgentTel-API-Key header required")
 
-    client_ip = request.client.host if request is not None and request.client else "unknown"
+    client_ip = await client_address(request) if request is not None else "unknown"
     row = await _lookup_key(hash_ingest_key(x_agenttel_api_key), client_ip)
 
     if row is None:

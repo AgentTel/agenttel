@@ -145,7 +145,9 @@ generates new passwords.
   then waits the 15 minutes. With Redis, every instance shares the counts.
 - **Requests without a login are limited to 600 a minute for each client,**
   sign-in and sign-up included, so one client can't use up everyone's.
-- **Sign-up is limited to 5 an hour for each client.** These limits count a
+- **Sign-up is limited to 5 an hour for each client,** and a client that sends
+  60 unknown ingest keys in a minute gets 429, for the rest of that minute,
+  for any key the ingest process hasn't seen in the last minute. These limits count a
   request under the address it came from. `X-Forwarded-For` is believed only from a
   proxy listed in `TRUSTED_PROXIES` (host names, addresses or CIDRs), read
   from the right, so what a client writes to the left of the address its

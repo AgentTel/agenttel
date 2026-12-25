@@ -20,7 +20,8 @@ resolves to. It's looked up off the event loop, only for a request with the head
 1 second at most, and its answer kept 10 seconds, a failed one too: a name that doesn't resolve is
 trusted at no address. "*", a /0 and an entry that can't be read are ignored, with one warning when
 the setting is first read. The request limit for callers without a login (rate_limit_tenant.py), the
-failed sign-in limit and the sign-up limit (api/auth.py) use this.
+failed sign-in limit and the sign-up limit (api/auth.py), and ingest's limit on failed key lookups
+(ingest_auth.py) use this.
 """
 
 from __future__ import annotations

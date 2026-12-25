@@ -351,6 +351,9 @@ services:
       - TELEMETRY_STORE=${TELEMETRY_STORE:-clickhouse}
       - CLICKHOUSE_URL=http://agenttel-clickhouse:8123
       - AUTH_ENABLED=${AUTH_ENABLED:-true}
+      # Failed ingest-key lookups are limited per client, read from X-Forwarded-For only from these
+      # (the bundled nginx by default), as the backend's per-client limits are.
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES-frontend}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       # GET /metrics adds up the uvicorn workers' Prometheus samples kept here.
       - PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus

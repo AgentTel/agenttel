@@ -279,7 +279,7 @@ class Settings(BaseSettings):
     # middleware/rate_limit_tenant.py); a tenant's own tenants.rate_limit_rpm replaces it. 0 = no limit.
     tenant_rate_limit_rpm: int = Field(600, ge=0)
     # The proxies whose X-Forwarded-For the per-client limits believe (requests without a login, failed
-    # sign-ins, sign-ups), comma-separated: host names,
+    # sign-ins, sign-ups, failed ingest-key lookups), comma-separated: host names,
     # addresses and CIDRs (middleware/client_address.py). Empty = none: every caller is counted by
     # the address it connects from. "*", a /0 and an entry that can't be read are ignored, with a warning.
     trusted_proxies: str = ""
