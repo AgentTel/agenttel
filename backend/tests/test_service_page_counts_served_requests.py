@@ -29,6 +29,7 @@ from tests.test_slo_drill import Clock
 ROUTE = "GET /users/:id"
 MIDDLEWARE = ("middleware - query", "middleware - expressInit", "middleware - jsonParser", "router - /users", "request handler - /users/:id")
 CALL_OUT = "GET"  # the client span of a call to another service
+JOB = "nightly-export"  # a scheduled job's runs: INTERNAL roots
 PER_MINUTE = 210.0  # 3.5 a second
 
 
@@ -138,3 +139,49 @@ async def test_a_service_that_only_calls_out_counts_its_calls(client, memory_tel
     assert data["requests_per_second"] == pytest.approx(3.5)
     chart = await _chart(client, "throughput_rpm", now - HOUR, now, "1m")
     assert _value(chart, to - 30 * MINUTE) == PER_MINUTE
+
+
+async def test_a_by_operation_rows_list_counts_as_the_row_does(client, memory_telemetry_store, clock):
+    """A scheduled job inside the serving service: each run is an INTERNAL root, which the service's rule
+    counts, with a failed step under the job's own name inside it, which it doesn't. Its By operation row
+    counts the runs, and so does that row's list (``row``), where the operation's own chart counts both."""
+    spans = await _express_app(memory_telemetry_store, clock.at)
+    start = floor_to(clock.at, MINUTE) - HOUR
+    runs = []
+    for minute in range(60):
+        run = _span(start + minute * MINUTE + timedelta(seconds=40), JOB, "INTERNAL", 500.0, weight=1.0)
+        step = _span(run.end_time, JOB, "INTERNAL", 200.0, parent=run.span_id, trace=run.trace_id, error=True, weight=1.0)
+        runs.append(run)
+        spans += [run, step]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [span for span in spans if span.operation_name == JOB])
+    chart = await _chart(client, "throughput_rpm", clock.at - HOUR, clock.at, "1m")
+    minute = start + 30 * MINUTE
+    pin = _pin(chart["meta"], minute)
+
+    row = next(row for row in (await _drill(client, pin))["operations"]["rows"] if row["operation"] == JOB)
+    listed, _ = await _requests(client, pin, "all", row=JOB)
+    failed, _ = await _requests(client, pin, "errors", row=JOB)
+    own_chart = await _chart(client, "throughput_rpm", clock.at - HOUR, clock.at, "1m", operation=JOB)
+    own = await _drill(client, _pin(own_chart["meta"], minute), operation=JOB)
+
+    assert (row["total"], row["errors"]) == (1.0, 0.0)
+    assert listed["matched"] == row["total"]
+    assert [r["span_id"] for r in listed["spans"]] == [runs[30].span_id]
+    assert (failed["matched"], failed["spans"]) == (0.0, [])
+    assert (failed["traces_link"]["operation"], failed["traces_link"]["entry"]) == (JOB, "served")
+    assert (own["figures"]["total"], own["figures"]["errors"]) == (2.0, 1.0)
+
+
+@pytest.mark.parametrize(("params", "says"), [
+    ({"row": JOB, "operation": ROUTE}, "give no operation"),
+    ({"row": "nothing of this service"}, "By operation names"),
+])
+async def test_a_row_it_cant_list_is_a_422(client, memory_telemetry_store, clock, params, says):
+    await _express_app(memory_telemetry_store, clock.at)
+    chart = await _chart(client, "throughput_rpm", clock.at - HOUR, clock.at, "1m")
+    pin = _pin(chart["meta"], floor_to(clock.at, MINUTE) - 30 * MINUTE)
+
+    resp = await client.get(f"/api/services/{SERVICE}/requests", params={**pin, "match": "all", **params})
+
+    assert resp.status_code == 422
+    assert says in resp.text
