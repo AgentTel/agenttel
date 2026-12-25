@@ -11,7 +11,10 @@ as nothing.
                       agent saves budgets (record_service_statuses), never on a read
     numbers ────────▶ one batched sli_window over [from, to) on each service's whole series:
                       requests ÷ seconds covered, errors ÷ requests (request-weighted, not a
-                      mean of the operations' rates), p50 and p99 from the merged histogram
+                      mean of the operations' rates), p50 and p99 from the merged histogram;
+                      the requests it served, counted as its SLOs count them (series.py): its
+                      entry spans, not the middleware or calls inside each request, or every
+                      span of a service that serves nothing
     health ─────────▶ the health scorer's score and its weighted components, judged against
                       the range's own requests (judged_health; left out by the Report:
                       with_health=False)
@@ -171,7 +174,7 @@ async def services_traffic(
         return dict.fromkeys(names, QUIET), None
     keys = [OperationKey(name, None) for name in names]
     try:
-        window = await sli_window(tenant_id, keys, start, end, now=now, with_p50=True, all_spans=True)  # a service's traffic, not an SLI
+        window = await sli_window(tenant_id, keys, start, end, now=now, with_p50=True)
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError, TelemetryRequestError):
         if strict:
             raise
