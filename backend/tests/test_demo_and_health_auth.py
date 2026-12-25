@@ -1,7 +1,7 @@
 """The demo endpoints wipe and reseed data, and /api/health lists services: both need a login.
 
-POST /api/demo/reset deletes the tenant's services, SLOs, metrics, incidents and
-audit trail. Without auth it could be triggered by any page the user visits
+POST /api/demo/reset deletes the tenant's services, SLOs, metrics and incidents.
+Without auth it could be triggered by any page the user visits
 (a plain cross-site POST to the frontend proxy).
 """
 

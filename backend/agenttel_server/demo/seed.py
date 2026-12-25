@@ -630,6 +630,7 @@ async def reset_demo() -> dict[str, object]:
     Scoped by tenant_id so other tenants' data is never affected.
     Tables without a tenant_id column (e.g. slo_budgets) are cleared
     via FK cascade or by joining on the parent table's tenant scope.
+    The audit log is never cleared: the reset itself is recorded there (api/demo.py).
     """
     tid = get_tenant_id()
 
@@ -640,7 +641,7 @@ async def reset_demo() -> dict[str, object]:
         "slo_proposals", "slos",
         "metrics", "metrics_timeseries", "metrics_rollups",
         "health_scores", "operations", "dependencies", "services",
-        "approvals", "audit_entries", "notification_history", "tasks",
+        "approvals", "notification_history", "tasks",
     ]
     for table in tenant_tables:
         with contextlib.suppress(Exception):
