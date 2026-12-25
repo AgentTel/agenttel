@@ -438,6 +438,20 @@ def fresh_ws_tickets():
 
 
 @pytest.fixture(autouse=True)
+def fresh_login_failures():
+    """Each test's failed sign-ins start uncounted, in this process's memory, for the reason
+    fresh_signup_count gives. A test that counts in Redis gives ``_redis`` a client of its own."""
+    from agenttel_server.auth import login_failures
+
+    real = login_failures._redis
+    login_failures._memory.clear()
+    login_failures._redis = lambda: None
+    yield
+    login_failures._redis = real
+    login_failures._memory.clear()
+
+
+@pytest.fixture(autouse=True)
 def fresh_signup_count():
     """Each test's sign-ups start uncounted, in this process's memory: other files sign up too, and the
     count mustn't depend on which test last connected the shared Redis. A test that counts in Redis

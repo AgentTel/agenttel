@@ -23,8 +23,8 @@ AgentTel does not ship with shared default secrets. On first start:
 | Secret | If you set it | If you leave it unset |
 |--------|---------------|------------------------|
 | `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `CLICKHOUSE_PASSWORD` (the stores, with Docker Compose) | Used as is, each on its own. | A random password is generated for that store and kept in a file on a Docker volume. See [Store passwords](#store-passwords). |
-| `JWT_SECRET_KEY` (signs login tokens) | Used as is. Known placeholder values such as `change-me-in-production` are refused at startup. | A random secret is generated, stored in the `platform_secrets` table and reused on every restart and by every worker. |
-| `DEFAULT_ADMIN_PASSWORD` (first `admin` account) | Used for the `admin` account, which is created only when no users exist yet. `admin` is refused. | A random password is generated and printed once in the backend log. If it's lost, `docker compose exec backend agenttel reset-password admin` sets and prints a new one. |
+| `JWT_SECRET_KEY` (signs login tokens) | Used as is. It must be at least 32 bytes (`openssl rand -hex 32` gives 64); a shorter or blank one, or a known placeholder such as `change-me-in-production`, is refused at startup. | A random secret is generated, stored in the `platform_secrets` table and reused on every restart and by every worker. |
+| `DEFAULT_ADMIN_PASSWORD` (first `admin` account) | Used for the `admin` account, which is created only when no users exist yet. It must have at least 12 characters, not one character repeated, and at most 72 bytes; a weaker one, or `admin`, is refused at startup. | A random password is generated and printed once in the backend log. If it's lost, `docker compose exec backend agenttel reset-password admin` sets and prints a new one. |
 
 Authentication is on by default (`AUTH_ENABLED=true`). Turn it off only for
 local development.
@@ -135,8 +135,18 @@ generates new passwords.
   **Settings → Team**, which shows each new account's generated password once.
   Turn sign-up on only for multi-tenant hosting: every sign-up creates a new
   tenant on your server.
-- **Sign-up is limited to 5 an hour for each client.** A sign-up is counted
-  under the address it came from. `X-Forwarded-For` is believed only from a
+- **Failed sign-ins are limited.** After 10 for one account (its username
+  and email count as one), or 30 from one client on any accounts, sign-in is
+  refused with 429 before the password is checked, until 15 minutes have
+  passed since the last failure. A right password clears the account's
+  count, not the client's. A name nobody has is counted the same way, so the
+  answer doesn't tell who has an account. Anyone who can reach the sign-in
+  page can hold an account at its limit by failing on purpose; that person
+  then waits the 15 minutes. With Redis, every instance shares the counts.
+- **Requests without a login are limited to 600 a minute for each client,**
+  sign-in and sign-up included, so one client can't use up everyone's.
+- **Sign-up is limited to 5 an hour for each client.** These limits count a
+  request under the address it came from. `X-Forwarded-For` is believed only from a
   proxy listed in `TRUSTED_PROXIES` (host names, addresses or CIDRs), read
   from the right, so what a client writes to the left of the address its
   proxy saw is never read; `*` and a `/0` are ignored. docker-compose.yml

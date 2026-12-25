@@ -14,7 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from ulid import ULID
 
-from agenttel_server.auth import ws_tickets
+from agenttel_server.auth import login_failures, ws_tickets
 from agenttel_server.auth.dependencies import (
     PLATFORM_TENANT,
     caller_is_a_key,
@@ -207,23 +207,36 @@ _NO_USER_HASH = JWTManager.hash_password(secrets.token_urlsafe(32))
 
 
 @router.post("/login", response_model=TokenResponse, dependencies=[_password_turn])
-async def login(form: LoginRequest):
+async def login(form: LoginRequest, request: Request):
     """Sign in with a username or an email, and a password. Returns a JWT access token.
 
     Sign-up makes the username from the email and never shows it, so people sign in with the
     email: ``username`` is the user with that username, else the one with that email, ignoring
     capitals (AuthStorage.get_user_signing_in). No such user and a wrong password get the same
-    answer, each after one bcrypt check at the cost every password has.
+    answer, each after one bcrypt check at the cost every password has. Failed sign-ins are
+    limited per account and per client (auth/login_failures.py): past either, 429.
     """
     found = await auth_storage.get_user_signing_in(form.username)
     user, password_hash = found if found is not None else (None, _NO_USER_HASH)
+    account = login_failures.account_key(user.id if user is not None else None, form.username)
+    client = login_failures.client_key(await client_address(request))
+    try:
+        await login_failures.check(account, client)
+    except login_failures.TooManyFailuresError as refused:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-ins. Try again later.",
+            headers={"Retry-After": str(refused.retry_after)},
+        ) from None
 
     password_right = await JWTManager.verify_password_in_thread(form.password, password_hash)
     if user is None or not password_right:
+        await login_failures.failed(account, client)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
+    await login_failures.forget(account)
 
     if not user.is_active:
         raise HTTPException(

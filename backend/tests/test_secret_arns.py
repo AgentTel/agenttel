@@ -100,13 +100,14 @@ def _shown(err: pytest.ExceptionInfo, caplog) -> str:
 # --- Values that aren't a secret-store ARN ------------------------------------
 
 
+# Each at least 32 bytes, as a JWT_SECRET_KEY must be.
 @pytest.mark.parametrize("value", [
     "",
-    "plain-operator-secret",
+    "plain-operator-secret-of-32-bytes",
     "postgresql://agenttel:pw@db:5432/agenttel",
-    "arn:aws:s3:::a-bucket",
+    "arn:aws:s3:::a-bucket-with-a-longer-name",
     f"prefix-{ARN}",
-    '"plain-operator-secret"',
+    '"plain-operator-secret-of-32-bytes"',
     f'"prefix-{ARN}"',
 ])
 def test_a_value_that_isnt_a_secret_arn_is_left_as_it_is(value, monkeypatch):
