@@ -2,9 +2,11 @@
 
 Generates a realistic 7-service FinTech startup topology with 21 operations,
 5 infrastructure dependencies, and 24 hours of time-series data.  Every data
-point is an AgentTel span that flows through the ingestion pipeline, proving
+point is AgentTel spans that flow through the ingestion pipeline, proving
 service discovery, dependency mapping, baseline computation, and time-series
-recording end-to-end.
+recording end-to-end. A point's spans stand for its requests by their sampling
+weight (``SampleRate``), as a sampled app's do, so the request rates, error rates
+and SLO counts read from them are the point's (``_build_spans``).
 
 Injection functions simulate specific failure modes: errors, slow dependencies,
 budget burn and traffic spikes.
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import random
 from datetime import datetime, timedelta, timezone
 
@@ -247,6 +250,7 @@ def _build_span(
     op: dict,
     point: dict[str, float],
     recorded_at: str,
+    status_code: int,
 ) -> dict:
     """Build an AgentTel-enriched span dict."""
     attrs: dict[str, object] = {
@@ -270,10 +274,41 @@ def _build_span(
         "service_name": service_name,
         "operation_name": op["name"],
         "duration_ms": point["latency_p50_ms"],
-        "status_code": 500 if random.random() < point["error_rate"] else 200,
+        "status_code": status_code,
         "recorded_at": recorded_at,
         "attributes": attrs,
     }
+
+
+def _requests(expected: float) -> int:
+    """A whole number of requests whose mean is ``expected``: its floor, and one more with the chance of
+    its fraction, so a quiet operation's few requests a point still add up to its rate."""
+    whole = math.floor(expected)
+    return whole + (1 if random.random() < expected - whole else 0)
+
+
+def _build_spans(
+    service_name: str,
+    svc_config: dict,
+    op: dict,
+    point: dict[str, float],
+    recorded_at: str,
+    *,
+    minutes: float,
+) -> list[dict]:
+    """A point's requests over ``minutes`` as spans that stand for them by their sampling weight
+    (``SampleRate``): one for those that succeeded and one for those that failed, each only when it
+    has any. The pipeline counts a span as the requests it stands for, so the rate, error rate and
+    SLO counts read from these are the point's, as a sampled app's are its own."""
+    requests = _requests(point["throughput_rpm"] * minutes)
+    failed = min(_requests(requests * point["error_rate"]), requests)
+    spans = []
+    for status_code, count in ((200, requests - failed), (500, failed)):
+        if count >= 1:
+            span = _build_span(service_name, svc_config, op, point, recorded_at, status_code)
+            span["attributes"]["SampleRate"] = count
+            spans.append(span)
+    return spans
 
 
 # ---------------------------------------------------------------------------
@@ -313,8 +348,7 @@ async def seed_demo_data(hours: int = 24, resolution_minutes: int = 5) -> dict[s
 
             for op in ops:
                 point = _correlated_point(op, traffic_mult)
-                span = _build_span(svc_name, svc_config, op, point, recorded_at)
-                batch.append(span)
+                batch.extend(_build_spans(svc_name, svc_config, op, point, recorded_at, minutes=resolution_minutes))
 
         # Ingest the full batch through AgentTel pipeline
         ingested = await telemetry_ingestion.ingest_spans_batch(batch)
@@ -467,8 +501,9 @@ async def _inject_with_ramp(
 ) -> dict[str, object]:
     """Inject degraded AgentTel spans with a gradual ramp-up.
 
-    1. Writes ``ramp_steps`` spans per affected operation showing gradual
-       degradation from baseline → target over ``ramp_minutes``.
+    1. Writes ``ramp_steps`` points' spans per affected operation showing gradual
+       degradation from baseline → target over ``ramp_minutes``, each standing for its
+       requests (``_build_spans``), so the request rate shows the ramp.
     2. Updates current operation metrics and the metrics snapshot table.
     3. Updates dependency metrics if dep_overrides provided.
     4. Baselines in span attributes are NEVER changed — agents compare
@@ -501,8 +536,9 @@ async def _inject_with_ramp(
                 target_val = target_metrics[metric_key]
                 point[metric_key] = base_val + alpha * (target_val - base_val)
 
-            span = _build_span(svc_name, svc_config, baseline, point, t.isoformat())
-            ramp_spans.append(span)
+            ramp_spans.extend(
+                _build_spans(svc_name, svc_config, baseline, point, t.isoformat(), minutes=ramp_minutes / ramp_steps),
+            )
 
         affected.append(f"{svc_name}/{op_name}")
 

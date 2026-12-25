@@ -3,14 +3,15 @@
     spans ──▶ per-minute counts ──▶ computed_throughput_rpm ──┐
                                                               ├──▶ Operations: the spans' rate first
     OTLP http.server.request.duration ──▶ throughput_rpm ─────┘    (server_values.SERVER_METRICS)
-        DELTA, with its interval: count ÷ the interval's minutes
-        CUMULATIVE: none (one running total holds no rate)
+        DELTA, with its interval: count ÷ the interval's minutes, and its p50, p99, mean, error rate
+        CUMULATIVE: none of them (one running total holds no rate, and its distribution is the app's
+                    whole life, not the period)
 
 The current Node.js SDK sends its HTTP metrics once a minute, by default, as a cumulative
 histogram. Its count is everything the app has served since it started, and it was stored as
-the operation's requests a minute: ``GET /users/:id`` read 1.9/s at first and 208/s after two
-hours, for an app serving 2/s. With the app's metrics off, the last of them stood, beside a
-"Measured" time that kept moving with the spans.
+the operation's requests a minute: ``GET /users/:id`` read 1.9/s at first and 208/s an hour and
+three quarters later, for an app serving 2/s. With the app's metrics off, the last of them stood,
+beside a "Measured" time that kept moving with the spans.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from opentelemetry.trace import SpanKind
 from agenttel_server.api import ingest_metrics
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
+from agenttel_server.demo import seed as demo_seed
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.redis_client import redis_client
@@ -73,6 +75,15 @@ async def _redis():
         with contextlib.suppress(Exception):
             await redis_client.close()
         redis_client._client = None
+
+
+@pytest.fixture
+def minute(monkeypatch) -> int:
+    """The minute the aggregator takes as the running one, held still: a pass that read the clock a
+    minute after the test did would drop the window's oldest minute."""
+    now = current_minute_bucket()
+    monkeypatch.setattr(agg_module, "current_minute_bucket", lambda: now)
+    return now
 
 
 def _nanos(when: datetime) -> str:
@@ -137,7 +148,7 @@ def _duration_histogram(
 
 
 async def test_a_cumulative_histogram_beside_spans_leaves_the_request_rate_to_the_spans(
-    client: AsyncClient, monkeypatch, _redis,
+    client: AsyncClient, monkeypatch, _redis, minute,
 ):
     """The tester's setup: spans, plus the Node SDK's default metrics. Two hours in, the histogram's
     count is the 14,400 requests served since the start; the last whole minutes held 600."""
@@ -164,6 +175,9 @@ async def test_a_cumulative_histogram_beside_spans_leaves_the_request_rate_to_th
     # 600 requests over the window's whole minutes: 120 a minute, 2/s. Not 14,400 a minute (240/s).
     assert row["throughput_rpm"] == pytest.approx(600 / AGGREGATE_WINDOW_BUCKETS)
     assert row["error_rate"] == 0.0  # the spans', not the histogram's 300 of 14,400 since the start
+    # Nor did the histogram leave its lifetime figures for a row to fall back on once the spans stop.
+    snapshot = await storage.get_metrics(svc, "GET /users/:id") or {}
+    assert {"throughput_rpm", "latency_p50_ms", "latency_p99_ms", "latency_mean_ms", "error_rate"} & snapshot.keys() == set()
 
 
 async def test_a_figure_left_by_metrics_that_stopped_gives_way_to_the_spans_rate(memory_telemetry_store):
@@ -218,15 +232,44 @@ def _rates(points) -> list[tuple[str, float]]:
     return [(p.operation_name, p.value) for p in points if p.metric_name == "throughput_rpm"]
 
 
-async def test_a_cumulative_count_is_no_request_rate(client: AsyncClient, stored):
+FIGURES = {"throughput_rpm", "latency_p50_ms", "latency_p99_ms", "latency_mean_ms", "error_rate"}
+
+
+async def test_a_cumulative_histogram_gives_no_figure_for_the_period(client: AsyncClient, stored):
+    """Its count is the app's running total, and its buckets, percentiles, mean and failed share are
+    those of the app's whole life: none of them is the period's, which is what these names mean."""
     now = datetime.now(timezone.utc)
     response = await client.post(
         "/v1/metrics",
         json=_duration_histogram("svc", CUMULATIVE, [(200, 14_100), (500, 300)], start=now - timedelta(hours=2), at=now),
     )
     assert response.status_code == 200, response.text
-    assert _rates(stored) == []
-    assert {p.metric_name for p in stored} >= {"latency_p50_ms", "latency_p99_ms", "latency_mean_ms"}
+    assert {p.metric_name for p in stored} & FIGURES == set()
+
+
+async def test_a_delta_histogram_gives_the_figures_of_its_interval(client: AsyncClient, stored):
+    now = datetime.now(timezone.utc)
+    response = await client.post(
+        "/v1/metrics",
+        json=_duration_histogram("svc", DELTA, [(200, 100), (500, 20)], start=now - timedelta(seconds=60), at=now),
+    )
+    assert response.status_code == 200, response.text
+    figures = {p.metric_name: p.value for p in stored if p.metric_name in FIGURES and p.metric_name != "latency_mean_ms"}
+    assert figures.keys() == FIGURES - {"latency_mean_ms"}
+    assert figures["error_rate"] == pytest.approx(20 / 120)
+    assert figures["throughput_rpm"] == pytest.approx(120.0)
+    assert 10 <= figures["latency_p50_ms"] <= 50  # its one bucket: 10 to 50 ms
+    assert [p.value for p in stored if p.metric_name == "latency_mean_ms"] == [pytest.approx(30.0)] * 2
+
+
+async def test_a_histogram_of_its_own_name_is_kept_as_it_comes(client: AsyncClient, stored):
+    """One AgentTel doesn't read as a request figure is the app's own metric, under its own names."""
+    now = datetime.now(timezone.utc)
+    body = _duration_histogram("svc", CUMULATIVE, [(200, 600)], start=now - timedelta(hours=2), at=now)
+    body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["name"] = "queue.wait"
+    response = await client.post("/v1/metrics", json=body)
+    assert response.status_code == 200, response.text
+    assert {p.metric_name for p in stored} == {"queue.wait.count", "queue.wait.mean", "queue.wait.p50", "queue.wait.p99"}
 
 
 @pytest.mark.parametrize(("seconds", "counts", "rpm"), [
@@ -271,13 +314,13 @@ def written(monkeypatch) -> dict[tuple[str, str], dict[str, float]]:
     return found
 
 
-async def test_a_worker_reading_redis_counts_the_closed_minutes_over_those_minutes(written, monkeypatch, _redis):
+async def test_a_worker_reading_redis_counts_the_closed_minutes_over_those_minutes(written, monkeypatch, _redis, minute):
     """Ingest processes flush only closed minutes, so a worker reading Redis has none of the running one.
     Dividing by the part of it gone by as well read low: 2.1 to 2.3/s for an app serving 2.5/s."""
-    tenant, now = get_tenant_id(), current_minute_bucket()
-    for minute in range(now - AGGREGATE_WINDOW_BUCKETS, now):
+    tenant, now = get_tenant_id(), minute
+    for bucket in range(now - AGGREGATE_WINDOW_BUCKETS, now):
         for i in range(150):
-            error_counter_store.add(tenant, "items-api", "GET /items/{item_id}", minute, i < 3)
+            error_counter_store.add(tenant, "items-api", "GET /items/{item_id}", bucket, i < 3)
     with monkeypatch.context() as patch:
         patch.setattr(agg_module, "_instance_id", "ingest-1")
         await SketchAggregator()._flush_once()
@@ -295,13 +338,13 @@ def _minutes_since(bucket: int) -> float:
     return (datetime.now(timezone.utc).timestamp() - bucket * 60) / 60
 
 
-async def test_a_process_that_ingests_counts_its_running_minute_up_to_now(written):
+async def test_a_process_that_ingests_counts_its_running_minute_up_to_now(written, minute):
     """One process ingesting and aggregating (role all) holds the running minute: its requests count, and
     so does its time. An operation whose requests are all in it has a rate before the minute closes."""
-    tenant, now = get_tenant_id(), current_minute_bucket()
-    for minute in range(now - AGGREGATE_WINDOW_BUCKETS, now):
+    tenant, now = get_tenant_id(), minute
+    for bucket in range(now - AGGREGATE_WINDOW_BUCKETS, now):
         for _ in range(150):
-            error_counter_store.add(tenant, "svc-all", "GET /old", minute, False)
+            error_counter_store.add(tenant, "svc-all", "GET /old", bucket, False)
     for _ in range(40):
         error_counter_store.add(tenant, "svc-all", "GET /old", now, False)
         error_counter_store.add(tenant, "svc-all", "GET /new", now, False)
@@ -309,10 +352,34 @@ async def test_a_process_that_ingests_counts_its_running_minute_up_to_now(writte
     before = _minutes_since(now - AGGREGATE_WINDOW_BUCKETS)
     await SketchAggregator()._aggregate_once()
     after = _minutes_since(now - AGGREGATE_WINDOW_BUCKETS)
-    if current_minute_bucket() != now:
-        pytest.skip("a minute ended during the pass")
 
     old, new = written[("svc-all", "GET /old")], written[("svc-all", "GET /new")]
     assert 790 / after <= old["computed_throughput_rpm"] <= 790 / before
     assert old["computed_span_count"] == 790
     assert 40 / after <= new["computed_throughput_rpm"] <= 40 / before
+
+
+# --- the demo ---------------------------------------------------------------------------
+
+
+async def test_the_demos_spike_shows_in_the_request_rate(written, minute):
+    """The demo's spans stand for the requests it describes (SampleRate), as a sampled app's do, so its
+    traffic spike shows in the rate counted from them: 10,500 a minute at its peak, from 3,500."""
+    await demo_seed.inject_failure("traffic_spike")
+
+    await SketchAggregator()._aggregate_once()
+
+    found = written[("web-gateway", "GET /")]
+    # The window's whole minutes hold the ramp's last five steps, from about 7,400 a minute up to 10,500.
+    assert 8_000 <= found["computed_throughput_rpm"] <= 10_500
+    assert 0 < found["computed_error_rate"] < 0.01  # the ramp's 0.02% to 0.08%, not 0 or 100%
+
+
+def test_a_demo_point_is_its_requests_split_by_outcome():
+    point = {"throughput_rpm": 1200.0, "error_rate": 0.05, "latency_p50_ms": 40.0, "latency_p99_ms": 200.0}
+    op = demo_seed.PAYFLOW_OPERATIONS["payment-engine"][0]
+    spans = demo_seed._build_spans(
+        "payment-engine", demo_seed.PAYFLOW_SERVICES["payment-engine"], op, point, "2026-12-25T10:00:00+00:00", minutes=5,
+    )
+    weights = {span["status_code"]: span["attributes"]["SampleRate"] for span in spans}
+    assert weights == {200: 5_700, 500: 300}

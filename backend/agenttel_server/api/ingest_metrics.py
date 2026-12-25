@@ -5,10 +5,11 @@ points from gauge, sum, and histogram metrics, and writes them through the
 telemetry store. The worker's derive pass puts each metric's latest value in
 the ``metrics`` snapshot; ingest writes no control-plane state.
 
-A request duration histogram's count is stored as requests a minute only from a
-DELTA point, over its own interval (``request_rate``). A CUMULATIVE point's count,
-the app's running total, is no rate, and was once stored as one: the Operations
-page read it, and the figure grew for as long as the app ran.
+An operation's figures from a histogram (requests a minute, p50, p99, mean, error
+rate) come only from a DELTA point, of its own interval (``holds_own_interval``). A
+CUMULATIVE point's count, the app's running total, is no rate, and was once stored
+as one: the Operations page read it, and the figure grew for as long as the app ran.
+Its percentiles and failed share are the app's whole life's, so they're left out too.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from agenttel_server.models.service import capped_name
 from agenttel_server.models.telemetry_store import MetricPoint, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_stats import ingest_stats
-from agenttel_server.platform.metrics import normalize_metric_name
+from agenttel_server.platform.metrics import STANDARD_METRICS, normalize_metric_name
 from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
 from agenttel_server.platform.telemetry_store import telemetry_store
 
@@ -103,16 +104,28 @@ def _operation_from_attrs(attrs: dict[str, str]) -> str:
     return f"{method} {route}".strip()
 
 
-def request_rate(temporality: int, count: int, start_unix_nano: int, time_unix_nano: int) -> float | None:
-    """A histogram point's requests a minute, or None when the point holds no rate.
+def holds_own_interval(temporality: int, start_unix_nano: int, time_unix_nano: int) -> bool:
+    """Whether a histogram point describes its own interval, [start, time), and only that.
 
-    A DELTA point counts the requests of its own interval, [start, time): its count over the
-    interval's minutes. A CUMULATIVE point (the OpenTelemetry SDKs' default) counts every request
-    since its start, so one point alone holds no rate: per the OpenTelemetry data model, a rate is
-    the difference between two points of the same series, which one point at ingest doesn't have.
-    Neither does a point with no interval, or an unspecified temporality. The request rate shown
-    is the spans' own count (server_values: ``computed_throughput_rpm`` first)."""
-    if temporality != AGGREGATION_TEMPORALITY_DELTA or not start_unix_nano or time_unix_nano <= start_unix_nano:
+    A DELTA point does: its count, buckets and sum are those of its interval's requests. A CUMULATIVE
+    point (the OpenTelemetry SDKs' default) holds everything since its start, the app's whole life,
+    so no figure of the period comes from it alone: per the OpenTelemetry data model the period's
+    are the difference between two points of the same series, which one point at ingest doesn't have.
+    Nor does a point with no interval, or with no temporality given. The operation's figures shown
+    are its spans' own (server_values: the ``computed_*`` values first)."""
+    return temporality == AGGREGATION_TEMPORALITY_DELTA and bool(start_unix_nano) and time_unix_nano > start_unix_nano
+
+
+def _kept(name: str, own_interval: bool) -> bool:
+    """An operation's figure (a standard name) comes only from a point of its own interval; a
+    histogram AgentTel doesn't read as one is the app's own metric, kept as it comes."""
+    return own_interval or name not in STANDARD_METRICS
+
+
+def request_rate(temporality: int, count: int, start_unix_nano: int, time_unix_nano: int) -> float | None:
+    """A histogram point's requests a minute: its count over its interval's minutes, or None when
+    the point doesn't hold its own interval (``holds_own_interval``)."""
+    if not holds_own_interval(temporality, start_unix_nano, time_unix_nano):
         return None
     return count / ((time_unix_nano - start_unix_nano) / 60e9)
 
@@ -221,6 +234,7 @@ async def otlp_metrics(
                         )
                         hp_attrs = _extract_dp_attributes(hp.attributes)
                         op_name = _operation_from_attrs(hp_attrs)
+                        own_interval = holds_own_interval(temporality, hp.start_time_unix_nano, hp.time_unix_nano)
 
                         # Store count and mean
                         if hp.count and hp.count > 0:
@@ -236,7 +250,8 @@ async def otlp_metrics(
                                 mean_name = normalize_metric_name(f"{metric.name}.mean")
                                 if is_seconds and mean_name.endswith("_ms"):
                                     mean *= 1000.0
-                                rows.append((service_name, op_name, mean_name, mean, ts))
+                                if _kept(mean_name, own_interval):
+                                    rows.append((service_name, op_name, mean_name, mean, ts))
 
                         # Estimate percentiles from bucket distribution
                         p50, p99 = _estimate_percentiles(
@@ -245,13 +260,18 @@ async def otlp_metrics(
                         if p50 is not None:
                             p50_val = p50 * 1000.0 if is_seconds else p50
                             p50_name = normalize_metric_name(f"{metric.name}.p50")
-                            rows.append((service_name, op_name, p50_name, p50_val, ts))
+                            if _kept(p50_name, own_interval):
+                                rows.append((service_name, op_name, p50_name, p50_val, ts))
                         if p99 is not None:
                             p99_val = p99 * 1000.0 if is_seconds else p99
                             p99_name = normalize_metric_name(f"{metric.name}.p99")
-                            rows.append((service_name, op_name, p99_name, p99_val, ts))
+                            if _kept(p99_name, own_interval):
+                                rows.append((service_name, op_name, p99_name, p99_val, ts))
 
-                        # Accumulate counts for error_rate derivation
+                        # Accumulate counts for error_rate derivation: an operation's figure, so only
+                        # from a point of its own interval
+                        if not own_interval:
+                            continue
                         status_code = hp_attrs.get(_STATUS_KEY, "")
                         rk = (op_name, ts)
                         if rk not in route_counts:
