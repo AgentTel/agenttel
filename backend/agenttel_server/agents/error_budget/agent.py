@@ -66,9 +66,7 @@ from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.reactive import ReactiveEventHandler
 from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import ErrorBudgetReasonResponse
-from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
-from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
@@ -78,7 +76,7 @@ from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.slo import SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliSet
-from agenttel_server.platform.actions import has_action_handler, run_action
+from agenttel_server.platform.actions import gate_action, has_action_handler, run_action
 from agenttel_server.platform.approval import (
     FREEZE_CLOSED_BUDGET_RECOVERED,
     LIFT_CLOSED_BUDGET_LOW,
@@ -1709,7 +1707,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         return False
 
     # ------------------------------------------------------------------
-    # act: route through PolicyEngine, execute actions
+    # act: through the action gate (policy, approval, run, audit)
     # ------------------------------------------------------------------
 
     def not_done_description(self, action: AgentAction) -> str:
@@ -1728,7 +1726,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         return super().not_done_description(action)
 
     async def act(self, action: AgentAction) -> AgentAction:
-        """Execute action through policy engine and approval workflow. A person's override reads the freeze on its
+        """Through the one gate (platform/actions.py gate_action). A person's override reads the freeze on its
         service first, once, before policy (_override_asks_about): with none on, or a read that fails, it asks
         nobody and runs nothing, whatever the policy; with one on, its request, or its row when nobody is asked,
         keeps that read."""
@@ -1737,54 +1735,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             asked = await self._override_asks_about(action)
             if asked is None:
                 return action
-        decision = policy_engine.evaluate(action, self.config.policy)
-
-        if decision == PolicyDecision.RECORD_ONLY:
-            return await self.record_only(action, asked=asked)
-
-        # A rate-limited action is refused as a denied one is: nothing runs and nobody is asked
-        if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
-            action.status = "denied"
-            action.result = "Action denied by policy"
-            # Nobody is asked, so no request keeps the SLO its ask would name: the row names it, from the read an
-            # override made before policy, else read as it's written, as a row only recorded does (unasked_names)
-            await audit_logger.log_action(
-                agent_id=self.id,
-                action_type=action.action_type,
-                description=self.not_done_description(action),
-                input_data={**action.params, **await self.unasked_names(action, asked)},
-                status="denied",
-            )
-            return action
-
-        if decision == PolicyDecision.REQUIRE_APPROVAL:
-            request = await approval_workflow.create_request(
-                agent_id=self.id,
-                action_id=action.id,
-                action_type=action.action_type,
-                description=action.description,
-                reasoning=str(action.params.get("reasoning", action.description)),
-                params=action.params,
-                risk_level="high" if "freeze" in action.action_type else "medium",
-                asked=asked,
-            )
-            action.status = "pending_approval"
-            action.result = (
-                f"Approval request {request.id} created, awaiting human review"
-            )
-            # The row saying it asked names the SLO its request keeps for its ask (ask_slo), as every row
-            # answering it will
-            await audit_logger.log_action(
-                agent_id=self.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data={**action.params, **({"slo_id": request.ask_slo_id} if request.ask_slo_id else {})},
-                status="pending_approval",
-            )
-            return action
-
-        # AUTO_APPROVE
-        return await self.execute(action)
+        return await gate_action(
+            self, action, asked=asked, risk_level="high" if "freeze" in action.action_type else "medium",
+        )
 
     async def ask_slo(self, action_type: str, params: Mapping[str, object]) -> AskedAbout | None:
         """What a request to lift or override a freeze is about, read once, in one read (BaseAgent.ask_slo,

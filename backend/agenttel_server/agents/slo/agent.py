@@ -96,9 +96,7 @@ from agenttel_server.agents.slo.sample import (
     supported_availability,
     tier_floor,
 )
-from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
-from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
@@ -119,7 +117,7 @@ from agenttel_server.models.slo import (
     slo_subject,
 )
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSet
-from agenttel_server.platform.actions import has_action_handler
+from agenttel_server.platform.actions import gate_action, has_action_handler
 from agenttel_server.platform.benchmarks import PROPOSAL_MIN_NORMAL_HOURS
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.notifications import (
@@ -2287,54 +2285,13 @@ class SloAgent(BaseAgent):
         return actions
 
     # ------------------------------------------------------------------
-    # act: route through PolicyEngine + ApprovalWorkflow
+    # act: through the action gate (policy, approval, run, audit)
     # ------------------------------------------------------------------
 
     async def act(self, action: AgentAction) -> AgentAction:
-        """Execute action through policy engine and approval workflow."""
-        decision = policy_engine.evaluate(action, self.config.policy)
-
-        if decision == PolicyDecision.RECORD_ONLY:
-            return await self.record_only(action)
-
-        # A rate-limited action is refused as a denied one is: nothing runs and nobody is asked
-        if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
-            action.status = "denied"
-            action.result = "Action denied by policy"
-            await audit_logger.log_action(
-                agent_id=self.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data=action.params,
-                status="denied",
-            )
-            return action
-
-        if decision == PolicyDecision.REQUIRE_APPROVAL:
-            await self._stamp_due(action)  # first: a request without its row is still a request
-            request = await approval_workflow.create_request(
-                agent_id=self.id,
-                action_id=action.id,
-                action_type=action.action_type,
-                description=action.description,
-                reasoning=str(action.params.get("reasoning", action.description)),
-                params=action.params,
-            )
-            action.status = "pending_approval"
-            action.result = (
-                f"Approval request {request.id} created, awaiting human review"
-            )
-            await audit_logger.log_action(
-                agent_id=self.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data=action.params,
-                status="pending_approval",
-            )
-            return action
-
-        # AUTO_APPROVE
-        return await self.execute(action)
+        """Through the one gate (platform/actions.py gate_action): policy, a person where it asks, the run, its row.
+        A request is stamped due before it's made: a request without its row is still a request."""
+        return await gate_action(self, action, before_ask=self._stamp_due)
 
     async def execute(self, action: AgentAction) -> AgentAction:
         """Carry out an action that policy or a person approved."""

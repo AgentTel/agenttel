@@ -19,15 +19,15 @@ from agenttel_server.agents.coordinator import AgentMessage, coordinator
 from agenttel_server.agents.llm_helpers import parse_and_validate
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.schemas import CustomAgentAnalysis
-from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
-from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.query import query_engine
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.platform.actions import gate_action
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
 from agenttel_server.platform.notifications import inbox_severity
+from agenttel_server.platform.policy import is_registered
 from agenttel_server.platform.telemetry.server_values import LATENCIES, server_first
 from agenttel_server.ws.events import event_bus
 
@@ -123,13 +123,20 @@ def _parse_rule(raw: dict[str, object]) -> dict[str, object] | None:
     except ValueError:
         severity = RuleSeverity.MEDIUM
 
+    action_type = str(raw.get("action_type", "custom_alert"))
+    if not is_registered(action_type):
+        logger.warning(
+            "Rule %s names the action type %s, which no policy list decides: its alerts will be refused "
+            "(name custom_alert or alert_oncall)", raw["name"], action_type,
+        )
+
     return {
         "name": str(raw["name"]),
         "metric": metric,
         "condition": condition,
         "threshold": threshold,
         "severity": severity,
-        "action_type": str(raw.get("action_type", "custom_alert")),
+        "action_type": action_type,
         "cooldown_minutes": int(raw.get("cooldown_minutes", 5)),  # type: ignore[arg-type]
     }
 
@@ -445,52 +452,19 @@ class CustomAgent(BaseAgent):
                 self._fire_counts[key] -= 1
 
     # ------------------------------------------------------------------
-    # act: route through PolicyEngine, execute, audit, notify
+    # act: through the action gate, then the alert, its row and its notices
     # ------------------------------------------------------------------
 
     async def act(self, action: AgentAction) -> AgentAction:
-        """Execute action through the policy engine, audit, and notify."""
-        decision = policy_engine.evaluate(action, self.config.policy)
+        """Through the one gate (platform/actions.py gate_action): policy, a person where it asks, then the alert."""
+        return await gate_action(
+            self, action, run=self._fire,
+            reasoning=str(action.params.get("llm_analysis", action.description)),
+            risk_level=str(action.params.get("severity", "medium")),
+        )
 
-        if decision == PolicyDecision.RECORD_ONLY:
-            return await self.record_only(action)
-
-        # A rate-limited action is refused as a denied one is: nothing runs and nobody is asked
-        if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
-            action.status = "denied"
-            action.result = "Action denied by policy"
-            await audit_logger.log_action(
-                agent_id=self.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data=action.params,
-                status="denied",
-            )
-            return action
-
-        if decision == PolicyDecision.REQUIRE_APPROVAL:
-            request = await approval_workflow.create_request(
-                agent_id=self.id,
-                action_id=action.id,
-                action_type=action.action_type,
-                description=action.description,
-                reasoning=str(action.params.get("llm_analysis", action.description)),
-                risk_level=str(action.params.get("severity", "medium")),
-                params=action.params,
-            )
-            action.status = "pending_approval"
-            action.result = (
-                f"Approval request {request.id} created, awaiting human review"
-            )
-            await audit_logger.log_action(
-                agent_id=self.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data=action.params,
-                status="pending_approval",
-            )
-            return action
-
+    async def _fire(self, action: AgentAction) -> AgentAction:
+        """The alert of a rule, once policy lets it run: its row, its event and its notices."""
         # AUTO_APPROVE — execute and notify
         action.status = "executed"
         action.executed_at = datetime.now(timezone.utc)

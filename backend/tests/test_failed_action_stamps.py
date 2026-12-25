@@ -155,7 +155,9 @@ async def test_a_custom_rule_that_fails_gets_its_cooldown_back_and_counts_no_fir
 
 async def test_a_failure_after_a_request_is_saved_keeps_its_stamps(agent, monkeypatch):
     """The request's audit row can't be written: it's still a request, and another would be a second."""
-    monkeypatch.setattr(slo_agent_module.policy_engine, "evaluate", lambda *_: PolicyDecision.REQUIRE_APPROVAL)
+    from agenttel_server.platform.policy import policy_engine
+
+    monkeypatch.setattr(policy_engine, "evaluate", lambda *_: PolicyDecision.REQUIRE_APPROVAL)
     monkeypatch.setattr(slo_agent_module.audit_logger, "log_action", _down)
 
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))

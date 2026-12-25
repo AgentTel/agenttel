@@ -1,5 +1,9 @@
 """Action gate: every agent action goes through the PolicyEngine before it runs.
 
+Two doors, one engine: an agent's decided action goes through ``gate_action`` (every agent's
+``act()`` calls it, and tests/test_action_gate_guard.py fails on one that doesn't); a tool call
+goes through ``execute_or_propose``. In both, a type no policy list names is refused.
+
     agent tool ──► execute_or_propose(action_type, ...)   (with the agent's saved policy)
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
                      ├─ the policy can't be read ──► PolicyUnreadableError: the tool call fails, nobody asked
@@ -28,11 +32,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timezone
+from typing import Protocol
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.agent import AgentAction, AgentConfig
 from agenttel_server.models.approval import AskedAbout
 from agenttel_server.models.capabilities import (
     ACTION_FAILED_MESSAGE,
@@ -73,6 +78,102 @@ class ActionRefusedError(ToolFailedError):
 
     def __init__(self) -> None:
         super().__init__(REFUSED_BY_POLICY)
+
+
+class GatedAgent(Protocol):
+    """What the agents' gate needs of an agent (agents/base.py BaseAgent has it all)."""
+
+    id: str
+
+    @property
+    def config(self) -> AgentConfig: ...
+
+    async def record_only(self, action: AgentAction, *, asked: AskedAbout | None = None) -> AgentAction: ...
+
+    def not_done_description(self, action: AgentAction) -> str: ...
+
+    async def unasked_names(self, action: AgentAction, asked: AskedAbout | None = None) -> dict[str, object]: ...
+
+    async def execute(self, action: AgentAction) -> AgentAction: ...
+
+
+# What an agent's action refused by policy says, denied or rate-limited.
+DENIED_RESULT = "Action denied by policy"
+
+
+async def gate_action(
+    agent: GatedAgent,
+    action: AgentAction,
+    *,
+    run: Callable[[AgentAction], Awaitable[AgentAction]] | None = None,
+    asked: AskedAbout | None = None,
+    risk_level: str = "medium",
+    reasoning: str | None = None,
+    before_ask: Callable[[AgentAction], Awaitable[None]] | None = None,
+) -> AgentAction:
+    """The one way an agent's decided action runs: every agent's ``act()`` ends here.
+
+        the agent's policy (PolicyEngine.evaluate) ──▶ record-only ──▶ agent.record_only: one row, skipped
+                                                    ├─ deny, rate-limited, a type on no list ──▶ one row, denied
+                                                    ├─ require-approval ──▶ a request holding it, one row, pending
+                                                    └─ auto-approve ──▶ ``run`` (agent.execute), which writes its row
+
+    Nothing runs and nobody is asked unless the policy says so, and each outcome has one audit row. A policy
+    that can't be evaluated raises: nothing ran, so the cycle drops the action and gives its stamps back.
+    ``run``: what auto-approve runs, when it isn't what an approval runs (agent.execute). ``asked``: what its ask
+    is about, read before policy (BaseAgent.ask_slo). ``before_ask``: what the agent does just before asking (a
+    stamp a request without its row still needs).
+    """
+    from agenttel_server.platform.approval import approval_workflow
+    from agenttel_server.platform.audit import audit_logger
+    from agenttel_server.platform.policy import PolicyDecision, policy_engine
+
+    decision = policy_engine.evaluate(action, agent.config.policy)
+
+    if decision == PolicyDecision.RECORD_ONLY:
+        return await agent.record_only(action, asked=asked)
+
+    if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
+        action.status = "denied"
+        action.result = DENIED_RESULT
+        # Nobody is asked, so no request keeps the SLO its ask would name: the row names it, as a row only
+        # recorded does (unasked_names)
+        await audit_logger.log_action(
+            agent_id=agent.id,
+            action_type=action.action_type,
+            description=agent.not_done_description(action),
+            input_data={**action.params, **await agent.unasked_names(action, asked)},
+            status="denied",
+        )
+        return action
+
+    if decision == PolicyDecision.REQUIRE_APPROVAL:
+        if before_ask is not None:
+            await before_ask(action)
+        request = await approval_workflow.create_request(
+            agent_id=agent.id,
+            action_id=action.id,
+            action_type=action.action_type,
+            description=action.description,
+            reasoning=reasoning if reasoning is not None else str(action.params.get("reasoning", action.description)),
+            params=action.params,
+            risk_level=risk_level,
+            asked=asked,
+        )
+        action.status = "pending_approval"
+        action.result = f"Approval request {request.id} created, awaiting human review"
+        # The row saying it asked names the SLO its request keeps for its ask (ask_slo), as every row
+        # answering it will
+        await audit_logger.log_action(
+            agent_id=agent.id,
+            action_type=action.action_type,
+            description=action.description,
+            input_data={**action.params, **({"slo_id": request.ask_slo_id} if request.ask_slo_id else {})},
+            status="pending_approval",
+        )
+        return action
+
+    return await (run or agent.execute)(action)
 
 
 class ActionProposal(BaseModel):
