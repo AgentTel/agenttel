@@ -192,8 +192,9 @@ The docs have [Collector settings](https://agenttel.dev/docs/plain-opentelemetry
 with the [OpenTelemetry Demo](https://agenttel.dev/docs/opentelemetry-demo/).
 
 On its first day an operation needs about 10 requests a minute to get a proposal. Its availability
-target rests on its requests so far: about 900 if none fail, and roughly 5,000 to 30,000 if 1 to 3%
-fail, depending on the exact rate. One failing about 0.5%, right at the 99.5% line, can wait for a day
+target rests on its requests so far: about 900 if none fail, and roughly 5,000 to 55,000 if 1 to 3%
+fail. The count doesn't rise smoothly with the rate: 2% failing needs about 9,300, and 2.2% about
+28,000. One failing about 0.5%, right at the 99.5% line, can wait for a day
 of data, which is the longest any waits. The SLO agent's **Activity** says what each operation is
 waiting for. You can also create an SLO yourself under **SLOs**.
 

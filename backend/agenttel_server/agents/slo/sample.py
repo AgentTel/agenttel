@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_right
 from collections.abc import Mapping
 from functools import lru_cache
 
@@ -335,39 +336,78 @@ def _decides(failed: float, requests: float, tier: str) -> bool:
     return 1.0 - error_rate_lower_bound(failed, requests) < floor and _measured_to_a_step(failed, requests, tier)
 
 
-# How far requests_needed looks, 1% at a time (a coarser step can pass over the first count that decides):
-# 2 million requests are a day at about 1,400 a minute, so past them the day comes first for nearly every
-# operation, and the answer is the day.
+# The counts requests_needed tries, from MIN_PROPOSAL_SPANS on, each 1% over the last (a coarser step can pass
+# over the first count that decides), up to 2 million: a day at about 1,400 a minute, so past them the day comes
+# first for nearly every operation, and the answer is the day. One grid, so any search from any count is the
+# same few hundred steps along it, and its answer can be cached.
 _NEEDED_LIMIT = 2_000_000
 _NEEDED_STEP = 1.01
 
 
-@lru_cache(maxsize=1024)
+def _needed_grid() -> tuple[int, ...]:
+    grid = [MIN_PROPOSAL_SPANS]
+    while grid[-1] < _NEEDED_LIMIT:
+        grid.append(math.floor(grid[-1] * _NEEDED_STEP) + 1)
+    return tuple(grid[:-1])
+
+
+_NEEDED_GRID = _needed_grid()
+
+
 def requests_needed(rate: float, tier: str) -> int | None:
     """About how many requests an operation failing at ``rate`` needs before its sample decides an
-    availability target (``sample_decides``), if it goes on failing at that rate: the first count, 1% at a
-    time, where it would. None when no count of them would, as for a rate at about the tier's lowest typical
-    target (0.5% failing, standard tier): that operation waits for its baseline. Not monotonic in the rate,
-    as the test compares two targets rounded onto 0.5-point steps: 1% failing decides at about 4,800
-    requests, 1.2% at about 15,000. Up to about half a second, so callers ask once an operation's wait is said, and
-    pass the rate rounded (``availability_wait``)."""
-    return _first_deciding(rate, tier, float(MIN_PROPOSAL_SPANS))
+    availability target (``sample_decides``), if it goes on failing at that rate: the first count on the grid
+    where it would. None when no count of them would (``never_decides`` says why): that operation waits for
+    its baseline. Not monotonic in the rate, as the test compares two targets rounded onto 0.5-point steps:
+    1% failing decides at about 4,800 requests, 1.2% at about 15,000, 2.99% at about 54,000.
+
+    Up to about half a second the first time for a rate and tier, cached after: callers off the event loop
+    (the SLO agent works its waits out in a thread), with the rate rounded (``availability_wait``)."""
+    return _first_deciding(rate, tier, 0)
 
 
-def _first_deciding(rate: float, tier: str, requests: float) -> int | None:
-    """``requests_needed``, looking from ``requests`` on."""
-    while requests < _NEEDED_LIMIT:
-        if _decides(round(rate * requests), requests, tier):
-            return int(requests)
-        requests = math.floor(requests * _NEEDED_STEP) + 1
+def requests_needed_after(rate: float, tier: str, requests: float) -> int | None:
+    """``requests_needed``, counting only past ``requests``: what a sample at that rate that doesn't decide yet,
+    its failures rounded otherwise than the grid's, needs."""
+    index = bisect_right(_NEEDED_GRID, requests)
+    return _first_deciding(rate, tier, index) if index < len(_NEEDED_GRID) else None
+
+
+@lru_cache(maxsize=4096)
+def _first_deciding(rate: float, tier: str, index: int) -> int | None:
+    """The first count on the grid from ``_NEEDED_GRID[index]`` on where a sample failing at ``rate`` decides."""
+    for requests in _NEEDED_GRID[index:]:
+        if _decides(round(rate * requests), float(requests), tier):
+            return requests
     return None
 
 
-def _about(count: float) -> str:
+def never_decides(rate: float, tier: str) -> str:
+    """Why no count decides a target at ``rate`` (``requests_needed`` None), from the 95% bounds at the most
+    requests it looks at: "lowest" when even they can't support MIN_AVAILABILITY_TARGET, the lowest
+    availability target the agent proposes (failing close to 10%); "floor" when the bounds stay on both sides of
+    the tier's lowest typical target (failing about 0.5%, standard tier)."""
+    requests = float(_NEEDED_GRID[-1])
+    supported = 1.0 - error_rate_upper_bound(round(rate * requests), requests)
+    return "lowest" if supported < MIN_AVAILABILITY_TARGET else "floor"
+
+
+def _about(count: float, above: float = 0.0) -> str:
     """A count said roughly: to the hundred under 10,000 (905 reads "900"), else to 2 significant figures
-    (14,638 reads "15,000")."""
-    rounded = round(count, -2) if count < 10_000 else float(f"{count:.2g}")
+    (14,638 reads "15,000"); rounded up instead where rounding would say no more than ``above``, the requests
+    so far (1,020 needed with 1,000 in reads "1,100", not "1,000")."""
+    unit = 100.0 if count < 10_000 else 10.0 ** (math.floor(math.log10(count)) - 1)
+    rounded = round(count / unit) * unit
+    if rounded <= above:
+        rounded = math.floor(above / unit) * unit + unit
     return f"{max(rounded, 100):,.0f}"
+
+
+def _count_words(count: float) -> str:
+    """A count of requests or failures as the SLI holds it: whole, or to a tenth where sampled spans weigh it
+    (a span kept 1 in 10 counts as 10), so a fraction of a failure reads as one: "0.4", never "0" beside a
+    failure rate over 0%."""
+    return f"{count:,.0f}" if abs(count - round(count)) < 0.05 else f"{count:,.1f}"
 
 
 def _rate_words(rate: float) -> str:
@@ -383,7 +423,8 @@ def availability_wait(entry: Mapping[str, object]) -> dict[str, object] | None:
     sample (a baseline), nothing is counted, or the sample decides.
 
     Whatever the count, the operation's baseline error rate comes after BASELINE_MIN_HOURS hours with
-    requests, and with it a proposal: the words say that too."""
+    requests, and with it a proposal: the words say that too. CPU-bound the first time for a rate
+    (``requests_needed``): call it off the event loop."""
     sample = availability_sample(entry)
     if sample is None or sample_decides(entry):
         return None
@@ -392,29 +433,36 @@ def availability_wait(entry: Mapping[str, object]) -> dict[str, object] | None:
     floor = format_objective(tier_floor(tier))
     rate = failed / requests
     # To 0.001 points: a cached answer a fraction of a request's rate away is the same answer
-    needed = requests_needed(round(rate, 5), tier)
+    rounded = round(rate, 5)
+    needed = requests_needed(rounded, tier)
     if needed is not None and needed <= requests:
         # At that rate a smaller sample would decide, but this one, its failures rounded otherwise, doesn't
-        needed = _first_deciding(round(rate, 5), tier, math.floor(requests * _NEEDED_STEP) + 1)
+        needed = requests_needed_after(rounded, tier, requests)
     day = f"{BASELINE_MIN_HOURS} hours with requests"
-    so_far = f"{_rate_words(rate)} of its requests fail so far ({failed:,.0f} of {requests:,.0f})"
-    if needed is None:
+    so_far = f"{_rate_words(rate)} of its requests fail so far ({_count_words(failed)} of {_count_words(requests)})"
+    if needed is None and never_decides(rounded, tier) == "lowest":
+        lowest = format_objective(MIN_AVAILABILITY_TARGET)
+        detail = (
+            f"{so_far}, too many for its requests to support even {lowest}, the lowest availability target the "
+            f"agent proposes. The agent looks again once it has {day} to take a normal error rate from."
+        )
+    elif needed is None:
         detail = (
             f"{so_far}, too close to {floor} to tell which side it's on. "
             f"The agent proposes once it has {day} to take a normal error rate from."
         )
     elif failed <= 0:
         detail = (
-            f"None of its {requests:,.0f} requests has failed so far. "
-            f"The agent proposes once about {_about(needed)} have come in, or once it has {day}."
+            f"None of its {_count_words(requests)} requests has failed so far. "
+            f"The agent proposes once about {_about(needed, requests)} have come in, or once it has {day}."
         )
     elif 1.0 - rate < tier_floor(tier):
         detail = (
             f"{so_far}. That's under {floor}, so the agent sets a target it can keep only once it has "
-            f"about {_about(needed)} requests at that rate, or {day} if that comes first."
+            f"about {_about(needed, requests)} requests at that rate, or {day} if that comes first."
         )
     else:
-        detail = f"{so_far}. The agent proposes once about {_about(needed)} have come in, or once it has {day}."
+        detail = f"{so_far}. The agent proposes once about {_about(needed, requests)} have come in, or once it has {day}."
     return {
         "requests_so_far": round(requests, 2),
         "failed_so_far": round(failed, 2),
