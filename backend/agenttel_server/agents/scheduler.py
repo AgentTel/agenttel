@@ -104,8 +104,9 @@ class AgentScheduler:
             tenant_ids = await self._get_tenant_ids()
             await self._reload_settings()
 
-            # Start agents that haven't started yet and restart any in ERROR.
-            # Stopping an agent is a tenant setting, not the agent's status.
+            # Start agents that haven't started yet. Stopping an agent is a tenant setting, not the
+            # agent's status, and one whose cycles keep failing for a tenant is paused for that tenant
+            # by its breaker (agents/breaker.py), not restarted here.
             for agent_info in agent_registry.list_all():
                 agent = agent_registry.get(agent_info.id)
                 if agent is not None and agent.status != AgentStatus.RUNNING:

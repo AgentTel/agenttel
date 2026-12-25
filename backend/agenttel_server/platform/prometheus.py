@@ -10,7 +10,8 @@
 
     ingest ...... requests by route and code, request duration, spans by outcome, shed
                   requests, in-flight, store write latency, ingest-key lookups
-    worker ...... derive and aggregate pass duration and last success (lag = now − that)
+    worker ...... derive and aggregate pass duration and last success (lag = now − that); per
+                  agent, its last cycle that worked, most failures in a row and tenants paused
     any role .... telemetry store errors (unavailable, over a limit)
 """
 
@@ -72,6 +73,20 @@ PASS_SECONDS = Histogram(
 PASS_LAST_SUCCESS = Gauge(
     "agenttel_background_pass_last_success_timestamp_seconds",
     "When each worker background pass last ran to the end (Unix time)", ["name"], multiprocess_mode="max",
+)
+
+# Per agent, across tenants (agents/breaker.py)
+AGENT_LAST_SUCCESS = Gauge(
+    "agenttel_agent_last_success_timestamp_seconds",
+    "When a cycle of each agent last worked, for any tenant (Unix time)", ["agent"], multiprocess_mode="max",
+)
+AGENT_CONSECUTIVE_FAILURES = Gauge(
+    "agenttel_agent_consecutive_failures",
+    "Each agent's most failed cycles in a row, over its tenants", ["agent"], multiprocess_mode="max",
+)
+AGENT_TENANTS_PAUSED = Gauge(
+    "agenttel_agent_tenants_paused",
+    "Tenants each agent is paused for by its cycle breaker (0 = running for all)", ["agent"], multiprocess_mode="max",
 )
 
 

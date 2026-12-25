@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, ClassVar
 
+from agenttel_server.agents.breaker import CycleBreaker, parse_backoff, tell_paused, tell_recovered
 from agenttel_server.models.agent import (
     RECORDED_ONLY_STATUS,
     AgentAction,
@@ -21,7 +22,6 @@ from agenttel_server.models.agent import (
     AgentLogEntry,
     AgentPolicy,
     AgentStatus,
-    RateLimit,
 )
 from agenttel_server.platform.context import in_dry_run
 from agenttel_server.platform.llm.base import reset_agent_records_only, set_agent_records_only
@@ -133,15 +133,11 @@ class BaseAgent(ABC):
         self._max_actions_per_tenant: int = 50
         # Number of actions exposed via ``/api/agents``.
         self._max_recent_actions_in_response: int = 20
-        # Circuit-breaker: agent transitions to ERROR after this many
-        # consecutive cycle failures.  Not tenant-partitioned by design —
-        # assumes failures here reflect shared infra, not per-tenant data.
-        # For per-tenant failure visibility, use metrics on (agent, tenant).
-        self._max_consecutive_failures: int = 5
-        self._consecutive_failures: int = 0
+        # The cycle breaker, per tenant (agents/breaker.py): after AGENT_BREAKER_FAILURES failed cycles in
+        # a row the agent pauses for that tenant, for a wait that grows, and a person is told once.
+        self._breaker: CycleBreaker | None = None
 
-        # Shared patterns: rate limiting, log buffer
-        self._rate_limiter: dict[str, RateLimit] = {}
+        # Shared patterns: the log buffer. Rate limits are the policy engine's (platform/policy.py)
         # One agent runs every tenant's cycles: a log line is its tenant's alone.
         self._log_buffer_by_tenant: dict[str, list[AgentLogEntry]] = {}
         self._max_log_buffer: int = 500
@@ -160,6 +156,20 @@ class BaseAgent(ABC):
 
             self.runtime = create_default_runtime()
 
+    @property
+    def breaker(self) -> CycleBreaker:
+        """This agent's cycle breaker, made on first use from the settings."""
+        breaker = getattr(self, "_breaker", None)
+        if breaker is None:
+            from agenttel_server.config import settings
+
+            breaker = self._breaker = CycleBreaker(
+                self.id,
+                threshold=settings.agent_breaker_failures,
+                backoff=parse_backoff(settings.agent_breaker_backoff_minutes),
+            )
+        return breaker
+
     def _emit_log(
         self, level: str, message: str, action_type: str | None = None, duration_ms: float | None = None,
     ) -> None:
@@ -177,19 +187,6 @@ class BaseAgent(ABC):
 
         log_fn = getattr(logger, level if level != "warn" else "warning", logger.info)
         log_fn("Agent %s: %s", self.id, message)
-
-    def _is_rate_limited(self, action_type: str) -> bool:
-        """Check if an action type is rate-limited. Prunes old timestamps."""
-        rl = self._rate_limiter.get(action_type)
-        if rl is None:
-            return False
-        now = datetime.now(timezone.utc)
-        cutoff = now.timestamp() - rl.window_seconds
-        rl.timestamps = [t for t in rl.timestamps if t.timestamp() > cutoff]
-        if len(rl.timestamps) >= rl.max_count:
-            return True
-        rl.timestamps.append(now)
-        return False
 
     def get_logs(
         self, since: str | None = None, limit: int = 100,
@@ -447,8 +444,7 @@ class BaseAgent(ABC):
             description=self.description,
             # Stopped or disabled for this tenant shows as stopped, even while
             # the agent runs for other tenants.
-            status=self.status if self.status != AgentStatus.RUNNING or self.runs_for_tenant
-            else AgentStatus.STOPPED,
+            status=self._tenant_status(),
             config=self.config,
             last_run=self.last_run,
             last_heartbeat=self.last_run,
@@ -456,6 +452,20 @@ class BaseAgent(ABC):
             execution_summary=execution_summary,
             recent_actions=actions[-self._max_recent_actions_in_response:],
         )
+
+    def _tenant_status(self) -> AgentStatus:
+        """The status the current tenant sees: stopped or disabled for it shows as stopped, even while the agent
+        runs for other tenants; paused by its breaker for it (or due its one cycle to try again) shows as error."""
+        if self.status == AgentStatus.RUNNING and not self.runs_for_tenant:
+            return AgentStatus.STOPPED
+        if self.status == AgentStatus.RUNNING and self.breaker.is_tripped(self._get_tenant_id()):
+            return AgentStatus.ERROR
+        return self.status
+
+    @property
+    def consecutive_failures(self) -> int:
+        """The current tenant's failed cycles in a row."""
+        return self.breaker.health(self._get_tenant_id()).consecutive_failures
 
     def _get_tenant_id(self) -> str:
         """Return the tenant_id this agent should operate under: the one in context, always.
@@ -474,9 +484,8 @@ class BaseAgent(ABC):
         Sets tenant context before running so that all storage calls
         within the cycle are scoped to the correct tenant.
 
-        Transient errors (DB locks, timeouts) are logged but do NOT
-        change the agent status — the next scheduler tick will retry.
-        Only repeated consecutive failures transition to ERROR.
+        A failed cycle is logged and the next tick tries again, until the tenant's breaker opens
+        (agents/breaker.py): then nothing runs for it until its wait is over.
         """
         if self.status != AgentStatus.RUNNING:
             return []
@@ -484,7 +493,10 @@ class BaseAgent(ABC):
         # Ensure tenant context is set for background agent loops
         from agenttel_server.platform.context import set_tenant_id
 
-        set_tenant_id(self._get_tenant_id())
+        tenant_id = self._get_tenant_id()
+        set_tenant_id(tenant_id)
+        if self.breaker.is_paused(tenant_id):
+            return []
 
         # Read this tenant's memory if this process hasn't yet (e.g. a new tenant).
         memory = getattr(self, "memory", None)
@@ -512,7 +524,7 @@ class BaseAgent(ABC):
                 # Exception paths still leave last_run stale (the "agent broken"
                 # signal).
                 self.last_run = datetime.now(timezone.utc)
-                self._consecutive_failures = 0
+                await self._cycle_worked(tenant_id)
                 self._emit_log("info", "No observations, cycle complete", action_type="complete")
                 return []
 
@@ -549,7 +561,7 @@ class BaseAgent(ABC):
             executed = await self.act_on_decided(actions)
 
             self.last_run = datetime.now(timezone.utc)
-            self._consecutive_failures = 0
+            await self._cycle_worked(tenant_id)
             await self.learn(executed)
 
             duration_ms = (_time.monotonic() - cycle_start) * 1000
@@ -562,33 +574,32 @@ class BaseAgent(ABC):
             return executed
 
         except Exception:
-            self._consecutive_failures = getattr(self, "_consecutive_failures", 0) + 1
-            logger.warning(
-                "Agent %s cycle failed (attempt %d)",
-                self.id, self._consecutive_failures, exc_info=True,
-            )
-            self._emit_log("error", f"Cycle failed (attempt {self._consecutive_failures})")
-            if self._consecutive_failures >= self._max_consecutive_failures:
-                logger.error(
-                    "Agent %s: %d consecutive failures, transitioning to ERROR",
-                    self.id, self._consecutive_failures,
+            trip = self.breaker.failed(tenant_id)
+            failures = self.breaker.health(tenant_id).consecutive_failures
+            logger.warning("Agent %s cycle failed (attempt %d)", self.id, failures, exc_info=True)
+            self._emit_log("error", f"Cycle failed (attempt {failures})")
+            if trip is not None:
+                self._emit_log(
+                    "error", f"Paused after {failures} failed cycles in a row, until {trip.paused_until.isoformat()}",
                 )
-                self.status = AgentStatus.ERROR
+                if trip.first:
+                    await tell_paused(self.name, self.id, trip)
             return []
         finally:
             reset_agent_records_only(records_only_token)
 
+    async def _cycle_worked(self, tenant_id: str) -> None:
+        """A cycle worked: the tenant's breaker closes, and a person told it was paused hears it works again."""
+        if self.breaker.succeeded(tenant_id):
+            self._emit_log("info", "Working again after a pause", action_type="complete")
+            await tell_recovered(self.name, self.id)
+
     async def act_on_decided(self, actions: list[AgentAction]) -> list[AgentAction]:
-        """Do with what decide() returned what a cycle does: rate limits, dry run, record-only,
-        act(). Returns what happened: an action only recorded isn't in it."""
+        """Do with what decide() returned what a cycle does: dry run, record-only, act() (whose gate applies
+        the policy and its rate limits). Returns what happened: an action only recorded isn't in it."""
         executed: list[AgentAction] = []
         for action in actions:
             recording_only = records_only(action.action_type, self.config.policy, self.id)
-
-            # Rate limiting check (an action only recorded uses none)
-            if not recording_only and self._is_rate_limited(action.action_type):
-                self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
-                continue
 
             # Dry-run mode
             if in_dry_run():
@@ -676,7 +687,7 @@ class BaseAgent(ABC):
         actions away would hold back the next real one, and lose its record under
         record-only. An agent that isn't running for this tenant doesn't react.
         """
-        if self.status != AgentStatus.RUNNING or not self.runs_for_tenant:
+        if self.status != AgentStatus.RUNNING or not self.runs_for_tenant or self.breaker.is_paused(self._get_tenant_id()):
             return []
         memory = getattr(self, "memory", None)
         if memory is not None and hasattr(memory, "ensure_loaded"):
@@ -921,7 +932,6 @@ class BaseAgent(ABC):
 
     def start(self) -> None:
         self.status = AgentStatus.RUNNING
-        self._consecutive_failures = 0
 
         # Register tools and route coordinator messages through them
         from agenttel_server.config import settings

@@ -141,12 +141,13 @@ class TestAgentLifecycle:
         result = await agent.run_cycle()
         assert agent.observe_called == 1
 
-    def test_start_resets_consecutive_failures(self):
-        """start() resets the consecutive failure counter."""
+    def test_start_leaves_a_tenants_failures_as_they_are(self):
+        """start() doesn't clear the breaker: restarting an agent isn't a cycle that worked (agents/breaker.py)."""
         agent = _StubAgent()
-        agent._consecutive_failures = 3
+        for _ in range(3):
+            agent.breaker.failed(get_tenant_id())
         agent.start()
-        assert agent._consecutive_failures == 0
+        assert agent.consecutive_failures == 3
 
 
 # ===========================================================================
@@ -678,32 +679,34 @@ class TestApplicationLifecycle:
 class TestAgentErrorHandling:
     """Tests for agent error state transitions during lifecycle."""
 
-    async def test_consecutive_failures_transition_to_error(self):
-        """Hitting ``_max_consecutive_failures`` transitions the agent to ERROR.
+    async def test_consecutive_failures_pause_the_agent_for_the_tenant(self):
+        """Hitting the breaker's threshold pauses the agent for this tenant: its page reads error, and
+        the agent itself stays running for the others, so nothing restarts it (tests/test_agent_breaker.py).
 
         Shrinks the threshold so the test exercises the *mechanism* rather
-        than pinning the production default — bumping the default
-        shouldn't trip this test.
+        than pinning the production default.
         """
+        from agenttel_server.agents.breaker import CycleBreaker
 
         class _FailingAgent(_StubAgent):
             async def observe(self) -> dict[str, object]:
                 raise RuntimeError("Simulated observe failure")
 
         agent = _FailingAgent()
-        agent._max_consecutive_failures = 3  # shrink for test speed
+        agent._breaker = CycleBreaker(agent.id, threshold=3)
         agent.start()
         assert agent.status == AgentStatus.RUNNING
 
-        for i in range(agent._max_consecutive_failures - 1):
+        for i in range(2):
             await agent.run_cycle()
-            assert agent.status == AgentStatus.RUNNING
-            assert agent._consecutive_failures == i + 1
+            assert agent.info.status == AgentStatus.RUNNING
+            assert agent.consecutive_failures == i + 1
 
-        # Crossing the threshold triggers ERROR
+        # Crossing the threshold pauses it for this tenant
         await agent.run_cycle()
-        assert agent.status == AgentStatus.ERROR
-        assert agent._consecutive_failures == agent._max_consecutive_failures
+        assert agent.info.status == AgentStatus.ERROR
+        assert agent.status == AgentStatus.RUNNING
+        assert agent.consecutive_failures == 3
 
     async def test_successful_cycle_resets_failure_count(self):
         """A successful run_cycle resets the consecutive failure counter."""
@@ -723,11 +726,11 @@ class TestAgentErrorHandling:
         # 3 failures
         for _ in range(3):
             await agent.run_cycle()
-        assert agent._consecutive_failures == 3
+        assert agent.consecutive_failures == 3
 
         # Successful cycle
         await agent.run_cycle()
-        assert agent._consecutive_failures == 0
+        assert agent.consecutive_failures == 0
         assert agent.status == AgentStatus.RUNNING
 
     async def test_run_cycle_records_last_run(self):
