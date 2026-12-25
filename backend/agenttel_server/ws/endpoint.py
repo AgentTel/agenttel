@@ -76,15 +76,18 @@ class _SocketLogin(NamedTuple):
     tenant_id: str
     user_id: str | None = None
     login_expires_at: float | None = None
+    token_version: int = 0
 
 
 async def _login_is_good(login: _SocketLogin) -> bool:
-    """The login hasn't ended, and its user is active and still in its tenant, which isn't suspended. Raises
-    when the store can't answer."""
+    """The login hasn't ended, and its user is active, still in its tenant, which isn't suspended, and hasn't
+    changed their password since. Raises when the store can't answer."""
     if login.login_expires_at is None or _now() >= login.login_expires_at:
         return False
     user = await auth_storage.get_user_by_id(login.user_id)
     if user is None or not user.is_active or user.tenant_id != login.tenant_id:
+        return False
+    if user.token_version != login.token_version:
         return False
     return not await tenant_status.is_suspended(login.tenant_id)
 
@@ -128,7 +131,7 @@ async def _redeemed(ticket: str) -> _SocketLogin | None:
         held = await ws_tickets.redeem_ticket(ticket)
         if held is None:
             return None
-        login = _SocketLogin(held.tenant_id, held.user_id, held.login_expires_at)
+        login = _SocketLogin(held.tenant_id, held.user_id, held.login_expires_at, held.token_version)
         return login if await _login_is_good(login) else None
     except Exception:
         logger.warning("Couldn't redeem a WebSocket ticket", exc_info=True)

@@ -318,6 +318,8 @@ async def database_from_before(monkeypatch):
                     key, username, email, JWTManager.hash_password(f"{key}-password"),
                 )
             await conn.execute(USERS_EMAIL_INDEX)
+            # Startup adds this column to such a table too, so its rows read as today's do
+            await conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0")
             indexes = {r["indexname"] for r in await conn.fetch("SELECT indexname FROM pg_indexes WHERE schemaname = $1", schema)}
             before = AuthStorage(_TransactionWrapper(conn))
             monkeypatch.setattr(auth_api, "auth_storage", before)

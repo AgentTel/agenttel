@@ -531,7 +531,8 @@ export const api = {
   deactivateTeammate: (userId: string) =>
     request<{ deactivated: boolean }>(`/team/users/${userId}/deactivate`, { method: 'POST' }),
   changePassword: (currentPassword: string, newPassword: string) =>
-    request<{ changed: boolean }>('/auth/password', {
+    // The sign-in this came from ended with the old password: access_token is the one to keep (none with sign-in off)
+    request<{ changed: boolean; access_token?: string; expires_in?: number }>('/auth/password', {
       method: 'POST',
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     }),

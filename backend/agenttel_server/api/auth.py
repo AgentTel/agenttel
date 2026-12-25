@@ -247,7 +247,7 @@ async def login(form: LoginRequest, request: Request):
     await refuse_a_suspended_tenant(user.tenant_id)
 
     jwt_mgr = _get_jwt_manager()
-    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id)
+    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id, user.token_version)
     return TokenResponse(
         access_token=token,
         expires_in=settings.jwt_expire_minutes * 60,
@@ -337,7 +337,7 @@ async def signup(form: SignupRequest, request: Request):
 
     # Issue JWT
     jwt_mgr = _get_jwt_manager()
-    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id)
+    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id, user.token_version)
     return TokenResponse(
         access_token=token,
         expires_in=settings.jwt_expire_minutes * 60,
@@ -437,12 +437,23 @@ async def change_password(
     body: PasswordChange,
     current_user: UserResponse = Depends(get_current_user),
 ) -> dict:
-    """Change the signed-in user's password; the current one is required."""
+    """Change the signed-in user's password; the current one is required.
+
+    Every sign-in made before ends, this one included (AuthStorage.set_password), so the answer carries a
+    new login token for the caller to go on with. The user's API keys keep working.
+    """
     found = await auth_storage.get_user_by_username(current_user.username)
     if found is None or not await JWTManager.verify_password_in_thread(body.current_password, found[1]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is wrong")
     await auth_storage.set_password(current_user.id, body.new_password)
-    return {"data": {"changed": True}, "error": None}
+    data: dict[str, object] = {"changed": True}
+    user = await auth_storage.get_user_by_id(current_user.id)
+    if settings.auth_enabled and user is not None:
+        data["access_token"] = _get_jwt_manager().create_access_token(
+            user.id, user.username, user.role.value, user.tenant_id, user.token_version,
+        )
+        data["expires_in"] = settings.jwt_expire_minutes * 60
+    return {"data": data, "error": None}
 
 
 # ------------------------------------------------------------------
@@ -476,7 +487,9 @@ async def create_ws_ticket(
         except (JWTError, KeyError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
     try:
-        ticket = await ws_tickets.issue_ticket(current_user.id, current_user.tenant_id, login_expires_at)
+        ticket = await ws_tickets.issue_ticket(
+            current_user.id, current_user.tenant_id, login_expires_at, current_user.token_version,
+        )
     except ws_tickets.TicketStoreUnavailableError as exc:
         logger.warning("Couldn't issue a WebSocket ticket", exc_info=True)
         raise HTTPException(

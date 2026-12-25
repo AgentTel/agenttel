@@ -166,6 +166,11 @@ async def get_current_user(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="User account is deactivated",
                 )
+            if payload.get("ver", 0) != user.token_version:  # signed before a password change or reset
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="This sign-in ended when the password changed: sign in again",
+                )
             await refuse_a_suspended_tenant(user.tenant_id)
             set_tenant_id(user.tenant_id)
             return user

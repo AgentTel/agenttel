@@ -168,6 +168,11 @@ generates new passwords.
 - Anyone signed in can change their own password (the key icon next to
   **Sign out**). With shell access to the host,
   `docker compose exec backend agenttel reset-password <username>` sets a new one.
+  Either way, every sign-in made with the old password ends: its login tokens
+  and live sockets are refused. The tab that changed it carries on with a new
+  token. The user's API keys keep working, as they don't depend on the
+  password: delete them (`DELETE /api/auth/api-keys/{id}`), or deactivate the
+  user, to cut those off too.
 - Roles: **viewer** reads, **operator** also approves agent actions, **admin**
   also manages the team and settings. An API key can't have a higher role than
   its owner, and is capped by the owner's current role, so demoting a user also

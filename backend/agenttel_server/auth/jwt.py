@@ -35,9 +35,10 @@ class JWTManager:
         self._expire_minutes = access_token_expire_minutes
 
     def create_access_token(
-        self, user_id: str, username: str, role: str, tenant_id: str = "default",
+        self, user_id: str, username: str, role: str, tenant_id: str = "default", token_version: int = 0,
     ) -> str:
-        """Create a JWT access token."""
+        """Create a JWT access token. ``ver`` is the user's token version (users.token_version): a token
+        with another is refused, so raising it ends every sign-in made before."""
         now = datetime.now(timezone.utc)
         expire = now + timedelta(minutes=self._expire_minutes)
         payload = {
@@ -45,6 +46,7 @@ class JWTManager:
             "username": username,
             "role": role,
             "tid": tenant_id,
+            "ver": token_version,
             "exp": expire,
             "iat": now,
         }

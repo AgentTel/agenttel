@@ -321,9 +321,9 @@ newer code with `git checkout -` and run `docker compose --profile demo up -d --
 - **A sign-in lasts 60 minutes; set `JWT_EXPIRE_MINUTES` to change it.**
 - **Sign-in is basic.** There's no SSO or MFA. After 10 failed sign-ins for one account, or 30 from
   one client, sign-in is refused for 15 minutes. A login token stays
-  valid for its 60 minutes even after signing out or a password change. API keys work until
-  deleted, and ingest keys until revoked. Deactivating a user cuts off their sign-ins and API keys
-  at once.
+  valid for its 60 minutes even after signing out. Changing or resetting a password ends every
+  sign-in made before it; API keys keep working until deleted, and ingest keys until revoked.
+  Deactivating a user cuts off their sign-ins and API keys at once.
 - **Point uptime checks at `/health`, and load balancers at `/health/ready`.** `/health` answers 503
   when PostgreSQL, or Redis when it's configured, doesn't answer. `/health/ready` answers 503 only
   when PostgreSQL is down, as requests are still served while Redis is. Neither checks ClickHouse.

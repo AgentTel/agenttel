@@ -2,7 +2,8 @@
 
     docker compose exec backend agenttel reset-password admin
 
-    reset-password <username>   give the user a new generated password, printed once
+    reset-password <username>   give the user a new generated password, printed once; their sign-ins
+                                made before end, and their API keys keep working
 
 They talk to the database directly, so they work when nobody can sign in.
 Needing a shell on the host is the bar for using them.
@@ -38,6 +39,7 @@ async def reset_password(username: str) -> int:
 
     rule = "=" * 64
     print(f"{rule}\nNew password for {username}: {password}\nThis is shown once.")
+    print("Sign-ins made before now have ended. API keys keep working: delete them (DELETE /api/auth/api-keys/{id}) or deactivate the user.")
     if not user.is_active:
         print(f"Note: {username} is deactivated, so they still can't sign in.")
     print(rule)

@@ -54,6 +54,9 @@ class UserResponse(BaseModel):
     tenant_id: str = "default"
     created_at: str
     is_active: bool = True
+    # users.token_version: every login token carries it as "ver", and one with another is refused. A
+    # password change or reset raises it. Never in an answer.
+    token_version: int = Field(0, exclude=True)
 
 
 class TokenResponse(BaseModel):

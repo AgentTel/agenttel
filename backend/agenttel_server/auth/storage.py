@@ -75,6 +75,14 @@ def _get_tenant_id(row: object) -> str:
         return "default"
 
 
+def _token_version(row: Any) -> int:
+    """users.token_version, 0 for a row read before the column was there."""
+    try:
+        return int(row["token_version"] or 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
+
+
 def _user_from_row(row: Any) -> UserResponse:
     return UserResponse(
         id=row["id"],
@@ -84,6 +92,7 @@ def _user_from_row(row: Any) -> UserResponse:
         tenant_id=_get_tenant_id(row),
         created_at=row["created_at"],
         is_active=bool(row["is_active"]),
+        token_version=_token_version(row),
     )
 
 
@@ -287,10 +296,11 @@ class AuthStorage:
         return cursor.rowcount > 0
 
     async def set_password(self, user_id: str, password: str) -> bool:
-        """Replace a user's password. True if the user exists."""
+        """Replace a user's password and end every sign-in made before: their token version goes up, so
+        the login tokens signed with the old one are refused. API keys stay. True if the user exists."""
         password_hash = await JWTManager.hash_password_in_thread(password)
         cursor = await self.db.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
             (password_hash, user_id),
         )
         await self.db.commit()
@@ -360,6 +370,7 @@ class AuthStorage:
                 tenant_id=_get_tenant_id(row),
                 created_at=row["created_at"],
                 is_active=bool(row["is_active"]),
+                token_version=_token_version(row),
             )
 
     async def list_api_keys(self, user_id: str) -> list[APIKeyResponse]:

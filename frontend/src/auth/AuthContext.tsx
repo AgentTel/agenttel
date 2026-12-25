@@ -30,6 +30,8 @@ export interface AuthContextValue {
   login: (username: string, password: string) => Promise<void>
   signup: (name: string, email: string, password: string, team: string) => Promise<void>
   logout: () => void
+  /** Keep signing in with this token: changing the password ends every sign-in made before, this one included. */
+  replaceToken: (accessToken: string) => void
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null)
@@ -189,6 +191,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(accessToken)
   }, [])
 
+  const replaceToken = useCallback((accessToken: string) => {
+    localStorage.setItem(TOKEN_KEY, accessToken)
+    setToken(accessToken)
+  }, [])
+
   const logout = useCallback(() => {
     // Decisions still inside their Undo window go now, while the token still works:
     // their first requests start before it's cleared
@@ -212,7 +219,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     signup,
     logout,
-  }), [user, token, isAuthenticated, authEnabled, signupEnabled, readOnlyDemo, quickstartUrl, firstRun, login, signup, logout])
+    replaceToken,
+  }), [user, token, isAuthenticated, authEnabled, signupEnabled, readOnlyDemo, quickstartUrl, firstRun, login, signup, logout, replaceToken])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
