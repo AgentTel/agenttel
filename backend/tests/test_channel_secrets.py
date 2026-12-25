@@ -942,6 +942,18 @@ async def test_a_delivered_test_names_the_slack_channel(client):
     _no_secret(resp)
 
 
+async def test_a_test_with_a_blank_channel_name_names_the_channel_beside_it(client):
+    """A ``channel_name`` of only spaces names nothing: the test goes to, and names, the ``channel`` beside it."""
+    body = _slack_body(channel_name="   ", channel="#ops")
+    channel_id = (await client.post("/api/notifications/channels", json=body)).json()["data"]["id"]
+    http = _answering(200, "ok")
+
+    resp = await _test(client, channel_id, http)
+
+    assert resp.json()["data"] == {"delivered": True, "message": "Delivered to #ops", "channel_id": channel_id}
+    assert http.post.call_args.kwargs["json"]["channel"] == "#ops"
+
+
 async def test_a_gone_slack_webhook_is_said_plainly(client):
     channel_id = (await client.post("/api/notifications/channels", json=_slack_body())).json()["data"]["id"]
     http = _answering(404, "no_service")

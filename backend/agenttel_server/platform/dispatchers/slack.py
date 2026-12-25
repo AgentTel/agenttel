@@ -7,7 +7,7 @@ import logging
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.channel_secrets import readable_config, trimmed
+from agenttel_server.platform.channel_secrets import readable_config, slack_channel_key, trimmed
 from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     check_url,
@@ -42,6 +42,16 @@ def _message(subject: str, body: str) -> str:
     """
     title = _as_text(one_line(subject))
     return f"{title if '*' in title else f'*{title}*'}\n{_as_text(body)}"
+
+
+def _named_channel(channel: NotificationChannel) -> str:
+    """The Slack channel this channel's own config names (``channel_name``, else ``channel``), or "" for the webhook's own.
+
+    Never the caller's recipient: that is who a message is for in AgentTel ("approvers", "ops-team"), not a Slack
+    channel, and a webhook that honours ``channel`` would post it somewhere else or refuse it.
+    """
+    key = slack_channel_key(channel.config)
+    return trimmed(channel.config[key]) if key else ""
 
 
 class SlackDispatcher(BaseDispatcher):
@@ -87,8 +97,9 @@ class SlackDispatcher(BaseDispatcher):
         webhook_url = trimmed(readable_config(channel.config, "slack")["webhook_url"])
 
         payload: dict = {"text": _message(subject, body)}
-        if recipient:  # else the webhook's own channel
-            payload["channel"] = recipient
+        named = _named_channel(channel)
+        if named:  # else the webhook's own channel
+            payload["channel"] = named
 
         try:
             async with delivery_client(status_only=True) as client:
