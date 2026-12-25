@@ -56,9 +56,15 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **Schema:** a Postgres change is an Alembic revision in `backend/alembic/versions/` plus the same change to
   `_PG_SCHEMA` in `platform/storage/postgres.py` (startup applies it), with `platform/storage/schema.py`
   kept matching. A ClickHouse change is a new numbered file in `platform/telemetry_store/clickhouse/migrations/`.
-- **Actions:** every action an agent decides goes through the policy engine (`platform/policy.py`) before it
-  runs, in the agent's `act()` or the action gate (`platform/actions.py`), and what it does is written to the
-  audit log (`platform/audit.py`). An action that needs a person waits in `platform/approval.py`.
+- **Actions:** every action an agent decides goes through one gate: `act()` calls `gate_action`
+  (`platform/actions.py`), which checks the policy (`platform/policy.py`), waits for a person where it says so
+  (`platform/approval.py`), runs the action and writes its one audit row (`platform/audit.py`); a tool call goes
+  through `execute_or_propose` there. A type on no policy list is denied, whatever the tenant's policy: put a new
+  one on a list (`register_action_policy` for a plugin). `tests/test_action_gate_guard.py` fails an `act()` that
+  doesn't use the gate.
+- **Breaker:** an agent whose cycles fail `AGENT_BREAKER_FAILURES` times in a row for a tenant pauses for that
+  tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
+  (`agents/breaker.py`). Don't restart an agent to clear it.
 - **Heuristics first:** each agent works its answer out in code and asks the LLM only where that adds
   something (see each agent's `reason()`). With no key, or a failed call, the code's answer stands.
 - **LLM output:** prompts live beside their agent, in `agents/<name>/prompts.py`. The built-in agents check
