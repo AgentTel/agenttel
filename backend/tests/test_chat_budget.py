@@ -1,0 +1,151 @@
+"""Chat spends the install's LLM key only within each tenant's token budget, and only for an operator or admin.
+
+Chat called the model for anyone signed in, viewer included, with no token budget: the background agents'
+budgets (LLM_BUDGET_PER_AGENT_HOURLY and _DAILY) never applied to it. Each tenant's chat now has those budgets
+of its own, and a viewer's question is answered by the built-in rules, as other model calls a person starts
+(an agent's dry run) need the operator role.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+from httpx import AsyncClient
+
+from agenttel_server.api import chat as chat_module
+from agenttel_server.auth.jwt import JWTManager
+from agenttel_server.auth.models import Role, UserCreate
+from agenttel_server.auth.storage import auth_storage
+from agenttel_server.config import settings
+from agenttel_server.data.storage import storage
+from agenttel_server.platform.llm import usage_tracker
+from agenttel_server.platform.llm.base import LLMNotConfiguredError
+
+QUESTION = "Why did checkout get slower this morning?"
+
+
+class Model:
+    """A model that answers every call, each costing ``tokens``."""
+
+    def __init__(self, tokens: int = 400) -> None:
+        self.calls = 0
+        self.tokens = tokens
+
+    async def complete(self, **_: object):
+        self.calls += 1
+        half = self.tokens // 2
+        return type("Reply", (), {"content": "Written answer.", "usage": {"input_tokens": half, "output_tokens": half}})()
+
+
+@pytest.fixture
+def model(monkeypatch) -> Model:
+    answering = Model()
+    monkeypatch.setattr(chat_module, "get_provider", lambda: answering)
+    return answering
+
+
+@pytest.fixture
+async def auth_on(monkeypatch):
+    monkeypatch.setattr(settings, "auth_enabled", True)
+    await auth_storage.initialize(storage.db)
+    usage_tracker.reset_chat_tokens()
+    yield
+    usage_tracker.reset_chat_tokens()
+
+
+async def _tenant() -> str:
+    tenant_id = f"cb-{uuid.uuid4().hex[:10]}"
+    await storage.save_tenant(tenant_id, tenant_id, tenant_id, datetime.now(timezone.utc).isoformat())
+    return tenant_id
+
+
+async def _signed_in(tenant: str, role: Role) -> dict[str, str]:
+    name = f"u{uuid.uuid4().hex[:10]}"
+    user = await auth_storage.create_user(UserCreate(
+        username=name, email=f"{name}@example.com", password="a-long-enough-password", role=role, tenant_id=tenant,
+    ))
+    token = JWTManager(settings.jwt_secret_key).create_access_token(user.id, name, role.value, tenant)
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _ask(client: AsyncClient, headers: dict[str, str]) -> str:
+    resp = await client.post("/api/chat", json={"message": QUESTION}, headers=headers)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]["reply"]
+
+
+# --- who the model answers -----------------------------------------------------------------------
+
+
+async def test_a_viewer_is_answered_by_the_rules(client: AsyncClient, auth_on, model):
+    reply = await _ask(client, await _signed_in(await _tenant(), Role.VIEWER))
+    assert model.calls == 0
+    assert reply.startswith(chat_module.CHAT_NEEDS_OPERATOR)
+
+
+@pytest.mark.parametrize("role", [Role.OPERATOR, Role.ADMIN])
+async def test_an_operator_or_admin_is_answered_by_the_model(client: AsyncClient, auth_on, model, role):
+    assert await _ask(client, await _signed_in(await _tenant(), role)) == "Written answer."
+    assert model.calls == 1
+
+
+async def test_with_no_key_a_viewer_gets_the_answer_everyone_gets_without_one(client: AsyncClient, auth_on, monkeypatch):
+    def no_key():
+        raise LLMNotConfiguredError()
+
+    monkeypatch.setattr(chat_module, "get_provider", no_key)
+    reply = await _ask(client, await _signed_in(await _tenant(), Role.VIEWER))
+    assert chat_module.CHAT_NEEDS_OPERATOR not in reply
+
+
+# --- the budget, per tenant ----------------------------------------------------------------------
+
+
+async def test_a_tenant_past_its_hourly_budget_gets_the_rules(client: AsyncClient, auth_on, model, monkeypatch):
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 1000)
+    monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 0)
+    tenant = await _tenant()
+    operator = await _signed_in(tenant, Role.OPERATOR)
+    replies = [await _ask(client, operator) for _ in range(4)]  # 400 tokens each: past 1000 after the third
+    assert replies[:3] == ["Written answer."] * 3
+    assert replies[3].startswith(chat_module.CHAT_BUDGET_SPENT)
+    assert model.calls == 3
+
+
+async def test_another_tenant_keeps_its_own_budget(client: AsyncClient, auth_on, model, monkeypatch):
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 400)
+    spent, other = await _tenant(), await _tenant()
+    spender = await _signed_in(spent, Role.OPERATOR)
+    await _ask(client, spender)
+    assert (await _ask(client, spender)).startswith(chat_module.CHAT_BUDGET_SPENT)
+    assert await _ask(client, await _signed_in(other, Role.OPERATOR)) == "Written answer."
+
+
+async def test_the_daily_budget_holds_too(client: AsyncClient, auth_on, model, monkeypatch):
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 0)
+    monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 400)
+    operator = await _signed_in(await _tenant(), Role.OPERATOR)
+    await _ask(client, operator)
+    assert (await _ask(client, operator)).startswith(chat_module.CHAT_BUDGET_SPENT)
+
+
+async def test_no_budget_means_no_limit(client: AsyncClient, auth_on, model, monkeypatch):
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 0)
+    monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 0)
+    operator = await _signed_in(await _tenant(), Role.OPERATOR)
+    for _ in range(5):
+        assert await _ask(client, operator) == "Written answer."
+
+
+async def test_a_model_reply_without_usage_costs_nothing_counted(client: AsyncClient, auth_on, monkeypatch):
+    class Bare:
+        async def complete(self, **_: object):
+            return type("Reply", (), {"content": "Written answer."})()
+
+    monkeypatch.setattr(chat_module, "get_provider", lambda: Bare())
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 1)
+    operator = await _signed_in(await _tenant(), Role.OPERATOR)
+    assert await _ask(client, operator) == "Written answer."
+    assert await _ask(client, operator) == "Written answer."

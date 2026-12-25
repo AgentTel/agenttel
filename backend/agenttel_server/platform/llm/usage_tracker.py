@@ -9,6 +9,8 @@ check_budget() compares those with the LLM_BUDGET_PER_AGENT_* settings before
 every background call (get_provider_for_scope): an agent past its token budget
 runs on its rules until the hour or the day is over. The counts are this
 process's, for every tenant, as the key they're spent on is the install's.
+Chat has the same budgets for each tenant (chat_budget_left), so one tenant's
+questions can't spend the key for everyone.
 """
 
 from __future__ import annotations
@@ -247,6 +249,67 @@ def check_budget(agent_id: str) -> bool:
             return False
 
     return True
+
+
+# ---------------------------------------------------------------------------
+# Chat's token budget, per tenant
+# ---------------------------------------------------------------------------
+
+# The agent id chat's calls are recorded under (llm_usage, the stats above).
+CHAT_AGENT_ID = "chat"
+
+# Each tenant's chat tokens in this process: tenant -> {hour or day key: tokens}. Only the current
+# hour's and day's are kept.
+_chat_tokens: dict[str, dict[str, int]] = {}
+
+
+def _hour_and_day(now: datetime | None = None) -> tuple[str, str]:
+    now = now or datetime.now(timezone.utc)
+    return "h" + now.strftime("%Y-%m-%d-%H"), "d" + now.strftime("%Y-%m-%d")
+
+
+def add_chat_tokens(tenant_id: str, tokens: int) -> None:
+    """Count tokens a tenant's chat question used against its hourly and daily budget."""
+    if tokens <= 0:
+        return
+    hour, day = _hour_and_day()
+    counts = {key: n for key, n in _chat_tokens.get(tenant_id, {}).items() if key in (hour, day)}
+    counts[hour] = counts.get(hour, 0) + tokens
+    counts[day] = counts.get(day, 0) + tokens
+    _chat_tokens[tenant_id] = counts
+
+
+def chat_budget_left(tenant_id: str) -> bool:
+    """Whether the tenant's chat may call the model now: its tokens this clock hour and this UTC day
+    under LLM_BUDGET_PER_AGENT_HOURLY and _DAILY (0 = no limit), the budgets each agent has. Each
+    tenant's chat is one budget, as each agent is; the counts are this process's."""
+    from agenttel_server.config import settings
+
+    hour, day = _hour_and_day()
+    counts = _chat_tokens.get(tenant_id, {})
+    for key, budget in ((hour, settings.llm_budget_per_agent_hourly), (day, settings.llm_budget_per_agent_daily)):
+        if budget > 0 and counts.get(key, 0) >= budget:
+            if (f"chat:{tenant_id}", key) not in _budget_spent_logged:
+                _budget_spent_logged.add((f"chat:{tenant_id}", key))
+                logger.warning(
+                    "Tenant %s's chat used its %s LLM token budget: %d/%d",
+                    tenant_id, "hourly" if key == hour else "daily", counts.get(key, 0), budget,
+                )
+            return False
+    return True
+
+
+def reset_chat_tokens() -> None:
+    """Forget every tenant's chat tokens (tests)."""
+    _chat_tokens.clear()
+
+
+def response_tokens(response) -> int:
+    """Input plus output tokens of an LLM response; 0 when it carries no usage."""
+    usage = getattr(response, "usage", None) or {}
+    if isinstance(usage, dict):
+        return int(usage.get("input_tokens", 0) or 0) + int(usage.get("output_tokens", 0) or 0)
+    return int(getattr(usage, "input_tokens", 0) or 0) + int(getattr(usage, "output_tokens", 0) or 0)
 
 
 def get_all_optimization_stats() -> dict[str, dict]:

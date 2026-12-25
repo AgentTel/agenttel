@@ -134,7 +134,7 @@ set it to nothing for no link.
 | **Report** | A reliability report over a time span |
 | **Agents** | A page for each built-in agent, listed in the sidebar: an overview, its decisions, its activity and its settings |
 | **Settings** | General, Team, Connect your app (ingest keys), Agent policies, LLM, LLM usage, Notifications (Slack, webhook and email channels) and Audit log |
-| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it answers from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app and whether it's safe to deploy a service |
+| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it answers from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app and whether it's safe to deploy a service. With a key, the LLM answers operators and admins, within each tenant's hourly and daily token budget (`LLM_BUDGET_PER_AGENT_*`); viewers get the built-in rules |
 
 The **SLO agent** proposes availability and latency SLOs where the data supports them, then tracks
 budgets and burn rates and alerts when a budget burns too fast.

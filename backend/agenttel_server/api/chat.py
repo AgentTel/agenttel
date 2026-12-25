@@ -21,6 +21,11 @@ from built-in rules, read from what the pages read for the same thing:
 With a key set, a model call that failed, or one refused while the killswitch pauses calls after a failure,
 puts why first, in the words Settings → LLM has for it: "The LLM didn't answer: Timed out." Anything else
 then says where to test the key, as does a deploy question naming no service while the tenant has SLOs.
+
+The model spends the install's key, so with one set it answers only an operator or an admin, as an agent's
+dry run needs, and only while the tenant's chat is within its token budget (the hourly and daily budget each
+agent has, LLM_BUDGET_PER_AGENT_*; usage_tracker.chat_budget_left). Otherwise the rules answer, after a
+sentence saying why: CHAT_NEEDS_OPERATOR or CHAT_BUDGET_SPENT.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agenttel_server.agents.error_budget.handlers import freeze_budget
@@ -46,11 +51,14 @@ from agenttel_server.agents.error_budget.service_budgets import (
     zone_of,
 )
 from agenttel_server.agents.registry import agent_registry
+from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.models import ROLE_RANK, Role, UserResponse
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider, log_llm_fallback
 from agenttel_server.models.llm_status import FAILURE_LABELS, LlmFailureReason
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.llm import usage_tracker
 from agenttel_server.platform.llm.base import LLMNotConfiguredError
 from agenttel_server.platform.llm.prompting import fenced_json, with_data_rule
 from agenttel_server.platform.llm.resilience import classify_llm_error
@@ -283,21 +291,29 @@ enough information, say what's missing and suggest what the user should do
     "or agent activity. The assistant gathers real-time context and responds "
     "with data-backed answers.",
 )
-async def chat(request: ChatRequest) -> dict:
+async def chat(request: ChatRequest, current_user: UserResponse = Depends(get_current_user)) -> dict:
     """Process a natural language chat message about service observability."""
     context, sources, agent_id = await _gather_context(request.message)
     user_prompt = _model_message(request.message, context)
+    tenant_id = get_tenant_id()
 
     # Try LLM first, fall back to rule-based response
     try:
         llm = get_provider()
-        response = await llm.complete(
-            system_prompt=CHAT_SYSTEM_PROMPT,
-            user_message=user_prompt,
-            max_tokens=1024,
-            temperature=0.4,
-        )
-        reply = response.content
+        if ROLE_RANK[current_user.role] < ROLE_RANK[CHAT_MODEL_ROLE]:
+            reply = await _rules_answer(request.message, context, why=CHAT_NEEDS_OPERATOR, rules_only=True)
+        elif not usage_tracker.chat_budget_left(tenant_id):
+            reply = await _rules_answer(request.message, context, why=CHAT_BUDGET_SPENT, rules_only=True)
+        else:
+            usage_tracker.set_current_agent(usage_tracker.CHAT_AGENT_ID)  # llm_usage records it as chat's
+            response = await llm.complete(
+                system_prompt=CHAT_SYSTEM_PROMPT,
+                user_message=user_prompt,
+                max_tokens=1024,
+                temperature=0.4,
+            )
+            usage_tracker.add_chat_tokens(tenant_id, usage_tracker.response_tokens(response))
+            reply = response.content
     except LLMNotConfiguredError as e:
         # No key is a supported mode: debug, as the agents log their fallback
         log_llm_fallback(logger, "LLM unavailable for chat, using fallback", e)
@@ -379,6 +395,17 @@ BUILT_IN_RULES = (
     "how to connect an app and whether it's safe to deploy a service. Add an LLM key in Settings for written answers."
 )
 # With a key set, after why the model didn't answer: anything else
+RULES_ONLY = (
+    "I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app "
+    "and whether it's safe to deploy a service."
+)
+# Who the model answers, with a key set: an operator or an admin, as an agent's dry run needs. Anyone else, or
+# a tenant whose chat has used its token budget, gets the rules, after one of these.
+CHAT_MODEL_ROLE = Role.OPERATOR
+CHAT_NEEDS_OPERATOR = "Written answers from the LLM are for operators and admins, so this one is from built-in rules."
+CHAT_BUDGET_SPENT = (
+    "Chat has used its LLM token budget for this hour or today, so this answer is from built-in rules."
+)
 RULES_WITH_A_KEY = (
     "I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app "
     "and whether it's safe to deploy a service. Check it with Test connection in Settings → LLM."
@@ -473,14 +500,17 @@ def _asks_to_deploy(words: Sequence[str]) -> bool:
     return False
 
 
-async def _rules_answer(message: str, context: Mapping[str, object], *, why: str | None = None) -> str:
+async def _rules_answer(
+    message: str, context: Mapping[str, object], *, why: str | None = None, rules_only: bool = False,
+) -> str:
     """The answer without the model. ``why``: with a key set, why the model didn't answer, said first; None
-    with no key. ``context`` empty: no telemetry yet."""
+    with no key. ``rules_only``: the model wasn't asked, so anything else isn't told to test the key.
+    ``context`` empty: no telemetry yet."""
     answer = await _kind_answer(message, every_service=why is None)
     if answer is None:
         if context and why is None:
             return BUILT_IN_RULES
-        answer = RULES_WITH_A_KEY if context else NO_TELEMETRY
+        answer = (RULES_ONLY if rules_only else RULES_WITH_A_KEY) if context else NO_TELEMETRY
     return f"{why} {answer}" if why else answer
 
 

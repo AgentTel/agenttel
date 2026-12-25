@@ -207,7 +207,8 @@ async def test_asked_about_slos_and_decisions_the_proposals_are_listed_once(ask,
 
 
 async def test_another_tenants_decisions_never_reach_the_chat(ask, client: AsyncClient, as_role):
-    viewer = await as_role(Role.VIEWER)  # signed in: the tenant is the one in the token
+    # Signed in: the tenant is the one in the token. An operator, as the model answers only operators and admins.
+    viewer = await as_role(Role.OPERATOR)
     ours = get_tenant_id()
     await storage.save_slo_proposal(_proposal("ours", "GET /mine"))
     theirs = f"test_{uuid.uuid4().hex[:12]}"
