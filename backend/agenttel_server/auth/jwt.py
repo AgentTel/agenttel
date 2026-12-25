@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -88,10 +89,10 @@ class JWTManager:
             # bcrypt refuses more than it reads, and no password that long was ever set.
             encoded = password.encode("utf-8")
             return len(encoded) <= MAX_PASSWORD_BYTES and bcrypt.checkpw(encoded, hashed.encode("utf-8"))
-        # Legacy SHA-256 fallback — supports existing hashes until migrated
+        # Salted SHA-256, from before bcrypt (March 2026): an account that old can still hold one
         if ":" in hashed:
             salt, hash_val = hashed.split(":", 1)
-            return hashlib.sha256(f"{salt}{password}".encode()).hexdigest() == hash_val
+            return hmac.compare_digest(hashlib.sha256(f"{salt}{password}".encode()).hexdigest(), hash_val)
         return False
 
     @staticmethod
