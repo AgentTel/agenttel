@@ -229,8 +229,8 @@ async def test_a_first_hour_latency_proposal_waits_for_a_normal_p99(heuristic_sl
     """Its first minutes, where a new operation's first proposal is made: no whole hour of readings yet,
     only what it served since it started. With no baseline either there's no normal p99 to cap a latency
     target at, so that one waits for 5 hours with requests and says why (test_slo_latency_first_hours).
-    Its availability waits too, unsaid: 100 requests can't say whether this critical-tier operation is
-    at 99.9% (test_slo_proposal_sample_bound.py)."""
+    Its availability waits too, and says for what: 100 requests can't say whether this critical-tier
+    operation is at 99.9% (test_slo_proposal_sample_bound.py, test_slo_availability_wait.py)."""
     await seed_operation(history=False)
     now = datetime.now(timezone.utc)
     await memory_telemetry_store.write_spans(get_tenant_id(), [
@@ -243,9 +243,10 @@ async def test_a_first_hour_latency_proposal_waits_for_a_normal_p99(heuristic_sl
     )
 
     assert analysis["proposals"] == []
-    [waiting] = analysis["skipped_proposals"]
+    waiting, availability = analysis["skipped_proposals"]
     assert (waiting["slo_type"], waiting["target"]) == ("latency", None)
     assert waiting["hourly_readings"] <= 1  # its 30 seconds, in this hour or across its top
+    assert (availability["slo_type"], availability["target"], availability["requests_so_far"]) == ("availability", None, 100.0)
 
 
 async def test_a_first_day_availability_proposal_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):

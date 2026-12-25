@@ -26,20 +26,24 @@ from agenttel_server.models.audit import (
     AuditOrder,
     AuditPage,
     AuditQuery,
-    LatencyWaitEnd,
+    ProposalWaitEnd,
 )
 from agenttel_server.platform.audit_facts import (
+    AVAILABILITY_SLO_TYPE,
+    AVAILABILITY_WAIT_MARKER,
     CREATE_SLO_ACTION,
     LATENCY_SLO_TYPE,
-    LATENCY_WAIT_ACTION,
     LATENCY_WAIT_MARKER,
     NOT_RUNNING_SUFFIX,
     OPERATION_KEYS,
     PROPOSAL_ACTION,
     SERVICE_KEYS,
+    WAIT_ACTION,
     audit_facts,
     counts_as_action,
+    ends_availability_wait,
     ends_latency_wait,
+    is_availability_wait,
     is_latency_wait,
     unfilled_row_status,
 )
@@ -66,19 +70,35 @@ _STANDS_IN_FOR_RUN = (
     " OR ((output_data::jsonb ->> 'run_logged') IS NULL"
     " AND (output_data::jsonb ->> 'execution_result') = agent_id || ?)))"
 )
-# audit_facts.is_latency_wait, in SQL: the marker's key is in input_data (only that type's is read).
+# audit_facts.is_latency_wait and is_availability_wait, in SQL: the marker's key is in input_data (only that
+# type's is read).
 _LATENCY_WAIT = (
-    f"(CASE WHEN action_type = '{LATENCY_WAIT_ACTION}'"
+    f"(CASE WHEN action_type = '{WAIT_ACTION}'"
     f" THEN (input_data::jsonb -> '{LATENCY_WAIT_MARKER}') IS NOT NULL ELSE false END)"
+)
+_AVAILABILITY_WAIT = (
+    f"(CASE WHEN action_type = '{WAIT_ACTION}'"
+    f" THEN (input_data::jsonb -> '{AVAILABILITY_WAIT_MARKER}') IS NOT NULL ELSE false END)"
 )
 # audit_facts.ends_latency_wait, in SQL: ->> reads a JSON null and a missing key alike, as NULL (only
 # those two types' input_data is read).
 _ENDS_LATENCY_WAIT = (
     f"(CASE WHEN action_type = '{PROPOSAL_ACTION}'"
     f" THEN COALESCE((input_data::jsonb ->> 'slo_type') = '{LATENCY_SLO_TYPE}', false)"
-    f" WHEN action_type = '{LATENCY_WAIT_ACTION}'"
+    f" WHEN action_type = '{WAIT_ACTION}'"
     f" THEN (input_data::jsonb -> '{LATENCY_WAIT_MARKER}') IS NULL"
     f" AND COALESCE(input_data::jsonb ->> 'slo_type', '{LATENCY_SLO_TYPE}') = '{LATENCY_SLO_TYPE}'"
+    " ELSE false END)"
+)
+# audit_facts.ends_availability_wait, in SQL: a proposal naming no type is availability's, and a skip that is
+# a wait of either type ends nothing.
+_ENDS_AVAILABILITY_WAIT = (
+    f"(CASE WHEN action_type = '{PROPOSAL_ACTION}'"
+    f" THEN COALESCE(input_data::jsonb ->> 'slo_type', '{AVAILABILITY_SLO_TYPE}') = '{AVAILABILITY_SLO_TYPE}'"
+    f" WHEN action_type = '{WAIT_ACTION}'"
+    f" THEN (input_data::jsonb -> '{LATENCY_WAIT_MARKER}') IS NULL"
+    f" AND (input_data::jsonb -> '{AVAILABILITY_WAIT_MARKER}') IS NULL"
+    f" AND COALESCE(input_data::jsonb ->> 'slo_type', '{AVAILABILITY_SLO_TYPE}') = '{AVAILABILITY_SLO_TYPE}'"
     " ELSE false END)"
 )
 
@@ -93,7 +113,7 @@ def _first_text_in(column: str, keys: tuple[str, ...]) -> str:
 
 
 # The service and operation an approval request is about, read from its params as audit_facts reads them from
-# an action's (storage.latency_wait_ends).
+# an action's (storage.proposal_wait_ends).
 _REQUEST_SERVICE = _first_text_in("params", SERVICE_KEYS)
 _REQUEST_OPERATION = _first_text_in("params", OPERATION_KEYS)
 
@@ -333,8 +353,9 @@ class AuditRepository:
     ) -> list[AuditActivityCount]:
         """Rows in [start, end) that stand for an action carried out, refused or only recorded,
         grouped by actor, action type, outcome, service, operation and the latency decision they
-        are, if any: a wait, or one that ends a wait (audit_facts.counts_as_action, is_latency_wait,
-        ends_latency_wait), each group with its newest row's time, so the summary can tell which
+        are, if any, and the availability decision likewise: a wait, or one that ends a wait
+        (audit_facts.counts_as_action, is_latency_wait, ends_latency_wait, is_availability_wait,
+        ends_availability_wait), each group with its newest row's time, so the summary can tell which
         of an operation's latency decisions came last. A person's approval that stands in for its
         run counts as the run: the agent's.
 
@@ -347,18 +368,22 @@ class AuditRepository:
             f"""SELECT CASE WHEN decision AND run THEN 'agent' ELSE actor_kind END AS actor_kind,
                        CASE WHEN decision AND run THEN agent_id ELSE actor END AS actor,
                        action_type, outcome, service, operation, latency_wait, ends_latency_wait,
+                       availability_wait, ends_availability_wait,
                        COUNT(*) AS n, MAX(timestamp) AS last_at
                 FROM (
                     SELECT agent_id, actor_kind, actor, action_type, outcome, service, operation, timestamp,
                            {_DECISION} AS decision, {_STANDS_IN_FOR_RUN} AS run,
-                           {_LATENCY_WAIT} AS latency_wait, {_ENDS_LATENCY_WAIT} AS ends_latency_wait
+                           {_LATENCY_WAIT} AS latency_wait, {_ENDS_LATENCY_WAIT} AS ends_latency_wait,
+                           {_AVAILABILITY_WAIT} AS availability_wait,
+                           {_ENDS_AVAILABILITY_WAIT} AS ends_availability_wait
                     FROM audit_entries
                     WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ?
                       AND actor_kind IS NOT NULL
                       AND outcome IN ('executed', 'failed', 'denied', 'skipped')
                 ) AS counted
                 WHERE NOT (decision AND NOT run)
-                GROUP BY 1, 2, action_type, outcome, service, operation, latency_wait, ends_latency_wait""",
+                GROUP BY 1, 2, action_type, outcome, service, operation, latency_wait, ends_latency_wait,
+                         availability_wait, ends_availability_wait""",
             (NOT_RUNNING_SUFFIX, tenant_id, lo, hi),
         ) as cur:
             rows = await cur.fetchall()
@@ -367,6 +392,7 @@ class AuditRepository:
             (
                 r["actor_kind"], r["actor"], r["action_type"], r["outcome"], r["service"], r["operation"],
                 bool(r["latency_wait"]), bool(r["ends_latency_wait"]),
+                bool(r["availability_wait"]), bool(r["ends_availability_wait"]),
             ): [r["n"], _read_time(r["last_at"])]
             for r in rows
         }
@@ -395,6 +421,7 @@ class AuditRepository:
             key = (
                 facts.actor_kind, facts.actor, r["action_type"], facts.outcome, facts.service, facts.operation,
                 is_latency_wait(r["action_type"], input_data), ends_latency_wait(r["action_type"], input_data),
+                is_availability_wait(r["action_type"], input_data), ends_availability_wait(r["action_type"], input_data),
             )
             at = _read_time(r["timestamp"])
             group = counts.setdefault(key, [0, at])
@@ -405,37 +432,43 @@ class AuditRepository:
             AuditActivityCount(
                 actor_kind=actor_kind, actor=actor, action_type=action_type, outcome=outcome,
                 service=service, operation=operation, latency_wait=latency_wait,
-                ends_latency_wait=ends_wait, count=n, last_at=last_at,
+                ends_latency_wait=ends_wait, availability_wait=availability_wait,
+                ends_availability_wait=ends_availability, count=n, last_at=last_at,
             )
-            for (actor_kind, actor, action_type, outcome, service, operation, latency_wait, ends_wait), (n, last_at)
-            in counts.items()
+            for (
+                actor_kind, actor, action_type, outcome, service, operation,
+                latency_wait, ends_wait, availability_wait, ends_availability,
+            ), (n, last_at) in counts.items()
         ]
 
-    async def latency_wait_ends(
+    async def proposal_wait_ends(
         self, db: Any, tenant_id: str, start: datetime, end: datetime,
-    ) -> list[LatencyWaitEnd]:
-        """What ends an operation's latency waits that its audit rows don't say, by service and operation,
-        in one grouped query over the tenant's approvals and SLOs:
+    ) -> list[ProposalWaitEnd]:
+        """What ends an operation's waits that its audit rows don't say, by service, operation and SLO type
+        (latency or availability), in one grouped query over the tenant's approvals and SLOs:
 
-            a request in [start, end) to propose a latency SLO on it (approvals, by created_at), whatever
-              came of it: the agent asks once the operation has its hours, so it has stopped waiting. The
-              agent loop's request has a pending audit row, which isn't counted
-            a request in [start, end) to create a latency SLO on it (the action gate's, which has no audit
-              row), only while it waited for a person at ``end`` (pending, or decided or closed at ``end``
-              or later): one turned down or closed leaves the agent waiting for hours, and an approved one
+            a request in [start, end) to propose an SLO of the type on it (approvals, by created_at),
+              whatever came of it: the agent asks once the operation is ready, so it has stopped waiting.
+              The agent loop's request has a pending audit row, which isn't counted
+            a request in [start, end) to create an SLO of the type on it (the action gate's, which has no
+              audit row), only while it waited for a person at ``end`` (pending, or decided or closed at
+              ``end`` or later): one turned down or closed leaves the agent waiting, and an approved one
               ends the wait with the SLO it makes
-            a latency SLO made on it in [start, end) (slos.created_at), removed since or not: a person's
-              through POST /api/slos has no audit row, and accepting a proposal writes the person's, which
-              isn't a proposal
-            a latency SLO it has at ``end``: made before it and not removed by then (has_slo)
+            an SLO of the type made on it in [start, end) (slos.created_at), removed since or not: a
+              person's through POST /api/slos has no audit row, and accepting a proposal writes the
+              person's, which isn't a proposal
+            an SLO of the type it has at ``end``: made before it and not removed by then (has_slo)
+
+        A request whose params name no type is availability's, the default of both actions.
         """
         async with db.execute(
-            f"""SELECT service, operation, MAX(made_at) AS last_at, bool_or(held) AS has_slo
+            f"""SELECT service, operation, slo_type, MAX(made_at) AS last_at, bool_or(held) AS has_slo
                 FROM (
                     SELECT {_REQUEST_SERVICE} AS service, {_REQUEST_OPERATION} AS operation,
+                           COALESCE(params ->> 'slo_type', '{AVAILABILITY_SLO_TYPE}') AS slo_type,
                            created_at::timestamptz AS made_at, false AS held
                     FROM approvals
-                    WHERE tenant_id = ? AND params ->> 'slo_type' = '{LATENCY_SLO_TYPE}'
+                    WHERE tenant_id = ?
                       AND created_at::timestamptz >= ?::timestamptz AND created_at::timestamptz < ?::timestamptz
                       AND (
                         action_type = '{PROPOSAL_ACTION}'
@@ -444,21 +477,22 @@ class AuditRepository:
                         )
                       )
                     UNION ALL
-                    SELECT service_name, NULLIF(operation_name, ''),
+                    SELECT service_name, NULLIF(operation_name, ''), slo_type,
                            CASE WHEN created_at >= ?::timestamptz THEN created_at END,
                            removed_at IS NULL OR removed_at >= ?::timestamptz
                     FROM slos
-                    WHERE tenant_id = ? AND slo_type = '{LATENCY_SLO_TYPE}' AND created_at < ?::timestamptz
+                    WHERE tenant_id = ? AND created_at < ?::timestamptz
                       AND (created_at >= ?::timestamptz OR removed_at IS NULL OR removed_at >= ?::timestamptz)
                 ) AS ends
-                WHERE service IS NOT NULL
-                GROUP BY service, operation""",
+                WHERE service IS NOT NULL AND slo_type IN ('{LATENCY_SLO_TYPE}', '{AVAILABILITY_SLO_TYPE}')
+                GROUP BY service, operation, slo_type""",
             (tenant_id, start, end, end, start, end, tenant_id, end, start, end),
         ) as cur:
             rows = await cur.fetchall()
         return [
-            LatencyWaitEnd(
-                service=r["service"], operation=r["operation"], last_at=r["last_at"], has_slo=bool(r["has_slo"]),
+            ProposalWaitEnd(
+                service=r["service"], operation=r["operation"], slo_type=r["slo_type"],
+                last_at=r["last_at"], has_slo=bool(r["has_slo"]),
             )
             for r in rows
         ]

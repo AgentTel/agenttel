@@ -1,11 +1,12 @@
 import { Link } from 'react-router-dom'
 import { Target } from 'lucide-react'
 import type { AgentInfo } from '../../api/client'
-import { useLatestAgentAction } from '../../hooks/useAudit'
+import { useAvailabilityWaits, useLatestAgentAction } from '../../hooks/useAudit'
 import { proposalsUnknown, useFirstRun, waitingProposals } from '../../hooks/useFirstRun'
 import { formatCount, formatCountOf, formatNames } from '../../lib/format'
 import { usePendingProposals } from '../decisions'
 import { AgentCard, CardFailed, CardLoading } from './AgentCard'
+import { WaitingOperations } from './WaitingOperations'
 
 export interface SloAgentCardProps {
   agent: AgentInfo
@@ -20,6 +21,7 @@ export function SloAgentCard({ agent }: SloAgentCardProps) {
   const { verify, slos: slosQuery, stage } = useFirstRun()
   const latest = useLatestAgentAction(agent.id)
   const proposals = usePendingProposals()
+  const availabilityWaits = useAvailabilityWaits()
   const v = verify.data
   const slos = slosQuery.data ?? []
 
@@ -52,7 +54,13 @@ export function SloAgentCard({ agent }: SloAgentCardProps) {
       <>
         <p className="font-medium text-text">Studying the traffic from {formatCountOf(v.services_found ?? v.services_count, 'service')}.</p>
         <p className="mt-0.5 text-text-2">
-          {proposalsUnknown(v) ? "Couldn't load whether it has proposed any yet." : 'First proposals come once the requests show what targets they support.'}
+          {proposalsUnknown(v) ? (
+            "Couldn't load whether it has proposed any yet."
+          ) : availabilityWaits ? (
+            <WaitingOperations count={availabilityWaits} />
+          ) : (
+            'First proposals come once the requests show what targets they support.'
+          )}
         </p>
       </>
     )
@@ -80,6 +88,11 @@ export function SloAgentCard({ agent }: SloAgentCardProps) {
             </Link>
           )}
         </p>
+        {!!availabilityWaits && (
+          <p className="mt-0.5 text-text-2">
+            <WaitingOperations count={availabilityWaits} more />
+          </p>
+        )}
         {found > 0 && (
           <div className="mt-3">
             <div className="mb-1.5 flex justify-between gap-2 text-[12.5px] text-text-2">

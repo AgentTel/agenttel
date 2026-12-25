@@ -95,6 +95,7 @@ from agenttel_server.config import settings
 from agenttel_server.models.service import service_tier
 from agenttel_server.models.slo import format_objective
 from agenttel_server.platform.benchmarks import AVAILABILITY_BENCHMARKS, SLO_RULES
+from agenttel_server.platform.telemetry.baselines import BASELINE_MIN_HOURS
 from agenttel_server.platform.telemetry.sketch_aggregator import AGGREGATE_WINDOW_BUCKETS
 
 MIN_PROPOSAL_SPANS = 50
@@ -320,14 +321,106 @@ def sample_decides(entry: Mapping[str, object]) -> bool:
     if sample is None:
         return False
     requests, failed = sample
+    return _decides(failed, requests, str(entry.get("tier", "standard")))
+
+
+def _decides(failed: float, requests: float, tier: str) -> bool:
+    """``sample_decides`` on counts."""
     supported = 1.0 - error_rate_upper_bound(failed, requests)
     if supported < MIN_AVAILABILITY_TARGET:
         return False
-    tier = str(entry.get("tier", "standard"))
     floor = tier_floor(tier)
     if supported >= floor:
         return True
     return 1.0 - error_rate_lower_bound(failed, requests) < floor and _measured_to_a_step(failed, requests, tier)
+
+
+# How far requests_needed looks, 1% at a time (a coarser step can pass over the first count that decides):
+# 2 million requests are a day at about 1,400 a minute, so past them the day comes first for nearly every
+# operation, and the answer is the day.
+_NEEDED_LIMIT = 2_000_000
+_NEEDED_STEP = 1.01
+
+
+@lru_cache(maxsize=1024)
+def requests_needed(rate: float, tier: str) -> int | None:
+    """About how many requests an operation failing at ``rate`` needs before its sample decides an
+    availability target (``sample_decides``), if it goes on failing at that rate: the first count, 1% at a
+    time, where it would. None when no count of them would, as for a rate at about the tier's lowest typical
+    target (0.5% failing, standard tier): that operation waits for its baseline. Not monotonic in the rate,
+    as the test compares two targets rounded onto 0.5-point steps: 1% failing decides at about 4,800
+    requests, 1.2% at about 15,000. Up to about half a second, so callers ask once an operation's wait is said, and
+    pass the rate rounded (``availability_wait``)."""
+    return _first_deciding(rate, tier, float(MIN_PROPOSAL_SPANS))
+
+
+def _first_deciding(rate: float, tier: str, requests: float) -> int | None:
+    """``requests_needed``, looking from ``requests`` on."""
+    while requests < _NEEDED_LIMIT:
+        if _decides(round(rate * requests), requests, tier):
+            return int(requests)
+        requests = math.floor(requests * _NEEDED_STEP) + 1
+    return None
+
+
+def _about(count: float) -> str:
+    """A count said roughly: to the hundred under 10,000 (905 reads "900"), else to 2 significant figures
+    (14,638 reads "15,000")."""
+    rounded = round(count, -2) if count < 10_000 else float(f"{count:.2g}")
+    return f"{max(rounded, 100):,.0f}"
+
+
+def _rate_words(rate: float) -> str:
+    """A failure rate to 2 significant figures: "2.1%", "0.5%", "0.05%"."""
+    return f"{rate * 100:.2g}%"
+
+
+def availability_wait(entry: Mapping[str, object]) -> dict[str, object] | None:
+    """What's recorded of an availability proposal not offered yet because the operation's sample doesn't
+    decide a target (``sample_decides``), for the SLO agent's Activity: the requests and failures so far,
+    about how many requests it needs at the rate so far (``requests_needed``, None when it waits for its
+    baseline), and ``detail``, a sentence or two saying what it waits for. None when nothing rests on a
+    sample (a baseline), nothing is counted, or the sample decides.
+
+    Whatever the count, the operation's baseline error rate comes after BASELINE_MIN_HOURS hours with
+    requests, and with it a proposal: the words say that too."""
+    sample = availability_sample(entry)
+    if sample is None or sample_decides(entry):
+        return None
+    requests, failed = sample
+    tier = str(entry.get("tier", "standard"))
+    floor = format_objective(tier_floor(tier))
+    rate = failed / requests
+    # To 0.001 points: a cached answer a fraction of a request's rate away is the same answer
+    needed = requests_needed(round(rate, 5), tier)
+    if needed is not None and needed <= requests:
+        # At that rate a smaller sample would decide, but this one, its failures rounded otherwise, doesn't
+        needed = _first_deciding(round(rate, 5), tier, math.floor(requests * _NEEDED_STEP) + 1)
+    day = f"{BASELINE_MIN_HOURS} hours with requests"
+    so_far = f"{_rate_words(rate)} of its requests fail so far ({failed:,.0f} of {requests:,.0f})"
+    if needed is None:
+        detail = (
+            f"{so_far}, too close to {floor} to tell which side it's on. "
+            f"The agent proposes once it has {day} to take a normal error rate from."
+        )
+    elif failed <= 0:
+        detail = (
+            f"None of its {requests:,.0f} requests has failed so far. "
+            f"The agent proposes once about {_about(needed)} have come in, or once it has {day}."
+        )
+    elif 1.0 - rate < tier_floor(tier):
+        detail = (
+            f"{so_far}. That's under {floor}, so the agent sets a target it can keep only once it has "
+            f"about {_about(needed)} requests at that rate, or {day} if that comes first."
+        )
+    else:
+        detail = f"{so_far}. The agent proposes once about {_about(needed)} have come in, or once it has {day}."
+    return {
+        "requests_so_far": round(requests, 2),
+        "failed_so_far": round(failed, 2),
+        "requests_needed": needed,
+        "detail": detail,
+    }
 
 
 def _measured_to_a_step(failed: float, requests: float, tier: str) -> bool:

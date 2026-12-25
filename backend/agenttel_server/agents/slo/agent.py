@@ -82,6 +82,7 @@ from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.agents.slo.sample import (
     MIN_AVAILABILITY_TARGET,
     availability_sample,
+    availability_wait,
     baseline_bound,
     bound_words,
     cap_provisional,
@@ -275,6 +276,12 @@ def _waiting_stamp(service: object, operation: object) -> str:
     return f"waiting_proposal_{service}_{operation}"
 
 
+def _availability_waiting_stamp(service: object, operation: object) -> str:
+    """A week apart, what's said of an availability proposal waiting for its sample to settle a target
+    (``_availability_waiting_entry``): apart from the latency wait's, as each is said in its own turn."""
+    return f"waiting_availability_{service}_{operation}"
+
+
 def _answer_key(proposal: Mapping[str, object]) -> str:
     """Where the LLM's last answer on submitting a proposal is kept: one per operation and type."""
     return f"llm_submit_answer_{proposal.get('service')}_{proposal.get('operation')}_{_slo_type(proposal.get('type')).value}"
@@ -427,9 +434,42 @@ def _waiting_entry(service: object, operation: object, hourly_readings: int) -> 
     }
 
 
+def _waits_for_its_sample(entry: Mapping[str, object]) -> bool:
+    """Whether an operation's availability proposal waits only for its sample (``_can_propose``): no baseline
+    error rate, requests counted, errors under 10% so far, and a sample that doesn't decide a target yet."""
+    return (
+        _optional_float(entry.get("baseline_error_rate")) is None
+        and availability_sample(entry) is not None
+        and (_current(entry, "error_rate") or 0.0) < 0.1
+        and not sample_decides(entry)
+    )
+
+
+def _availability_waiting_entry(service: object, operation: object, wait: Mapping[str, object]) -> dict[str, object]:
+    """What's recorded of an availability proposal not offered yet, waiting for its sample to settle a
+    target it can keep (``sample.availability_wait``): its requests and failures so far, about how many
+    requests it needs, and the words the Activity shows (``detail``). ``requests_so_far`` marks it as a wait
+    (audit_facts.is_availability_wait)."""
+    detail = str(wait["detail"])
+    return {
+        "service": service,
+        "operation": operation,
+        "target": None,
+        "slo_type": SloType.AVAILABILITY.value,
+        **wait,
+        "reason": detail[:1].lower() + detail[1:],
+    }
+
+
 def _said_stamp(entry: Mapping[str, object]) -> str:
-    """The stamp a skip is said a week apart by: a wait for a normal has its own (``_waiting_stamp``)."""
-    stamp = _waiting_stamp if "hourly_readings" in entry else _skip_stamp
+    """The stamp a skip is said a week apart by: a wait has its own, by type (``_waiting_stamp``,
+    ``_availability_waiting_stamp``)."""
+    if "hourly_readings" in entry:
+        stamp = _waiting_stamp
+    elif "requests_so_far" in entry:
+        stamp = _availability_waiting_stamp
+    else:
+        stamp = _skip_stamp
     return stamp(entry["service"], entry["operation"])
 
 
@@ -1102,7 +1142,17 @@ class SloAgent(BaseAgent):
             skipped = [_skip_entry(p) for p in proposals if p.get("skip")]
             proposals = [p for p in proposals if not p.get("skip")]
         waits = [_waiting_entry(service, operation, readings) for (service, operation), readings in waiting.items()]
-        skipped = [*stopped, *waits, *skipped]
+        # An availability proposal its sample can't settle yet says so too, a week apart: the words are worked
+        # out only when it's due, as how many requests it needs takes a moment to find.
+        availability_waits = [
+            _availability_waiting_entry(entry["service"], entry["operation"], wait)
+            for entry in candidates
+            if (entry["service"], entry["operation"], SloType.AVAILABILITY.value) not in held
+            and _waits_for_its_sample(entry)
+            and self._wait_due(_availability_waiting_stamp(entry["service"], entry["operation"]), now)
+            and (wait := availability_wait(entry)) is not None
+        ]
+        skipped = [*stopped, *waits, *availability_waits, *skipped]
 
         # Capability 2: Analyze baseline shifts (last 7 days against the 7 before)
         histories = self._histories_by_tenant.get(get_tenant_id(), {})
@@ -1715,20 +1765,24 @@ class SloAgent(BaseAgent):
             actions.append(action)
         return actions
 
+    def _wait_due(self, stamp: str, now: datetime) -> bool:
+        """Whether what's said under ``stamp``, a skip or a wait, is due again: a week apart by default."""
+        last = self.cadence_stamp(stamp)
+        repeat = timedelta(hours=self._param("recommendation_repeat_hours", 7 * 24))
+        return not last or now - datetime.fromisoformat(str(last)) >= repeat
+
     async def _decide_skipped_proposals(self, skipped: object) -> list[AgentAction]:
         """Say what wasn't proposed and why, a week apart per operation: "no SLO" with nothing
         saying why looks like the agent never looked."""
         actions: list[AgentAction] = []
-        repeat = timedelta(hours=self._param("recommendation_repeat_hours", 7 * 24))
         now = datetime.now(timezone.utc)
         for entry in skipped if isinstance(skipped, list) else []:
             stamp = _said_stamp(entry)
-            last = self.cadence_stamp(stamp)
-            if last and now - datetime.fromisoformat(str(last)) < repeat:
+            if not self._wait_due(stamp, now):
                 continue
             # Of one type, or of an SLO at all (one that stopped serving gets neither)
             kind = f"{entry.get('slo_type')} " if entry.get("slo_type") else ""
-            logger.info("Not proposing a %sSLO for %s on %s: %s", kind, entry["operation"], entry["service"], entry["reason"])
+            logger.info("Not proposing %sSLO for %s on %s: %s", f"an {kind}" if kind.startswith("a") else f"a {kind}", entry["operation"], entry["service"], entry["reason"])
             action = AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,

@@ -58,10 +58,12 @@ bottom of the sidebar. To choose it yourself, set `DEFAULT_ADMIN_PASSWORD` in a 
 Sign-up is off: add teammates under **Settings → Team**.
 
 **3. Review the proposals.** The SLO agent proposes an availability SLO for a demo operation once its
-requests show what target they support: the first after about 5 minutes, half of the eight within the
-hour, and `POST /login` (which fails 1% of its requests) and `POST /payments` (which fails in bursts,
-below) within about two and a half hours. `POST /cart` and `POST /checkout` fail about 0.5% of theirs,
-right at the 99.5% line for their tier, so theirs usually wait for a day of data. Latency SLOs come
+requests show what target they support: the first after about 5 minutes, and half of the eight within
+the hour. `POST /login` fails 1% of its requests, so it needs a few thousand of them, about two hours.
+`POST /payments` fails in bursts (below): its proposal usually comes just after its first burst, at a
+low target, or else about 7 hours in. `POST /cart` and `POST /checkout` fail about 0.5% of theirs,
+right at the 99.5% line for their tier, so theirs usually wait for a day of data. The SLO agent's
+**Activity** says what each operation is waiting for. Latency SLOs come
 once an operation has 5 hours with requests, about 5 hours in. They wait for you under **Decisions**,
 and on its first day an availability proposal is re-checked every hour, so its target can rise as
 requests come in.
@@ -189,8 +191,11 @@ The docs have [Collector settings](https://agenttel.dev/docs/plain-opentelemetry
 [a proxy example](https://agenttel.dev/docs/self-hosting/security/#4-put-tls-in-front), and a walkthrough
 with the [OpenTelemetry Demo](https://agenttel.dev/docs/opentelemetry-demo/).
 
-On its first day an operation needs about 10 requests a minute to get a proposal, and about 900
-requests in all if none fail. You can also create an SLO yourself under **SLOs**.
+On its first day an operation needs about 10 requests a minute to get a proposal. Its availability
+target rests on its requests so far: about 900 if none fail, and roughly 5,000 to 30,000 if 1 to 3%
+fail, depending on the exact rate. One failing about 0.5%, right at the 99.5% line, can wait for a day
+of data, which is the longest any waits. The SLO agent's **Activity** says what each operation is
+waiting for. You can also create an SLO yourself under **SLOs**.
 
 From the spans alone, AgentTel works out services and operations, error rates (span status `ERROR`,
 or an HTTP 5xx on a server span), latency percentiles and, once 24 hours of data exist, baselines.

@@ -388,6 +388,25 @@ describe('what the agents did', () => {
     expect(said(1)[0]).toBe('SLO agent: Waiting to propose 1 latency SLO until it has 5 hours with requests (accounts · GET /me)');
   });
 
+  it('says the availability SLOs that wait for enough requests to set a target, apart from the latency ones', () => {
+    const waits = group({
+      action_label: 'Waiting to propose an availability SLO', action_types: ['skip_slo_proposal'], availability_wait: true, count: 3,
+      outcomes: { executed: 3, failed: 0, denied: 0 }, subjects_total: 3,
+      subjects: [
+        { service: 'shop-api', operation: 'GET /users/:id' }, { service: 'shop-api', operation: 'GET /users/:id/orders' },
+        { service: 'items-api', operation: 'GET /items/{item_id}' },
+      ],
+    });
+    const said = lines(report(), audit([waits])).filter(l => l.includes('Waiting'));
+    expect(said).toEqual([
+      'SLO agent: Waiting to propose 3 availability SLOs until each has enough requests to set a target (shop-api · GET /users/:id, shop-api · GET /users/:id/orders and items-api · GET /items/{item_id})',
+    ]);
+    const one = group({ ...waits, count: 1, subjects: waits.subjects.slice(0, 1), subjects_total: 1 });
+    expect(lines(report(), audit([one])).find(l => l.includes('Waiting'))).toBe(
+      'SLO agent: Waiting to propose 1 availability SLO until it has enough requests to set a target (shop-api · GET /users/:id)',
+    );
+  });
+
   it('counts the latency SLOs that wait by operation, not by the rows that say it again each week', () => {
     const waits = (count: number, subjects: { service: string; operation: string }[], subjects_total: number) => group({
       action_label: 'Waiting to propose a latency SLO', action_types: ['skip_slo_proposal'], latency_wait: true, count,
