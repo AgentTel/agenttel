@@ -28,6 +28,7 @@ from agenttel_server.auth.errors import ForbiddenRole
 from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.auth.storage import auth_storage
+from agenttel_server.platform import tenant_status
 from agenttel_server.platform.context import PLATFORM_TENANT, set_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,15 @@ def tenant_of_token(token: str) -> str | None:
     return tid if isinstance(tid, str) and tid else None
 
 
+TENANT_SUSPENDED = "This tenant is suspended. Ask the install's admin to resume it."
+
+
+async def refuse_a_suspended_tenant(tenant_id: str) -> None:
+    """403 while the tenant is suspended (platform/tenant_status.py)."""
+    if await tenant_status.is_suspended(tenant_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SUSPENDED)
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     x_api_key: str | None = Header(None),
@@ -156,6 +166,7 @@ async def get_current_user(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="User account is deactivated",
                 )
+            await refuse_a_suspended_tenant(user.tenant_id)
             set_tenant_id(user.tenant_id)
             return user
         except JWTError as exc:
@@ -180,6 +191,7 @@ async def get_current_user(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User account is deactivated",
             )
+        await refuse_a_suspended_tenant(user.tenant_id)
         set_tenant_id(user.tenant_id)
         return user
 

@@ -400,6 +400,9 @@ def reset_rate_limiter():
     """Clear rate-limiter buckets, the login tokens it saw refused and each tenant's cached limit between
     tests so state does not leak."""
     tenant_limits.clear()
+    from agenttel_server.platform import tenant_status
+
+    tenant_status.clear()
     for middleware in app.user_middleware:
         if middleware.cls is RateLimitMiddleware:
             break

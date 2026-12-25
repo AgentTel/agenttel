@@ -43,7 +43,7 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
 
 from agenttel_server.config import settings
-from agenttel_server.platform import prometheus
+from agenttel_server.platform import prometheus, tenant_status
 from agenttel_server.platform.context import set_tenant_id
 from agenttel_server.platform.ingest_keys import hash_ingest_key, key_is_revoked, note_key_used
 from agenttel_server.platform.ingest_rejections import rejected_keys
@@ -289,6 +289,8 @@ async def verify_ingest_api_key(
         raise HTTPException(status_code=429, detail="Key rate limit exceeded", headers={"Retry-After": retry_after})
 
     tenant_id = row.get("tenant_id", "default")
+    if await tenant_status.is_suspended(tenant_id):
+        raise HTTPException(status_code=403, detail="This key's tenant is suspended")
     set_tenant_id(tenant_id)
     await note_key_used(row["id"])
 

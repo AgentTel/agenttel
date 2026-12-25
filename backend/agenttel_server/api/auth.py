@@ -21,6 +21,7 @@ from agenttel_server.auth.dependencies import (
     get_current_user,
     is_platform_admin,
     password_turn,
+    refuse_a_suspended_tenant,
     require_role,
     security,
 )
@@ -243,6 +244,7 @@ async def login(form: LoginRequest, request: Request):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account is deactivated",
         )
+    await refuse_a_suspended_tenant(user.tenant_id)
 
     jwt_mgr = _get_jwt_manager()
     token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id)

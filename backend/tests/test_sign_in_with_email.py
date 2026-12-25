@@ -124,8 +124,8 @@ async def test_a_deactivated_user_is_refused_by_email_as_by_username(client, aut
     assert _outcome(await _login(client, user.email, "not-the-password")) == REFUSED
 
 
-async def test_a_suspended_team_signs_in_by_email_as_by_username(client, auth_on):
-    """Sign-in checks no team suspension on either path (it never has): both sign in, as the same user."""
+async def test_a_suspended_team_is_refused_by_email_as_by_username(client, auth_on):
+    """A suspended team's sign-in is refused on either path, with the same answer."""
     tenant = f"t-{_unique()}"
     await storage.save_tenant(tenant_id=tenant, name=tenant, slug=tenant, created_at="2026-11-14T00:00:00+00:00")
     await storage.db.execute("UPDATE tenants SET is_active = 0 WHERE id = ?", (tenant,))
@@ -134,8 +134,8 @@ async def test_a_suspended_team_signs_in_by_email_as_by_username(client, auth_on
 
     by_name, by_email = await _login(client, user.username), await _login(client, user.email)
 
-    assert (by_name.status_code, by_email.status_code) == (200, 200)
-    assert _claims(by_email) == _claims(by_name)
+    assert (by_name.status_code, by_email.status_code) == (403, 403)
+    assert by_email.json() == by_name.json()
 
 
 @pytest.mark.parametrize("case", ["unknown-name", "unknown-email", "wrong-password-by-email", "wrong-password-by-name"])

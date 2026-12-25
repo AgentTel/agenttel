@@ -177,3 +177,7 @@ generates new passwords.
   (`default`) tenant, and so does changing or testing the LLM settings: one
   provider, base URL and key for the whole install, and the base URL decides
   where the key is sent.
+- **A suspended tenant is shut out.** Its users can't sign in, and their login
+  tokens, API keys and ingest keys get 403, until it's resumed. Its open live
+  sockets close, and its agents stop. Another instance applies a suspension
+  within 10 seconds. The install's own tenant can't be suspended.

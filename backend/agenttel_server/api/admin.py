@@ -9,11 +9,12 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from agenttel_server.auth.dependencies import require_platform_admin
+from agenttel_server.auth.dependencies import PLATFORM_TENANT, require_platform_admin
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.rate_limit_tenant import tenant_limits
 from agenttel_server.models.tenant import TenantRateLimit
+from agenttel_server.platform import tenant_status
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,11 @@ async def suspend_tenant(
     tenant_id: str,
     _user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
-    """Set is_active=false for a tenant, blocking their access."""
+    """Set is_active=false for a tenant, blocking their access: sign-in, login tokens, API keys and ingest
+    keys get 403, open sockets close and its agents stop (platform/tenant_status.py). The install's own
+    tenant can't be suspended: its admins are the ones who resume a tenant."""
+    if tenant_id == PLATFORM_TENANT:
+        raise HTTPException(status_code=400, detail="The install's own tenant can't be suspended")
     tenant = await storage.get_tenant(tenant_id)
     if tenant is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -139,6 +144,7 @@ async def suspend_tenant(
         (now, tenant_id),
     )
     await storage.db.commit()
+    tenant_status.forget(tenant_id)
 
     updated = await storage.get_tenant(tenant_id)
     return {"data": updated, "error": None}
@@ -160,6 +166,7 @@ async def resume_tenant(
         (now, tenant_id),
     )
     await storage.db.commit()
+    tenant_status.forget(tenant_id)
 
     updated = await storage.get_tenant(tenant_id)
     return {"data": updated, "error": None}

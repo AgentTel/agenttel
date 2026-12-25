@@ -33,6 +33,7 @@ from agenttel_server.auth import ws_tickets
 from agenttel_server.auth.dependencies import PLATFORM_TENANT
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import settings
+from agenttel_server.platform import tenant_status
 from agenttel_server.ws import events
 from agenttel_server.ws.events import (
     WS_AUTH_FAILED,
@@ -78,11 +79,14 @@ class _SocketLogin(NamedTuple):
 
 
 async def _login_is_good(login: _SocketLogin) -> bool:
-    """The login hasn't ended, and its user is active and still in its tenant. Raises when the store can't answer."""
+    """The login hasn't ended, and its user is active and still in its tenant, which isn't suspended. Raises
+    when the store can't answer."""
     if login.login_expires_at is None or _now() >= login.login_expires_at:
         return False
     user = await auth_storage.get_user_by_id(login.user_id)
-    return user is not None and user.is_active and user.tenant_id == login.tenant_id
+    if user is None or not user.is_active or user.tenant_id != login.tenant_id:
+        return False
+    return not await tenant_status.is_suspended(login.tenant_id)
 
 
 async def _login_still_good(login: _SocketLogin) -> bool:
