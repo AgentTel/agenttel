@@ -298,35 +298,10 @@ If the cause reflects a new normal, recommend adjusting the target.
 # Append correction window guidance to the analysis system prompt
 SLO_ANALYSIS_SYSTEM += SLO_CORRECTION_WINDOW_GUIDANCE
 
-# ---------------------------------------------------------------------------
-# Target Adjustment Prompt
-# ---------------------------------------------------------------------------
-
-SLO_TARGET_ADJUSTMENT_PROMPT = """\
-Evaluate whether the SLO target for {slo_name} on {service}/{operation} \
-should be changed.
-
-Current state:
-- Current target: {current_target}
-- Proposed new target: {new_target}
-- Observed baseline: {baseline}
-- Burn rate history summary: {burn_history_summary}
-- Breach count in last 30 days: {breach_count}
-
-Analyze the trade-offs and return a JSON object with:
-- recommendation: "accept" | "reject" | "modify"
-- reasoning: detailed explanation of the recommendation
-- estimated_alerts_per_month: predicted alert frequency with new target
-- risk_level: "low" | "medium" | "high" | "critical"
-
-Return ONLY the JSON object, no markdown fences or extra text.
-"""
-
 __all__ = [
     "SLO_ANALYSIS_SYSTEM",
     "SLO_BUDGET_ANALYSIS_PROMPT",
     "SLO_DECISION_PROMPT",
     "SLO_PROPOSAL_FEW_SHOT",
     "SLO_CORRECTION_WINDOW_GUIDANCE",
-    "SLO_TARGET_ADJUSTMENT_PROMPT",
 ]
