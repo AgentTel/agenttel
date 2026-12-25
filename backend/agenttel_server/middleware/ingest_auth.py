@@ -4,8 +4,8 @@ Validates the ``X-AgentTel-API-Key`` header against hashed keys stored in
 the ``ingest_keys`` table.  Used as a FastAPI dependency on OTLP ingestion
 endpoints that require authentication.
 
-When ``auth_enabled`` is ``False`` (development mode), all ingestion
-endpoints accept requests without an API key and default to the
+Keys are required by default. Only with ``AUTH_ENABLED=false`` do the
+ingestion endpoints accept requests without an API key, scoped to the
 ``"default"`` tenant.
 
 Includes per-key rate limiting via an in-memory token bucket.

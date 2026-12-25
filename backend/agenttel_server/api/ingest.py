@@ -1,13 +1,12 @@
 """Telemetry ingestion endpoints.
 
-Three trace endpoints:
+Two trace endpoints:
   POST /v1/traces            — Typed OTLP HTTP receiver (full Pydantic models)
   POST /api/ingest/spans     — Convenience endpoint for easy testing (flat spans)
-  POST /api/ingest/spans/raw — Legacy simplified OTLP (backward compat)
 
-All trace endpoints require ``X-AgentTel-API-Key`` authentication when
-``auth_enabled=True``.  When auth is disabled (default for development),
-requests are accepted without a key and scoped to the ``"default"`` tenant.
+Both require an ``X-AgentTel-API-Key`` ingest key, checked before the body is read
+(api/otlp_codec.OtlpRoute). Only with ``AUTH_ENABLED=false``, which is never the
+default, are requests accepted without a key, scoped to the ``"default"`` tenant.
 """
 
 from __future__ import annotations

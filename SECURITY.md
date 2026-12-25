@@ -83,7 +83,7 @@ password in its data, so change it there first. Redis and ClickHouse need only
 the second step.
 
 ```bash
-docker compose exec postgres psql -U agenttel -d agenttel -c "ALTER USER agenttel PASSWORD '<new>'"
+docker compose exec postgres psql -U agenttel -d agenttel -c '\password agenttel'   # asks for it twice
 # In .env: POSTGRES_PASSWORD=<new>, REDIS_PASSWORD=<new>, CLICKHOUSE_PASSWORD=<new>
 docker compose up -d    # restarts what uses them
 ```
@@ -121,7 +121,7 @@ the password it had, so the backend can't log in. Set a new one over the local
 socket, which needs no password, then put it in `.env`:
 
 ```bash
-docker compose exec postgres psql -U agenttel -d agenttel -c "ALTER USER agenttel PASSWORD '<new>'"
+docker compose exec postgres psql -U agenttel -d agenttel -c '\password agenttel'   # asks for it twice
 # In .env: POSTGRES_PASSWORD=<new>
 docker compose up -d
 ```
@@ -188,3 +188,11 @@ generates new passwords.
   tokens, API keys and ingest keys get 403, until it's resumed. Its open live
   sockets close, and its agents stop. Another instance applies a suspension
   within 10 seconds. The install's own tenant can't be suspended.
+
+## TLS
+
+Compose serves plain HTTP on 127.0.0.1:3000. For anyone on another machine,
+put your own TLS proxy in front of port 3000 and keep 3000 on 127.0.0.1. Have
+the proxy send `Strict-Transport-Security: max-age=31536000; includeSubDomains`,
+so a browser never falls back to HTTP; the bundled nginx doesn't, as it serves
+plain HTTP. Add the proxy to `TRUSTED_PROXIES` (see [Accounts](#accounts)).
