@@ -48,6 +48,8 @@ from agenttel_server.platform.context import set_tenant_id
 from agenttel_server.platform.ingest_keys import hash_ingest_key, key_is_revoked, note_key_used
 from agenttel_server.platform.ingest_rejections import rejected_keys
 
+INGEST_KEY_HEADER = "X-AgentTel-API-Key"
+
 logger = logging.getLogger(__name__)
 
 
@@ -230,7 +232,7 @@ def _check_key_rate_limit(key_id: str, limit_rpm: int) -> bool:
 
 
 async def verify_ingest_api_key(
-    x_agenttel_api_key: str | None = Header(None, alias="X-AgentTel-API-Key"),
+    x_agenttel_api_key: str | None = Header(None, alias=INGEST_KEY_HEADER),
     request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> IngestionContext:
     """FastAPI dependency: validate X-AgentTel-API-Key header.
@@ -238,8 +240,13 @@ async def verify_ingest_api_key(
     When ``settings.auth_enabled`` is ``False``, requests without the
     header are accepted and scoped to the ``"default"`` tenant.
 
-    Returns an ``IngestionContext`` with key metadata if valid.
+    Returns an ``IngestionContext`` with key metadata if valid. An ingest route checks the key
+    before it reads the body (api/otlp_codec.OtlpRoute) and keeps what it found on the request,
+    which the route's own dependency then returns: the key is checked and counted once.
     """
+    found = getattr(request.state, "ingest_context", None) if request is not None else None
+    if isinstance(found, IngestionContext):
+        return found
     # Bypass auth when disabled (development mode)
     if not settings.auth_enabled:
         # If a tenant_id is already set by upstream middleware
