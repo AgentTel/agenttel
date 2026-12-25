@@ -9,7 +9,11 @@ from typing import Any
 
 from agenttel_server.models.service import Dependency, Operation, Service, ServiceSightings
 from agenttel_server.models.telemetry_store import ServiceEdge
-from agenttel_server.platform.telemetry.server_values import with_server_values
+from agenttel_server.platform.telemetry.server_values import SERVER_METRICS, with_server_values
+
+# The figures get_operations overlays from the metrics snapshot, and the server's own for each.
+_OPERATION_FIGURES = ("latency_p50_ms", "latency_p99_ms", "error_rate", "throughput_rpm")
+_OVERLAID_METRICS = tuple(sorted({*_OPERATION_FIGURES, *(SERVER_METRICS[name] for name in _OPERATION_FIGURES)}))
 
 
 def _dt(val: str | None) -> datetime | None:
@@ -387,34 +391,22 @@ class ServiceRepository:
         ) as cur:
             rows = await cur.fetchall()
 
-        # Fetch latest metric values from the metrics table and overlay them
-        # onto operations. This closes the sync gap where operations are created
-        # with 0.0 defaults but real metric values live in the metrics table.
+        # The metrics snapshot's latest values, overlaid on the operations' own columns, each the
+        # server's figure first (server_values): the request rate is the spans' own count, never a
+        # value an app's OTLP metrics or the SDK's declared baseline left in the snapshot.
         metrics_by_op: dict[str, dict[str, float]] = {}
         if rows:
+            placeholders = ",".join("?" for _ in _OVERLAID_METRICS)
             async with db.execute(
-                """SELECT operation_name,
-                          MAX(CASE WHEN metric_name = 'latency_p99_ms' THEN value END) AS latency_p99_ms,
-                          MAX(CASE WHEN metric_name = 'latency_p50_ms' THEN value END) AS latency_p50_ms,
-                          MAX(CASE WHEN metric_name = 'throughput_rpm' THEN value END) AS throughput_rpm,
-                          MAX(CASE WHEN metric_name = 'error_rate' THEN value END) AS error_rate,
-                          MAX(CASE WHEN metric_name = 'computed_latency_p50_ms' THEN value END)
-                            AS computed_latency_p50_ms,
-                          MAX(CASE WHEN metric_name = 'computed_latency_p99_ms' THEN value END)
-                            AS computed_latency_p99_ms,
-                          MAX(CASE WHEN metric_name = 'computed_error_rate' THEN value END)
-                            AS computed_error_rate
-                   FROM metrics
-                   WHERE tenant_id = ? AND service_name = ?
-                   GROUP BY operation_name""",
-                (tenant_id, service_name),
+                f"""SELECT operation_name, metric_name, value FROM metrics
+                    WHERE tenant_id = ? AND service_name = ? AND metric_name IN ({placeholders})""",
+                (tenant_id, service_name, *_OVERLAID_METRICS),
             ) as mcur:
                 mrows = await mcur.fetchall()
+            found: dict[str, dict[str, float]] = {}
             for mr in mrows:
-                mrd = dict(mr)
-                metrics_by_op[mrd["operation_name"]] = with_server_values({
-                    k: v for k, v in mrd.items() if k != "operation_name" and v is not None
-                }) or {}
+                found.setdefault(mr["operation_name"], {})[mr["metric_name"]] = mr["value"]
+            metrics_by_op = {name: with_server_values(values) or {} for name, values in found.items()}
 
         result = []
         for r in rows:

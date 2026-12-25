@@ -39,7 +39,9 @@ logger = logging.getLogger(__name__)
 SLI_METRICS = frozenset({"latency_p50_ms", "latency_p99_ms", "error_rate", "throughput_rpm"})
 STANDARD_METRICS = SLI_METRICS | {"latency_mean_ms", "request_count"}
 
-# OTLP metric names → standard names, applied when OTLP metrics are ingested.
+# OTLP metric names → standard names, applied when OTLP metrics are ingested. A request duration
+# histogram's count is stored as throughput_rpm only as a rate: from a DELTA point, over its interval
+# (api/ingest_metrics.request_rate).
 METRIC_ALIASES: dict[str, list[str]] = {
     "latency_p99_ms": ["http.server.request.duration.p99"],
     "latency_p50_ms": ["http.server.request.duration.p50"],

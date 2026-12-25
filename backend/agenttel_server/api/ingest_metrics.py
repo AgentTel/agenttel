@@ -4,6 +4,11 @@ Receives ``ExportMetricsServiceRequest`` payloads, extracts numeric data
 points from gauge, sum, and histogram metrics, and writes them through the
 telemetry store. The worker's derive pass puts each metric's latest value in
 the ``metrics`` snapshot; ingest writes no control-plane state.
+
+A request duration histogram's count is stored as requests a minute only from a
+DELTA point, over its own interval (``request_rate``). A CUMULATIVE point's count,
+the app's running total, is no rate, and was once stored as one: the Operations
+page read it, and the figure grew for as long as the app ran.
 """
 
 from __future__ import annotations
@@ -41,6 +46,11 @@ router = APIRouter(route_class=OtlpRoute)
 _ROUTE_KEYS = ("http.route", "url.path", "http.target")
 _STATUS_KEY = "http.response.status_code"
 _METHOD_KEY = "http.request.method"
+
+# OTLP AggregationTemporality (opentelemetry/proto/metrics/v1/metrics.proto)
+AGGREGATION_TEMPORALITY_DELTA = 1
+# The standard name a request duration histogram's count is stored under: requests a minute.
+RATE_METRIC = "throughput_rpm"
 
 
 def _count_data_points(rm: OtlpResourceMetrics) -> int:
@@ -91,6 +101,20 @@ def _operation_from_attrs(attrs: dict[str, str]) -> str:
         return ""
     method = attrs.get(_METHOD_KEY, "")
     return f"{method} {route}".strip()
+
+
+def request_rate(temporality: int, count: int, start_unix_nano: int, time_unix_nano: int) -> float | None:
+    """A histogram point's requests a minute, or None when the point holds no rate.
+
+    A DELTA point counts the requests of its own interval, [start, time): its count over the
+    interval's minutes. A CUMULATIVE point (the OpenTelemetry SDKs' default) counts every request
+    since its start, so one point alone holds no rate: per the OpenTelemetry data model, a rate is
+    the difference between two points of the same series, which one point at ingest doesn't have.
+    Neither does a point with no interval, or an unspecified temporality. The request rate shown
+    is the spans' own count (server_values: ``computed_throughput_rpm`` first)."""
+    if temporality != AGGREGATION_TEMPORALITY_DELTA or not start_unix_nano or time_unix_nano <= start_unix_nano:
+        return None
+    return count / ((time_unix_nano - start_unix_nano) / 60e9)
 
 
 def _estimate_percentiles(
@@ -180,9 +204,12 @@ async def otlp_metrics(
                 # Histogram support
                 if metric.histogram:
                     is_seconds = metric.unit == "s"
+                    temporality = metric.histogram.aggregation_temporality
                     # Accumulate per-route counts for error_rate derivation
                     # key: (op_name, ts) → {total: int, errors: int}
                     route_counts: dict[tuple[str, str], dict[str, int]] = {}
+                    # Requests a minute per route, from every status code's point (request_rate)
+                    route_rates: dict[tuple[str, str], float] = {}
 
                     for hp in metric.histogram.data_points:
                         ts = (
@@ -198,7 +225,12 @@ async def otlp_metrics(
                         # Store count and mean
                         if hp.count and hp.count > 0:
                             count_name = normalize_metric_name(f"{metric.name}.count")
-                            rows.append((service_name, op_name, count_name, float(hp.count), ts))
+                            if count_name == RATE_METRIC:
+                                rate = request_rate(temporality, hp.count, hp.start_time_unix_nano, hp.time_unix_nano)
+                                if rate is not None:
+                                    route_rates[(op_name, ts)] = route_rates.get((op_name, ts), 0.0) + rate
+                            else:
+                                rows.append((service_name, op_name, count_name, float(hp.count), ts))
                             if hp.sum is not None:
                                 mean = hp.sum / hp.count
                                 mean_name = normalize_metric_name(f"{metric.name}.mean")
@@ -237,6 +269,8 @@ async def otlp_metrics(
                         if counts["total"] > 0:
                             error_rate = counts["errors"] / counts["total"]
                             rows.append((service_name, op, "error_rate", error_rate, ts_val))
+                    for (op, ts_val), rate in route_rates.items():
+                        rows.append((service_name, op, RATE_METRIC, rate, ts_val))
 
     points, rejected = _metric_points(rows, datetime.now(timezone.utc))
     if points:
