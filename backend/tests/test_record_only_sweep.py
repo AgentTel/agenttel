@@ -267,7 +267,9 @@ def _gate_calls() -> dict[str, set[tuple[str, str]]]:
     {function name: {(agent id, action type)}}."""
     found: dict[str, set[tuple[str, str]]] = {}
     for path in PACKAGE.rglob("*.py"):
-        if path.relative_to(PACKAGE).as_posix() == "platform/actions.py":
+        # The gate itself; and a call to an external MCP server's tool, whose agent is the server's
+        # (tests/mcp/test_external_gate.py has its record-only and refusals)
+        if path.relative_to(PACKAGE).as_posix() in ("platform/actions.py", "mcp/external_agent.py"):
             continue
         tree = ast.parse(path.read_text())
         for function in ast.walk(tree):
@@ -321,7 +323,10 @@ def test_the_sweep_covers_every_write_tool_and_gate_action():
     every_call = set().union(*_gate_calls().values())
     missing = sorted(every_call - reached)
     assert not missing, f"execute_or_propose calls that no swept tool reaches: {missing}"
-    core_handlers = {t for t, h in gate._HANDLERS.items() if h.__module__.startswith("agenttel_server.")}
+    core_handlers = {
+        t for t, h in gate._HANDLERS.items()
+        if h.__module__.startswith("agenttel_server.") and h.__module__ != "agenttel_server.mcp.external_agent"
+    }
     assert core_handlers <= {t for _, t in reached}, "a gate handler no swept tool reaches"
 
 

@@ -12,7 +12,11 @@ Flow:
    and call tools/list to discover available tools
 3. For each tool: create a proxy handler and register in capability_registry. One that can't be
    built is skipped with a warning, and a description too short for AgentTool gets the fallback text
-4. Proxy handler checks again and makes tools/call to external server on invocation
+4. Proxy handler checks again and makes tools/call to external server on invocation, through the
+   action gate (platform/actions.py): a call is the action ``call_external_tool`` of the server's
+   agent (``external:<name>``), whose policy decides whether it runs, waits for a person, is only
+   recorded or is refused, and the audit log has its one row. An approved one runs later, against
+   the server of that name the tenant has connected then; its answer goes to nobody
 
 What it speaks: MCP's Streamable HTTP as a client does for a request and its answer, in JSON or
 as a stream of events, with the session and protocol version the server gave. It opens no stream
@@ -87,6 +91,13 @@ from agenttel_server.models.capabilities import (
     ToolFailedError,
     ToolSideEffect,
 )
+from agenttel_server.platform.actions import (
+    action_message,
+    execute_or_propose,
+    register_action_handler,
+    run_action,
+)
+from agenttel_server.platform.approval import register_executor
 from agenttel_server.platform.destinations import (
     MCP_ALLOWLIST,
     DestinationRefusedError,
@@ -102,6 +113,11 @@ _CONNECT_FAILED = "Couldn't connect to the server or read its tools"
 _REOPEN_FAILED = "The server's session ended and a new one couldn't be opened"
 SERVER_ANSWERED_ERROR = "The server answered with an error"
 COULDNT_REACH = "Couldn't reach the server"
+NOT_CONNECTED = "That MCP server isn't connected now, so the call wasn't made"
+# What a call the gate holds for a person answers (platform/actions.py execute_or_propose)
+AWAITING_APPROVAL = "This call waits for a person's approval on the Approvals page"
+# The action type of a call to a tool of an external server: the agent's policy decides (platform/policy.py)
+CALL_EXTERNAL_TOOL = "call_external_tool"
 # AgentTool's limits on a description.
 _MIN_DESCRIPTION, _MAX_DESCRIPTION = 10, 500
 
@@ -492,6 +508,8 @@ class ExternalAgentConnector:
             )
             raise
 
+        # What a person approves of a call to it runs through the action gate's handler (_run_approved_call)
+        register_executor(_agent_id(server.name), run_action, name=f"MCP server {server.name}")
         server.status = ExternalMcpServerStatus.CONNECTED
         server.tools_discovered = len(discovered)
         server.last_connected_at = datetime.now(timezone.utc)
@@ -580,8 +598,79 @@ class ExternalAgentConnector:
         return self._servers.get((tenant_id, name))
 
 
+async def _call_tool(server: ExternalMcpServer, tool_name: str, args: dict[str, Any]) -> Any:
+    """One tools/call to the server: the tool's answer. Raises ToolFailedError with a fixed sentence."""
+    try:
+        body = await _request(server, "tools/call", {"name": tool_name, "arguments": args})
+    except (httpx.HTTPStatusError, ValueError) as exc:  # ValueError: an answer that isn't JSON, or too much of one
+        logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
+        raise ToolFailedError(SERVER_ANSWERED_ERROR) from None
+    except (httpx.HTTPError, DestinationRefusedError, OSError, asyncio.TimeoutError) as exc:
+        logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
+        raise ToolFailedError(COULDNT_REACH) from None
+
+    if not isinstance(body, dict) or body.get("error") is not None:
+        logger.warning("External tool '%s' failed: the server's answer held an error", tool_name)
+        raise ToolFailedError(SERVER_ANSWERED_ERROR)
+
+    result = body.get("result", {})
+    if isinstance(result, dict) and result.get("isError"):
+        logger.warning("External tool '%s' failed: the tool said it failed", tool_name)
+        raise ToolFailedError(SERVER_ANSWERED_ERROR)
+
+    content = result.get("content", [])
+    if content and content[0].get("type") == "text":
+        try:
+            return json.loads(content[0]["text"])
+        except (json.JSONDecodeError, KeyError):
+            return content[0].get("text", "")
+    return result
+
+
+def _called(server_name: str, tool_name: str) -> str:
+    return f"Called {tool_name} on the MCP server {server_name}"
+
+
+async def _gated_call(server: ExternalMcpServer, tool_name: str, args: dict[str, Any], context: ToolCallContext) -> Any:
+    """A call through the action gate (platform/actions.py): the policy of the server's agent decides whether it
+    runs now, waits for a person, is only recorded or is refused, and the audit log has its one row, the
+    person's who called it. Its answer goes back to the caller, never into the row."""
+    answers: list[Any] = []
+
+    async def call_now(_params: dict, _context: ToolCallContext, _service: str) -> dict:
+        try:
+            answers.append(await _call_tool(server, tool_name, args))
+        except ToolFailedError as exc:
+            return {"success": False, "message": str(exc)}
+        return {"success": True, "message": _called(server.name, tool_name)}
+
+    outcome = await execute_or_propose(
+        CALL_EXTERNAL_TOOL, _agent_id(server.name), {"server": server.name, "tool": tool_name, "arguments": args},
+        _called(server.name, tool_name).replace("Called", "Call", 1), "medium", context, handler=call_now,
+    )
+    message = action_message(outcome, AWAITING_APPROVAL)  # raises ToolFailedError when the call failed
+    if outcome.get("executed"):
+        return answers[0] if answers else {}
+    return {"executed": False, "message": message, "action_id": outcome.get("action_id", "")}
+
+
+async def _run_approved_call(params: dict, context: ToolCallContext, _service: str) -> dict:
+    """A call a person approved: to the server of that name the tenant has connected now. Its answer is
+    nobody's to read, so the row says only whether it worked."""
+    name, tool_name = str(params.get("server", "")), str(params.get("tool", ""))
+    server = external_agent_connector.get_server(name, context.tenant_id)
+    if server is None or server.status != ExternalMcpServerStatus.CONNECTED:
+        return {"success": False, "message": NOT_CONNECTED}
+    arguments = params.get("arguments")
+    try:
+        await _call_tool(server, tool_name, dict(arguments) if isinstance(arguments, dict) else {})
+    except ToolFailedError as exc:
+        return {"success": False, "message": str(exc)}
+    return {"success": True, "message": _called(name, tool_name)}
+
+
 def _create_proxy_handler(server: ExternalMcpServer, tool_name: str) -> Any:
-    """Create an async handler that proxies tool calls to external MCP server."""
+    """Create an async handler that proxies tool calls to external MCP server, through the action gate."""
 
     async def proxy_handler(
         validated_input: Any, context: ToolCallContext,
@@ -591,32 +680,7 @@ def _create_proxy_handler(server: ExternalMcpServer, tool_name: str) -> Any:
             args = validated_input.model_dump()
         else:
             args = dict(validated_input) if validated_input else {}
-
-        try:
-            body = await _request(server, "tools/call", {"name": tool_name, "arguments": args})
-        except (httpx.HTTPStatusError, ValueError) as exc:  # ValueError: an answer that isn't JSON, or too much of one
-            logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
-            raise ToolFailedError(SERVER_ANSWERED_ERROR) from None
-        except (httpx.HTTPError, DestinationRefusedError, OSError, asyncio.TimeoutError) as exc:
-            logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
-            raise ToolFailedError(COULDNT_REACH) from None
-
-        if not isinstance(body, dict) or body.get("error") is not None:
-            logger.warning("External tool '%s' failed: the server's answer held an error", tool_name)
-            raise ToolFailedError(SERVER_ANSWERED_ERROR)
-
-        result = body.get("result", {})
-        if isinstance(result, dict) and result.get("isError"):
-            logger.warning("External tool '%s' failed: the tool said it failed", tool_name)
-            raise ToolFailedError(SERVER_ANSWERED_ERROR)
-
-        content = result.get("content", [])
-        if content and content[0].get("type") == "text":
-            try:
-                return json.loads(content[0]["text"])
-            except (json.JSONDecodeError, KeyError):
-                return content[0].get("text", "")
-        return result
+        return await _gated_call(server, tool_name, args, context)
 
     return proxy_handler
 
@@ -682,3 +746,6 @@ def _create_dynamic_output_model(tool_name: str) -> type:
 
 # Singleton
 external_agent_connector = ExternalAgentConnector()
+
+# A call a person approved runs through the gate's handler for its type (platform/actions.py run_action)
+register_action_handler(CALL_EXTERNAL_TOOL, _run_approved_call, needs=("server", "tool"))

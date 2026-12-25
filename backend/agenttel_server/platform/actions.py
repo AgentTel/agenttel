@@ -263,11 +263,13 @@ async def execute_or_propose(
     service: str = "",
     *,
     asked: AskedAbout | None = None,
+    handler: ActionHandler | None = None,
 ) -> dict:
     """Check PolicyEngine, with the agent's policy for the current tenant, and execute
     the action, only record it, or create an approval proposal. ``asked``: what its ask is about, read by the
     agent before policy (approval.read_ask): its request keeps that read, and so does its row when it's only
-    recorded, rather than reading it again.
+    recorded, rather than reading it again. ``handler``: what runs it now, when policy lets it, in place of the
+    one registered for its type (which runs it once a person approves).
 
     Returns dict with:
     - executed=True, result={...} for auto-executed actions
@@ -341,7 +343,9 @@ async def execute_or_propose(
         }
     if decision == PolicyDecision.AUTO_APPROVE.value:
         # Execute immediately
-        result = await _execute_action(action_id, action_type, agent_id, params, context, description, service)
+        result = await _execute_action(
+            action_id, action_type, agent_id, params, context, description, service, handler=handler,
+        )
         return {
             "executed": True,
             "result": result,
