@@ -468,7 +468,7 @@ async def create_ws_ticket(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     x_api_key: str | None = Header(None),
 ) -> dict:
-    """A one-time ticket to open ``/ws/events`` or ``/ws/notifications`` with: ``?ticket=<ticket>``.
+    """A one-time ticket to open ``/ws/events`` with: ``?ticket=<ticket>``.
 
     A browser can't set a header on a WebSocket and URLs are logged, so the socket takes this
     rather than the login itself. It is good for ``expires_in`` seconds and one socket, and that

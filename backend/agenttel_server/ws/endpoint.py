@@ -1,13 +1,13 @@
-"""WebSocket endpoints at /ws/events and /ws/notifications.
+"""The WebSocket endpoint at /ws/events.
 
-Both only send: what a client sends is read to notice a disconnect and then
+It only sends: what a client sends is read to notice a disconnect and then
 dropped, so there are no client actions to refuse in a read-only demo, whose
 visitors connect without a ticket and watch the install's own tenant.
 
 A socket is signed in with a one-time ticket (auth/ws_tickets.py), never a login in its URL: URLs are
 logged. It keeps the login the ticket was issued for, and checks it again on every tick:
 
-    deactivated, in this process ──▶ closed at once with 4001 (EventBus.close_user, on both routes)
+    deactivated, in this process ──▶ closed at once with 4001 (EventBus.close_user)
     deactivated by another worker ─▶ closed with 4001 on the next tick
     moved to another tenant ───────▶ closed with 4001 on the next tick
     the login has expired ─────────▶ closed with 4001 on the next tick (the JWT's exp, kept with the ticket)
@@ -51,18 +51,6 @@ PING_INTERVAL_SECONDS = 30
 
 AUTH_REQUIRED = "Authentication required"
 INVALID_LOGIN = "Invalid or expired token"
-
-# Notification WebSocket client tracking.
-#
-# DEAD CODE — `/ws/notifications` and `broadcast_notification` below are
-# defined but have zero callers anywhere in the codebase (frontend or
-# backend). Before wiring this up, replace `_notification_clients` with a
-# `dict[WebSocket, str]` mapping ws → tenant_id (the handshake already
-# computes tenant_id but currently throws it away) and have
-# `broadcast_notification` filter by tenant — otherwise it will broadcast
-# tenant-scoped payloads to every connected client. See `event_bus` /
-# `/ws/events` above for the correct tenant-filtered pattern.
-_notification_clients: set[WebSocket] = set()
 
 
 def _now() -> float:
@@ -186,43 +174,3 @@ async def ws_events(ws: WebSocket) -> None:
     finally:
         event_bus.disconnect(ws)
         cut_ended_socket(ws)
-
-
-@router.websocket("/ws/notifications")
-async def ws_notifications(ws: WebSocket) -> None:
-    """WebSocket endpoint for real-time notification delivery.
-
-    Clients connect here to receive push notifications (inbox alerts,
-    agent action summaries, incident updates) without polling.
-    """
-    login = await _socket_login(ws)
-    if login is None:
-        return
-
-    await ws.accept()
-    _notification_clients.add(ws)
-    if login.user_id is not None:
-        event_bus.watch(ws, login.user_id)
-
-    try:
-        await _hold_open(ws, login)
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        logger.debug("Notification WebSocket error", exc_info=True)
-    finally:
-        _notification_clients.discard(ws)
-        event_bus.unwatch(ws)
-        cut_ended_socket(ws)
-
-
-async def broadcast_notification(payload: dict) -> None:
-    """Broadcast a notification to all connected notification WebSocket clients."""
-    dead: list[WebSocket] = []
-    for ws in _notification_clients:
-        try:
-            await ws.send_json(payload)
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        _notification_clients.discard(ws)
