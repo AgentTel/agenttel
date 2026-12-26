@@ -377,7 +377,7 @@ describe('agent pages: the shell', () => {
       ['Error Budget agent', 'Tried to lift a freeze', 'checkout', 'The action failed'],
       ['priya', 'Approved a request to create an SLO', 'checkout', "stopped-agent isn't running, so the action wasn't carried out"],
       ['Error Budget agent', 'Would have lifted a freeze', 'checkout'],
-      ['Quiet agent', 'Tried to: scale service', 'Service not found'],
+      ['Quiet agent', 'Tried to: rotate keys', 'Service not found'],
     ])
   })
 
