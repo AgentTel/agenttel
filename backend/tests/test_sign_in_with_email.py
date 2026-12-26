@@ -45,11 +45,12 @@ def _unique() -> str:
 
 
 async def _user(*, email: str | None = None, username: str | None = None, password: str = PASSWORD,
-                tenant: str = "default", role: Role = Role.VIEWER):
+                tenant: str = "default", role: Role = Role.VIEWER, from_before: bool = False):
+    """A user. ``from_before``: made as before usernames refused an @, which an older install can hold."""
     name = username or f"u{_unique()}"
-    return await auth_storage.create_user(UserCreate(
-        username=name, password=password, email=email or f"{name}@test.local", role=role, tenant_id=tenant,
-    ))
+    fields = {"username": name, "password": password, "email": email or f"{name}@test.local", "role": role,
+              "tenant_id": tenant}
+    return await auth_storage.create_user(UserCreate.model_construct(**fields) if from_before else UserCreate(**fields))
 
 
 async def _admin_of_another_team() -> dict[str, str]:
@@ -218,16 +219,38 @@ async def test_a_username_that_is_another_users_email_is_refused(client, auth_on
             "username": username, "password": "another-password-1", "email": f"x{_unique()}@evil.test",
         })
 
-    assert resp.status_code == 409
+    assert resp.status_code == 422  # a username has no @ (an email is the only thing that does)
     assert _outcome(await _login(client, victim.email)) == (200, victim.id)
 
 
+@pytest.mark.parametrize("route", ["team", "register", "model"])
+async def test_a_username_with_an_at_sign_is_refused(client, auth_on, route):
+    """With no @ in a username, a name with one is only ever an email, matched ignoring capitals, and one
+    without only a username, matched as typed: the rule failed sign-ins are counted by for a name nobody
+    has (auth/login_failures.account_subject), so the counts can't tell "Ops@Team" from "ops@team"."""
+    username = f"Ops.{_unique()}@Team"
+    if route == "model":
+        with pytest.raises(ValueError, match="@"):
+            UserCreate(username=username, password=PASSWORD, email=f"x{_unique()}@corp.test")
+        return
+    headers = await _admin_of_another_team()
+    if route == "team":
+        resp = await client.post("/api/team/users", headers=headers, json={"username": username, "email": f"x{_unique()}@corp.test"})
+    else:
+        resp = await client.post("/api/auth/register", headers=headers, json={
+            "username": username, "password": "another-password-1", "email": f"x{_unique()}@corp.test",
+        })
+    assert resp.status_code == 422
+
+
 async def test_an_email_that_is_another_users_username_is_refused(auth_on):
-    owner = await _user(username=f"ops.{_unique()}@corp.test", email=f"o{_unique()}@corp.test")
+    owner = await _user(username=f"ops.{_unique()}@corp.test", email=f"o{_unique()}@corp.test", from_before=True)
     with pytest.raises(EmailTakenError):
         await _user(email=owner.username.upper())
-    with pytest.raises(UsernameTakenError):
+    with pytest.raises(ValueError, match="pattern"):  # an @: refused before storage is asked
         await _user(username=owner.email.upper())
+    with pytest.raises(UsernameTakenError):  # and storage refuses it too, should one get that far
+        await _user(username=owner.email.upper(), from_before=True)
 
 
 # No two users may have one email under different capitals: the lookup would refuse both.

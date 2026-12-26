@@ -34,11 +34,15 @@ client's. An attempt whose password was never checked (no place free) is taken b
 agenttel reset-password and a password change forget the account's counts.
 
 An account is the user signing in, found by username or email, so both count as one. A name nobody has
-is counted as it would match if someone had it (AuthStorage.get_user_signing_in): with an @, as an email,
-ignoring capitals and the spaces around it; without, as a username, exactly as typed. So the counts of a
-name tell nothing on their own. What they can tell: someone who fails at a username until it's refused,
-then at an email, learns whether both belong to one account (the email is refused at once), and so that
-the account exists. Counting the two apart would close that and give every account twice the guesses.
+is counted by the rule the lookup itself follows (AuthStorage.get_user_signing_in): a username can't have
+an @ (auth/models.Username) and an email always has one, so a name with an @ is an email, ignoring
+capitals and the spaces around it, and one without is a username, exactly as typed. "Ops@Team" and
+"ops@team" are one count whether or not someone has that email. A user made before usernames refused an
+@ can still have one; for that name alone, another capitalisation counts apart.
+
+What the counts can tell: someone who fails at a username until it's refused, then at an email, learns
+whether both belong to one account (the email is refused at once), and so that the account exists.
+Counting the two apart would close that and give every account twice the guesses.
 
 A count lasts WINDOW_SECONDS from its account's or client's first attempt. Counts are kept in Redis when
 it's there, so every instance shares them: one hash per account (its count, its "not before" time, and
@@ -109,7 +113,8 @@ def _hash(text: str) -> str:
 
 
 def account_subject(user_id: str | None, name: str) -> str:
-    """Who a sign-in counts against: the user's id, or the name as it would match when nobody has it."""
+    """Who a sign-in counts against: the user's id, or the name as the lookup would match it when nobody
+    has it (the module docstring)."""
     if user_id:
         return f"user:{user_id}"
     return "email:" + name.strip().lower() if "@" in name else "name:" + name

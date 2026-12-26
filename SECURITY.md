@@ -160,9 +160,11 @@ generates new passwords.
     and says so; without Redis it can't reach the backend's own memory and
     says that instead (those counts clear when the backend restarts); with a
     Redis that doesn't answer it exits with 2.
-  - A name nobody has is counted as it would match if someone had it: with an
-    `@`, as an email, ignoring capitals and spaces; without, as a username,
-    exactly as typed. One thing the counts can tell: someone who fails at a
+  - A name nobody has is counted by the lookup's own rule. A username can't
+    have an `@` and an email always has one, so a name with an `@` is an
+    email, ignoring capitals and spaces, and one without is a username,
+    exactly as typed. (A user made before usernames refused an `@` can still
+    have one.) One thing the counts can tell: someone who fails at a
     username until it's refused, then tries an email, learns whether the two
     are one account, and so that it exists.
   - With Redis, every instance shares the counts and paces by Redis's clock.
