@@ -392,7 +392,8 @@ async def test_the_api_process_reads_error_from_the_one_running_cycles(told, mon
     await worker.run_cycle()
     key = f"agenttel:agent-breaker:{worker.id}:{get_tenant_id()}"
     assert key in redis.data
-    assert redis.ttl[key] == int((worker.breaker.longest_wait + timedelta(seconds=30) + timedelta(minutes=1)).total_seconds())
+    # the pause it's in (the first: 1 minute), a cycle and a minute
+    assert redis.ttl[key] == int((timedelta(minutes=1) + timedelta(seconds=30) + timedelta(minutes=1)).total_seconds())
     assert api.info.status == AgentStatus.RUNNING  # not read yet
     await registry.read_shared_breakers()
     assert api.info.status == AgentStatus.ERROR
@@ -458,3 +459,64 @@ async def test_a_notice_that_cant_be_sent_leaves_the_pause(monkeypatch):
     health = CycleHealth()
     await breaker_module.tell_paused("SLO Agent", "slo-agent", trip, health)  # doesn't raise
     assert not health.told  # so the next pause sends it again
+
+
+async def test_the_shared_key_lasts_the_pause_its_in(told, monkeypatch):
+    redis = _FakeRedis()
+    monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", redis)
+    clock = FakeClock()
+    agent = _agent(clock, threshold=1)
+    key = f"agenttel:agent-breaker:{agent.id}:{get_tenant_id()}"
+
+    await agent.run_cycle()  # paused 1 minute
+    clock.advance(timedelta(minutes=1))
+    await agent.run_cycle()  # its one cycle fails: paused 5 minutes
+    assert redis.ttl[key] == int((timedelta(minutes=5) + timedelta(seconds=30) + timedelta(minutes=1)).total_seconds())
+
+
+async def test_a_key_an_earlier_process_left_goes_with_the_first_cycle_that_works(told, monkeypatch):
+    """A worker that paused the agent and then stopped leaves its key: the next one, which never saw it paused,
+    clears it on its first cycle that works, and doesn't ask Redis again on the ones after."""
+    redis = _FakeRedis()
+    monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", redis)
+    agent = _agent(FakeClock(), threshold=1)
+    agent.broken = False
+    key = f"agenttel:agent-breaker:{agent.id}:{get_tenant_id()}"
+    redis.data[key] = "{}"
+
+    await agent.run_cycle()
+    assert key not in redis.data
+    deletes: list[str] = []
+
+    async def counted(key: str) -> bool:
+        deletes.append(key)
+        return True
+
+    redis.delete = counted
+    await agent.run_cycle()
+    assert deletes == []
+
+
+async def test_a_redis_thats_down_is_warned_about_once_a_minute(told, monkeypatch, caplog):
+    import logging
+
+    class _Down(_FakeRedis):
+        async def get(self, key: str) -> str | None:
+            raise ConnectionError("redis down")
+
+    monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", _Down())
+    clock = FakeClock()
+    breaker = _agent(clock, threshold=1).breaker
+    caplog.set_level(logging.DEBUG, logger="agenttel_server.agents.breaker")
+
+    def warnings() -> list[logging.LogRecord]:
+        return [r for r in caplog.records if r.levelno == logging.WARNING]
+
+    for _ in range(50):
+        await breaker.refresh_shared(get_tenant_id())
+    assert len(warnings()) == 1 and warnings()[0].exc_info  # the first, with its trace
+
+    clock.advance(timedelta(seconds=61))
+    for _ in range(50):
+        await breaker.refresh_shared(get_tenant_id())
+    assert len(warnings()) == 2 and not warnings()[1].exc_info  # a minute on: one more, no trace

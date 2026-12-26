@@ -15,9 +15,11 @@ until one has, each pause after sends it again. The agent working again is said 
 
 What it holds lives in the process that runs cycles: a restart starts it closed. With Redis, that
 process also writes each paused tenant's state there (``agenttel:agent-breaker:<agent>:<tenant>``,
-expiring after the longest wait and a cycle), and the API reads it (``refresh_shared``), so the agent
-page reads error under split roles too. A tenant no tick has seen for the longest wait and a cycle is
-forgotten.
+expiring after the pause it's in and a cycle and a minute), and the API reads it (``refresh_shared``), so
+the agent page reads error under split roles too. A cycle that works clears it, also one an earlier process
+left: the first in this process for that tenant deletes it whatever this process saw. Redis failing is
+warned about once a minute per agent, with the trace the first time only. A tenant no tick has seen for the
+longest wait and a cycle is forgotten.
 
 Per agent, across tenants, Prometheus has the last cycle that worked (0 until one has), the most
 failures in a row and how many tenants it's paused for (platform/prometheus.py), refreshed on every
@@ -38,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 # Agents whose last-success number has been set from a cycle that worked, in this process
 _last_success_set: set[str] = set()
+# How often a Redis that fails is warned about, per agent
+REDIS_WARNING_EVERY = timedelta(minutes=1)
 
 DEFAULT_BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=60))
 
@@ -113,6 +117,11 @@ class CycleBreaker:
         self._by_tenant: dict[str, CycleHealth] = {}
         # Tenants another process (the one running cycles) says are tripped (refresh_shared)
         self._shared_tripped: dict[str, bool] = {}
+        # Tenants whose shared key this process knows is gone: deleted by it, and not written since
+        self._shared_clear: set[str] = set()
+        # When a Redis that failed was last warned about, and whether its trace has been logged once
+        self._redis_warned_at: datetime | None = None
+        self._redis_traced = False
         self._export()  # each number has a series from the start: 0 until a cycle works or fails
 
     def health(self, tenant_id: str) -> CycleHealth:
@@ -152,7 +161,9 @@ class CycleBreaker:
         return f"agenttel:agent-breaker:{self.agent_id}:{tenant_id}"
 
     async def share(self, tenant_id: str) -> None:
-        """Write this tenant's state where the API reads it: tripped, until when; or nothing once closed."""
+        """Write this tenant's state where the API reads it: tripped, until when, for the pause it's in and a
+        cycle and a minute; or nothing once closed. Closed, the key is deleted unless this process knows it's
+        gone already, so the first cycle that works here clears one an earlier process left."""
         from agenttel_server.platform.redis_client import redis_client
 
         if not redis_client.configured:
@@ -160,16 +171,32 @@ class CycleBreaker:
         health = self._by_tenant.get(tenant_id)
         try:
             if health is not None and health.tripped and health.paused_until is not None:
-                ttl = self.longest_wait + health.cycle + timedelta(minutes=1)
+                ttl = max(health.paused_until - self.clock(), timedelta()) + health.cycle + timedelta(minutes=1)
+                self._shared_clear.discard(tenant_id)
                 await redis_client.set(
                     self._shared_key(tenant_id),
                     json.dumps({"paused_until": health.paused_until.isoformat(), "failures": health.consecutive_failures}),
-                    ex=int(ttl.total_seconds()),
+                    ex=max(1, int(ttl.total_seconds())),
                 )
-            else:
+            elif tenant_id not in self._shared_clear:
                 await redis_client.delete(self._shared_key(tenant_id))
+                self._shared_clear.add(tenant_id)
         except Exception:
-            logger.warning("Couldn't share agent %s's breaker for tenant %s", self.agent_id, tenant_id, exc_info=True)
+            self._redis_failed("share", tenant_id)
+
+    def _redis_failed(self, what: str, tenant_id: str) -> None:
+        """A Redis read or write failed: warned about once a minute for this agent, with its trace only the first
+        time; the rest at debug."""
+        now = self.clock()
+        if self._redis_warned_at is not None and now - self._redis_warned_at < REDIS_WARNING_EVERY:
+            logger.debug("Couldn't %s agent %s's breaker for tenant %s", what, self.agent_id, tenant_id)
+            return
+        self._redis_warned_at = now
+        logger.warning(
+            "Couldn't %s agent %s's breaker for tenant %s (Redis); said once a minute",
+            what, self.agent_id, tenant_id, exc_info=not self._redis_traced,
+        )
+        self._redis_traced = True
 
     async def refresh_shared(self, tenant_id: str) -> None:
         """Read what the process running this tenant's cycles wrote (share). A failed read keeps the last one."""
@@ -180,7 +207,7 @@ class CycleBreaker:
         try:
             self._shared_tripped[tenant_id] = await redis_client.get(self._shared_key(tenant_id)) is not None
         except Exception:
-            logger.warning("Couldn't read agent %s's breaker for tenant %s", self.agent_id, tenant_id, exc_info=True)
+            self._redis_failed("read", tenant_id)
 
     def succeeded(self, tenant_id: str) -> bool:
         """A cycle worked: closed. True when it had tripped, so it has just recovered."""

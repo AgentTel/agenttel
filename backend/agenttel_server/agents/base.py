@@ -591,10 +591,12 @@ class BaseAgent(ABC):
             reset_agent_records_only(records_only_token)
 
     async def _cycle_worked(self, tenant_id: str) -> None:
-        """A cycle worked: the tenant's breaker closes, and a person told it was paused hears it works again."""
-        if self.breaker.succeeded(tenant_id):
+        """A cycle worked: the tenant's breaker closes, also where the API reads it (one an earlier process left
+        too), and a person told it was paused hears it works again."""
+        recovered = self.breaker.succeeded(tenant_id)
+        await self.breaker.share(tenant_id)
+        if recovered:
             self._emit_log("info", "Working again after a pause", action_type="complete")
-            await self.breaker.share(tenant_id)
             await tell_recovered(self.name, self.id)
 
     async def act_on_decided(self, actions: list[AgentAction]) -> list[AgentAction]:
