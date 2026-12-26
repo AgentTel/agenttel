@@ -381,6 +381,14 @@ async def list_requests(status: str | None = None, **filters: Any) -> list[Appro
     return await storage.list_approvals(status, **filters)
 
 
+async def count_requests(status: str | None = None, **filters: Any) -> int:
+    """How many of the current tenant's requests there are (storage.count_approvals, with its filters), counted as
+    list_requests reads them: an expired call to an external tool is closed first, so it's never counted as
+    waiting. The Report and the approvals API count through here, so they agree with Decisions."""
+    await close_external_calls()
+    return await storage.count_approvals(status=status, **filters)
+
+
 async def waiting_handovers() -> list[WaitingHandover]:
     """The requests still waiting on a person, with who has each (storage.list_waiting_handovers), read as
     list_requests reads them: an expired call to an external tool is closed first, so it's sent to nobody."""

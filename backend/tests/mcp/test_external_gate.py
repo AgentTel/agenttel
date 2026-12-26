@@ -422,6 +422,16 @@ async def test_an_expired_call_is_sent_to_nobody_and_listed_by_nobody_as_waiting
     assert closed.status.value == "expired" and SEALED_PARAM not in closed.params
 
 
+async def test_the_report_counts_no_expired_call_as_waiting(connected, monkeypatch):
+    """The Report's waiting count goes through the same read, so it agrees with Decisions and chat."""
+    from agenttel_server.platform.report import read_decisions
+
+    await _call(connected, "deploy", {"env": "prod"})
+    assert (await read_decisions())[1] == 1
+    monkeypatch.setattr(settings, "mcp_external_approval_hours", 0.0)
+    assert (await read_decisions())[1] == 0
+
+
 def test_waiting_requests_are_read_only_through_the_one_read_path():
     """Nothing but that path reads the store's requests: the API, the feed, chat and delivery go through it. The
     Error Budget agent reads its own freeze and lift requests, never an external call."""
@@ -435,7 +445,7 @@ def test_waiting_requests_are_read_only_through_the_one_read_path():
         for path in root.rglob("*.py")
         if "platform/storage" not in path.as_posix() and path.relative_to(root).as_posix() not in allowed
         for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.Attribute) and node.attr in ("list_approvals", "list_waiting_handovers")
+        if isinstance(node, ast.Attribute) and node.attr in ("list_approvals", "count_approvals", "list_waiting_handovers")
         and isinstance(node.value, ast.Name) and node.value.id == "storage"
     )
     assert readers == []

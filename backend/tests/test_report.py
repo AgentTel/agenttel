@@ -1134,7 +1134,7 @@ class _CountingStorage:
         return call
 
 
-async def test_the_report_makes_eight_storage_calls_whatever_the_count(memory_telemetry_store, _pg_storage):
+async def test_the_report_makes_nine_storage_calls_whatever_the_count(memory_telemetry_store, _pg_storage):
     service = await _service()
     await _operation(service, last_seen=_now())
     for count, start in ((1, 0), (49, 1)):
@@ -1148,5 +1148,5 @@ async def test_the_report_makes_eight_storage_calls_whatever_the_count(memory_te
         assert len(report.slos) == start + count
         assert counting.calls == [
             "list_services", "list_operations", "list_slos", "get_all_slo_budgets", "list_slo_proposals",
-            "count_approvals", "list_correction_windows_ending_after", "query_audit_entries",
+            "expire_external_calls", "count_approvals", "list_correction_windows_ending_after", "query_audit_entries",
         ]

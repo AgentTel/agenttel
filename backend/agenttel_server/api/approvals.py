@@ -33,7 +33,7 @@ async def list_approvals(
 ) -> dict:
     # Backward compat: if no explicit status filter and pending_only is True,
     # default to showing only pending approvals.
-    from agenttel_server.platform.approval import list_requests
+    from agenttel_server.platform.approval import count_requests, list_requests
 
     effective_status = status
     if effective_status is None and pending_only:
@@ -48,7 +48,7 @@ async def list_approvals(
         sort_by=pagination.sort_by,
         sort_order=pagination.sort_order,
     )
-    total = await storage.count_approvals(status=effective_status, risk_level=risk_level)
+    total = await count_requests(effective_status, risk_level=risk_level)
     return PaginatedResponse(
         data=[approval_shown_to(a.model_dump(), user) for a in approvals],
         meta=PaginationMeta(

@@ -1,8 +1,9 @@
 """The Report: every SLO's result over a range, read from the telemetry store (GET /api/report).
 
-    storage (8 calls, whatever the number of SLOs and services):
+    storage (9 calls, whatever the number of SLOs and services):
         list_services · list_operations · list_slos · get_all_slo_budgets ·
-        read_decisions: list_slo_proposals (all) · count_approvals(pending) ·
+        read_decisions: list_slo_proposals (all) · expire_external_calls · count_approvals(pending)
+            (platform/approval.py count_requests, so the Report agrees with Decisions) ·
         correction windows ending after min(from, to − longest window) ·
         SLO edits since `from` (pages of 1,000)
     telemetry store (batched, ≤ 1,000 keys a call):
@@ -212,7 +213,11 @@ async def _build_report(time_range: TimeRange, *, now: datetime | None) -> Repor
 async def read_decisions() -> tuple[list[SloProposal], int]:
     """Every SLO proposal, and how many agent requests wait for an answer: what the Report counts as waiting
     (summary.pending_proposals, pending_proposal_subjects, pending_approvals), all of it, never a page of it."""
-    return await storage.list_slo_proposals(), await storage.count_approvals(status="pending")
+    from agenttel_server.platform.approval import (
+        count_requests,  # approval.py reads through the Report's storage
+    )
+
+    return await storage.list_slo_proposals(), await count_requests("pending")
 
 
 def pending_subjects(proposals: Sequence[SloProposal]) -> list[ProposalSubject]:
