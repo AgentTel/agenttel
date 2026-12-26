@@ -339,6 +339,14 @@ class StorageBackend(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def expire_external_calls(
+        self, reason: str, at: datetime, *, server: str | None = None, asked_before: datetime | None = None,
+    ) -> list[ApprovalRequest]:
+        """Close pending calls to an external MCP server's tool: those to ``server``, or asked before
+        ``asked_before``, their held arguments removed in the same statement (ApprovalRepository.expire_external_calls)."""
+        ...
+
+    @abc.abstractmethod
     async def expire_lift_requests(self, approval_ids: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
         """Close these requests to lift a freeze, those still pending that name the freeze they're about:
         the Error Budget agent's own, and a person's override or lift through a tool that kept it

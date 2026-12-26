@@ -401,6 +401,46 @@ async def test_a_call_that_waited_too_long_expires_and_cant_be_approved_late(con
     assert ("close_external_call", "executed", AGENT_ID) in await _rows()
 
 
+async def test_an_expired_call_is_sent_to_nobody_and_listed_by_nobody_as_waiting(connected, monkeypatch):
+    """The delivery sweep, the feed, chat and the approvals API read waiting requests one way (list_requests,
+    waiting_handovers): an expired call is closed first, so it's never sent or listed as waiting."""
+    from agenttel_server.platform import approval_delivery
+    from agenttel_server.platform.approval import list_requests
+
+    await _call(connected, "deploy", {"env": "prod"})
+    monkeypatch.setattr(settings, "mcp_external_approval_hours", 0.0)
+    sent: list[str] = []
+
+    async def send(request, handed, *, asked_by=None) -> None:
+        sent.append(request.id)
+
+    monkeypatch.setattr(approval_delivery, "send", send)
+    await approval_delivery.send_owed()
+    assert sent == []
+    assert await list_requests("pending") == []
+    [closed] = await list_requests()
+    assert closed.status.value == "expired" and SEALED_PARAM not in closed.params
+
+
+def test_waiting_requests_are_read_only_through_the_one_read_path():
+    """Nothing but that path reads the store's requests: the API, the feed, chat and delivery go through it. The
+    Error Budget agent reads its own freeze and lift requests, never an external call."""
+    import ast
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[2] / "agenttel_server"
+    allowed = {"platform/approval.py", "agents/error_budget/agent.py"}
+    readers = sorted(
+        f"{path.relative_to(root)}:{node.lineno}"
+        for path in root.rglob("*.py")
+        if "platform/storage" not in path.as_posix() and path.relative_to(root).as_posix() not in allowed
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Attribute) and node.attr in ("list_approvals", "list_waiting_handovers")
+        and isinstance(node.value, ast.Name) and node.value.id == "storage"
+    )
+    assert readers == []
+
+
 async def test_a_call_waiting_less_than_that_stays(connected):
     from agenttel_server.platform.approval import close_external_calls
 

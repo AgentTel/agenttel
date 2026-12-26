@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from ulid import ULID
 
@@ -51,6 +52,7 @@ from agenttel_server.models.approval import (
     ApprovalRequest,
     ApprovalStatus,
     AskedAbout,
+    WaitingHandover,
 )
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.platform.actions import ActionRefusedError, missing_params
@@ -365,10 +367,25 @@ class ApprovalWorkflow:
         }), run_logged, missing, named
 
     async def list_pending(self) -> list[ApprovalRequest]:
-        return await storage.list_approvals(status="pending")
+        return await list_requests("pending")
 
     async def list_all(self) -> list[ApprovalRequest]:
-        return await storage.list_approvals()
+        return await list_requests()
+
+
+async def list_requests(status: str | None = None, **filters: Any) -> list[ApprovalRequest]:
+    """The one read of the current tenant's requests (storage.list_approvals, with its filters): a call to an
+    external tool that waited too long is closed first (close_external_calls), so it's never listed, sent or
+    decided as waiting. The approvals API, the feed, chat and the workflow read through here."""
+    await close_external_calls()
+    return await storage.list_approvals(status, **filters)
+
+
+async def waiting_handovers() -> list[WaitingHandover]:
+    """The requests still waiting on a person, with who has each (storage.list_waiting_handovers), read as
+    list_requests reads them: an expired call to an external tool is closed first, so it's sent to nobody."""
+    await close_external_calls()
+    return await storage.list_waiting_handovers()
 
 
 # Singleton

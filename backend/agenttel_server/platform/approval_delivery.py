@@ -124,7 +124,11 @@ async def send(request: ApprovalRequest, handed: Mapping[str, HandoverRecord], *
 
 async def send_owed() -> None:
     """Each of the current tenant's requests still waiting on a person, to whoever is owed it."""
-    for waiting in await storage.list_waiting_handovers():
+    from agenttel_server.platform.approval import (
+        waiting_handovers,  # approval.py sends through here
+    )
+
+    for waiting in await waiting_handovers():
         await send(waiting.request, waiting.handed, asked_by=waiting.asked_by)
 
 

@@ -33,15 +33,14 @@ async def list_approvals(
 ) -> dict:
     # Backward compat: if no explicit status filter and pending_only is True,
     # default to showing only pending approvals.
-    from agenttel_server.platform.approval import close_external_calls
+    from agenttel_server.platform.approval import list_requests
 
-    await close_external_calls()  # a call to an external tool that waited too long is listed as expired
     effective_status = status
     if effective_status is None and pending_only:
         effective_status = "pending"
 
-    total = await storage.count_approvals(status=effective_status, risk_level=risk_level)
-    approvals = await storage.list_approvals(
+    # Read first: a call to an external tool that waited too long is closed then, and counted as expired
+    approvals = await list_requests(
         effective_status,
         risk_level=risk_level,
         limit=pagination.limit,
@@ -49,6 +48,7 @@ async def list_approvals(
         sort_by=pagination.sort_by,
         sort_order=pagination.sort_order,
     )
+    total = await storage.count_approvals(status=effective_status, risk_level=risk_level)
     return PaginatedResponse(
         data=[approval_shown_to(a.model_dump(), user) for a in approvals],
         meta=PaginationMeta(
