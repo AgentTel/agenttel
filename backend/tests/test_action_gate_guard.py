@@ -15,7 +15,8 @@ A scan, as tests/test_tenant_isolation_sweep.py sweeps routes. In each agent's a
         hands the agent to (``helper(self, action)``, whose parameter is the agent there)
     the gate's run= ──▶ the one place a runner may be named: it runs once policy lets it. Only a runner named
         (run=self._fire) or called by a lambda (run=lambda a: self._fire(a, extra)) is let through; anything else
-        handed as run= (a partial, a call, the lambda's own arguments) is scanned as act() is
+        handed as run= (a partial, a call, the lambda's own arguments) is scanned as act() is, and a lambda whose
+        callee is indexed or called (run=lambda a: self.runners[0](a)) is off the gate: what it runs isn't known
     no exceptions ──▶ what runs before policy (a before_policy= or before_ask= check) runs nothing, asks nobody and
         writes no row: it returns what the gate should write (RefusedBeforePolicy), and the gate writes it
 
@@ -146,7 +147,11 @@ class _Class:
             for call in _gate_calls(method, names, {}):
                 for kw in call.keywords:
                     if kw.arg == "run":
-                        runner = self.resolve(names.name(kw.value, {}))
+                        # A lambda's runner is the function it calls (run=lambda a: self._fire(a, now=True))
+                        value = kw.value
+                        if isinstance(value, ast.Lambda) and isinstance(value.body, ast.Call):
+                            value = value.body.func
+                        runner = self.resolve(names.name(value, {}))
                         if runner:
                             self.runners.add(runner)
 
@@ -180,20 +185,40 @@ def _as_the_agent(name: str | None) -> str | None:
 
 
 def _hooks(node: ast.AST, names: _Names, scope: dict[str, str]) -> set[int]:
-    """The ids of the runner handed to the gate as its run=, the one place a runner may be named: a name
-    (``run=self._fire``) or the function a lambda calls (``run=lambda a: self._fire(a)``), not that call's
-    arguments. Anything else handed as run= is scanned."""
+    """The ids of the runner handed to the gate as its run=, the one place a runner may be named: a name or a
+    dotted chain of them (``run=self._fire``), or one a lambda calls (``run=lambda a: self._fire(a)``), not that
+    call's arguments. Anything else handed as run= is scanned, a callee indexed or called (``self.runners[0]``,
+    ``self.pick()``) too."""
     hooked: set[int] = set()
     for call in _gate_calls(node, names, scope):
         for kw in call.keywords:
             if kw.arg not in _RUNNER_HOOKS:
                 continue
             runner = kw.value
-            if isinstance(runner, ast.Lambda) and isinstance(runner.body, ast.Call):
+            if isinstance(runner, ast.Lambda) and isinstance(runner.body, ast.Call) and _plain(runner.body.func):
                 hooked |= {id(runner), id(runner.body)} | {id(sub) for sub in ast.walk(runner.body.func)}
-            elif isinstance(runner, (ast.Name, ast.Attribute)):
+            elif _plain(runner):
                 hooked |= {id(sub) for sub in ast.walk(runner)}
     return hooked
+
+
+def _picked_runners(node: ast.AST, names: _Names, scope: dict[str, str]) -> Iterator[ast.Lambda]:
+    """Each run= lambda whose callee isn't a plain name (``lambda a: self.runners[0](a)``, ``lambda a: self.pick()(a)``)."""
+    for call in _gate_calls(node, names, scope):
+        for kw in call.keywords:
+            runner = kw.value
+            if (
+                kw.arg in _RUNNER_HOOKS and isinstance(runner, ast.Lambda) and isinstance(runner.body, ast.Call)
+                and not _plain(runner.body.func)
+            ):
+                yield runner
+
+
+def _plain(node: ast.AST) -> bool:
+    """A name or a dotted chain of them (``self._fire``, ``handlers.fire``): nothing indexed or called in it."""
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return isinstance(node, ast.Name)
 
 
 def _takes_the_agent(call: ast.Call, scope: dict[str, str]) -> bool:
@@ -236,7 +261,7 @@ def _gate_only_uses(
     names = owner.names
     scope = _locals(function, names, base)
     hooks = _hooks(function, names, scope)
-    problems: list[str] = []
+    problems = [f"{at} hands the gate a runner it picks as it runs" for _ in _picked_runners(function, names, scope)]
     for node in ast.walk(function):
         if id(node) in hooks or not isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
             continue
@@ -676,6 +701,9 @@ class NewAgent(BaseAgent):
     "run=functools.partial(run_action, handler=None)",
     "run=lambda a: self._fire(self.execute(a))",
     "run=(lambda a: run_action(a)) if action.params else None",
+    "run=lambda a: self.runners[0](a)",
+    "run=lambda a: self.pick(a)(a)",
+    "run=lambda a: self.by_type[a.action_type](a)",
 ])
 def test_anything_else_handed_as_run_is_scanned(runner):
     source = _HEAD + f'''
@@ -715,3 +743,20 @@ class ErrorBudgetAgent(BaseAgent):
         "x/agent.py:8 ErrorBudgetAgent.act -> _override_asks_about -> _run_failed uses audit_logger.log_action itself",
         "x/agent.py:8 ErrorBudgetAgent.act -> _override_asks_about uses self.execute itself",
     ]
+
+
+def test_a_runner_a_lambda_calls_is_a_runner_everywhere_else_in_act():
+    """Handed to the gate through a lambda, the runner is the gate's: called directly elsewhere in act(), it's off it."""
+    source = _HEAD + '''
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        if action.params.get("now"):
+            await self._fire(action, True)
+        return await gate_action(self, action, run=lambda a: self._fire(a, False))
+
+    async def _fire(self, action, now):
+        return action
+'''
+    assert acts_off_the_gate(source, "x/agent.py") != []
