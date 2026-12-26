@@ -24,7 +24,7 @@ from agenttel_server.models.audit import (
     AuditEntry,
     AuditPage,
     AuditQuery,
-    LatencyWaitEnd,
+    ProposalWaitEnd,
 )
 from agenttel_server.models.deployment import DeployFreeze, Deployment
 from agenttel_server.models.incident import Incident
@@ -510,10 +510,10 @@ class StorageBackend(abc.ABC):
         each group with its newest row's time (audit_facts.counts_as_action)."""
 
     @abc.abstractmethod
-    async def latency_wait_ends(self, start: datetime, end: datetime) -> list[LatencyWaitEnd]:
-        """By service and operation: the newest request to propose a latency SLO, request to create one still
-        waiting for a person at ``end``, or latency SLO made, in [start, end), and whether it has a latency SLO
-        at ``end`` (audit_summary's still-waiting rule)."""
+    async def proposal_wait_ends(self, start: datetime, end: datetime) -> list[ProposalWaitEnd]:
+        """By service, operation and SLO type (latency, availability): the newest request to propose an SLO of
+        the type, request to create one still waiting for a person at ``end``, or SLO of the type made, in
+        [start, end), and whether it has an SLO of the type at ``end`` (audit_summary's still-waiting rule)."""
 
     # ------------------------------------------------------------------
     # Notification channels

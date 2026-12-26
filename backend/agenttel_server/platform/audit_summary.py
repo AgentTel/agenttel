@@ -6,13 +6,14 @@
                                               only record of its run: audit_facts.counts_as_action;
                                               then it counts as the run, the agent's, not the person's)
     storage.count_approvals_by_action(...) ─▶ requests created in the range, by status now
-    storage.latency_wait_ends(from, to) ────▶ what else ends a latency wait, by operation (below)
+    storage.proposal_wait_ends(from, to) ───▶ what else ends a wait, by operation and type (below)
             │
             ▼
     one group per actor and action label (synonym types merge: "Recorded a freeze"; rows only
     recorded under record-only read "Would have …", so they group apart from actions taken; latency
-    waits read "Waiting to propose a latency SLO", apart from the skips of their type, done or only
-    recorded: a wait isn't gated by policy, so one only recorded is in that group, in outcomes.skipped)
+    waits read "Waiting to propose a latency SLO", and availability waits "Waiting to propose an
+    availability SLO", apart from the skips of their type, done or only recorded: a wait isn't gated by
+    policy, so one only recorded is in that group, in outcomes.skipped)
         count = executed + failed + denied; outcomes.skipped counts the rows only recorded
         approvals.asked = approved + rejected + waiting_now + closed
         routine types left out and counted (by count), unless asked for
@@ -20,9 +21,10 @@
 Asking is counted only from the approvals table, so the agent loop (which writes a pending
 row) and the action gate (which doesn't) count the same way.
 
-The wait group holds only the operations still waiting at the end of the range, as the Report
+Each wait group holds only the operations still waiting at the end of the range, as the Report
 says them ("until each has 5 hours with requests"). Anything that means an operation no longer waits
-for hours ends its wait:
+ends its wait. For latency (availability reads the same with its own type, a proposal or request naming
+no type being availability's: audit_facts.ends_availability_wait):
 
     an operation's latency events in the range, whoever made them:
         a wait (audit_facts.is_latency_wait), done or only recorded under record-only
@@ -30,7 +32,7 @@ for hours ends its wait:
           (audit_facts.ends_latency_wait): one the agent would have made ends a wait as one it made does
         a request to propose a latency SLO, whatever came of it, or a latency SLO made
         a request to create a latency SLO still waiting for a person at the range's end (these last two
-          lines: storage.latency_wait_ends; one turned down or closed leaves the agent waiting)
+          lines: storage.proposal_wait_ends; one turned down or closed leaves the agent waiting)
     it has a latency SLO at the range's end ──▶ its waits are left out, whenever the SLO was made
     otherwise, the last is a wait ───────────▶ its waits count (the agent says a wait again a week on:
                                                one subject)
@@ -54,10 +56,15 @@ from agenttel_server.models.audit import (
     ActivityOutcomes,
     ActivitySubject,
     AuditActivityCount,
-    LatencyWaitEnd,
+    ProposalWaitEnd,
 )
-from agenttel_server.platform.audit_facts import LEGACY_PERSON_AGENT_ID
+from agenttel_server.platform.audit_facts import (
+    AVAILABILITY_SLO_TYPE,
+    LATENCY_SLO_TYPE,
+    LEGACY_PERSON_AGENT_ID,
+)
 from agenttel_server.platform.audit_labels import (
+    AVAILABILITY_WAIT_LABEL,
     LATENCY_WAIT_LABEL,
     SYSTEM_ACTOR_LABELS,
     action_label_for,
@@ -97,31 +104,33 @@ def summarize_activity(
     agent_names: Mapping[str, str],
     *,
     include_routine: bool = False,
-    wait_ends: Sequence[LatencyWaitEnd] = (),
+    wait_ends: Sequence[ProposalWaitEnd] = (),
 ) -> tuple[list[ActivityGroup], int]:
     """The groups in the order the page shows them, and how many routine actions were
     left out (0 with ``include_routine``).
 
     ``agents``: every registered agent in display order; ``agent_names`` their names by id.
-    ``wait_ends``: what ends a latency wait beyond the audit rows (storage.latency_wait_ends).
+    ``wait_ends``: what ends a wait beyond the audit rows (storage.proposal_wait_ends).
     A group is kept when it counts an action, an approval request or an action only recorded.
     """
     groups: dict[tuple[str, str, str], _Group] = {}
 
-    def group(
-        actor_kind: str, actor: str, action_type: str, outcome: str | None = None, latency_wait: bool = False,
-    ) -> _Group:
-        label = action_label_for(action_type, outcome, latency_wait=latency_wait)
+    def group(actor_kind: str, actor: str, action_type: str, label: str) -> _Group:
         found = groups.setdefault((actor_kind, actor, label), _Group(actor_kind, actor, label))
         found.types.add(action_type)
         return found
 
-    waiting = _still_waiting(activity, wait_ends)
+    waiting = {
+        LATENCY_WAIT_LABEL: _still_waiting(activity, wait_ends, LATENCY_SLO_TYPE),
+        AVAILABILITY_WAIT_LABEL: _still_waiting(activity, wait_ends, AVAILABILITY_SLO_TYPE),
+    }
     for row in activity:
-        label = action_label_for(row.action_type, row.outcome, latency_wait=row.latency_wait)
-        if label == LATENCY_WAIT_LABEL and (row.service, row.operation) not in waiting:
+        label = action_label_for(
+            row.action_type, row.outcome, latency_wait=row.latency_wait, availability_wait=row.availability_wait,
+        )
+        if label in waiting and (row.service, row.operation) not in waiting[label]:
             continue
-        found = group(row.actor_kind, row.actor, row.action_type, row.outcome, row.latency_wait)
+        found = group(row.actor_kind, row.actor, row.action_type, label)
         setattr(found.outcomes, row.outcome, getattr(found.outcomes, row.outcome) + row.count)
         if row.service:
             found.subjects[(row.service, row.operation)] += row.count
@@ -130,7 +139,7 @@ def summarize_activity(
         name = _APPROVAL_FIELDS.get(row.status)
         if name is None:  # a status this doesn't know
             continue
-        found = group("agent", row.agent_id, row.action_type)
+        found = group("agent", row.agent_id, row.action_type, action_label_for(row.action_type, None))
         setattr(found.approvals, name, getattr(found.approvals, name) + row.count)
         found.approvals.asked += row.count
 
@@ -153,6 +162,7 @@ def summarize_activity(
             action_label=found.label,
             action_types=sorted(found.types),
             latency_wait=found.label == LATENCY_WAIT_LABEL,
+            availability_wait=found.label == AVAILABILITY_WAIT_LABEL,
             routine=routine,
             count=found.count,
             outcomes=found.outcomes,
@@ -166,10 +176,11 @@ def summarize_activity(
 
 
 def _still_waiting(
-    activity: Sequence[AuditActivityCount], wait_ends: Sequence[LatencyWaitEnd] = (),
+    activity: Sequence[AuditActivityCount], wait_ends: Sequence[ProposalWaitEnd], slo_type: str,
 ) -> set[tuple[str | None, str | None]]:
-    """The (service, operation) with no latency SLO at the range's end whose last latency event in the range
-    is a wait: one later than its last latency proposal, real skip, request or latency SLO made, if any."""
+    """The (service, operation) with no SLO of ``slo_type`` at the range's end whose last event of the type in
+    the range is a wait: one later than its last proposal, real skip, request or SLO made of the type, if any."""
+    latency = slo_type == LATENCY_SLO_TYPE
     last_wait: dict[tuple[str | None, str | None], datetime] = {}
     last_end: dict[tuple[str | None, str | None], datetime] = {}
 
@@ -177,13 +188,15 @@ def _still_waiting(
         last_end[subject] = max(at, last_end.get(subject, at))
 
     for row in activity:
-        if row.latency_wait:
+        if row.latency_wait if latency else row.availability_wait:
             subject = (row.service, row.operation)
             last_wait[subject] = max(row.last_at, last_wait.get(subject, row.last_at))
-        elif row.ends_latency_wait:
+        elif row.ends_latency_wait if latency else row.ends_availability_wait:
             ended((row.service, row.operation), row.last_at)
     has_slo: set[tuple[str | None, str | None]] = set()
     for end in wait_ends:
+        if end.slo_type != slo_type:
+            continue
         subject = (end.service, end.operation)
         if end.has_slo:
             has_slo.add(subject)

@@ -7,6 +7,12 @@ Computes a weighted health score (0-100) for each service by combining:
   - SLO compliance (20%)
   - Dependency health (15%)
 
+Error rate, latency and throughput read the operations the service served, as its page and its SLOs
+count it: those requests come into (``Operation.is_entry``), or every operation of a service that only
+calls out. A served service's calls out aren't its requests, so a failing one lowers its health only as a
+dependency does: dependency health is no better than its calls out's share that succeeded
+(``failing_calls_out``), and says which they are.
+
 A service with failing requests is never fully healthy: its score stops at MAX_WITH_FAILURES,
 so it can't read 100 once rounded, however small the share that failed, and never rises above
 the whole percentage of its requests that succeeded, so one where every request fails scores 0.
@@ -47,6 +53,9 @@ MAX_DEPENDENCY_DEPTH = 3
 
 # The highest score a service with failing requests can have.
 MAX_WITH_FAILURES = 99.0
+
+# The span kinds of a call out of a service (OpenTelemetry's span kinds).
+CALL_OUT_SPAN_KINDS = frozenset({"CLIENT", "PRODUCER"})
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +121,22 @@ def failed_share(ops: Sequence[Operation]) -> float:
     return sum(op.error_rate for op in ops) / len(ops)
 
 
+def served_operations(ops: Sequence[Operation]) -> list[Operation]:
+    """The operations a service's error rate, latency and throughput are scored on: those requests come
+    into (``Operation.is_entry``), as the service page and its SLOs count what it served, or every one of
+    a service that only calls out. Middleware and calls out inside a request aren't requests of their own."""
+    entries = [op for op in ops if op.is_entry]
+    return entries if entries else list(ops)
+
+
+def failing_calls_out(ops: Sequence[Operation]) -> list[Operation]:
+    """A service's calls out that are failing, when it serves requests: what its error rate leaves out.
+    None for a service that only calls out, whose calls are already what its error rate scores."""
+    if not any(op.is_entry for op in ops):
+        return []
+    return [op for op in ops if op.span_kind in CALL_OUT_SPAN_KINDS and op.error_rate > 0]
+
+
 def overall_score(components: Mapping[str, ComponentScore], *, failing: bool, error_rate: float) -> float:
     """The weighted sum of the parts, clamped to [0, 100]. When requests failed, at most
     failure_cap(error_rate), error_rate being the share of the requests that failed."""
@@ -129,9 +154,9 @@ class ServiceHealthScorer:
     async def _score_error_rate(self, service_name: str) -> ComponentScore:
         """Score = 100 - (error_rate * 1000), clamped to [0, 100].
 
-        Uses the average error_rate across all operations.
+        Uses the average error_rate across the operations it served (``served_operations``).
         """
-        ops = await storage.get_operations(service_name)
+        ops = served_operations(await storage.get_operations(service_name))
         if not ops:
             return ComponentScore(
                 name="error_rate",
@@ -160,14 +185,15 @@ class ServiceHealthScorer:
         """Score = 100 * max(0, 1 - p99/threshold), on the highest of the operations' p99s.
 
         Threshold depends on service tier. Each p99 is the operation's as ``get_operations``
-        gives it, the server's figure first. With none, there's nothing to judge: the score a
-        service with no operations gets, as every part scores what it can't judge, and no p99.
+        gives it, the server's figure first, of the operations it served (``served_operations``). With
+        none, there's nothing to judge: the score a service with no operations gets, as every part
+        scores what it can't judge, and no p99.
         """
         svc = await storage.get_service(service_name)
         tier = svc.tier if svc else "standard"
         threshold = LATENCY_THRESHOLDS.get(tier, 2000.0)
 
-        ops = await storage.get_operations(service_name)
+        ops = served_operations(await storage.get_operations(service_name))
         p99s = [p99 for op in ops if (p99 := operation_figure(op, "latency_p99_ms")) is not None]
         if not p99s:
             return ComponentScore(
@@ -198,10 +224,10 @@ class ServiceHealthScorer:
     async def _score_throughput(self, service_name: str) -> ComponentScore:
         """Score based on throughput stability.
 
-        100 if within 20% of average across operations; decreases linearly
-        to 0 as deviation grows to 100%.
+        100 if within 20% of average across the operations it served (``served_operations``);
+        decreases linearly to 0 as deviation grows to 100%.
         """
-        ops = await storage.get_operations(service_name)
+        ops = served_operations(await storage.get_operations(service_name))
         if not ops:
             return ComponentScore(
                 name="throughput",
@@ -298,6 +324,27 @@ class ServiceHealthScorer:
     async def _score_dependency_health(
         self, service_name: str, visited: set[str] | None = None, depth: int = 0
     ) -> ComponentScore:
+        """The dependencies' health (``_score_dependency_services``), no better than what the service's
+        failing calls out allow (``failing_calls_out``): the share of their calls that succeeded, scored as
+        an error rate is, and named in ``details``."""
+        component = await self._score_dependency_services(service_name, visited, depth)
+        failing = failing_calls_out(await storage.get_operations(service_name))
+        if not failing:
+            return component
+        calls_score = error_rate_score(failed_share(failing))
+        return component.model_copy(update={
+            "score": round(min(component.score, calls_score), 2),
+            "details": {
+                **component.details,
+                "failing_calls_out": [
+                    {"operation": op.name, "error_rate": round(op.error_rate, 6)} for op in failing
+                ],
+            },
+        })
+
+    async def _score_dependency_services(
+        self, service_name: str, visited: set[str] | None = None, depth: int = 0
+    ) -> ComponentScore:
         """Average health score of upstream dependencies (recursive, max depth 3)."""
         if visited is None:
             visited = set()
@@ -392,7 +439,7 @@ class ServiceHealthScorer:
             "dependency_health": dep_comp,
         }
 
-        ops = await storage.get_operations(service_name)
+        ops = served_operations(await storage.get_operations(service_name))
         failing = any(op.error_rate > 0 for op in ops)
         overall = overall_score(components, failing=failing, error_rate=failed_share(ops))
         status = status_from_score(overall)

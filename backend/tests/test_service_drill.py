@@ -8,8 +8,10 @@
                        add up to the requests and errors
     GET /requests ───▶ matched == figures.errors, over_p99 or total; the stored spans by the same rule
 
-The service charts count every span of the service, a call out too, with no SLO. The server's clock is
-held still (``clock``), as in test_slo_drill.py.
+The service charts count what the service served, as an SLO on it counts, with no SLO: its entry spans
+(SERVER here), not its call outs, while an operation's own chart counts that operation's spans
+(test_service_page_counts_served_requests.py). The server's clock is held still (``clock``), as in
+test_slo_drill.py.
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ async def _service(name: str = SERVICE) -> None:
 async def _traffic(store, now: datetime) -> list[SpanRecord]:
     """At every mark of test_slo_drill (the first, a middle and the last bucket of every range's chart):
     fast, slow (450 ms) and failed (1.3 s) requests with fractional weights, and a failed call out, which
-    the service charts count too."""
+    only the call out's own charts count: the whole service's count what it served."""
     spans = []
     for i, at in enumerate(_marks(now)):
         spans += [
@@ -195,7 +197,7 @@ async def test_an_operations_chart_reads_as_its_bar(client, memory_telemetry_sto
 async def test_a_drill_reads_the_operation_its_chart_was_asked_with(client, memory_telemetry_store, clock, operation):
     """The service page asks its charts with operation='' for the whole service, and the timeseries reads
     'all' the same: drilled with the chart's own value, the figures are its bar's and the list is the whole
-    service's."""
+    service's, what it served: its call out is a row that counts nothing, and isn't listed."""
     await _service()
     await _traffic(memory_telemetry_store, clock.at)
     chart = await _chart(client, "throughput_rpm", clock.at - DAY, clock.at, "15m", operation=operation)
@@ -206,10 +208,10 @@ async def test_a_drill_reads_the_operation_its_chart_was_asked_with(client, memo
     every, _ = await _requests(client, pin, "all")
 
     assert data["figures"]["throughput_rpm"] == pytest.approx(_value(chart, start), rel=1e-12)
-    assert {row["operation"] for row in data["operations"]["rows"]} == {OPERATION, CALL_OUT}
+    assert {row["operation"]: row["total"] > 0 for row in data["operations"]["rows"]} == {OPERATION: True, CALL_OUT: False}
     assert every["matched"] == data["figures"]["total"] > 0
-    assert {row["operation"] for row in every["spans"]} == {OPERATION, CALL_OUT}
-    assert every["traces_link"]["operation"] is None
+    assert {row["operation"] for row in every["spans"]} == {OPERATION}
+    assert (every["traces_link"]["operation"], every["traces_link"]["entry"]) == (None, "served")
 
 
 async def test_a_browser_clock_ahead_of_the_servers_still_drills_the_last_bucket(client, memory_telemetry_store, clock):
@@ -298,7 +300,7 @@ async def test_over_p99_counts_what_lies_above_the_p99s_bucket_and_the_slow_list
     assert sorted(_ids(data)) == sorted(s.span_id for s in slow)
     assert (data["stored"], data["limited_by"], meta["has_more"]) == ({"spans": 9, "weight": 9.0, "capped": False}, [], False)
     link = data["traces_link"]
-    assert (link["service"], link["operation"], link["entry"], link["tab"]) == (SERVICE, None, None, "slow")
+    assert (link["service"], link["operation"], link["entry"], link["tab"]) == (SERVICE, None, "served", "slow")
     assert link["min_duration"] == histogram.bucket_upper(p99)  # at full precision
     assert (_time(link["from"]), _time(link["to"])) == (_time(pin["from"]), _time(pin["to"]))
 
@@ -349,14 +351,16 @@ async def test_by_operation_ranks_by_errors_or_requests_and_adds_up(
 
 
 async def test_the_errors_and_all_lists_hold_every_span_the_bars_count(client, memory_telemetry_store, clock):
-    """Every span of the service, a call out too, newest first. Sampled spans weigh the bar's requests, so
-    the all list says so; the failed ones here weigh one each, and the errors list covers its bar."""
+    """Every request the service served, of each of its operations, newest first, and none of its call
+    outs, which the bars don't count. Sampled spans weigh the bar's requests, so the all list says so; the
+    failed ones here weigh one each, and the errors list covers its bar."""
     await _service()
     start = floor_to(clock.at, QUARTER) - 4 * QUARTER
     failed = [_span(start + m * MINUTE + 10 * SECOND, ms=1300.0, error=True) for m in range(12)]
-    failed += [_span(start + m * MINUTE + 20 * SECOND, operation=CALL_OUT, kind="CLIENT", error=True) for m in range(12)]
+    failed += [_span(start + m * MINUTE + 20 * SECOND, operation="GET /cart", error=True) for m in range(12)]
     fine = [_span(start + m * MINUTE + 30 * SECOND, weight=4.0) for m in range(15)]
-    await memory_telemetry_store.write_spans(get_tenant_id(), [*failed, *fine])
+    calls = [_span(start + m * MINUTE + 25 * SECOND, operation=CALL_OUT, kind="CLIENT", error=True) for m in range(12)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*failed, *fine, *calls])
     chart = await _chart(client, "error_rate", clock.at - DAY, clock.at, "15m")
     pin = _pin(chart["meta"], start)
     figures = (await _drill(client, pin, rank="errors"))["figures"]
@@ -367,9 +371,9 @@ async def test_the_errors_and_all_lists_hold_every_span_the_bars_count(client, m
     assert _ids(errors) == _newest(failed)[:20]
     assert (errors["stored"], errors["limited_by"]) == ({"spans": 24, "weight": 24.0, "capped": False}, [])
     assert (meta["limit"], meta["has_more"]) == (20, True)
-    assert {row["span_kind"] for row in errors["spans"]} == {"SERVER", "CLIENT"}
+    assert {row["operation"] for row in errors["spans"]} == {OPERATION, "GET /cart"}
     assert (errors["traces_link"]["tab"], errors["traces_link"]["entry"], errors["traces_link"]["min_duration"]) == (
-        "errors", None, None,
+        "errors", "served", None,
     )
     longer, meta = await _requests(client, pin, "errors", limit=40)
     assert (_ids(longer), meta["has_more"]) == (_newest(failed), False)
@@ -485,12 +489,12 @@ async def test_a_whole_services_newest_list_reads_from_the_minute_its_limit_need
 ):
     """A whole service's spans can't be read in time order across its operations, so the Errors list's first
     read reads from the minute the rollups say, not from the 30-day chart's hourly cell: a failure every 5
-    minutes, a call out every other one, and the newest 20 from the 20th minute of the bucket's fifth hour."""
+    minutes, another operation's every other one, and the newest 20 from the 20th minute of the bucket's fifth
+    hour."""
     await _service()
     start = floor_to(clock.at - 2 * DAY, 6 * HOUR)
     failed = [
-        _span(start + i * 5 * MINUTE + 30 * SECOND, operation=(OPERATION, CALL_OUT)[i % 2],
-              kind=("SERVER", "CLIENT")[i % 2], error=True)
+        _span(start + i * 5 * MINUTE + 30 * SECOND, operation=(OPERATION, "GET /cart")[i % 2], error=True)
         for i in range(72)
     ]
     await memory_telemetry_store.write_spans(get_tenant_id(), [*failed, _span(start + HOUR)])

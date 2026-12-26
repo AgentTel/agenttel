@@ -17,6 +17,7 @@ from agenttel_server.platform.telemetry import sketch_aggregator as aggregator_m
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
 from agenttel_server.platform.telemetry.sketch_aggregator import (
+    AGGREGATE_WINDOW_BUCKETS,
     SketchAggregator,
     _counter_key,
     sketch_aggregator,
@@ -280,21 +281,12 @@ async def test_throughput_sums_every_instance_and_weights(_redis_clean):
         error_counter_store.add(tenant, "svc-tp", "op-tp", bucket, False, 2.0)
     await sketch_aggregator._flush_once()
 
-    window_before = _window_minutes()
     await sketch_aggregator._aggregate_once()
-    window_after = _window_minutes()
     metrics = await storage.get_metrics("svc-tp", "op-tp")
     assert metrics["computed_span_count"] == 600
-    # Either side of the aggregation: a new minute starting between them shortens the window by a whole minute.
-    assert metrics["computed_throughput_rpm"] in (pytest.approx(600 / window_before, rel=0.05), pytest.approx(600 / window_after, rel=0.05))
-
-
-def _window_minutes() -> float:
-    from agenttel_server.platform.telemetry.sketch_aggregator import AGGREGATE_WINDOW_BUCKETS
-
-    now = datetime.now(timezone.utc)
-    start = (current_minute_bucket() - AGGREGATE_WINDOW_BUCKETS) * 60
-    return max((now.timestamp() - start) / 60.0, 1.0)
+    # A worker holding none of the running minute: the closed minutes, which hold the one counted however
+    # the clock moves meanwhile, over those minutes.
+    assert metrics["computed_throughput_rpm"] == 600 / AGGREGATE_WINDOW_BUCKETS
 
 
 async def test_ingest_counts_each_span_with_its_weight():

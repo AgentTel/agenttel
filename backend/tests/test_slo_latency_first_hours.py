@@ -110,9 +110,16 @@ def _asked_for(model) -> list[list[str]]:
     ]
 
 
+def _skips(analysis) -> list[dict[str, object]]:
+    """What the agent says it skipped or waits for, less its availability waits: a critical-tier operation's
+    clean requests decide no availability target under 4,512 of them, which these first hours don't reach
+    (test_slo_availability_wait.py)."""
+    return [s for s in analysis["skipped_proposals"] if "requests_so_far" not in s]
+
+
 async def _skip_lines() -> list[str]:
     rows = (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=20)).entries
-    return [row.description for row in reversed(rows)]  # oldest first
+    return [row.description for row in reversed(rows) if "requests_so_far" not in row.input_data]  # oldest first
 
 
 def _waiting(readings: int) -> dict[str, object]:
@@ -146,7 +153,7 @@ async def test_a_new_operations_first_hours_get_no_latency_card_and_say_why(
 
     decided = readings >= 5
     assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == ([("availability", True)] if decided else [])
-    assert analysis["skipped_proposals"] == [_waiting(readings)]
+    assert _skips(analysis) == [_waiting(readings)]
     if llm:
         assert _asked_for(model) == ([["availability"]] if decided else [])
 
@@ -166,7 +173,7 @@ async def test_with_5_hourly_readings_its_latency_is_looked_at_as_before(
     analysis = await _analysis(heuristic_slo_agent, _CURRENT)
 
     assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == [("availability", True)]
-    assert analysis["skipped_proposals"] == [{
+    assert _skips(analysis) == [{
         "service": SERVICE, "operation": OPERATION, "target": 200.0, "slo_type": "latency",
         "reason": _leaves_nothing(readings),
     }]
@@ -221,10 +228,10 @@ async def test_a_healthy_new_operation_waits_the_same_hours(readings, heuristic_
     availability = [("availability", _AVAILABILITY_FROM[readings], True)] if readings in _AVAILABILITY_FROM else []
     if readings < 5:
         assert cards == availability
-        assert analysis["skipped_proposals"] == [_waiting(readings)]
+        assert _skips(analysis) == [_waiting(readings)]
     else:
         assert cards == [*availability, ("latency", 108.0, True)]
-        assert analysis["skipped_proposals"] == []
+        assert _skips(analysis) == []
 
 
 async def _sdk_baseline(agent, monkeypatch) -> dict:
@@ -256,7 +263,7 @@ async def test_with_a_baseline_the_first_hours_are_looked_at_as_before(
 
     [latency] = [p for p in analysis["proposals"] if p["type"] == "latency"]
     assert (latency["target"], latency["provisional"]) == (108.0, False)
-    assert analysis["skipped_proposals"] == []
+    assert _skips(analysis) == []
 
 
 @pytest.mark.parametrize("baseline", [_sdk_baseline, _server_baseline], ids=["SDK", "server"])
@@ -271,8 +278,8 @@ async def test_with_a_baseline_a_slow_first_hour_is_held_to_its_cap(baseline, he
     analysis = await baseline(heuristic_slo_agent, monkeypatch)
 
     assert [p["type"] for p in analysis["proposals"]] == ([] if baseline is _sdk_baseline else ["availability"])
-    assert [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]] == [("latency", 200.0)]
-    assert "so 200 ms leaves 0% of the budget." in analysis["skipped_proposals"][0]["reason"]
+    assert [(s["slo_type"], s["target"]) for s in _skips(analysis)] == [("latency", 200.0)]
+    assert "so 200 ms leaves 0% of the budget." in _skips(analysis)[0]["reason"]
 
 
 WAITING, SKIPPED = "Waiting to propose a latency SLO", "Skipped proposing an SLO"
@@ -286,16 +293,20 @@ _ROW_READS = (
 
 
 async def _skip_rows(client, params: dict) -> list[tuple[str, str]]:
-    """The skips' rows of one read, newest first: (label, description)."""
+    """The skips' rows of one read, newest first: (label, description). Not the availability waits (``_skips``)."""
     body = (await client.get("/api/audit", params=params)).json()
-    return [(e["action_label"], e["description"]) for e in body["data"] if e["action_type"] == "skip_slo_proposal"]
+    return [
+        (e["action_label"], e["description"]) for e in body["data"]
+        if e["action_type"] == "skip_slo_proposal" and "requests_so_far" not in e["input_data"]
+    ]
 
 
 async def _skip_groups(client) -> list[tuple[str, int, bool]]:
     """What the Reliability Report counts of the skips (GET /api/audit/summary): (label, count, latency_wait)."""
     groups = (await client.get("/api/audit/summary")).json()["data"]
     return sorted(
-        (g["action_label"], g["count"], g["latency_wait"]) for g in groups if "skip_slo_proposal" in g["action_types"]
+        (g["action_label"], g["count"], g["latency_wait"]) for g in groups
+        if "skip_slo_proposal" in g["action_types"] and not g["availability_wait"]
     )
 
 
@@ -313,7 +324,10 @@ async def test_the_wait_says_why_where_a_skip_does(client, heuristic_slo_agent, 
     assert f"Not proposing a latency SLO for {OPERATION} on {SERVICE}: {WAIT}" in caplog.messages
 
     # The action's description is the row's.
-    [row] = (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=5)).entries
+    [row] = [
+        row for row in (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=5)).entries
+        if "requests_so_far" not in row.input_data
+    ]
     assert (row.description, row.input_data["reason"], row.input_data["hourly_readings"], row.service, row.operation) == (
         line, WAIT, 2, SERVICE, OPERATION,
     )
@@ -386,9 +400,11 @@ async def test_under_record_only_the_wait_reads_as_one_and_a_would_have_proposal
 
 
 async def _outcomes_by_group(client) -> list[tuple[str, int, int, bool]]:
-    """GET /api/audit/summary's groups: (label, count, outcomes.skipped, latency_wait)."""
+    """GET /api/audit/summary's groups: (label, count, outcomes.skipped, latency_wait). Not the availability waits."""
     groups = (await client.get("/api/audit/summary")).json()["data"]
-    return sorted((g["action_label"], g["count"], g["outcomes"]["skipped"], g["latency_wait"]) for g in groups)
+    return sorted(
+        (g["action_label"], g["count"], g["outcomes"]["skipped"], g["latency_wait"]) for g in groups if not g["availability_wait"]
+    )
 
 
 # The approved design's mixed Report: 7 operations still wait, and checkout · POST /pay, which waited at its
@@ -505,7 +521,7 @@ async def test_a_partly_slow_first_hour_looked_at_after_6_hours_is_as_before(
 
     latency = [p for p in analysis["proposals"] if p["type"] == "latency"]
     assert bool(latency) is offered
-    assert [s["slo_type"] for s in analysis["skipped_proposals"]] == ([] if offered else ["latency"])
+    assert [s["slo_type"] for s in _skips(analysis)] == ([] if offered else ["latency"])
     assert all(p["target"] <= 200.0 for p in latency)
 
 
@@ -582,9 +598,9 @@ async def test_a_slow_start_that_isnt_a_clock_hour_is_held_to_the_cap_from_5_rea
     latency = [p["target"] for p in analysis["proposals"] if p["type"] == "latency"]
     if readings < 5:
         assert latency == []
-        assert analysis["skipped_proposals"] == [_waiting(readings)]
+        assert _skips(analysis) == [_waiting(readings)]
     else:
-        skipped = [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]]
+        skipped = [(s["slo_type"], s["target"]) for s in _skips(analysis)]
         assert all(target <= 200.0 for target in latency)
         assert len(latency) + len(skipped) == 1 and all(target == 200.0 for _, target in skipped)
 
@@ -607,11 +623,11 @@ async def test_an_hour_days_before_is_a_reading_like_any_other(
     latency = [p["target"] for p in analysis["proposals"] if p["type"] == "latency"]
     if readings < 5:
         assert latency == []
-        assert analysis["skipped_proposals"] == [_waiting(readings)]
+        assert _skips(analysis) == [_waiting(readings)]
     else:
         assert latency == []
-        assert [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]] == [("latency", 200.0)]
-        assert "so 200 ms leaves 0% of the budget." in analysis["skipped_proposals"][0]["reason"]
+        assert [(s["slo_type"], s["target"]) for s in _skips(analysis)] == [("latency", 200.0)]
+        assert "so 200 ms leaves 0% of the budget." in _skips(analysis)[0]["reason"]
 
 
 @pytest.mark.parametrize(("runs_days_ago", "readings"), [((13, 6), 4), ((20, 13, 6), 4), ((13, 6, 1), 6)])
@@ -634,10 +650,10 @@ async def test_a_job_that_runs_under_5_hours_in_14_days_gets_no_latency_proposal
     latency = [p["target"] for p in analysis["proposals"] if p["type"] == "latency"]
     if readings < 5:
         assert latency == []
-        assert analysis["skipped_proposals"] == [_waiting(readings)]
+        assert _skips(analysis) == [_waiting(readings)]
     else:
         assert latency == [108.0]
-        assert analysis["skipped_proposals"] == []
+        assert _skips(analysis) == []
 
 
 async def test_with_the_store_down_nothing_is_said_to_wait(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
@@ -658,7 +674,7 @@ async def test_with_the_store_down_nothing_is_said_to_wait(heuristic_slo_agent, 
 
     assert "short_of_a_normal_p99" not in observations
     assert analysis["proposals"] == []
-    assert analysis["skipped_proposals"] == []
+    assert _skips(analysis) == []
     await _cycles(heuristic_slo_agent, 1)
     assert await _skip_lines() == []
 

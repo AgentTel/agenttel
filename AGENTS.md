@@ -73,8 +73,9 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   `BUILTIN_PLUGINS`. The plugin API is experimental (`plugins.py`).
 - **Telemetry** (spans, logs, metric points, SLI series) goes only through the `TelemetryStore` interface, never
   into tables. A new store method gets a test in `tests/telemetry_store/test_contract.py`, run on all three stores.
-  Only SERVER, CONSUMER and unknown-kind spans decide that a key has entry spans; a read that isn't an SLI
-  passes `all_spans=True` (`platform/telemetry_store/series.py`).
+  Only SERVER, CONSUMER and unknown-kind spans decide that a key has entry spans. A service page's numbers
+  (headline, charts, drill-downs) count by that rule, as its SLOs do; only a read that wants every span of
+  a key passes `all_spans=True` (`platform/telemetry_store/series.py`).
 - **SLO maths** (budgets, burn rates, multiwindow alerts, charts) lives in `platform/slo/`, shared by both
   agents and the SLO API; burn and baseline history never live in agent memory. A window with no requests
   is "No data" (`has_data` False on its budget): never treat it as a full budget or alert on it. What counts

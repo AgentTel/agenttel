@@ -1,6 +1,6 @@
 import { createColumnHelper } from '@tanstack/react-table'
 import { useSearchParams } from 'react-router-dom'
-import { isLatencyWait, type AuditActorKind, type AuditEntryInfo } from '../api/client'
+import { isProposalWait, type AuditActorKind, type AuditEntryInfo } from '../api/client'
 import { useAuditLog } from '../hooks/useAudit'
 import { formatCount, formatWhen } from '../lib/format'
 import { spanLabel } from './report/words'
@@ -38,7 +38,7 @@ const NOTABLE = new Set(['pending', 'failed'])
 function outcomeText(entry: AuditEntryInfo): string {
   if (entry.routine) return 'Routine'
   if (entry.outcome_detail) return entry.outcome_detail
-  const outcome = entry.outcome === 'skipped' && isLatencyWait(entry) ? 'executed' : entry.outcome
+  const outcome = entry.outcome === 'skipped' && isProposalWait(entry) ? 'executed' : entry.outcome
   return (outcome && OUTCOME_WORD[outcome]) || entry.status
 }
 
