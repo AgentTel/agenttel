@@ -306,6 +306,18 @@ class AuthStorage:
         await self.db.commit()
         return cursor.rowcount > 0
 
+    async def upgrade_password_hash(self, user_id: str, old_hash: str, password: str) -> bool:
+        """Replace a hash from before bcrypt with a bcrypt one of the same password, once it has just
+        matched. Only the hash changes, so no sign-in ends; and only while it is still ``old_hash``, so a
+        password changed meanwhile stays. True if it was replaced."""
+        new_hash = await JWTManager.hash_password_in_thread(password)
+        cursor = await self.db.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",
+            (new_hash, user_id, old_hash),
+        )
+        await self.db.commit()
+        return cursor.rowcount > 0
+
     # ------------------------------------------------------------------
     # API Keys
     # ------------------------------------------------------------------

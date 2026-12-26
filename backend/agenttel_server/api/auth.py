@@ -252,6 +252,8 @@ async def login(form: LoginRequest, request: Request):
             detail="Invalid username or password",
         )
     await login_failures.signed_in(attempt)
+    if JWTManager.is_legacy_hash(password_hash):
+        await auth_storage.upgrade_password_hash(user.id, password_hash, form.password)
 
     if not user.is_active:
         raise HTTPException(

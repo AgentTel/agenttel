@@ -80,6 +80,11 @@ class JWTManager:
         return hashed.decode("utf-8")
 
     @staticmethod
+    def is_legacy_hash(hashed: str) -> bool:
+        """A hash from before bcrypt, replaced at its next sign-in (AuthStorage.upgrade_password_hash)."""
+        return not (hashed.startswith("$2b$") or hashed.startswith("$2a$"))
+
+    @staticmethod
     def verify_password(password: str, hashed: str) -> bool:
         """Verify password against stored hash.
 
