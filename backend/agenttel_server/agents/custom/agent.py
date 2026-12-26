@@ -100,10 +100,13 @@ def _evaluate_condition(value: float, condition: Condition, threshold: float) ->
     return False
 
 
-def _parse_rule(raw: dict[str, object]) -> dict[str, object] | None:
-    """Validate and normalise a single rule dict.
+def _parse_rule(raw: dict[str, object], agent_id: str) -> dict[str, object] | None:
+    """Validate and normalise a single rule dict of custom agent ``agent_id``.
 
-    Returns the cleaned rule dict or None if the rule is invalid.
+    Returns the cleaned rule dict or None if the rule is invalid. A rule whose action type no list decides
+    is kept, and warned about: the policy refuses each firing of it (deny-by-default). Plugins register
+    their types in ``register(ctx)``, at import, before the custom agents load at startup, so the check
+    sees every type an installed plugin decides.
     """
     required = {"name", "metric", "condition", "threshold"}
     if not required.issubset(raw.keys()):
@@ -127,9 +130,10 @@ def _parse_rule(raw: dict[str, object]) -> dict[str, object] | None:
     action_type = str(raw.get("action_type", "custom_alert"))
     if not is_registered(action_type):
         logger.warning(
-            "Rule %s names the action type %s, which no policy list decides: under record-only its alerts are "
-            "recorded as would-have, under every other policy refused (name a type on a list, such as "
-            "custom_alert or alert_oncall)", raw["name"], action_type,
+            "Custom agent %s: rule %s names the action type %s, which isn't registered, so every firing of "
+            "the rule will be refused (under record-only, recorded as would-have). A plugin must register "
+            "the type, or the rule should use a core type such as alert_oncall or custom_alert",
+            agent_id, raw["name"], action_type,
         )
 
     return {
@@ -199,7 +203,7 @@ class CustomAgent(BaseAgent):
             str(p) for p in (config.get("target_services") or ["*"])
             if isinstance(config.get("target_services"), list)
         ] or ["*"]
-        self._rules = self._parse_rules(config.get("rules", []))
+        self._rules = self._parse_rules(config.get("rules", []), agent_id)
         self._llm_prompt: str = str(
             config.get("llm_prompt", _DEFAULT_CUSTOM_AGENT_PROMPT)
         )
@@ -235,14 +239,14 @@ class CustomAgent(BaseAgent):
     # ----- config helpers ---------------------------------------------------
 
     @staticmethod
-    def _parse_rules(raw_rules: object) -> list[dict[str, object]]:
-        """Parse and validate the rules list from the configuration."""
+    def _parse_rules(raw_rules: object, agent_id: str) -> list[dict[str, object]]:
+        """Parse and validate the rules list from the configuration of custom agent ``agent_id``."""
         if not isinstance(raw_rules, list):
             return []
         parsed: list[dict[str, object]] = []
         for raw in raw_rules:
             if isinstance(raw, dict):
-                rule = _parse_rule(raw)
+                rule = _parse_rule(raw, agent_id)
                 if rule is not None:
                     parsed.append(rule)
         return parsed
