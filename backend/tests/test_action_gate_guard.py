@@ -16,7 +16,8 @@ A scan, as tests/test_tenant_isolation_sweep.py sweeps routes. In each agent's a
     the gate's run= ──▶ the one place a runner may be named: it runs once policy lets it. Only a runner named
         (run=self._fire) or called by a lambda (run=lambda a: self._fire(a, extra)) is let through; anything else
         handed as run= (a partial, a call, the lambda's own arguments) is scanned as act() is, and a lambda whose
-        callee is indexed or called (run=lambda a: self.runners[0](a)) is off the gate: what it runs isn't known
+        callee is indexed or called (run=lambda a: self.runners[0](a)) is off the gate, as is a runner handed directly
+        that way (run=self.runners[0], run=self.by_type.get(t)): what it runs isn't known
     no exceptions ──▶ what runs before policy (a before_policy= or before_ask= check) runs nothing, asks nobody and
         writes no row: it returns what the gate should write (RefusedBeforePolicy), and the gate writes it
 
@@ -202,15 +203,19 @@ def _hooks(node: ast.AST, names: _Names, scope: dict[str, str]) -> set[int]:
     return hooked
 
 
-def _picked_runners(node: ast.AST, names: _Names, scope: dict[str, str]) -> Iterator[ast.Lambda]:
-    """Each run= lambda whose callee isn't a plain name (``lambda a: self.runners[0](a)``, ``lambda a: self.pick()(a)``)."""
+def _picked_runners(node: ast.AST, names: _Names, scope: dict[str, str]) -> Iterator[ast.expr]:
+    """Each runner handed as run= that's picked as it runs, not named: indexed or called, handed directly
+    (``run=self.runners[0]``, ``run=self.by_type.get(t)``) or as a lambda's callee (``lambda a: self.runners[0](a)``).
+    A lambda calling anything else is scanned as act() is (_hooks)."""
     for call in _gate_calls(node, names, scope):
         for kw in call.keywords:
             runner = kw.value
-            if (
-                kw.arg in _RUNNER_HOOKS and isinstance(runner, ast.Lambda) and isinstance(runner.body, ast.Call)
-                and not _plain(runner.body.func)
-            ):
+            if kw.arg not in _RUNNER_HOOKS:
+                continue
+            if isinstance(runner, ast.Lambda):
+                if isinstance(runner.body, ast.Call) and not _plain(runner.body.func):
+                    yield runner
+            elif isinstance(runner, (ast.Subscript, ast.Call)) or (isinstance(runner, ast.Attribute) and not _plain(runner)):
                 yield runner
 
 
@@ -704,6 +709,9 @@ class NewAgent(BaseAgent):
     "run=lambda a: self.runners[0](a)",
     "run=lambda a: self.pick(a)(a)",
     "run=lambda a: self.by_type[a.action_type](a)",
+    "run=self.runners[0]",
+    "run=self.by_type.get(action.action_type)",
+    "run=self.pick(action)",
 ])
 def test_anything_else_handed_as_run_is_scanned(runner):
     source = _HEAD + f'''
