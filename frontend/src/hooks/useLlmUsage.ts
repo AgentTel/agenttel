@@ -17,7 +17,7 @@ async function fetchLlm<T>(path: string): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, { headers })
   if (!res.ok) {
     if (res.status === 401) {
-      sendToSignIn()
+      sendToSignIn(token)
     }
     const errorBody = await res.json().catch(() => ({}))
     throw new Error(errorBody.detail || `API error: ${res.status}`)
