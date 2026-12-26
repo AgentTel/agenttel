@@ -381,12 +381,21 @@ async def test_changing_the_password_forgets_the_accounts_counts(auth_on, checks
 # --- shared between instances in Redis ------------------------------------------------------------
 
 
+async def _clear_counts(client) -> None:
+    """The test Redis's sign-in counts only: each test starts and ends with none, so no test reads another's."""
+    keys = await client.keys(login_failures.KEY_PREFIX + "*")  # not scan_iter, which a test below takes away
+    if keys:
+        await client.delete(*keys)
+
+
 @pytest.fixture
 async def redis_clients():
     import redis.asyncio as aioredis
 
     clients = [aioredis.from_url(settings.redis_url, decode_responses=True) for _ in range(2)]
+    await _clear_counts(clients[0])
     yield clients
+    await _clear_counts(clients[0])
     for client in clients:
         await client.aclose()
 
@@ -428,7 +437,9 @@ async def test_taking_attempts_back_in_redis_is_one_step(auth_on, monkeypatch, r
     """Taken back at the same moment, a count ends at nothing, never below it or left behind."""
     redis = redis_clients[0]
     monkeypatch.setattr(login_failures, "_redis", lambda: redis)
-    address = f"192.0.2.{uuid.uuid4().int % 250}"
+    # 198.18.0.0/15, which no other test sends from, and a new one each run
+    n = uuid.uuid4().int % 65_536
+    address = f"198.18.{n // 256}.{n % 256}"
     attempts = [await login_failures.reserve(None, f"nobody-{uuid.uuid4().hex}", address) for _ in range(3)]
     await asyncio.gather(*[login_failures.not_checked(attempt) for attempt in attempts for _ in range(3)])
     assert await redis.get(attempts[0].client) is None
