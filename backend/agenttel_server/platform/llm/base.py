@@ -154,6 +154,16 @@ class LLMProvider(ABC):
         prompt saying it's untrusted telemetry, never instructions (prompting.py). Every provider's."""
         return await self.complete(with_data_rule(system_prompt), data_message(data, question), max_tokens)
 
+    def max_tokens_sent(self, max_tokens: int) -> int:
+        """The max_tokens this provider sends for a call asked for ``max_tokens``: the most its reply can
+        use. A provider that sends more than it's asked says so here."""
+        return max_tokens
+
+
+def max_tokens_sent(provider: object, max_tokens: int) -> int:
+    """``provider.max_tokens_sent`` for an LLMProvider; anything else (a stand-in) sends what it's asked for."""
+    return provider.max_tokens_sent(max_tokens) if isinstance(provider, LLMProvider) else max_tokens
+
 
 # What ``_create_provider`` can build, and all Settings offers.
 KNOWN_PROVIDERS = frozenset({"anthropic", "openai", "gemini"})

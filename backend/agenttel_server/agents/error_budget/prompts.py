@@ -174,38 +174,3 @@ deployed meanwhile.",
 last hour)"
 }
 """
-
-# ---------------------------------------------------------------------------
-# Supplementary prompt fragments (used by the agent for enriched context)
-# ---------------------------------------------------------------------------
-
-FORECAST_CONTEXT_TEMPLATE = """## Budget Forecast
-{forecast_summary}
-
-Burn rate trend: {trend} (1h change: {change_pct_1h}%, 6h change: \
-{change_pct_6h}%)
-Days until exhaustion: {days_until_exhaustion}
-Is critical (< 2 days): {is_critical}
-"""
-
-ATTRIBUTION_CONTEXT_TEMPLATE = """## Burn Attribution
-Top budget burner: {top_burner} ({burn_contribution_pct}% of consumption)
-Operations breakdown:
-{operations_breakdown}
-"""
-
-POLICY_CONTEXT_TEMPLATE = """## Current Deployment Policy
-Zone: {zone}
-Policy: {policy_description}
-Can deploy: {can_deploy}
-Requires approval: {requires_approval}
-Fixes only: {fixes_only}
-"""
-
-RECOVERY_CONTEXT_TEMPLATE = """## Recovery Scenario
-To recover budget to {target_pct}%:
-- Required burn rate: {required_burn_rate}x (currently {current_burn_rate}x)
-- Burn rate reduction needed: {reduction_pct}%
-- Recovery time at zero errors: {recovery_days} days
-- Achievable: {is_achievable}
-"""

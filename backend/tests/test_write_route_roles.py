@@ -502,13 +502,13 @@ async def test_a_chat_message_has_a_length_limit(client, auth_on, monkeypatch):
     import agenttel_server.api.chat as chat
 
     monkeypatch.setattr(chat, "get_provider", lambda: Provider())
-    viewer = await _bearer(Role.VIEWER)
+    operator = await _bearer(Role.OPERATOR)  # the model answers only operators and admins
 
-    resp = await client.post("/api/chat", json={"message": "x" * (chat.MAX_MESSAGE_CHARS + 1)}, headers=viewer)
+    resp = await client.post("/api/chat", json={"message": "x" * (chat.MAX_MESSAGE_CHARS + 1)}, headers=operator)
     assert resp.status_code == 422, resp.text
     assert calls == []
 
-    resp = await client.post("/api/chat", json={"message": "x" * chat.MAX_MESSAGE_CHARS}, headers=viewer)
+    resp = await client.post("/api/chat", json={"message": "x" * chat.MAX_MESSAGE_CHARS}, headers=operator)
     assert resp.status_code == 200, resp.text
     assert len(calls) == 1
 

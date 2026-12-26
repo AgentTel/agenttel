@@ -7,6 +7,9 @@
             │                                         later requests with that token count per client IP
             └▶ anything else ───────────────────▶ the client IP's bucket, IP_RPM a minute
 
+The client IP is middleware/client_address.py's: X-Forwarded-For believed only from TRUSTED_PROXIES,
+so the clients behind the bundled nginx each have their own bucket.
+
 The tenant comes from the token's signed tid claim, not the request's tenant context: the auth
 dependencies that set that run inside the route, after this middleware. The claim only decides
 which bucket counts the request, never who may do what. A token the auth refuses (its user
@@ -34,6 +37,7 @@ from starlette.responses import JSONResponse, Response
 from agenttel_server.auth.dependencies import tenant_of_token
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
+from agenttel_server.middleware.client_address import client_address
 from agenttel_server.middleware.load_shedding import INGEST_PATH_PREFIXES
 from agenttel_server.middleware.rate_limit import RateLimitMiddleware
 
@@ -163,7 +167,9 @@ class TenantRateLimitMiddleware(RateLimitMiddleware):
         if request.url.path.startswith(INGEST_PATH_PREFIXES):
             return await call_next(request)
 
-        ip = request.client.host if request.client else "unknown"
+        # Behind the bundled nginx every request connects from it: the client is read from its
+        # X-Forwarded-For, believed only from TRUSTED_PROXIES.
+        ip = await client_address(request)
         token = _bearer_token(request)
         digest = hashlib.sha256(token.encode()).digest() if token else None
         tenant_id = tenant_of_token(token) if token and digest not in self._refused else None

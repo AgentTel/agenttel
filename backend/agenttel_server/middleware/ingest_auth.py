@@ -4,8 +4,8 @@ Validates the ``X-AgentTel-API-Key`` header against hashed keys stored in
 the ``ingest_keys`` table.  Used as a FastAPI dependency on OTLP ingestion
 endpoints that require authentication.
 
-When ``auth_enabled`` is ``False`` (development mode), all ingestion
-endpoints accept requests without an API key and default to the
+Keys are required by default. Only with ``AUTH_ENABLED=false`` do the
+ingestion endpoints accept requests without an API key, scoped to the
 ``"default"`` tenant.
 
 Includes per-key rate limiting via an in-memory token bucket.
@@ -13,17 +13,21 @@ Includes per-key rate limiting via an in-memory token bucket.
 Lookups go through a per-process cache:
 
     key hash ──▶ cache hit (known 60 s, unknown 10 s) ──▶ row or 401
-             └─▶ miss ──▶ this client IP over its failed lookups? ──▶ 429 + Retry-After
-                       └─▶ Postgres ──▶ cached ──▶ row, or 401 (a failed lookup for the IP)
+             └─▶ miss ──▶ this client over its failed lookups? ──▶ 429 + Retry-After
+                       └─▶ Postgres ──▶ cached ──▶ row, or 401 (a failed lookup for the client)
                                └─ error ──▶ 503 + Retry-After (never 401: exporters drop data on 401)
 
-Successful traffic is limited per key; failed lookups per client IP, checked
-after the cache, so a flood of random keys costs no Postgres lookups. Behind a
-proxy all clients share one IP, so while it's throttled a key that worked here
-before keeps working from its expired entry instead of getting 429. Unknown
-keys have their own LRU, so a flood can't evict the real keys' entries.
+Successful traffic is limited per key; failed lookups per client, checked
+after the cache, so a flood of random keys costs no Postgres lookups. The
+client is the address the request came from, or behind a proxy listed in
+TRUSTED_PROXIES the one that proxy saw (middleware/client_address.py; compose
+lists the bundled nginx). Behind a proxy not listed, all clients share its
+address, so while it's throttled a key that worked here before keeps working
+from its expired entry instead of getting 429. Unknown keys have their own
+LRU, so a flood can't evict the real keys' entries.
 
-A revoked key stops working within 60 s (at once in the process that revoked it).
+A revoked key stops working within 60 s (at once in the process that revoked it). A key whose tenant is
+suspended gets 403; when whether it is can't be read, and no earlier answer is cached, 503 + Retry-After.
 
 After the lookup (platform/ingest_keys.py, platform/ingest_rejections.py):
 
@@ -43,10 +47,13 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel
 
 from agenttel_server.config import settings
-from agenttel_server.platform import prometheus
+from agenttel_server.middleware.client_address import client_address
+from agenttel_server.platform import prometheus, tenant_status
 from agenttel_server.platform.context import set_tenant_id
 from agenttel_server.platform.ingest_keys import hash_ingest_key, key_is_revoked, note_key_used
 from agenttel_server.platform.ingest_rejections import rejected_keys
+
+INGEST_KEY_HEADER = "X-AgentTel-API-Key"
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +75,7 @@ KEY_CACHE_TTL_SEC = 60.0
 UNKNOWN_KEY_CACHE_TTL_SEC = 10.0
 KEY_CACHE_SIZE = 10_000  # per kind: known keys and unknown keys each
 STORE_RETRY_AFTER_SEC = "5"
-FAILED_LOOKUPS_PER_MINUTE = 60  # per client IP
+FAILED_LOOKUPS_PER_MINUTE = 60  # per client (middleware/client_address.py)
 FAILED_LOOKUP_IPS = 10_000
 
 _MISS = object()
@@ -129,7 +136,7 @@ ingest_key_cache = IngestKeyCache()
 
 
 class FailedLookupLimiter:
-    """Failed key lookups per client IP, in one-minute windows."""
+    """Failed key lookups per client address, in one-minute windows."""
 
     def __init__(self) -> None:
         self._windows: OrderedDict[str, tuple[float, int]] = OrderedDict()  # ip -> (window start, failures)
@@ -169,7 +176,7 @@ async def _lookup_key(key_hash: str, client_ip: str) -> dict | None:
 
     wait = failed_lookups.retry_after(client_ip)
     if wait is not None:
-        # Behind a proxy every client shares its IP: while a flood throttles it, keys
+        # Behind a proxy not trusted, every client shares its address: while a flood throttles it, keys
         # that worked here recently keep working (their revocation waits for the flood).
         last_known = ingest_key_cache.last_known(key_hash)
         if last_known is not None:
@@ -230,7 +237,7 @@ def _check_key_rate_limit(key_id: str, limit_rpm: int) -> bool:
 
 
 async def verify_ingest_api_key(
-    x_agenttel_api_key: str | None = Header(None, alias="X-AgentTel-API-Key"),
+    x_agenttel_api_key: str | None = Header(None, alias=INGEST_KEY_HEADER),
     request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> IngestionContext:
     """FastAPI dependency: validate X-AgentTel-API-Key header.
@@ -238,8 +245,13 @@ async def verify_ingest_api_key(
     When ``settings.auth_enabled`` is ``False``, requests without the
     header are accepted and scoped to the ``"default"`` tenant.
 
-    Returns an ``IngestionContext`` with key metadata if valid.
+    Returns an ``IngestionContext`` with key metadata if valid. An ingest route checks the key
+    before it reads the body (api/otlp_codec.OtlpRoute) and keeps what it found on the request,
+    which the route's own dependency then returns: the key is checked and counted once.
     """
+    found = getattr(request.state, "ingest_context", None) if request is not None else None
+    if isinstance(found, IngestionContext):
+        return found
     # Bypass auth when disabled (development mode)
     if not settings.auth_enabled:
         # If a tenant_id is already set by upstream middleware
@@ -263,7 +275,7 @@ async def verify_ingest_api_key(
     if not x_agenttel_api_key:
         raise HTTPException(status_code=401, detail="X-AgentTel-API-Key header required")
 
-    client_ip = request.client.host if request is not None and request.client else "unknown"
+    client_ip = await client_address(request) if request is not None else "unknown"
     row = await _lookup_key(hash_ingest_key(x_agenttel_api_key), client_ip)
 
     if row is None:
@@ -282,6 +294,17 @@ async def verify_ingest_api_key(
         raise HTTPException(status_code=429, detail="Key rate limit exceeded", headers={"Retry-After": retry_after})
 
     tenant_id = row.get("tenant_id", "default")
+    try:
+        suspended = await tenant_status.is_suspended(tenant_id)
+    except Exception as exc:  # the store's failure, not the sender's: exporters retry a 503, not a 500
+        logger.exception("Failed to read whether tenant %s is suspended", tenant_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Ingest key lookup unavailable; try again shortly",
+            headers={"Retry-After": STORE_RETRY_AFTER_SEC},
+        ) from exc
+    if suspended:
+        raise HTTPException(status_code=403, detail="This key's tenant is suspended")
     set_tenant_id(tenant_id)
     await note_key_used(row["id"])
 

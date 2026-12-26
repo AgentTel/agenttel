@@ -16,6 +16,7 @@ from ulid import ULID
 
 from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.models import (
+    MAX_PASSWORD_BYTES,
     ROLE_RANK,
     APIKeyCreate,
     APIKeyResponse,
@@ -75,6 +76,14 @@ def _get_tenant_id(row: object) -> str:
         return "default"
 
 
+def _token_version(row: Any) -> int:
+    """users.token_version, 0 for a row read before the column was there."""
+    try:
+        return int(row["token_version"] or 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
+
+
 def _user_from_row(row: Any) -> UserResponse:
     return UserResponse(
         id=row["id"],
@@ -84,6 +93,7 @@ def _user_from_row(row: Any) -> UserResponse:
         tenant_id=_get_tenant_id(row),
         created_at=row["created_at"],
         is_active=bool(row["is_active"]),
+        token_version=_token_version(row),
     )
 
 
@@ -286,12 +296,36 @@ class AuthStorage:
         await self.db.commit()
         return cursor.rowcount > 0
 
-    async def set_password(self, user_id: str, password: str) -> bool:
-        """Replace a user's password. True if the user exists."""
+    async def set_password(self, user_id: str, password: str) -> int | None:
+        """Replace a user's password and end every sign-in made before: their token version goes up, so
+        the login tokens signed with the old one are refused. API keys stay.
+
+        Returns the version this change set, read in the same statement, so a token minted from it ends
+        with any change made after; None if there's no such user."""
         password_hash = await JWTManager.hash_password_in_thread(password)
-        cursor = await self.db.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+        async with self.db.execute(
+            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ? "
+            "RETURNING token_version",
             (password_hash, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+        await self.db.commit()
+        return None if row is None else int(row[0])
+
+    async def upgrade_password_hash(self, user_id: str, old_hash: str, password: str) -> bool:
+        """Replace a hash from before bcrypt with a bcrypt one of the same password, once it has just
+        matched. Only the hash changes, so no sign-in ends; and only while it is still ``old_hash``, so a
+        password changed meanwhile stays. True if it was replaced.
+
+        A password over MAX_PASSWORD_BYTES keeps its old hash: bcrypt reads no more than that and
+        refuses the rest, and the old hash still checks it. Its owner's next change of password moves
+        it to bcrypt, as a new password can't be that long."""
+        if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            return False
+        new_hash = await JWTManager.hash_password_in_thread(password)
+        cursor = await self.db.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",
+            (new_hash, user_id, old_hash),
         )
         await self.db.commit()
         return cursor.rowcount > 0
@@ -360,6 +394,7 @@ class AuthStorage:
                 tenant_id=_get_tenant_id(row),
                 created_at=row["created_at"],
                 is_active=bool(row["is_active"]),
+                token_version=_token_version(row),
             )
 
     async def list_api_keys(self, user_id: str) -> list[APIKeyResponse]:

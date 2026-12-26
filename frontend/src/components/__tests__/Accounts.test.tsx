@@ -17,12 +17,14 @@ vi.mock('../../api/client', async (importOriginal) => {
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 const auth = { signupEnabled: false }
+const replaceToken = vi.hoisted(() => vi.fn())
 vi.mock('../../auth/useAuth', () => ({
   useAuth: () => ({
     user: { id: 'me', username: 'admin', role: 'admin', tenant_id: 'default' },
     authEnabled: true,
     signupEnabled: auth.signupEnabled,
     signup: vi.fn(),
+    replaceToken,
   }),
 }))
 
@@ -56,6 +58,19 @@ describe('Settings → Team', () => {
     await waitFor(() => expect(addTeammate).toHaveBeenCalledWith({ username: 'sam', email: 'sam@t.test', role: 'operator' }))
     expect(await screen.findByText('fake-Passw0rd-Temp-x')).toBeInTheDocument()
     expect(screen.getByText(/be shown again/)).toBeInTheDocument()
+  })
+
+  it("says a username can't have an @, and won't send one", async () => {
+    listTeam.mockResolvedValue([member('me', 'admin', { role: 'admin' })])
+    const user = userEvent.setup()
+    render(<TeamSettings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Add teammate' }))
+    await user.type(screen.getByLabelText('Username'), 'sam@t.test')
+    await user.type(screen.getByLabelText('Email'), 'sam@t.test')
+    expect(screen.getByRole('alert')).toHaveTextContent('A username can’t have an @')
+    expect(screen.getByRole('button', { name: 'Add teammate' })).toBeDisabled()
+    expect(addTeammate).not.toHaveBeenCalled()
   })
 
   it('deactivates teammates but never yourself', async () => {
@@ -148,7 +163,8 @@ describe('Change password', () => {
   })
 
   it('shows the server error for a wrong current password, and closes on success', async () => {
-    changePassword.mockRejectedValueOnce(new Error('Current password is wrong')).mockResolvedValueOnce({ changed: true })
+    changePassword.mockRejectedValueOnce(new Error('Current password is wrong'))
+      .mockResolvedValueOnce({ changed: true, access_token: 'after-the-change', expires_in: 3600 })
     const onClose = vi.fn()
     const user = userEvent.setup()
     render(<ChangePasswordDialog open onClose={onClose} />)
@@ -161,6 +177,22 @@ describe('Change password', () => {
     await user.click(screen.getByRole('button', { name: 'Change password' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(changePassword).toHaveBeenLastCalledWith('not-it', 'new-password-1')
+    // The old sign-in ended with the old password: this tab keeps going on the new token
+    expect(replaceToken).toHaveBeenCalledOnce()
+    expect(replaceToken).toHaveBeenCalledWith('after-the-change')
+  })
+
+  it('keeps the token it has when the server sends none (sign-in off)', async () => {
+    changePassword.mockResolvedValueOnce({ changed: true })
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    render(<ChangePasswordDialog open onClose={onClose} />)
+    await user.type(screen.getByLabelText('Current password'), 'old-password')
+    await user.type(screen.getByLabelText('New password'), 'new-password-1')
+    await user.type(screen.getByLabelText('Repeat new password'), 'new-password-1')
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(replaceToken).not.toHaveBeenCalled()
   })
 })
 

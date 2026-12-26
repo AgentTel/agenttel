@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from agenttel_server.auth.dependencies import (
     DEMO_VIEWER_ID,
@@ -22,7 +22,7 @@ from agenttel_server.auth.dependencies import (
     security,
 )
 from agenttel_server.auth.errors import ForbiddenRole
-from agenttel_server.auth.models import Email, Role, UserCreate, UserResponse
+from agenttel_server.auth.models import Email, Role, UserCreate, Username, UserResponse
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.platform.secrets_bootstrap import generate_password
 from agenttel_server.ws.events import event_bus
@@ -32,7 +32,7 @@ router = APIRouter()
 
 
 class TeammateCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=50)
+    username: Username
     email: Email
     role: Role = Role.VIEWER
 

@@ -101,13 +101,6 @@ class EventBus:
         self._clients.pop(ws, None)
         self._users.pop(ws, None)
 
-    def watch(self, ws: WebSocket, user_id: str) -> None:
-        """Have ``close_user`` close this socket too, though it gets no events (/ws/notifications)."""
-        self._users[ws] = user_id
-
-    def unwatch(self, ws: WebSocket) -> None:
-        self._users.pop(ws, None)
-
     def close_user(self, user_id: str) -> asyncio.Task[None] | None:
         """Close this process's sockets for a user who can no longer sign in, and send them nothing more.
 

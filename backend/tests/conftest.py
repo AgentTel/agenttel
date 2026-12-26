@@ -400,6 +400,9 @@ def reset_rate_limiter():
     """Clear rate-limiter buckets, the login tokens it saw refused and each tenant's cached limit between
     tests so state does not leak."""
     tenant_limits.clear()
+    from agenttel_server.platform import tenant_status
+
+    tenant_status.clear()
     for middleware in app.user_middleware:
         if middleware.cls is RateLimitMiddleware:
             break
@@ -435,6 +438,20 @@ def fresh_ws_tickets():
     ws_tickets.use_ticket_store(ws_tickets.MemoryTicketStore())
     yield
     ws_tickets.use_ticket_store(None)
+
+
+@pytest.fixture(autouse=True)
+def fresh_login_failures():
+    """Each test's failed sign-ins start uncounted, in this process's memory, for the reason
+    fresh_signup_count gives. A test that counts in Redis gives ``_redis`` a client of its own."""
+    from agenttel_server.auth import login_failures
+
+    real = login_failures._redis
+    login_failures.clear_memory()
+    login_failures._redis = lambda: None
+    yield
+    login_failures._redis = real
+    login_failures.clear_memory()
 
 
 @pytest.fixture(autouse=True)
