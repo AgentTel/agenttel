@@ -20,7 +20,9 @@ from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.slo import (
+    UNREADABLE_STATEMENT,
     ProposalRisk,
+    SloDefinition,
     SloProposal,
     SloType,
     format_objective,
@@ -49,10 +51,11 @@ ALERT_COUNTED_FROM = 3
 # fast, what's left and how bad. An SLO is named as the screens name it, by its operation on its service
 # and its type, never by its stored name. {burn} is the burn over the long window of the alert that fired,
 # the window the SLO page names its row by ("72 h / 6 h alert"), and {window} that window ("hour", "72
-# hours"): a window that fires always has requests. {measured} is the span the budget covers when that's less than
-# the SLO's window, " (measured over 1.1 of 30 days)", else nothing (measured_over).
-ALERT_TITLE = "{operation} on {service} is burning its {kind} budget"
-ALERT_TITLE_SERVICE = "{service} is burning its {kind} budget"
+# hours"): a window that fires always has requests. {target} is the SLO's target as the lists show it, " (99%)" or
+# " (99% under 250 ms)", so two SLOs on one operation read apart, else nothing (_target). {measured} is the span the
+# budget covers when that's less than the SLO's window, " (measured over 1.1 of 30 days)", else nothing (measured_over).
+ALERT_TITLE = "{operation} on {service} is burning its {kind} budget{target}"
+ALERT_TITLE_SERVICE = "{service} is burning its {kind} budget{target}"
 ALERT_TITLE_COUNTED = "{count} SLOs on {service} are burning their budgets"
 ALERT_BODY = "Burning at {burn} over the last {window}, with {left} of its budget left{measured}. Severity: {severity}."
 # The body naming the SLO its figures are for, as "Also burning" names the others: under a title that counts
@@ -315,26 +318,44 @@ def _on(entry: Mapping[str, object]) -> tuple[str, str | None]:
     return service, operation if operation and operation != service else None
 
 
-async def _stored_kinds(entries: list[dict[str, object]]) -> dict[str, str]:
-    """The type of each SLO whose entry doesn't carry one, as an alert decided before it did, from the SLO."""
-    kinds: dict[str, str] = {}
-    for slo_id in {str(e["slo_id"]) for e in entries if not e.get("slo_type") and e.get("slo_id")}:
+async def _stored_slos(entries: list[dict[str, object]]) -> dict[str, SloDefinition]:
+    """Each SLO whose entry doesn't carry its type or its target, as an alert decided before it did."""
+    stored: dict[str, SloDefinition] = {}
+    for slo_id in {str(e["slo_id"]) for e in entries if e.get("slo_id") and not (e.get("slo_type") and e.get("statement_short"))}:
         slo = await storage.get_slo(slo_id)
         if slo is not None:
-            kinds[slo_id] = slo.slo_type.value
-    return kinds
+            stored[slo_id] = slo
+    return stored
 
 
-def _kind(entry: Mapping[str, object], stored_kinds: Mapping[str, str] | None) -> str:
-    """An alert's SLO's type, from its entry, else from the SLO (``stored_kinds``)."""
-    slo_type = entry.get("slo_type") or (stored_kinds or {}).get(str(entry.get("slo_id", "")))
+def _stored(entry: Mapping[str, object], stored: Mapping[str, SloDefinition] | None) -> SloDefinition | None:
+    return (stored or {}).get(str(entry.get("slo_id", "")))
+
+
+def _kind(entry: Mapping[str, object], stored: Mapping[str, SloDefinition] | None) -> str:
+    """An alert's SLO's type, from its entry, else from the SLO (``stored``)."""
+    slo = _stored(entry, stored)
+    slo_type = entry.get("slo_type") or (slo.slo_type.value if slo else None)
     return SloType.LATENCY.value if slo_type == SloType.LATENCY.value else SloType.AVAILABILITY.value
 
 
-def _named(entry: Mapping[str, object], stored_kinds: Mapping[str, str] | None) -> str:
-    """An alert's SLO as the screens name it: "GET /cart latency", or "checkout latency" for the whole service."""
+def _target(entry: Mapping[str, object], stored: Mapping[str, SloDefinition] | None) -> str:
+    """An alert's SLO's target in brackets, " (99%)" or " (99% under 250 ms)", from its entry, else from the SLO
+    (``stored``); "" when neither has one that reads as a target."""
+    slo = _stored(entry, stored)
+    statement = entry.get("statement_short") or (slo.statement_short if slo else None)
+    return f" ({statement})" if statement and statement != UNREADABLE_STATEMENT else ""
+
+
+def _named(entry: Mapping[str, object], stored: Mapping[str, SloDefinition] | None) -> str:
+    """An SLO as the screens name it: "GET /cart latency", or "checkout latency" for the whole service."""
     service, operation = _on(entry)
-    return f"{operation or service} {_kind(entry, stored_kinds)}"
+    return f"{operation or service} {_kind(entry, stored)}"
+
+
+def _named_with_target(entry: Mapping[str, object], stored: Mapping[str, SloDefinition] | None) -> str:
+    """An alert's SLO by name and target: "GET /cart latency (99% under 250 ms)"."""
+    return _named(entry, stored) + _target(entry, stored)
 
 
 def _measured(entry: Mapping[str, object]) -> str:
@@ -362,47 +383,47 @@ def _figures(entry: Mapping[str, object], severity: str) -> dict[str, str]:
     }
 
 
-def _also_burning(entries: Sequence[Mapping[str, object]], stored_kinds: Mapping[str, str] | None) -> str:
-    """The SLOs after the worst, up to the cap of names: " Also burning: GET /cart latency, checkout
-    availability.", or "… and 2 more." past it; "" for one SLO."""
+def _also_burning(entries: Sequence[Mapping[str, object]], stored: Mapping[str, SloDefinition] | None) -> str:
+    """The SLOs after the worst, up to the cap of names: " Also burning: GET /cart latency (99% under 250 ms),
+    checkout availability (99.9%).", or "… and 2 more." past it; "" for one SLO."""
     if len(entries) < 2:
         return ""
-    names = [_named(entry, stored_kinds) for entry in entries[1:ALERT_NAMES_LISTED]]
+    names = [_named_with_target(entry, stored) for entry in entries[1:ALERT_NAMES_LISTED]]
     rest = len(entries) - ALERT_NAMES_LISTED
     return ALERT_ALSO.format(names=", ".join(names)) + (f" and {rest} more." if rest > 0 else ".")
 
 
 def burn_alert_notice(
-    entries: Sequence[Mapping[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
+    entries: Sequence[Mapping[str, object]], severity: str, stored: Mapping[str, SloDefinition] | None = None,
 ) -> tuple[str, str]:
     """A burn-rate alert's title and body, from the SLOs that fired on one service, the worst first: its
     figures, then the others by name. Under a title that counts them, the body names the worst.
-    ``stored_kinds``: the type of an SLO whose entry has none."""
+    ``stored``: an SLO whose entry has no type or target, for them."""
     worst = entries[0]
     service, operation = _on(worst)
     figures = _figures(worst, severity)
     if len(entries) >= ALERT_COUNTED_FROM:
         title = ALERT_TITLE_COUNTED.format(count=len(entries), service=service)
-        body = ALERT_NAMED.format(name=_named(worst, stored_kinds), **figures)
+        body = ALERT_NAMED.format(name=_named_with_target(worst, stored), **figures)
     else:
-        kind = _kind(worst, stored_kinds)
+        kind, target = _kind(worst, stored), _target(worst, stored)
         title = (
-            ALERT_TITLE.format(operation=operation, service=service, kind=kind) if operation
-            else ALERT_TITLE_SERVICE.format(service=service, kind=kind)
+            ALERT_TITLE.format(operation=operation, service=service, kind=kind, target=target) if operation
+            else ALERT_TITLE_SERVICE.format(service=service, kind=kind, target=target)
         )
         body = ALERT_BODY.format(**figures)
-    return title, body + _also_burning(entries, stored_kinds)
+    return title, body + _also_burning(entries, stored)
 
 
 def burn_alert_line(
-    entries: Sequence[Mapping[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
+    entries: Sequence[Mapping[str, object]], severity: str, stored: Mapping[str, SloDefinition] | None = None,
 ) -> str:
     """A burn-rate alert's description, its line in the activity on Home and on the service page: the body
-    naming its worst SLO, however many fired, since the line has no title. "POST /pay availability is
+    naming its worst SLO, however many fired, since the line has no title. "POST /pay availability (99.9%) is
     burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical." """
     worst = entries[0]
-    line = ALERT_NAMED.format(name=_named(worst, stored_kinds), **_figures(worst, severity))
-    return line + _also_burning(entries, stored_kinds)
+    line = ALERT_NAMED.format(name=_named_with_target(worst, stored), **_figures(worst, severity))
+    return line + _also_burning(entries, stored)
 
 
 def _target_words(params: Mapping[str, object], key: str) -> str | None:
@@ -490,10 +511,10 @@ def suggestion_line(params: Mapping[str, object], *, tighter: bool) -> str:
     return NONE_SUGGESTED_LINE.format(name=name) if new is None else SUGGESTED_LINE.format(new=new, old=old, name=name)
 
 
-def _burn_alert(entries: list[Entry], kinds: Mapping[str, str]) -> Alert:
+def _burn_alert(entries: list[Entry], stored: Mapping[str, SloDefinition]) -> Alert:
     """A burn alert's notice about these SLOs, as bad as the worst of them, leading to its page."""
     severity = str(entries[0].get("severity", "medium"))
-    title, body = burn_alert_notice(entries, severity, kinds)
+    title, body = burn_alert_notice(entries, severity, stored)
     return Alert(subject=title, body=body, severity=inbox_severity(severity), link=_slo_page(entries[0].get("slo_id")))
 
 
@@ -510,11 +531,11 @@ async def execute_burn_rate_alert(
     # One action per service a run: the worst SLO's params, and every SLO that fired in "slos".
     entries = action.params.get("slos") or [action.params]
     try:
-        kinds = await _stored_kinds(entries)
+        stored = await _stored_slos(entries)
     except Exception:
-        logger.warning("Failed to read the SLO types for the burn rate alert on %s", action.params.get("service", ""))
-        kinds = {}
-    delivery = BurnAlertDelivery(memory, action, entries, lambda owed: _burn_alert(owed, kinds))
+        logger.warning("Failed to read the SLOs for the burn rate alert on %s", action.params.get("service", ""))
+        stored = {}
+    delivery = BurnAlertDelivery(memory, action, entries, lambda owed: _burn_alert(owed, stored))
     if delivery.entries and len(delivery.entries) < len(entries):
         action.params = {**delivery.entries[0], "slos": delivery.entries}
     entries = delivery.entries
@@ -526,7 +547,7 @@ async def execute_burn_rate_alert(
             action.result = "Sent the burn rate alert again to whoever missed it"
         else:
             # Before it's sent: one whose row or entry can't be written is decided again, for everyone.
-            await _record_burn_alert(agent_id, action, entries, kinds)
+            await _record_burn_alert(agent_id, action, entries, stored)
             await _remember_burn_alert(memory, action, entries)
         await _send_burn_alert(action, delivery)
     except asyncio.CancelledError:  # the server is stopping
@@ -546,7 +567,7 @@ async def _send_burn_alert(action: AgentAction, delivery: BurnAlertDelivery) -> 
 
 
 async def _record_burn_alert(
-    agent_id: str, action: AgentAction, entries: Sequence[Mapping[str, object]], kinds: Mapping[str, str],
+    agent_id: str, action: AgentAction, entries: Sequence[Mapping[str, object]], stored: Mapping[str, SloDefinition],
 ) -> None:
     """A new alert's result, audit row and events."""
     severity = str(action.params.get("severity", "medium"))
@@ -563,7 +584,7 @@ async def _record_burn_alert(
         f"budget remaining{_measured(action.params)}"
     )
     # Its row says what its notice says, of the SLOs it alerts on now: one removed meanwhile is gone from both.
-    action.description = burn_alert_line(entries, severity, kinds)
+    action.description = burn_alert_line(entries, severity, stored)
     await audit_logger.log_action(
         agent_id=agent_id,
         action_type=action.action_type,

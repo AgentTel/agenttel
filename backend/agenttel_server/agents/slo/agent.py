@@ -903,6 +903,7 @@ class SloAgent(BaseAgent):
                 "target": slo.target,
                 "objective": slo.objective,
                 "statement": slo.statement,
+                "statement_short": slo.statement_short,
                 "budget_remaining": budget.budget_remaining,
                 "burn_rate": budget.burn_rate,
                 "budget_minutes_remaining": budget.budget_minutes_remaining,
@@ -1989,7 +1990,9 @@ class SloAgent(BaseAgent):
                 "slo_name": budget.get("slo_name", slo_id),
                 "service": budget.get("service", ""),
                 "operation": budget.get("operation", ""),
-                "slo_type": budget.get("slo_type"),  # its notice names it by operation and type
+                # Its notice names it by operation, type and target, as they were when it fired
+                "slo_type": budget.get("slo_type"),
+                "statement_short": budget.get("statement_short"),
                 "burn_rate": burn_rate,
                 "budget_remaining": budget.get("budget_remaining", 0),
                 # Said after it in the alert's words while it covers less than the SLO's window

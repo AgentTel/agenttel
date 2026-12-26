@@ -898,10 +898,10 @@ async def test_a_burn_alert_from_the_store_names_its_window(client, heuristic_sl
     # The store holds 5 days of history (seed_operation), so the budget says it's measured over them
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
     assert (record.subject, record.body) == (
-        ALERT, "Burning at 20× over the last hour, with 0% of its budget left (measured over 5 of 30 days). Severity: critical.",
+        f"{ALERT} (99.9%)", "Burning at 20× over the last hour, with 0% of its budget left (measured over 5 of 30 days). Severity: critical.",
     )
     line = (
-        "POST /pay availability is burning at 20× over the last hour, with 0% of its budget left "
+        "POST /pay availability (99.9%) is burning at 20× over the last hour, with 0% of its budget left "
         "(measured over 5 of 30 days). Severity: critical."
     )
     assert await _home_and_service_page(client, "burn_rate_alert") == (
@@ -925,10 +925,10 @@ async def test_a_burn_alert_from_the_store_on_72_hours_with_a_last_hour_that_bur
     assert (action.params["burn_rate"], action.params["alert_window"]["long_window_hours"]) == (0.0, 72)
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
     assert (record.subject, record.body) == (
-        ALERT, "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left (measured over 5 of 30 days). Severity: medium.",
+        f"{ALERT} (99.9%)", "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left (measured over 5 of 30 days). Severity: medium.",
     )
     line = (
-        "POST /pay availability is burning at 1.48× over the last 72 hours, with 81.4% of its budget left "
+        "POST /pay availability (99.9%) is burning at 1.48× over the last 72 hours, with 81.4% of its budget left "
         "(measured over 5 of 30 days). Severity: medium."
     )
     assert await _home_and_service_page(client, "burn_rate_alert") == (
@@ -1085,7 +1085,7 @@ async def test_an_alert_only_recorded_reads_the_line_it_was_decided_with(budgets
     assert await storage.list_notifications(limit=None) == []
 
 
-async def test_an_alert_decided_before_its_type_was_carried_reads_it_from_the_slo(heuristic_slo_agent):
+async def test_an_alert_decided_before_its_type_was_carried_reads_it_and_the_target_from_the_slo(heuristic_slo_agent):
     slo = await save_slo(SloType.LATENCY, 300.0)
     action = AgentAction(
         id=str(uuid.uuid4()), agent_id=heuristic_slo_agent.id, action_type="burn_rate_alert", description="d",
@@ -1097,9 +1097,9 @@ async def test_an_alert_decided_before_its_type_was_carried_reads_it_from_the_sl
     await execute_burn_rate_alert(heuristic_slo_agent.id, heuristic_slo_agent.memory, action)
 
     [record] = await storage.list_notifications(limit=None)
-    assert record.subject == "POST /pay on checkout is burning its latency budget"
+    assert record.subject == "POST /pay on checkout is burning its latency budget (99% under 300 ms)"
     assert await _lines("burn_rate_alert") == [
-        "POST /pay latency is burning at 3× over the last hour, with 50.0% of its budget left. Severity: medium.",
+        "POST /pay latency (99% under 300 ms) is burning at 3× over the last hour, with 50.0% of its budget left. Severity: medium.",
     ]
 
 
