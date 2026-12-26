@@ -278,7 +278,7 @@ export function ConnectApp() {
                       label={`${SNIPPET_LABELS[l]} snippet`}
                       parts={snippetParts(l, { endpoint: inContainer ? CONTAINER_ENDPOINT : endpoint, key: snippetKey, service })}
                     />
-                    {network && !inContainer && l !== 'curl' && (
+                    {network && !inContainer && (
                       <>
                         <Para>
                           Is your app in a container? There, localhost is the container itself: send to{' '}
@@ -288,13 +288,6 @@ export function ConnectApp() {
                         <Para>Started it with docker run?</Para>
                         <Snippet label="docker run snippet" parts={networkConnectParts(network)} />
                       </>
-                    )}
-                    {network && l === 'curl' && (
-                      <Para>
-                        Is your app in a container? There, localhost is the container itself: send to{' '}
-                        <Address>{CONTAINER_ENDPOINT}</Address> and join the <Address>{network}</Address> network, as on the
-                        Collector tab.
-                      </Para>
                     )}
                   </div>
                 )
