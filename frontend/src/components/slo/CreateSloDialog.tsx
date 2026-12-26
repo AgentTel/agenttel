@@ -4,13 +4,14 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useService, useServices } from '@/hooks/useServices'
-import { formatHours, formatObjective, formatSli, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
+import { useSlos } from '@/hooks/useSlos'
+import { formatHours, formatObjective, formatSloTarget, formatThreshold } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, toastDone, toastFailed } from '@/ui'
 import { UnitInput } from './ModifyTargetDialog'
+import { PreviewFacts } from './PreviewFacts'
 import {
   availabilityHint,
-  previewSpan,
   objectiveHint,
   parseAvailabilityTarget,
   parseObjective,
@@ -20,7 +21,7 @@ import {
   useSloPreview,
   useSloRules,
 } from './sloForm'
-import type { SloKind } from './sloText'
+import { sloKind, type SloKind } from './sloText'
 
 const DEFAULT_TARGET: Record<SloKind, string> = { availability: '99.9', latency: '500' }
 
@@ -90,8 +91,15 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
   const valid = value != null && (!latency || objective != null)
   const canSave = !!service && !!operation && valid && !saving
   const preview = useSloPreview(
-    open && latency && service && operation && valid && objective != null
-      ? { service_name: service, operation_name: operation, slo_type: kind, target: value, objective, window_days: windowDays }
+    open && service && operation && valid
+      ? {
+          service_name: service,
+          operation_name: operation,
+          slo_type: kind,
+          target: value,
+          ...(objective != null ? { objective } : {}),
+          window_days: windowDays,
+        }
       : null,
   )
   const name = service && operation ? `${service} ${operation} ${kind}` : ''
@@ -246,18 +254,17 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
           <p aria-live="polite" className="text-text-2">
             {formatSloTarget('availability', value)} allows about {formatHours((1 - value) * windowDays * 24)} of full outage
             in {windowDays} days.
+            {preview && <PreviewFacts windowDays={windowDays} preview={preview} threshold={null} warningsStart />}
           </p>
         )}
         {valid && latency && objective != null && (
           <p aria-live="polite" className="rounded-lg bg-surface-2 px-2.5 py-2 text-text-2">
             <b className="font-semibold text-text">{previewStatement('latency', value, objective)}</b> allows{' '}
             {formatObjective(1 - objective)} of requests to be slower.
-            {preview &&
-              (preview.has_data
-                ? ` Over ${previewSpan(preview, windowDays)}, ${formatSli(preview)} were under ${formatThreshold(value)}.${preview.warming_up_until ? ` Budget warnings start ${formatWhen(preview.warming_up_until)}.` : ''}`
-                : ` No requests in ${windowDays} days, so there is nothing to compare.`)}
+            {preview && <PreviewFacts windowDays={windowDays} preview={preview} threshold={formatThreshold(value)} warningsStart />}
           </p>
         )}
+        {open && service && operation && <AlreadyThere service={service} operation={operation} kind={kind} />}
         <div className="flex justify-end gap-2 pt-1">
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" write disabled={!canSave} onClick={() => void save()}>
@@ -266,6 +273,23 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** Names the SLOs of this kind already on the operation: creating another is allowed, and doesn't replace them. */
+function AlreadyThere({ service, operation, kind }: { service: string; operation: string; kind: SloKind }) {
+  const slos = useSlos()
+  const targets = (slos.data ?? [])
+    .filter(s => s.service_name === service && s.operation_name === operation && sloKind(s) === kind)
+    .map(s => s.statement_short)
+  if (!targets.length) return null
+  const last = targets[targets.length - 1]
+  return (
+    <p aria-live="polite" className="text-text-2">
+      {targets.length === 1
+        ? `${operation} already has ${kind === 'latency' ? 'a latency' : 'an availability'} SLO at ${last}. This one is added beside it.`
+        : `${operation} already has ${targets.length} ${kind} SLOs, at ${targets.slice(0, -1).join(', ')} and ${last}. This one is added beside them.`}
+    </p>
   )
 }
 
