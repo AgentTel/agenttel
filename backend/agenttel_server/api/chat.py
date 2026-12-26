@@ -27,8 +27,9 @@ dry run needs, and only while the tenant's chat is within its token budget (the 
 agent has, LLM_BUDGET_PER_AGENT_*; usage_tracker.hold_chat_tokens). A call holds an estimate of its tokens
 (its prompt, and the max_tokens the provider sends) while it runs, and is made only if that fits beside what's
 used and held, so questions asked at once can't all pass the check first. Otherwise the rules answer, after a
-sentence saying why: CHAT_NEEDS_OPERATOR, CHAT_BUDGET_SPENT, or CHAT_BUSY when only the calls running stand in
-the way.
+sentence saying why: CHAT_NEEDS_OPERATOR, CHAT_BUDGET_SPENT once the tokens used reach the budget,
+CHAT_BUDGET_SHORT when what's left is less than one call's estimate, or CHAT_BUSY when only the calls running
+stand in the way.
 """
 
 from __future__ import annotations
@@ -317,7 +318,7 @@ async def chat(request: ChatRequest, current_user: UserResponse = Depends(get_cu
         if ROLE_RANK[current_user.role] < ROLE_RANK[CHAT_MODEL_ROLE]:
             reply = await _rules_answer(request.message, context, why=CHAT_NEEDS_OPERATOR, rules_only=True)
         elif (room := usage_tracker.hold_chat_tokens(tenant_id, estimate := _estimated_tokens(llm, user_prompt))) != "held":
-            why = CHAT_BUDGET_SPENT if room == "spent" else CHAT_BUSY
+            why = {"spent": CHAT_BUDGET_SPENT, "short": CHAT_BUDGET_SHORT}.get(room, CHAT_BUSY)
             reply = await _rules_answer(request.message, context, why=why, rules_only=True)
         else:
             used = 0
@@ -424,6 +425,10 @@ CHAT_MODEL_ROLE = Role.OPERATOR
 CHAT_NEEDS_OPERATOR = "Written answers from the LLM are for operators and admins, so this one is from built-in rules."
 CHAT_BUDGET_SPENT = (
     "Chat has used its LLM token budget for this hour or today, so this answer is from built-in rules."
+)
+CHAT_BUDGET_SHORT = (
+    "There isn't enough of chat's LLM token budget left this hour or today for a full answer, so this one is "
+    "from built-in rules."
 )
 CHAT_BUSY = (
     "Chat's LLM is answering other questions from your team right now, so this answer is from built-in rules. "

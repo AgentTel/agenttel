@@ -211,14 +211,26 @@ async def test_a_call_that_fails_gives_its_estimate_back(client: AsyncClient, au
 
 
 async def test_a_call_whose_estimate_doesnt_fit_what_is_left_isnt_made(client: AsyncClient, auth_on, model, monkeypatch, caplog):
-    """Past what's used plus this call's own estimate, the budget is spent for it, held calls or not."""
+    """Past what's used plus this call's own estimate there's too little left for it, held calls or not. The
+    budget isn't used up, so it isn't said to be, nor logged as spent."""
     monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", ESTIMATE + 300)  # room for one 400-token call
     monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 0)
     operator = await _signed_in(await _tenant(), Role.OPERATOR)
     assert await _ask(client, operator) == "Written answer."
-    assert (await _ask(client, operator)).startswith(chat_module.CHAT_BUDGET_SPENT)  # 400 used + 200 > 500
+    reply = await _ask(client, operator)  # 400 used of 500, and this one would hold 200
+    assert reply.startswith(chat_module.CHAT_BUDGET_SHORT)
+    assert "has used" not in reply
     assert model.calls == 1
-    assert "LLM token budget" in caplog.text
+    assert "LLM token budget" not in caplog.text
+
+
+async def test_the_budget_is_logged_as_spent_once_the_tokens_used_reach_it(client: AsyncClient, auth_on, model, monkeypatch, caplog):
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 400)  # one 400-token call reaches it
+    monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 0)
+    operator = await _signed_in(await _tenant(), Role.OPERATOR)
+    assert await _ask(client, operator) == "Written answer."
+    assert (await _ask(client, operator)).startswith(chat_module.CHAT_BUDGET_SPENT)
+    assert "used its hourly LLM token budget: 400/400" in caplog.text
 
 
 def test_the_hold_is_what_the_provider_sends():

@@ -9,8 +9,9 @@ check_budget() compares those with the LLM_BUDGET_PER_AGENT_* settings before
 every background call (get_provider_for_scope): an agent past its token budget
 runs on its rules until the hour or the day is over. The counts are this
 process's, for every tenant, as the key they're spent on is the install's.
-Chat has the same budgets for each tenant (chat_budget_left), so one tenant's
-questions can't spend the key for everyone.
+Chat has the same budgets for each tenant (hold_chat_tokens, which holds each
+call's estimate while it runs), so one tenant's questions can't spend the key
+for everyone.
 """
 
 from __future__ import annotations
@@ -284,7 +285,7 @@ def add_chat_tokens(tenant_id: str, tokens: int) -> None:
     _chat_tokens[tenant_id] = counts
 
 
-ChatRoom = Literal["held", "spent", "busy"]
+ChatRoom = Literal["held", "spent", "short", "busy"]
 
 
 def hold_chat_tokens(tenant_id: str, estimate: int) -> ChatRoom:
@@ -297,8 +298,9 @@ def hold_chat_tokens(tenant_id: str, estimate: int) -> ChatRoom:
     those the budget has room for get a call.
 
     "held": every "held" is followed by ``settle_chat_tokens`` with the same estimate when the call ends,
-    however it ends. "spent": the tokens used leave no room for this call, held or not; logged once an
-    hour or day. "busy": there would be room once the calls running end; nothing is logged.
+    however it ends. "spent": the tokens used have reached the budget; logged once an hour or day.
+    "short": they haven't, but what's left is less than this call's estimate. "busy": there would be room
+    once the calls running end. Only "spent" is logged.
     """
     from agenttel_server.config import settings
 
@@ -306,21 +308,25 @@ def hold_chat_tokens(tenant_id: str, estimate: int) -> ChatRoom:
     hour, day = _hour_and_day()
     counts = _chat_tokens.get(tenant_id, {})
     held = _chat_held.get(tenant_id, 0)
-    busy = False
+    short = busy = False
     for key, budget in ((hour, settings.llm_budget_per_agent_hourly), (day, settings.llm_budget_per_agent_daily)):
         if budget <= 0:
             continue
         used = counts.get(key, 0)
-        if used + estimate > budget:
+        if used >= budget:
             if (f"chat:{tenant_id}", key) not in _budget_spent_logged:
                 _budget_spent_logged.add((f"chat:{tenant_id}", key))
                 logger.warning(
-                    "Tenant %s's chat used its %s LLM token budget: %d/%d, with no room for a call of %d",
-                    tenant_id, "hourly" if key == hour else "daily", used, budget, estimate,
+                    "Tenant %s's chat used its %s LLM token budget: %d/%d",
+                    tenant_id, "hourly" if key == hour else "daily", used, budget,
                 )
             return "spent"
-        if used + held + estimate > budget:
+        if used + estimate > budget:
+            short = True
+        elif used + held + estimate > budget:
             busy = True
+    if short:
+        return "short"
     if busy:
         return "busy"
     _chat_held[tenant_id] = held + estimate
