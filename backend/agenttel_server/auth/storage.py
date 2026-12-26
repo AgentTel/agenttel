@@ -16,6 +16,7 @@ from ulid import ULID
 
 from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.models import (
+    MAX_PASSWORD_BYTES,
     ROLE_RANK,
     APIKeyCreate,
     APIKeyResponse,
@@ -314,7 +315,13 @@ class AuthStorage:
     async def upgrade_password_hash(self, user_id: str, old_hash: str, password: str) -> bool:
         """Replace a hash from before bcrypt with a bcrypt one of the same password, once it has just
         matched. Only the hash changes, so no sign-in ends; and only while it is still ``old_hash``, so a
-        password changed meanwhile stays. True if it was replaced."""
+        password changed meanwhile stays. True if it was replaced.
+
+        A password over MAX_PASSWORD_BYTES keeps its old hash: bcrypt reads no more than that and
+        refuses the rest, and the old hash still checks it. Its owner's next change of password moves
+        it to bcrypt, as a new password can't be that long."""
+        if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            return False
         new_hash = await JWTManager.hash_password_in_thread(password)
         cursor = await self.db.execute(
             "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",

@@ -91,3 +91,14 @@ async def test_a_rehash_never_overwrites_a_password_changed_meanwhile(legacy_use
     await auth_storage.set_password(legacy_user.id, "the-password-set-since")
     assert not await auth_storage.upgrade_password_hash(legacy_user.id, LEGACY, "old-password")
     assert JWTManager.verify_password("the-password-set-since", await _hash_of(legacy_user.id))
+
+
+async def test_a_password_over_72_bytes_keeps_its_legacy_hash(legacy_user):
+    """bcrypt refuses more than 72 bytes: such a password still signs in on its old hash, which stays."""
+    long_password = "a-very-long-old-password-" * 4  # 100 bytes
+    legacy = "salt2:" + hashlib.sha256(f"salt2{long_password}".encode()).hexdigest()
+    await storage.db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (legacy, legacy_user.id))
+    await storage.db.commit()
+    assert await _login(legacy_user.username, long_password) == 200
+    assert await _hash_of(legacy_user.id) == legacy
+    assert not await auth_storage.upgrade_password_hash(legacy_user.id, legacy, long_password)
