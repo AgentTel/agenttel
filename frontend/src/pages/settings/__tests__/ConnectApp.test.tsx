@@ -271,6 +271,29 @@ describe('Connect your app: ingest keys', () => {
     expect(screen.getByText(/2 active/)).toBeInTheDocument()
   })
 
+  it("says under the demo's own key what it is for, and under no other", async () => {
+    const quickstart = { ...KEYS[0]!, id: 'k-demo', name: 'quickstart', client_name: 'traffic-generator', environment: 'demo', for_demo: true }
+    api.listIngestionKeys.mockResolvedValue([
+      quickstart,
+      { ...quickstart, id: 'k-demo-old', name: 'quickstart-old', is_active: false, revoked_at: ago(60_000) },
+      { ...KEYS[0]!, id: 'k-mine', name: 'quickstart-mine', for_demo: false },
+      ...KEYS,
+    ])
+    renderConnect()
+    const table = await screen.findByRole('table', { name: 'Ingest keys' })
+    const row = (name: string) => within(table).getByText(name).closest('tr')!
+    expect(row('quickstart')).toHaveTextContent('For the demo traffic (docker compose --profile demo). Unused unless the demo runs.')
+    expect(row('quickstart-old')).toHaveTextContent('For the demo traffic (docker compose --profile demo).')
+    expect(row('quickstart-old')).not.toHaveTextContent('Unused')
+    expect(row('quickstart-mine')).not.toHaveTextContent('demo traffic')
+    expect(row('first-app')).not.toHaveTextContent('demo traffic')
+    // Still a key like the others: active, counted, rotatable and revocable
+    expect(within(row('quickstart')).getByText('Active')).toBeInTheDocument()
+    expect(within(row('quickstart')).getByRole('button', { name: 'Rotate quickstart' })).toBeInTheDocument()
+    expect(within(row('quickstart')).getByRole('button', { name: 'Revoke quickstart' })).toBeInTheDocument()
+    expect(screen.getByText(/4 active/)).toBeInTheDocument()
+  })
+
   it('rotates after asking, and shows the new key once in step 1', async () => {
     api.rotateKey.mockResolvedValue({ new_key_id: 'k-2', raw_key: 'at_rotated99', old_key_id: 'k-first', old_key_deprecated: true, grace_period_hours: 24 })
     renderConnect()
