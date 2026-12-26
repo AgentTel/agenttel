@@ -156,16 +156,39 @@ export function snippetParts(lang: SnippetLang, values: SnippetValues): SnippetP
   return BUILDERS[lang]({ ...values, endpoint: values.endpoint.replace(/\/+$/, ''), service })
 }
 
-/** The docker-compose.yml lines that put a Collector on this server's network. */
-export function composeParts(network: string): SnippetPart[] {
-  return s`${comment("# docker-compose.yml of your Collector's project")}
+/** What joins this server's network: its service name in a docker-compose.yml, and the comments beside it. */
+interface ComposeService {
+  name: string
+  file: string
+  note: string
+}
+
+export const COLLECTOR_SERVICE: ComposeService = {
+  name: 'otel-collector',
+  file: "# docker-compose.yml of your Collector's project",
+  note: "# your Collector's service name",
+}
+export const APP_SERVICE: ComposeService = {
+  name: 'app',
+  file: "# docker-compose.yml of your app's project",
+  note: "# your app's service name",
+}
+
+/** The docker-compose.yml lines that put a Collector, or an app, on this server's network. */
+export function composeParts(network: string, { name, file, note }: ComposeService = COLLECTOR_SERVICE): SnippetPart[] {
+  return s`${comment(file)}
 services:
-  otel-collector:  ${comment("# your Collector's service name")}
+  ${name}:  ${comment(note)}
     networks: [default, agenttel]  ${comment("# keep any others it's on")}
 networks:
   agenttel:
     external: true
     name: ${fill(network)}`
+}
+
+/** The command that puts a running container on this server's network. */
+export function networkConnectParts(network: string): SnippetPart[] {
+  return s`docker network connect ${fill(shellWord(network))} <container>`
 }
 
 /** The text to copy. */

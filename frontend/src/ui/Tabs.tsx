@@ -18,8 +18,8 @@ export interface TabsProps {
   param?: string
   /** The tab shown when the URL names none; the first by default. A page can pick it from its state (Home: Decide when something waits). */
   defaultTab?: string
-  /** The panel for the selected tab. */
-  children: (active: string) => ReactNode
+  /** The panel for the selected tab. `select` moves to another as a click on it does, for a link inside the panel. */
+  children: (active: string, select: (id: string) => void) => ReactNode
   className?: string
 }
 
@@ -115,7 +115,7 @@ export function Tabs({ tabs, label, param = 'tab', defaultTab, children, classNa
       </div>
       {active && (
         <div role="tabpanel" id={panelId} aria-labelledby={tabId(active)} tabIndex={0} className="pt-3 focus-visible:outline-none">
-          {children(active)}
+          {children(active, id => select(tabs.findIndex(t => t.id === id)))}
         </div>
       )}
     </div>

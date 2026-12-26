@@ -208,15 +208,34 @@ describe('Connect your app: from a container', () => {
     expect(screen.getByText(/One that runs directly on this machine sends to/)).toHaveTextContent('http://localhost:14318')
   })
 
-  it('says under the other snippets what an app in a container uses', async () => {
+  it.each([
+    ['env', 'Any SDK snippet'],
+    ['python', 'Python snippet'],
+    ['node', 'Node.js snippet'],
+    ['java', 'Java snippet'],
+    ['go', 'Go snippet'],
+  ])('says on the %s tab how an app in a container gets there, with the lines to copy', async (lang, label) => {
     api.verifyTelemetry.mockResolvedValue(LOCAL)
-    renderConnect()
+    renderConnect(<ConnectApp />, `/settings/connect?lang=${lang}`)
     await screen.findByLabelText('ingest key')
-    expect(snippet()).toHaveTextContent('OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:14318')
+    expect(screen.getByLabelText(label)).toHaveTextContent('OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:14318')
     expect(screen.getByText(/Is your app in a container\?/)).toHaveTextContent(
-      'Is your app in a container? There, localhost is the container itself: send to http://agenttel:4318 and join the agenttel-otlp-14318 network, as on the Collector tab.',
+      /^Is your app in a container\? There, localhost is the container itself: send to http:\/\/agenttel:4318 and put the container on AgentTel's network\.$/,
     )
-    expect(compose()).not.toBeInTheDocument()
+    expect(compose()?.textContent).toContain("# docker-compose.yml of your app's project\nservices:\n  app:  # your app's service name\n")
+    expect(compose()).toHaveTextContent('name: agenttel-otlp-14318')
+    expect(screen.getByText('Started it with docker run?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy the docker run snippet' }))
+    expect(copyWithToast).toHaveBeenCalledWith('docker network connect agenttel-otlp-14318 <container>', 'docker run snippet')
+  })
+
+  it("keeps an app's lines off the Collector tab", async () => {
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect(<ConnectApp />, '/settings/connect?lang=collector')
+    await screen.findByLabelText('ingest key')
+    expect(compose()).toHaveTextContent("# docker-compose.yml of your Collector's project")
+    expect(screen.queryByLabelText('docker run snippet')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Is your app in a container/)).not.toBeInTheDocument()
   })
 
   it('says nothing about containers where the address works in one too', async () => {
@@ -225,6 +244,29 @@ describe('Connect your app: from a container', () => {
     expect(snippet()).toHaveTextContent(`endpoint: ${ENDPOINT}`)
     expect(compose()).not.toBeInTheDocument()
     expect(screen.queryByText(/in a container/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Connect your app: an app that has an SDK already', () => {
+  const line = () => screen.queryByText(/App already has an OpenTelemetry SDK\?/)
+
+  it.each(['python', 'node', 'java', 'go'])('is sent from the %s tab to Any SDK', async lang => {
+    renderConnect(<ConnectApp />, `/settings/connect?lang=${lang}`)
+    await screen.findByLabelText('ingest key')
+    expect(line()).toHaveTextContent(/^App already has an OpenTelemetry SDK\? Use Any SDK\.$/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Any SDK' }))
+    const anySdk = screen.getByRole('tab', { name: 'Any SDK' })
+    expect(anySdk).toHaveAttribute('aria-selected', 'true')
+    expect(anySdk).toHaveFocus()
+    expect(screen.getByLabelText('Any SDK snippet')).toBeInTheDocument()
+    expect(line()).not.toBeInTheDocument()
+  })
+
+  it.each(['env', 'collector', 'curl'])('has no such line on the %s tab', async lang => {
+    renderConnect(<ConnectApp />, `/settings/connect?lang=${lang}`)
+    await screen.findByLabelText('ingest key')
+    expect(line()).not.toBeInTheDocument()
   })
 })
 
