@@ -142,8 +142,10 @@ describe('SLO words', () => {
     expect(warmupHours(warm.warming_up_until, NOW)).toBe(9)
     expect(statusDetail(checkout, 'warming_up', warm, NOW)).toBe('9 of 24 h of history · no budget warnings yet')
     expect(runsOutText('warming_up', warm)).toBe('Runs out: too early to say')
-    // A firing alert reads At risk, and the budget is still too young to project
-    expect(runsOutText('at_risk', { ...warm, budget_remaining: 0, exhaustion_hours: 0 })).toBe('Runs out: too early to say')
+    // A firing alert reads At risk. With some left the budget is too young to project; spent is spent
+    expect(runsOutText('at_risk', { ...warm, budget_remaining: 0.4, exhaustion_hours: 3 })).toBe('Runs out: too early to say')
+    expect(runsOutText('at_risk', { ...warm, budget_remaining: 0, exhaustion_hours: 0 })).toBe('Runs out: already spent')
+    expect(runsOutText('stale', { ...warm, budget_remaining: 0, exhaustion_hours: 0 })).toBe('Runs out: too early to say')
     expect(statusDetail(checkout, 'no_data', null, NOW)).toBe('No requests in 30 days')
     expect(runsOutText('no_data', null)).toBe('Runs out: nothing to project')
     expect(statusSentence(checkout, 'no_data', null, NOW)).toBe(

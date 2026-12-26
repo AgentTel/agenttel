@@ -362,10 +362,10 @@ describe('SLO page', () => {
     renderPage()
     const answer = screen.getByRole('region', { name: 'Answer' })
     expect(within(answer).getByText('At risk')).toBeInTheDocument()
-    expect(within(answer).getByText('Runs out: too early to say')).toBeInTheDocument()
+    expect(within(answer).getByText('Runs out: already spent')).toBeInTheDocument()
     expect(within(answer).getByText('Over 3 h so far')).toBeInTheDocument()
     expect(within(answer).queryByText('Under target')).not.toBeInTheDocument()
-    expect(within(answer).queryByText('Runs out: already spent')).not.toBeInTheDocument()
+    expect(within(answer).queryByText('Runs out: too early to say')).not.toBeInTheDocument()
     expect(within(answer).getByText(/^Measured over the last 3 h · budget warnings start /)).toBeInTheDocument()
     // No budget tone: the figure reads in plain text, as there are no zones while warming up
     expect(within(answer).getByText('0%')).toHaveClass('text-text')
