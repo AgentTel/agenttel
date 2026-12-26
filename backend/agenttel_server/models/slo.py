@@ -280,6 +280,9 @@ class SloBudget(BaseModel):
     at_risk_line: float | None = None
     # The most severe firing multiwindow burn alert, or None.
     firing_alert: dict[str, object] | None = None
+    # When a burn alert last stopped firing on this SLO: the measurement that first found none. The saved
+    # row keeps it; None while one fires, and before any has.
+    alert_cleared_at: datetime | None = None
     # Every row of the burn table as of this measurement, so a row's firing always agrees
     # with firing_alert. None until measured. Rates and firing have correction windows removed.
     burn_windows: list[BurnWindow] | None = None

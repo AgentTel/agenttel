@@ -558,6 +558,8 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         holds.append({
             "service": svc, "slo_id": hold.slo_id, "headline": headline,
             "min_budget_remaining": _pct(hold.budget_remaining),
+            "alert_cleared_at": hold.alert_cleared_at.isoformat() if hold.alert_cleared_at else None,
+            "requests_to_recover": hold.requests_to_recover, "hours_to_recover": hold.hours_to_recover,
         })
 
     # Burn rate trends: each service's 5-minute burn and the hour's budget, last day

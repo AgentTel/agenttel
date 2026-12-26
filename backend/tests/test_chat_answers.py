@@ -933,11 +933,16 @@ CRITICAL = {
 
 def held(service: str, left: str = "0%", burn: str = "158×", span: str = "40 minutes of 30 days") -> str:
     """The answer for a service a budget still warming up holds: the red headline, then that budget in a
-    freeze's words."""
+    freeze's words, and with budget left, that the hold ends with its alert."""
+    ends = "" if left == "0%" else " The hold ends when the alert clears, unless the budget is spent by then."
     return (
         f"Hold deploys to {service}. Its budget is down to {left} left (measured over {span}), "
-        f"burning at {burn} over the last hour."
+        f"burning at {burn} over the last hour.{ends}"
     )
+
+
+# A hold's recovery fields with nothing to say: its alert still fires, or its budget was saved with no counts
+NO_RECOVERY = {"alert_cleared_at": None, "requests_to_recover": None, "hours_to_recover": None}
 
 
 async def _holding(
@@ -1025,7 +1030,7 @@ async def test_a_hold_beats_the_zone_an_older_slo_sets(ask, client: AsyncClient,
     assert row["zone"] == {0.9: "green", 0.4: "yellow", 0.2: "orange"}[older]
     assert row["headline"] == "Hold deploys to checkout" != headline
     assert insights.get("warming_up_holds") == [
-        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 40.0},
+        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 40.0, **NO_RECOVERY},
     ]
 
 
@@ -1056,7 +1061,7 @@ async def test_a_frozen_service_with_only_warming_budgets_that_holds_keeps_today
     insights = await _insights(client)
     assert insights["service_budgets"] == []
     assert insights.get("warming_up_holds") == [
-        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 0.0},
+        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 0.0, **NO_RECOVERY},
     ]
 
 
@@ -1097,7 +1102,7 @@ async def test_a_spent_warming_budget_holds_with_no_alert_firing(ask, client: As
     )
     assert await ask("Is it safe to deploy search?") == warming_up("search", "in about 24 hours")
     assert (await _insights(client)).get("warming_up_holds") == [
-        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 0.0},
+        {"service": "checkout", "slo_id": slo.id, "headline": "Hold deploys to checkout", "min_budget_remaining": 0.0, **NO_RECOVERY},
     ]
 
 

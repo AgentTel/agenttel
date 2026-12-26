@@ -189,6 +189,11 @@ class WarmingUpHoldEntry(_Base):
     slo_id: str = ""  # the SLO whose budget holds them
     headline: str = ""  # policy.deploy_headline for red: "Hold deploys to checkout"
     min_budget_remaining: float = 0.0  # that SLO's budget left, as a percentage (0-100)
+    # A spent budget with no alert firing, else null: when its last alert cleared, how many more good requests
+    # bring it back above 0%, and in how many hours at its rate so far (null when that can't be said)
+    alert_cleared_at: str | None = None
+    requests_to_recover: int | None = None
+    hours_to_recover: float | None = None
 
 
 class ErrorBudgetSummary(_Base):
