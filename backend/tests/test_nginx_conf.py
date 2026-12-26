@@ -55,3 +55,14 @@ def test_the_ingest_locations_send_the_client_address_too():
 def test_compose_gives_ingest_the_same_trusted_proxies_as_the_backend():
     compose = (Path(__file__).parents[2] / "docker-compose.yml").read_text()
     assert compose.count("- TRUSTED_PROXIES=${TRUSTED_PROXIES-frontend}") == 2
+
+
+def test_every_location_that_proxies_sets_the_client_address_itself():
+    """Left alone, nginx passes on the X-Forwarded-For a client wrote, and the backend believes nginx: each
+    location that proxies writes it itself, so a client can't name its own address."""
+    locations = re.findall(r"location\s+(?:(?:=|~\*?|\^~)\s*)?(\S+)\s*\{([^{}]*)\}", CONF)
+    proxied = {path: body for path, body in locations if "proxy_pass" in body}
+    assert set(proxied) >= {"/api/", "/ws/", "/health", "/v1/"}
+    for path, body in proxied.items():
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in body, path
+        assert "proxy_set_header X-Real-IP $remote_addr;" in body, path
