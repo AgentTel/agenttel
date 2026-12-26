@@ -13,8 +13,15 @@ A scan, as tests/test_tenant_isolation_sweep.py sweeps routes. In each agent's a
     a helper act() reaches ──▶ scanned the same, as deep as it goes: a method of the class it calls or names
         (what it hands the gate as before_ask= too, which runs before policy), and a function of the module it
         hands the agent to (``helper(self, action)``, whose parameter is the agent there)
-    the gate's run= ──▶ the one place a runner may be named: it runs once policy lets it
-    ALLOWED_CALLS ──▶ the few calls a helper makes before policy by design, each with why: only that call
+    the gate's run= ──▶ the one place a runner may be named: it runs once policy lets it. Only a runner named
+        (run=self._fire) or called by a lambda (run=lambda a: self._fire(a, extra)) is let through; anything else
+        handed as run= (a partial, a call, the lambda's own arguments) is scanned as act() is
+    ALLOWED_CALLS ──▶ the few calls a helper makes before policy by design, each with why: only that call, and
+        each must still be needed (a test drops each in turn)
+
+This is the early warning. What holds at run time is the gate's own check (platform/gate_scope.py): running an
+action, asking a person or writing an action's row outside the gate refuses, whatever route reached it, so this
+scan doesn't chase every route (a function imported from another module, a bound or partial execute).
 
 A class whose act() is scanned says ``audits_own_actions = True`` (the gate writes each action's row, so the
 scheduler mustn't write a second). Nothing else in the agents evaluates policy: the gate is its one caller.
@@ -50,9 +57,9 @@ _DYNAMIC = "<getattr>"
 ALLOWED_CALLS = {
     # An override of a freeze that isn't on (or can't be read) asks nobody and runs nothing under every policy:
     # its one row is the one its run would write lifting nothing (error_budget/agent.py _override_asks_about),
-    # the failed run's (_run_failed) or the lift's that found nothing (lift_found_nothing).
+    # the failed run's (_run_failed). The lift's that found nothing (lift_found_nothing) is a function of another
+    # module, which the scan doesn't follow, so it needs no entry.
     ("ErrorBudgetAgent", "_override_asks_about", "self._run_failed"),
-    ("ErrorBudgetAgent", "_override_asks_about", "lift_found_nothing"),
 }
 
 
@@ -184,11 +191,20 @@ def _as_the_agent(name: str | None) -> str | None:
 
 
 def _hooks(node: ast.AST, names: _Names, scope: dict[str, str]) -> set[int]:
-    """The ids of the expressions handed to the gate as its run=: the one place a runner may be named."""
-    return {
-        id(sub) for call in _gate_calls(node, names, scope) for kw in call.keywords if kw.arg in _RUNNER_HOOKS
-        for sub in ast.walk(kw.value)
-    }
+    """The ids of the runner handed to the gate as its run=, the one place a runner may be named: a name
+    (``run=self._fire``) or the function a lambda calls (``run=lambda a: self._fire(a)``), not that call's
+    arguments. Anything else handed as run= is scanned."""
+    hooked: set[int] = set()
+    for call in _gate_calls(node, names, scope):
+        for kw in call.keywords:
+            if kw.arg not in _RUNNER_HOOKS:
+                continue
+            runner = kw.value
+            if isinstance(runner, ast.Lambda) and isinstance(runner.body, ast.Call):
+                hooked |= {id(runner), id(runner.body)} | {id(sub) for sub in ast.walk(runner.body.func)}
+            elif isinstance(runner, (ast.Name, ast.Attribute)):
+                hooked |= {id(sub) for sub in ast.walk(runner)}
+    return hooked
 
 
 def _takes_the_agent(call: ast.Call, scope: dict[str, str]) -> bool:
@@ -652,6 +668,53 @@ def test_each_way_round_the_gate_fails_the_sweep(way):
 ])
 def test_policy_evaluated_by_any_name_is_found(source):
     assert policy_evaluated_outside_the_gate(source, "m.py") == ["m.py:2"]
+
+
+@pytest.mark.parametrize("entry", sorted(ALLOWED_CALLS))
+def test_every_allowed_call_is_still_needed(entry, monkeypatch):
+    """An entry nothing needs any more would let a call through unseen: without each, the sweep fails."""
+    monkeypatch.setattr(f"{__name__}.ALLOWED_CALLS", ALLOWED_CALLS - {entry})
+    assert sweep(AGENTS) != []
+
+
+@pytest.mark.parametrize("runner", [
+    "run=self._fire",
+    "run=lambda a: self._fire(a, True)",
+])
+def test_a_runner_named_or_called_by_a_lambda_is_let_through(runner):
+    source = _HEAD + f'''
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        return await gate_action(self, action, {runner})
+
+    async def _fire(self, action, now=False):
+        return await self.execute(action)
+'''
+    assert acts_off_the_gate(source, "x/agent.py") == []
+
+
+@pytest.mark.parametrize("runner", [
+    "run=functools.partial(run_action, handler=None)",
+    "run=lambda a: self._fire(self.execute(a))",
+    "run=(lambda a: run_action(a)) if action.params else None",
+])
+def test_anything_else_handed_as_run_is_scanned(runner):
+    source = _HEAD + f'''
+import functools
+from agenttel_server.platform.actions import run_action
+
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        return await gate_action(self, action, {runner})
+
+    async def _fire(self, action):
+        return action
+'''
+    assert acts_off_the_gate(source, "x/agent.py") != []
 
 
 def test_an_allowed_call_lets_only_that_call_through():
