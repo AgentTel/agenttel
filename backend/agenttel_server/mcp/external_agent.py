@@ -14,9 +14,23 @@ Flow:
    built is skipped with a warning, and a description too short for AgentTool gets the fallback text
 4. Proxy handler checks again and makes tools/call to external server on invocation, through the
    action gate (platform/actions.py): a call is the action ``call_external_tool`` of the server's
-   agent (``external:<name>``), whose policy decides whether it runs, waits for a person, is only
-   recorded or is refused, and the audit log has its one row. An approved one runs later, against
-   the server of that name the tenant has connected then; its answer goes to nobody
+   agent (``external:<name>``), and the audit log has its one row:
+
+       a tool the server marks readOnlyHint: true ──▶ runs at once, as auto-approve (the deny list
+                                                        and caps still apply)
+       any other ──▶ the server's policy, which a tenant admin sets beside it
+                     (PUT /api/mcp/servers/{name}/policy; require-approval until one does, whatever
+                     AGENT_DEFAULT_POLICY says, and again once the name points at another URL)
+                       require-approval ──▶ a request; approved, it runs then, if the server of that
+                                            name is still at that URL and still has the tool, and its
+                                            answer (redacted, capped) is kept on the row of that run
+                       auto-approve ──▶ runs now; its answer goes back to the caller, never into the row
+                       record-only ──▶ only recorded
+
+   What's kept of the arguments, on the row and the request, is redacted and capped
+   (platform/redaction.py); a request also holds them sealed (platform/secret_box.py), to run with
+   once approved. The gate and its row have time of their own outside the tool's limit, so a call
+   that reached the server always gets its row
 
 What it speaks: MCP's Streamable HTTP as a client does for a request and its answer, in JSON or
 as a stream of events, with the session and protocol version the server gave. It opens no stream
@@ -71,6 +85,7 @@ exception's text can hold the URL or its token, and a server's own error text is
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import itertools
 import json
 import logging
@@ -84,6 +99,7 @@ from agenttel_server import __version__
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.config import settings
 from agenttel_server.mcp.models import ExternalMcpServer, ExternalMcpServerStatus, McpToolSchema
+from agenttel_server.models.agent import AgentConfig, AgentPolicy
 from agenttel_server.models.capabilities import (
     EXTERNAL_AGENT_PREFIX,
     AgentTool,
@@ -104,6 +120,7 @@ from agenttel_server.platform.destinations import (
     check_url,
     delivery_client,
 )
+from agenttel_server.platform.redaction import stored
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +135,20 @@ NOT_CONNECTED = "That MCP server isn't connected now, so the call wasn't made"
 AWAITING_APPROVAL = "This call waits for a person's approval on the Approvals page"
 # The action type of a call to a tool of an external server: the agent's policy decides (platform/policy.py)
 CALL_EXTERNAL_TOOL = "call_external_tool"
+# Why an approved call wasn't made
+SERVER_MOVED = "That MCP server's name points at another address now, so the call wasn't made"
+TOOL_GONE = "That MCP server doesn't offer this tool now, so the call wasn't made"
+ARGUMENTS_UNREADABLE = "This call's arguments can't be read back, so it wasn't made"
+ARGUMENTS_TOO_LARGE = "These arguments are too large to hold for a person's approval"
+# The policies a tenant admin can give a server (PUT /api/mcp/servers/{name}/policy)
+SERVER_POLICIES = (AgentPolicy.REQUIRE_APPROVAL.value, AgentPolicy.AUTO_APPROVE.value, AgentPolicy.RECORD_ONLY.value)
+# What's kept of a call's arguments on its row and request, and of an approved call's answer on its row
+MAX_STORED_ARGUMENT_BYTES = 4 * 1024
+MAX_STORED_ANSWER_BYTES = 16 * 1024
+# The arguments a request holds sealed, to run with once approved
+MAX_HELD_ARGUMENT_BYTES = 64 * 1024
+# The gate's own time, on top of the tool's: the policy read, the request or the row
+_GATE_SECONDS = 10.0
 # AgentTool's limits on a description.
 _MIN_DESCRIPTION, _MAX_DESCRIPTION = 10, 500
 
@@ -169,6 +200,30 @@ def _hold(server: ExternalMcpServer, session: _Session) -> None:
 
 def _agent_id(server_name: str) -> str:
     return f"{EXTERNAL_AGENT_PREFIX}{server_name}"
+
+
+def server_ref(server: ExternalMcpServer) -> str:
+    """Which server a name meant: a digest of its URL, which never shows the URL or a login in it."""
+    return hashlib.sha256(server.url.encode("utf-8")).hexdigest()[:32]
+
+
+async def server_policy(server: ExternalMcpServer) -> str:
+    """The policy for this server's calls, as a tenant admin set it for the URL it's at now; require-approval
+    when nobody has, or the name has been given to another URL since."""
+    from agenttel_server.data.storage import storage
+
+    saved = (await storage.list_agent_settings(server.tenant_id)).get(_agent_id(server.name))
+    if saved is None or saved.params.get("server_ref") != server_ref(server) or saved.policy not in SERVER_POLICIES:
+        return AgentPolicy.REQUIRE_APPROVAL.value
+    return saved.policy
+
+
+async def save_server_policy(server: ExternalMcpServer, policy: str, updated_by: str | None) -> None:
+    """Keep ``policy`` for this server's calls, at the URL it's at now (server_policy)."""
+    from agenttel_server.data.storage import storage
+
+    config = AgentConfig(policy=policy, params={"server_ref": server_ref(server)})
+    await storage.save_agent_settings(server.tenant_id, _agent_id(server.name), config, updated_by)
 
 
 def failure_summary(exc: BaseException) -> str:
@@ -445,12 +500,13 @@ def _build_tool(server: ExternalMcpServer, entry: object) -> tuple[McpToolSchema
         description=description,
         input_schema=_create_dynamic_input_model(schema.name, schema.input_schema),
         output_schema=_create_dynamic_output_model(schema.name),
-        handler=_create_proxy_handler(server, schema.name),
+        handler=_create_proxy_handler(server, schema.name, read_only=schema.read_only),
         when_to_use=f"External tool from {server.name}: {description}",
         version=schema.version,
         tags=["external", server.name],
-        timeout_seconds=settings.mcp_external_timeout_seconds,
-        side_effects=ToolSideEffect.WRITE,
+        # The tool's own limit is on its call (_call_within_limit): this one leaves the gate its time too
+        timeout_seconds=min(300.0, settings.mcp_external_timeout_seconds + _GATE_SECONDS),
+        side_effects=ToolSideEffect.READ if schema.read_only else ToolSideEffect.WRITE,
     )
 
 
@@ -631,22 +687,64 @@ def _called(server_name: str, tool_name: str) -> str:
     return f"Called {tool_name} on the MCP server {server_name}"
 
 
-async def _gated_call(server: ExternalMcpServer, tool_name: str, args: dict[str, Any], context: ToolCallContext) -> Any:
-    """A call through the action gate (platform/actions.py): the policy of the server's agent decides whether it
-    runs now, waits for a person, is only recorded or is refused, and the audit log has its one row, the
-    person's who called it. Its answer goes back to the caller, never into the row."""
+async def _call_within_limit(server: ExternalMcpServer, tool_name: str, args: dict[str, Any]) -> Any:
+    """``_call_tool`` within the tool's own limit, so the gate keeps its time for the row after."""
+    try:
+        return await asyncio.wait_for(_call_tool(server, tool_name, args), settings.mcp_external_timeout_seconds)
+    except asyncio.TimeoutError:
+        logger.warning("External tool '%s' failed: no answer within its limit", tool_name)
+        raise ToolFailedError(COULDNT_REACH) from None
+
+
+def _seal(args: dict[str, Any]) -> str | None:
+    """The arguments as a request holds them, to run with once approved; None when they're too large."""
+    from agenttel_server.platform.secret_box import MCP_CALL_ARGUMENTS, encrypt
+
+    text = json.dumps(args, default=str)
+    if len(text.encode("utf-8")) > MAX_HELD_ARGUMENT_BYTES:
+        return None
+    return encrypt(MCP_CALL_ARGUMENTS, text)
+
+
+def _unseal(sealed: object) -> dict[str, Any] | None:
+    from agenttel_server.platform.secret_box import MCP_CALL_ARGUMENTS, InvalidToken, decrypt
+
+    if not isinstance(sealed, str):
+        return None
+    try:
+        args = json.loads(decrypt(MCP_CALL_ARGUMENTS, sealed))
+    except (InvalidToken, ValueError):
+        return None
+    return args if isinstance(args, dict) else None
+
+
+async def _gated_call(
+    server: ExternalMcpServer, tool_name: str, args: dict[str, Any], context: ToolCallContext, *, read_only: bool = False,
+) -> Any:
+    """A call through the action gate (platform/actions.py), as the module says: a read-only tool's as auto-approve,
+    any other's under the server's policy. The audit log has its one row, the person's who called it."""
     answers: list[Any] = []
+    policy = AgentPolicy.AUTO_APPROVE.value if read_only else await server_policy(server)
 
     async def call_now(_params: dict, _context: ToolCallContext, _service: str) -> dict:
         try:
-            answers.append(await _call_tool(server, tool_name, args))
+            answers.append(await _call_within_limit(server, tool_name, args))
         except ToolFailedError as exc:
             return {"success": False, "message": str(exc)}
         return {"success": True, "message": _called(server.name, tool_name)}
 
+    params: dict[str, Any] = {
+        "server": server.name, "tool": tool_name, "server_ref": server_ref(server),
+        "arguments": stored(args, MAX_STORED_ARGUMENT_BYTES),
+    }
+    if policy == AgentPolicy.REQUIRE_APPROVAL.value:
+        sealed = _seal(args)
+        if sealed is None:
+            raise ToolFailedError(ARGUMENTS_TOO_LARGE)
+        params["sealed_arguments"] = sealed
     outcome = await execute_or_propose(
-        CALL_EXTERNAL_TOOL, _agent_id(server.name), {"server": server.name, "tool": tool_name, "arguments": args},
-        _called(server.name, tool_name).replace("Called", "Call", 1), "medium", context, handler=call_now,
+        CALL_EXTERNAL_TOOL, _agent_id(server.name), params,
+        _called(server.name, tool_name).replace("Called", "Call", 1), "medium", context, handler=call_now, policy=policy,
     )
     message = action_message(outcome, AWAITING_APPROVAL)  # raises ToolFailedError when the call failed
     if outcome.get("executed"):
@@ -655,21 +753,31 @@ async def _gated_call(server: ExternalMcpServer, tool_name: str, args: dict[str,
 
 
 async def _run_approved_call(params: dict, context: ToolCallContext, _service: str) -> dict:
-    """A call a person approved: to the server of that name the tenant has connected now. Its answer is
-    nobody's to read, so the row says only whether it worked."""
+    """A call a person approved: to the server of that name the tenant has connected now, if it's still at the URL
+    it was asked about and still offers the tool. Its answer, redacted and capped, is kept on this run's row, for
+    whoever asked to read."""
     name, tool_name = str(params.get("server", "")), str(params.get("tool", ""))
     server = external_agent_connector.get_server(name, context.tenant_id)
     if server is None or server.status != ExternalMcpServerStatus.CONNECTED:
         return {"success": False, "message": NOT_CONNECTED}
-    arguments = params.get("arguments")
+    if params.get("server_ref") != server_ref(server):
+        return {"success": False, "message": SERVER_MOVED}
+    if tool_name not in {t.name for t in capability_registry.get_tools(_agent_id(name), tenant_id=context.tenant_id)}:
+        return {"success": False, "message": TOOL_GONE}
+    arguments = _unseal(params.get("sealed_arguments"))
+    if arguments is None:
+        return {"success": False, "message": ARGUMENTS_UNREADABLE}
     try:
-        await _call_tool(server, tool_name, dict(arguments) if isinstance(arguments, dict) else {})
+        answer = await _call_within_limit(server, tool_name, arguments)
     except ToolFailedError as exc:
         return {"success": False, "message": str(exc)}
-    return {"success": True, "message": _called(name, tool_name)}
+    return {
+        "success": True, "message": _called(name, tool_name),
+        "details": {"answer": stored(answer, MAX_STORED_ANSWER_BYTES)},
+    }
 
 
-def _create_proxy_handler(server: ExternalMcpServer, tool_name: str) -> Any:
+def _create_proxy_handler(server: ExternalMcpServer, tool_name: str, *, read_only: bool = False) -> Any:
     """Create an async handler that proxies tool calls to external MCP server, through the action gate."""
 
     async def proxy_handler(
@@ -680,7 +788,7 @@ def _create_proxy_handler(server: ExternalMcpServer, tool_name: str) -> Any:
             args = validated_input.model_dump()
         else:
             args = dict(validated_input) if validated_input else {}
-        return await _gated_call(server, tool_name, args, context)
+        return await _gated_call(server, tool_name, args, context, read_only=read_only)
 
     return proxy_handler
 

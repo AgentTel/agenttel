@@ -67,8 +67,20 @@ class McpToolSchema(BaseModel):
         default_factory=dict, alias="inputSchema",
     )
     version: str = "1.0.0"
+    # MCP's tool annotations (readOnlyHint, destructiveHint, ...): what the server says of the tool
+    annotations: dict[str, Any] = Field(default_factory=dict)
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("annotations", mode="before")
+    @classmethod
+    def _annotations_or_none(cls, value: object) -> object:
+        return value if isinstance(value, dict) else {}
+
+    @property
+    def read_only(self) -> bool:
+        """The server marks it ``readOnlyHint: true``: it changes nothing, so a call runs at once (MCP spec)."""
+        return self.annotations.get("readOnlyHint") is True
 
 
 class ExternalMcpServerCreate(BaseModel):
@@ -95,3 +107,7 @@ class ExternalMcpServerResponse(BaseModel):
     tools_discovered: int
     last_connected_at: datetime | None
     last_error: str | None
+    policy: str = Field(
+        default="require-approval",
+        description="What a call to a tool that isn't marked read-only does: require-approval, auto-approve or record-only",
+    )

@@ -4,6 +4,11 @@ POST   /api/mcp/servers              -- Register external MCP server (discovers 
 GET    /api/mcp/servers              -- List registered servers with status
 DELETE /api/mcp/servers/{name}       -- Remove external server (unregisters tools)
 POST   /api/mcp/servers/{name}/rediscover -- Re-discover tools (detects schema changes)
+PUT    /api/mcp/servers/{name}/policy     -- What a call to its tools does (an admin's)
+
+A call to a tool the server marks ``readOnlyHint: true`` runs at once. Any other follows the
+server's policy: require-approval until an admin sets another, and again once the name is given
+to another URL (mcp/external_agent.py server_policy).
 
 A server is the signed-in tenant's: a name is unique within a tenant, and another tenant's
 server isn't there. A failed connection is a 502 that says so, without the exception's
@@ -31,15 +36,20 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from agenttel_server.api.notifications import channel_config_error
 from agenttel_server.auth.dependencies import get_current_user, require_role
 from agenttel_server.auth.models import ROLE_RANK, Role, UserResponse
 from agenttel_server.config import settings
+from agenttel_server.core.audit import audit_logger
 from agenttel_server.mcp import external_agent
 from agenttel_server.mcp.external_agent import (
+    SERVER_POLICIES,
     external_agent_connector,
     failure_summary,
+    save_server_policy,
+    server_policy,
     url_holds_login,
 )
 from agenttel_server.mcp.models import (
@@ -47,6 +57,7 @@ from agenttel_server.mcp.models import (
     ExternalMcpServerCreate,
     ExternalMcpServerResponse,
 )
+from agenttel_server.models.capabilities import EXTERNAL_AGENT_PREFIX
 from agenttel_server.platform.channel_secrets import MASK, ChannelConfigError, shown_host
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.destinations import check_mcp_server_url, names_internal_mcp_server
@@ -144,6 +155,7 @@ async def list_external_servers(user: UserResponse = Depends(get_current_user)) 
     """List the tenant's registered external MCP servers. Only an admin gets the URL itself."""
     servers = external_agent_connector.list_servers(get_tenant_id())
     is_admin = ROLE_RANK[user.role] >= ROLE_RANK[Role.ADMIN]
+    policies = [await server_policy(s) for s in servers]
     return {
         "data": [
             ExternalMcpServerResponse(
@@ -155,8 +167,9 @@ async def list_external_servers(user: UserResponse = Depends(get_current_user)) 
                 tools_discovered=s.tools_discovered,
                 last_connected_at=s.last_connected_at,
                 last_error=s.last_error,
+                policy=policy,
             ).model_dump()
-            for s in servers
+            for s, policy in zip(servers, policies)
         ],
         "error": None,
     }
@@ -192,3 +205,28 @@ async def rediscover_tools(name: str) -> dict[str, Any]:
         },
         "error": None,
     }
+
+
+class ExternalMcpServerPolicy(BaseModel):
+    """What a call to one of the server's tools that isn't marked read-only does."""
+
+    policy: str = Field(..., description="require-approval, auto-approve or record-only")
+
+
+@router.put("/{name}/policy", response_model=dict[str, Any])
+async def set_server_policy(
+    name: str, body: ExternalMcpServerPolicy, user: UserResponse = Depends(require_role(Role.ADMIN)),
+) -> dict[str, Any]:
+    """Set the policy for calls to this server's tools, kept for the URL it's at now."""
+    server = _own_server(name)
+    if body.policy not in SERVER_POLICIES:
+        raise HTTPException(status_code=422, detail=f"policy must be one of {', '.join(SERVER_POLICIES)}")
+    await save_server_policy(server, body.policy, updated_by=user.username)
+    await audit_logger.log_action(
+        agent_id=f"{EXTERNAL_AGENT_PREFIX}{name}",
+        action_type="update_agent_settings",
+        description=f"Set the policy for the MCP server {name} to {body.policy} by {user.username}",
+        input_data={"server": name, "policy": body.policy},
+        person=user.username,
+    )
+    return {"data": {"name": name, "policy": body.policy}, "error": None}

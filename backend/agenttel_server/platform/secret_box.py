@@ -19,7 +19,10 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from agenttel_server.config import settings
 
-__all__ = ["INGEST_KEY_REVEAL", "LLM_API_KEY", "InvalidToken", "SecretPurpose", "decrypt", "encrypt", "fernet"]
+__all__ = [
+    "INGEST_KEY_REVEAL", "LLM_API_KEY", "MCP_CALL_ARGUMENTS", "InvalidToken", "SecretPurpose", "decrypt", "encrypt",
+    "fernet",
+]
 
 
 class SecretPurpose(NamedTuple):
@@ -33,6 +36,8 @@ class SecretPurpose(NamedTuple):
 LLM_API_KEY = SecretPurpose(b"agenttel-llm-settings", b"llm-api-key-encryption")
 # An ingest key kept for showing again until its first span (platform/ingest_keys.py).
 INGEST_KEY_REVEAL = SecretPurpose(b"agenttel-ingest-keys", b"ingest-key-reveal")
+# The arguments of an external MCP tool's call held for a person's approval (mcp/external_agent.py).
+MCP_CALL_ARGUMENTS = SecretPurpose(b"agenttel-mcp-calls", b"mcp-call-arguments")
 
 
 def fernet(purpose: SecretPurpose, secret: str | None = None) -> Fernet:

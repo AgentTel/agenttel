@@ -264,12 +264,14 @@ async def execute_or_propose(
     *,
     asked: AskedAbout | None = None,
     handler: ActionHandler | None = None,
+    policy: str | None = None,
 ) -> dict:
-    """Check PolicyEngine, with the agent's policy for the current tenant, and execute
+    """Check PolicyEngine, with the agent's policy for the current tenant (or ``policy``), and execute
     the action, only record it, or create an approval proposal. ``asked``: what its ask is about, read by the
     agent before policy (approval.read_ask): its request keeps that read, and so does its row when it's only
     recorded, rather than reading it again. ``handler``: what runs it now, when policy lets it, in place of the
-    one registered for its type (which runs it once a person approves).
+    one registered for its type (which runs it once a person approves). ``policy``: the policy to evaluate with,
+    when the caller has read its own (an external MCP server's, mcp/external_agent.py) instead of the agent's.
 
     Returns dict with:
     - executed=True, result={...} for auto-executed actions
@@ -302,11 +304,12 @@ async def execute_or_propose(
         tenant_id=get_tenant_id(),
     )
 
-    try:
-        policy = await agent_policy(agent_id)
-    except Exception as exc:
-        logger.warning("Couldn't read the policy of %s for %s", agent_id, action_type, exc_info=True)
-        raise PolicyUnreadableError(agent_id) from exc
+    if policy is None:
+        try:
+            policy = await agent_policy(agent_id)
+        except Exception as exc:
+            logger.warning("Couldn't read the policy of %s for %s", agent_id, action_type, exc_info=True)
+            raise PolicyUnreadableError(agent_id) from exc
 
     # Check policy
     try:
