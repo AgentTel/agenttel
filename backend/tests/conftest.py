@@ -447,11 +447,11 @@ def fresh_login_failures():
     from agenttel_server.auth import login_failures
 
     real = login_failures._redis
-    login_failures._memory.clear()
+    login_failures.clear_memory()
     login_failures._redis = lambda: None
     yield
     login_failures._redis = real
-    login_failures._memory.clear()
+    login_failures.clear_memory()
 
 
 @pytest.fixture(autouse=True)

@@ -207,8 +207,12 @@ async def register(
 # password: a hash made as every password's is, of a password nobody has.
 _NO_USER_HASH = JWTManager.hash_password(secrets.token_urlsafe(32))
 
-
-_wait = asyncio.sleep  # a slowed sign-in's wait (tests watch it)
+# What a sign-in refused before its password is checked is told, by why (login_failures.reserve)
+_SIGN_IN_REFUSED = {
+    "client": "Too many failed sign-ins from your address. Try again later.",
+    "pair": "Too many failed sign-ins. Try again later.",
+    "paced": "Too many failed sign-ins for this account. Try again in a few seconds.",
+}
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -220,32 +224,36 @@ async def login(form: LoginRequest, request: Request):
     capitals (AuthStorage.get_user_signing_in). No such user and a wrong password get the same
     answer, each after one bcrypt check at the cost every password has.
 
-    Failed sign-ins are throttled, never locked (auth/login_failures.py): each attempt is counted
-    before its password is checked; one account from one client past its limit gets 429, and past
-    the account's or the client's own threshold an attempt waits first, a right password still
-    signing in. The password is checked in one of password_place's places, taken after that wait.
+    Failed sign-ins are limited before any password is checked (auth/login_failures.py): a client
+    gets a few checks running at once, then each attempt is counted in one step, and a client past
+    its limit, an account from one client past its limit, or an account paced and asked too soon
+    gets 429 with Retry-After. The password is then checked in one of password_place's places.
     """
     found = await auth_storage.get_user_signing_in(form.username)
     user, password_hash = found if found is not None else (None, _NO_USER_HASH)
+    address = await client_address(request)
     try:
-        attempt = await login_failures.reserve(
-            user.id if user is not None else None, form.username, await client_address(request),
-        )
-    except login_failures.TooManyFailuresError as refused:
+        async with login_failures.check_slot(address):
+            try:
+                attempt = await login_failures.reserve(user.id if user is not None else None, form.username, address)
+            except login_failures.TooManyFailuresError as refused:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=_SIGN_IN_REFUSED[refused.why],
+                    headers={"Retry-After": str(refused.retry_after)},
+                ) from None
+            try:
+                async with password_place():
+                    password_right = await JWTManager.verify_password_in_thread(form.password, password_hash)
+            except HTTPException:  # no place free: 503, and the attempt, never checked, doesn't count
+                await login_failures.not_checked(attempt)
+                raise
+    except login_failures.ClientBusyError:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many failed sign-ins. Try again later.",
-            headers={"Retry-After": str(refused.retry_after)},
+            detail="Too many sign-ins at once from your address. Try again in a moment.",
+            headers={"Retry-After": "1"},
         ) from None
-    if attempt.delay:
-        await _wait(attempt.delay)
-
-    try:
-        async with password_place():
-            password_right = await JWTManager.verify_password_in_thread(form.password, password_hash)
-    except HTTPException:  # no place free: 503, and the attempt, never checked, doesn't count
-        await login_failures.not_checked(attempt)
-        raise
     if user is None or not password_right:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

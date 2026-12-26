@@ -29,6 +29,8 @@ async def auth_on(monkeypatch):
     monkeypatch.setattr(settings, "auth_enabled", True)
     monkeypatch.setattr(settings, "signup_enabled", True)
     monkeypatch.setattr(dependencies, "MAX_PASSWORD_REQUESTS", PLACES)
+    # Every test request comes from one address, which gets only so many checks at once of its own
+    monkeypatch.setattr(login_failures, "CLIENT_CHECKS", PLACES + 2)
     await auth_storage.initialize(storage.db)
 
 
@@ -82,11 +84,9 @@ async def test_a_sign_in_over_the_limit_is_refused_the_same_whoever_it_names(cli
     assert (known.status_code, known.json()["detail"]) == (503, dependencies.PASSWORDS_BUSY)
     assert (nobody.status_code, nobody.content) == (known.status_code, known.content)
     assert known.headers["retry-after"] == nobody.headers["retry-after"] == "5"
-    # Sign-in takes a place only for the password check, after any wait its failures call for
-    # (auth/login_failures.py): neither of the two got as far as one, and neither counts as a try
+    # Neither got as far as a password check, and neither counts as a try (auth/login_failures.py)
     assert checked == []
-    pairs = [key for key in login_failures._memory if key.startswith(login_failures.KEY_PREFIX + "pair:")]
-    assert len(pairs) == 1  # only "nobody", the sign-ins holding every place
+    assert list(login_failures._accounts) == [login_failures._account_key("name:nobody")]  # the sign-ins holding every place
 
 
 async def test_every_route_that_hashes_a_password_is_refused(client, admin, queue_full):

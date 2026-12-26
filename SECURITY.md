@@ -135,29 +135,38 @@ generates new passwords.
   **Settings → Team**, which shows each new account's generated password once.
   Turn sign-up on only for multi-tenant hosting: every sign-up creates a new
   tenant on your server.
-- **Failed sign-ins are throttled, never locked.** Each attempt is counted
-  before its password is checked, so requests sent at once get no more tries
-  than the same requests one after another. A count lasts 15 minutes from its
-  first attempt.
-  - One account from one client (the account's username and email count as
-    one) gets 429, with `Retry-After`, after 10 attempts. Only that pair is
-    refused: someone failing on purpose holds back their own address, not
-    the real user's.
-  - Past 10 attempts at one account from any clients, or 30 from one client
-    on any accounts, an attempt isn't refused but waits first: half a second,
-    doubling with each attempt after, at most 4 seconds. A right password
-    still signs in. So one client failing doesn't stop another user behind
-    the same address, as when a proxy that isn't in `TRUSTED_PROXIES` sends
-    everyone from one address.
+- **Failed sign-ins are limited however many arrive at once.** Each attempt
+  is counted before its password is checked, in one step, so requests sent
+  at once get no more tries than the same requests one after another. A
+  count lasts 15 minutes from its first attempt. Refused attempts get 429
+  with `Retry-After` and no password check.
+  - **An account is paced.** Past 10 attempts at one account from any
+    clients (its username and email count as one), each attempt sets a time
+    the next may not come before: half a second after it, doubling, at most
+    4 seconds. So an account gets about 225 guesses in 15 minutes however
+    many addresses send them. A person who waits a few seconds and types the
+    right password signs in, unless someone is guessing without pause: they
+    can take each opening first, and the real user gets 429 while they do.
+  - **A client** (its address, read through `TRUSTED_PROXIES`; an IPv6
+    address by its /64) gets at most 4 password checks running at once in
+    each process, so it can't fill the 50 places every sign-in needs, and
+    100 attempts in 15 minutes on any accounts. One account from one client
+    gets 10. None of these touch another client: a right password from
+    another address still works. Behind a proxy that isn't in
+    `TRUSTED_PROXIES`, everyone is that proxy's one address and shares them.
   - A right password forgets the account's counts from every client, and
-    takes its own attempt off the client's count. `agenttel reset-password`
-    and a password change forget the account's counts too.
+    takes its own attempt off the client's count. A password change forgets
+    the account's counts too. `agenttel reset-password` forgets them in Redis
+    and says so; without Redis it can't reach the backend's own memory and
+    says that instead (those counts clear when the backend restarts); with a
+    Redis that doesn't answer it exits with 2.
   - A name nobody has is counted as it would match if someone had it: with an
     `@`, as an email, ignoring capitals and spaces; without, as a username,
-    exactly as typed. So the answers don't tell who has an account.
-  - With Redis, every instance shares the counts. Each process also checks
-    at most 50 passwords at once (503 past that); a slowed attempt waits
-    before it takes one of those places.
+    exactly as typed. One thing the counts can tell: someone who fails at a
+    username until it's refused, then tries an email, learns whether the two
+    are one account, and so that it exists.
+  - With Redis, every instance shares the counts and paces by Redis's clock.
+    Without it, or while it doesn't answer, each process counts on its own.
 - **Requests without a login are limited to 600 a minute for each client,**
   sign-in and sign-up included, so one client can't use up everyone's.
 - **Sign-up is limited to 5 an hour for each client,** and a client that sends
