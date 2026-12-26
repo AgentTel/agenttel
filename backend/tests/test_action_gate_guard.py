@@ -9,8 +9,12 @@ A scan, as tests/test_tenant_isolation_sweep.py sweeps routes. In each agent's a
         auditing (audit_logger.log_action) or evaluating policy (policy_engine.evaluate[_full])
       ... followed through imports (``from x import policy_engine as pe``, ``import x.policy as p``), the module's
       and the class's own names for them, ``getattr(x, "name")``, local names and lambdas
-    a helper of the class act() calls ──▶ scanned the same, as deep as it goes
-    the gate's own hooks (run=, before_ask=) ──▶ the one place a runner may be named
+      ... and reached as the agent's by another way: super().execute, type(self).execute, BaseAgent.execute(self, …)
+    a helper act() reaches ──▶ scanned the same, as deep as it goes: a method of the class it calls or names
+        (what it hands the gate as before_ask= too, which runs before policy), and a function of the module it
+        hands the agent to (``helper(self, action)``, whose parameter is the agent there)
+    the gate's run= ──▶ the one place a runner may be named: it runs once policy lets it
+    ALLOWED_CALLS ──▶ the few calls a helper makes before policy by design, each with why: only that call
 
 A class whose act() is scanned says ``audits_own_actions = True`` (the gate writes each action's row, so the
 scheduler mustn't write a second). Nothing else in the agents evaluates policy: the gate is its one caller.
@@ -38,14 +42,17 @@ _POLICY_SUFFIXES = _GATE_ONLY_SUFFIXES[:4]
 _SELF_RUNNERS = ("self.execute", "self.record_only")
 _SELF_RUNNER_PREFIXES = ("self._exec", "self._execute", "self.execute_")
 _HANDLER_PREFIXES = ("act_", "exec_", "execute_")
-_GATE_HOOKS = {"run", "before_ask"}
+_RUNNER_HOOKS = {"run"}
 _DYNAMIC = "<getattr>"
 
-# Helpers that write a row before policy, by design, each with why (class, method)
-ALLOWED_HELPERS = {
+# Calls a helper makes before policy, by design, each with why: (class, the helper, the call's name). Only that
+# call is let through, and not followed; the rest of the helper is scanned.
+ALLOWED_CALLS = {
     # An override of a freeze that isn't on (or can't be read) asks nobody and runs nothing under every policy:
-    # its one row is the one its run would write lifting nothing (error_budget/agent.py _override_asks_about).
-    ("ErrorBudgetAgent", "_override_asks_about"),
+    # its one row is the one its run would write lifting nothing (error_budget/agent.py _override_asks_about),
+    # the failed run's (_run_failed) or the lift's that found nothing (lift_found_nothing).
+    ("ErrorBudgetAgent", "_override_asks_about", "self._run_failed"),
+    ("ErrorBudgetAgent", "_override_asks_about", "lift_found_nothing"),
 }
 
 
@@ -70,9 +77,12 @@ class _Names:
                 for alias in node.names:
                     self.imports[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
         self.module: dict[str, ast.expr] = {}
+        self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         for stmt in tree.body:
             for target, value in _assignments(stmt):
                 self.module[target] = value
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.functions[stmt.name] = stmt
 
     def name(self, expr: ast.AST, scope: dict[str, str], depth: int = 0) -> str | None:
         """The dotted name ``expr`` stands for, or None when it isn't one."""
@@ -145,6 +155,7 @@ class _Class:
                             self.runners.add(runner)
 
     def resolve(self, name: str | None) -> str | None:
+        name = _as_the_agent(name)
         seen = 0
         while name in self.aliases and seen < 10:
             name, seen = self.aliases[name], seen + 1
@@ -161,17 +172,45 @@ class _Class:
         return any(_ends_with(name, suffix) for suffix in _GATE_ONLY_SUFFIXES)
 
 
+def _as_the_agent(name: str | None) -> str | None:
+    """The agent's own, however it's reached: ``super().execute`` and ``type(self).execute`` are ``self.execute``
+    (``super().act`` stays the gate's: the parent's act(), which the scan checks in its own class)."""
+    if name is None or name == "super().act":
+        return name
+    for prefix in ("super().", "type()."):
+        if name.startswith(prefix):
+            return "self." + name.removeprefix(prefix)
+    return name
+
+
 def _hooks(node: ast.AST, names: _Names, scope: dict[str, str]) -> set[int]:
-    """The ids of the expressions handed to the gate as its hooks: the one place a runner may be named."""
+    """The ids of the expressions handed to the gate as its run=: the one place a runner may be named."""
     return {
-        id(sub) for call in _gate_calls(node, names, scope) for kw in call.keywords if kw.arg in _GATE_HOOKS
+        id(sub) for call in _gate_calls(node, names, scope) for kw in call.keywords if kw.arg in _RUNNER_HOOKS
         for sub in ast.walk(kw.value)
     }
 
 
-def _locals(function: ast.AST, names: _Names) -> dict[str, str]:
-    """act()'s own names for things: ``run = self.execute``."""
-    scope: dict[str, str] = {}
+def _takes_the_agent(call: ast.Call, scope: dict[str, str]) -> bool:
+    return any(isinstance(arg, ast.Name) and scope.get(arg.id, arg.id) == "self" for arg in call.args)
+
+
+def _called_as_the_agent(call: ast.Call, scope: dict[str, str]) -> str | None:
+    """``BaseAgent.execute(self, action)``: the agent's method, called through its class."""
+    func = call.func
+    if (
+        isinstance(func, ast.Attribute) and call.args and isinstance(call.args[0], ast.Name)
+        and scope.get(call.args[0].id, call.args[0].id) == "self"
+        and not (isinstance(func.value, ast.Name) and scope.get(func.value.id, func.value.id) == "self")
+    ):
+        return f"self.{func.attr}"
+    return None
+
+
+def _locals(function: ast.AST, names: _Names, base: dict[str, str] | None = None) -> dict[str, str]:
+    """act()'s own names for things: ``run = self.execute``. ``base``: the names it has from its caller (a module
+    function's parameter that is the agent)."""
+    scope: dict[str, str] = dict(base or {})
     for node in ast.walk(function):
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             for target, value in _assignments(node):
@@ -185,30 +224,63 @@ def _locals(function: ast.AST, names: _Names) -> dict[str, str]:
     return scope
 
 
-def _gate_only_uses(function: ast.AST, owner: _Class, at: str, seen: set[str]) -> list[str]:
-    """What only the gate does, used in ``function`` or a helper of the class it calls."""
+def _gate_only_uses(
+    function: ast.AST, owner: _Class, at: str, seen: set[str], *, base: dict[str, str] | None = None, current: str = "act",
+) -> list[str]:
+    """What only the gate does, used in ``function`` or a helper it reaches."""
     names = owner.names
-    scope = _locals(function, names)
+    scope = _locals(function, names, base)
     hooks = _hooks(function, names, scope)
+    allowed = {call for cls, helper, call in ALLOWED_CALLS if (cls, helper) == (owner.cls.name, current)}
+    let_through: set[int] = set()
+    for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
+        if owner.resolve(names.name(call.func, scope)) in allowed:
+            let_through |= {id(call)} | {id(sub) for sub in ast.walk(call.func)}
     problems: list[str] = []
     for node in ast.walk(function):
-        if id(node) in hooks or not isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
+        if id(node) in hooks or id(node) in let_through or not isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
             continue
-        if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
-            continue
+        if isinstance(node, ast.Call):
+            through_class = _called_as_the_agent(node, scope)
+            if through_class and owner.gate_only(through_class):
+                problems.append(f"{at} uses {through_class} itself")
+            if not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
+                continue
         name = owner.resolve(names.name(node, scope))
         if owner.gate_only(name) and not _inside_reported(node, function, owner, scope, hooks):
             problems.append(f"{at} uses {name} itself")
-    # Helpers it calls: as deep as they go
-    for call in (n for n in ast.walk(function) if isinstance(n, ast.Call) and id(n) not in hooks):
-        name = owner.resolve(names.name(call.func, scope))
+    # Helpers it reaches: as deep as they go
+    for node in ast.walk(function):
+        if id(node) in hooks or id(node) in let_through:
+            continue
+        if isinstance(node, ast.Call):
+            target = names.name(node.func, scope)
+            if isinstance(node.func, ast.Name) and node.func.id in names.functions and _takes_the_agent(node, scope):
+                helper = names.functions[node.func.id]
+                key = f"module:{helper.name}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                as_agent = {
+                    param.arg: "self" for arg, param in zip(node.args, helper.args.args)
+                    if isinstance(arg, ast.Name) and scope.get(arg.id, arg.id) == "self"
+                }
+                problems += _gate_only_uses(helper, owner, f"{at} -> {helper.name}", seen, base=as_agent, current=helper.name)
+                continue
+            name = owner.resolve(_called_as_the_agent(node, scope) or target)
+        elif isinstance(node, ast.Attribute):
+            name = owner.resolve(names.name(node, scope))  # a method named, not called: before_ask=, a callback
+        else:
+            continue
         if not name or not name.startswith("self."):
             continue
-        helper = name.removeprefix("self.")
-        if helper in seen or helper not in owner.methods or (owner.cls.name, helper) in ALLOWED_HELPERS:
+        helper_name = name.removeprefix("self.")
+        if helper_name in seen or helper_name not in owner.methods:
             continue
-        seen.add(helper)
-        problems += _gate_only_uses(owner.methods[helper], owner, f"{at} -> {helper}", seen)
+        seen.add(helper_name)
+        problems += _gate_only_uses(
+            owner.methods[helper_name], owner, f"{at} -> {helper_name}", seen, current=helper_name,
+        )
     return sorted(set(problems))
 
 
@@ -492,6 +564,67 @@ class NewAgent(BaseAgent):
         await actions.run_action(action)
         return await gate_action(self, action)
 ''', ["uses agenttel_server.platform.actions.run_action itself"]),
+    "before_ask that runs it": ('''
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        return await gate_action(self, action, before_ask=self._first)
+
+    async def _first(self, action):
+        await self.execute(action)
+''', ["act -> _first uses self.execute itself"]),
+    "super().execute": ('''
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        await super().execute(action)
+        return await gate_action(self, action)
+''', ["uses self.execute itself"]),
+    "the base class's execute, handed the agent": ('''
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        await BaseAgent.execute(self, action)
+        return await gate_action(self, action)
+''', ["uses self.execute itself"]),
+    "type(self).execute": ('''
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        await type(self).execute(self, action)
+        return await gate_action(self, action)
+''', ["uses self.execute itself"]),
+    "a module function handed the agent": ('''
+async def _go(agent, action):
+    await agent.execute(action)
+
+
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        await _go(self, action)
+        return await gate_action(self, action)
+''', ["act -> _go uses self.execute itself"]),
+    "a module function that asks": ('''
+from agenttel_server.platform.approval import approval_workflow
+
+
+async def _ask(action, agent):
+    await approval_workflow.create_request(agent_id=agent.id)
+
+
+class NewAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        await _ask(action, self)
+        return await gate_action(self, action)
+''', ["act -> _ask uses agenttel_server.platform.approval.approval_workflow.create_request itself"]),
     "no audits_own_actions": ('''
 class NewAgent(BaseAgent):
     async def act(self, action):
@@ -519,3 +652,25 @@ def test_each_way_round_the_gate_fails_the_sweep(way):
 ])
 def test_policy_evaluated_by_any_name_is_found(source):
     assert policy_evaluated_outside_the_gate(source, "m.py") == ["m.py:2"]
+
+
+def test_an_allowed_call_lets_only_that_call_through():
+    """ALLOWED_CALLS names a call, not a helper: the rest of the helper is scanned as any other."""
+    source = _HEAD + '''
+class ErrorBudgetAgent(BaseAgent):
+    audits_own_actions = True
+
+    async def act(self, action):
+        await self._override_asks_about(action)
+        return await gate_action(self, action)
+
+    async def _override_asks_about(self, action):
+        await self._run_failed(action)
+        await self.execute(action)
+
+    async def _run_failed(self, action):
+        await audit_logger.log_action(agent_id=self.id)
+'''
+    assert acts_off_the_gate(source, "x/agent.py") == [
+        "x/agent.py:8 ErrorBudgetAgent.act -> _override_asks_about uses self.execute itself",
+    ]
