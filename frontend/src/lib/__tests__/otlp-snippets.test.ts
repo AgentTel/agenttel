@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import * as snippets from '../otlp-snippets'
 import {
   CONTAINER_ENDPOINT,
   INGEST_KEY_HEADER,
@@ -86,6 +87,26 @@ describe('Connect your app snippets', () => {
     expect(span.spanId).toContain(String(now))
   })
 
+  // The server knows the span by this name and leaves it out of what SLOs cover (test_connect_test_coverage.py)
+  it('send the test span under the name the server leaves out', () => {
+    expect(snippets.TEST_OPERATION).toBe('GET /agenttel-test')
+    expect(text('curl')).toContain('"name":"GET /agenttel-test"')
+  })
+
+  it.each([
+    ['with a key', 'at_fake5a90d24f'],
+    ['with no key', null],
+  ])('run the same cURL test in a container on the server\'s network, %s', (_name, key) => {
+    const inContainer = snippets.testFromContainerParts?.('agenttel-otlp-14318', { key, service: ' checkout ' })
+    // The same request, by another curl to another address: the clock's $(date) stays outside the quotes, for the shell it's pasted into
+    expect(inContainer && snippetText(inContainer)).toBe(
+      text('curl', { ...VALUES, key }).replace(
+        'curl -i -X POST http://agenttel.internal:4318/v1/traces',
+        'docker run --rm --network agenttel-otlp-14318 curlimages/curl -i -X POST http://agenttel:4318/v1/traces',
+      ),
+    )
+  })
+
   it('use plain OpenTelemetry, not an AgentTel SDK API that does not exist', () => {
     for (const lang of SNIPPET_LANGS) {
       expect(text(lang)).not.toMatch(/AgentTelSDK|sdk\.start\(\)|agenttel\.NewSDK/)
@@ -109,6 +130,19 @@ describe('Connect your app snippets', () => {
     const snippet = text('collector')
     expect(snippet).toContain("http:\n        endpoint: 0.0.0.0:4319  # 4318 is AgentTel's on this machine: point your apps here\n")
     expect(snippet).not.toContain('0.0.0.0:4318')
+  })
+
+  it("give a Collector's docker-compose.yml lines word for word", () => {
+    expect(snippetText(composeParts('agenttel-otlp-14318'))).toBe(
+      `# docker-compose.yml of your Collector's project
+services:
+  otel-collector:  # your Collector's service name
+    networks: [default, agenttel]  # keep any others it's on
+networks:
+  agenttel:
+    external: true
+    name: agenttel-otlp-14318`,
+    )
   })
 
   it("put a Collector on the server's network and leave it on its own", () => {

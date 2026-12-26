@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ErrorBudgetServiceStatus, SloInfo, WarmingUpHold } from '@/api/client'
+import { formatWhen } from '@/lib/format'
 import { deployAnswer } from '../deployAdvice'
 
 const BUDGET = { service: 'checkout', zone: 'yellow', is_frozen: false, min_budget_remaining: 40 } as unknown as ErrorBudgetServiceStatus
@@ -91,7 +92,41 @@ describe('deployAnswer with a service a warming budget holds', () => {
     expect(answer?.facts).toEqual(['0% of budget left (measured over 40 minutes of 30 days)', 'budget spent'])
     expect(deployAnswer([], [warming('checkout', 0.4)], NOW, [hold('checkout', 40)])?.facts).toEqual([
       '40.0% of budget left (measured over 40 minutes of 30 days)',
+      'held until the alert clears',
     ])
+  })
+
+  it('says when the alert cleared and what brings a spent budget back, as far as it is known', () => {
+    const cleared = new Date(NOW.getTime() - 19 * 60_000).toISOString()
+    const facts = (over: Partial<WarmingUpHold>) =>
+      deployAnswer([], [warming('checkout', 0)], NOW, [{ ...hold('checkout', 0), ...over }])?.facts.slice(1)
+    expect(facts({ alert_cleared_at: cleared, requests_to_recover: 1_141, hours_to_recover: 1.327 })).toEqual([
+      'budget spent',
+      `alert cleared ${formatWhen(cleared, NOW)}`,
+      'back above 0% after about 1,200 more good requests, in about 2 h at its rate so far',
+    ])
+    expect(formatWhen(cleared, NOW)).toMatch(/^19 min ago · \d\d:\d\d$/)
+    expect(facts({ requests_to_recover: 5, hours_to_recover: 0.4 })?.[1]).toBe('back above 0% after 5 more good requests, in about 24 min at its rate so far')
+    // The SLO's budget came back since the hold was read: no alert holds it
+    expect(deployAnswer([], [warming('checkout', 0.002)], NOW, [{ ...hold('checkout', 0), requests_to_recover: 3 }])?.facts).toHaveLength(1)
+    // No alert has fired, and no rate to go by
+    expect(facts({ alert_cleared_at: null, requests_to_recover: 1_140, hours_to_recover: null })).toEqual([
+      'budget spent',
+      'back above 0% after about 1,200 more good requests',
+    ])
+    // The counts, as Ask Agent writes them (test_hold_recovery.py)
+    for (const [n, said] of [
+      [1, '1 more good request'],
+      [9, '9 more good requests'],
+      [10, 'about 10 more good requests'],
+      [47, 'about 47 more good requests'],
+      [101, 'about 110 more good requests'],
+      [996, 'about 1,000 more good requests'],
+      [1_200, 'about 1,200 more good requests'],
+      [123_456, 'about 130,000 more good requests'],
+    ] as const) {
+      expect(facts({ requests_to_recover: n })).toEqual(['budget spent', `back above 0% after ${said}`])
+    }
   })
 
   it("holds over a row an older SLO sets green, yellow or orange, and calls the SLO tightest only when it is", () => {

@@ -208,15 +208,34 @@ describe('Connect your app: from a container', () => {
     expect(screen.getByText(/One that runs directly on this machine sends to/)).toHaveTextContent('http://localhost:14318')
   })
 
-  it('says under the other snippets what an app in a container uses', async () => {
+  it.each([
+    ['env', 'Any SDK snippet'],
+    ['python', 'Python snippet'],
+    ['node', 'Node.js snippet'],
+    ['java', 'Java snippet'],
+    ['go', 'Go snippet'],
+  ])('says on the %s tab how an app in a container gets there, with the lines to copy', async (lang, label) => {
     api.verifyTelemetry.mockResolvedValue(LOCAL)
-    renderConnect()
+    renderConnect(<ConnectApp />, `/settings/connect?lang=${lang}`)
     await screen.findByLabelText('ingest key')
-    expect(snippet()).toHaveTextContent('OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:14318')
+    expect(screen.getByLabelText(label)).toHaveTextContent('OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:14318')
     expect(screen.getByText(/Is your app in a container\?/)).toHaveTextContent(
-      'Is your app in a container? There, localhost is the container itself: send to http://agenttel:4318 and join the agenttel-otlp-14318 network, as on the Collector tab.',
+      /^Is your app in a container\? There, localhost is the container itself: send to http:\/\/agenttel:4318 and put the container on AgentTel's network\.$/,
     )
-    expect(compose()).not.toBeInTheDocument()
+    expect(compose()?.textContent).toContain("# docker-compose.yml of your app's project\nservices:\n  app:  # your app's service name\n")
+    expect(compose()).toHaveTextContent('name: agenttel-otlp-14318')
+    expect(screen.getByText('Started it with docker run?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy the docker run snippet' }))
+    expect(copyWithToast).toHaveBeenCalledWith('docker network connect agenttel-otlp-14318 <container>', 'docker run snippet')
+  })
+
+  it("keeps an app's lines off the Collector tab", async () => {
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect(<ConnectApp />, '/settings/connect?lang=collector')
+    await screen.findByLabelText('ingest key')
+    expect(compose()).toHaveTextContent("# docker-compose.yml of your Collector's project")
+    expect(screen.queryByLabelText('docker run snippet')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Is your app in a container/)).not.toBeInTheDocument()
   })
 
   it('says nothing about containers where the address works in one too', async () => {
@@ -225,6 +244,29 @@ describe('Connect your app: from a container', () => {
     expect(snippet()).toHaveTextContent(`endpoint: ${ENDPOINT}`)
     expect(compose()).not.toBeInTheDocument()
     expect(screen.queryByText(/in a container/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Connect your app: an app that has an SDK already', () => {
+  const line = () => screen.queryByText(/App already has an OpenTelemetry SDK\?/)
+
+  it.each(['python', 'node', 'java', 'go'])('is sent from the %s tab to Any SDK', async lang => {
+    renderConnect(<ConnectApp />, `/settings/connect?lang=${lang}`)
+    await screen.findByLabelText('ingest key')
+    expect(line()).toHaveTextContent(/^App already has an OpenTelemetry SDK\? Use Any SDK\.$/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Any SDK' }))
+    const anySdk = screen.getByRole('tab', { name: 'Any SDK' })
+    expect(anySdk).toHaveAttribute('aria-selected', 'true')
+    expect(anySdk).toHaveFocus()
+    expect(screen.getByLabelText('Any SDK snippet')).toBeInTheDocument()
+    expect(line()).not.toBeInTheDocument()
+  })
+
+  it.each(['env', 'collector', 'curl'])('has no such line on the %s tab', async lang => {
+    renderConnect(<ConnectApp />, `/settings/connect?lang=${lang}`)
+    await screen.findByLabelText('ingest key')
+    expect(line()).not.toBeInTheDocument()
   })
 })
 
@@ -256,6 +298,38 @@ describe('Connect your app: once data flows', () => {
   })
 })
 
+describe('Connect your app: the cURL test', () => {
+  const LOCAL = { ...FRESH, otlp_endpoint: 'http://localhost:14318', otlp_network: 'agenttel-otlp-14318' }
+  const inContainer = () => screen.queryByLabelText('Test from a container snippet')
+
+  it('has a line that runs it from a container, in place of the hint on addresses', async () => {
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect(<ConnectApp />, '/settings/connect?lang=curl')
+    await screen.findByLabelText('ingest key')
+    expect(screen.getByLabelText('Test (cURL) snippet')).toHaveTextContent('curl -i -X POST http://localhost:14318/v1/traces')
+    expect(
+      screen.queryByText("No curl where your app runs, or testing from a container? Run it in a throwaway one on AgentTel's network:"),
+    ).toBeInTheDocument()
+    expect(inContainer()).toHaveTextContent(
+      'docker run --rm --network agenttel-otlp-14318 curlimages/curl -i -X POST http://agenttel:4318/v1/traces',
+    )
+    expect(inContainer()).toHaveTextContent(`X-AgentTel-API-Key: ${RAW_FIRST}`)
+    expect(screen.queryByText(/Is your app in a container/)).not.toBeInTheDocument()
+  })
+
+  it('has none with no network known, nor on another tab', async () => {
+    const first = renderConnect(<ConnectApp />, '/settings/connect?lang=curl')
+    await screen.findByLabelText('ingest key')
+    expect(inContainer()).not.toBeInTheDocument()
+    first.unmount()
+
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect(<ConnectApp />, '/settings/connect?lang=node')
+    await screen.findByLabelText('ingest key')
+    expect(inContainer()).not.toBeInTheDocument()
+  })
+})
+
 describe('Connect your app: ingest keys', () => {
   it('shows Active, Rotating with until when, and Revoked, without actions on a revoked key', async () => {
     renderConnect()
@@ -269,6 +343,29 @@ describe('Connect your app: ingest keys', () => {
     expect(within(row('old-ci')).getByText('Revoked')).toBeInTheDocument()
     expect(within(row('old-ci')).queryByRole('button')).not.toBeInTheDocument()
     expect(screen.getByText(/2 active/)).toBeInTheDocument()
+  })
+
+  it("says under the demo's own key what it is for, and under no other", async () => {
+    const quickstart = { ...KEYS[0]!, id: 'k-demo', name: 'quickstart', client_name: 'traffic-generator', environment: 'demo', for_demo: true }
+    api.listIngestionKeys.mockResolvedValue([
+      quickstart,
+      { ...quickstart, id: 'k-demo-old', name: 'quickstart-old', is_active: false, revoked_at: ago(60_000) },
+      { ...KEYS[0]!, id: 'k-mine', name: 'quickstart-mine', for_demo: false },
+      ...KEYS,
+    ])
+    renderConnect()
+    const table = await screen.findByRole('table', { name: 'Ingest keys' })
+    const row = (name: string) => within(table).getByText(name).closest('tr')!
+    expect(row('quickstart')).toHaveTextContent('For the demo traffic (docker compose --profile demo). Unused unless the demo runs.')
+    expect(row('quickstart-old')).toHaveTextContent('For the demo traffic (docker compose --profile demo).')
+    expect(row('quickstart-old')).not.toHaveTextContent('Unused')
+    expect(row('quickstart-mine')).not.toHaveTextContent('demo traffic')
+    expect(row('first-app')).not.toHaveTextContent('demo traffic')
+    // Still a key like the others: active, counted, rotatable and revocable
+    expect(within(row('quickstart')).getByText('Active')).toBeInTheDocument()
+    expect(within(row('quickstart')).getByRole('button', { name: 'Rotate quickstart' })).toBeInTheDocument()
+    expect(within(row('quickstart')).getByRole('button', { name: 'Revoke quickstart' })).toBeInTheDocument()
+    expect(screen.getByText(/4 active/)).toBeInTheDocument()
   })
 
   it('rotates after asking, and shows the new key once in step 1', async () => {

@@ -365,7 +365,8 @@ async def test_error_budget_warming_up_holds_contract():
             "service": str, "slo_id": str, "headline": str, "min_budget_remaining": (int, float),
         })
         assert [h for h in result["warming_up_holds"] if h["service"] == service] == [
-            {"service": service, "slo_id": slo.id, "headline": f"Hold deploys to {service}", "min_budget_remaining": 12.3},
+            {"service": service, "slo_id": slo.id, "headline": f"Hold deploys to {service}", "min_budget_remaining": 12.3,
+             "alert_cleared_at": None, "requests_to_recover": None, "hours_to_recover": None},
         ]
         assert service in result["warming_up_services"]
         assert service not in {b["service"] for b in result["service_budgets"]}

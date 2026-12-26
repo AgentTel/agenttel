@@ -9,6 +9,7 @@ import pytest
 
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.ingest_auth import verify_ingest_api_key
+from agenttel_server.platform import ingest_keys
 from agenttel_server.platform.context import set_tenant_id
 from agenttel_server.platform.ingest_keys import (
     QUICKSTART_KEY_NAME,
@@ -80,3 +81,20 @@ async def test_an_unwritable_path_changes_nothing_and_does_not_raise(tmp_path):
     before = await _live_quickstart_keys()
     await ensure_quickstart_ingest_key(str(tmp_path / "missing-dir" / "quickstart-ingest-key"))
     assert await _live_quickstart_keys() == before
+
+
+async def test_the_list_marks_the_demos_key_and_no_other(tmp_path, client, isolated_test_tenant, monkeypatch):
+    """A person's key named "quickstart" isn't the demo's; one rotated from the demo's is."""
+    monkeypatch.setattr(ingest_keys, "QUICKSTART_TENANT", isolated_test_tenant)
+    await ensure_quickstart_ingest_key(str(tmp_path / "ingest-key"))
+    mine = (await client.post("/api/data-sources/keys", json={"name": "quickstart", "client_name": "MyApp"})).json()["data"]["key"]["id"]
+
+    async def marked() -> dict[str, object]:
+        return {k["id"]: k.get("for_demo") for k in (await client.get("/api/data-sources")).json()["data"]}
+
+    before = await marked()
+    [demo] = [key_id for key_id, for_demo in before.items() if for_demo] or [None]
+    assert demo is not None and before[mine] is False
+    rotated = (await client.post(f"/api/data-sources/keys/{demo}/rotate")).json()["data"]["new_key_id"]
+    after = await marked()
+    assert (after[demo], after[rotated], after[mine]) == (True, True, False)

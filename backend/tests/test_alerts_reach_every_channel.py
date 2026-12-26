@@ -759,7 +759,7 @@ async def test_memory_that_cant_be_saved_stops_no_alert_and_doubles_none(agent, 
     assert len(await _bell()) == 1
 
 
-@pytest.mark.parametrize("where", ["refuse_if_slo_removed", "_stored_kinds", "_record_burn_alert", "_remember_burn_alert"])
+@pytest.mark.parametrize("where", ["refuse_if_slo_removed", "_stored_slos", "_record_burn_alert", "_remember_burn_alert"])
 async def test_a_cycle_stopped_before_the_alert_is_sent_loses_no_slo(agent, receivers, monkeypatch, where):
     slack = await _channel("slack")
     budgets = [_budget("slo-1"), _budget("slo-2", operation="GET /cart")]

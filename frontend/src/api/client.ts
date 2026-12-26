@@ -1122,6 +1122,8 @@ export interface SloBudgetInfo {
     /** The budget left at or under which the status reads at_risk: the Error Budget agent's yellow line for the service when it was measured. Null on a budget measured before the line was kept; read it as 0.25. */
     at_risk_line?: number | null
     firing_alert?: FiringBurnAlert | null
+    /** When a burn alert last stopped firing on the SLO; null while one fires, and before any has. */
+    alert_cleared_at?: string | null
     /** Every row of the burn table, measured with firing_alert; null until measured. */
     burn_windows?: BurnWindow[] | null
     /** The share of good requests over the measured window: availability, or the share under the threshold. */
@@ -1910,6 +1912,12 @@ export interface WarmingUpHold {
   headline: string
   /** That SLO's budget left as a percentage (0-100), NOT a fraction (0.0-1.0) */
   min_budget_remaining: number
+  /** For a spent budget with no alert firing: when its last alert cleared. Null while one fires, and when none has. */
+  alert_cleared_at?: string | null
+  /** For the same: how many more good requests bring the budget back above 0%. */
+  requests_to_recover?: number | null
+  /** In how many hours, at its rate so far; null when that can't be said. */
+  hours_to_recover?: number | null
 }
 
 export interface ErrorBudgetAgentInsights {
@@ -1984,6 +1992,8 @@ export interface IngestionKey {
   /** Set when revoked; in the future while a rotated key is in its grace period. */
   revoked_at: string | null
   is_active: boolean
+  /** Made by the server for the demo's traffic generator, not by a person. */
+  for_demo?: boolean
   rate_limit_rpm: number
   key_prefix?: string
   /** When ingest last accepted the key (to the minute); null if never. */

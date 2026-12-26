@@ -1,13 +1,13 @@
-import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useState, type RefObject } from 'react'
 import type { SloInfo, SloPreview } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useEditSloTarget } from '@/hooks/useSloAgent'
-import { formatBudgetLeft, formatCoverage, formatHours, formatSli, formatSloTarget, formatThreshold } from '@/lib/format'
+import { formatHours, formatSloTarget, formatThreshold } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { Button, StatusPill } from '@/ui'
+import { Button } from '@/ui'
+import { PreviewFacts } from './PreviewFacts'
 import {
   availabilityHint,
-  previewSpan,
   objectiveHint,
   parseAvailabilityTarget,
   parseObjective,
@@ -17,7 +17,7 @@ import {
   useSloPreview,
   useSloRules,
 } from './sloForm'
-import { alertName, sloKind, sloTitle } from './sloText'
+import { sloKind, sloTitle } from './sloText'
 
 /** The API wants a reason of at least this many characters; an empty one gets a default. */
 const MIN_REASON = 5
@@ -265,38 +265,7 @@ function LiveLine({
           <b className="font-semibold text-text">{formatHours(allowed * slo.window_days * 24)}</b> of full outage in {slo.window_days} days.
         </>
       )}
-      {preview && <PreviewFacts slo={slo} preview={preview} threshold={latency ? formatThreshold(value) : null} />}
-    </>
-  )
-}
-
-function PreviewFacts({ slo, preview, threshold }: { slo: SloInfo; preview: SloPreview; threshold: string | null }) {
-  if (!preview.has_data) return <> No requests in {slo.window_days} days, so there is nothing to compare.</>
-  const share: ReactNode = threshold
-    ? `Over the window, ${formatSli(preview)} were under ${threshold}, so`
-    : `At the current SLI of ${formatSli(preview)},`
-  const firing = preview.firing_rows[0]
-  const coverage = formatCoverage(preview.covered_from, slo.window_days)
-  const measured = preview.warming_up ? `Budget measured over ${previewSpan(preview, slo.window_days)}.` : coverage ? `Budget ${coverage.text.charAt(0).toLowerCase()}${coverage.text.slice(1)}.` : null
-  return (
-    <>
-      {' '}
-      {share}{' '}
-      {preview.budget_remaining != null && preview.budget_remaining > 0 ? (
-        <>
-          <b className="font-semibold text-text">{formatBudgetLeft(preview.budget_remaining)}</b> of the budget would be left
-        </>
-      ) : (
-        'the budget would already be spent'
-      )}
-      {preview.status && (
-        <>
-          : <StatusPill status={preview.status} className="align-middle" />
-        </>
-      )}
-      {firing && <> The {alertName(firing)} would fire.</>}
-      {preview.low_traffic && <> Too few requests to act on, so no warning or freeze follows.</>}
-      {measured && <span className="mt-0.5 block text-xs text-text-3">{measured}</span>}
+      {preview && <PreviewFacts windowDays={slo.window_days} preview={preview} threshold={latency ? formatThreshold(value) : null} />}
     </>
   )
 }

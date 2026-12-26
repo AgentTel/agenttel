@@ -37,6 +37,16 @@ function KeyState({ ingestKey }: { ingestKey: IngestionKey }) {
   return <Pill tone="ok" dot="none">Active</Pill>
 }
 
+/** Under the demo's own key: what it is for, as no person made it. */
+function DemoNote({ active }: { active: boolean }) {
+  return (
+    <span className="mt-0.5 block text-xs text-text-3">
+      For the demo traffic (<code className="font-mono">docker compose --profile demo</code>).
+      {active && ' Unused unless the demo runs.'}
+    </span>
+  )
+}
+
 /**
  * The ingest keys: Active, Rotating (the old key in its 24 h grace) and
  * Revoked, newest first. Rotate shows the new key once, in step 1; revoke asks first.
@@ -59,7 +69,12 @@ export function IngestKeys({ onRotated }: { onRotated: (key: ShownKey) => void }
       {
         id: 'name',
         header: 'Name',
-        cell: ({ row }) => <b className="font-medium">{row.original.name}</b>,
+        cell: ({ row }) => (
+          <>
+            <b className="font-medium">{row.original.name}</b>
+            {row.original.for_demo && <DemoNote active={ingestionKeyIsActive(row.original)} />}
+          </>
+        ),
         meta: { primary: true },
       },
       {

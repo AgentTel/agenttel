@@ -9,13 +9,16 @@ import { useCreateIngestionKey } from '@/hooks/useIngestion'
 import { useFirstAppKey, useTelemetryVerification } from '@/hooks/useOnboarding'
 import { formatCount, formatRate, formatWhen } from '@/lib/format'
 import {
+  APP_SERVICE,
   CONTAINER_ENDPOINT,
   KEY_PLACEHOLDER,
   SNIPPET_LABELS,
   SNIPPET_LANGS,
   composeParts,
   isSnippetLang,
+  networkConnectParts,
   snippetParts,
+  testFromContainerParts,
   type SnippetLang,
 } from '@/lib/otlp-snippets'
 import { cn } from '@/lib/utils'
@@ -26,6 +29,8 @@ import { IngestKeys, type ShownKey } from './IngestKeys'
 const RECENT_MS = 5 * 60_000
 /** The last snippet language, remembered in this browser. */
 const LANG_KEY = 'agenttel.connect.lang'
+/** The tabs that install a fresh SDK: an app that has one already needs only Any SDK's lines. */
+const SDK_LANGS: SnippetLang[] = ['python', 'node', 'java', 'go']
 const ENVIRONMENTS = ['production', 'staging', 'development']
 
 const INPUT =
@@ -228,10 +233,22 @@ export function ConnectApp() {
           </label>
           {endpoint ? (
             <Tabs tabs={SNIPPET_LANGS.map(id => ({ id, label: SNIPPET_LABELS[id] }))} label="Language" param="lang" className="mt-2.5">
-              {active => {
+              {(active, select) => {
                 const l = isSnippetLang(active) ? active : lang
                 // A Collector is usually in a container, where localhost is the container itself
                 const inContainer = l === 'collector' && !!network
+                if (l === 'curl' && network) {
+                  return (
+                    <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+                      <Snippet label={`${SNIPPET_LABELS.curl} snippet`} parts={snippetParts('curl', { endpoint, key: snippetKey, service })} />
+                      <Para>
+                        No curl where your app runs, or testing from a container? Run it in a throwaway one on AgentTel&apos;s
+                        network:
+                      </Para>
+                      <Snippet label="Test from a container snippet" parts={testFromContainerParts(network, { key: snippetKey, service })} />
+                    </div>
+                  )
+                }
                 return (
                   <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
                     {inContainer && (
@@ -244,16 +261,33 @@ export function ConnectApp() {
                         <Para>Its receivers must listen on 0.0.0.0, not on a hostname.</Para>
                       </>
                     )}
+                    {SDK_LANGS.includes(l) && (
+                      <Para>
+                        App already has an OpenTelemetry SDK? Use{' '}
+                        <button
+                          type="button"
+                          onClick={() => select('env')}
+                          className="text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                        >
+                          {SNIPPET_LABELS.env}
+                        </button>
+                        .
+                      </Para>
+                    )}
                     <Snippet
                       label={`${SNIPPET_LABELS[l]} snippet`}
                       parts={snippetParts(l, { endpoint: inContainer ? CONTAINER_ENDPOINT : endpoint, key: snippetKey, service })}
                     />
                     {network && !inContainer && (
-                      <Para>
-                        Is your app in a container? There, localhost is the container itself: send to{' '}
-                        <Address>{CONTAINER_ENDPOINT}</Address> and join the <Address>{network}</Address> network, as on the
-                        Collector tab.
-                      </Para>
+                      <>
+                        <Para>
+                          Is your app in a container? There, localhost is the container itself: send to{' '}
+                          <Address>{CONTAINER_ENDPOINT}</Address> and put the container on AgentTel&apos;s network.
+                        </Para>
+                        <Snippet label="Compose snippet" parts={composeParts(network, APP_SERVICE)} />
+                        <Para>Started it with docker run?</Para>
+                        <Snippet label="docker run snippet" parts={networkConnectParts(network)} />
+                      </>
                     )}
                   </div>
                 )

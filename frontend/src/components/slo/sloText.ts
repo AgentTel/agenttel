@@ -128,8 +128,9 @@ export function statusDetail(
 /** "Runs out in 16 h at this rate", from the API's exhaustion_hours. */
 export function runsOutText(status: SloStatusCode, budget: Budget | null | undefined): string {
   if (!budget) return 'Runs out: nothing to project'
-  // warming_up can hold while an alert fires and the status reads At risk
-  if (budget.warming_up) return 'Runs out: too early to say'
+  // warming_up can hold while an alert fires and the status reads At risk. Spent needs no history to
+  // say, but figures from before a failed measurement can't say it: good requests since may have brought it back
+  if (budget.warming_up) return budget.budget_remaining <= 0 && status !== 'stale' ? 'Runs out: already spent' : 'Runs out: too early to say'
   if (status === 'stale') return 'Runs out: figures out of date'
   if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
   // Only while a burn row fires, which can be with nothing in the last hour: a job between its runs

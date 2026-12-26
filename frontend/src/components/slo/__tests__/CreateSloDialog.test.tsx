@@ -1,10 +1,11 @@
 import { lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react'
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { api, type OperationInfo, type SloInfo } from '@/api/client'
+import { api, type OperationInfo, type SloInfo, type SloPreview } from '@/api/client'
+import { formatWhen } from '@/lib/format'
 
 // Create SLO offers the operations an SLO can be set on, as the server marks them (is_entry):
 // never the service's calls out or its database queries.
@@ -169,6 +170,131 @@ describe('CreateSloDialog', () => {
     await userEvent.keyboard('{Escape}')
     await closed()
     expect(opener).toHaveFocus()
+  })
+})
+
+// What Modify target says of a target, said as an SLO is made: how it compares with now, and what's there already
+describe('CreateSloDialog, on the target against now', () => {
+  const HOUR = 3_600_000
+  const preview = (over: Partial<SloPreview> = {}): SloPreview => ({
+    objective: 0.99, threshold_ms: null, statement: '', statement_short: '', has_data: true, budget_remaining: 0, status: 'breached',
+    status_reason: 'budget_spent', warming_up: false, warming_up_until: null, low_traffic: false, sli: 0.9805, bad: 195, total: 10_000,
+    allowed_bad: 100, burn_rate: 2, exhaustion_hours: 0, covered_from: null, firing_rows: [], ...over,
+  })
+  const existing = (over: Partial<SloInfo>) =>
+    ({ id: 's', service_name: 'checkout', operation_name: 'POST /checkout', slo_type: 'availability', statement_short: '95.5%', ...over }) as SloInfo
+
+  let previewSlo: ReturnType<typeof vi.spyOn>
+  let listSlos: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    previewSlo = vi.spyOn(api, 'previewSlo').mockResolvedValue(preview())
+    listSlos = vi.spyOn(api, 'listSlos').mockResolvedValue([])
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  /** Chooses checkout's POST /checkout, and the target typed. */
+  async function fill(target: string, latency = false) {
+    renderDialog()
+    await userEvent.selectOptions(screen.getByLabelText('Service'), 'checkout')
+    await userEvent.selectOptions(screen.getByLabelText('Operation'), 'POST /checkout')
+    if (latency) await userEvent.click(screen.getByLabelText('Latency'))
+    const field = screen.getByLabelText(latency ? 'Threshold' : 'Availability target')
+    await userEvent.clear(field)
+    await userEvent.type(field, target)
+    if (latency) {
+      await userEvent.clear(screen.getByLabelText('Objective'))
+      await userEvent.type(screen.getByLabelText('Objective'), '99')
+    }
+  }
+  const text = () => screen.getByRole('dialog').textContent!.replace(/\s+/g, ' ')
+  const says = (words: string) => waitFor(() => expect(text()).toContain(words))
+
+  it('says an availability target over the current SLI would already have spent its budget', async () => {
+    await fill('99')
+    await says('99.00% allows about 7 h of full outage in 30 days. At the current SLI of 98.05%, the budget would already be spent: Breached')
+    expect(previewSlo).toHaveBeenLastCalledWith({
+      service_name: 'checkout', operation_name: 'POST /checkout', slo_type: 'availability', target: 0.99, window_days: 30,
+    })
+  })
+
+  it('says the budget an availability target would leave', async () => {
+    previewSlo.mockResolvedValue(preview({ sli: 0.996, bad: 40, budget_remaining: 0.6, status: 'healthy', status_reason: 'within_target' }))
+    await fill('99')
+    await says('At the current SLI of 99.60%, 60.0% of the budget would be left: Healthy')
+  })
+
+  it('says what would fire on a short history, and when warnings start', async () => {
+    const until = new Date(Date.now() + 15 * HOUR).toISOString()
+    previewSlo.mockResolvedValue(
+      preview({
+        status: 'at_risk', warming_up: true, warming_up_until: until, covered_from: new Date(Date.now() - 9 * HOUR).toISOString(),
+        firing_rows: [{ long_window_hours: 1, short_window_minutes: 5, threshold: 14.4, severity: 'critical' } as SloPreview['firing_rows'][number]],
+      }),
+    )
+    await fill('99')
+    await says(
+      `the budget would already be spent: At risk The 1 h / 5 min alert would fire. Budget warnings start ${formatWhen(until)}.Budget measured over the last 9 h.`,
+    )
+  })
+
+  it('says when too few requests stand behind it, and when there are none', async () => {
+    previewSlo.mockResolvedValue(preview({ status: 'at_risk', low_traffic: true }))
+    await fill('99')
+    await says('Too few requests to act on, so no warning or freeze follows.')
+
+    previewSlo.mockResolvedValue(preview({ has_data: false, budget_remaining: null, status: null, sli: null }))
+    await userEvent.clear(screen.getByLabelText('Availability target'))
+    await userEvent.type(screen.getByLabelText('Availability target'), '98')
+    await says('No requests in 30 days, so there is nothing to compare.')
+  })
+
+  it("says the same of a latency target, in latency's words", async () => {
+    previewSlo.mockResolvedValue(preview({ threshold_ms: 250, sli: 0.978, bad: 220 }))
+    await fill('250', true)
+    await says(
+      '99% of requests under 250 ms allows 1% of requests to be slower. Over the window, 97.80% were under 250 ms, so the budget would already be spent: Breached',
+    )
+  })
+
+  it('stands on what the target allows when the server has no answer', async () => {
+    previewSlo.mockRejectedValue(new Error('API error: 503'))
+    await fill('99')
+    await waitFor(() => expect(previewSlo).toHaveBeenCalled())
+    expect(text()).toContain('99.00% allows about 7 h of full outage in 30 days.')
+    expect(text()).not.toContain('current SLI')
+  })
+
+  it.each([
+    ['one', [existing({})], false, 'POST /checkout already has an availability SLO at 95.5%. This one is added beside it.'],
+    [
+      'a latency one',
+      [existing({ slo_type: 'latency', statement_short: '99% under 250 ms' })],
+      true,
+      'POST /checkout already has a latency SLO at 99% under 250 ms. This one is added beside it.',
+    ],
+    [
+      'two',
+      [existing({}), existing({ id: 't', statement_short: '99%' })],
+      false,
+      'POST /checkout already has 2 availability SLOs, at 95.5% and 99%. This one is added beside them.',
+    ],
+  ])('names what the operation has already: %s', async (_case, slos, latency, words) => {
+    listSlos.mockResolvedValue(slos)
+    await fill(latency ? '250' : '99', latency)
+    await says(words)
+    expect(screen.getByRole('button', { name: 'Create SLO' })).toBeEnabled()
+  })
+
+  it("names no SLO of another kind, operation or service", async () => {
+    listSlos.mockResolvedValue([
+      existing({ slo_type: 'latency' }),
+      existing({ operation_name: 'orders.created process' }),
+      existing({ operation_name: null }),
+      existing({ service_name: 'mailer' }),
+    ])
+    await fill('99')
+    await says('the budget would already be spent')
+    expect(text()).not.toContain('already has')
   })
 })
 

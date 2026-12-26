@@ -26,7 +26,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.middleware.ingest_auth import ingest_key_cache
 from agenttel_server.models.ingest_key import IngestKeyCreate, IngestKeyResponse
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.ingest_keys import key_is_revoked, new_ingest_key
+from agenttel_server.platform.ingest_keys import is_quickstart_key, key_is_revoked, new_ingest_key
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +80,10 @@ async def list_data_sources() -> dict:
 
     ``is_active`` is False once ``revoked_at`` has passed; a rotated key in its
     grace period is still active, with ``revoked_at`` in the future.
+    ``for_demo`` marks the key made for the demo's traffic generator at every start.
     """
     keys = await storage.list_ingest_keys()
-    return {"data": [{**k, "is_active": not key_is_revoked(k)} for k in keys], "error": None}
+    return {"data": [{**k, "is_active": not key_is_revoked(k), "for_demo": is_quickstart_key(k)} for k in keys], "error": None}
 
 
 @router.get("/api/data-sources/keys/{key_id}/usage", tags=["data-sources"], response_model=DataSourceUsageResponse)

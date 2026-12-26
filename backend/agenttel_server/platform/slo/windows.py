@@ -220,6 +220,25 @@ def allowed_bad(total: float, objective: float) -> float:
     return total * (1.0 - objective)
 
 
+def requests_to_recover(slo_window: SliCounts, objective: float) -> int | None:
+    """How many more good requests bring a spent budget back above 0%, while nothing leaves its window (as on
+    its first day): 0 when some is left, None with no requests or no budget to go by. ``bad`` requests are
+    allowed by ``bad ÷ (1 − objective)`` of them, where the budget reads exactly 0%, so it takes one over that."""
+    if burn_rate(slo_window, objective) is None:
+        return None
+    # Rounded first: 5 ÷ (1 − 0.99) is a hair under 500 as a float
+    return max(0, math.floor(round(slo_window.bad / (1.0 - objective) - slo_window.total, 6)) + 1)
+
+
+def hours_to_serve(requests: float, slo_window: SliCounts, held: timedelta) -> float | None:
+    """How long ``requests`` more take at the average rate of what the window holds, served over ``held``;
+    None with no rate to go by."""
+    hours = held / timedelta(hours=1)
+    if slo_window.total <= 0 or hours <= 0:
+        return None
+    return requests * hours / slo_window.total
+
+
 def can_fire(threshold: float, objective: float) -> bool:
     """Whether any traffic can reach a burn threshold at this objective: a full outage burns at
     1 ÷ (1 − objective), so at 90% a 14.4x row can't fire, however bad things get."""
