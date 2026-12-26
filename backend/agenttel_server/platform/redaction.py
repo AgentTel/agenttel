@@ -10,7 +10,9 @@
     text ──▶ JSON in it parsed, redacted and written back; else, wherever they are in it:
                a header line ("Authorization: …", "Cookie: …") ──▶ its value redacted
                a header in a command (-H 'X-Api-Key: …') ──▶ its value redacted
-               NAME=value (env entries, libpq DSNs, --password=x) ──▶ the value redacted
+               NAME=value (env entries, libpq DSNs, --password=x) ──▶ the value redacted, to the end
+                                                     of its quotes, or else to the next whitespace
+               Bearer and a token-shaped value, Basic and a base64-shaped one ──▶ redacted anywhere
                Bearer or Basic and a credential ──▶ the credential redacted, in an Authorization
                                                      context, or when that's all the text is
                "token" and what looks like a credential ──▶ the credential redacted
@@ -21,7 +23,7 @@
 For an audit row or an approval request: what a person reads there, never what runs (that's the caller's
 own, or a sealed copy: mcp/external_agent.py). Patterns can't find every shape, so it isn't what keeps a value
 from a viewer, who sees no value at all (api/shown_to.py). Words stay words: "basic monitoring", "The token
-expired." and a key such as ``pass_through`` are kept.
+expired." and a key such as ``pass_through`` are kept; a key holding "password" or "passwd" anywhere is not.
 """
 
 from __future__ import annotations
@@ -36,14 +38,11 @@ _MAX_DEPTH = 32
 
 # A key holding one of these, letters and digits only (so ``api-key``, ``apiKey`` and ``API_KEY`` alike)
 _SECRET_WORDS = (
-    "token", "secret", "passphrase", "authorization", "cookie", "credential",
+    "token", "secret", "password", "passwd", "passphrase", "authorization", "cookie", "credential",
     "apikey", "privatekey", "accesskey", "signature", "bearer",
 )
 # A key with one of these as a whole word of it (``auth_header``, ``X-Auth``, ``signing_key``)
 _SECRET_PARTS = frozenset({"key", "keys", "pwd", "pin", "auth", "sid", "session", "otp", "jwt", "sig"})
-# A word of a key ending in one of these (``password``, ``PGPASSWORD``, ``db_passwd``), not starting with one
-# (``passwordless``)
-_PASSWORD_ENDINGS = ("password", "passwd")
 # "pass" names one only as a key's last word (``pass``, ``db_pass``), not as a verb (``pass_through``)
 _PASS = "pass"
 _CAMEL = re.compile(r"([a-z0-9])([A-Z])")
@@ -61,10 +60,18 @@ _WHOLE_LOGIN = re.compile(rf"^\s*(bearer|basic|token)(\s+){_CREDENTIAL}\s*$", re
 _AUTHORIZATION = re.compile(r"authori[sz]ation", re.IGNORECASE)
 _TOKEN_LOGIN = re.compile(rf"\b(token)(\s+){_CREDENTIAL}", re.IGNORECASE)
 _HEADER_LINE = re.compile(r"^([ \t]*)([A-Za-z0-9_-]+)([ \t]*:[ \t]*)(\S.*?)[ \t]*$", re.MULTILINE)
-_INLINE_HEADER = re.compile(r"""((?:-H|--header)(?:\s+|=))(['"]?)([A-Za-z0-9_-]+)(\s*:\s*)([^'"\n]*)""")
-_ASSIGNMENT = re.compile(
-    r"""(?<![\w.-])(-{0,2}[A-Za-z_][A-Za-z0-9_.-]*)=((?i:bearer|basic|token)\s+[^\s&;'"]+|'[^']*'|"[^"]*"|[^\s&;'"]+)""",
+# A header in a command: quoted, its value runs to the quote; unquoted, to the next whitespace
+_INLINE_HEADER = re.compile(
+    r"""((?:-H|--header)(?:\s+|=))(?:(['"])([A-Za-z0-9_-]+)(\s*:\s*)([^'"\n]*)|()([A-Za-z0-9_-]+)(:\s*)(\S*))""",
 )
+# NAME=value: quoted, the value runs to the end of its quotes; else to the next whitespace, whatever it holds
+# (; & ' "). Not a URL's query parameter, which _QUERY_PARAM reads.
+_ASSIGNMENT = re.compile(
+    r"""(?<![\w.?&;-])(-{0,2}[A-Za-z_][A-Za-z0-9_.-]*)=((?i:bearer|basic|token)\s+\S+|'[^']*'|"[^"]*"|\S+)""",
+)
+# Bearer and a token-shaped value, anywhere; Basic and a base64-shaped one (_base64_login), anywhere
+_BEARER = re.compile(r"\b(bearer)(\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+_BASIC = re.compile(r"\b(basic)(\s+)([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])", re.IGNORECASE)
 _URL_LOGIN = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@?#]+)@", re.IGNORECASE)
 _QUERY_PARAM = re.compile(r"([?&;])([^=&#\s;?]+)=([^&#\s;]*)")
 _FLAG = re.compile(r"^-{1,2}([A-Za-z0-9][A-Za-z0-9_.-]*)(?:=(.*))?$", re.DOTALL)
@@ -77,7 +84,7 @@ def is_secret_key(name: object) -> bool:
     if any(word in compact for word in _SECRET_WORDS):
         return True
     parts = [part for part in re.split(r"[^a-z0-9]+", _CAMEL.sub(r"\1_\2", text).lower()) if part]
-    if any(part in _SECRET_PARTS or part.endswith(_PASSWORD_ENDINGS) for part in parts):
+    if any(part in _SECRET_PARTS for part in parts):
         return True
     return bool(parts) and parts[-1] == _PASS
 
@@ -159,11 +166,32 @@ def _redact_text(text: str, depth: int) -> str:
         return _WHOLE_LOGIN.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}", text.strip())
     text = _URL_LOGIN.sub(_url_login, text)
     text = _QUERY_PARAM.sub(lambda m: f"{m[1]}{m[2]}={REDACTED}" if is_secret_key(m[2]) and m[3] else m[0], text)
-    text = _INLINE_HEADER.sub(lambda m: f"{m[1]}{m[2]}{m[3]}{m[4]}{REDACTED}" if is_secret_key(m[3]) else m[0], text)
+    text = _INLINE_HEADER.sub(_inline_header, text)
     text = _HEADER_LINE.sub(lambda m: f"{m[1]}{m[2]}{m[3]}{REDACTED}" if is_secret_key(m[2]) else m[0], text)
     text = _ASSIGNMENT.sub(lambda m: f"{m[1]}={REDACTED}" if is_secret_key(m[1]) else m[0], text)
     text = "".join(_authorized_logins(line) for line in text.splitlines(keepends=True))
+    text = _BEARER.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}", text)
+    text = _BASIC.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}" if _base64_shaped(m[3]) else m[0], text)
     return _TOKEN_LOGIN.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}", text)
+
+
+def _inline_header(match: re.Match[str]) -> str:
+    """-H 'X-Api-Key: …' or -H X-Api-Key:…: a secret header's value redacted, what's after it kept."""
+    quoted = match[2] is not None
+    flag, quote = match[1], match[2] if quoted else ""
+    name, sep = (match[3], match[4]) if quoted else (match[7], match[8])
+    if not is_secret_key(name):
+        return match[0]
+    return f"{flag}{quote}{name}{sep}{REDACTED}"
+
+
+def _base64_shaped(value: str) -> bool:
+    """What a Basic login looks like (base64 of user:password): whole groups of four, and not a word, as it holds a
+    digit, + / or =, or a capital after its first letter. "monitoring" and "Settings" aren't."""
+    if len(value) % 4:
+        return False
+    body = value.rstrip("=")
+    return value != body or any(c.isdigit() or c in "+/" for c in body) or any(c.isupper() for c in body[1:])
 
 
 def _authorized_logins(line: str) -> str:

@@ -88,7 +88,7 @@ def test_pass_password_and_passwd_are_secret_as_whole_words_of_a_key(key):
     assert is_secret_key(key)
 
 
-@pytest.mark.parametrize("key", ["pass_through", "passthrough", "passwordless", "compass"])
+@pytest.mark.parametrize("key", ["pass_through", "passthrough", "compass", "bypass_cache"])
 def test_pass_as_a_verb_or_inside_another_word_isnt(key):
     assert not is_secret_key(key)
 
@@ -130,7 +130,8 @@ def test_name_equals_value_in_env_lists_dsns_and_commands_hides_the_value(sent, 
 @pytest.mark.parametrize(("command", "value"), [
     ("curl -H 'X-Api-Key: YOUR_API_KEY' -H \"Accept: json\" https://x", "YOUR_API_KEY"),
     ("curl --header 'Authorization: Bearer YOUR_API_KEY' x", "Bearer YOUR_API_KEY"),
-    ("curl -H Cookie:s=1 x", "s=1 x"),
+    ("curl -H Cookie:s=1 https://x -v", "s=1"),
+    ("curl -H X-Api-Key:YOUR_API_KEY https://x/a -d b", "YOUR_API_KEY"),
 ])
 def test_a_header_inside_a_command_hides_its_value(command, value):
     assert redact(command) == command.replace(value, REDACTED)
@@ -140,7 +141,8 @@ def test_a_header_inside_a_command_hides_its_value(command, value):
     "basic monitoring",
     "The token expired.",
     "a basic check of the bearer of bad news",
-    "it sent basic dXNlcjpwYXNz to them",  # no Authorization: words, for all anyone knows
+    "Basic Settings",
+    "bearer tokens are short-lived",
     "token count is high",
     "please pass through the gate",
 ])
@@ -149,7 +151,7 @@ def test_words_that_only_sit_near_a_secret_stay(text):
 
 
 def test_keys_that_only_look_like_pass_stay():
-    sent = {"pass_through": True, "passwordless": False, "compass": "north"}
+    sent = {"pass_through": True, "bypass": False, "compass": "north"}
     assert redact(sent) == sent
 
 
@@ -201,3 +203,34 @@ def test_json_sent_as_text_is_redacted_and_written_back():
 ])
 def test_flags_in_an_argument_list_have_their_values_redacted(argv, kept):
     assert redact({"args": argv}) == {"args": kept}
+
+
+@pytest.mark.parametrize("key", ["password1", "password2", "new_password1", "passwords", "PASSWORD123", "mypasswordfield"])
+def test_a_key_holding_password_anywhere_is_a_secret(key):
+    assert redact({key: "s3cret-value"}) == {key: REDACTED}
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("DB_PASSWORD=Xk9;pQ&2zz next", "DB_PASSWORD=[redacted] next"),
+    ("host=db password=ab&cd;ef dbname=app", "host=db password=[redacted] dbname=app"),
+    ('PGPASSWORD=ab"cd psql', "PGPASSWORD=[redacted] psql"),
+    ("run --password=ab;cd now", "run --password=[redacted] now"),
+    ("API_TOKEN='ab cd;ef' next", "API_TOKEN=[redacted] next"),
+])
+def test_an_assigned_value_runs_to_its_quotes_or_to_whitespace_whatever_it_holds(text, kept):
+    assert redact(text) == kept
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("sent with Bearer abcdefgh1234 then", "sent with Bearer [redacted] then"),
+    ("Authorization:\n  Bearer eyJhbGciOiJIUzI1NiJ9xyz", "Authorization:\n  Bearer [redacted]"),
+    ("it sent basic dXNlcjpwYXNz to them", "it sent basic [redacted] to them"),
+    ("Authorization:\n  Basic dXNlcjpwYXNzd29yZA==", "Authorization:\n  Basic [redacted]"),
+])
+def test_bearer_and_basic_logins_go_wherever_they_are(text, kept):
+    assert redact(text) == kept
+
+
+def test_an_unquoted_header_in_a_command_keeps_the_url_and_what_follows():
+    command = "curl -H Cookie:s=1 https://example.com/a -d x"
+    assert redact(command) == "curl -H Cookie:[redacted] https://example.com/a -d x"
