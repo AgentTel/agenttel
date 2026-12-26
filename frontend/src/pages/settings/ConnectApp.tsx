@@ -18,6 +18,7 @@ import {
   isSnippetLang,
   networkConnectParts,
   snippetParts,
+  testFromContainerParts,
   type SnippetLang,
 } from '@/lib/otlp-snippets'
 import { cn } from '@/lib/utils'
@@ -236,6 +237,18 @@ export function ConnectApp() {
                 const l = isSnippetLang(active) ? active : lang
                 // A Collector is usually in a container, where localhost is the container itself
                 const inContainer = l === 'collector' && !!network
+                if (l === 'curl' && network) {
+                  return (
+                    <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+                      <Snippet label={`${SNIPPET_LABELS.curl} snippet`} parts={snippetParts('curl', { endpoint, key: snippetKey, service })} />
+                      <Para>
+                        No curl where your app runs, or testing from a container? Run it in a throwaway one on AgentTel&apos;s
+                        network:
+                      </Para>
+                      <Snippet label="Test from a container snippet" parts={testFromContainerParts(network, { key: snippetKey, service })} />
+                    </div>
+                  )
+                }
                 return (
                   <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
                     {inContainer && (

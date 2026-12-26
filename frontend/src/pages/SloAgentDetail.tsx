@@ -63,13 +63,21 @@ function BurnAlertRules({ agentId }: { agentId: string }) {
   )
 }
 
-/** Operations with an SLO, per service: "checkout 1 of 3". */
+/** Operations with an SLO, per service: "checkout 1 of 3". A service with none to cover has no line. */
 function coverageByService(insights: SloAgentInsights) {
-  return insights.coverage.map(c => ({
-    service: c.service_name,
-    covered: c.operations.filter(o => o.slos.availability || o.slos.latency).length,
-    total: c.operations.length,
-  }))
+  return insights.coverage
+    .filter(c => c.operations.length > 0)
+    .map(c => ({
+      service: c.service_name,
+      covered: c.operations.filter(o => o.slos.availability || o.slos.latency).length,
+      total: c.operations.length,
+    }))
+}
+
+/** "1 of 9 operations have an SLO", or that there are none to cover. */
+function coverageHeadline({ covered_operations: covered, total_operations: total }: SloAgentInsights['summary']): string {
+  if (total === 0) return 'No operations to cover yet'
+  return `${covered} of ${total} operation${total === 1 ? ' has' : 's have'} an SLO`
 }
 
 function Overview({ agentId, staleSince }: { agentId: string; staleSince: string | null }) {
@@ -105,7 +113,7 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
       <Verdict
         question="How much is covered?"
         tone="info"
-        headline={`${summary.covered_operations} of ${summary.total_operations} operation${summary.total_operations === 1 ? ' has' : 's have'} an SLO`}
+        headline={coverageHeadline(summary)}
         facts={proposalCount ? [`${proposalCount} proposal${proposalCount === 1 ? '' : 's'} would cover ${ops} more`] : undefined}
         detail={
           provisional

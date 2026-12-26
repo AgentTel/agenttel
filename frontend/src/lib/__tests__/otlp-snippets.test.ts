@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import * as snippets from '../otlp-snippets'
 import {
   CONTAINER_ENDPOINT,
   INGEST_KEY_HEADER,
@@ -84,6 +85,26 @@ describe('Connect your app snippets', () => {
     expect(span.spanId).toMatch(/^(?!0+$)[0-9a-f]{16}$/)
     expect(span.traceId).toContain(String(now))
     expect(span.spanId).toContain(String(now))
+  })
+
+  // The server knows the span by this name and leaves it out of what SLOs cover (test_connect_test_coverage.py)
+  it('send the test span under the name the server leaves out', () => {
+    expect(snippets.TEST_OPERATION).toBe('GET /agenttel-test')
+    expect(text('curl')).toContain('"name":"GET /agenttel-test"')
+  })
+
+  it.each([
+    ['with a key', 'at_fake5a90d24f'],
+    ['with no key', null],
+  ])('run the same cURL test in a container on the server\'s network, %s', (_name, key) => {
+    const inContainer = snippets.testFromContainerParts?.('agenttel-otlp-14318', { key, service: ' checkout ' })
+    // The same request, by another curl to another address: the clock's $(date) stays outside the quotes, for the shell it's pasted into
+    expect(inContainer && snippetText(inContainer)).toBe(
+      text('curl', { ...VALUES, key }).replace(
+        'curl -i -X POST http://agenttel.internal:4318/v1/traces',
+        'docker run --rm --network agenttel-otlp-14318 curlimages/curl -i -X POST http://agenttel:4318/v1/traces',
+      ),
+    )
   })
 
   it('use plain OpenTelemetry, not an AgentTel SDK API that does not exist', () => {

@@ -35,6 +35,7 @@ from agenttel_server.models.agent import (
     AgentConfigUpdate,
     AgentExecutionStats,
 )
+from agenttel_server.models.service import TEST_OPERATION
 from agenttel_server.models.slo import (
     AnalyzeServiceRequest,
     SloBudget,
@@ -330,6 +331,8 @@ async def _slo_agent_insights(agent: object) -> dict:
                 "tier": row["tier"],
                 "operations": [],
             }
+        if row["operation_name"] == TEST_OPERATION:  # the Connect page's test span: nothing to cover
+            continue
 
         avail_slo = None
         if row["avail_slo_id"]:
