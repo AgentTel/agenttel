@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -432,6 +433,21 @@ async def test_the_report_counts_no_expired_call_as_waiting(connected, monkeypat
     assert (await read_decisions())[1] == 0
 
 
+async def test_the_audit_summary_counts_no_expired_call_as_waiting(connected, monkeypatch):
+    """GET /api/audit/summary counts requests through the same read: an expired call counts as closed, not waiting."""
+    from agenttel_server.platform.approval import count_requests_by_action
+
+    start = datetime.now(timezone.utc) - timedelta(hours=1)
+    await _call(connected, "deploy", {"env": "prod"})
+
+    def statuses(counts) -> dict[str, int]:
+        return {c.status.value: c.count for c in counts if c.action_type == CALL_EXTERNAL_TOOL}
+
+    assert statuses(await count_requests_by_action(start, start + timedelta(hours=2))) == {"pending": 1}
+    monkeypatch.setattr(settings, "mcp_external_approval_hours", 0.0)
+    assert statuses(await count_requests_by_action(start, start + timedelta(hours=2))) == {"expired": 1}
+
+
 def test_waiting_requests_are_read_only_through_the_one_read_path():
     """Nothing but that path reads the store's requests: the API, the feed, chat and delivery go through it. The
     Error Budget agent reads its own freeze and lift requests, never an external call."""
@@ -445,7 +461,9 @@ def test_waiting_requests_are_read_only_through_the_one_read_path():
         for path in root.rglob("*.py")
         if "platform/storage" not in path.as_posix() and path.relative_to(root).as_posix() not in allowed
         for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.Attribute) and node.attr in ("list_approvals", "count_approvals", "list_waiting_handovers")
+        if isinstance(node, ast.Attribute) and node.attr in (
+            "list_approvals", "count_approvals", "count_approvals_by_action", "list_waiting_handovers",
+        )
         and isinstance(node.value, ast.Name) and node.value.id == "storage"
     )
     assert readers == []

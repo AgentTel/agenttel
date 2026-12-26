@@ -48,6 +48,7 @@ from ulid import ULID
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import (
+    ApprovalCount,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalStatus,
@@ -387,6 +388,14 @@ async def count_requests(status: str | None = None, **filters: Any) -> int:
     waiting. The Report and the approvals API count through here, so they agree with Decisions."""
     await close_external_calls()
     return await storage.count_approvals(status=status, **filters)
+
+
+async def count_requests_by_action(start: datetime, end: datetime) -> list[ApprovalCount]:
+    """The current tenant's requests created in [start, end), by agent, action type and status now
+    (storage.count_approvals_by_action), counted as list_requests reads them: an expired call to an external tool
+    is closed first, so the audit summary never counts it as waiting."""
+    await close_external_calls()
+    return await storage.count_approvals_by_action(start, end)
 
 
 async def waiting_handovers() -> list[WaitingHandover]:

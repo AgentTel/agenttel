@@ -14,7 +14,8 @@
     A cursor names the order it was made in ([order, timestamp, id]) and works only in that one.
 
     GET /api/audit/summary?from&to&include_routine= ─▶ counts by actor and action label
-        (platform/audit_summary.py): two storage reads and the agent registry
+        (platform/audit_summary.py): two storage reads, the requests counted through the one read path
+        (count_requests_by_action, which closes expired external calls first) and the agent registry
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from agenttel_server.models.audit import (
     AuditSummaryMeta,
 )
 from agenttel_server.models.pagination import MAX_OFFSET
+from agenttel_server.platform.approval import count_requests_by_action
 from agenttel_server.platform.audit_labels import (
     agent_display_name,
     audit_view,
@@ -194,7 +196,7 @@ async def audit_summary(
     include_routine: bool = Query(False, description="Return the routine entries as groups too"),
 ) -> dict:
     activity = await storage.audit_activity(time_range.start, time_range.end)
-    approvals = await storage.count_approvals_by_action(time_range.start, time_range.end)
+    approvals = await count_requests_by_action(time_range.start, time_range.end)
     wait_ends = await storage.proposal_wait_ends(time_range.start, time_range.end)
     registered = agent_registry.list_all()
     agents = [
