@@ -2,7 +2,7 @@
 
 Each agent's background calls count against its token budget, ``LLM_BUDGET_PER_AGENT_HOURLY`` and
 ``_DAILY``: ``get_provider_for_scope("background")`` calls ``check_budget()``, and nothing else does.
-Chat has the same budgets for each tenant, checked by ``chat_budget_left()`` in api/chat.py alone.
+Chat has the same budgets for each tenant, checked by ``hold_chat_tokens()`` in api/chat.py alone.
 Nothing caps cost. What else limits the agents' calls is the switch in Settings → LLM, record-only,
 the killswitch's pause, and the agents calling only when there is something to ask. The docs once
 said budgets were enforced when nothing checked them, and a model router that picks a cheaper model,
@@ -30,7 +30,7 @@ DOCS = ROOT / "docs"
 
 
 def _calls_and_reads() -> tuple[list[str], dict[str, list[str]]]:
-    """Every call of check_budget or chat_budget_left, and every module reading each budget setting by its attribute."""
+    """Every call of check_budget or hold_chat_tokens, and every module reading each budget setting by its attribute."""
     calls: list[str] = []
     reads: dict[str, list[str]] = {}
     for path in sorted(PACKAGE.rglob("*.py")):
@@ -39,7 +39,7 @@ def _calls_and_reads() -> tuple[list[str], dict[str, list[str]]]:
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-                if name in ("check_budget", "chat_budget_left"):
+                if name in ("check_budget", "hold_chat_tokens"):
                     calls.append(f"{where}:{name}")
             elif isinstance(node, ast.Attribute) and node.attr.startswith("llm_budget_"):
                 reads.setdefault(node.attr, []).append(where)
@@ -50,7 +50,7 @@ def test_only_background_calls_check_a_token_budget():
     calls, reads = _calls_and_reads()
 
     assert calls == [
-        "api/chat.py:chat_budget_left",  # before a chat answer from the model
+        "api/chat.py:hold_chat_tokens",  # before a chat answer from the model
         "platform/llm/base.py:check_budget",  # get_provider_for_scope("background")
     ]
     # Read by the agents' check and chat's, both in the usage tracker

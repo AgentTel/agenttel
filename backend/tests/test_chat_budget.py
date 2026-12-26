@@ -8,6 +8,7 @@ of its own, and a viewer's question is answered by the built-in rules, as other 
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
 
@@ -148,4 +149,54 @@ async def test_a_model_reply_without_usage_costs_nothing_counted(client: AsyncCl
     monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 1)
     operator = await _signed_in(await _tenant(), Role.OPERATOR)
     assert await _ask(client, operator) == "Written answer."
+    assert await _ask(client, operator) == "Written answer."
+
+
+# --- questions asked at once ---------------------------------------------------------------------
+
+
+class SlowModel(Model):
+    """A model whose calls all wait until ``go`` is set, so they overlap."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = 0
+        self.go = asyncio.Event()
+
+    async def complete(self, **kwargs: object):
+        self.started += 1
+        await self.go.wait()
+        return await super().complete(**kwargs)
+
+
+async def test_questions_asked_at_once_dont_overrun_the_budget(client: AsyncClient, auth_on, monkeypatch):
+    """Each call holds an estimate of its tokens while it runs, so others at the same time see it spent."""
+    slow = SlowModel()
+    monkeypatch.setattr(chat_module, "get_provider", lambda: slow)
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 1000)
+    monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 0)
+    operator = await _signed_in(await _tenant(), Role.OPERATOR)
+    asking = [asyncio.create_task(_ask(client, operator)) for _ in range(5)]
+    while slow.started < 1:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.2)  # the others have had their turn to ask by now
+    slow.go.set()
+    replies = await asyncio.gather(*asking)
+    assert slow.started == 1
+    assert replies.count("Written answer.") == 1
+    assert sum(reply.startswith(chat_module.CHAT_BUDGET_SPENT) for reply in replies) == 4
+
+
+async def test_a_call_that_fails_gives_its_estimate_back(client: AsyncClient, auth_on, monkeypatch):
+    class Failing:
+        async def complete(self, **_: object):
+            raise RuntimeError("the provider is down")
+
+    monkeypatch.setattr(chat_module, "get_provider", lambda: Failing())
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 1000)
+    tenant = await _tenant()
+    operator = await _signed_in(tenant, Role.OPERATOR)
+    await _ask(client, operator)
+    assert usage_tracker.chat_tokens_held(tenant) == 0
+    monkeypatch.setattr(chat_module, "get_provider", lambda: Model())
     assert await _ask(client, operator) == "Written answer."

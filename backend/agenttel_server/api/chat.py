@@ -24,7 +24,8 @@ then says where to test the key, as does a deploy question naming no service whi
 
 The model spends the install's key, so with one set it answers only an operator or an admin, as an agent's
 dry run needs, and only while the tenant's chat is within its token budget (the hourly and daily budget each
-agent has, LLM_BUDGET_PER_AGENT_*; usage_tracker.chat_budget_left). Otherwise the rules answer, after a
+agent has, LLM_BUDGET_PER_AGENT_*; usage_tracker.hold_chat_tokens). A call holds an estimate of its tokens
+while it runs, so questions asked at once can't all pass the check first. Otherwise the rules answer, after a
 sentence saying why: CHAT_NEEDS_OPERATOR or CHAT_BUDGET_SPENT.
 """
 
@@ -269,6 +270,16 @@ async def _gather_context(message: str) -> tuple[dict[str, object], list[str], s
     return context, sources, agent_id
 
 
+# The most a chat reply may be, in tokens.
+CHAT_MAX_TOKENS = 1024
+
+
+def _estimated_tokens(user_prompt: str) -> int:
+    """What a chat call is held at against the budget while it runs: its prompt, at about 4 characters a
+    token, and the longest reply it may get. The tokens it used replace this once it ends."""
+    return (len(CHAT_SYSTEM_PROMPT) + len(user_prompt)) // 4 + CHAT_MAX_TOKENS
+
+
 def _model_message(question: str, context: Mapping[str, object]) -> str:
     """What the model is sent: the person's question, then the context as one fenced JSON block that
     nothing in it can close (fenced_json), then how to answer."""
@@ -302,17 +313,21 @@ async def chat(request: ChatRequest, current_user: UserResponse = Depends(get_cu
         llm = get_provider()
         if ROLE_RANK[current_user.role] < ROLE_RANK[CHAT_MODEL_ROLE]:
             reply = await _rules_answer(request.message, context, why=CHAT_NEEDS_OPERATOR, rules_only=True)
-        elif not usage_tracker.chat_budget_left(tenant_id):
+        elif not usage_tracker.hold_chat_tokens(tenant_id, estimate := _estimated_tokens(user_prompt)):
             reply = await _rules_answer(request.message, context, why=CHAT_BUDGET_SPENT, rules_only=True)
         else:
-            usage_tracker.set_current_agent(usage_tracker.CHAT_AGENT_ID)  # llm_usage records it as chat's
-            response = await llm.complete(
-                system_prompt=CHAT_SYSTEM_PROMPT,
-                user_message=user_prompt,
-                max_tokens=1024,
-                temperature=0.4,
-            )
-            usage_tracker.add_chat_tokens(tenant_id, usage_tracker.response_tokens(response))
+            used = 0
+            try:
+                usage_tracker.set_current_agent(usage_tracker.CHAT_AGENT_ID)  # llm_usage records it as chat's
+                response = await llm.complete(
+                    system_prompt=CHAT_SYSTEM_PROMPT,
+                    user_message=user_prompt,
+                    max_tokens=CHAT_MAX_TOKENS,
+                    temperature=0.4,
+                )
+                used = usage_tracker.response_tokens(response)
+            finally:
+                usage_tracker.settle_chat_tokens(tenant_id, estimate, used)
             reply = response.content
     except LLMNotConfiguredError as e:
         # No key is a supported mode: debug, as the agents log their fallback

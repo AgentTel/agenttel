@@ -262,6 +262,10 @@ CHAT_AGENT_ID = "chat"
 # hour's and day's are kept.
 _chat_tokens: dict[str, dict[str, int]] = {}
 
+# Each tenant's estimates for its chat calls still running: counted as spent until each call ends, so
+# questions asked at once can't all pass the check before any of them is counted.
+_chat_held: dict[str, int] = {}
+
 
 def _hour_and_day(now: datetime | None = None) -> tuple[str, str]:
     now = now or datetime.now(timezone.utc)
@@ -280,28 +284,59 @@ def add_chat_tokens(tenant_id: str, tokens: int) -> None:
 
 
 def chat_budget_left(tenant_id: str) -> bool:
-    """Whether the tenant's chat may call the model now: its tokens this clock hour and this UTC day
-    under LLM_BUDGET_PER_AGENT_HOURLY and _DAILY (0 = no limit), the budgets each agent has. Each
-    tenant's chat is one budget, as each agent is; the counts are this process's."""
+    """Whether the tenant's chat may call the model now: its tokens this clock hour and this UTC day,
+    with the estimates of its calls still running, under LLM_BUDGET_PER_AGENT_HOURLY and _DAILY (0 = no
+    limit), the budgets each agent has. Each tenant's chat is one budget, as each agent is; the counts
+    are this process's."""
     from agenttel_server.config import settings
 
     hour, day = _hour_and_day()
     counts = _chat_tokens.get(tenant_id, {})
+    held = _chat_held.get(tenant_id, 0)
     for key, budget in ((hour, settings.llm_budget_per_agent_hourly), (day, settings.llm_budget_per_agent_daily)):
-        if budget > 0 and counts.get(key, 0) >= budget:
+        if budget > 0 and counts.get(key, 0) + held >= budget:
             if (f"chat:{tenant_id}", key) not in _budget_spent_logged:
                 _budget_spent_logged.add((f"chat:{tenant_id}", key))
                 logger.warning(
                     "Tenant %s's chat used its %s LLM token budget: %d/%d",
-                    tenant_id, "hourly" if key == hour else "daily", counts.get(key, 0), budget,
+                    tenant_id, "hourly" if key == hour else "daily", counts.get(key, 0) + held, budget,
                 )
             return False
     return True
 
 
+def hold_chat_tokens(tenant_id: str, estimate: int) -> bool:
+    """Take ``estimate`` tokens of the tenant's chat budget for a call about to start, if any is left.
+
+    The check and the hold run with no await between them, so of questions asked at once only those
+    the budget has room for get a call. False: the budget is spent and nothing is held. Every True is
+    followed by ``settle_chat_tokens`` with the same estimate when the call ends, however it ends.
+    """
+    if not chat_budget_left(tenant_id):
+        return False
+    _chat_held[tenant_id] = _chat_held.get(tenant_id, 0) + max(estimate, 0)
+    return True
+
+
+def settle_chat_tokens(tenant_id: str, estimate: int, used: int) -> None:
+    """End a held call: give back its estimate and count the tokens it used (0 for a call that failed)."""
+    left = _chat_held.get(tenant_id, 0) - max(estimate, 0)
+    if left > 0:
+        _chat_held[tenant_id] = left
+    else:
+        _chat_held.pop(tenant_id, None)
+    add_chat_tokens(tenant_id, used)
+
+
+def chat_tokens_held(tenant_id: str) -> int:
+    """The estimates the tenant's chat calls still running hold."""
+    return _chat_held.get(tenant_id, 0)
+
+
 def reset_chat_tokens() -> None:
     """Forget every tenant's chat tokens (tests)."""
     _chat_tokens.clear()
+    _chat_held.clear()
 
 
 def response_tokens(response) -> int:
