@@ -319,8 +319,9 @@ newer code with `git checkout -` and run `docker compose --profile demo up -d --
   AgentTel has no CI/CD integration.
 - **A service can't be deleted yet.**
 - **A sign-in lasts 60 minutes; set `JWT_EXPIRE_MINUTES` to change it.**
-- **Sign-in is basic.** There's no SSO or MFA. After 10 failed sign-ins for one account, or 30 from
-  one client, sign-in is refused for 15 minutes. A login token stays
+- **Sign-in is basic.** There's no SSO or MFA. After 10 failed sign-ins at one account from one client,
+  that client's sign-ins to it are refused for 15 minutes; past 10 at one account from any clients,
+  or 30 from one client, each attempt waits up to 4 seconds but isn't refused. A login token stays
   valid for its 60 minutes even after signing out. Changing or resetting a password ends every
   sign-in made before it; API keys keep working until deleted, and ingest keys until revoked.
   Deactivating a user cuts off their sign-ins and API keys at once.

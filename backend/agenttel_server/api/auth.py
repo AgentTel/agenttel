@@ -20,6 +20,7 @@ from agenttel_server.auth.dependencies import (
     caller_is_a_key,
     get_current_user,
     is_platform_admin,
+    password_place,
     password_turn,
     refuse_a_suspended_tenant,
     require_role,
@@ -207,37 +208,50 @@ async def register(
 _NO_USER_HASH = JWTManager.hash_password(secrets.token_urlsafe(32))
 
 
-@router.post("/login", response_model=TokenResponse, dependencies=[_password_turn])
+_wait = asyncio.sleep  # a slowed sign-in's wait (tests watch it)
+
+
+@router.post("/login", response_model=TokenResponse)
 async def login(form: LoginRequest, request: Request):
     """Sign in with a username or an email, and a password. Returns a JWT access token.
 
     Sign-up makes the username from the email and never shows it, so people sign in with the
     email: ``username`` is the user with that username, else the one with that email, ignoring
     capitals (AuthStorage.get_user_signing_in). No such user and a wrong password get the same
-    answer, each after one bcrypt check at the cost every password has. Failed sign-ins are
-    limited per account and per client (auth/login_failures.py): past either, 429.
+    answer, each after one bcrypt check at the cost every password has.
+
+    Failed sign-ins are throttled, never locked (auth/login_failures.py): each attempt is counted
+    before its password is checked; one account from one client past its limit gets 429, and past
+    the account's or the client's own threshold an attempt waits first, a right password still
+    signing in. The password is checked in one of password_place's places, taken after that wait.
     """
     found = await auth_storage.get_user_signing_in(form.username)
     user, password_hash = found if found is not None else (None, _NO_USER_HASH)
-    account = login_failures.account_key(user.id if user is not None else None, form.username)
-    client = login_failures.client_key(await client_address(request))
     try:
-        await login_failures.check(account, client)
+        attempt = await login_failures.reserve(
+            user.id if user is not None else None, form.username, await client_address(request),
+        )
     except login_failures.TooManyFailuresError as refused:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed sign-ins. Try again later.",
             headers={"Retry-After": str(refused.retry_after)},
         ) from None
+    if attempt.delay:
+        await _wait(attempt.delay)
 
-    password_right = await JWTManager.verify_password_in_thread(form.password, password_hash)
+    try:
+        async with password_place():
+            password_right = await JWTManager.verify_password_in_thread(form.password, password_hash)
+    except HTTPException:  # no place free: 503, and the attempt, never checked, doesn't count
+        await login_failures.not_checked(attempt)
+        raise
     if user is None or not password_right:
-        await login_failures.failed(account, client)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
-    await login_failures.forget(account)
+    await login_failures.signed_in(attempt)
 
     if not user.is_active:
         raise HTTPException(
@@ -446,6 +460,7 @@ async def change_password(
     if found is None or not await JWTManager.verify_password_in_thread(body.current_password, found[1]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is wrong")
     await auth_storage.set_password(current_user.id, body.new_password)
+    await login_failures.forget_account(current_user.id)
     data: dict[str, object] = {"changed": True}
     user = await auth_storage.get_user_by_id(current_user.id)
     if settings.auth_enabled and user is not None:

@@ -135,14 +135,29 @@ generates new passwords.
   **Settings → Team**, which shows each new account's generated password once.
   Turn sign-up on only for multi-tenant hosting: every sign-up creates a new
   tenant on your server.
-- **Failed sign-ins are limited.** After 10 for one account (its username
-  and email count as one), or 30 from one client on any accounts, sign-in is
-  refused with 429 before the password is checked, until 15 minutes have
-  passed since the last failure. A right password clears the account's
-  count, not the client's. A name nobody has is counted the same way, so the
-  answer doesn't tell who has an account. Anyone who can reach the sign-in
-  page can hold an account at its limit by failing on purpose; that person
-  then waits the 15 minutes. With Redis, every instance shares the counts.
+- **Failed sign-ins are throttled, never locked.** Each attempt is counted
+  before its password is checked, so requests sent at once get no more tries
+  than the same requests one after another. A count lasts 15 minutes from its
+  first attempt.
+  - One account from one client (the account's username and email count as
+    one) gets 429, with `Retry-After`, after 10 attempts. Only that pair is
+    refused: someone failing on purpose holds back their own address, not
+    the real user's.
+  - Past 10 attempts at one account from any clients, or 30 from one client
+    on any accounts, an attempt isn't refused but waits first: half a second,
+    doubling with each attempt after, at most 4 seconds. A right password
+    still signs in. So one client failing doesn't stop another user behind
+    the same address, as when a proxy that isn't in `TRUSTED_PROXIES` sends
+    everyone from one address.
+  - A right password forgets the account's counts from every client, and
+    takes its own attempt off the client's count. `agenttel reset-password`
+    and a password change forget the account's counts too.
+  - A name nobody has is counted as it would match if someone had it: with an
+    `@`, as an email, ignoring capitals and spaces; without, as a username,
+    exactly as typed. So the answers don't tell who has an account.
+  - With Redis, every instance shares the counts. Each process also checks
+    at most 50 passwords at once (503 past that); a slowed attempt waits
+    before it takes one of those places.
 - **Requests without a login are limited to 600 a minute for each client,**
   sign-in and sign-up included, so one client can't use up everyone's.
 - **Sign-up is limited to 5 an hour for each client,** and a client that sends

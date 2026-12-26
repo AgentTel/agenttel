@@ -16,6 +16,7 @@ A user whose role can't do something gets ``ForbiddenRole``: 403 forbidden_role.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
@@ -44,13 +45,14 @@ PASSWORDS_BUSY = "The server is busy. Try again in a few seconds."
 _password_requests = 0
 
 
-async def password_turn() -> AsyncIterator[None]:
-    """For a route that hashes or checks a password: 503 when MAX_PASSWORD_REQUESTS are in hand already.
+@contextlib.asynccontextmanager
+async def password_place() -> AsyncIterator[None]:
+    """A place to hash or check a password in: 503 when MAX_PASSWORD_REQUESTS are in hand already.
 
     Each takes a quarter of a second or more of CPU and stays in memory while it waits, and anyone can send
-    them, so without an end to the queue a flood of sign-ins fills the memory. It's decided before anyone is
-    looked up, so the answer is the same whether or not the user exists. The body has been read by then:
-    one still arriving doesn't take a place.
+    them, so without an end to the queue a flood of sign-ins fills the memory. Whether there's a place
+    doesn't depend on who is signing in, so the answer is the same whether or not the user exists. Sign-in
+    takes one only for the password check, after any wait its failures call for (auth/login_failures.py).
     """
     global _password_requests
     if _password_requests >= MAX_PASSWORD_REQUESTS:
@@ -62,6 +64,13 @@ async def password_turn() -> AsyncIterator[None]:
         yield
     finally:
         _password_requests -= 1
+
+
+async def password_turn() -> AsyncIterator[None]:
+    """``password_place`` as a route dependency, held until the route is done. The body has been read by
+    then: one still arriving doesn't take a place."""
+    async with password_place():
+        yield
 
 
 def demo_viewer() -> UserResponse:

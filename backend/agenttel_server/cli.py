@@ -3,7 +3,8 @@
     docker compose exec backend agenttel reset-password admin
 
     reset-password <username>   give the user a new generated password, printed once; their sign-ins
-                                made before end, and their API keys keep working
+                                made before end, their failed sign-ins are forgotten, and their API
+                                keys keep working
 
 They talk to the database directly, so they work when nobody can sign in.
 Needing a shell on the host is the bar for using them.
@@ -18,8 +19,10 @@ import sys
 
 async def reset_password(username: str) -> int:
     """Set a new generated password for ``username`` and print it. Returns an exit code."""
+    from agenttel_server.auth import login_failures
     from agenttel_server.auth.storage import AuthStorage
     from agenttel_server.config import settings
+    from agenttel_server.platform.redis_client import build_client
     from agenttel_server.platform.secrets_bootstrap import generate_password
     from agenttel_server.platform.storage.postgres import PostgresStorage
 
@@ -34,6 +37,13 @@ async def reset_password(username: str) -> int:
         user, _ = found
         password = generate_password()
         await auth.set_password(user.id, password)
+        # The counts every instance shares are in Redis: forget them there, not only in this process
+        redis = build_client(settings.redis_url) if settings.redis_url else None
+        try:
+            await login_failures.forget_account(user.id, redis)
+        finally:
+            if redis is not None:
+                await redis.aclose()
     finally:
         await storage.close()
 
