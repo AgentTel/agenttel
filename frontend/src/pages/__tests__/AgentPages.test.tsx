@@ -159,11 +159,12 @@ function setup({
   services = [{ name: 'accounts', tier: 'standard', first_seen: '', last_seen: '', status: 'no_slo', pending_proposals: 4 }] as ServiceInfo[],
   audit = [] as AuditEntryInfo[],
   slos = SLOS,
+  slo = sloInsights,
 } = {}) {
   return {
     agents: vi.spyOn(api, 'listAgents').mockResolvedValue(agents),
     eb: vi.spyOn(api, 'getErrorBudgetAgentInsights').mockResolvedValue(eb),
-    slo: vi.spyOn(api, 'getAgentInsights').mockResolvedValue(sloInsights),
+    slo: vi.spyOn(api, 'getAgentInsights').mockResolvedValue(slo),
     slos: vi.spyOn(api, 'listSlos').mockResolvedValue(slos),
     budget: vi.spyOn(api, 'getSlobudget').mockImplementation(async id => ({ slo: SLOS[0]!, budget: { budget_remaining: 0.08, burn_rate: 7, firing_alert: id === 'slo-1' ? FIRING : null, status_since: NOW } })),
     services: vi.spyOn(api, 'listServices').mockResolvedValue(services),
@@ -539,6 +540,21 @@ describe('agent pages: the shell', () => {
 })
 
 describe('SLO agent page', () => {
+  it('says there is nothing to cover yet, with no chip for a service with no operations', async () => {
+    setup({
+      slo: {
+        ...sloInsights,
+        summary: { ...sloInsights.summary, total_services: 1, total_operations: 0, covered_operations: 0, uncovered_operations: 0 },
+        coverage: [{ service_name: 'items-api', tier: 'standard', coverage_pct: 0, operations: [] }],
+      } as unknown as SloAgentInsights,
+    })
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('No operations to cover yet')
+    expect(verdict).not.toHaveTextContent('0 of 0')
+    expect(verdict).not.toHaveTextContent('items-api')
+  })
+
   it('answers how much is covered, with what waits and the SLOs it watches', async () => {
     setup()
     renderAt('/agents/slo-agent', <SloAgentDetail />)

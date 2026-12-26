@@ -256,6 +256,38 @@ describe('Connect your app: once data flows', () => {
   })
 })
 
+describe('Connect your app: the cURL test', () => {
+  const LOCAL = { ...FRESH, otlp_endpoint: 'http://localhost:14318', otlp_network: 'agenttel-otlp-14318' }
+  const inContainer = () => screen.queryByLabelText('Test from a container snippet')
+
+  it('has a line that runs it from a container, in place of the hint on addresses', async () => {
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect(<ConnectApp />, '/settings/connect?lang=curl')
+    await screen.findByLabelText('ingest key')
+    expect(screen.getByLabelText('Test (cURL) snippet')).toHaveTextContent('curl -i -X POST http://localhost:14318/v1/traces')
+    expect(
+      screen.queryByText("No curl where your app runs, or testing from a container? Run it in a throwaway one on AgentTel's network:"),
+    ).toBeInTheDocument()
+    expect(inContainer()).toHaveTextContent(
+      'docker run --rm --network agenttel-otlp-14318 curlimages/curl -i -X POST http://agenttel:4318/v1/traces',
+    )
+    expect(inContainer()).toHaveTextContent(`X-AgentTel-API-Key: ${RAW_FIRST}`)
+    expect(screen.queryByText(/Is your app in a container/)).not.toBeInTheDocument()
+  })
+
+  it('has none with no network known, nor on another tab', async () => {
+    const first = renderConnect(<ConnectApp />, '/settings/connect?lang=curl')
+    await screen.findByLabelText('ingest key')
+    expect(inContainer()).not.toBeInTheDocument()
+    first.unmount()
+
+    api.verifyTelemetry.mockResolvedValue(LOCAL)
+    renderConnect(<ConnectApp />, '/settings/connect?lang=node')
+    await screen.findByLabelText('ingest key')
+    expect(inContainer()).not.toBeInTheDocument()
+  })
+})
+
 describe('Connect your app: ingest keys', () => {
   it('shows Active, Rotating with until when, and Revoked, without actions on a revoked key', async () => {
     renderConnect()

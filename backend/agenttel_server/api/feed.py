@@ -24,6 +24,7 @@ from agenttel_server.api.response_models import FeedResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
+from agenttel_server.models.service import TEST_OPERATION
 
 logger = logging.getLogger(__name__)
 
@@ -251,7 +252,8 @@ async def get_feed(
 
     for svc in services:
         svc_covered = any(pair[0] == svc.name for pair in covered_pairs)
-        ops = svc.operations if hasattr(svc, "operations") else []
+        # Without the Connect page's test span: nothing to cover
+        ops = [op for op in getattr(svc, "operations", []) if getattr(op, "name", str(op)) != TEST_OPERATION]
         uncovered_ops = []
         for op in ops:
             op_name = op.name if hasattr(op, "name") else str(op)

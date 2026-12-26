@@ -16,6 +16,10 @@ NON_ENTRY_SPAN_KINDS = frozenset({"INTERNAL", "CLIENT", "PRODUCER"})
 # describes a call out, with a parent or without (OpenTelemetry's span kinds).
 ENTRY_ROOT_SPAN_KIND = "INTERNAL"
 
+# The operation of the one span the Connect page's cURL test sends (TEST_OPERATION in otlp-snippets.ts). It serves
+# nobody, so it isn't counted among the operations an SLO could cover.
+TEST_OPERATION = "GET /agenttel-test"
+
 
 def is_deciding_span(span_kind: str) -> bool:
     """Whether a span is a request the service served: a SERVER, CONSUMER or unknown kind, with a parent

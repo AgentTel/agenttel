@@ -74,6 +74,21 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ${key ? s`export OTEL_EXPORTER_OTLP_HEADERS=${INGEST_KEY_HEADER}=${fill(shellWord(key))}\n` : []}export OTEL_SERVICE_NAME=${fill(shellWord(service))}`
 }
 
+/** The span the cURL test sends. The server leaves it out of what SLOs cover (TEST_OPERATION in models/service.py). */
+export const TEST_OPERATION = 'GET /agenttel-test'
+
+/**
+ * One real span, so step 3 sees it arrive, sent by `curl`: the command, up to its arguments. The span's IDs and times
+ * come from the clock of the shell it's pasted into, so a later run sends a new one.
+ */
+function curlTest(curl: SnippetPart[], { endpoint, key, service }: SnippetValues): SnippetPart[] {
+  return s`${comment('# Sends one test span; a 200 means the address and the key work')}
+${curl} -i -X POST ${fill(shellWord(`${endpoint}/v1/traces`))} \\
+  -H "Content-Type: application/json" \\
+${key ? s`  -H "${INGEST_KEY_HEADER}: ${fill(key)}" \\
+` : []}  -d '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":${fill(jsonInShell(service))}}}]},"scopeSpans":[{"spans":[{"traceId":"0000000000000000000000'$(date +%s)'","spanId":"000000'$(date +%s)'","name":"${TEST_OPERATION}","kind":2,"startTimeUnixNano":'$(date +%s)'000000000,"endTimeUnixNano":'$(date +%s)'000000000}]}]}]}'`
+}
+
 const BUILDERS: Record<SnippetLang, (v: SnippetValues) => SnippetPart[]> = {
   env: v => s`${comment('# Every OpenTelemetry SDK and auto-instrumentation reads these')}
 ${envLines(v)}`,
@@ -142,12 +157,16 @@ ${key ? s`    headers:
       processors: [batch]
       exporters: [otlphttp/agenttel]`,
 
-  // One real span, so step 3 sees it arrive. Its IDs and times come from the shell's clock, so a later run sends a new one
-  curl: ({ endpoint, key, service }) => s`${comment('# Sends one test span; a 200 means the address and the key work')}
-curl -i -X POST ${fill(shellWord(`${endpoint}/v1/traces`))} \\
-  -H "Content-Type: application/json" \\
-${key ? s`  -H "${INGEST_KEY_HEADER}: ${fill(key)}" \\
-` : []}  -d '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":${fill(jsonInShell(service))}}}]},"scopeSpans":[{"spans":[{"traceId":"0000000000000000000000'$(date +%s)'","spanId":"000000'$(date +%s)'","name":"GET /agenttel-test","kind":2,"startTimeUnixNano":'$(date +%s)'000000000,"endTimeUnixNano":'$(date +%s)'000000000}]}]}]}'`,
+  curl: v => curlTest(['curl'], v),
+}
+
+/** The cURL test run in a throwaway container on this server's network, where its address is CONTAINER_ENDPOINT. */
+export function testFromContainerParts(network: string, { key, service }: Omit<SnippetValues, 'endpoint'>): SnippetPart[] {
+  return curlTest(s`docker run --rm --network ${fill(shellWord(network))} curlimages/curl`, {
+    endpoint: CONTAINER_ENDPOINT,
+    key,
+    service: service.trim() || SERVICE_PLACEHOLDER,
+  })
 }
 
 /** The snippet for a language, in parts: the filled-in values and comments kept apart. */
