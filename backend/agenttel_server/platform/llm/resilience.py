@@ -19,6 +19,7 @@ from agenttel_server.platform.llm.base import (
     LLMProvider,
     LLMRefusalError,
     LLMResponse,
+    max_tokens_sent,
     scrub_llm_error,
 )
 from agenttel_server.platform.llm.killswitch import LLMDisabledError
@@ -207,6 +208,13 @@ class ResilientLLMProvider(LLMProvider):
         return name
 
     # -- LLMProvider interface -----------------------------------------------
+
+    def max_tokens_sent(self, max_tokens: int) -> int:
+        """The most either provider sends: a call may go to the fallback."""
+        sent = [max_tokens_sent(self._primary, max_tokens)]
+        if self._fallback is not None:
+            sent.append(max_tokens_sent(self._fallback, max_tokens))
+        return max(sent)
 
     async def complete(
         self,

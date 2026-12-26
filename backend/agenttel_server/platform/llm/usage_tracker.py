@@ -19,6 +19,7 @@ import contextvars
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Literal
 
 from ulid import ULID
 
@@ -283,39 +284,47 @@ def add_chat_tokens(tenant_id: str, tokens: int) -> None:
     _chat_tokens[tenant_id] = counts
 
 
-def chat_budget_left(tenant_id: str) -> bool:
-    """Whether the tenant's chat may call the model now: its tokens this clock hour and this UTC day,
-    with the estimates of its calls still running, under LLM_BUDGET_PER_AGENT_HOURLY and _DAILY (0 = no
-    limit), the budgets each agent has. Each tenant's chat is one budget, as each agent is; the counts
-    are this process's."""
+ChatRoom = Literal["held", "spent", "busy"]
+
+
+def hold_chat_tokens(tenant_id: str, estimate: int) -> ChatRoom:
+    """Take ``estimate`` tokens of the tenant's chat budget for a call about to start, if they fit.
+
+    They fit when the tokens used this clock hour and this UTC day, the estimates of the calls still
+    running, and this one together stay within LLM_BUDGET_PER_AGENT_HOURLY and _DAILY (0 = no limit),
+    the budgets each agent has. Each tenant's chat is one budget, as each agent is; the counts are this
+    process's. The check and the hold run with no await between them, so of questions asked at once only
+    those the budget has room for get a call.
+
+    "held": every "held" is followed by ``settle_chat_tokens`` with the same estimate when the call ends,
+    however it ends. "spent": the tokens used leave no room for this call, held or not; logged once an
+    hour or day. "busy": there would be room once the calls running end; nothing is logged.
+    """
     from agenttel_server.config import settings
 
+    estimate = max(estimate, 0)
     hour, day = _hour_and_day()
     counts = _chat_tokens.get(tenant_id, {})
     held = _chat_held.get(tenant_id, 0)
+    busy = False
     for key, budget in ((hour, settings.llm_budget_per_agent_hourly), (day, settings.llm_budget_per_agent_daily)):
-        if budget > 0 and counts.get(key, 0) + held >= budget:
+        if budget <= 0:
+            continue
+        used = counts.get(key, 0)
+        if used + estimate > budget:
             if (f"chat:{tenant_id}", key) not in _budget_spent_logged:
                 _budget_spent_logged.add((f"chat:{tenant_id}", key))
                 logger.warning(
-                    "Tenant %s's chat used its %s LLM token budget: %d/%d",
-                    tenant_id, "hourly" if key == hour else "daily", counts.get(key, 0) + held, budget,
+                    "Tenant %s's chat used its %s LLM token budget: %d/%d, with no room for a call of %d",
+                    tenant_id, "hourly" if key == hour else "daily", used, budget, estimate,
                 )
-            return False
-    return True
-
-
-def hold_chat_tokens(tenant_id: str, estimate: int) -> bool:
-    """Take ``estimate`` tokens of the tenant's chat budget for a call about to start, if any is left.
-
-    The check and the hold run with no await between them, so of questions asked at once only those
-    the budget has room for get a call. False: the budget is spent and nothing is held. Every True is
-    followed by ``settle_chat_tokens`` with the same estimate when the call ends, however it ends.
-    """
-    if not chat_budget_left(tenant_id):
-        return False
-    _chat_held[tenant_id] = _chat_held.get(tenant_id, 0) + max(estimate, 0)
-    return True
+            return "spent"
+        if used + held + estimate > budget:
+            busy = True
+    if busy:
+        return "busy"
+    _chat_held[tenant_id] = held + estimate
+    return "held"
 
 
 def settle_chat_tokens(tenant_id: str, estimate: int, used: int) -> None:

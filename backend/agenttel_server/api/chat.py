@@ -25,8 +25,10 @@ then says where to test the key, as does a deploy question naming no service whi
 The model spends the install's key, so with one set it answers only an operator or an admin, as an agent's
 dry run needs, and only while the tenant's chat is within its token budget (the hourly and daily budget each
 agent has, LLM_BUDGET_PER_AGENT_*; usage_tracker.hold_chat_tokens). A call holds an estimate of its tokens
-while it runs, so questions asked at once can't all pass the check first. Otherwise the rules answer, after a
-sentence saying why: CHAT_NEEDS_OPERATOR or CHAT_BUDGET_SPENT.
+(its prompt, and the max_tokens the provider sends) while it runs, and is made only if that fits beside what's
+used and held, so questions asked at once can't all pass the check first. Otherwise the rules answer, after a
+sentence saying why: CHAT_NEEDS_OPERATOR, CHAT_BUDGET_SPENT, or CHAT_BUSY when only the calls running stand in
+the way.
 """
 
 from __future__ import annotations
@@ -60,7 +62,7 @@ from agenttel_server.llm.base import get_provider, log_llm_fallback
 from agenttel_server.models.llm_status import FAILURE_LABELS, LlmFailureReason
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.llm import usage_tracker
-from agenttel_server.platform.llm.base import LLMNotConfiguredError
+from agenttel_server.platform.llm.base import LLMNotConfiguredError, max_tokens_sent
 from agenttel_server.platform.llm.prompting import fenced_json, with_data_rule
 from agenttel_server.platform.llm.resilience import classify_llm_error
 from agenttel_server.platform.report import build_report, pending_subjects, read_decisions
@@ -274,10 +276,11 @@ async def _gather_context(message: str) -> tuple[dict[str, object], list[str], s
 CHAT_MAX_TOKENS = 1024
 
 
-def _estimated_tokens(user_prompt: str) -> int:
+def _estimated_tokens(llm: object, user_prompt: str) -> int:
     """What a chat call is held at against the budget while it runs: its prompt, at about 4 characters a
-    token, and the longest reply it may get. The tokens it used replace this once it ends."""
-    return (len(CHAT_SYSTEM_PROMPT) + len(user_prompt)) // 4 + CHAT_MAX_TOKENS
+    token, and the max_tokens the provider will send for it (with Anthropic at least 16,000, as thinking
+    counts toward it). The tokens it used replace this once it ends."""
+    return (len(CHAT_SYSTEM_PROMPT) + len(user_prompt)) // 4 + max_tokens_sent(llm, CHAT_MAX_TOKENS)
 
 
 def _model_message(question: str, context: Mapping[str, object]) -> str:
@@ -313,8 +316,9 @@ async def chat(request: ChatRequest, current_user: UserResponse = Depends(get_cu
         llm = get_provider()
         if ROLE_RANK[current_user.role] < ROLE_RANK[CHAT_MODEL_ROLE]:
             reply = await _rules_answer(request.message, context, why=CHAT_NEEDS_OPERATOR, rules_only=True)
-        elif not usage_tracker.hold_chat_tokens(tenant_id, estimate := _estimated_tokens(user_prompt)):
-            reply = await _rules_answer(request.message, context, why=CHAT_BUDGET_SPENT, rules_only=True)
+        elif (room := usage_tracker.hold_chat_tokens(tenant_id, estimate := _estimated_tokens(llm, user_prompt))) != "held":
+            why = CHAT_BUDGET_SPENT if room == "spent" else CHAT_BUSY
+            reply = await _rules_answer(request.message, context, why=why, rules_only=True)
         else:
             used = 0
             try:
@@ -420,6 +424,10 @@ CHAT_MODEL_ROLE = Role.OPERATOR
 CHAT_NEEDS_OPERATOR = "Written answers from the LLM are for operators and admins, so this one is from built-in rules."
 CHAT_BUDGET_SPENT = (
     "Chat has used its LLM token budget for this hour or today, so this answer is from built-in rules."
+)
+CHAT_BUSY = (
+    "Chat's LLM is answering other questions from your team right now, so this answer is from built-in rules. "
+    "Ask again shortly for a written one."
 )
 RULES_WITH_A_KEY = (
     "I answer from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app "

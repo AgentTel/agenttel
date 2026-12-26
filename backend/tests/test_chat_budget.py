@@ -47,9 +47,13 @@ def model(monkeypatch) -> Model:
     return answering
 
 
+ESTIMATE = 200  # what each call holds while it runs, in these tests (the real one: test_the_hold_is_what_the_provider_sends)
+
+
 @pytest.fixture
 async def auth_on(monkeypatch):
     monkeypatch.setattr(settings, "auth_enabled", True)
+    monkeypatch.setattr(chat_module, "_estimated_tokens", lambda _llm, _prompt: ESTIMATE)
     await auth_storage.initialize(storage.db)
     usage_tracker.reset_chat_tokens()
     yield
@@ -146,7 +150,7 @@ async def test_a_model_reply_without_usage_costs_nothing_counted(client: AsyncCl
             return type("Reply", (), {"content": "Written answer."})()
 
     monkeypatch.setattr(chat_module, "get_provider", lambda: Bare())
-    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 1)
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", ESTIMATE + 100)
     operator = await _signed_in(await _tenant(), Role.OPERATOR)
     assert await _ask(client, operator) == "Written answer."
     assert await _ask(client, operator) == "Written answer."
@@ -169,10 +173,13 @@ class SlowModel(Model):
         return await super().complete(**kwargs)
 
 
-async def test_questions_asked_at_once_dont_overrun_the_budget(client: AsyncClient, auth_on, monkeypatch):
-    """Each call holds an estimate of its tokens while it runs, so others at the same time see it spent."""
+async def test_questions_asked_at_once_dont_overrun_the_budget(client: AsyncClient, auth_on, monkeypatch, caplog):
+    """Each call holds an estimate of its tokens while it runs, and one is made only if its own fits beside
+    them, so questions asked at once can't together spend past the budget. The others are told chat is
+    busy, not that the budget is spent, and nothing is logged as spent."""
     slow = SlowModel()
     monkeypatch.setattr(chat_module, "get_provider", lambda: slow)
+    monkeypatch.setattr(chat_module, "_estimated_tokens", lambda _llm, _prompt: 600)
     monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", 1000)
     monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 0)
     operator = await _signed_in(await _tenant(), Role.OPERATOR)
@@ -184,7 +191,8 @@ async def test_questions_asked_at_once_dont_overrun_the_budget(client: AsyncClie
     replies = await asyncio.gather(*asking)
     assert slow.started == 1
     assert replies.count("Written answer.") == 1
-    assert sum(reply.startswith(chat_module.CHAT_BUDGET_SPENT) for reply in replies) == 4
+    assert sum(reply.startswith(chat_module.CHAT_BUSY) for reply in replies) == 4
+    assert "LLM token budget" not in caplog.text
 
 
 async def test_a_call_that_fails_gives_its_estimate_back(client: AsyncClient, auth_on, monkeypatch):
@@ -200,3 +208,30 @@ async def test_a_call_that_fails_gives_its_estimate_back(client: AsyncClient, au
     assert usage_tracker.chat_tokens_held(tenant) == 0
     monkeypatch.setattr(chat_module, "get_provider", lambda: Model())
     assert await _ask(client, operator) == "Written answer."
+
+
+async def test_a_call_whose_estimate_doesnt_fit_what_is_left_isnt_made(client: AsyncClient, auth_on, model, monkeypatch, caplog):
+    """Past what's used plus this call's own estimate, the budget is spent for it, held calls or not."""
+    monkeypatch.setattr(settings, "llm_budget_per_agent_hourly", ESTIMATE + 300)  # room for one 400-token call
+    monkeypatch.setattr(settings, "llm_budget_per_agent_daily", 0)
+    operator = await _signed_in(await _tenant(), Role.OPERATOR)
+    assert await _ask(client, operator) == "Written answer."
+    assert (await _ask(client, operator)).startswith(chat_module.CHAT_BUDGET_SPENT)  # 400 used + 200 > 500
+    assert model.calls == 1
+    assert "LLM token budget" in caplog.text
+
+
+def test_the_hold_is_what_the_provider_sends():
+    """The Anthropic provider sends at least 16,000 max_tokens, thinking included: a chat call is held at
+    that, through the resilient wrapper, not at the 1,024 chat asks for."""
+    from agenttel_server.platform.llm.anthropic import MIN_MAX_TOKENS, AnthropicProvider
+    from agenttel_server.platform.llm.base import max_tokens_sent
+    from agenttel_server.platform.llm.resilience import ResilientLLMProvider
+
+    anthropic = AnthropicProvider()
+    assert anthropic.max_tokens_sent(chat_module.CHAT_MAX_TOKENS) == MIN_MAX_TOKENS
+    wrapped = ResilientLLMProvider(primary=Model(), fallback=anthropic)
+    assert max_tokens_sent(wrapped, chat_module.CHAT_MAX_TOKENS) == MIN_MAX_TOKENS  # a call may go to either
+    assert max_tokens_sent(Model(), chat_module.CHAT_MAX_TOKENS) == chat_module.CHAT_MAX_TOKENS
+    estimate = chat_module._estimated_tokens(wrapped, "a question")
+    assert estimate > MIN_MAX_TOKENS
