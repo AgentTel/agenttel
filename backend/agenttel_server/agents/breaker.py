@@ -16,7 +16,9 @@ until one has, each pause after sends it again. The agent working again is said 
 What it holds lives in the process that runs cycles: a restart starts it closed. With Redis, that
 process also writes each paused tenant's state there (``agenttel:agent-breaker:<agent>:<tenant>``,
 expiring after the rest of the pause it's in, two of the agent's cycle intervals and the longest a cycle waits
-on a call, ``cycle_allowance``: the scheduler runs every agent and tenant in turn, so a slow tick can come late),
+on an LLM call, with its retries, their waits and a fallback, ``cycle_allowance``: the scheduler runs every agent
+and tenant in turn, so a slow tick can come late; every tick that finds it paused writes it again, with the cycle
+interval the tenant has then),
 and the API reads it (``refresh_shared``), so the agent page reads error under split roles too, where the API
 process runs no agent. A cycle that works clears it, also one an earlier process left: the first in this process
 for that tenant deletes it whatever this process saw. Redis failing is warned about once a minute per agent,
@@ -42,9 +44,16 @@ logger = logging.getLogger(__name__)
 
 
 def _longest_call() -> timedelta:
+    """The longest a cycle can wait on one LLM call (platform/llm/resilience.py): every attempt timing out, the
+    longest wait between each, then the fallback provider's one call, which has the same time limit."""
     from agenttel_server.config import settings
 
-    return timedelta(seconds=settings.llm_timeout_seconds)
+    attempts = max(1, settings.llm_retry_max_attempts)
+    return timedelta(seconds=(
+        attempts * settings.llm_timeout_seconds
+        + (attempts - 1) * settings.llm_retry_max_delay
+        + settings.llm_timeout_seconds
+    ))
 
 # Agents whose last-success number has been set from a cycle that worked, in this process
 _last_success_set: set[str] = set()

@@ -550,6 +550,9 @@ class BaseAgent(ABC):
             tenant_id = self._get_tenant_id()
             set_tenant_id(tenant_id)
             if self.breaker.tick(tenant_id, timedelta(seconds=self.config.loop_interval_seconds)):
+                # Paused: the shared key is written again with this tick's cycle interval, so a tenant that
+                # lengthened it is still read as paused until its next cycle can run
+                await self.breaker.share(tenant_id)
                 return []
 
             # Read this tenant's memory if this process hasn't yet (e.g. a new tenant).
