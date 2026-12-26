@@ -1,7 +1,7 @@
 """Keep when an SLO's burn alert last cleared, on its budget
 
-Revision ID: 022
-Revises: 021
+Revision ID: 023
+Revises: 022
 Create Date: 2026-12-26
 
 slo_budgets gains alert_cleared_at: when a burn alert last stopped firing on the SLO, so an answer that
@@ -13,8 +13,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "022"
-down_revision: str | None = "021"
+revision: str = "023"
+down_revision: str | None = "022"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

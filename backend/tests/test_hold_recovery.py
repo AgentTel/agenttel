@@ -306,7 +306,7 @@ VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 
 def _sql(step: str) -> list[str]:
     """The statements the revision's upgrade or downgrade runs, rendered for PostgreSQL."""
-    (path,) = VERSIONS.glob("022_*.py")
+    path = VERSIONS / "023_slo_budget_alert_cleared_at.py"
     spec = importlib.util.spec_from_file_location(f"revision_{uuid.uuid4().hex}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -341,10 +341,13 @@ async def _column(conn, schema: str) -> tuple | None:
     return tuple(row) if row else None
 
 
-def test_the_revision_follows_021_and_leaves_one_head():
-    assert [path.name for path in VERSIONS.glob("022_*.py")] == ["022_slo_budget_alert_cleared_at.py"]
-    text = (VERSIONS / "022_slo_budget_alert_cleared_at.py").read_text()
-    assert 'revision: str = "022"' in text and 'down_revision: str | None = "021"' in text
+def test_the_revision_follows_022_and_leaves_one_head():
+    """Revision 023 on 022, the users' token version, so `alembic upgrade head` has one head to go to."""
+    (path,) = VERSIONS.glob("*_slo_budget_alert_cleared_at.py")
+    assert path.name == "023_slo_budget_alert_cleared_at.py"
+    text = path.read_text()
+    assert 'revision: str = "023"' in text and 'down_revision: str | None = "022"' in text
+    assert [p.name for p in VERSIONS.glob("023_*.py")] == [path.name]
     assert len(ScriptDirectory(str(VERSIONS.parent)).get_heads()) == 1
     assert "alert_cleared_at" in slo_budgets.c and slo_budgets.c["alert_cleared_at"].nullable
 
