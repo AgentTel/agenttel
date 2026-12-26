@@ -29,7 +29,7 @@ from agenttel_server.models.audit import (
     AuditEntry,
     AuditPage,
     AuditQuery,
-    LatencyWaitEnd,
+    ProposalWaitEnd,
 )
 from agenttel_server.models.deployment import DeployFreeze, Deployment
 from agenttel_server.models.incident import Incident
@@ -1322,8 +1322,8 @@ class PostgresStorage(StorageBackend):
     async def audit_activity(self, start: datetime, end: datetime) -> list[AuditActivityCount]:
         return await self._audit.audit_activity(self.db, get_tenant_id(), start, end)
 
-    async def latency_wait_ends(self, start: datetime, end: datetime) -> list[LatencyWaitEnd]:
-        return await self._audit.latency_wait_ends(self.db, get_tenant_id(), start, end)
+    async def proposal_wait_ends(self, start: datetime, end: datetime) -> list[ProposalWaitEnd]:
+        return await self._audit.proposal_wait_ends(self.db, get_tenant_id(), start, end)
 
     # ------------------------------------------------------------------
     # Notification channels

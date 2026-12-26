@@ -89,21 +89,26 @@ class AuditActivityCount(BaseModel):
     latency_wait: bool = False
     # Latency proposals and real skips of latency SLOs, which end a wait (audit_facts.ends_latency_wait)
     ends_latency_wait: bool = False
+    # The same for availability: proposals waiting for a sample to settle a target, and what ends them
+    # (audit_facts.is_availability_wait, ends_availability_wait)
+    availability_wait: bool = False
+    ends_availability_wait: bool = False
     count: int
     last_at: datetime  # the newest of these rows: which of an operation's latency decisions came last
 
 
-class LatencyWaitEnd(BaseModel):
-    """What ends an operation's latency waits beyond its audit rows (storage.latency_wait_ends): a request
-    to propose a latency SLO on it made in a range, one to create a latency SLO made in the range that still
-    waited for a person at its end, a latency SLO made on it in the range, and a latency SLO it has at the
-    range's end."""
+class ProposalWaitEnd(BaseModel):
+    """What ends an operation's waits of one SLO type beyond its audit rows (storage.proposal_wait_ends): a
+    request to propose an SLO of the type on it made in a range, one to create such an SLO made in the range
+    that still waited for a person at its end, an SLO of the type made on it in the range, and one it has at
+    the range's end."""
 
     service: str
     operation: str | None = None
-    # The newest of those requests, or latency SLO made, in the range (removed since or not); None when there is none
+    slo_type: str = "latency"  # latency or availability
+    # The newest of those requests, or SLO made, in the range (removed since or not); None when there is none
     last_at: datetime | None = None
-    # A latency SLO on it made before the range's end and not removed by then: it isn't waiting to be proposed one
+    # An SLO of the type on it made before the range's end and not removed by then: it isn't waiting to be proposed one
     has_slo: bool = False
 
 
@@ -149,6 +154,9 @@ class ActivityGroup(BaseModel):
     # a latency SLO"), grouped apart from the skips of the same type: the UI's key for their own sentence.
     # A wait isn't gated by policy, so one only recorded under record-only is here too (outcomes.skipped)
     latency_wait: bool = False
+    # The same for availability proposals waiting for a sample to settle a target ("Waiting to propose an
+    # availability SLO")
+    availability_wait: bool = False
     routine: bool = False
     count: int  # executed + failed + denied (never skipped)
     outcomes: ActivityOutcomes

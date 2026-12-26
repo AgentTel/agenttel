@@ -90,3 +90,20 @@ export function useAuditLog(params: Omit<AuditListParams, 'cursor'>, options?: {
   )
   return log
 }
+
+/**
+ * How many operations the SLO agent is waiting to propose an availability SLO for, until their requests can settle a
+ * target they'd keep: those still waiting at the end of the last 7 days, the summary's availability wait groups
+ * (GET /api/audit/summary). An operation waits a day at most, and says so again a week on. Undefined until it loads,
+ * or if it can't.
+ */
+export function useAvailabilityWaits(): number | undefined {
+  const query = useQuery({
+    queryKey: ['audit', 'summary', 'availability-waits'],
+    queryFn: () => api.getAuditSummary({ from: 'now-7d' }),
+    refetchInterval: 60_000,
+  })
+  return query.data?.data
+    .filter(g => g.availability_wait)
+    .reduce((n, g) => n + (g.subjects_total || g.count + (g.outcomes.skipped ?? 0)), 0)
+}

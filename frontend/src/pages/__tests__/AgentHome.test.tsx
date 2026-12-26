@@ -57,7 +57,7 @@ const AUDIT: AuditEntryInfo[] = [
 const api = vi.hoisted(() => ({
   verifyTelemetry: vi.fn(), listSlos: vi.fn(), listAgents: vi.fn(), listServices: vi.fn(), listApprovals: vi.fn(),
   listProposals: vi.fn(), listProposalsByStatus: vi.fn(), listAuditPage: vi.fn(), createFirstAppKey: vi.fn(), getHealthScores: vi.fn(),
-  getErrorBudgetAgentInsights: vi.fn(),
+  getErrorBudgetAgentInsights: vi.fn(), getAuditSummary: vi.fn(),
 }))
 vi.mock('@/api/client', async importOriginal => {
   const actual = await importOriginal<typeof import('@/api/client')>()
@@ -120,6 +120,7 @@ beforeEach(() => {
   api.listAuditPage.mockResolvedValue(page(AUDIT))
   api.getHealthScores.mockResolvedValue([])
   api.getErrorBudgetAgentInsights.mockResolvedValue({ service_budgets: [], warming_up_services: [] })
+  api.getAuditSummary.mockResolvedValue({ data: [] })
   api.createFirstAppKey.mockResolvedValue({
     id: 'k', name: 'first-app', key_prefix: 'at_7c1e5a90d', raw_key: RAW, revealable_until: later(3_600_000),
     last_used_at: null, otlp_endpoint: ENDPOINT, created: true,
@@ -299,6 +300,48 @@ describe('when Home says the first SLOs come', () => {
     expect(await within(sloCard).findByText('Studying the traffic from 3 services.')).toBeInTheDocument()
     expect(within(sloCard).getByText('First proposals come once the requests show what targets they support.')).toBeInTheDocument()
     expect(document.body).not.toHaveTextContent(ABOUT_MINUTES)
+  })
+})
+
+describe('the operations waiting for an availability SLO, on Home', () => {
+  /** GET /api/audit/summary's group of the SLO agent's availability waits: 3 operations, said in 4 rows. */
+  const waits = (subjects_total: number) => ({
+    data: [{
+      actor_kind: 'agent', actor: 'slo-agent', actor_label: 'SLO agent', action_label: 'Waiting to propose an availability SLO',
+      action_types: ['skip_slo_proposal'], availability_wait: true, count: 4, outcomes: { executed: 4, failed: 0, denied: 0 },
+      subjects: [], subjects_total, last_at: ago(60_000),
+    }],
+  })
+
+  it('says how many wait, and links to what each needs, while the agent studies the traffic', async () => {
+    api.verifyTelemetry.mockResolvedValue(ARRIVING)
+    api.getAuditSummary.mockResolvedValue(waits(3))
+    renderHome()
+    const step = (await screen.findByText('SLOs proposed')).closest('li')!
+    await waitFor(() =>
+      expect(step).toHaveTextContent('The SLO Agent is studying the traffic. 3 operations are waiting for enough requests to set a target. See what each needs'),
+    )
+    const sloCard = await card('SLO Agent')
+    expect(within(sloCard).getByText(/3 operations are waiting for enough requests to set a target/)).toBeInTheDocument()
+    expect(within(sloCard).queryByText('First proposals come once the requests show what targets they support.')).not.toBeInTheDocument()
+    fireEvent.click(within(step).getByRole('link', { name: 'See what each needs' }))
+    expect(screen.getByTestId('where')).toHaveTextContent('/agents/slo-agent?tab=activity')
+  })
+
+  it('says the ones still waiting once some are proposed, one in the singular', async () => {
+    api.verifyTelemetry.mockResolvedValue({ ...PROPOSED, pending_proposals: 1 })
+    api.getAuditSummary.mockResolvedValue(waits(1))
+    renderHome()
+    const step = (await screen.findByText('1 SLO proposed')).closest('li')!
+    await waitFor(() => expect(step).toHaveTextContent('1 more operation is waiting for enough requests to set a target. See what it needs'))
+  })
+
+  it('keeps the old line when none waits', async () => {
+    api.verifyTelemetry.mockResolvedValue(ARRIVING)
+    renderHome()
+    const step = (await screen.findByText('SLOs proposed')).closest('li')!
+    await waitFor(() => expect(step).toHaveTextContent('First proposals come once the requests show what targets they support.'))
+    expect(step).not.toHaveTextContent('waiting for enough requests')
   })
 })
 

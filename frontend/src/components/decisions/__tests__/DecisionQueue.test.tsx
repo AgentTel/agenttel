@@ -9,7 +9,7 @@ import { AccessError, api, type AgentInfo, type ApprovalInfo, type BenchmarkData
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { formatWhen } from '../../../lib/format'
 import { DecisionQueue, QueueEmpty } from '../DecisionQueue'
-import { checkTarget } from '../ProposalDecision'
+import { checkTarget, criticalAlertNote } from '../ProposalDecision'
 import { REPEAT_MS, UNDO_MS, sendHeld } from '../held'
 import { useDecisionCount } from '../useDecisionQueue'
 
@@ -108,6 +108,10 @@ function setup({ proposals = PROPOSALS, approvals = [] as ApprovalInfo[] } = {})
         latency_threshold_min_ms: 0.001,
         latency_objective: { min: 0.9, max: 0.999, default: 0.99 },
       },
+      burn_rate_alert_windows: [
+        { severity: 'critical', burn_rate: 14.4, description: 'Exhausts 30-day budget in ~50 hours' },
+        { severity: 'high', burn_rate: 6, description: 'Exhausts 30-day budget in ~5 days' },
+      ],
     } as BenchmarkData),
     // The store can't answer unless a test says otherwise: the editor works without it
     preview: vi.spyOn(api, 'previewSlo').mockRejectedValue(new Error('Telemetry store unavailable')),
@@ -1047,6 +1051,41 @@ describe('DecisionQueue: Change target', () => {
     await user().clear(field)
     await user().type(field, '99.5')
     await waitFor(() => expect(pay).toHaveTextContent('99.5% would leave 100.0% of the budget over the last 2 days'))
+  })
+
+  it('says before Accept when a target is too low for the critical alert to fire', async () => {
+    setup({ proposals: [proposal({ id: 'pay-a', proposed_target: 0.9, risk: 'provisional', provisional: true })] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await waitFor(() =>
+      expect(pay).toHaveTextContent(
+        "At 90% the critical alert can't fire: even a full outage spends this budget at 10×, under the 14.4× it needs. At 93.1% or higher it can.",
+      ),
+    )
+  })
+
+  it('says nothing of the critical alert on a target it fires at', async () => {
+    setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await waitFor(() => expect(pay).toHaveTextContent('99.9%'))
+    expect(pay).not.toHaveTextContent("critical alert can't fire")
+  })
+
+  it('names the objective of a latency proposal too low for the critical alert, and waits for the burn rate', () => {
+    const latency = proposal({ slo_type: 'latency', proposed_target: 725, objective: 0.92 })
+    expect(criticalAlertNote(latency, 14.4)).toBe(
+      "At a 92% objective the critical alert can't fire: even with every request slow, this budget burns at 12.5×, under the 14.4× it needs. At 93.1% or higher it can.",
+    )
+    expect(criticalAlertNote(proposal({ proposed_target: 0.935 }), 14.4)).toBeNull()
+    expect(criticalAlertNote(proposal({ proposed_target: 0.9 }), undefined)).toBeNull()
+  })
+
+  it('adds to what a typed target allows when the critical alert would not fire at it', () => {
+    expect(checkTarget(proposal({}), '92', undefined, 14.4).live).toBe(
+      "Allows 8% of requests to fail, about 2 d 10 h of full outage in 30 days. At this target the critical alert can't fire.",
+    )
+    expect(checkTarget(proposal({}), '99', undefined, 14.4).live).toBe('Allows 1% of requests to fail, about 7 h of full outage in 30 days.')
   })
 
   it('says the full outage a target allows roughly, rounded, not rounded down', () => {

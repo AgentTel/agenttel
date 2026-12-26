@@ -34,15 +34,20 @@ LEGACY_PERSON_AGENT_ID = "user"
 # the one case where the run never writes a row of its own, even before run_logged existed.
 NOT_RUNNING_SUFFIX = " isn't running, so the action wasn't carried out"
 
-# A latency proposal waiting for hours with requests (is_latency_wait): a skip whose input_data has
-# the SLO agent's marker (agents/slo/agent.py, _waiting_entry).
-LATENCY_WAIT_ACTION = "skip_slo_proposal"
+# A proposal the SLO agent waits to make is recorded as a skip with a marker in its input_data. A latency
+# one waits for hours with requests (is_latency_wait, agents/slo/agent.py, _waiting_entry).
+WAIT_ACTION = "skip_slo_proposal"
 LATENCY_WAIT_MARKER = "hourly_readings"
-# What ends a wait (ends_latency_wait): a proposal whose input_data.slo_type is this, or a skip of it.
+# An availability proposal waiting for its sample to settle a target (is_availability_wait): a skip whose
+# input_data has this marker (agents/slo/agent.py, _availability_waiting_entry).
+AVAILABILITY_WAIT_MARKER = "requests_so_far"
+# What ends a wait (ends_latency_wait, ends_availability_wait): a proposal whose input_data.slo_type is the
+# wait's type, or a skip of it.
 PROPOSAL_ACTION = "propose_slo"
 LATENCY_SLO_TYPE = "latency"
+AVAILABILITY_SLO_TYPE = "availability"
 # A request to create an SLO through the action gate (agents/slo/tools.py): one of latency ends a wait too
-# while it waits for a person (storage.latency_wait_ends); turned down or closed, the agent goes on waiting.
+# while it waits for a person (storage.proposal_wait_ends); turned down or closed, the agent goes on waiting.
 CREATE_SLO_ACTION = "create_slo"
 
 # Where an action's params name its service and operation, the first that is text and not blank.
@@ -196,7 +201,7 @@ def is_latency_wait(action_type: str, input_data: Mapping[str, object]) -> bool:
     requests for a normal p99, rather than one it skipped (stopped serving, can't be met): recorded
     as a skip, with the operation's ``hourly_readings`` so far. storage.audit_activity applies the same
     rule in SQL."""
-    return action_type == LATENCY_WAIT_ACTION and LATENCY_WAIT_MARKER in input_data
+    return action_type == WAIT_ACTION and LATENCY_WAIT_MARKER in input_data
 
 
 def ends_latency_wait(action_type: str, input_data: Mapping[str, object]) -> bool:
@@ -209,9 +214,30 @@ def ends_latency_wait(action_type: str, input_data: Mapping[str, object]) -> boo
     slo_type = input_data.get("slo_type")
     if action_type == PROPOSAL_ACTION:
         return slo_type == LATENCY_SLO_TYPE
-    if action_type != LATENCY_WAIT_ACTION or is_latency_wait(action_type, input_data):
+    if action_type != WAIT_ACTION or is_latency_wait(action_type, input_data):
         return False
     return slo_type is None or slo_type == LATENCY_SLO_TYPE
+
+
+def is_availability_wait(action_type: str, input_data: Mapping[str, object]) -> bool:
+    """An availability proposal the SLO agent waits to make until its sample settles a target it can keep, or
+    the operation has a day of hours for a normal error rate, rather than one it skipped: recorded as a skip,
+    with the operation's ``requests_so_far``. storage.audit_activity applies the same rule in SQL."""
+    return action_type == WAIT_ACTION and AVAILABILITY_WAIT_MARKER in input_data
+
+
+def ends_availability_wait(action_type: str, input_data: Mapping[str, object]) -> bool:
+    """An availability decision on an operation that isn't a wait, after which its availability proposal no
+    longer waits: a proposal of an availability SLO (input_data.slo_type "availability", or none: the agent's
+    default), or a real skip of one: slo_type "availability", or none (it stopped serving with neither type).
+    A wait of either type, or a skip of latency alone, says nothing of availability. storage.audit_activity
+    applies the same rule in SQL."""
+    slo_type = input_data.get("slo_type")
+    if action_type == PROPOSAL_ACTION:
+        return slo_type is None or slo_type == AVAILABILITY_SLO_TYPE
+    if action_type != WAIT_ACTION or LATENCY_WAIT_MARKER in input_data or AVAILABILITY_WAIT_MARKER in input_data:
+        return False
+    return slo_type is None or slo_type == AVAILABILITY_SLO_TYPE
 
 
 def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:

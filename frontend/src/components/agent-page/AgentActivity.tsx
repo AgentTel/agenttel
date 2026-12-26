@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { api, auditLabel, SERVICE_WIDE_ACTIONS, showsWhy, type AuditEntryInfo } from '../../api/client'
+import { api, auditLabel, SERVICE_WIDE_ACTIONS, showsWhy, waitDetail, type AuditEntryInfo } from '../../api/client'
 import { formatChartTime, formatDayHeading } from '../../lib/format'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
@@ -127,6 +127,7 @@ function ActivityRow({ entry }: { entry: AuditEntryInfo }) {
   const person = entry.actor_kind === 'person'
   const actor = entry.actor_label ?? entry.actor ?? entry.agent_id
   const link = evidenceLink(entry)
+  const waitingFor = waitDetail(entry)
   return (
     <li className="grid grid-cols-[44px_minmax(0,1fr)] gap-x-3 gap-y-1 border-b border-line px-3 py-2.5 last:border-b-0 sm:grid-cols-[44px_minmax(0,1fr)_auto]">
       <time dateTime={entry.timestamp} className="pt-px text-xs tabular-nums text-text-3">
@@ -151,6 +152,8 @@ function ActivityRow({ entry }: { entry: AuditEntryInfo }) {
         {entry.action_label && (entry.service || entry.operation) && (
           <p className="m-0 break-words text-xs text-text-2">{[entry.service, entry.operation].filter(Boolean).join(' · ')}</p>
         )}
+        {/* What a proposal waits for: the requests or hours it needs */}
+        {waitingFor && <p className="m-0 text-xs text-text-3">{waitingFor}</p>}
         {/* Why it wasn't carried out, at the audit log's Outcome weight: a failure stands out, a policy's refusal doesn't; red is for SLO state */}
         {showsWhy(entry) && entry.outcome_detail && (
           <p className={`m-0 text-xs ${entry.outcome === 'failed' ? 'font-medium text-text' : 'text-text-3'}`}>{entry.outcome_detail}</p>

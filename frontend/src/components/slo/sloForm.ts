@@ -15,6 +15,30 @@ export function useSloRules(): SloRules | undefined {
   return useBenchmarks().data?.slo_rules
 }
 
+/** The burn rate the critical alert fires at, 14.4×: its row of the API's alert windows. Undefined while they load. */
+export function useCriticalBurnRate(): number | undefined {
+  return useBenchmarks().data?.burn_rate_alert_windows?.find(w => w.severity === 'critical')?.burn_rate
+}
+
+/**
+ * Whether the critical alert can fire at an objective (a fraction): even a full outage, or every request slow, burns
+ * at 1 ÷ (1 − objective), so at 90% it burns at 10×, under 14.4×, however bad things get. The backend's
+ * windows.can_fire.
+ */
+export function criticalCanFire(objective: number, burnRate: number): boolean {
+  return burnRate * (1 - objective) <= 1 + 1e-9
+}
+
+/** The lowest objective the critical alert can fire at, rounded up to 0.1 points: 93.1% at 14.4×. */
+export function lowestFiringObjective(burnRate: number): number {
+  return Math.ceil((1 - 1 / burnRate) * 1000 - 1e-9) / 1000
+}
+
+/** A burn rate as the card says it: "10×", "12.5×". */
+export function burnText(rate: number): string {
+  return `${Number(rate.toFixed(1))}×`
+}
+
 export interface Parsed {
   value: number | null
   error: string
