@@ -31,7 +31,7 @@ from typing import Any
 from agenttel_server import __version__
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.api.odd_input import INVALID_INPUT_MESSAGE, holds_odd_value
-from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.models.capabilities import MCP_CALLER, ToolCallContext
 from agenttel_server.plugins import viewer_tools
 
 logger = logging.getLogger(__name__)
@@ -104,7 +104,7 @@ class McpJsonRpcHandler:
         """Return the tools this tenant can call, with MCP schemas."""
         tool_schemas = [
             t.to_mcp_schema()
-            for tools in capability_registry.tools_by_agent(tenant_id).values()
+            for tools in capability_registry.tools_by_agent(tenant_id, external=True).values()
             for t in tools
         ]
         return _jsonrpc_result(req_id, {"tools": tool_schemas})
@@ -146,7 +146,7 @@ class McpJsonRpcHandler:
 
         context = ToolCallContext(
             tenant_id=tenant_id,
-            caller_agent_id="mcp",
+            caller_agent_id=MCP_CALLER,
             person=person,
             correlation_id=str(req_id) if req_id else "",
         )
@@ -189,7 +189,7 @@ def _resolve_tool_name(tool_name: str, tenant_id: str) -> tuple[Any, str]:
         return parts[0], parts[1]
 
     # Scan all agents for this tool name
-    for agent_id, tools in capability_registry.tools_by_agent(tenant_id).items():
+    for agent_id, tools in capability_registry.tools_by_agent(tenant_id, external=True).items():
         for t in tools:
             if t.name == tool_name:
                 return agent_id, tool_name

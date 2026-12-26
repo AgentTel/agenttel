@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.approval import (
+    HELD_PARAMS,
     ApprovalCount,
     ApprovalRequest,
     ApprovalStatus,
@@ -42,6 +43,10 @@ def _order_clause(
         direction = "ASC" if sort_order.lower() == "asc" else "DESC"
         return f"ORDER BY {sort_by} {direction}"
     return f"ORDER BY {default_sort}"
+
+
+# What a request holds only to run with, which leaves it once it's decided or closed (models/approval.py)
+_HELD = sorted(HELD_PARAMS)
 
 
 class ApprovalRepository:
@@ -181,15 +186,22 @@ class ApprovalRepository:
         resolved_at: datetime,
     ) -> ApprovalRequest | None:
         """Approve or reject in one statement, only while the request is pending,
-        so two people (or two workers) can't both resolve it."""
+        so two people (or two workers) can't both resolve it. What it held only to run with (HELD_PARAMS)
+        leaves the saved request in that statement: the one returned has it still, once, for its run."""
         async with db.execute(
-            """UPDATE approvals SET status = ?, resolved_by = ?, resolved_at = ?
-               WHERE tenant_id = ? AND id = ? AND status = 'pending'
-               RETURNING *""",
-            (status.value, resolved_by, resolved_at.isoformat(), tenant_id, approval_id),
+            """UPDATE approvals AS a SET status = ?, resolved_by = ?, resolved_at = ?, params = CASE WHEN jsonb_typeof(a.params) = 'object' THEN a.params - ?::text[] ELSE a.params END
+               FROM approvals AS asked
+               WHERE a.tenant_id = ? AND a.id = ? AND a.status = 'pending'
+                 AND asked.tenant_id = a.tenant_id AND asked.id = a.id
+               RETURNING a.*, asked.params AS asked_params""",
+            (status.value, resolved_by, resolved_at.isoformat(), _HELD, tenant_id, approval_id),
         ) as cur:
             row = await cur.fetchone()
-        return None if row is None else self._row_to_approval(row)
+        if row is None:
+            return None
+        approval = self._row_to_approval(row)
+        asked = json.loads(row["asked_params"]) if isinstance(row["asked_params"], str) else row["asked_params"]
+        return approval.model_copy(update={"params": asked}) if isinstance(asked, dict) else approval
 
     async def expire_freeze_requests(
         self, db: Any, tenant_id: str, services: Sequence[str], reason: str, at: datetime,
@@ -201,12 +213,13 @@ class ApprovalRepository:
         if not services:
             return []
         async with db.execute(
-            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?,
+                 params = CASE WHEN jsonb_typeof(params) = 'object' THEN params - ?::text[] ELSE params END
                WHERE tenant_id = ? AND status = 'pending'
                  AND action_type IN ('enforce_deployment_freeze', 'enforce_deploy_freeze')
                  AND params->>'service' = ANY(?::text[]) AND params->>'budget_remaining' IS NOT NULL
                RETURNING *""",
-            (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(services)),
+            (reason, AGENT_DECIDER, at.isoformat(), _HELD, tenant_id, list(services)),
         ) as cur:
             rows = await cur.fetchall()
         await db.commit()
@@ -223,12 +236,13 @@ class ApprovalRepository:
         if not approval_ids:
             return []
         async with db.execute(
-            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?,
+                 params = CASE WHEN jsonb_typeof(params) = 'object' THEN params - ?::text[] ELSE params END
                WHERE tenant_id = ? AND status = 'pending'
                  AND action_type IN ('lift_deploy_freeze', 'override_deployment_freeze')
                  AND id = ANY(?::text[]) AND (params->>'freeze_id' IS NOT NULL OR ask_freeze_id IS NOT NULL)
                RETURNING *""",
-            (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(approval_ids)),
+            (reason, AGENT_DECIDER, at.isoformat(), _HELD, tenant_id, list(approval_ids)),
         ) as cur:
             rows = await cur.fetchall()
         await db.commit()
@@ -249,7 +263,8 @@ class ApprovalRepository:
         """
         service, operation, slo_type = slo_subject(slo.service_name, slo.operation_name, slo.slo_type.value)
         async with db.execute(
-            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?,
+                 params = CASE WHEN jsonb_typeof(params) = 'object' THEN params - ?::text[] ELSE params END
                WHERE tenant_id = ? AND status = 'pending' AND (
                  (
                    (params->>'slo_id' = ? OR params->'slos' @> ?::jsonb)
@@ -277,7 +292,7 @@ class ApprovalRepository:
                )
                RETURNING *""",
             (
-                SLO_REMOVED_REASON, slo.removed_by, at.isoformat(), tenant_id,
+                SLO_REMOVED_REASON, slo.removed_by, at.isoformat(), _HELD, tenant_id,
                 slo.id, json.dumps([{"slo_id": slo.id}]), tenant_id,
                 service, operation, slo_type,
                 service, operation, slo_type,

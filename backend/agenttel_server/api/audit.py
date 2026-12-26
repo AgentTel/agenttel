@@ -7,6 +7,9 @@
                for a service-wide SLO its operations' burn-rate alerts (unless operation_alerts=false):
                what an SLO chart's drill-down lists, so it reads no row it would leave out
     entries ─▶ audit_view: labels from platform/audit_labels.py, names from the agents' metadata
+    an answer a run kept for whoever asked (output_data.details.answer: an approved external tool call's)
+             ─▶ shown to the person who asked (input_data.asked_by) and to operators and admins; a viewer
+               else gets the row without it
 
     A cursor names the order it was made in ([order, timestamp, id]) and works only in that one.
 
@@ -27,6 +30,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.schemas import AuditListResponse, AuditSummaryResponse
 from agenttel_server.api.time_range import requested_range_7d
+from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.models import ROLE_RANK, Role, UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentStatus
@@ -107,6 +112,7 @@ async def list_audit(
         None, description="meta.next_cursor from the previous page, asked for in the same order",
     ),
     offset: int = Query(0, ge=0, le=MAX_OFFSET, description="Entries to skip; older callers only, use cursor"),
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     if cursor is not None and offset:
         raise HTTPException(status_code=422, detail="give either cursor or offset, not both")
@@ -136,7 +142,7 @@ async def list_audit(
     }
     next_cursor = _encode_cursor(order, page.next_key) if page.next_key else None
     return {
-        "data": [audit_view(e, agent_names) for e in page.entries],
+        "data": [_shown_to(audit_view(e, agent_names), user) for e in page.entries],
         "meta": {
             "total": total,
             "limit": limit,
@@ -204,6 +210,20 @@ async def audit_summary(
         "meta": meta.model_dump(by_alias=True),
         "error": None,
     }
+
+
+def _shown_to(view: dict[str, object], user: UserResponse) -> dict[str, object]:
+    """A row as ``user`` reads it: an answer kept for whoever asked (output_data.details.answer) only for the person
+    who asked, an operator or an admin."""
+    output, asked = view.get("output_data"), view.get("input_data")
+    details = output.get("details") if isinstance(output, dict) else None
+    if not isinstance(details, dict) or "answer" not in details:
+        return view
+    asked_by = asked.get("asked_by") if isinstance(asked, dict) else None
+    if ROLE_RANK[user.role] >= ROLE_RANK[Role.OPERATOR] or (asked_by and asked_by == user.username):
+        return view
+    shown_details = {key: value for key, value in details.items() if key != "answer"}
+    return {**view, "output_data": {**output, "details": shown_details}}
 
 
 def _bounds(from_: str | None, to: str | None) -> tuple[datetime | None, datetime | None]:

@@ -69,7 +69,7 @@ async def mcp_docs() -> dict[str, Any]:
     when_to_use guidance, tags, examples, and call format.
     """
     agents_doc: dict[str, Any] = {}
-    visible = capability_registry.tools_by_agent(get_tenant_id())
+    visible = capability_registry.tools_by_agent(get_tenant_id(), external=True)
 
     for agent_id, tools in visible.items():
         agent_tools = []
@@ -134,7 +134,7 @@ async def mcp_docs() -> dict[str, Any]:
 @router.get("/mcp/health")
 async def mcp_health() -> dict[str, Any]:
     """MCP server health check."""
-    visible = capability_registry.tools_by_agent(get_tenant_id())
+    visible = capability_registry.tools_by_agent(get_tenant_id(), external=True)
     return {
         "data": {
             "status": "ok",

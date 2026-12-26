@@ -6,9 +6,10 @@ DELETE /api/mcp/servers/{name}       -- Remove external server (unregisters tool
 POST   /api/mcp/servers/{name}/rediscover -- Re-discover tools (detects schema changes)
 PUT    /api/mcp/servers/{name}/policy     -- What a call to its tools does (an admin's)
 
-A call to a tool the server marks ``readOnlyHint: true`` runs at once. Any other follows the
-server's policy: require-approval until an admin sets another, and again once the name is given
-to another URL (mcp/external_agent.py server_policy).
+A call follows the server's policy: require-approval until an admin sets another, and again once
+the name is given to another URL (mcp/external_agent.py server_settings). A tool the server marks
+``readOnlyHint: true`` runs at once only where the admin also trusts its hints
+(``trust_read_only_hints``, off by default): a hint is the server's own word.
 
 A server is the signed-in tenant's: a name is unique within a tenant, and another tenant's
 server isn't there. A failed connection is a 502 that says so, without the exception's
@@ -49,7 +50,7 @@ from agenttel_server.mcp.external_agent import (
     external_agent_connector,
     failure_summary,
     save_server_policy,
-    server_policy,
+    server_settings,
     url_holds_login,
 )
 from agenttel_server.mcp.models import (
@@ -155,7 +156,7 @@ async def list_external_servers(user: UserResponse = Depends(get_current_user)) 
     """List the tenant's registered external MCP servers. Only an admin gets the URL itself."""
     servers = external_agent_connector.list_servers(get_tenant_id())
     is_admin = ROLE_RANK[user.role] >= ROLE_RANK[Role.ADMIN]
-    policies = [await server_policy(s) for s in servers]
+    chosen = [await server_settings(s) for s in servers]
     return {
         "data": [
             ExternalMcpServerResponse(
@@ -167,9 +168,10 @@ async def list_external_servers(user: UserResponse = Depends(get_current_user)) 
                 tools_discovered=s.tools_discovered,
                 last_connected_at=s.last_connected_at,
                 last_error=s.last_error,
-                policy=policy,
+                policy=setting.policy,
+                trust_read_only_hints=setting.trust_read_only_hints,
             ).model_dump()
-            for s, policy in zip(servers, policies)
+            for s, setting in zip(servers, chosen)
         ],
         "error": None,
     }
@@ -208,25 +210,34 @@ async def rediscover_tools(name: str) -> dict[str, Any]:
 
 
 class ExternalMcpServerPolicy(BaseModel):
-    """What a call to one of the server's tools that isn't marked read-only does."""
+    """What a call to one of the server's tools does. Both are set together: a PUT replaces what was set."""
 
     policy: str = Field(..., description="require-approval, auto-approve or record-only")
+    trust_read_only_hints: bool = Field(
+        False, description="Run a tool the server marks readOnlyHint: true at once, as auto-approve. Off by default: "
+        "the hint is the server's own word",
+    )
 
 
 @router.put("/{name}/policy", response_model=dict[str, Any])
 async def set_server_policy(
     name: str, body: ExternalMcpServerPolicy, user: UserResponse = Depends(require_role(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Set the policy for calls to this server's tools, kept for the URL it's at now."""
+    """Set the policy for calls to this server's tools, and whether its read-only hints are believed, kept for
+    the URL it's at now."""
     server = _own_server(name)
     if body.policy not in SERVER_POLICIES:
         raise HTTPException(status_code=422, detail=f"policy must be one of {', '.join(SERVER_POLICIES)}")
-    await save_server_policy(server, body.policy, updated_by=user.username)
+    await save_server_policy(server, body.policy, updated_by=user.username, trust_read_only_hints=body.trust_read_only_hints)
     await audit_logger.log_action(
         agent_id=f"{EXTERNAL_AGENT_PREFIX}{name}",
         action_type="update_agent_settings",
-        description=f"Set the policy for the MCP server {name} to {body.policy} by {user.username}",
-        input_data={"server": name, "policy": body.policy},
+        description=(
+            f"Set the policy for the MCP server {name} to {body.policy}"
+            f"{', trusting its read-only hints' if body.trust_read_only_hints else ''} by {user.username}"
+        ),
+        input_data={"server": name, "policy": body.policy, "trust_read_only_hints": body.trust_read_only_hints},
         person=user.username,
     )
-    return {"data": {"name": name, "policy": body.policy}, "error": None}
+    data = {"name": name, "policy": body.policy, "trust_read_only_hints": body.trust_read_only_hints}
+    return {"data": data, "error": None}

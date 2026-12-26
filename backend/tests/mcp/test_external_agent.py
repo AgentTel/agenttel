@@ -229,7 +229,7 @@ async def test_proxy_handler_calls_external() -> None:
             await connector.connect(server)
 
         # Now call the proxy tool through capability_registry
-        context = ToolCallContext(tenant_id="default", caller_agent_id="test")
+        context = ToolCallContext(tenant_id="default", caller_agent_id="mcp")
 
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient2:
             instance2 = AsyncMock()

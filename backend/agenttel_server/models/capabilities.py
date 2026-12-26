@@ -21,6 +21,8 @@ T = TypeVar("T")
 
 # An external MCP server's tools are registered under "external:<server name>".
 EXTERNAL_AGENT_PREFIX = "external:"
+# The caller of a tool a person called over POST /mcp (mcp/server.py): the one caller of an external tool.
+MCP_CALLER = "mcp"
 
 # What a caller is told when a tool's handler raises.
 TOOL_FAILED_MESSAGE = "The tool failed"

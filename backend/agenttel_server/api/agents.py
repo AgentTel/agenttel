@@ -205,7 +205,7 @@ async def list_all_capabilities() -> dict:
     from agenttel_server.platform.context import get_tenant_id
 
     result = []
-    for agent_id, tools in capability_registry.tools_by_agent(get_tenant_id()).items():
+    for agent_id, tools in capability_registry.tools_by_agent(get_tenant_id(), external=True).items():
         result.append({
             "agent_id": agent_id,
             "agent_name": agent_id.replace("-", " ").title(),

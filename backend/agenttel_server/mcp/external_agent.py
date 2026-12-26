@@ -16,20 +16,26 @@ Flow:
    action gate (platform/actions.py): a call is the action ``call_external_tool`` of the server's
    agent (``external:<name>``), and the audit log has its one row:
 
-       a tool the server marks readOnlyHint: true ──▶ runs at once, as auto-approve (the deny list
-                                                        and caps still apply)
+       a tool the server marks readOnlyHint: true, on a server an admin trusts for its hints
+                     ──▶ runs at once, as auto-approve (the deny list and caps still apply). A hint is
+                         the server's word (the MCP spec: untrusted unless the server is), so it counts
+                         only once an admin says so, and it's off until then
        any other ──▶ the server's policy, which a tenant admin sets beside it
-                     (PUT /api/mcp/servers/{name}/policy; require-approval until one does, whatever
-                     AGENT_DEFAULT_POLICY says, and again once the name points at another URL)
+                     (PUT /api/mcp/servers/{name}/policy, with trust_read_only_hints; require-approval
+                     until one does, whatever AGENT_DEFAULT_POLICY says, and again, hints untrusted,
+                     once the name points at another URL)
                        require-approval ──▶ a request; approved, it runs then, if the server of that
                                             name is still at that URL and still has the tool, and its
-                                            answer (redacted, capped) is kept on the row of that run
+                                            answer (redacted, capped) is kept on the row of that run,
+                                            for the person who asked, operators and admins to read
+                                            (api/audit.py)
                        auto-approve ──▶ runs now; its answer goes back to the caller, never into the row
                        record-only ──▶ only recorded
 
    What's kept of the arguments, on the row and the request, is redacted and capped
    (platform/redaction.py); a request also holds them sealed (platform/secret_box.py), to run with
-   once approved. The gate and its row have time of their own outside the tool's limit, so a call
+   once approved, on no row, and gone from it once it's decided or closed (models/approval.py
+   HELD_PARAMS). Arguments too large to hold for a person fail, with their one row. The gate and its row have time of their own outside the tool's limit, so a call
    that reached the server always gets its row
 
 What it speaks: MCP's Streamable HTTP as a client does for a request and its answer, in JSON or
@@ -100,8 +106,10 @@ from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.config import settings
 from agenttel_server.mcp.models import ExternalMcpServer, ExternalMcpServerStatus, McpToolSchema
 from agenttel_server.models.agent import AgentConfig, AgentPolicy
+from agenttel_server.models.approval import SEALED_PARAM
 from agenttel_server.models.capabilities import (
     EXTERNAL_AGENT_PREFIX,
+    MCP_CALLER,
     AgentTool,
     ToolCallContext,
     ToolFailedError,
@@ -140,6 +148,8 @@ SERVER_MOVED = "That MCP server's name points at another address now, so the cal
 TOOL_GONE = "That MCP server doesn't offer this tool now, so the call wasn't made"
 ARGUMENTS_UNREADABLE = "This call's arguments can't be read back, so it wasn't made"
 ARGUMENTS_TOO_LARGE = "These arguments are too large to hold for a person's approval"
+# What anything but a person over POST /mcp is told: no agent or chat calls an external tool
+NOT_FOR_AGENTS = "An external server's tools are only for a person calling them over /mcp"
 # The policies a tenant admin can give a server (PUT /api/mcp/servers/{name}/policy)
 SERVER_POLICIES = (AgentPolicy.REQUIRE_APPROVAL.value, AgentPolicy.AUTO_APPROVE.value, AgentPolicy.RECORD_ONLY.value)
 # What's kept of a call's arguments on its row and request, and of an approved call's answer on its row
@@ -207,22 +217,38 @@ def server_ref(server: ExternalMcpServer) -> str:
     return hashlib.sha256(server.url.encode("utf-8")).hexdigest()[:32]
 
 
-async def server_policy(server: ExternalMcpServer) -> str:
-    """The policy for this server's calls, as a tenant admin set it for the URL it's at now; require-approval
-    when nobody has, or the name has been given to another URL since."""
+class ServerPolicy(NamedTuple):
+    """What an admin set for a server's calls: its policy, and whether its read-only hints are believed."""
+
+    policy: str = AgentPolicy.REQUIRE_APPROVAL.value
+    trust_read_only_hints: bool = False
+
+
+async def server_settings(server: ExternalMcpServer) -> ServerPolicy:
+    """What a tenant admin set for this server's calls, at the URL it's at now; require-approval, its hints not
+    believed, when nobody has, or the name has been given to another URL since."""
     from agenttel_server.data.storage import storage
 
     saved = (await storage.list_agent_settings(server.tenant_id)).get(_agent_id(server.name))
     if saved is None or saved.params.get("server_ref") != server_ref(server) or saved.policy not in SERVER_POLICIES:
-        return AgentPolicy.REQUIRE_APPROVAL.value
-    return saved.policy
+        return ServerPolicy()
+    return ServerPolicy(saved.policy, saved.params.get("trust_read_only_hints") is True)
 
 
-async def save_server_policy(server: ExternalMcpServer, policy: str, updated_by: str | None) -> None:
-    """Keep ``policy`` for this server's calls, at the URL it's at now (server_policy)."""
+async def server_policy(server: ExternalMcpServer) -> str:
+    """The policy for this server's calls (server_settings)."""
+    return (await server_settings(server)).policy
+
+
+async def save_server_policy(
+    server: ExternalMcpServer, policy: str, updated_by: str | None, *, trust_read_only_hints: bool = False,
+) -> None:
+    """Keep what an admin set for this server's calls, at the URL it's at now (server_settings)."""
     from agenttel_server.data.storage import storage
 
-    config = AgentConfig(policy=policy, params={"server_ref": server_ref(server)})
+    config = AgentConfig(
+        policy=policy, params={"server_ref": server_ref(server), "trust_read_only_hints": trust_read_only_hints},
+    )
     await storage.save_agent_settings(server.tenant_id, _agent_id(server.name), config, updated_by)
 
 
@@ -718,13 +744,32 @@ def _unseal(sealed: object) -> dict[str, Any] | None:
     return args if isinstance(args, dict) else None
 
 
+async def _too_large_row(server: ExternalMcpServer, tool_name: str, params: dict[str, Any], context: ToolCallContext) -> None:
+    """The one row of a call whose arguments are too large to hold for a person: nothing ran and nobody was asked."""
+    from agenttel_server.platform.audit import audit_logger
+
+    await audit_logger.log_action(
+        agent_id=_agent_id(server.name),
+        action_type=CALL_EXTERNAL_TOOL,
+        description=_called(server.name, tool_name).replace("Called", "Call", 1),
+        input_data=params,
+        status="failed",
+        person=context.person or None,
+        outcome_detail=ARGUMENTS_TOO_LARGE,
+    )
+
+
 async def _gated_call(
     server: ExternalMcpServer, tool_name: str, args: dict[str, Any], context: ToolCallContext, *, read_only: bool = False,
 ) -> Any:
-    """A call through the action gate (platform/actions.py), as the module says: a read-only tool's as auto-approve,
-    any other's under the server's policy. The audit log has its one row, the person's who called it."""
+    """A call through the action gate (platform/actions.py), as the module says: a read-only tool's as auto-approve
+    on a server whose hints an admin trusts, any other's under the server's policy. Only a person over POST /mcp
+    calls one (agents/capabilities.py). The audit log has its one row, the person's who called it."""
+    if context.caller_agent_id != MCP_CALLER:
+        raise ToolFailedError(NOT_FOR_AGENTS)  # the registry refuses it first; this holds if anything else asks
     answers: list[Any] = []
-    policy = AgentPolicy.AUTO_APPROVE.value if read_only else await server_policy(server)
+    chosen = await server_settings(server)
+    policy = AgentPolicy.AUTO_APPROVE.value if read_only and chosen.trust_read_only_hints else chosen.policy
 
     async def call_now(_params: dict, _context: ToolCallContext, _service: str) -> dict:
         try:
@@ -736,12 +781,14 @@ async def _gated_call(
     params: dict[str, Any] = {
         "server": server.name, "tool": tool_name, "server_ref": server_ref(server),
         "arguments": stored(args, MAX_STORED_ARGUMENT_BYTES),
+        "asked_by": context.person,  # who may read the answer an approved run keeps (api/audit.py)
     }
     if policy == AgentPolicy.REQUIRE_APPROVAL.value:
         sealed = _seal(args)
         if sealed is None:
+            await _too_large_row(server, tool_name, params, context)
             raise ToolFailedError(ARGUMENTS_TOO_LARGE)
-        params["sealed_arguments"] = sealed
+        params[SEALED_PARAM] = sealed
     outcome = await execute_or_propose(
         CALL_EXTERNAL_TOOL, _agent_id(server.name), params,
         _called(server.name, tool_name).replace("Called", "Call", 1), "medium", context, handler=call_now, policy=policy,
@@ -764,7 +811,7 @@ async def _run_approved_call(params: dict, context: ToolCallContext, _service: s
         return {"success": False, "message": SERVER_MOVED}
     if tool_name not in {t.name for t in capability_registry.get_tools(_agent_id(name), tenant_id=context.tenant_id)}:
         return {"success": False, "message": TOOL_GONE}
-    arguments = _unseal(params.get("sealed_arguments"))
+    arguments = _unseal(params.get(SEALED_PARAM))
     if arguments is None:
         return {"success": False, "message": ARGUMENTS_UNREADABLE}
     try:

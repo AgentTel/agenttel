@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from ulid import ULID
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.approval import without_held
 from agenttel_server.models.audit import RECORDED_ONLY_OUTCOME, AuditEntry, AuditPage, AuditQuery
 from agenttel_server.platform.audit_facts import audit_facts
 
@@ -67,7 +68,9 @@ class AuditLogger:
     ) -> AuditEntry:
         """The entry ``log_action`` records, not saved: for a change that saves its
         entry in the same transaction as itself (an SLO proposal's accept)."""
-        input_data = input_data or {}
+        # What a request holds only to run with (an external tool's sealed arguments) is on no row: every row of
+        # its ask, its decision and its run is written from its params, and here is where they all pass.
+        input_data = without_held(input_data or {})
         output_data = output_data or {}
         facts = audit_facts(
             agent_id=agent_id,

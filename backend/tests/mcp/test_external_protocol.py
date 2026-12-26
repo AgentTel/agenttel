@@ -206,7 +206,7 @@ def _server(tenant: str, url: str = URL, **fields) -> ExternalMcpServer:
 
 async def _call(tenant: str, tool: str = "lookup"):
     return await capability_registry.call_tool(
-        "external:s", tool, {}, ToolCallContext(tenant_id=tenant, caller_agent_id="test"),
+        "external:s", tool, {}, ToolCallContext(tenant_id=tenant, caller_agent_id="mcp"),
     )
 
 

@@ -12,7 +12,9 @@ def external_calls_run(monkeypatch, request):
     if request.node.module.__name__.endswith("test_external_gate"):
         return
 
-    async def auto_approve(server):
-        return "auto-approve"
+    from agenttel_server.mcp.external_agent import ServerPolicy
 
-    monkeypatch.setattr("agenttel_server.mcp.external_agent.server_policy", auto_approve)
+    async def auto_approve(server):
+        return ServerPolicy("auto-approve")
+
+    monkeypatch.setattr("agenttel_server.mcp.external_agent.server_settings", auto_approve)

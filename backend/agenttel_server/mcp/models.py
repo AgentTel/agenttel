@@ -109,5 +109,9 @@ class ExternalMcpServerResponse(BaseModel):
     last_error: str | None
     policy: str = Field(
         default="require-approval",
-        description="What a call to a tool that isn't marked read-only does: require-approval, auto-approve or record-only",
+        description="What a call to its tools does: require-approval, auto-approve or record-only",
+    )
+    trust_read_only_hints: bool = Field(
+        default=False,
+        description="Whether a tool it marks readOnlyHint: true runs at once, as auto-approve; off until an admin turns it on",
     )
