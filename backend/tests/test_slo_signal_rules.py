@@ -243,7 +243,7 @@ async def test_one_slo_alerting_keeps_the_single_alert_shape(memory_telemetry_st
     alerts = _alerts(await heuristic_slo_agent.run_cycle())
     assert len(alerts) == 1
     assert alerts[0].params["slo_id"] == slo.id
-    assert alerts[0].description.startswith(f"{OPERATION} availability is burning at ")  # named as the screens name it
+    assert alerts[0].description.startswith(f"{OPERATION} availability (99.9%) is burning at ")  # named as the screens name it
 
 
 async def test_active_alerts_lose_an_alert_when_its_row_stops_firing(memory_telemetry_store, heuristic_slo_agent):
