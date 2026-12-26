@@ -26,7 +26,8 @@ address, so while it's throttled a key that worked here before keeps working
 from its expired entry instead of getting 429. Unknown keys have their own
 LRU, so a flood can't evict the real keys' entries.
 
-A revoked key stops working within 60 s (at once in the process that revoked it).
+A revoked key stops working within 60 s (at once in the process that revoked it). A key whose tenant is
+suspended gets 403; when whether it is can't be read, and no earlier answer is cached, 503 + Retry-After.
 
 After the lookup (platform/ingest_keys.py, platform/ingest_rejections.py):
 
@@ -293,7 +294,16 @@ async def verify_ingest_api_key(
         raise HTTPException(status_code=429, detail="Key rate limit exceeded", headers={"Retry-After": retry_after})
 
     tenant_id = row.get("tenant_id", "default")
-    if await tenant_status.is_suspended(tenant_id):
+    try:
+        suspended = await tenant_status.is_suspended(tenant_id)
+    except Exception as exc:  # the store's failure, not the sender's: exporters retry a 503, not a 500
+        logger.exception("Failed to read whether tenant %s is suspended", tenant_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Ingest key lookup unavailable; try again shortly",
+            headers={"Retry-After": STORE_RETRY_AFTER_SEC},
+        ) from exc
+    if suspended:
         raise HTTPException(status_code=403, detail="This key's tenant is suspended")
     set_tenant_id(tenant_id)
     await note_key_used(row["id"])

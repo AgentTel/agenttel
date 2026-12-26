@@ -21,6 +21,7 @@ from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.main import app
+from agenttel_server.middleware.ingest_auth import STORE_RETRY_AFTER_SEC
 from agenttel_server.platform import tenant_status
 from agenttel_server.platform.context import PLATFORM_TENANT, clear_tenant_id, set_tenant_id
 from agenttel_server.platform.ingest_keys import new_ingest_key
@@ -131,6 +132,20 @@ async def test_a_suspended_tenants_ingest_keys_are_refused(auth_on, api):
     assert await _send_span(api, key) == 403
     await _suspend(api, tenant, admin, "resume")
     assert await _send_span(api, key) == 200
+
+
+async def test_ingest_asks_again_later_when_it_cant_read_whether_the_tenant_is_suspended(auth_on, api, monkeypatch):
+    """A failed read is the store's, not the sender's: 503 with Retry-After, which exporters retry, not a 500."""
+    key = await _ingest_key(await _tenant())
+
+    async def unreadable(_tenant_id: str):
+        raise ConnectionError("the database went away")
+
+    monkeypatch.setattr(storage, "get_tenant", unreadable)
+    clear_tenant_id()
+    resp = await api.post("/v1/traces", json={"resourceSpans": []}, headers={"X-AgentTel-API-Key": key})
+    assert resp.status_code == 503
+    assert resp.headers["Retry-After"] == STORE_RETRY_AFTER_SEC
 
 
 async def test_a_suspended_tenants_open_sockets_lose_their_login(auth_on, api):
