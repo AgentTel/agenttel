@@ -1992,6 +1992,8 @@ export interface IngestionKey {
   /** Set when revoked; in the future while a rotated key is in its grace period. */
   revoked_at: string | null
   is_active: boolean
+  /** Made by the server for the demo's traffic generator, not by a person. */
+  for_demo?: boolean
   rate_limit_rpm: number
   key_prefix?: string
   /** When ingest last accepted the key (to the minute); null if never. */
