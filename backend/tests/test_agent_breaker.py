@@ -1,8 +1,9 @@
 """The cycle breaker (agents/breaker.py), on a fake clock.
 
 After the threshold of failed cycles in a row an agent pauses for that tenant, for 1, 5, 15 and then
-60 minutes; a person is told once per episode; the agent page reads error; one cycle that works
-closes it. Before, the agent went to ERROR and the scheduler restarted it on the next 1 s tick, with
+60 minutes; a person is told once per episode (sent again on each pause until the bell or a channel
+takes it); the agent page reads error, in the API's process too; one whole cycle that works, learn()
+included, closes it; a tenant no tick sees for long is forgotten. Before, the agent went to ERROR and the scheduler restarted it on the next 1 s tick, with
 the count reset, so a broken agent retried forever and nobody was told.
 """
 
@@ -14,7 +15,13 @@ import pytest
 
 from agenttel_server.agents import breaker as breaker_module
 from agenttel_server.agents.base import BaseAgent
-from agenttel_server.agents.breaker import DEFAULT_BACKOFF, CycleBreaker, parse_backoff
+from agenttel_server.agents.breaker import (
+    DEFAULT_BACKOFF,
+    CycleBreaker,
+    CycleHealth,
+    PausedNotice,
+    parse_backoff,
+)
 from agenttel_server.models.agent import AgentAction, AgentStatus
 from agenttel_server.platform import prometheus
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
@@ -67,20 +74,46 @@ def test_the_waits_grow_and_the_last_repeats():
     assert minutes == [1, 5, 15, 60, 60, 60]
 
 
-def test_a_person_is_told_once_per_episode():
+async def _taken_notice() -> PausedNotice:
+    notice = PausedNotice(subject="s", body="b", link="/agents/a")
+    assert await notice.taken("in_app")
+    return notice
+
+
+async def test_a_person_is_told_once_per_episode():
     clock = FakeClock()
     breaker = CycleBreaker("a", threshold=2, clock=clock)
     breaker.failed("t")
     first = breaker.failed("t")
+    assert first is not None and first.first and first.tell
+    breaker.health("t").notice = await _taken_notice()
     clock.advance(timedelta(hours=2))
     again = breaker.failed("t")
-    assert first is not None and first.first
-    assert again is not None and not again.first
+    assert again is not None and not again.first and not again.tell
     assert breaker.succeeded("t") is True  # recovered
+    assert breaker.health("t").notice is None
     breaker.failed("t")
     next_episode = breaker.failed("t")
-    assert next_episode is not None and next_episode.first
+    assert next_episode is not None and next_episode.first and next_episode.tell
     assert next_episode.paused_until - clock.now == timedelta(minutes=1)  # the waits start again
+
+
+def test_a_notice_nobody_took_is_due_again_on_the_next_pause():
+    clock = FakeClock()
+    breaker = CycleBreaker("a", threshold=1, clock=clock)
+    assert breaker.failed("t").tell
+    breaker.health("t").notice = PausedNotice(subject="s", body="b", link="/agents/a")  # sent, taken by nobody
+    clock.advance(timedelta(minutes=1))
+    assert breaker.failed("t").tell
+
+
+async def test_a_channel_that_missed_it_is_owed_it_again():
+    notice = await _taken_notice()
+    assert await notice.taken("slack-1")
+    await notice.not_sent("slack-1")
+    assert notice.owed("slack-1") is not None and notice.owed("in_app") is None
+    await notice.not_sent("in_app")
+    assert not notice.reached_anyone
 
 
 def test_a_cycle_that_works_closes_it():
@@ -100,6 +133,42 @@ def test_each_tenant_has_its_own():
     breaker.failed("broken")
     assert breaker.is_paused("broken")
     assert not breaker.is_paused("fine") and not breaker.is_tripped("fine")
+
+
+def test_its_numbers_have_a_series_from_the_start():
+    CycleBreaker("fresh-agent", clock=FakeClock())
+    assert _gauge(prometheus.AGENT_LAST_SUCCESS, "fresh-agent") == 0  # never succeeded yet
+    assert _gauge(prometheus.AGENT_CONSECUTIVE_FAILURES, "fresh-agent") == 0
+    assert _gauge(prometheus.AGENT_TENANTS_PAUSED, "fresh-agent") == 0
+
+
+def test_a_tenant_no_tick_sees_is_forgotten_and_its_numbers_go():
+    clock = FakeClock()
+    breaker = CycleBreaker("stale-agent", threshold=1, clock=clock)
+    cycle = timedelta(seconds=30)
+    breaker.tick("gone", cycle)
+    breaker.failed("gone")
+    breaker.tick("here", cycle)
+    assert _gauge(prometheus.AGENT_TENANTS_PAUSED, "stale-agent") == 1
+    assert _gauge(prometheus.AGENT_CONSECUTIVE_FAILURES, "stale-agent") == 1
+    clock.advance(breaker.longest_wait + cycle)  # just within: still kept
+    breaker.tick("here", cycle)
+    assert breaker.is_tripped("gone")
+    clock.advance(timedelta(seconds=1))
+    breaker.tick("here", cycle)
+    assert not breaker.is_tripped("gone") and "gone" not in breaker._by_tenant
+    assert _gauge(prometheus.AGENT_TENANTS_PAUSED, "stale-agent") == 0
+    assert _gauge(prometheus.AGENT_CONSECUTIVE_FAILURES, "stale-agent") == 0
+
+
+def test_a_tick_while_paused_keeps_the_tenant():
+    clock = FakeClock()
+    breaker = CycleBreaker("a", threshold=1, clock=clock)
+    breaker.failed("t")
+    for _ in range(200):
+        clock.advance(timedelta(minutes=1))
+        breaker.tick("t", timedelta(seconds=30))
+    assert breaker.is_tripped("t")
 
 
 def test_its_numbers_reach_prometheus_per_agent():
@@ -163,8 +232,9 @@ def told(monkeypatch):
     """What a person was told, by kind."""
     sent: list[tuple[str, str]] = []
 
-    async def paused(name, agent_id, trip):
+    async def paused(name, agent_id, trip, health):
         sent.append(("paused", agent_id))
+        health.notice = await _taken_notice()  # the bell took it
 
     async def recovered(name, agent_id):
         sent.append(("recovered", agent_id))
@@ -236,6 +306,117 @@ async def test_one_tenant_paused_leaves_the_others_running(told):
     assert agent.info.status == AgentStatus.ERROR
 
 
+class _FailsToLearn(_Breaking):
+    async def learn(self, executed: list[AgentAction]) -> None:
+        raise RuntimeError("memory down")
+
+
+async def test_a_cycle_that_fails_in_learn_is_a_failed_cycle(told):
+    clock = FakeClock()
+    agent = _FailsToLearn()
+    agent._breaker = CycleBreaker(agent.id, threshold=2, clock=clock)
+    agent.broken = False
+    agent.observe = _observes_something  # type: ignore[method-assign]
+    await agent.run_cycle()
+    assert agent.consecutive_failures == 1
+    assert agent.last_run is None  # never a cycle that worked
+    await agent.run_cycle()
+    assert agent.info.status == AgentStatus.ERROR
+    assert told == [("paused", agent.id)]
+
+
+async def _observes_something() -> dict[str, object]:
+    return {"requests": 1}
+
+
+async def test_a_notice_nobody_took_is_sent_again_on_the_next_pause_only(monkeypatch):
+    """Every channel failing leaves it owed: the next pause sends it again, once; the ticks between send nothing."""
+    sends: list[str] = []
+
+    async def send_alert(alert, *, recipient, event_type, every_channel=False):
+        sends.append(alert.owed("in_app").body)
+        if len(sends) == 1:
+            assert await alert.taken("in_app")
+            await alert.not_sent("in_app")  # the bell couldn't be written
+            return
+        assert await alert.taken("in_app")
+
+    monkeypatch.setattr("agenttel_server.platform.notifications.notification_service.send_alert", send_alert)
+    clock = FakeClock()
+    agent = _agent(clock, threshold=1)
+    await agent.run_cycle()
+    assert len(sends) == 1
+    for _ in range(5):
+        await agent.run_cycle()  # paused: nothing runs, nothing is sent
+    assert len(sends) == 1
+    clock.advance(timedelta(minutes=1))
+    await agent.run_cycle()  # its one cycle fails: the next pause, and the notice again, worded for it
+    assert len(sends) == 2 and "12:06 UTC" in sends[1]
+    clock.advance(timedelta(minutes=5))
+    await agent.run_cycle()
+    assert len(sends) == 2  # taken now: not again
+
+
+class _FakeRedis:
+    configured = True
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+        self.ttl: dict[str, int | None] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.data[key], self.ttl[key] = value, ex
+        return True
+
+    async def delete(self, key: str) -> bool:
+        self.data.pop(key, None)
+        return True
+
+
+async def test_the_api_process_reads_error_from_the_one_running_cycles(told, monkeypatch):
+    """Under split roles the worker runs cycles and the API serves the page: the worker writes the tenant's
+    breaker to Redis, the API reads it before it answers (registry.read_shared_breakers)."""
+    from agenttel_server.agents.registry import AgentRegistry
+
+    redis = _FakeRedis()
+    monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", redis)
+    clock = FakeClock()
+    worker = _agent(clock, threshold=1)
+    api = _agent(clock, threshold=1)  # the same agent in another process: runs nothing
+    registry = AgentRegistry()
+    registry._agents[api.id] = api
+
+    await worker.run_cycle()
+    key = f"agenttel:agent-breaker:{worker.id}:{get_tenant_id()}"
+    assert key in redis.data
+    assert redis.ttl[key] == int((worker.breaker.longest_wait + timedelta(seconds=30) + timedelta(minutes=1)).total_seconds())
+    assert api.info.status == AgentStatus.RUNNING  # not read yet
+    await registry.read_shared_breakers()
+    assert api.info.status == AgentStatus.ERROR
+
+    worker.broken = False
+    clock.advance(timedelta(minutes=1))
+    await worker.run_cycle()
+    assert key not in redis.data
+    await registry.read_shared_breakers()
+    assert api.info.status == AgentStatus.RUNNING
+
+
+async def test_a_redis_that_fails_keeps_the_last_read(told, monkeypatch):
+    class _Down(_FakeRedis):
+        async def get(self, key: str) -> str | None:
+            raise ConnectionError("redis down")
+
+    monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", _Down())
+    agent = _agent(FakeClock(), threshold=1)
+    agent.breaker._shared_tripped[get_tenant_id()] = True
+    await agent.breaker.refresh_shared(get_tenant_id())  # doesn't raise
+    assert agent.info.status == AgentStatus.ERROR
+
+
 async def test_a_reactive_cycle_waits_too(told):
     clock = FakeClock()
     agent = _agent(clock, threshold=1)
@@ -256,9 +437,10 @@ async def test_the_notice_goes_to_the_bell_and_every_channel(monkeypatch):
         assert alert.owed("in_app") is None  # once
 
     monkeypatch.setattr("agenttel_server.platform.notifications.notification_service.send_alert", send_alert)
-    trip = breaker_module.Trip(paused_until=START + timedelta(minutes=1), failures=5, first=True)
-    await breaker_module.tell_paused("SLO Agent", "slo-agent", trip)
-    assert len(calls) == 1
+    trip = breaker_module.Trip(paused_until=START + timedelta(minutes=1), failures=5, first=True, tell=True)
+    health = CycleHealth()
+    await breaker_module.tell_paused("SLO Agent", "slo-agent", trip, health)
+    assert len(calls) == 1 and health.told
     body = calls[0].pop("body")
     assert calls[0] == {
         "subject": "SLO Agent has stopped after 5 failed cycles", "severity": "high", "event_type": "agent_error",
@@ -272,5 +454,7 @@ async def test_a_notice_that_cant_be_sent_leaves_the_pause(monkeypatch):
         raise RuntimeError("channels unreadable")
 
     monkeypatch.setattr("agenttel_server.platform.notifications.notification_service.send_alert", down)
-    trip = breaker_module.Trip(paused_until=START, failures=5, first=True)
-    await breaker_module.tell_paused("SLO Agent", "slo-agent", trip)  # doesn't raise
+    trip = breaker_module.Trip(paused_until=START, failures=5, first=True, tell=True)
+    health = CycleHealth()
+    await breaker_module.tell_paused("SLO Agent", "slo-agent", trip, health)  # doesn't raise
+    assert not health.told  # so the next pause sends it again

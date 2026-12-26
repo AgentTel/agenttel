@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from agenttel_server.agents.base import BaseAgent
@@ -86,6 +87,15 @@ class AgentRegistry:
             config = saved.get(agent.id)
             if config is not None:
                 agent.config = config
+
+    async def read_shared_breakers(self) -> None:
+        """Each agent's cycle breaker for the current tenant, as the process running its cycles last wrote it
+        (agents/breaker.py): an api process runs none itself, so without this its agents never read error."""
+        from agenttel_server.platform.context import get_tenant_id
+
+        tenant_id = get_tenant_id()
+        breakers = [agent.breaker for agent in self._agents.values() if hasattr(agent, "breaker")]
+        await asyncio.gather(*(breaker.refresh_shared(tenant_id) for breaker in breakers))
 
     def unregister(self, agent_id: str) -> bool:
         """Remove an agent from the registry."""

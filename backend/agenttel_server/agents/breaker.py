@@ -10,23 +10,34 @@
 Each (agent, tenant) has its own: one tenant's broken data doesn't stop another's agent. While it's
 open the agent shows as ``error`` on that tenant's agent page (BaseAgent.info), and the scheduler's
 next tick runs nothing for it. The person is told once per episode, on the bell and every channel
-that's on, as a high alert is; the agent working again is said on the bell. What it holds lives in
-this process: a restart starts it closed.
+that's on, as a high alert is: the notice counts as sent once the bell or a channel has taken it, and
+until one has, each pause after sends it again. The agent working again is said on the bell.
 
-Per agent, across tenants, Prometheus has the last cycle that worked, the most failures in a row and
-how many tenants it's paused for (platform/prometheus.py). No tenant labels.
+What it holds lives in the process that runs cycles: a restart starts it closed. With Redis, that
+process also writes each paused tenant's state there (``agenttel:agent-breaker:<agent>:<tenant>``,
+expiring after the longest wait and a cycle), and the API reads it (``refresh_shared``), so the agent
+page reads error under split roles too. A tenant no tick has seen for the longest wait and a cycle is
+forgotten.
+
+Per agent, across tenants, Prometheus has the last cycle that worked (0 until one has), the most
+failures in a row and how many tenants it's paused for (platform/prometheus.py), refreshed on every
+tick. No tenant labels.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.platform import prometheus
 
 logger = logging.getLogger(__name__)
+
+# Agents whose last-success number has been set from a cycle that worked, in this process
+_last_success_set: set[str] = set()
 
 DEFAULT_BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=60))
 
@@ -58,22 +69,30 @@ class CycleHealth:
     last_failure_at: datetime | None = None
     paused_until: datetime | None = None
     pauses: int = 0  # pauses in a row: the next one waits backoff[pauses]
-    told: bool = False  # a person was told about this episode
+    notice: PausedNotice | None = None  # this episode's notice to a person, once there is one
+    last_seen_at: datetime | None = None  # the last tick for this tenant
+    cycle: timedelta = field(default_factory=timedelta)  # the tenant's time between cycles
 
     @property
     def tripped(self) -> bool:
         """Failed enough in a row to pause: paused, or due its one cycle to try again."""
         return self.pauses > 0
 
+    @property
+    def told(self) -> bool:
+        """The bell or a channel has taken this episode's notice."""
+        return self.notice is not None and self.notice.reached_anyone
+
 
 @dataclass(frozen=True)
 class Trip:
-    """A failure that paused the agent for a tenant: until when, after how many failures, and whether
-    this is the first pause of the episode (the one a person is told about)."""
+    """A failure that paused the agent for a tenant: until when, after how many failures, whether this is
+    the episode's first pause, and whether a person is still to be told (nobody has taken the notice yet)."""
 
     paused_until: datetime
     failures: int
     first: bool
+    tell: bool
 
 
 class CycleBreaker:
@@ -92,9 +111,32 @@ class CycleBreaker:
         self.backoff = tuple(backoff) or DEFAULT_BACKOFF
         self.clock = clock
         self._by_tenant: dict[str, CycleHealth] = {}
+        # Tenants another process (the one running cycles) says are tripped (refresh_shared)
+        self._shared_tripped: dict[str, bool] = {}
+        self._export()  # each number has a series from the start: 0 until a cycle works or fails
 
     def health(self, tenant_id: str) -> CycleHealth:
         return self._by_tenant.setdefault(tenant_id, CycleHealth())
+
+    @property
+    def longest_wait(self) -> timedelta:
+        return max(self.backoff)
+
+    def tick(self, tenant_id: str, cycle: timedelta | None = None) -> bool:
+        """A tick for this tenant (``cycle``: its time between cycles): it's seen, the tenants no tick has seen
+        for the longest wait and a cycle are forgotten, and the numbers are refreshed. True when it's paused."""
+        now = self.clock()
+        health = self.health(tenant_id)
+        health.last_seen_at = now
+        if cycle is not None:
+            health.cycle = cycle
+        for gone in [
+            tid for tid, h in self._by_tenant.items()
+            if h.last_seen_at is not None and now - h.last_seen_at > self.longest_wait + h.cycle
+        ]:
+            del self._by_tenant[gone]
+        self._export()
+        return self.is_paused(tenant_id)
 
     def is_paused(self, tenant_id: str) -> bool:
         """Whether the agent waits, for this tenant, before trying again."""
@@ -102,8 +144,43 @@ class CycleBreaker:
         return health is not None and health.paused_until is not None and self.clock() < health.paused_until
 
     def is_tripped(self, tenant_id: str) -> bool:
+        """Tripped for this tenant, here or, as last read, in the process that runs its cycles."""
         health = self._by_tenant.get(tenant_id)
-        return health is not None and health.tripped
+        return (health is not None and health.tripped) or self._shared_tripped.get(tenant_id, False)
+
+    def _shared_key(self, tenant_id: str) -> str:
+        return f"agenttel:agent-breaker:{self.agent_id}:{tenant_id}"
+
+    async def share(self, tenant_id: str) -> None:
+        """Write this tenant's state where the API reads it: tripped, until when; or nothing once closed."""
+        from agenttel_server.platform.redis_client import redis_client
+
+        if not redis_client.configured:
+            return
+        health = self._by_tenant.get(tenant_id)
+        try:
+            if health is not None and health.tripped and health.paused_until is not None:
+                ttl = self.longest_wait + health.cycle + timedelta(minutes=1)
+                await redis_client.set(
+                    self._shared_key(tenant_id),
+                    json.dumps({"paused_until": health.paused_until.isoformat(), "failures": health.consecutive_failures}),
+                    ex=int(ttl.total_seconds()),
+                )
+            else:
+                await redis_client.delete(self._shared_key(tenant_id))
+        except Exception:
+            logger.warning("Couldn't share agent %s's breaker for tenant %s", self.agent_id, tenant_id, exc_info=True)
+
+    async def refresh_shared(self, tenant_id: str) -> None:
+        """Read what the process running this tenant's cycles wrote (share). A failed read keeps the last one."""
+        from agenttel_server.platform.redis_client import redis_client
+
+        if not redis_client.configured:
+            return
+        try:
+            self._shared_tripped[tenant_id] = await redis_client.get(self._shared_key(tenant_id)) is not None
+        except Exception:
+            logger.warning("Couldn't read agent %s's breaker for tenant %s", self.agent_id, tenant_id, exc_info=True)
 
     def succeeded(self, tenant_id: str) -> bool:
         """A cycle worked: closed. True when it had tripped, so it has just recovered."""
@@ -112,7 +189,7 @@ class CycleBreaker:
         health.consecutive_failures = 0
         health.paused_until = None
         health.pauses = 0
-        health.told = False
+        health.notice = None
         health.last_success_at = self.clock()
         if recovered:
             logger.info("Agent %s works again for tenant %s", self.agent_id, tenant_id)
@@ -131,9 +208,10 @@ class CycleBreaker:
             wait = self.backoff[min(health.pauses, len(self.backoff) - 1)]
             health.paused_until = now + wait
             health.pauses += 1
-            first = not health.told
-            health.told = True
-            trip = Trip(paused_until=health.paused_until, failures=health.consecutive_failures, first=first)
+            trip = Trip(
+                paused_until=health.paused_until, failures=health.consecutive_failures,
+                first=health.pauses == 1, tell=not health.told,
+            )
             logger.error(
                 "Agent %s: %d cycles in a row failed for tenant %s; paused for %s",
                 self.agent_id, health.consecutive_failures, tenant_id, wait,
@@ -145,33 +223,42 @@ class CycleBreaker:
         """The agent's numbers across tenants, for Prometheus."""
         healths = list(self._by_tenant.values())
         successes = [h.last_success_at for h in healths if h.last_success_at is not None]
-        if successes:
-            prometheus.AGENT_LAST_SUCCESS.labels(self.agent_id).set(max(successes).timestamp())
+        # Kept once set: a tenant forgotten doesn't take back that a cycle worked
+        if successes or self.agent_id not in _last_success_set:
+            prometheus.AGENT_LAST_SUCCESS.labels(self.agent_id).set(max(successes).timestamp() if successes else 0)
+            if successes:
+                _last_success_set.add(self.agent_id)
         prometheus.AGENT_CONSECUTIVE_FAILURES.labels(self.agent_id).set(
             max((h.consecutive_failures for h in healths), default=0),
         )
         prometheus.AGENT_TENANTS_PAUSED.labels(self.agent_id).set(sum(1 for h in healths if h.tripped))
 
 
-async def tell_paused(agent_name: str, agent_id: str, trip: Trip) -> None:
-    """The one notice of an episode, in the current tenant: the bell and every channel that's on. One that
+async def tell_paused(agent_name: str, agent_id: str, trip: Trip, health: CycleHealth) -> None:
+    """The episode's notice, in the current tenant: the bell and every channel that's on. Sent again on a later
+    pause, worded for it, to whoever hasn't taken it, until the bell or a channel has (CycleHealth.told). One that
     can't be sent is logged; the pause stands."""
     from agenttel_server.platform.notifications import notification_service
 
     at = trip.paused_until.strftime("%H:%M UTC")
-    alert = _OnceAlert(
-        subject=f"{agent_name} has stopped after {trip.failures} failed cycles",
-        body=(
-            f"{agent_name}'s last {trip.failures} cycles failed, so it is paused and will try again at {at}, "
-            "then less often until a cycle works. Nothing it would decide meanwhile is done. The server log "
-            "says why its cycles fail."
-        ),
-        link=f"/agents/{agent_id}",
+    subject = f"{agent_name} has stopped after {trip.failures} failed cycles"
+    body = (
+        f"{agent_name}'s last {trip.failures} cycles failed, so it is paused and will try again at {at}, "
+        "then less often until a cycle works. Nothing it would decide meanwhile is done. The server log "
+        "says why its cycles fail."
     )
+    if health.notice is None:
+        health.notice = PausedNotice(subject=subject, body=body, link=f"/agents/{agent_id}")
+    else:
+        health.notice.reword(subject=subject, body=body)
     try:
-        await notification_service.send_alert(alert, recipient="ops-team", event_type="agent_error", every_channel=True)
+        await notification_service.send_alert(
+            health.notice, recipient="ops-team", event_type="agent_error", every_channel=True,
+        )
     except Exception:
         logger.warning("Couldn't tell anyone that agent %s is paused", agent_id, exc_info=True)
+    if not health.told:
+        logger.warning("Nobody has taken the notice that agent %s is paused; the next pause sends it again", agent_id)
 
 
 async def tell_recovered(agent_name: str, agent_id: str) -> None:
@@ -188,14 +275,25 @@ async def tell_recovered(agent_name: str, agent_id: str) -> None:
         logger.warning("Couldn't say that agent %s works again", agent_id, exc_info=True)
 
 
-class _OnceAlert:
-    """An alert sent once to everyone, kept in this process (platform/notifications.OwedAlert)."""
+class PausedNotice:
+    """The notice that an agent is paused, owed to the bell and every channel until each has taken it, kept in
+    this process (platform/notifications.OwedAlert). One that didn't reach a channel is owed to it again."""
 
     def __init__(self, *, subject: str, body: str, link: str) -> None:
+        self._link = link
+        self._taken: set[str] = set()
+        self.reword(subject=subject, body=body)
+
+    def reword(self, *, subject: str, body: str) -> None:
+        """What's still owed says this: a later pause's wait."""
         from agenttel_server.platform.notifications import Alert
 
-        self._alert = Alert(subject=subject, body=body, severity="high", link=link)
-        self._taken: set[str] = set()
+        self._alert = Alert(subject=subject, body=body, severity="high", link=self._link)
+
+    @property
+    def reached_anyone(self) -> bool:
+        """The bell or a channel has it, or has it on its way."""
+        return bool(self._taken)
 
     def owed(self, to: str):  # noqa: ANN201 -- Alert | None
         return None if to in self._taken else self._alert
@@ -210,4 +308,5 @@ class _OnceAlert:
         return True
 
     async def not_sent(self, to: str) -> None:
-        """Told once: a channel it didn't reach isn't tried again (its record says it wasn't sent)."""
+        """It didn't reach ``to``: owed it again, by the next pause's send."""
+        self._taken.discard(to)

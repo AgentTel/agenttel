@@ -495,7 +495,7 @@ class BaseAgent(ABC):
 
         tenant_id = self._get_tenant_id()
         set_tenant_id(tenant_id)
-        if self.breaker.is_paused(tenant_id):
+        if self.breaker.tick(tenant_id, timedelta(seconds=self.config.loop_interval_seconds)):
             return []
 
         # Read this tenant's memory if this process hasn't yet (e.g. a new tenant).
@@ -559,10 +559,11 @@ class BaseAgent(ABC):
             self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
 
             executed = await self.act_on_decided(actions)
+            await self.learn(executed)
 
+            # Only a whole cycle, learn() too, is one that worked
             self.last_run = datetime.now(timezone.utc)
             await self._cycle_worked(tenant_id)
-            await self.learn(executed)
 
             duration_ms = (_time.monotonic() - cycle_start) * 1000
             self._emit_log(
@@ -582,8 +583,9 @@ class BaseAgent(ABC):
                 self._emit_log(
                     "error", f"Paused after {failures} failed cycles in a row, until {trip.paused_until.isoformat()}",
                 )
-                if trip.first:
-                    await tell_paused(self.name, self.id, trip)
+                if trip.tell:
+                    await tell_paused(self.name, self.id, trip, self.breaker.health(tenant_id))
+                await self.breaker.share(tenant_id)
             return []
         finally:
             reset_agent_records_only(records_only_token)
@@ -592,6 +594,7 @@ class BaseAgent(ABC):
         """A cycle worked: the tenant's breaker closes, and a person told it was paused hears it works again."""
         if self.breaker.succeeded(tenant_id):
             self._emit_log("info", "Working again after a pause", action_type="complete")
+            await self.breaker.share(tenant_id)
             await tell_recovered(self.name, self.id)
 
     async def act_on_decided(self, actions: list[AgentAction]) -> list[AgentAction]:
@@ -932,6 +935,7 @@ class BaseAgent(ABC):
 
     def start(self) -> None:
         self.status = AgentStatus.RUNNING
+        _ = self.breaker  # its health numbers have a series from the start
 
         # Register tools and route coordinator messages through them
         from agenttel_server.config import settings
