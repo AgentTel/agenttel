@@ -225,7 +225,7 @@ async def test_both_approval_paths_count_the_same(
 
     assert group == {
         "actor_kind": "agent", "actor": "slo-agent", "actor_label": "Slo agent", "action_label": "Recorded a freeze",
-        "action_types": [FREEZE], "latency_wait": False, "routine": False, "count": count, "outcomes": outcomes, "approvals": approvals,
+        "action_types": [FREEZE], "latency_wait": False, "availability_wait": False, "routine": False, "count": count, "outcomes": outcomes, "approvals": approvals,
         "subjects": subjects, "subjects_total": len(subjects),
     }
 

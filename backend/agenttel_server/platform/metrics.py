@@ -1,7 +1,8 @@
 """Metric series for charts and the dashboard summary, read from the telemetry store.
 
     latency_p50_ms, latency_p99_ms, error_rate, throughput_rpm
-        ──▶ sli_series (computed from spans; real percentiles per bucket)
+        ──▶ sli_series (computed from spans; real percentiles per bucket), counting what the key
+            served as its SLOs do (series.py): the headline's requests, not the spans inside them
         ──▶ no spans for that service? its OTLP metric points instead
     any other metric name
         ──▶ metric_series (OTLP metric points and server-computed values)
@@ -39,7 +40,9 @@ logger = logging.getLogger(__name__)
 SLI_METRICS = frozenset({"latency_p50_ms", "latency_p99_ms", "error_rate", "throughput_rpm"})
 STANDARD_METRICS = SLI_METRICS | {"latency_mean_ms", "request_count"}
 
-# OTLP metric names → standard names, applied when OTLP metrics are ingested.
+# OTLP metric names → standard names, applied when OTLP metrics are ingested. A histogram's figures are
+# stored under the standard names only from a DELTA point, of its own interval, its count as a rate
+# (api/ingest_metrics.holds_own_interval): a cumulative one holds the app's whole life, not the period.
 METRIC_ALIASES: dict[str, list[str]] = {
     "latency_p99_ms": ["http.server.request.duration.p99"],
     "latency_p50_ms": ["http.server.request.duration.p50"],
@@ -138,8 +141,7 @@ class MetricsAggregator:
         if metric_name in SLI_METRICS:
             key = OperationKey(service_name, operation)
             series = (await telemetry_store.sli_series(
-                tenant_id, [key], start, end, step, with_p50=metric_name == "latency_p50_ms", all_spans=True,  # not an SLI
-                now=now,
+                tenant_id, [key], start, end, step, with_p50=metric_name == "latency_p50_ms", now=now,
             ))[key]
             if any(b.total > 0 for b in series.buckets):
                 points = []
@@ -193,7 +195,7 @@ class MetricsAggregator:
         for i in range(0, len(names), MAX_KEYS_PER_CALL):
             keys = [OperationKey(service_name, name) for name in names[i:i + MAX_KEYS_PER_CALL]]
             series = await telemetry_store.sli_series(
-                tenant_id, keys, start, end, _SUMMARY_STEP, with_p50=True, all_spans=True, now=end,  # not an SLI
+                tenant_id, keys, start, end, _SUMMARY_STEP, with_p50=True, now=end,
             )
             for key, result in series.items():
                 stats: dict[str, dict] = {}

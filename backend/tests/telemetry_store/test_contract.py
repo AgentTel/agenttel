@@ -3715,22 +3715,29 @@ async def test_a_service_wide_slo_counts_its_entry_spans(measured_on):
     assert (budget.total, budget.bad, budget.budget_remaining) == (100.0, 0.0, 1.0)
 
 
-async def test_readers_that_are_no_slis_stay_as_they_are(measured_on):
-    """A service's traffic and its charts show what its spans did: 150 spans, 20 failed."""
+async def test_a_services_traffic_and_charts_count_what_it_served(measured_on):
+    """A service's traffic and its charts count as an SLO on it does: the 100 requests it served, not the
+    call out that failed inside them or its inner work. A read of every span still sees all 150."""
     tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
-    at = now - timedelta(minutes=30)
+    start, at = now - timedelta(hours=1), now - timedelta(minutes=30)
     await measured_on.write_spans(tenant, [
         _child(service, OP, at, 100.0, kind="SERVER"),
         _child(service, OP, at, 20.0, kind="CLIENT", error=True),
         _child(service, "compute", at, 30.0, kind="INTERNAL"),
     ])
 
-    numbers, covered = await services_traffic(tenant, [service], now - timedelta(hours=1), now, now=now)
-    rates = (await metrics_aggregator.query_timeseries(service, OP, "error_rate", now - timedelta(hours=1), now)).points
+    numbers, covered = await services_traffic(tenant, [service], start, now, now=now)
+    chart = await metrics_aggregator.query_timeseries(service, OP, "throughput_rpm", start, now)
+    rates = (await metrics_aggregator.query_timeseries(service, OP, "error_rate", start, now)).points
+    every = (await measured_on.sli_window(tenant, [OperationKey(service, None)], start, now, all_spans=True, now=now))
 
-    assert numbers[service].requests_per_second == pytest.approx(150.0 / (now - covered).total_seconds())
-    assert numbers[service].error_rate == pytest.approx(20.0 / 150.0)
-    assert [p["value"] for p in rates if p["value"]] == [pytest.approx(20.0 / 120.0)]
+    assert numbers[service].requests_per_second == pytest.approx(100.0 / (now - covered).total_seconds())
+    assert numbers[service].error_rate == 0.0
+    step_minutes = chart.meta.step_seconds / 60
+    assert [p["value"] for p in chart.points if p["value"]] == [pytest.approx(100.0 / step_minutes)]
+    assert [p["value"] for p in rates if p["value"]] == []
+    whole = every[OperationKey(service, None)]
+    assert (whole.total, whole.errors) == (150.0, 20.0)
 
 
 async def test_an_operation_that_stopped_serving_says_its_calls_arent_counted(measured_on):

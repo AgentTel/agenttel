@@ -277,7 +277,7 @@ class ServiceFigures(BaseModel):
     bucket, each chart's value there; for more, the bars added up, with the percentiles of their merged
     histogram and the mean rate over them."""
 
-    total: float  # sum of span sampling weights: every span of the key, as the charts count
+    total: float  # sum of span sampling weights: what the key served, as the charts count (series.py's rule)
     errors: float
     error_rate: float | None  # None without requests
     throughput_rpm: float  # total ÷ (buckets × step minutes): the Requests bar for one bucket, the last one too
@@ -308,7 +308,9 @@ class ServiceByTime(BaseModel):
 
 
 class ServiceOperationRow(BaseModel):
-    """One operation of the chart's key: every span of it, as the charts count."""
+    """One operation of the chart's key, counted by the key's rule as the charts count: for a whole service
+    that serves requests, only its entry spans, so an operation that only calls out, or a middleware step
+    inside a request, counts 0."""
 
     operation: str
     total: float
@@ -336,8 +338,9 @@ class ServiceOperations(BaseModel):
 
 class ServiceBreakdown(BaseModel):
     """A selection of a service chart's bars (GET /api/services/{name}/breakdown), from one read of the
-    chart's rollups with the chart's plan, counting every span as the charts do: figures, By time and By
-    operation. The service page has no By status."""
+    chart's rollups with the chart's plan, counting what the key served as the charts do (its entry spans
+    when it has a deciding span, else every span): figures, By time and By operation. The service page has
+    no By status."""
 
     model_config = ConfigDict(populate_by_name=True)
 

@@ -167,8 +167,12 @@ _RESOLUTION = "The chart's meta.resolution_seconds: 60 or 3600"
 _AS_OF = "The chart's meta.as_of, as it gave it"
 _SOURCE = "The chart's meta.source: metric_points is a 422"
 _OPERATION = (
-    "The chart's operation, or a named row of By operation; empty or `all` is the whole service, as the chart "
-    "reads them, and so is none"
+    "The chart's operation; empty or `all` is the whole service, as the chart reads them, and so is none"
+)
+_ROW = (
+    "A named row of the whole service's By operation, with no `operation`: its requests as that row counts them, "
+    "by the service's rule (its entry spans, for a service that serves requests), not the operation's own. 422 "
+    "for one the selection's By operation doesn't name (ranked by errors for match=errors, else by requests)"
 )
 
 
@@ -177,8 +181,10 @@ _OPERATION = (
     response_model=ServiceBreakdownEnvelope,
     summary="Break down a selection of a service chart's bars",
     description="What the selected bars of a service chart (Requests, Errors or Latency) counted, and how "
-    "it splits, from one read of the chart's rollups planned as the chart's was, every span of the "
-    "service (or of `operation`) counted as the charts count them. The query is the pin, from the clicked "
+    "it splits, from one read of the chart's rollups planned as the chart's was, the service's (or "
+    "`operation`'s) requests counted as the charts and its SLOs count them: its entry spans (SERVER, CONSUMER "
+    "and unknown-kind spans, and INTERNAL roots) when it has a SERVER, CONSUMER or unknown-kind span, else "
+    "every span. The query is the pin, from the clicked "
     "chart's `meta`: `from` (the first selected bucket's start), `to` (the last one's end, never past "
     "`meta.to`), `step`, `resolution` and `as_of`; `source` is the chart's, and `metric_points` is a 422. "
     "`figures` are the selected bars added up: for one bucket, `error_rate`, `throughput_rpm`, "
@@ -232,19 +238,21 @@ async def get_service_breakdown(
     "/{service_name}/requests",
     response_model=ServiceRequestsEnvelope,
     summary="List the stored requests behind a selection of a service chart's bars",
-    description="The requests the selected bars of a service chart count, from the stored traces, every "
-    "span of the service (or of `operation`) as the charts count them: `match=errors` the failed ones "
+    description="The requests the selected bars of a service chart count, from the stored traces, the "
+    "service's (or `operation`'s, or one By operation `row`'s) as the charts count them, entry spans only "
+    "for a key that serves requests: `match=errors` the failed ones "
     "(the Errors chart), `slow` those slower than the top of the selection's p99 histogram bucket "
     "(Latency), `all` every one (Requests). Slowest first for `slow`, newest first otherwise (`order` to "
     "choose); `limit` of them, 20, 40, 60, 80 or 100. The query is the pin, as GET /breakdown takes it. "
     "`matched` is what the bars count of them, read again for the coverage check: the panel's \"of N\" is "
-    "the breakdown's `figures.errors`, `over_p99` or `total`. `stored`, `traces`, `limited_by` and "
+    "the breakdown's `figures.errors`, `over_p99` or `total`, or a `row`'s `errors` or `total`. `stored`, `traces`, `limited_by` and "
     "`meta.has_more` are as on an SLO's GET /bad-requests; `groups` is always null. `traces_link` holds "
     "the Traces page's parameters for the same population, from where the list reads to where it stops, "
     "never past `as_of` (tab `errors`, "
     "`slow` with `min_duration` at full precision, or `all`, which names no operation: the all tab keeps "
-    "none). 404 for a service this tenant hasn't; 422 for a chart drawn from metric "
-    "points, a pin no chart sent or one out of date, a `limit`, `match` or `order` it doesn't take, or a "
+    "none), and `entry` `served` when the list holds entry spans only. 404 for a service this tenant "
+    "hasn't; 422 for a chart drawn from metric points, a pin no chart sent or one out of date, a `limit`, "
+    "`match` or `order` it doesn't take, a `row` with an `operation` or one By operation doesn't name, or a "
     "read too costly for the telemetry store; 429 with Retry-After when the tenant's reads of stored "
     "traces are all taken; 503 when the telemetry store can't answer.",
     responses={
@@ -263,6 +271,7 @@ async def get_service_requests(
     as_of: str = Query(..., description=_AS_OF),
     match: RequestMatch = Query(..., description="errors (the Errors chart), slow (Latency) or all (Requests)"),
     operation: str | None = Query(None, description=_OPERATION),
+    row: str | None = Query(None, description=_ROW),
     order: SpanOrder | None = Query(None, description="newest or slowest; slowest for match=slow, else newest"),
     limit: int = Query(REQUEST_PAGE, description="20, 40, 60, 80 or 100: Show 20 more adds 20"),
     source: TimeseriesSource = Query("spans", description=_SOURCE),
@@ -270,8 +279,8 @@ async def get_service_requests(
     now = datetime.now(timezone.utc)
     service, pin = await _pinned(service_name, from_, to, step, resolution, as_of, source, now)
     page = await service_requests(
-        get_tenant_id(), service.name, pin, match=match, now=now, operation=chart_operation(operation), order=order,
-        limit=limit,
+        get_tenant_id(), service.name, pin, match=match, now=now, operation=chart_operation(operation), row=row,
+        order=order, limit=limit,
     )
     return {
         "data": page.model_dump(by_alias=True),

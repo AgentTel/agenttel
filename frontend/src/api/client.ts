@@ -1413,8 +1413,8 @@ export interface AuditEntryInfo {
    * What happened, as a plain verb: "Lifted a freeze" when done; "Asked to lift a freeze" while it waits
    * on a person; "Approved a request to …" or "Rejected a request to …" on a person's decision; "Tried to
    * lift a freeze" when it failed, ran and did nothing, or policy refused it (outcome_detail says why);
-   * "Would have …" when skipped. The SLO agent's latency waits read "Waiting to propose a latency SLO", done or
-   * skipped: a wait isn't gated by policy.
+   * "Would have …" when skipped. The SLO agent's waits read "Waiting to propose a latency SLO" or "Waiting to
+   * propose an availability SLO", done or skipped: a wait isn't gated by policy.
    */
   action_label?: string
   outcome?: AuditOutcome
@@ -1464,6 +1464,38 @@ export function isDecision(entry: AuditEntryInfo): boolean {
  */
 export function isLatencyWait(entry: AuditEntryInfo): boolean {
   return entry.action_type === 'skip_slo_proposal' && entry.input_data != null && 'hourly_readings' in entry.input_data
+}
+
+/**
+ * The SLO agent's availability proposal waiting for its requests to settle a target it can keep (the backend's
+ * audit_facts.is_availability_wait): a skip_slo_proposal whose input has requests_so_far.
+ */
+export function isAvailabilityWait(entry: AuditEntryInfo): boolean {
+  return entry.action_type === 'skip_slo_proposal' && entry.input_data != null && 'requests_so_far' in entry.input_data
+}
+
+/** Either of the SLO agent's waits: recorded as a skip, but not skipped, and not gated by policy. */
+export function isProposalWait(entry: AuditEntryInfo): boolean {
+  return isLatencyWait(entry) || isAvailabilityWait(entry)
+}
+
+/** The hours with requests a latency SLO waits for: the SLO agent's PROPOSAL_MIN_NORMAL_HOURS (backend platform/benchmarks.py). */
+export const LATENCY_WAIT_HOURS = 5
+
+/**
+ * What a wait waits for, for its row in an agent's Activity. An availability wait says it in the agent's own words
+ * (input_data.detail: the failures so far and the requests it needs); a latency wait from its hourly_readings: "It has
+ * 1 hour with requests. A latency SLO waits for 5, to tell its normal p99 from a slow start." Null for any other row.
+ */
+export function waitDetail(entry: AuditEntryInfo): string | null {
+  if (isAvailabilityWait(entry)) {
+    const detail = entry.input_data?.detail
+    return typeof detail === 'string' && detail ? detail : null
+  }
+  if (!isLatencyWait(entry)) return null
+  const readings = Number(entry.input_data?.hourly_readings)
+  const has = !Number.isFinite(readings) || readings <= 0 ? 'no hours with requests yet' : readings === 1 ? '1 hour with requests' : `${readings} hours with requests`
+  return `It has ${has}. A latency SLO waits for ${LATENCY_WAIT_HOURS}, to tell its normal p99 from a slow start.`
 }
 
 /**
@@ -2543,6 +2575,11 @@ export interface AuditSummaryGroup {
    * isn't gated by policy, so the ones only recorded under record-only are here too, in outcomes.skipped.
    */
   latency_wait?: boolean
+  /**
+   * The same for its availability proposals still waiting for their requests to settle a target at the range's end
+   * ("Waiting to propose an availability SLO").
+   */
+  availability_wait?: boolean
   routine: boolean
   /** executed + failed + denied (never skipped) */
   count: number

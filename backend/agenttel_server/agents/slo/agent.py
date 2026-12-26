@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -82,6 +83,7 @@ from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.agents.slo.sample import (
     MIN_AVAILABILITY_TARGET,
     availability_sample,
+    availability_wait,
     baseline_bound,
     bound_words,
     cap_provisional,
@@ -275,6 +277,67 @@ def _waiting_stamp(service: object, operation: object) -> str:
     return f"waiting_proposal_{service}_{operation}"
 
 
+def _availability_waiting_stamp(service: object, operation: object) -> str:
+    """A week apart, what's said of an availability proposal waiting for its sample to settle a target
+    (``_availability_waiting_entry``): apart from the latency wait's, as each is said in its own turn."""
+    return f"waiting_availability_{service}_{operation}"
+
+
+# How many availability waits one cycle works out the words of: each can take half a second the first time
+# (sample.requests_needed), in a thread off the event loop. The rest stay due, for the cycles after.
+AVAILABILITY_WAITS_PER_CYCLE = 20
+
+# How long an operation the agent said was waiting has to stop waiting, with no proposal, skip, request or SLO
+# of the type ending it, before the agent says the wait is over (``_wait_ended_entry``). One that drops under
+# its proposal's traffic for a few minutes and comes back goes on waiting, with no rows either way.
+WAIT_ENDS_AFTER = timedelta(hours=1)
+
+# Where the agent keeps each wait it said and hasn't seen end: {service, operation, slo_type, left_at}, with
+# left_at the first cycle it no longer waited, None while it does.
+_OPEN_WAIT = "open_wait_"
+
+
+def _open_wait_key(service: object, operation: object, slo_type: str) -> str:
+    return f"{_OPEN_WAIT}{slo_type}_{service}_{operation}"
+
+
+def _wait_stamp(service: object, operation: object, slo_type: str) -> str:
+    """The stamp a wait of this type is said a week apart by."""
+    return (_waiting_stamp if slo_type == SloType.LATENCY.value else _availability_waiting_stamp)(service, operation)
+
+
+def _wait_ended_entry(wait: Mapping[str, object], entry: Mapping[str, object] | None) -> dict[str, object]:
+    """What's recorded once an operation the agent said was waiting has stopped waiting with nothing else
+    ending it (``WAIT_ENDS_AFTER``): a skip of the type, which ends the wait where the waits are counted
+    (audit_facts), and why it stopped."""
+    slo_type = str(wait["slo_type"])
+    normal = _optional_float(entry.get("baseline_error_rate")) if entry else None
+    failing = _current(entry, "error_rate") if entry else None
+    if entry is None:
+        reason = "it serves too few requests now for the agent to propose from. The agent looks again once it serves more."
+    elif slo_type == SloType.AVAILABILITY.value and normal is not None and normal >= 0.1:
+        reason = f"its normal error rate is {normal * 100:.2g}%: at 10% or more, the agent proposes no availability SLO."
+    elif slo_type == SloType.AVAILABILITY.value and normal is None and (failing or 0.0) >= 0.1:
+        reason = f"{failing * 100:.2g}% of its requests fail now: at 10% or more, the agent proposes no availability SLO."  # type: ignore[operator]
+    elif slo_type == SloType.LATENCY.value and not _can_propose(entry, SloType.LATENCY):
+        reason = "it has no p99 latency now to set a target from. The agent looks again once it has one."
+    else:
+        reason = "it no longer waits, but no proposal came of it this time. The agent looks again within the hour."
+    return {
+        "service": wait["service"],
+        "operation": wait["operation"],
+        "target": None,
+        "slo_type": slo_type,
+        "reason": reason,
+        "wait_ended": True,
+    }
+
+
+def _availability_waits(entries: list[Mapping[str, object]]) -> list[tuple[Mapping[str, object], dict[str, object] | None]]:
+    """``sample.availability_wait`` of each entry: CPU-bound, so the agent runs it in a thread."""
+    return [(entry, availability_wait(entry)) for entry in entries]
+
+
 def _answer_key(proposal: Mapping[str, object]) -> str:
     """Where the LLM's last answer on submitting a proposal is kept: one per operation and type."""
     return f"llm_submit_answer_{proposal.get('service')}_{proposal.get('operation')}_{_slo_type(proposal.get('type')).value}"
@@ -427,9 +490,42 @@ def _waiting_entry(service: object, operation: object, hourly_readings: int) -> 
     }
 
 
+def _waits_for_its_sample(entry: Mapping[str, object]) -> bool:
+    """Whether an operation's availability proposal waits only for its sample (``_can_propose``): no baseline
+    error rate, requests counted, errors under 10% so far, and a sample that doesn't decide a target yet."""
+    return (
+        _optional_float(entry.get("baseline_error_rate")) is None
+        and availability_sample(entry) is not None
+        and (_current(entry, "error_rate") or 0.0) < 0.1
+        and not sample_decides(entry)
+    )
+
+
+def _availability_waiting_entry(service: object, operation: object, wait: Mapping[str, object]) -> dict[str, object]:
+    """What's recorded of an availability proposal not offered yet, waiting for its sample to settle a
+    target it can keep (``sample.availability_wait``): its requests and failures so far, about how many
+    requests it needs, and the words the Activity shows (``detail``). ``requests_so_far`` marks it as a wait
+    (audit_facts.is_availability_wait)."""
+    detail = str(wait["detail"])
+    return {
+        "service": service,
+        "operation": operation,
+        "target": None,
+        "slo_type": SloType.AVAILABILITY.value,
+        **wait,
+        "reason": detail[:1].lower() + detail[1:],
+    }
+
+
 def _said_stamp(entry: Mapping[str, object]) -> str:
-    """The stamp a skip is said a week apart by: a wait for a normal has its own (``_waiting_stamp``)."""
-    stamp = _waiting_stamp if "hourly_readings" in entry else _skip_stamp
+    """The stamp a skip is said a week apart by: a wait has its own, by type (``_waiting_stamp``,
+    ``_availability_waiting_stamp``)."""
+    if "hourly_readings" in entry:
+        stamp = _waiting_stamp
+    elif "requests_so_far" in entry:
+        stamp = _availability_waiting_stamp
+    else:
+        stamp = _skip_stamp
     return stamp(entry["service"], entry["operation"])
 
 
@@ -1102,7 +1198,41 @@ class SloAgent(BaseAgent):
             skipped = [_skip_entry(p) for p in proposals if p.get("skip")]
             proposals = [p for p in proposals if not p.get("skip")]
         waits = [_waiting_entry(service, operation, readings) for (service, operation), readings in waiting.items()]
-        skipped = [*stopped, *waits, *skipped]
+        # An availability proposal its sample can't settle yet says so too, a week apart. Its words are worked
+        # out only when it's due, and off the event loop the API shares, as how many requests it needs takes up
+        # to half a second to find: AVAILABILITY_WAITS_PER_CYCLE at most, the rest in the cycles after.
+        sample_waiting = [
+            entry for entry in candidates
+            if (entry["service"], entry["operation"], SloType.AVAILABILITY.value) not in held and _waits_for_its_sample(entry)
+        ]
+        due = [
+            entry for entry in sample_waiting
+            if self._wait_due(_availability_waiting_stamp(entry["service"], entry["operation"]), now)
+        ][:AVAILABILITY_WAITS_PER_CYCLE]
+        availability_waits = [
+            _availability_waiting_entry(entry["service"], entry["operation"], wait)
+            for entry, wait in (await asyncio.to_thread(_availability_waits, due) if due else [])
+            if wait is not None
+        ]
+        # A wait the agent said ends where the waits are counted once something of its type comes of it; one
+        # that stops waiting with nothing coming of it is said to end, an hour on (WAIT_ENDS_AFTER).
+        ended = await self._ended_waits(
+            waiting_now={
+                *((service, operation, SloType.LATENCY.value) for service, operation in waiting),
+                *((e["service"], e["operation"], SloType.AVAILABILITY.value) for e in sample_waiting),
+            },
+            settled={
+                *held,
+                *((p.get("service"), p.get("operation"), _slo_type(p.get("type")).value) for p in proposals),
+                *(
+                    (e["service"], e["operation"], t.value) for e in [*stopped, *skipped] for t in PROPOSED_TYPES
+                    if e.get("slo_type") in (None, t.value)
+                ),
+            },
+            entries={(e["service"], e["operation"]): e for e in candidates},
+            now=now,
+        )
+        skipped = [*stopped, *waits, *availability_waits, *skipped, *ended]
 
         # Capability 2: Analyze baseline shifts (last 7 days against the 7 before)
         histories = self._histories_by_tenant.get(get_tenant_id(), {})
@@ -1715,20 +1845,65 @@ class SloAgent(BaseAgent):
             actions.append(action)
         return actions
 
+    async def _ended_waits(
+        self,
+        *,
+        waiting_now: set[tuple[object, object, str]],
+        settled: set[tuple[object, object, str]],
+        entries: Mapping[tuple[object, object], Mapping[str, object]],
+        now: datetime,
+    ) -> list[dict[str, object]]:
+        """The waits this agent said that are over with nothing of their type to show it, to say so
+        (``_wait_ended_entry``): each open wait (``_OPEN_WAIT``) that no proposal, skip, request or SLO this
+        cycle settled, and that hasn't waited for WAIT_ENDS_AFTER, as when the operation drops out of what's
+        looked at, its normal error rate comes in at 10% or more, or nothing came of a first look. One that
+        something settled is closed with no row: that ends it where the waits are counted. Either way a wait
+        that starts again is said at once."""
+        ended: list[dict[str, object]] = []
+        for key in self.memory.keys_with_prefix(_OPEN_WAIT):
+            wait = self.memory.get(key)
+            if not isinstance(wait, Mapping):
+                continue
+            subject = (wait.get("service"), wait.get("operation"), str(wait.get("slo_type")))
+            left_at = wait.get("left_at")
+            if subject in settled:
+                await self._close_wait(subject)
+            elif subject in waiting_now:
+                if left_at:
+                    await self.memory.set(key, {**wait, "left_at": None})
+            elif not left_at:
+                await self.memory.set(key, {**wait, "left_at": now.isoformat()})
+            elif now - datetime.fromisoformat(str(left_at)) >= WAIT_ENDS_AFTER:
+                ended.append(_wait_ended_entry(wait, entries.get((subject[0], subject[1]))))
+        return ended
+
+    async def _close_wait(self, subject: tuple[object, object, str]) -> None:
+        """Forget an open wait, and when it was last said: one that starts again is said at once."""
+        service, operation, slo_type = subject
+        await self.memory.set(_open_wait_key(service, operation, slo_type), None)
+        stamp = _wait_stamp(service, operation, slo_type)
+        await self.memory.set(stamp, None)
+        await self.memory.set(f"{WOULD_HAVE_PREFIX}{stamp}", None)
+
+    def _wait_due(self, stamp: str, now: datetime) -> bool:
+        """Whether what's said under ``stamp``, a skip or a wait, is due again: a week apart by default."""
+        last = self.cadence_stamp(stamp)
+        repeat = timedelta(hours=self._param("recommendation_repeat_hours", 7 * 24))
+        return not last or now - datetime.fromisoformat(str(last)) >= repeat
+
     async def _decide_skipped_proposals(self, skipped: object) -> list[AgentAction]:
         """Say what wasn't proposed and why, a week apart per operation: "no SLO" with nothing
         saying why looks like the agent never looked."""
         actions: list[AgentAction] = []
-        repeat = timedelta(hours=self._param("recommendation_repeat_hours", 7 * 24))
         now = datetime.now(timezone.utc)
         for entry in skipped if isinstance(skipped, list) else []:
             stamp = _said_stamp(entry)
-            last = self.cadence_stamp(stamp)
-            if last and now - datetime.fromisoformat(str(last)) < repeat:
+            # The end of a wait is said once, when it ends, however recently a skip of the operation was
+            if not entry.get("wait_ended") and not self._wait_due(stamp, now):
                 continue
             # Of one type, or of an SLO at all (one that stopped serving gets neither)
             kind = f"{entry.get('slo_type')} " if entry.get("slo_type") else ""
-            logger.info("Not proposing a %sSLO for %s on %s: %s", kind, entry["operation"], entry["service"], entry["reason"])
+            logger.info("Not proposing %sSLO for %s on %s: %s", f"an {kind}" if kind.startswith("a") else f"a {kind}", entry["operation"], entry["service"], entry["reason"])
             action = AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
@@ -1739,6 +1914,15 @@ class SloAgent(BaseAgent):
             )
             actions.append(action)
             await self.stamp_decided(action, self.cadence_key(stamp), now.isoformat())
+            slo_type = str(entry.get("slo_type"))
+            if entry.get("wait_ended"):
+                await self._close_wait((entry["service"], entry["operation"], slo_type))
+            elif "hourly_readings" in entry or "requests_so_far" in entry:
+                # Open until something of its type comes of it, or it stops waiting (_ended_waits). A row that
+                # can't be written gives it back, as it does its stamp.
+                await self.stamp_decided(action, _open_wait_key(entry["service"], entry["operation"], slo_type), {
+                    "service": entry["service"], "operation": entry["operation"], "slo_type": slo_type, "left_at": None,
+                })
         return actions
 
     async def _decide_rechecks(self, services: object) -> list[AgentAction]:

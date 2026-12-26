@@ -211,16 +211,29 @@ class _Recent:
 
 @dataclass
 class _Window:
-    """What one pass read: every known operation, with nothing counted for one that has had no spans since."""
+    """What one pass read: every known operation, with nothing counted for one that has had no spans since.
+
+    Its requests a minute are what it counted over the time that covers, from ``start`` to ``counted_end``:
+
+        this process holds counts for the running minute ──▶ it ingests (role all): its running
+                                                             minute counts, up to now
+        it holds none (a worker reading Redis, where ──────▶ the closed minutes only, up to the
+        ingest processes flush only closed minutes)          running minute's start
+
+    Counting the running minute's time without its requests read the rate up to a sixth low. A
+    worker that also ingests beside other ingest processes holds only its own share of the running
+    minute, so its rate can still read a little low until that minute closes.
+    """
 
     operations: dict[OperationId, _Recent]
     start: datetime
-    end: datetime
+    end: datetime  # when it was read, the time its values are written at
+    counted_end: datetime
     complete: bool  # False when a client is kept but Redis couldn't be read: only this process's own operations
 
     @property
     def minutes(self) -> float:
-        return max((self.end - self.start).total_seconds() / 60.0, 1.0)
+        return max((self.counted_end - self.start).total_seconds() / 60.0, 1.0)
 
 
 def _batches(items: list[tuple[str, OperationId]]) -> Iterator[list[tuple[str, OperationId]]]:
@@ -493,6 +506,8 @@ class SketchAggregator:
     ) -> None:
         """Write the window's span count and throughput, and its error rate when it had spans.
 
+        The throughput is the span count over the time the window counted (``_Window``).
+
         Throughput comes from the counters every instance adds to, so it's
         right however many ingest processes share the traffic (the old
         per-process arrival-rate estimate saw only its own share).
@@ -547,7 +562,8 @@ class SketchAggregator:
         its own operation that key's minute, and for the same reason is never written as 0.
         """
         async with self._moving:
-            oldest = current_minute_bucket() - AGGREGATE_WINDOW_BUCKETS
+            current = current_minute_bucket()
+            oldest = current - AGGREGATE_WINDOW_BUCKETS
             operations: dict[OperationId, _Recent] = {}
             complete = True
             if redis_client.configured:
@@ -565,10 +581,13 @@ class SketchAggregator:
                 operations[operation].add_sketch(sketch)
                 if i % READ_BATCH == 0:
                     await asyncio.sleep(0)
+            end = datetime.now(timezone.utc)
+            holds_running_minute = bool(error_counter_store.counts_by_operation(current))
             return _Window(
                 operations,
                 start=datetime.fromtimestamp(oldest * 60, timezone.utc),
-                end=datetime.now(timezone.utc),
+                end=end,
+                counted_end=end if holds_running_minute else datetime.fromtimestamp(current * 60, timezone.utc),
                 complete=complete,
             )
 

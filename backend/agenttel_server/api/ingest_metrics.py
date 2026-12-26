@@ -4,6 +4,12 @@ Receives ``ExportMetricsServiceRequest`` payloads, extracts numeric data
 points from gauge, sum, and histogram metrics, and writes them through the
 telemetry store. The worker's derive pass puts each metric's latest value in
 the ``metrics`` snapshot; ingest writes no control-plane state.
+
+An operation's figures from a histogram (requests a minute, p50, p99, mean, error
+rate) come only from a DELTA point, of its own interval (``holds_own_interval``). A
+CUMULATIVE point's count, the app's running total, is no rate, and was once stored
+as one: the Operations page read it, and the figure grew for as long as the app ran.
+Its percentiles and failed share are the app's whole life's, so they're left out too.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ from agenttel_server.models.service import capped_name
 from agenttel_server.models.telemetry_store import MetricPoint, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_stats import ingest_stats
-from agenttel_server.platform.metrics import normalize_metric_name
+from agenttel_server.platform.metrics import STANDARD_METRICS, normalize_metric_name
 from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
 from agenttel_server.platform.telemetry_store import telemetry_store
 
@@ -41,6 +47,11 @@ router = APIRouter(route_class=OtlpRoute)
 _ROUTE_KEYS = ("http.route", "url.path", "http.target")
 _STATUS_KEY = "http.response.status_code"
 _METHOD_KEY = "http.request.method"
+
+# OTLP AggregationTemporality (opentelemetry/proto/metrics/v1/metrics.proto)
+AGGREGATION_TEMPORALITY_DELTA = 1
+# The standard name a request duration histogram's count is stored under: requests a minute.
+RATE_METRIC = "throughput_rpm"
 
 
 def _count_data_points(rm: OtlpResourceMetrics) -> int:
@@ -91,6 +102,32 @@ def _operation_from_attrs(attrs: dict[str, str]) -> str:
         return ""
     method = attrs.get(_METHOD_KEY, "")
     return f"{method} {route}".strip()
+
+
+def holds_own_interval(temporality: int, start_unix_nano: int, time_unix_nano: int) -> bool:
+    """Whether a histogram point describes its own interval, [start, time), and only that.
+
+    A DELTA point does: its count, buckets and sum are those of its interval's requests. A CUMULATIVE
+    point (the OpenTelemetry SDKs' default) holds everything since its start, the app's whole life,
+    so no figure of the period comes from it alone: per the OpenTelemetry data model the period's
+    are the difference between two points of the same series, which one point at ingest doesn't have.
+    Nor does a point with no interval, or with no temporality given. The operation's figures shown
+    are its spans' own (server_values: the ``computed_*`` values first)."""
+    return temporality == AGGREGATION_TEMPORALITY_DELTA and bool(start_unix_nano) and time_unix_nano > start_unix_nano
+
+
+def _kept(name: str, own_interval: bool) -> bool:
+    """An operation's figure (a standard name) comes only from a point of its own interval; a
+    histogram AgentTel doesn't read as one is the app's own metric, kept as it comes."""
+    return own_interval or name not in STANDARD_METRICS
+
+
+def request_rate(temporality: int, count: int, start_unix_nano: int, time_unix_nano: int) -> float | None:
+    """A histogram point's requests a minute: its count over its interval's minutes, or None when
+    the point doesn't hold its own interval (``holds_own_interval``)."""
+    if not holds_own_interval(temporality, start_unix_nano, time_unix_nano):
+        return None
+    return count / ((time_unix_nano - start_unix_nano) / 60e9)
 
 
 def _estimate_percentiles(
@@ -180,9 +217,12 @@ async def otlp_metrics(
                 # Histogram support
                 if metric.histogram:
                     is_seconds = metric.unit == "s"
+                    temporality = metric.histogram.aggregation_temporality
                     # Accumulate per-route counts for error_rate derivation
                     # key: (op_name, ts) → {total: int, errors: int}
                     route_counts: dict[tuple[str, str], dict[str, int]] = {}
+                    # Requests a minute per route, from every status code's point (request_rate)
+                    route_rates: dict[tuple[str, str], float] = {}
 
                     for hp in metric.histogram.data_points:
                         ts = (
@@ -194,17 +234,24 @@ async def otlp_metrics(
                         )
                         hp_attrs = _extract_dp_attributes(hp.attributes)
                         op_name = _operation_from_attrs(hp_attrs)
+                        own_interval = holds_own_interval(temporality, hp.start_time_unix_nano, hp.time_unix_nano)
 
                         # Store count and mean
                         if hp.count and hp.count > 0:
                             count_name = normalize_metric_name(f"{metric.name}.count")
-                            rows.append((service_name, op_name, count_name, float(hp.count), ts))
+                            if count_name == RATE_METRIC:
+                                rate = request_rate(temporality, hp.count, hp.start_time_unix_nano, hp.time_unix_nano)
+                                if rate is not None:
+                                    route_rates[(op_name, ts)] = route_rates.get((op_name, ts), 0.0) + rate
+                            else:
+                                rows.append((service_name, op_name, count_name, float(hp.count), ts))
                             if hp.sum is not None:
                                 mean = hp.sum / hp.count
                                 mean_name = normalize_metric_name(f"{metric.name}.mean")
                                 if is_seconds and mean_name.endswith("_ms"):
                                     mean *= 1000.0
-                                rows.append((service_name, op_name, mean_name, mean, ts))
+                                if _kept(mean_name, own_interval):
+                                    rows.append((service_name, op_name, mean_name, mean, ts))
 
                         # Estimate percentiles from bucket distribution
                         p50, p99 = _estimate_percentiles(
@@ -213,13 +260,18 @@ async def otlp_metrics(
                         if p50 is not None:
                             p50_val = p50 * 1000.0 if is_seconds else p50
                             p50_name = normalize_metric_name(f"{metric.name}.p50")
-                            rows.append((service_name, op_name, p50_name, p50_val, ts))
+                            if _kept(p50_name, own_interval):
+                                rows.append((service_name, op_name, p50_name, p50_val, ts))
                         if p99 is not None:
                             p99_val = p99 * 1000.0 if is_seconds else p99
                             p99_name = normalize_metric_name(f"{metric.name}.p99")
-                            rows.append((service_name, op_name, p99_name, p99_val, ts))
+                            if _kept(p99_name, own_interval):
+                                rows.append((service_name, op_name, p99_name, p99_val, ts))
 
-                        # Accumulate counts for error_rate derivation
+                        # Accumulate counts for error_rate derivation: an operation's figure, so only
+                        # from a point of its own interval
+                        if not own_interval:
+                            continue
                         status_code = hp_attrs.get(_STATUS_KEY, "")
                         rk = (op_name, ts)
                         if rk not in route_counts:
@@ -237,6 +289,8 @@ async def otlp_metrics(
                         if counts["total"] > 0:
                             error_rate = counts["errors"] / counts["total"]
                             rows.append((service_name, op, "error_rate", error_rate, ts_val))
+                    for (op, ts_val), rate in route_rates.items():
+                        rows.append((service_name, op, RATE_METRIC, rate, ts_val))
 
     points, rejected = _metric_points(rows, datetime.now(timezone.utc))
     if points:

@@ -213,15 +213,18 @@ async def test_the_override_says_its_result_is_there_on_every_status_and_null_wi
 
 
 @pytest.mark.asyncio
-async def test_the_audit_routes_say_a_latency_wait_only_recorded_reads_as_a_wait(client: AsyncClient):
-    """A latency wait isn't gated by policy: only recorded under record-only, its row reads "Waiting to propose a
-    latency SLO", not "Would have …", and the summary counts it with the waits. Both routes say so."""
+async def test_the_audit_routes_say_a_wait_only_recorded_reads_as_a_wait(client: AsyncClient):
+    """A wait isn't gated by policy: only recorded under record-only, its row reads "Waiting to propose a latency
+    SLO" or "… an availability SLO", not "Would have …", and the summary counts it with the waits. Both routes
+    say so."""
     schema = (await client.get("/openapi.json")).json()
     rows = schema["paths"]["/api/audit"]["get"]["description"]
-    assert ("except a latency wait (skip_slo_proposal with input_data.hourly_readings), which reads "
-            "\"Waiting to propose a latency SLO\" as one done does: a wait isn't gated by policy") in rows
+    assert ("except a wait: a latency wait (skip_slo_proposal with input_data.hourly_readings) reads "
+            "\"Waiting to propose a latency SLO\" and an availability wait (input_data.requests_so_far) "
+            "\"Waiting to propose an availability SLO\", as one done does: a wait isn't gated by policy") in rows
     summary = schema["paths"]["/api/audit/summary"]["get"]["description"]
     assert "a wait isn't gated by policy, so one only recorded under record-only is in that group too" in summary
+    assert "with `availability_wait` true" in summary
 
 
 @pytest.mark.asyncio

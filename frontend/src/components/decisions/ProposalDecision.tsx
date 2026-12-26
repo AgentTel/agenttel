@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Info } from 'lucide-react'
 import type { SloProposalInfo, SloProposalRisk, SloRules } from '../../api/client'
 import { formatBudgetLeft, formatDataSpan, formatHours, formatMs, formatObjective, formatPercent, formatRelativeTime, formatTarget, formatThreshold, formatWhen } from '../../lib/format'
 import { cn } from '@/lib/utils'
@@ -7,7 +8,16 @@ import { DecisionCard } from '@/ui/DecisionCard'
 import { Pill, type PillDot, type PillTone } from '@/ui/Pill'
 import { StatusPill } from '@/ui/Pill'
 import { useWriteAccess } from '@/ui/WriteAccess'
-import { parseObjective, shareSpan, useSloPreview, useSloRules } from '../slo/sloForm'
+import {
+  burnText,
+  criticalCanFire,
+  lowestFiringObjective,
+  parseObjective,
+  shareSpan,
+  useCriticalBurnRate,
+  useSloPreview,
+  useSloRules,
+} from '../slo/sloForm'
 import { alertName } from '../slo/sloText'
 import { opLabel, sloCount, useDecisionActions, type TargetChanges } from './useDecisionActions'
 import { useAgentNames, type ProposalItem } from './useDecisionQueue'
@@ -94,6 +104,30 @@ function targetLine(p: SloProposalInfo): ReactNode {
         </span>
       )}
     </>
+  )
+}
+
+/**
+ * What a target too low for the critical alert can't do, said before Accept: "At 90% the critical alert can't fire:
+ * even a full outage spends this budget at 10×, under the 14.4× it needs. At 93.1% or higher it can." A latency
+ * proposal says it of its objective. Null when it can fire, or while the alert's burn rate loads.
+ */
+export function criticalAlertNote(p: SloProposalInfo, burnRate: number | undefined): string | null {
+  const objective = isAvailability(p) ? p.proposed_target : p.objective
+  if (burnRate == null || !(objective > 0 && objective < 1) || criticalCanFire(objective, burnRate)) return null
+  const spent = burnText(1 / (1 - objective))
+  const needs = `under the ${burnText(burnRate)} it needs. At ${formatObjective(lowestFiringObjective(burnRate))} or higher it can.`
+  return isAvailability(p)
+    ? `At ${formatTarget('availability', objective)} the critical alert can't fire: even a full outage spends this budget at ${spent}, ${needs}`
+    : `At a ${formatObjective(objective)} objective the critical alert can't fire: even with every request slow, this budget burns at ${spent}, ${needs}`
+}
+
+function AlertNote({ text }: { text: string }) {
+  return (
+    <span className="mt-0.5 flex items-start gap-1 text-[12.5px] text-text-2">
+      <Info aria-hidden="true" className="mt-[2px] h-3.5 w-3.5 shrink-0" />
+      <span>{text}</span>
+    </span>
   )
 }
 
@@ -231,6 +265,7 @@ export function ProposalDecision({ item, onDecided, onRestored, as }: { item: Pr
     requestAnimationFrame(() => card.current?.querySelector<HTMLElement>('[data-decision-action="secondary"]')?.focus())
   }
   const agentName = useAgentNames()
+  const burnRate = useCriticalBurnRate()
   const [editing, setEditing] = useState(false)
   const n = item.proposals.length
 
@@ -255,7 +290,18 @@ export function ProposalDecision({ item, onDecided, onRestored, as }: { item: Pr
       agent={agentName(item.agentId)}
       meta={meta}
       title={opLabel(item)}
-      lines={item.proposals.map(p => ({ content: targetLine(p), aside: p.risk ? <RiskPill risk={p.risk} rule={riskRule(p)} /> : undefined }))}
+      lines={item.proposals.map(p => {
+        const note = criticalAlertNote(p, burnRate)
+        return {
+          content: (
+            <>
+              {targetLine(p)}
+              {note && <AlertNote text={note} />}
+            </>
+          ),
+          aside: p.risk ? <RiskPill risk={p.risk} rule={riskRule(p)} /> : undefined,
+        }
+      })}
       evidence={evidence(item)}
       accept={{ label: 'Accept', onClick: () => actions.accept(item) }}
       secondary={{ label: 'Change target', onClick: () => setEditing(true) }}
@@ -322,8 +368,16 @@ interface Check {
   value?: number
 }
 
-/** An availability target, or a latency threshold, against the API's rules (none yet while they load). */
-export function checkTarget(p: SloProposalInfo, text: string, rules?: SloRules): Check {
+/** What the editor adds when a target or objective typed is too low for the critical alert. */
+function noFastAlert(objective: number, burnRate: number | undefined, what: 'target' | 'objective'): string {
+  return burnRate != null && !criticalCanFire(objective, burnRate) ? ` At this ${what} the critical alert can't fire.` : ''
+}
+
+/**
+ * An availability target, or a latency threshold, against the API's rules (none yet while they load). `burnRate`: the
+ * critical alert's, to say when a target typed is too low for it to fire.
+ */
+export function checkTarget(p: SloProposalInfo, text: string, rules?: SloRules, burnRate?: number): Check {
   const v = parseTarget(text)
   if (isAvailability(p)) {
     const range = rules?.availability_target
@@ -335,7 +389,7 @@ export function checkTarget(p: SloProposalInfo, text: string, rules?: SloRules):
     const target = v / 100
     return {
       value: target,
-      live: `Allows ${Number((100 - v).toFixed(3))}% of requests to fail, about ${formatHours(((1 - target) * WINDOW_MINUTES) / 60)} of full outage in 30 days.`,
+      live: `Allows ${Number((100 - v).toFixed(3))}% of requests to fail, about ${formatHours(((1 - target) * WINDOW_MINUTES) / 60)} of full outage in 30 days.${noFastAlert(target, burnRate, 'target')}`,
     }
   }
   if (Number.isNaN(v)) return { error: 'Enter a time in ms, such as 725.' }
@@ -344,10 +398,10 @@ export function checkTarget(p: SloProposalInfo, text: string, rules?: SloRules):
   return { value: v, live: 'A request slower than this counts against the budget.' }
 }
 
-export function checkObjective(text: string, rules?: SloRules): Check {
+export function checkObjective(text: string, rules?: SloRules, burnRate?: number): Check {
   const { value, error } = parseObjective(text, rules)
   if (value == null) return { error }
-  return { value, live: `Allows ${formatObjective(1 - value)} of requests to be slower.` }
+  return { value, live: `Allows ${formatObjective(1 - value)} of requests to be slower.${noFastAlert(value, burnRate, 'objective')}` }
 }
 
 /**
@@ -406,11 +460,12 @@ function ChangeTargets({
   const base = useId()
   const canDecide = useWriteAccess().check('operator').allowed
   const rules = useSloRules()
+  const burnRate = useCriticalBurnRate()
   const [text, setText] = useState<Record<string, string>>(() => startingText(item.proposals))
   const checks = item.proposals.map(p => ({
     p,
-    check: checkTarget(p, text[p.id] ?? '', rules),
-    objective: isAvailability(p) ? null : checkObjective(text[`${p.id}:objective`] ?? '', rules),
+    check: checkTarget(p, text[p.id] ?? '', rules, burnRate),
+    objective: isAvailability(p) ? null : checkObjective(text[`${p.id}:objective`] ?? '', rules, burnRate),
   }))
   const valid = checks.every(c => !c.check.error && !c.objective?.error)
   const changes: TargetChanges = {}

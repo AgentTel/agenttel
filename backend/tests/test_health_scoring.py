@@ -51,6 +51,7 @@ async def _create_operation(
     latency_p50_ms: float = 50.0,
     latency_p99_ms: float = 200.0,
     throughput_rpm: float = 100.0,
+    span_kind: str = "",
 ) -> None:
     op = Operation(
         name=op_name,
@@ -60,6 +61,7 @@ async def _create_operation(
         latency_p99_ms=latency_p99_ms,
         throughput_rpm=throughput_rpm,
         last_seen=datetime.now(timezone.utc),
+        span_kind=span_kind,
     )
     await storage.save_operation(op)
 
@@ -451,6 +453,56 @@ class TestDependencyHealthScoring:
         comp = await health_scorer._score_dependency_health("svc-a")
         # ghost service returns 0 score (critical)
         assert comp.score == 0.0
+
+
+# ---------------------------------------------------------------------------
+# What it served: the operations requests come into, as the service page counts
+# ---------------------------------------------------------------------------
+
+class TestScoresWhatItServed:
+    """An Express service: its route served every request and none failed, at 100 ms. Its middleware are
+    INTERNAL operations of a fraction of a millisecond, and half its calls out to a slow, failing
+    dependency failed. The page's headline counts only the route, and so does the score's error rate and
+    latency; the failing calls show as a dependency, named."""
+
+    async def _express(self, name: str = "web") -> None:
+        await _create_service(name)
+        await _create_operation(name, "GET /users/:id", latency_p99_ms=100.0, throughput_rpm=210.0, span_kind="SERVER")
+        await _create_operation(name, "middleware - query", latency_p99_ms=0.05, throughput_rpm=210.0, span_kind="INTERNAL")
+        await _create_operation(name, "GET", error_rate=0.5, latency_p99_ms=3000.0, throughput_rpm=40.0, span_kind="CLIENT")
+
+    @pytest.mark.asyncio
+    async def test_error_rate_latency_and_throughput_read_the_route(self):
+        await self._express()
+
+        assert (await health_scorer._score_error_rate("web")).details == {"avg_error_rate": 0.0, "operations": 1}
+        latency = await health_scorer._score_latency("web")
+        assert (latency.details["max_p99_ms"], latency.score) == (100.0, 95.0)
+        assert (await health_scorer._score_throughput("web")).details["operations"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_failing_call_out_lowers_dependency_health_and_says_so(self):
+        await self._express()
+
+        score = await health_scorer.compute_score("web")
+
+        dependency = score.components["dependency_health"]
+        assert dependency.score == 0.0  # half the calls failed: scored as a 50% error rate is
+        assert dependency.details["failing_calls_out"] == [{"operation": "GET", "error_rate": 0.5}]
+        assert score.components["error_rate"].score == 100.0
+        # Not capped as a service with failing requests: none of its requests failed.
+        assert score.overall_score == pytest.approx(100 - 100 * WEIGHTS["dependency_health"] - 0.25 * 5)
+
+    @pytest.mark.asyncio
+    async def test_a_service_that_only_calls_out_is_scored_on_its_calls(self):
+        await _create_service("worker")
+        await _create_operation("worker", "GET", error_rate=0.01, latency_p99_ms=200.0, span_kind="CLIENT")
+
+        score = await health_scorer.compute_score("worker")
+
+        assert score.components["error_rate"].score == 90.0
+        assert "failing_calls_out" not in score.components["dependency_health"].details
+        assert score.overall_score <= MAX_WITH_FAILURES
 
 
 # ---------------------------------------------------------------------------

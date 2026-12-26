@@ -6,6 +6,7 @@ import { useAuth } from '../../auth/useAuth'
 import { useLLMStatus } from '../../contexts/LLMStatusContext'
 import { useFirstAppKey } from '../../hooks/useOnboarding'
 import { useAgents } from '../../hooks/useAgents'
+import { useAvailabilityWaits } from '../../hooks/useAudit'
 import { usePendingProposals } from '../decisions'
 import { proposalsUnknown, waitingProposals, type SetupStage } from '../../hooks/useFirstRun'
 import { copyWithToast } from '../../lib/clipboard'
@@ -16,6 +17,7 @@ import { Button, SetupChecklist, type SetupStep } from '../../ui'
 import { CheckedAgo, LiveLine } from '../connect/LiveLine'
 import { Snippet } from '../connect/Snippet'
 import { warmingHours } from './ErrorBudgetAgentCard'
+import { WaitingOperations } from './WaitingOperations'
 
 /** "at_7c1e5a••••••••b52d": enough to recognise, not enough to use. */
 export function maskKey(key: string): string {
@@ -41,6 +43,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
   // The decision queue's list: pending only, up to 200. Its counts show once it's in,
   // and only when it holds every proposal the server counts
   const proposals = usePendingProposals()
+  const availabilityWaits = useAvailabilityWaits()
   const agents = useAgents()
   const pending = proposals.data ?? []
   const waiting = waitingProposals(v, proposals.data)
@@ -88,7 +91,13 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
       state: 'now',
       detail: proposalsUnknown(v)
         ? "Couldn't load whether any are proposed. This list tries again by itself."
-        : 'The SLO Agent is studying the traffic. First proposals come once the requests show what targets they support.',
+        : availabilityWaits ? (
+            <>
+              The SLO Agent is studying the traffic. <WaitingOperations count={availabilityWaits} />
+            </>
+          ) : (
+            'The SLO Agent is studying the traffic. First proposals come once the requests show what targets they support.'
+          ),
       body:
         v.spans_per_second != null ? (
           <LiveLine tone="ok">
@@ -107,7 +116,22 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
             ? `${formatCountOf(waiting, 'SLO')} proposed for ${formatCountOf(new Set(pending.map(p => p.service_name)).size, 'service')}`
             : `${formatCountOf(waiting, 'SLO')} proposed`,
       state: 'now',
-      detail: waiting == null ? "Couldn't load how many." : complete ? proposedLine(pending) : undefined,
+      detail:
+        waiting == null ? (
+          "Couldn't load how many."
+        ) : availabilityWaits ? (
+          <>
+            {complete && (
+              <>
+                {proposedLine(pending)}
+                <br />
+              </>
+            )}
+            <WaitingOperations count={availabilityWaits} more />
+          </>
+        ) : complete ? (
+          proposedLine(pending)
+        ) : undefined,
       aside: (
         <Button variant="primary" size="sm" onClick={() => navigate('/decisions')}>
           Review

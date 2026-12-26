@@ -2,14 +2,15 @@
 stored requests behind them (GET /api/services/{name}/requests).
 
 The service charts (Requests, Errors, Latency: GET /api/metrics/{name}/timeseries, platform/metrics.py)
-count every span of their key, the whole service or one operation, with no SLO and no entry rule
-(``all_spans``). A drill-down reads them the same way, with the clicked chart's plan (the pin's as_of and
-resolution), so it counts what that chart's bars counted. A chart drawn from metric points has no spans
-to read, and the API refuses it before this.
+count what their key served, the whole service or one operation, as an SLO on it counts (series.py): its
+entry spans when it has a deciding span, else every span of it. A drill-down reads them the same way,
+with the clicked chart's plan (the pin's as_of and resolution), so it counts what that chart's bars
+counted, and lists by the read's rule (its sli_set: entry spans only, for a served key). A chart drawn
+from metric points has no spans to read, and the API refuses it before this.
 
     pin (platform/drill.parse_pin), from the clicked chart's meta
       │
-      ▼  read 1: sli_breakdown of the key, every span, with the chart's plan, at By time's cell
+      ▼  read 1: sli_breakdown of the key, as the chart counts, with the chart's plan, at By time's cell
       ├─▶ figures        every cell added up, read as the charts read a bucket (metrics.sli_value):
       │                  requests a minute over the selection's whole buckets, the percentiles of the
       │                  merged histogram, and over_p99, the requests above the p99's histogram bucket
@@ -18,11 +19,12 @@ to read, and the API refuses it before this.
       ├─▶ By operation   the store's top 50 by errors or by requests, ties by name, and the others
       └─▶ traces, activity_from: what the request list and the audit log still hold, on the request's clock
 
-    pin, match, operation, order, limit
+    pin, match, operation or row, order, limit
       │
-      ▼  the key's cells with the chart's plan, at read 1's cell: matched is what the bars count of the
-      │  match, the errors, the requests above the selection's p99 bucket, or every request
-      ├─▶ the stored spans by the same rule (any kind, nothing that weighs 0) over drill.raw_window
+      ▼  the key's cells with the chart's plan, at read 1's cell, or a By operation row's from read 1
+      │  again, counted by the service's rule as the row is: matched is what the bars (or the row) count
+      │  of the match, the errors, the requests above the selection's p99 bucket, or every request
+      ├─▶ the stored spans by the same rule (the read's sli_set, nothing that weighs 0) over drill.raw_window
       ├─▶ one turn at the gate (drill.raw_slot): count_spans, then find_spans where the cells say the
       │   newest or slowest are (slo/drill.guide, list_stored)
       └─▶ limited_by: why the stored spans can't cover matched, as on an SLO's list; in a bucket still
@@ -55,6 +57,7 @@ from agenttel_server.models.telemetry_store import (
     SliBreakdown,
     SliBucket,
     SliRank,
+    SliSet,
     SpanCount,
     SpanOrder,
     SpanQuery,
@@ -64,6 +67,7 @@ from agenttel_server.platform.drill import (
     REQUEST_PAGE,
     Bar,
     BarPlan,
+    DrillRequestError,
     Pin,
     bars_for,
     check_page,
@@ -124,7 +128,7 @@ async def service_breakdown(
     tenant_id: str, service: str, pin: Pin, *, rank: ServiceRank, now: datetime, operation: str | None = None,
 ) -> ServiceBreakdown:
     """The selected bars of a service chart (the whole service, or ``operation``) and how they split, from
-    one read of the chart's rollups planned as the chart's was, every span counted, and a second, in
+    one read of the chart's rollups planned and counted as the chart's was, and a second, in
     minutes, only for By time inside an hourly chart. By operation ranks by ``rank``: errors for the Errors
     chart, requests for the Requests and Latency charts.
 
@@ -138,13 +142,13 @@ async def service_breakdown(
     bars = bars_for(pin, pin.resolution)
     read = await telemetry_store.sli_breakdown(
         tenant_id, key, pin.start, pin.end, bars.cell, resolution=pin.resolution, rank=SliRank(by=rank),
-        all_spans=True, now=pin.as_of,
+        now=pin.as_of,
     )
     whole = merge_buckets(read.series.buckets, pin.start)
     # Minutes are kept for By time when their requests, errors and histograms (what lies above the p99)
     # add up to the chart's hours.
     cells, bars = await by_time_cells(
-        tenant_id, key, pin, read.series.buckets, bars, whole, bad=_over_p99, all_spans=True,
+        tenant_id, key, pin, read.series.buckets, bars, whole, bad=_over_p99,
         what=f"Service {service}",
     )
     kept_from = await retention_policy.audit_kept_from(tenant_id, now)
@@ -209,35 +213,65 @@ def _weigh(match: RequestMatch, over: int | None) -> Callable[[SliBucket], float
     return lambda bucket: _above(bucket, over)
 
 
+async def _list_cells(
+    tenant_id: str, service: str, pin: Pin, *, match: RequestMatch, operation: str | None, row: str | None,
+    histograms: bool,
+) -> tuple[OperationKey, list[SliBucket]]:
+    """The cells a request list counts and is guided by, at the chart's cell, with the chart's plan: the
+    chart's key's (the whole service, or ``operation``), or one named ``row`` of the whole service's By
+    operation, counted as that row is: by the service's rule (its entry spans, for a served one), not by
+    the operation's own, so the list holds what the row counts. Which operations are named rows only the
+    breakdown's read can say, so a row's list reads it again, ranked as the breakdown is for the list's
+    chart (errors for the Errors chart, else requests).
+
+    Raises DrillRequestError for a row with an operation, or one the breakdown doesn't name."""
+    cell = bars_for(pin, pin.resolution).cell
+    if row is None:
+        key = OperationKey(service, operation)
+        found = (await telemetry_store.sli_series(
+            tenant_id, [key], pin.start, pin.end, cell, with_latency=histograms, with_p99=False,
+            resolution=pin.resolution, lookup=True, now=pin.as_of,
+        )).get(key)
+        return key, found.buckets if found is not None else []
+    if operation is not None:
+        raise DrillRequestError("row is a row of the whole service's By operation: give no operation with it")
+    read = await telemetry_store.sli_breakdown(
+        tenant_id, OperationKey(service, None), pin.start, pin.end, cell, resolution=pin.resolution,
+        rank=SliRank(by="errors" if match == "errors" else "total"), now=pin.as_of,
+    )
+    named = next((series for series in read.operations if series.operation == row), None)
+    if named is None:
+        raise DrillRequestError("row must be one of the operations this selection's By operation names")
+    return OperationKey(service, row), named.buckets
+
+
 async def service_requests(
     tenant_id: str, service: str, pin: Pin, *, match: RequestMatch, now: datetime, operation: str | None = None,
-    order: SpanOrder | None = None, limit: int = REQUEST_PAGE,
+    row: str | None = None, order: SpanOrder | None = None, limit: int = REQUEST_PAGE,
 ) -> RequestPage:
     """The stored requests behind the selected bars of a service chart (the whole service, or
-    ``operation``): the failed ones (``match="errors"``), those slower than the selection's p99 bucket
-    (``"slow"``), or every one (``"all"``); slowest first for ``slow``, newest first otherwise, unless
-    ``order`` says; at most ``limit``.
+    ``operation``), or of one ``row`` of the whole service's By operation: the failed ones
+    (``match="errors"``), those slower than the selection's p99 bucket (``"slow"``), or every one
+    (``"all"``); slowest first for ``slow``, newest first otherwise, unless ``order`` says; at most ``limit``.
 
     ``matched`` is what the bars count of them, from the chart's rollups planned as the chart's were: the
-    breakdown's ``figures.errors``, ``over_p99`` or ``total`` for the same pin and operation. The stored
-    spans are every span of the key, as the charts count, by the same rule (the p99 by its histogram
-    bucket), from where the bars began counting, on the request's own ``now``: when they can't cover
-    ``matched``, ``limited_by`` says why. With nothing to list, or nothing of the selection held, no raw
-    span is read.
+    breakdown's ``figures.errors``, ``over_p99`` or ``total`` for the same pin and operation, or the row's
+    ``errors`` or ``total``. The stored spans are those the bars (or that row) count (entry spans only, for
+    a served key), by the same rule (the p99 by its histogram bucket), from where the bars began counting,
+    on the request's own ``now``: when they can't cover ``matched``, ``limited_by`` says why. With nothing
+    to list, or nothing of the selection held, no raw span is read.
 
-    Raises DrillRequestError for a length no page has, DrillBusyError when the tenant's raw reads are all
-    taken, TelemetryStoreUnavailableError, and TelemetryQueryLimitError when the store refuses a read as
-    too costly. A count over its time isn't one: the list shows what it finds, ``uncounted``.
+    Raises DrillRequestError for a length no page has or a row it can't list (``_list_cells``),
+    DrillBusyError when the tenant's raw reads are all taken, TelemetryStoreUnavailableError, and
+    TelemetryQueryLimitError when the store refuses a read as too costly. A count over its time isn't one:
+    the list shows what it finds, ``uncounted``.
     """
     check_page(limit)
     order = order or (SpanOrder.SLOWEST if match == "slow" else SpanOrder.NEWEST)
-    key = OperationKey(service, operation)
-    found = (await telemetry_store.sli_series(
-        tenant_id, [key], pin.start, pin.end, bars_for(pin, pin.resolution).cell,
-        with_latency=match == "slow" or order == SpanOrder.SLOWEST, with_p99=False, all_spans=True,
-        resolution=pin.resolution, lookup=True, now=pin.as_of,
-    )).get(key)
-    cells = found.buckets if found is not None else []
+    key, cells = await _list_cells(
+        tenant_id, service, pin, match=match, operation=operation, row=row,
+        histograms=match == "slow" or order == SpanOrder.SLOWEST,
+    )
     whole = merge_buckets(cells, pin.start)
     over = _p99_bucket(whole) if match == "slow" else None
     weigh = _weigh(match, over)
@@ -249,11 +283,12 @@ async def service_requests(
     count: SpanCount | None = SpanCount(spans=0, weight=0.0, heaviest=0.0, capped=False)
     if window is not None and matched > 0:
         query = SpanQuery(
-            service_name=service, operation_name=operation, start=window[0], end=window[1],
+            service_name=service, operation_name=key.operation_name, entry_only=whole.sli_set == SliSet.SERVED,
+            start=window[0], end=window[1],
             errors_only=match == "errors", over_bucket=over, weighted_only=True, order=order, limit=limit,
         )
         guided = await guide(
-            tenant_id, key, query, window, cells, pin, weigh=weigh, all_spans=True, with_latency=match == "slow",
+            tenant_id, key, query, window, cells, pin, weigh=weigh, with_latency=match == "slow",
         )
         async with raw_slot(tenant_id):
             count = await count_stored(tenant_id, query, now=now)
@@ -276,8 +311,8 @@ async def service_requests(
             service=service,
             # The Traces page's all tab lists a whole service's traces, with no operation to keep (GET
             # /api/traces): its link says so, rather than name an operation the tab would leave out.
-            operation=operation if match != "all" else None,
-            entry=None,
+            operation=key.operation_name if match != "all" else None,
+            entry="served" if whole.sli_set == SliSet.SERVED else None,
             tab=match,
             # The top of the p99's histogram bucket at full precision: the slow tab's >= differs from the
             # list's > only at exact equality.
