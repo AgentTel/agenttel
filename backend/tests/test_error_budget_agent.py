@@ -25,6 +25,7 @@ from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.telemetry_store import telemetry_store
 from tests.sli_traffic import write_history, write_traffic
 
@@ -854,7 +855,8 @@ async def test_handler_execute_freeze():
         tenant_id=get_tenant_id(),
     )
 
-    result = await execute_freeze("error-budget-agent", action, lift="15%")
+    with in_the_gate("error-budget-agent"):
+        result = await execute_freeze("error-budget-agent", action, lift="15%")
 
     assert result.status == "executed"
     assert "cart-service" in result.result
@@ -883,7 +885,8 @@ async def test_handler_execute_lift_freeze():
         tenant_id=get_tenant_id(),
     )
 
-    result = await execute_lift_freeze("error-budget-agent", action)
+    with in_the_gate("error-budget-agent"):
+        result = await execute_lift_freeze("error-budget-agent", action)
 
     assert result.status == "executed"
     assert "cart-service" in result.result
@@ -911,7 +914,8 @@ async def test_handler_execute_budget_report():
         tenant_id=get_tenant_id(),
     )
 
-    result = await execute_budget_report("error-budget-agent", action)
+    with in_the_gate("error-budget-agent"):
+        result = await execute_budget_report("error-budget-agent", action)
 
     assert result.status == "executed"
     assert "3 services" in result.result

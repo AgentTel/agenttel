@@ -26,6 +26,7 @@ from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.platform.actions import gate_action
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
+from agenttel_server.platform.gate_scope import gate_only
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.platform.policy import is_registered
 from agenttel_server.platform.telemetry.server_values import LATENCIES, server_first
@@ -464,6 +465,7 @@ class CustomAgent(BaseAgent):
             risk_level=str(action.params.get("severity", "medium")),
         )
 
+    @gate_only
     async def _fire(self, action: AgentAction) -> AgentAction:
         """The alert of a rule, once policy lets it run: its row, its event and its notices."""
         # AUTO_APPROVE — execute and notify

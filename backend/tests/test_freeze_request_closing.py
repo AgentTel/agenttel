@@ -27,6 +27,7 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.audit_labels import action_label
+from agenttel_server.platform.gate_scope import in_the_gate
 
 SERVICE = "checkout"
 
@@ -181,9 +182,10 @@ async def test_the_agents_adjust_writes_its_row(memory_telemetry_store):
     slo = await _slo()
     request = await _freeze_request()
 
-    answer = await adjust_slo_target(
-        {"slo_id": slo.id, "new_target": 0.99}, ToolCallContext(tenant_id="ignored", caller_agent_id="slo-agent"), SERVICE,
-    )
+    with in_the_gate("slo-agent"):
+        answer = await adjust_slo_target(
+            {"slo_id": slo.id, "new_target": 0.99}, ToolCallContext(tenant_id="ignored", caller_agent_id="slo-agent"), SERVICE,
+        )
 
     assert answer["success"] is True
     [row] = await _rows()

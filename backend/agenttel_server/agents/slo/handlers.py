@@ -26,6 +26,7 @@ from agenttel_server.models.slo import (
     format_objective,
     slo_subject,
 )
+from agenttel_server.platform.gate_scope import gate_only
 from agenttel_server.platform.notifications import Alert, inbox_severity
 from agenttel_server.platform.slo.windows import (
     burn_or_none,
@@ -207,6 +208,7 @@ async def refuse_if_slo_removed(agent_id: str, action: AgentAction) -> AgentActi
     return action
 
 
+@gate_only
 async def execute_slo_proposal(
     agent_id: str,
     memory: AgentMemory,
@@ -259,6 +261,7 @@ async def execute_slo_proposal(
     return action
 
 
+@gate_only
 async def execute_proposal_rechecks(
     agent_id: str,
     memory: AgentMemory,
@@ -497,6 +500,7 @@ def _burn_alert(entries: list[Entry], kinds: Mapping[str, str]) -> Alert:
     return Alert(subject=title, body=body, severity=inbox_severity(severity), link=_slo_page(entries[0].get("slo_id")))
 
 
+@gate_only
 async def execute_burn_rate_alert(
     agent_id: str,
     memory: AgentMemory,
@@ -616,6 +620,7 @@ async def _remember_burn_alert(memory: AgentMemory, action: AgentAction, entries
     )
 
 
+@gate_only
 async def execute_target_recommendation(
     agent_id: str,
     memory: AgentMemory,
@@ -692,6 +697,7 @@ async def execute_target_recommendation(
     return action
 
 
+@gate_only
 async def execute_risk_warning(
     agent_id: str,
     memory: AgentMemory,
@@ -769,6 +775,7 @@ async def execute_risk_warning(
     return action
 
 
+@gate_only
 async def execute_skipped_proposal(agent_id: str, action: AgentAction) -> AgentAction:
     """Say what wasn't proposed, on the agent's Activity and in the audit log. Nothing else happens."""
     action.status = "executed"
@@ -786,6 +793,7 @@ async def execute_skipped_proposal(agent_id: str, action: AgentAction) -> AgentA
     return action
 
 
+@gate_only
 async def execute_incident_budget_impact(
     agent_id: str,
     memory: AgentMemory,
@@ -850,6 +858,7 @@ async def execute_incident_budget_impact(
     return action
 
 
+@gate_only
 async def execute_slo_report(
     agent_id: str,
     memory: AgentMemory,

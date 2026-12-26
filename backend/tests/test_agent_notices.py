@@ -62,6 +62,7 @@ from agenttel_server.models.telemetry_store import OperationKey, SliSet
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.dispatchers import slack as slack_module
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.notifications import notification_service
 from agenttel_server.platform.policy import PolicyDecision, policy_engine
 from agenttel_server.platform.slo.reads import baseline_histories, sli_window
@@ -632,7 +633,8 @@ async def test_a_lift_it_asks_about_keeps_its_words_when_it_finds_no_freeze(clie
         params={"service": SERVICE, "freeze_id": str(uuid.uuid4()), "budget_remaining": 0.9}, tenant_id=get_tenant_id(),
     )
 
-    done = await execute_lift_freeze(budget_agent.id, lift)
+    with in_the_gate(budget_agent.id):
+        done = await execute_lift_freeze(budget_agent.id, lift)
 
     assert (done.status, done.result) == ("failed", f"{SERVICE} wasn't frozen")
     assert await _home_and_service_page(client, "lift_deploy_freeze", why=True) == (
@@ -1094,7 +1096,8 @@ async def test_an_alert_decided_before_its_type_was_carried_reads_it_from_the_sl
         tenant_id=get_tenant_id(),
     )
 
-    await execute_burn_rate_alert(heuristic_slo_agent.id, heuristic_slo_agent.memory, action)
+    with in_the_gate(heuristic_slo_agent.id):
+        await execute_burn_rate_alert(heuristic_slo_agent.id, heuristic_slo_agent.memory, action)
 
     [record] = await storage.list_notifications(limit=None)
     assert record.subject == "POST /pay on checkout is burning its latency budget"

@@ -19,6 +19,7 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.notifications import inbox_severity, notification_service
 
 
@@ -108,7 +109,8 @@ async def test_an_slo_burn_alert_reaches_the_inbox_with_a_link(client):
     )
     from agenttel_server.agents.memory import memory_for
 
-    await execute_burn_rate_alert("slo-agent", await memory_for("slo-agent"), action)
+    with in_the_gate("slo-agent"):
+        await execute_burn_rate_alert("slo-agent", await memory_for("slo-agent"), action)
 
     item = (await client.get("/api/notifications/inbox")).json()["data"][0]
     assert (item["type"], item["severity"], item["link"]) == ("slo_alert", "medium", "/slos/slo-9")

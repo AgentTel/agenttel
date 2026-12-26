@@ -13,6 +13,8 @@ from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.deployment import DeployFreeze
+from agenttel_server.platform.actions import RefusedBeforePolicy
+from agenttel_server.platform.gate_scope import gate_only
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.platform.slo.windows import (
     burn_or_none,
@@ -187,6 +189,7 @@ def reasoning_opening(
     return f"{budget}: {advice}." if advice else f"{budget}."
 
 
+@gate_only
 async def execute_freeze(
     agent_id: str,
     action: AgentAction,
@@ -272,6 +275,7 @@ async def execute_freeze(
     return action
 
 
+@gate_only
 async def execute_lift_freeze(
     agent_id: str,
     action: AgentAction,
@@ -355,6 +359,20 @@ async def execute_lift_freeze(
     return action
 
 
+def nothing_lifted(action: AgentAction, why: str, *, reads_notice: bool = False) -> RefusedBeforePolicy:
+    """The row and result of a lift that found no freeze to lift (lift_found_nothing): failed, saying ``why``, with
+    ``freeze_active`` false. As data, so the gate can write it for a check before policy (gate_action)."""
+    return RefusedBeforePolicy(
+        status="failed",
+        result=why,
+        description=(lift_budget(action.params) if reads_notice else None) or action.description,
+        output_data={"service": str(action.params.get("service", "")), "freeze_active": False, "result": why},
+        action_type=action.action_type,
+        outcome_detail=why,
+    )
+
+
+@gate_only
 async def lift_found_nothing(
     agent_id: str, action: AgentAction, why: str, *, reads_notice: bool = False,
 ) -> AgentAction:
@@ -368,21 +386,22 @@ async def lift_found_nothing(
     false describes the freeze the row is about, the one decided on or asked about, which isn't on, not the
     service, which a newer freeze may hold.
     ``reads_notice``: the agent's own lift reads the budget it was decided on, as execute_lift_freeze says."""
-    svc = str(action.params.get("service", ""))
+    row = nothing_lifted(action, why, reads_notice=reads_notice)
     action.executed_at = datetime.now(timezone.utc)
-    action.status, action.result = "failed", why
+    action.status, action.result = row.status, row.result
     await audit_logger.log_action(
         agent_id=agent_id,
         action_type=action.action_type,
-        description=(lift_budget(action.params) if reads_notice else None) or action.description,
+        description=row.description,
         input_data=action.params,
-        output_data={"service": svc, "freeze_active": False, "result": action.result},
-        status="failed",
-        outcome_detail=action.result,
+        output_data=row.output_data,
+        status=row.status,
+        outcome_detail=row.outcome_detail,
     )
     return action
 
 
+@gate_only
 async def execute_budget_warning(
     agent_id: str,
     action: AgentAction,
@@ -454,6 +473,7 @@ async def execute_budget_warning(
     return action
 
 
+@gate_only
 async def execute_reallocation(
     agent_id: str,
     action: AgentAction,
@@ -492,6 +512,7 @@ async def execute_reallocation(
     return action
 
 
+@gate_only
 async def execute_budget_report(
     agent_id: str,
     action: AgentAction,

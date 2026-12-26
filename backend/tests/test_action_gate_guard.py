@@ -16,8 +16,8 @@ A scan, as tests/test_tenant_isolation_sweep.py sweeps routes. In each agent's a
     the gate's run= ──▶ the one place a runner may be named: it runs once policy lets it. Only a runner named
         (run=self._fire) or called by a lambda (run=lambda a: self._fire(a, extra)) is let through; anything else
         handed as run= (a partial, a call, the lambda's own arguments) is scanned as act() is
-    ALLOWED_CALLS ──▶ the few calls a helper makes before policy by design, each with why: only that call, and
-        each must still be needed (a test drops each in turn)
+    no exceptions ──▶ what runs before policy (a before_policy= or before_ask= check) runs nothing, asks nobody and
+        writes no row: it returns what the gate should write (RefusedBeforePolicy), and the gate writes it
 
 This is the early warning. What holds at run time is the gate's own check (platform/gate_scope.py): running an
 action, asking a person or writing an action's row outside the gate refuses, whatever route reached it, so this
@@ -51,17 +51,6 @@ _SELF_RUNNER_PREFIXES = ("self._exec", "self._execute", "self.execute_")
 _HANDLER_PREFIXES = ("act_", "exec_", "execute_")
 _RUNNER_HOOKS = {"run"}
 _DYNAMIC = "<getattr>"
-
-# Calls a helper makes before policy, by design, each with why: (class, the helper, the call's name). Only that
-# call is let through, and not followed; the rest of the helper is scanned.
-ALLOWED_CALLS = {
-    # An override of a freeze that isn't on (or can't be read) asks nobody and runs nothing under every policy:
-    # its one row is the one its run would write lifting nothing (error_budget/agent.py _override_asks_about),
-    # the failed run's (_run_failed). The lift's that found nothing (lift_found_nothing) is a function of another
-    # module, which the scan doesn't follow, so it needs no entry.
-    ("ErrorBudgetAgent", "_override_asks_about", "self._run_failed"),
-}
-
 
 def _ends_with(name: str, suffix: str) -> bool:
     return name == suffix or name.endswith("." + suffix)
@@ -247,14 +236,9 @@ def _gate_only_uses(
     names = owner.names
     scope = _locals(function, names, base)
     hooks = _hooks(function, names, scope)
-    allowed = {call for cls, helper, call in ALLOWED_CALLS if (cls, helper) == (owner.cls.name, current)}
-    let_through: set[int] = set()
-    for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
-        if owner.resolve(names.name(call.func, scope)) in allowed:
-            let_through |= {id(call)} | {id(sub) for sub in ast.walk(call.func)}
     problems: list[str] = []
     for node in ast.walk(function):
-        if id(node) in hooks or id(node) in let_through or not isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
+        if id(node) in hooks or not isinstance(node, (ast.Name, ast.Attribute, ast.Call)):
             continue
         if isinstance(node, ast.Call):
             through_class = _called_as_the_agent(node, scope)
@@ -267,7 +251,7 @@ def _gate_only_uses(
             problems.append(f"{at} uses {name} itself")
     # Helpers it reaches: as deep as they go
     for node in ast.walk(function):
-        if id(node) in hooks or id(node) in let_through:
+        if id(node) in hooks:
             continue
         if isinstance(node, ast.Call):
             target = names.name(node.func, scope)
@@ -670,13 +654,6 @@ def test_policy_evaluated_by_any_name_is_found(source):
     assert policy_evaluated_outside_the_gate(source, "m.py") == ["m.py:2"]
 
 
-@pytest.mark.parametrize("entry", sorted(ALLOWED_CALLS))
-def test_every_allowed_call_is_still_needed(entry, monkeypatch):
-    """An entry nothing needs any more would let a call through unseen: without each, the sweep fails."""
-    monkeypatch.setattr(f"{__name__}.ALLOWED_CALLS", ALLOWED_CALLS - {entry})
-    assert sweep(AGENTS) != []
-
-
 @pytest.mark.parametrize("runner", [
     "run=self._fire",
     "run=lambda a: self._fire(a, True)",
@@ -717,8 +694,8 @@ class NewAgent(BaseAgent):
     assert acts_off_the_gate(source, "x/agent.py") != []
 
 
-def test_an_allowed_call_lets_only_that_call_through():
-    """ALLOWED_CALLS names a call, not a helper: the rest of the helper is scanned as any other."""
+def test_a_helper_before_policy_that_writes_a_row_is_off_the_gate():
+    """No call is let through before policy: a check that writes its own row is flagged, as one that runs is."""
     source = _HEAD + '''
 class ErrorBudgetAgent(BaseAgent):
     audits_own_actions = True
@@ -735,5 +712,6 @@ class ErrorBudgetAgent(BaseAgent):
         await audit_logger.log_action(agent_id=self.id)
 '''
     assert acts_off_the_gate(source, "x/agent.py") == [
+        "x/agent.py:8 ErrorBudgetAgent.act -> _override_asks_about -> _run_failed uses audit_logger.log_action itself",
         "x/agent.py:8 ErrorBudgetAgent.act -> _override_asks_about uses self.execute itself",
     ]

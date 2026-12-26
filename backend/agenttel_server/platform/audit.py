@@ -23,7 +23,12 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import without_held
 from agenttel_server.models.audit import RECORDED_ONLY_OUTCOME, AuditEntry, AuditPage, AuditQuery
 from agenttel_server.platform.audit_facts import audit_facts
-from agenttel_server.platform.gate_scope import OUTSIDE_THE_GATE, outside_the_gate, refuse_outside
+from agenttel_server.platform.gate_scope import (
+    OUTSIDE_GATE_FLAG,
+    OUTSIDE_THE_GATE,
+    outside_the_gate,
+    refuse_outside,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,22 +129,27 @@ class AuditLogger:
         entry is then theirs, about ``agent_id``). Service and operation come
         from the params unless given; outcome_detail and approved_by are
         derived unless given (platform/audit_facts.py). From an agent's own code it's an action's row, the
-        gate's to write: outside the gate it's refused (log_outside_the_gate).
+        gate's to write. Written outside the gate, it's never rewritten: what it says happened did, since what
+        changes state refuses outside the gate before it does anything (gate_scope.gate_only). It's written as
+        given, flagged ``outside_gate`` in its output, with an error in the log, raised outside production.
         """
-        if outside_the_gate(from_agent_only=True):
-            refuse_outside("Writing the audit row", agent_id, action_type)
-            return await self.log_outside_the_gate(agent_id, action_type, description, input_data)
-        return await self._save(self.entry(
+        outside = outside_the_gate(from_agent_only=True)
+        if outside:
+            output_data = {**(output_data or {}), OUTSIDE_GATE_FLAG: True}
+        entry = await self._save(self.entry(
             agent_id, action_type, description, input_data, output_data, status, duration_ms,
             person=person, service=service, operation=operation,
             outcome_detail=outcome_detail, approved_by=approved_by,
         ))
+        if outside:
+            refuse_outside("Writing the audit row", agent_id, action_type)
+        return entry
 
     async def log_outside_the_gate(
         self, agent_id: str, action_type: str, description: str, input_data: dict[str, object] | None = None,
     ) -> AuditEntry:
-        """The one row of an agent's action that ran, asked or wrote its row outside the gate, in production:
-        denied, saying so. Nothing else of it happened."""
+        """The one row of an agent's action refused outside the gate, in production: running it, asking a person
+        about it or a handler of it, each refused before it did anything. Denied, saying so."""
         return await self._save(self.entry(
             agent_id, action_type, description, input_data, {"result": OUTSIDE_THE_GATE}, "denied",
             outcome_detail=OUTSIDE_THE_GATE,

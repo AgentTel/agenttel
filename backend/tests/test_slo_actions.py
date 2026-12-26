@@ -5,6 +5,7 @@ from __future__ import annotations
 from agenttel_server.agents.slo.actions import adjust_slo_target, create_slo
 from agenttel_server.data.storage import storage
 from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.platform.gate_scope import in_the_gate
 
 
 def _ctx() -> ToolCallContext:
@@ -12,7 +13,8 @@ def _ctx() -> ToolCallContext:
 
 
 async def test_create_slo_saves_a_real_slo():
-    out = await create_slo({"slo_type": "availability", "target": 0.995, "slo_name": "checkout-avail"}, _ctx(), "checkout")
+    with in_the_gate("slo-agent"):
+        out = await create_slo({"slo_type": "availability", "target": 0.995, "slo_name": "checkout-avail"}, _ctx(), "checkout")
     assert out["success"], out
     slo = await storage.get_slo(out["slo_id"])
     assert slo is not None
@@ -20,15 +22,18 @@ async def test_create_slo_saves_a_real_slo():
 
 
 async def test_create_slo_rejects_an_unknown_type():
-    out = await create_slo({"slo_type": "throughput", "target": 0.9}, _ctx(), "checkout")
+    with in_the_gate("slo-agent"):
+        out = await create_slo({"slo_type": "throughput", "target": 0.9}, _ctx(), "checkout")
     assert out["success"] is False
 
 
 async def test_adjust_slo_target_updates_and_reports_missing():
-    created = await create_slo({"slo_type": "latency", "target": 300.0, "operation_name": "GET /q"}, _ctx(), "search")
-    out = await adjust_slo_target({"slo_id": created["slo_id"], "new_target": 250.0}, _ctx(), "search")
+    with in_the_gate("slo-agent"):
+        created = await create_slo({"slo_type": "latency", "target": 300.0, "operation_name": "GET /q"}, _ctx(), "search")
+        out = await adjust_slo_target({"slo_id": created["slo_id"], "new_target": 250.0}, _ctx(), "search")
     assert out["success"], out
     assert (await storage.get_slo(created["slo_id"])).target == 250.0
 
-    missing = await adjust_slo_target({"slo_id": "nope", "new_target": 1.0}, _ctx(), "search")
+    with in_the_gate("slo-agent"):
+        missing = await adjust_slo_target({"slo_id": "nope", "new_target": 1.0}, _ctx(), "search")
     assert missing["success"] is False

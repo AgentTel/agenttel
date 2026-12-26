@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
@@ -36,6 +37,7 @@ from agenttel_server.agents.error_budget.handlers import (
     freeze_budget,
     lift_budget,
     lift_found_nothing,
+    nothing_lifted,
     reasoning_opening,
     warning_notice,
 )
@@ -76,7 +78,12 @@ from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.slo import SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliSet
-from agenttel_server.platform.actions import gate_action, has_action_handler, run_action
+from agenttel_server.platform.actions import (
+    RefusedBeforePolicy,
+    gate_action,
+    has_action_handler,
+    run_action,
+)
 from agenttel_server.platform.approval import (
     FREEZE_CLOSED_BUDGET_RECOVERED,
     LIFT_CLOSED_BUDGET_LOW,
@@ -86,6 +93,7 @@ from agenttel_server.platform.approval import (
     read_ask,
 )
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
+from agenttel_server.platform.gate_scope import gate_only
 from agenttel_server.platform.llm.killswitch import LLMDisabledError
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import CURRENT, sli_window
@@ -1753,7 +1761,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         fails: the freeze alone, and the ask goes ahead. Every other request names what its params name."""
         return await asks_about(action_type, params)
 
-    async def _override_asks_about(self, action: AgentAction) -> AskedAbout | None:
+    async def _override_asks_about(self, action: AgentAction) -> AskedAbout | RefusedBeforePolicy:
         """A person's override reads the freeze on its service once, before policy, through the read its request
         keeps (ask_slo, guarded as a request's is: read_ask). A freeze on: that read, which its request keeps, or
         its row names when nobody is asked. None on, or a read that fails (logged where it failed): None, and it
@@ -1761,19 +1769,20 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         give the same answer, with no notice and no row saying it would have. Its one row is the one its run would write lifting
         nothing, a lift's (_execute_override_freeze), naming no SLO: "checkout wasn't frozen" as a run that found
         none on writes it (lift_found_nothing), or "The action failed" as a run that raised writes it
-        (_run_failed). The action says the same, failed, and so does the override API's answer."""
+        (_run_failed). The action says the same, failed, and so does the override API's answer. It runs before
+        policy with the gate closed, so it writes nothing: it hands that row to the gate (RefusedBeforePolicy)."""
         asked = await read_ask(self.ask_slo, self.id, action.action_type, action.params)
         refused = nothing_to_lift(asked, str(action.params.get("service", "")))
         if refused is None:
             return asked
-        action.action_type = "lift_deployment_freeze"
         if asked.read_failed:
-            await self._run_failed(action)
-        else:
-            await lift_found_nothing(self.id, action, refused)
-        action.action_type = "override_deployment_freeze"
-        return None
+            return RefusedBeforePolicy(
+                status="failed", result=ACTION_FAILED_MESSAGE, description=action.description,
+                output_data={"result": ACTION_FAILED_MESSAGE}, action_type="lift_deployment_freeze",
+            )
+        return replace(nothing_lifted(action, refused), action_type="lift_deployment_freeze")
 
+    @gate_only
     async def _execute_close_freeze_request(self, action: AgentAction) -> AgentAction:
         """The rows are ``close_freeze_requests``': one per request closed, none if nothing was."""
         closed = await close_freeze_requests([str(action.params.get("service", ""))], str(action.params.get("closed_reason", "")))
@@ -1782,6 +1791,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         action.result = f"Closed {len(closed)} freeze request(s)"
         return action
 
+    @gate_only
     async def _execute_close_lift_request(self, action: AgentAction) -> AgentAction:
         """The rows are ``close_lift_requests``': one per request closed, none if nothing was."""
         closed = await close_lift_requests([str(action.params.get("approval_id", ""))], str(action.params.get("closed_reason", "")))
@@ -1849,10 +1859,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         )
         return action
 
+    @gate_only
     async def _execute_freeze(self, action: AgentAction) -> AgentAction:
         """Enforce a deployment freeze on a service. Its notice says the line it lifts over by itself."""
         return await execute_freeze(self.id, action, lift=_percent(self._lift_line(str(action.params.get("service", "")))))
 
+    @gate_only
     async def _execute_lift_freeze(self, action: AgentAction) -> AgentAction:
         """Lift a deployment freeze on a service: lifted, its row reads its notice's body. Only the freeze the
         agent decided to lift (its params' freeze_id, _lift), while it's the one on, in one step (_lift_only):
@@ -1871,6 +1883,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return await lift_found_nothing(self.id, action, LIFT_ASK_FREEZE_ENDED.format(service=svc), reads_notice=True)
         return await execute_lift_freeze(self.id, action, reads_notice=True, already_lifted=lifted)
 
+    @gate_only
     async def _execute_asked_lift(self, action: AgentAction) -> AgentAction:
         """A lift this agent asked a person about (``_lift``), approved: the freeze it asked about, if
         that's still the one on the service and its budget, read again now, is still over the line the
@@ -1935,6 +1948,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         )
         return action
 
+    @gate_only
     async def _execute_tool_lift(self, action: AgentAction) -> AgentAction:
         """A lift a person asked for through the tool (tools.py, lift_deploy_freeze), approved: it acts only on the
         freeze the request was asked about, which it kept (ask_slo) and the run is handed (AgentAction.ask_freeze_id,
@@ -1953,14 +1967,17 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return await lift_found_nothing(self.id, action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
         return await run_action(action, handler=partial(lift_through_the_gate, already_lifted=lifted))
 
+    @gate_only
     async def _execute_budget_warning(self, action: AgentAction) -> AgentAction:
         """Issue a budget warning notification."""
         return await execute_budget_warning(self.id, action)
 
+    @gate_only
     async def _execute_reallocation(self, action: AgentAction) -> AgentAction:
         """Record a budget reallocation recommendation."""
         return await execute_reallocation(self.id, action)
 
+    @gate_only
     async def _execute_override_freeze(self, action: AgentAction) -> AgentAction:
         """Override an active deployment freeze (requires approval): a person's approval acts only on the freeze
         the request was asked about, which it kept (ask_slo) and the run is handed (AgentAction.ask_freeze_id, from
@@ -1989,6 +2006,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             result.result = f"Deployment freeze overridden for {service}"
         return result
 
+    @gate_only
     async def _execute_budget_report(self, action: AgentAction) -> AgentAction:
         """Generate and publish a budget report."""
         return await execute_budget_report(self.id, action)

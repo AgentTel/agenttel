@@ -33,6 +33,7 @@ from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE, ToolCallC
 from agenttel_server.platform import actions
 from agenttel_server.platform.audit_labels import entry_label
 from agenttel_server.platform.context import set_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.plugins import build_agents
 
 FREEZE = "error-budget-agent/enforce_deploy_freeze"
@@ -209,7 +210,8 @@ async def test_a_slo_action_that_fails_says_a_fixed_sentence(monkeypatch, module
     for name in ("save_slo", "get_slo"):
         monkeypatch.setattr(storage, name, fails)
 
-    out = await getattr(mod, function)(params, ToolCallContext(tenant_id="t"), "svc")
+    with in_the_gate("slo-agent"):  # the gate runs a handler
+        out = await getattr(mod, function)(params, ToolCallContext(tenant_id="t"), "svc")
 
     assert out["success"] is False
     assert "DBSECRET" not in out["message"]

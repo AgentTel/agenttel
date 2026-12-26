@@ -128,6 +128,7 @@ from agenttel_server.platform.destinations import (
     check_url,
     delivery_client,
 )
+from agenttel_server.platform.gate_scope import gate_only
 from agenttel_server.platform.redaction import stored
 
 logger = logging.getLogger(__name__)
@@ -799,6 +800,7 @@ async def _gated_call(
     return {"executed": False, "message": message, "action_id": outcome.get("action_id", "")}
 
 
+@gate_only
 async def _run_approved_call(params: dict, context: ToolCallContext, _service: str) -> dict:
     """A call a person approved: to the server of that name the tenant has connected now, if it's still at the URL
     it was asked about and still offers the tool. Its answer, redacted and capped, is kept on this run's row, for

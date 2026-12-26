@@ -626,7 +626,8 @@ async def test_an_action_on_it_refuses_with_a_sentence(client, isolated_test_ten
     await _remove(client, slo)
     context = ToolCallContext(tenant_id=isolated_test_tenant, caller_agent_id="slo-agent")
 
-    answer = await adjust_slo_target({"slo_id": slo.id, "new_target": 0.9}, context, slo.service_name)
+    with in_the_gate("slo-agent"):  # as an approved request's run is
+        answer = await adjust_slo_target({"slo_id": slo.id, "new_target": 0.9}, context, slo.service_name)
     assert answer == {"success": False, "message": "SLO checkout availability was removed, so its target can't change"}
 
     agent = SloAgent()
@@ -644,10 +645,11 @@ async def test_a_create_approved_as_the_slo_was_removed_stops_with_a_sentence(cl
     service = _name()
     await _remove(client, await _slo(service, None))
 
-    refused = await create_slo(
-        {"slo_type": "availability", "target": 0.99},
-        ToolCallContext(tenant_id=isolated_test_tenant, caller_agent_id="slo-agent"), service,
-    )
+    with in_the_gate("slo-agent"):  # as an approved request's run is
+        refused = await create_slo(
+            {"slo_type": "availability", "target": 0.99},
+            ToolCallContext(tenant_id=isolated_test_tenant, caller_agent_id="slo-agent"), service,
+        )
 
     assert refused["success"] is False and "was removed" in refused["message"]
     assert await storage.count_slos(service_name=service) == 0

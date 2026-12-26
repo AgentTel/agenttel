@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 from uuid import uuid4
@@ -49,6 +50,8 @@ from agenttel_server.models.capabilities import (
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.gate_scope import (
     OUTSIDE_THE_GATE,
+    gate_closed,
+    gate_only,
     in_the_gate,
     outside_the_gate,
     refuse_outside,
@@ -109,6 +112,20 @@ class GatedAgent(Protocol):
 DENIED_RESULT = "Action denied by policy"
 
 
+@dataclass(frozen=True)
+class RefusedBeforePolicy:
+    """What an agent's check before policy (gate_action's ``before_policy``) answers when it refuses the action
+    itself, with nothing to act on: the one row the gate writes for it, inside the gate, and what the action says.
+    Nobody is asked and nothing runs, whatever the policy."""
+
+    status: str
+    result: str
+    description: str
+    output_data: dict[str, object]
+    action_type: str | None = None  # the row's type, when it's another's (an override that lifts nothing)
+    outcome_detail: str | None = None
+
+
 async def gate_action(
     agent: GatedAgent,
     action: AgentAction,
@@ -118,40 +135,48 @@ async def gate_action(
     risk_level: str = "medium",
     reasoning: str | None = None,
     before_ask: Callable[[AgentAction], Awaitable[None]] | None = None,
-    before_policy: Callable[[AgentAction], Awaitable[AskedAbout | None]] | None = None,
+    before_policy: Callable[[AgentAction], Awaitable[AskedAbout | RefusedBeforePolicy]] | None = None,
 ) -> AgentAction:
     """The one way an agent's decided action runs: every agent's ``act()`` ends here.
 
-        the agent's policy (PolicyEngine.evaluate) ──▶ record-only ──▶ agent.record_only: one row, skipped
-                                                    ├─ deny, rate-limited, a type on no list ──▶ one row, denied
-                                                    ├─ require-approval ──▶ a request holding it, one row, pending
-                                                    └─ auto-approve ──▶ ``run`` (agent.execute), which writes its row
+        before_policy (gate closed) ──▶ refused: one row, written by the gate
+          └─ the agent's policy (PolicyEngine.evaluate), then the gate opens for what it decided:
+               ├─ record-only ──▶ agent.record_only: one row, skipped
+               ├─ deny, rate-limited, a type on no list ──▶ one row, denied
+               ├─ require-approval ──▶ before_ask (gate closed), then a request holding it, one row, pending
+               └─ auto-approve ──▶ ``run`` (agent.execute), which writes its row
 
     Nothing runs and nobody is asked unless the policy says so, and each outcome has one audit row. A policy
     that can't be evaluated raises: nothing ran, so the cycle drops the action and gives its stamps back.
     ``run``: what auto-approve runs, when it isn't what an approval runs (agent.execute). ``asked``: what its ask
     is about, read before policy (BaseAgent.ask_slo). ``before_ask``: what the agent does just before asking (a
-    stamp a request without its row still needs). ``before_policy``: a check the agent makes before policy, in the
-    gate: what its ask is about, or None when it refused the action itself, nothing to act on, and wrote its one
-    row (the Error Budget agent's override of a freeze that isn't on): then nothing else happens.
+    stamp a request without its row still needs). ``before_policy``: a check the agent makes before policy: what
+    its ask is about, or a RefusedBeforePolicy when there's nothing to act on (the Error Budget agent's override of
+    a freeze that isn't on), whose row the gate writes, and then nothing else happens. Both callbacks run with the
+    gate closed: what the agent hands the gate can't run, ask or write an action's row through it.
     """
-    with in_the_gate(agent.id):
-        if before_policy is not None:
-            asked = await before_policy(action)
-            if asked is None:
-                return action
-        from agenttel_server.platform.approval import approval_workflow
-        from agenttel_server.platform.audit import audit_logger
-        from agenttel_server.platform.policy import PolicyDecision, policy_engine
+    from agenttel_server.platform.approval import approval_workflow
+    from agenttel_server.platform.audit import audit_logger
+    from agenttel_server.platform.policy import PolicyDecision, policy_engine
 
-        decision = policy_engine.evaluate(action, agent.config.policy)
+    if before_policy is not None:
+        with gate_closed():
+            checked = await before_policy(action)
+        if isinstance(checked, RefusedBeforePolicy):
+            with in_the_gate(agent.id):
+                return await _write_refused_before_policy(agent, action, checked)
+        asked = checked
 
-        if decision == PolicyDecision.RECORD_ONLY:
+    decision = policy_engine.evaluate(action, agent.config.policy)
+
+    if decision == PolicyDecision.RECORD_ONLY:
+        with in_the_gate(agent.id):
             return await agent.record_only(action, asked=asked)
 
-        if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
-            action.status = "denied"
-            action.result = DENIED_RESULT
+    if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
+        action.status = "denied"
+        action.result = DENIED_RESULT
+        with in_the_gate(agent.id):
             # Nobody is asked, so no request keeps the SLO its ask would name: the row names it, as a row only
             # recorded does (unasked_names)
             await audit_logger.log_action(
@@ -161,11 +186,13 @@ async def gate_action(
                 input_data={**action.params, **await agent.unasked_names(action, asked)},
                 status="denied",
             )
-            return action
+        return action
 
-        if decision == PolicyDecision.REQUIRE_APPROVAL:
-            if before_ask is not None:
+    if decision == PolicyDecision.REQUIRE_APPROVAL:
+        if before_ask is not None:
+            with gate_closed():
                 await before_ask(action)
+        with in_the_gate(agent.id):
             request = await approval_workflow.create_request(
                 agent_id=agent.id,
                 action_id=action.id,
@@ -187,9 +214,27 @@ async def gate_action(
                 input_data={**action.params, **({"slo_id": request.ask_slo_id} if request.ask_slo_id else {})},
                 status="pending_approval",
             )
-            return action
+        return action
 
+    with in_the_gate(agent.id):
         return await (run or agent.execute)(action)
+
+
+async def _write_refused_before_policy(agent: GatedAgent, action: AgentAction, refused: RefusedBeforePolicy) -> AgentAction:
+    from agenttel_server.platform.audit import audit_logger
+
+    action.status, action.result = refused.status, refused.result
+    action.executed_at = datetime.now(timezone.utc)
+    await audit_logger.log_action(
+        agent_id=agent.id,
+        action_type=refused.action_type or action.action_type,
+        description=refused.description,
+        input_data=action.params,
+        output_data=refused.output_data,
+        status=refused.status,
+        outcome_detail=refused.outcome_detail,
+    )
+    return action
 
 
 class ActionProposal(BaseModel):
@@ -220,8 +265,9 @@ def register_action_handler(
 ) -> None:
     """Register the function that performs ``action_type``, and the params it can't run without:
     what it acts on (a freeze's service), and what it says it does (a new SLO's target).
-    Re-registering replaces the handler, and its needs when it gives them."""
-    _HANDLERS[action_type] = handler
+    Re-registering replaces the handler, and its needs when it gives them. A handler changes state for its
+    action, so it runs only in the gate (gate_scope.gate_only): one that isn't marked yet is."""
+    _HANDLERS[action_type] = gate_only(handler)
     if needs is not None:
         _NEEDS[action_type] = tuple(needs)
 

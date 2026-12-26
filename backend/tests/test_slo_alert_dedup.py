@@ -20,6 +20,7 @@ from agenttel_server.agents.slo.handlers import execute_burn_rate_alert
 from agenttel_server.models.agent import AgentAction, AgentConfig
 from agenttel_server.models.slo import SloType
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS
 from agenttel_server.platform.slo.windows import (
     BurnAlertWindow,
@@ -222,7 +223,8 @@ def _alert_action(slo_id: str, severity: str = "critical", burn_rate: float = 20
 async def test_an_alert_that_fires_again_replaces_its_entry():
     agent = _acting_agent()
     for burn_rate in (20.0, 21.0, 22.0):
-        await execute_burn_rate_alert(agent.id, agent.memory, _alert_action("slo-1", burn_rate=burn_rate))
+        with in_the_gate("slo-agent"):
+            await execute_burn_rate_alert(agent.id, agent.memory, _alert_action("slo-1", burn_rate=burn_rate))
 
     [active] = agent.memory.get("active_alerts")
     assert active["burn_rate"] == 22.0  # the newest
@@ -231,7 +233,8 @@ async def test_an_alert_that_fires_again_replaces_its_entry():
 async def test_an_entry_is_per_slo_and_severity():
     agent = _acting_agent()
     for slo_id, severity in [("slo-1", "critical"), ("slo-1", "high"), ("slo-2", "critical"), ("slo-1", "critical")]:
-        await execute_burn_rate_alert(agent.id, agent.memory, _alert_action(slo_id, severity))
+        with in_the_gate("slo-agent"):
+            await execute_burn_rate_alert(agent.id, agent.memory, _alert_action(slo_id, severity))
 
     assert [(a["slo_id"], a["severity"]) for a in agent.memory.get("active_alerts")] == [
         ("slo-1", "high"), ("slo-2", "critical"), ("slo-1", "critical"),  # the one that fired last, last
@@ -241,9 +244,11 @@ async def test_an_entry_is_per_slo_and_severity():
 async def test_one_slo_firing_for_hours_doesnt_push_out_the_others():
     agent = _acting_agent()
     for i in range(49):
-        await execute_burn_rate_alert(agent.id, agent.memory, _alert_action(f"other-{i}"))
+        with in_the_gate("slo-agent"):
+            await execute_burn_rate_alert(agent.id, agent.memory, _alert_action(f"other-{i}"))
     for _ in range(5):
-        await execute_burn_rate_alert(agent.id, agent.memory, _alert_action("slo-1"))
+        with in_the_gate("slo-agent"):
+            await execute_burn_rate_alert(agent.id, agent.memory, _alert_action("slo-1"))
 
     active = {a["slo_id"] for a in agent.memory.get("active_alerts")}
     assert active == {"slo-1"} | {f"other-{i}" for i in range(49)}
@@ -252,7 +257,8 @@ async def test_one_slo_firing_for_hours_doesnt_push_out_the_others():
 async def test_the_list_keeps_the_newest_past_its_cap():
     agent = _acting_agent()
     for i in range(55):
-        await execute_burn_rate_alert(agent.id, agent.memory, _alert_action(f"slo-{i}"))
+        with in_the_gate("slo-agent"):
+            await execute_burn_rate_alert(agent.id, agent.memory, _alert_action(f"slo-{i}"))
 
     assert [a["slo_id"] for a in agent.memory.get("active_alerts")] == [f"slo-{i}" for i in range(5, 55)]
 
@@ -262,7 +268,8 @@ async def test_a_list_saved_with_duplicates_loses_them_when_the_alert_fires_agai
     old = {"slo_id": "slo-1", "severity": "critical", "burn_rate": 1.0}
     await agent.memory.set("active_alerts", [old, "not an alert", old])
 
-    await execute_burn_rate_alert(agent.id, agent.memory, _alert_action("slo-1"))
+    with in_the_gate("slo-agent"):
+        await execute_burn_rate_alert(agent.id, agent.memory, _alert_action("slo-1"))
 
     active = agent.memory.get("active_alerts")
     assert active[0] == "not an alert"
@@ -275,6 +282,7 @@ async def test_an_action_of_many_slos_makes_one_entry_each():
     action.params["slos"] = [dict(action.params), {**action.params, "slo_id": "slo-2"}]
 
     for _ in range(2):
-        await execute_burn_rate_alert(agent.id, agent.memory, action)
+        with in_the_gate("slo-agent"):
+            await execute_burn_rate_alert(agent.id, agent.memory, action)
 
     assert [a["slo_id"] for a in agent.memory.get("active_alerts")] == ["slo-1", "slo-2"]

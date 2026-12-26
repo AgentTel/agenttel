@@ -63,8 +63,10 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   would-have: put a new one on a list (`register_action_policy` for a plugin, with its default caps).
   The gate holds at run time too (`platform/gate_scope.py`): from an agent's code, running an action, asking a person
   or writing an action's audit row outside it raises (outside production), so call the gate, never `execute()`,
-  `run_action`, `create_request` or `log_action` for an action yourself. `tests/test_action_gate_guard.py` warns
-  earlier, failing an `act()` that doesn't use the gate.
+  `run_action`, `create_request` or `log_action` for an action yourself. Mark each function that changes state
+  for an action `@gate_only` (`platform/gate_scope.py`), which refuses it on entry outside the gate; a check run
+  before policy (`before_policy=`, `before_ask=`) runs with the gate closed and returns what to write, never
+  writing it. `tests/test_action_gate_guard.py` warns earlier, failing an `act()` that doesn't use the gate.
 - **Breaker:** an agent whose cycles fail `AGENT_BREAKER_FAILURES` times in a row for a tenant pauses for that
   tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
   (`agents/breaker.py`). Don't restart an agent to clear it.
