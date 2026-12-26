@@ -212,13 +212,24 @@ def test_a_key_holding_password_anywhere_is_a_secret(key):
 
 
 @pytest.mark.parametrize(("text", "kept"), [
-    ("DB_PASSWORD=Xk9;pQ&2zz next", "DB_PASSWORD=[redacted] next"),
+    ("echo DB_PASSWORD=Xk9;pQ&2zz next", "echo DB_PASSWORD=[redacted] next"),
     ("host=db password=ab&cd;ef dbname=app", "host=db password=[redacted] dbname=app"),
-    ('PGPASSWORD=ab"cd psql', "PGPASSWORD=[redacted] psql"),
+    ('env PGPASSWORD=ab"cd psql', "env PGPASSWORD=[redacted] psql"),
     ("run --password=ab;cd now", "run --password=[redacted] now"),
     ("API_TOKEN='ab cd;ef' next", "API_TOKEN=[redacted] next"),
 ])
 def test_an_assigned_value_runs_to_its_quotes_or_to_whitespace_whatever_it_holds(text, kept):
+    assert redact(text) == kept
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("DB_PASSWORD=Xk9;pQ&2zz next", "DB_PASSWORD=[redacted]"),
+    ("password = my secret phrase", "password = [redacted]"),
+    ("  db_pass: two words\nhost: db", "  db_pass: [redacted]\nhost: db"),
+    ("API_TOKEN='ab cd;ef' next", "API_TOKEN=[redacted] next"),
+])
+def test_an_unquoted_value_at_the_start_of_a_line_takes_the_rest_of_it(text, kept):
+    """An env file, INI or YAML line: its value can hold spaces, so none of it is left looking redacted."""
     assert redact(text) == kept
 
 
@@ -261,6 +272,8 @@ def _dq(value: str) -> str:
 
 
 _BASIC_LOGIN = __import__("base64").b64encode(f"admin:{PLAIN}".encode()).decode()
+_BEGIN = "-" * 5 + "BEGIN"
+_END = "-" * 5 + "END"
 
 CORPUS = {
     "env unquoted": f"DB_PASSWORD={NO_SPACE} next",
@@ -298,6 +311,86 @@ CORPUS = {
     "nested": {"steps": [{"env": {"DB_PASSWORD": HARD}}, {"args": ["--token", HARD]}]},
     "nested text": {"log": [f"connecting with password={NO_SPACE}"]},
     "bytes": f"password={NO_SPACE}".encode(),
+    # an unquoted value runs to whitespace, brackets and commas and all
+    "env value with brackets and a comma": f"DB_PASSWORD=({_PIECES[0]}){_PIECES[1]},{_PIECES[2]}! next",
+    "env value opening a bracket": f"export DB_PASSWORD=({_PIECES[0]}{_PIECES[1]} && run",
+    "flag value in braces": f"run --password {{{_PIECES[0]}{_PIECES[1]}}} now",
+    "DSN value with a comma": f"host=db password={_PIECES[0]},{_PIECES[1]} dbname=app",
+    "DSN value with brackets inside": f"host=db password={_PIECES[0]}({_PIECES[1]}){_PIECES[2]} dbname=app",
+    # a value that opens a bracket, through its match
+    "auth tuple": f"requests.get(url, auth=('admin', '{_sq(HARD)}'), timeout=5)",
+    "list of keys in a dict": "config " + repr({"api_keys": [HARD, PLAIN], "region": "eu"}),
+    "password list": f"password=[{_PIECES[0]}, {_PIECES[1]}] next",
+    "credentials tuple": f"credentials=(user, {_PIECES[0]}{_PIECES[1]}) next",
+    "keyword argument tuple": f"connect(host='db', password=({_PIECES[0]}, {_PIECES[1]}), port=5)",
+    # multi-line values
+    "PEM under a YAML key": (
+        f"private_key: |\n  {_BEGIN} RSA PRIVATE KEY-----\n  {_PIECES[0]}{_PIECES[1]}\n  {_PIECES[2]}\n"
+        f"  {_END} RSA PRIVATE KEY-----\nnext: 1\n"
+    ),
+    "PEM alone": f"key file:\n{_BEGIN} PRIVATE KEY-----\n{_PIECES[0]}{_PIECES[1]}\n{_PIECES[2]}\n{_END} PRIVATE KEY-----\nok",
+    "PEM in JSON in text": "loaded " + json.dumps({"pem": f"{_BEGIN} OPENSSH PRIVATE KEY-----\n{PLAIN}\n{_END} OPENSSH PRIVATE KEY-----"}),
+    "PEM cut short": f"{_BEGIN} EC PRIVATE KEY-----\n{_PIECES[0]}\n{_PIECES[1]}",
+    "YAML literal block": f"db:\n  password: |\n    {_PIECES[0]}{_PIECES[1]}\n    {_PIECES[2]} {_PIECES[3]}\n  host: db\n",
+    "YAML folded block": f"secret: >-\n  {_PIECES[0]}\n\n  {_PIECES[1]}\nnext: 1\n",
+    "YAML list under a secret key": f"api_keys:\n  - {_PIECES[0]}\n  - {_PIECES[1]}\nregion: eu\n",
+    # name/value pairs in text
+    "Kubernetes env": f"env:\n  - name: DB_PASSWORD\n    value: {NO_SPACE}\n  - name: MODE\n    value: prod\n",
+    "Kubernetes env quoted": f'env:\n- name: "API_TOKEN"\n  value: "{_dq(HARD)}"\n',
+    "pair dict repr in text": "env " + repr([{"name": "DB_PASSWORD", "value": HARD}]),
+    "pair JSON cut short": f'{{"name": "DB_PASSWORD", "value": "{_dq(HARD)}"',
+    "pair value first": f"{{'value': '{_sq(HARD)}', 'name': 'DB_PASSWORD'}} and more",
+    "escaped JSON string": "sent body=" + json.dumps(json.dumps({"user": "u", "password": HARD})),
+    "escaped JSON fragment": "error: " + json.dumps(json.dumps({"user": "u", "password": HARD}))[1:-1],
+    "escaped JSON pair": "env=" + json.dumps(json.dumps([{"name": "DB_PASSWORD", "value": HARD}])),
+    # hash rockets and PHP
+    "Ruby hash": f"{{'password' => '{_sq(HARD)}', 'user' => 'u'}}",
+    "Ruby symbol": f"login(:password => '{_sq(HARD)}', :user => 'u')",
+    "PHP array": f"$config['password'] = '{_sq(HARD)}';",
+    "PHP double-quoted": f'$config["db_password"] = "{_dq(HARD)}";',
+    "INI with spaces": f"[db]\npassword = {_PIECES[0]} {_PIECES[1]} {_PIECES[2]}\nhost = db\n",
+    # session cookies
+    "curl cookie": f"curl -b 'sessionid={PLAIN}; csrftoken={_PIECES[3]}{_PIECES[4]}' https://example.com",
+    "Cookie header": f"Cookie: JSESSIONID={PLAIN}; Path=/",
+    "PHP session": f"set PHPSESSID={PLAIN} for the run",
+    "connect.sid": f"connect.sid={PLAIN}; HttpOnly",
+    "session dict": {"cookies": {"sessionid": HARD, "theme": "dark"}},
+    # XML
+    "XML element": f"<config><password>{PLAIN}</password><user>u</user></config>",
+    "XML element with attributes": f'<ns:apiKey type="x">{PLAIN}</ns:apiKey>',
+    "XML add key": f'<add key="ApiKey" value="{PLAIN}" />',
+    "XML add value first": f'<add value="{PLAIN}" key="DbPassword"/>',
+}
+
+# A long JSON answer: redacted as JSON before it's cut, so its structure rules hold (stored)
+_POD = json.dumps({
+    "kind": "Pod",
+    "spec": {"containers": [{
+        "name": "app",
+        "env": [{"name": "DB_PASSWORD", "value": HARD}, {"name": "MODE", "value": "prod"}],
+        "args": ["--token", HARD, "--verbose"],
+    }]},
+    "status": {"log": "x" * 20_000},
+})
+_BODY = json.dumps({
+    "api_keys": [HARD, PLAIN],
+    "headers": [["Authorization", f"Bearer {PLAIN}"], ["X-Api-Key", HARD]],
+    "padding": "y" * 5_000,
+})
+STORED = {"pod spec answer": _POD, "body with keys and headers": _BODY, "answer under a key": {"answer": _POD}}
+
+# Credentials known by their shape, with no key naming them; built here so no whole one sits in this file
+KNOWN = {
+    "JWT": f"eyJ{PLAIN}.eyJ{_PIECES[3]}{_PIECES[4]}.{_PIECES[5]}{_PIECES[6]}",
+    "GitHub token": f"ghp_{PLAIN}{PLAIN}{_PIECES[3]}",
+    "GitHub fine-grained token": f"github_pat_{PLAIN}_{PLAIN}{PLAIN}",
+    "Slack token": f"xoxb-{'1' * 11}-{PLAIN}",
+    "AWS access key id": f"AKIA{(PLAIN + _PIECES[3]).upper()[:16]}",
+    "AWS session key id": f"ASIA{(PLAIN + _PIECES[4]).upper()[:16]}",
+    "OpenAI key": f"sk-{PLAIN}{PLAIN}",
+    "Anthropic key": f"sk-ant-api03-{PLAIN}{PLAIN}",
+    "live key": f"sk-live-{PLAIN}{PLAIN}",
+    "Stripe key": f"sk_live_{PLAIN}{PLAIN}",
 }
 
 
@@ -305,6 +398,33 @@ CORPUS = {
 def test_no_piece_of_the_secret_survives_any_format(name):
     left = json.dumps(redact(CORPUS[name]), ensure_ascii=False)
     assert [piece for piece in _PIECES if piece in left] == [], left
+
+
+@pytest.mark.parametrize("name", sorted(CORPUS) + sorted(STORED))
+def test_no_piece_of_the_secret_survives_what_is_stored(name):
+    """What's kept, cut to 4 KiB: redacted before it's cut, so a long JSON answer is still read as JSON."""
+    from agenttel_server.platform.redaction import stored
+
+    left = json.dumps(stored({**CORPUS, **STORED}[name], 4096), ensure_ascii=False)
+    assert [piece for piece in _PIECES if piece in left] == [], left
+
+
+@pytest.mark.parametrize("name", sorted(KNOWN))
+@pytest.mark.parametrize("shape", ["{} failed", "auth {}.", '{{"note": "{}"}}', "x={}"])
+def test_a_credential_known_by_its_shape_goes_with_no_key_naming_it(name, shape):
+    token = KNOWN[name]
+    left = json.dumps(redact(shape.format(token)), ensure_ascii=False)
+    assert token not in left and token[8:] not in left, left
+
+
+def test_nesting_too_deep_to_parse_is_read_as_text():
+    """json.loads raises RecursionError, not ValueError, on nesting too deep for it (how deep depends on the Python
+    version): the text is read as text and kept, and a secret beside it still goes."""
+    deep = "[" * 100_000 + "]" * 100_000
+    assert redact(deep) == deep
+    assert redact(f"got {deep} back") == f"got {deep} back"
+    shallower = "[" * 1000 + "]" * 1000  # parsed by some versions (deeper than 32 levels reads "[too deep]")
+    assert redact(f"with password=x {shallower}").startswith("with password=[redacted] [")
 
 
 PROSE = [
@@ -316,6 +436,15 @@ PROSE = [
     "password reset email sent",
     "please pass through the gate",
     {"pass_through": True, "compass": "north"},
+    "ask-me anything",
+    "sk-1 is too short",
+    "the eyJ prefix marks a JWT",
+    "risk-management-framework-2026-review",
+    "the session ended at noon",
+    "<name>MODE</name><value>prod</value>",
+    "name: MODE\nvalue: prod",
+    "[INFO] started (pid 42) {ok}",
+    "it's [not] {json}, 'is it'?",
 ]
 
 
@@ -337,6 +466,23 @@ _PATHOLOGICAL = {
     "quotes": '"' + "\\a" * 100_000,
     "bearer runs": "Bearer " + "a" * 200_000 + ".",
     "query": "?" + "a" * 200_000,
+    "PEM begins": (_BEGIN + " PRIVATE KEY-----") * 6_000,
+    "JWT runs": "eyJ-" * 50_000,
+    "JWT segments": "eyJaaaaaaaa." * 16_000,
+    "sk runs": "sk-" * 66_000,
+    "open braces": "{" * 200_000,
+    "nested lists": "[" * 100_000 + "]" * 100_000,
+    "mixed brackets": "(" * 100_000 + "]" * 100_000,
+    "bracket values": "password=(" * 20_000,
+    "quoted brackets": "['a', " * 30_000,
+    "XML opens": "<password a='b'>" * 12_000,
+    "pair names": "- name: DB_PASSWORD\n" * 10_000,
+    "pair spaces": "name: DB_PASSWORD" + " " * 200_000 + "value",
+    "escaped quotes": '\\"' * 100_000,
+    "escaped keys": '\\"password\\":\\"' * 15_000,
+    "block heads": "password: |\n" * 20_000,
+    "hash rockets": "'password' => " * 15_000,
+    "line keys": "password = a\n" * 15_000,
 }
 
 

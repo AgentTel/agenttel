@@ -51,6 +51,12 @@ fetches each one with boto3 when it starts, so it needs AWS credentials, which
 Docker Compose doesn't pass it. An ARN that can't be fetched stops startup,
 with an error naming the setting and why.
 
+**Tool arguments and answers.** What the audit log and approval requests keep of
+an external MCP tool call's arguments and answer is redacted, but redaction is
+best effort, like an error tracker's scrubbing: it can't recognise every shape a
+secret takes. Keep secrets in the MCP server's own configuration, not in tool
+arguments.
+
 ### Store passwords
 
 `docker compose up` runs a one-shot `secrets-init` service
