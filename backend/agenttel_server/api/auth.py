@@ -461,13 +461,13 @@ async def change_password(
     found = await auth_storage.get_user_by_username(current_user.username)
     if found is None or not await JWTManager.verify_password_in_thread(body.current_password, found[1]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is wrong")
-    await auth_storage.set_password(current_user.id, body.new_password)
+    version = await auth_storage.set_password(current_user.id, body.new_password)
     await login_failures.forget_account(current_user.id)
     data: dict[str, object] = {"changed": True}
-    user = await auth_storage.get_user_by_id(current_user.id)
-    if settings.auth_enabled and user is not None:
+    if settings.auth_enabled and version is not None:
+        # The version this change set, not a fresh read: a reset made since ends this sign-in too
         data["access_token"] = _get_jwt_manager().create_access_token(
-            user.id, user.username, user.role.value, user.tenant_id, user.token_version,
+            current_user.id, current_user.username, current_user.role.value, current_user.tenant_id, version,
         )
         data["expires_in"] = settings.jwt_expire_minutes * 60
     return {"data": data, "error": None}

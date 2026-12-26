@@ -295,16 +295,21 @@ class AuthStorage:
         await self.db.commit()
         return cursor.rowcount > 0
 
-    async def set_password(self, user_id: str, password: str) -> bool:
+    async def set_password(self, user_id: str, password: str) -> int | None:
         """Replace a user's password and end every sign-in made before: their token version goes up, so
-        the login tokens signed with the old one are refused. API keys stay. True if the user exists."""
+        the login tokens signed with the old one are refused. API keys stay.
+
+        Returns the version this change set, read in the same statement, so a token minted from it ends
+        with any change made after; None if there's no such user."""
         password_hash = await JWTManager.hash_password_in_thread(password)
-        cursor = await self.db.execute(
-            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+        async with self.db.execute(
+            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ? "
+            "RETURNING token_version",
             (password_hash, user_id),
-        )
+        ) as cur:
+            row = await cur.fetchone()
         await self.db.commit()
-        return cursor.rowcount > 0
+        return None if row is None else int(row[0])
 
     async def upgrade_password_hash(self, user_id: str, old_hash: str, password: str) -> bool:
         """Replace a hash from before bcrypt with a bcrypt one of the same password, once it has just

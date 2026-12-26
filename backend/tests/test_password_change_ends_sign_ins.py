@@ -86,6 +86,32 @@ async def test_the_person_changing_it_stays_signed_in_with_the_new_token(auth_on
     assert await _me(api, {"Authorization": f"Bearer {data['access_token']}"}) == 200
 
 
+async def test_the_new_token_has_the_version_this_change_set(auth_on, api, monkeypatch):
+    """A reset landing between the change and its answer ends the change's sign-in too: the answer's token
+    carries the version the change itself set, not whatever the user has by the time it is minted."""
+    from agenttel_server.api import auth as auth_api
+
+    user = await _user()
+    headers = await _sign_in(api, user.username)
+    forget = auth_api.login_failures.forget_account
+
+    async def reset_meanwhile(user_id, redis=None):
+        await auth_storage.set_password(user_id, "an-admins-reset-password")
+        await forget(user_id, redis)
+
+    monkeypatch.setattr(auth_api.login_failures, "forget_account", reset_meanwhile)
+    resp = await _change(api, headers)
+    assert resp.status_code == 200
+    assert await _me(api, {"Authorization": f"Bearer {resp.json()['data']['access_token']}"}) == 401
+
+
+async def test_set_password_answers_the_version_it_set(auth_on):
+    user = await _user()
+    assert await auth_storage.set_password(user.id, NEW) == user.token_version + 1
+    assert await auth_storage.set_password(user.id, OLD) == user.token_version + 2
+    assert await auth_storage.set_password("no-such-user", NEW) is None
+
+
 async def test_signing_in_with_the_new_password_works(auth_on, api):
     user = await _user()
     await _change(api, await _sign_in(api, user.username))
