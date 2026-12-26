@@ -273,7 +273,7 @@ describe('Audit log: what each row says happened', () => {
       ['Error Budget agent', 'Tried to lift a freeze', 'The action failed'],
       ['priya', 'Approved a request to create an SLO', "stopped-agent isn't running, so the action wasn't carried out"],
       ['Error Budget agent', 'Would have lifted a freeze', 'Recorded only'],
-      ['Quiet agent', 'Tried to: scale service', 'Service not found'],
+      ['Quiet agent', 'Tried to: rotate keys', 'Service not found'],
     ]);
   });
 
