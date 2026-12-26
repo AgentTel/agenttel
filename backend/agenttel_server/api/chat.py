@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from agenttel_server.agents.error_budget.handlers import freeze_budget
+from agenttel_server.agents.error_budget.handlers import hold_reason
 from agenttel_server.agents.error_budget.policy import deploy_headline
 from agenttel_server.agents.error_budget.service_budgets import (
     ServiceBudget,
@@ -758,8 +758,8 @@ def _deploy_answer(
     that it's safe to deploy them all. A budget still warming up that holds a service's deploys (warming_up_holds)
     ranks it as red, by that budget, and its answer says why, in a freeze's words: "Hold deploys to checkout. Its
     budget is down to 0% left (measured over 40 minutes of 30 days), burning at 158× over the last hour."
-    Services it can't judge yet have no say there. With none it can judge, its page's verdict then, as
-    sentences naming the services: warming up, those warming up, and when advice starts (_advice_starts);
+    Then when that could end (hold_recovery). Services it can't judge yet have no say there. With none it can judge,
+    its page's verdict then, as sentences naming the services: warming up, those warming up, and when advice starts (_advice_starts);
     otherwise those with an SLO. Every service it lists is one the question names, and it lists every one,
     in the question's order: "and N more" is only for services a question didn't name, so one the person
     asked about is never hidden."""
@@ -775,7 +775,7 @@ def _deploy_answer(
         if zone == "green" and len(judged) > 1:
             return deploy_headline(_list_of([s for _, _, s, _ in judged], most=None), "green")
         if hold is not None:
-            return f"{deploy_headline(worst, 'red')}. {freeze_budget(hold.params)}"
+            return f"{deploy_headline(worst, 'red')}. {hold_reason(hold, datetime.now(timezone.utc))}"
         return deploy_headline(worst, zone, frozen=worst in frozen)
     if not own:
         return NO_BUDGETS

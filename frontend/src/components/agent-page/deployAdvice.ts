@@ -1,5 +1,5 @@
 import type { ErrorBudgetServiceStatus, SloInfo, WarmingUpHold } from '@/api/client'
-import { formatBudgetLeft, formatHours, measuredOver } from '@/lib/format'
+import { formatBudgetLeft, formatHours, formatWhen, measuredOver } from '@/lib/format'
 import type { VerdictTone } from './Verdict'
 
 /**
@@ -73,7 +73,7 @@ export interface DeployAnswer {
   /**
    * "76.3% of budget left", "17.7% of budget left (measured over 1.1 of 30 days)" while its SLO's history is
    * shorter than its window, then when it runs out. With several services safe, it names the tightest. For a
-   * held service, its holding SLO's budget, and "budget spent" when it is: nothing on when it runs out.
+   * held service, its holding SLO's budget, then when the hold could end (`holdEnds`): nothing on when it runs out.
    */
   facts: string[]
 }
@@ -126,7 +126,31 @@ export function servicesWorstFirst(budgets: ErrorBudgetServiceStatus[], holds: W
   return weigh(budgets, holds).map(w => w.budget.service)
 }
 
-/** A held service's answer: its holding SLO's budget, over the span it covers, and that it's spent when it is. */
+/** "about 1,200 more good requests": up to two figures from 10, exact and without "about" below, as Ask Agent counts them. */
+function moreGoodRequests(n: number): string {
+  if (n < 10) return `${n} more good request${n === 1 ? '' : 's'}`
+  const step = 10 ** (String(n).length - 2)
+  return `about ${(Math.ceil(n / step) * step).toLocaleString('en-GB')} more good requests`
+}
+
+/**
+ * When a hold could end. Spent: that it is, when its alert cleared, and what brings the budget back above 0%, as
+ * far as the API can say; just that it's spent while the alert fires. With budget left, only a firing alert holds it.
+ */
+function holdEnds(spent: boolean, hold: WarmingUpHold, now: Date): string[] {
+  const { alert_cleared_at: cleared, requests_to_recover: requests, hours_to_recover: hours } = hold
+  // A hold read while the budget was spent, beside an SLO read since: it was never the alert's
+  if (!spent) return requests == null ? ['held until the alert clears'] : []
+  // Whole hours up, as Ask Agent says them: never sooner than it takes
+  const time = hours != null ? `, in about ${formatHours(hours < 1 ? hours : Math.ceil(hours))} at its rate so far` : ''
+  return [
+    'budget spent',
+    ...(cleared ? [`alert cleared ${formatWhen(cleared, now)}`] : []),
+    ...(requests != null ? [`back above 0% after ${moreGoodRequests(requests)}${time}`] : []),
+  ]
+}
+
+/** A held service's answer: its holding SLO's budget, over the span it covers, and when the hold could end. */
 function heldAnswer(worst: ErrorBudgetServiceStatus, hold: WarmingUpHold, slos: SloInfo[], others: Zone[], now: Date): DeployAnswer {
   const slo = slos.find(s => s.id === hold.slo_id)
   const remaining = slo?.budget_remaining ?? hold.min_budget_remaining / 100
@@ -146,7 +170,7 @@ function heldAnswer(worst: ErrorBudgetServiceStatus, hold: WarmingUpHold, slos: 
     slo,
     sloIsTightest,
     others,
-    facts: [`${formatBudgetLeft(remaining)} of budget left${over}`, ...(spent ? ['budget spent'] : [])],
+    facts: [`${formatBudgetLeft(remaining)} of budget left${over}`, ...holdEnds(spent, hold, now)],
   }
 }
 

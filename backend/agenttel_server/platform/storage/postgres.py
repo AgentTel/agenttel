@@ -220,6 +220,8 @@ ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS served_none_last_hour BOOLEAN N
 -- The budget left at or under which the status reads at_risk: the Error Budget agent's yellow line for
 -- the SLO's service when it was measured. NULL before it was kept: the default line, 25%.
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS at_risk_line DOUBLE PRECISION;
+-- When a burn alert last stopped firing on the SLO. NULL while one fires, and before any has.
+ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS alert_cleared_at TEXT;
 -- Budgets saved before statuses existed: status.slo_status without alerts, until the
 -- SLO agent's next run (every 30 s) saves the real one. Touches only rows with none.
 UPDATE slo_budgets SET

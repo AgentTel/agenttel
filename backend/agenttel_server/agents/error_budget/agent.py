@@ -34,6 +34,7 @@ from agenttel_server.agents.error_budget.handlers import (
     execute_lift_freeze,
     execute_reallocation,
     freeze_budget,
+    hold_reason,
     lift_budget,
     lift_found_nothing,
     reasoning_opening,
@@ -2367,7 +2368,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "service": service,
                 "can_deploy": False,
                 # Its own sentence, which the tool's answer follows "because" with
-                "reason": (freeze_budget(hold.params) or "").removesuffix("."),
+                "reason": hold_reason(hold, datetime.now(timezone.utc)).removesuffix("."),
                 "zone": None,
                 "budget_remaining": hold.budget_remaining,
                 **measured_over_field(hold.budget_span),

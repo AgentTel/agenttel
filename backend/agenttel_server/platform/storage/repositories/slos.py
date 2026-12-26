@@ -107,6 +107,7 @@ def _budget(row: Any) -> SloBudget:
         entry_lookback_days=row["entry_lookback_days"],
         served_none_last_hour=bool(row["served_none_last_hour"]),
         at_risk_line=row["at_risk_line"],
+        alert_cleared_at=_dt(row["alert_cleared_at"]),
     )
 
 
@@ -494,6 +495,8 @@ class SloRepository:
         self, db: Any, tenant_id: str, budget: SloBudget
     ) -> None:
         """Upsert a budget. While its status holds, the saved status_since is kept.
+        alert_cleared_at is this measurement's time when the saved row had an alert firing and this budget
+        has none, nothing while one fires, else the saved one.
 
         A budget saved without a status (measured elsewhere) gets ``slo_status`` of it.
         """
@@ -503,8 +506,9 @@ class SloRepository:
                  (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
                   covered_from, warming_up, warming_up_until, status, status_reason, status_since,
                   firing_alert, burn_windows, sli, p99_ms, exhaustion_hours, bad, total, allowed_bad,
-                  low_traffic, stale_since, sli_set, entry_lookback_days, served_none_last_hour, at_risk_line)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  low_traffic, stale_since, sli_set, entry_lookback_days, served_none_last_hour, at_risk_line,
+                  alert_cleared_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
@@ -520,6 +524,10 @@ class SloRepository:
                    ELSE excluded.status_since END,
                  status=excluded.status,
                  status_reason=excluded.status_reason,
+                 alert_cleared_at=CASE
+                   WHEN excluded.firing_alert IS NOT NULL THEN NULL
+                   WHEN slo_budgets.firing_alert IS NOT NULL THEN excluded.computed_at
+                   ELSE slo_budgets.alert_cleared_at END,
                  firing_alert=excluded.firing_alert,
                  burn_windows=excluded.burn_windows,
                  sli=excluded.sli,
@@ -564,6 +572,7 @@ class SloRepository:
                 budget.entry_lookback_days,
                 budget.served_none_last_hour,
                 budget.at_risk_line,
+                budget.alert_cleared_at.isoformat() if budget.alert_cleared_at else None,
             ),
         )
         await db.commit()

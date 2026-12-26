@@ -84,7 +84,12 @@ from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.slo.reads import budget_series, burn_series
-from agenttel_server.platform.slo.windows import coverage_span
+from agenttel_server.platform.slo.windows import (
+    Counts,
+    coverage_span,
+    hours_to_serve,
+    requests_to_recover,
+)
 from agenttel_server.platform.slo.zones import DEFAULT_LINES
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
@@ -220,6 +225,14 @@ class WarmingUpHold:
     burn_rate: float | None
     # How much of its window its budget covers, as ServiceBudget.budget_span: "40 minutes of 30 days"
     budget_span: str | None
+    # A spent budget with no alert firing, else None: when its last alert cleared, if one has fired; how many
+    # more good requests bring it back above 0%; and in how long at its rate so far, when it had requests in
+    # the last hour and that's within its first day. After it, the budget goes by its zone, and 1% left is red.
+    alert_cleared_at: datetime | None = None
+    requests_to_recover: int | None = None
+    hours_to_recover: float | None = None
+    # A latency SLO's threshold, which its good requests are under
+    threshold_ms: float | None = None
 
     @property
     def params(self) -> dict[str, object]:
@@ -238,6 +251,29 @@ def holds_deploys(budget: SloBudget) -> bool:
     if not (budget.has_data and budget.warming_up) or budget.low_traffic:
         return False
     return (budget.firing_alert or {}).get("severity") == "critical" or budget.budget_remaining <= 0
+
+
+def _recovery(slo: SloDefinition, budget: SloBudget) -> dict[str, object]:
+    """WarmingUpHold's recovery fields, for a spent budget with no alert firing; {} for any other."""
+    if budget.budget_remaining > 0 or budget.firing_alert:
+        return {}
+    found: dict[str, object] = {"alert_cleared_at": budget.alert_cleared_at}
+    if budget.bad is None or budget.total is None:
+        return found
+    counts = Counts(total=budget.total, bad=budget.bad)
+    requests = requests_to_recover(counts, slo.objective)
+    if requests is None:
+        return found
+    # A budget a hair over 0% is saved as 0%, and one more good request is still needed
+    found["requests_to_recover"] = requests = max(1, requests)
+    if budget.burn_rate is None or budget.covered_from is None:
+        return found
+    measured = to_utc(budget.computed_at)
+    hours = hours_to_serve(requests, counts, measured - to_utc(budget.covered_from))
+    until = budget.warming_up_until
+    if hours is not None and (until is None or hours <= (to_utc(until) - measured) / timedelta(hours=1)):
+        found["hours_to_recover"] = round(hours, 4)
+    return found
 
 
 def warming_up_holds(
@@ -263,6 +299,8 @@ def warming_up_holds(
             budget_remaining=round(budget.budget_remaining, 4),
             burn_rate=round(budget.burn_rate, 4) if budget.burn_rate is not None else None,
             budget_span=coverage_span(budget.covered_from, slo.window_days, budget.computed_at),
+            threshold_ms=slo.threshold_ms,
+            **_recovery(slo, budget),  # type: ignore[arg-type]
         )
         for service, (_, slo, budget) in held.items()
     }

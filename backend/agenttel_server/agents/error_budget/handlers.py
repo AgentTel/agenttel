@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from agenttel_server.agents.error_budget.policy import get_deployment_policy, zone_recommendation
-from agenttel_server.agents.error_budget.service_budgets import NOT_FROZEN, lifted_freeze_slo
+from agenttel_server.agents.error_budget.service_budgets import (
+    NOT_FROZEN,
+    WarmingUpHold,
+    lifted_freeze_slo,
+)
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.deployment import DeployFreeze
+from agenttel_server.models.slo import format_threshold
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.platform.slo.windows import (
     burn_or_none,
@@ -20,6 +26,7 @@ from agenttel_server.platform.slo.windows import (
     format_burn,
     measured_over,
 )
+from agenttel_server.platform.telemetry_store.series import to_utc
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -41,6 +48,15 @@ FREEZE_BURNING = "Its budget is down to {left} left{measured}, burning at {burn}
 # The last hour had requests, and none of them spent any budget.
 FREEZE_NONE_SPENT = "Its budget is down to {left} left{measured}, with none of it spent in the last hour."
 FREEZE_NO_REQUESTS = "Its budget is down to {left} left{measured}, with no requests in the last hour."
+# What a budget still warming up that holds deploys adds to its sentence (hold_recovery): once it's spent and no
+# alert fires, when the last one cleared and what brings it back above 0%; held only by a firing alert, when it ends.
+HOLD_ALERT_CLEARED = "The alert cleared {ago}."
+HOLD_BACK = "Its budget is back above 0% once {requests}{time}."
+HOLD_BACK_TIME = ": {time} at its rate so far"
+HOLD_BACK_IN_HOURS = "in about {n} hours"
+HOLD_BACK_IN_AN_HOUR = "in about an hour"
+HOLD_BACK_SOON = "in under an hour"
+HOLD_BY_ALERT = "The hold ends when the alert clears, unless the budget is spent by then."
 FREEZE_HOLDS = "No deploys until it's back above {lift}."
 # Asked for through a tool, which reads no budget: whoever asked gave a reason.
 FREEZE_BODY_ASKED = "Reason given: {reason}"
@@ -101,6 +117,54 @@ def freeze_budget(params: Mapping[str, object]) -> str | None:
     if burn == 0:
         return FREEZE_NONE_SPENT.format(left=left, measured=measured)
     return FREEZE_BURNING.format(left=left, measured=measured, burn=format_burn(burn))
+
+
+def _ago(at: datetime, now: datetime) -> str:
+    """How long ago, in whole units rounded down, as formatWhen does on the screens."""
+    minutes = max(0, int((now - to_utc(at)).total_seconds() // 60))
+    if minutes < 1:
+        return "less than a minute ago"
+    if minutes < 60:
+        return "1 minute ago" if minutes == 1 else f"{minutes} minutes ago"
+    return "about an hour ago" if minutes < 120 else f"about {minutes // 60} hours ago"
+
+
+def _more_requests(n: int, threshold_ms: float | None) -> str:
+    """"about 1,200 more requests succeed", "1 more request is under 250 ms": up to two figures from 10,
+    exact and without "about" below."""
+    step = 10 ** max(0, len(str(n)) - 2)
+    count = f"about {math.ceil(n / step) * step:,}" if n >= 10 else str(n)
+    if threshold_ms is None:
+        return f"{count} more request succeeds" if n == 1 else f"{count} more requests succeed"
+    under = format_threshold(threshold_ms)
+    return f"{count} more request is under {under}" if n == 1 else f"{count} more requests are under {under}"
+
+
+def hold_recovery(hold: WarmingUpHold, now: datetime) -> str:
+    """What follows freeze_budget's sentence for a budget still warming up that holds deploys: "The alert
+    cleared 19 minutes ago. Its budget is back above 0% once about 1,200 more requests succeed: in about 2
+    hours at its rate so far." Held with budget left, by a firing alert alone: when that ends. "" for a spent
+    one whose alert still fires, or with nothing to go by."""
+    if hold.budget_remaining > 0:
+        return HOLD_BY_ALERT
+    said = []
+    if hold.alert_cleared_at is not None:
+        said.append(HOLD_ALERT_CLEARED.format(ago=_ago(hold.alert_cleared_at, now)))
+    if hold.requests_to_recover is not None:
+        time = ""
+        if hold.hours_to_recover is not None:
+            hours = math.ceil(hold.hours_to_recover)
+            time = HOLD_BACK_TIME.format(time=(
+                HOLD_BACK_SOON if hold.hours_to_recover < 1
+                else HOLD_BACK_IN_AN_HOUR if hours == 1 else HOLD_BACK_IN_HOURS.format(n=hours)
+            ))
+        said.append(HOLD_BACK.format(requests=_more_requests(hold.requests_to_recover, hold.threshold_ms), time=time))
+    return " ".join(said)
+
+
+def hold_reason(hold: WarmingUpHold, now: datetime) -> str:
+    """Why a budget still warming up holds deploys, and until when: Ask Agent's answer and the deploy tool's."""
+    return " ".join(said for said in (freeze_budget(hold.params), hold_recovery(hold, now)) if said)
 
 
 def freeze_notice(params: dict[str, object], description: str, lift: str) -> tuple[str, str]:
