@@ -49,9 +49,9 @@ def test_nested_secrets_go_whatever_the_case_and_the_rest_stays():
     assert value["Headers"]["Authorization"] == "Bearer abc"  # the original is untouched
 
 
-def test_a_login_in_text_goes_too():
-    assert redact({"header": "Bearer eyJhbGciOi"}) == {"header": f"Bearer {REDACTED}"}
-    assert redact(["basic dXNlcjpwYXNz", "a plain note"]) == [f"basic {REDACTED}", "a plain note"]
+def test_a_value_that_is_a_login_goes_too():
+    assert redact({"header": "Bearer eyJhbGciOiJIUzI1NiJ9"}) == {"header": f"Bearer {REDACTED}"}
+    assert redact(["basic dXNlcjpwYXNzd29yZDE=", "a plain note"]) == [f"basic {REDACTED}", "a plain note"]
 
 
 def test_something_too_deep_is_cut_there():
@@ -83,6 +83,16 @@ def test_the_key_pass():
     assert not is_secret_key("passport") and not is_secret_key("bypass_cache")
 
 
+@pytest.mark.parametrize("key", ["password", "db_password", "PGPASSWORD", "dbPassword", "smtp_passwd", "user.pass"])
+def test_pass_password_and_passwd_are_secret_as_whole_words_of_a_key(key):
+    assert is_secret_key(key)
+
+
+@pytest.mark.parametrize("key", ["pass_through", "passthrough", "passwordless", "compass"])
+def test_pass_as_a_verb_or_inside_another_word_isnt(key):
+    assert not is_secret_key(key)
+
+
 @pytest.mark.parametrize("name_field", ["name", "key", "header", "field"])
 def test_a_name_value_pair_whose_name_looks_secret_hides_its_value(name_field):
     headers = [{name_field: "Authorization", "value": "abc123"}, {name_field: "Accept", "value": "json"}]
@@ -91,13 +101,65 @@ def test_a_name_value_pair_whose_name_looks_secret_hides_its_value(name_field):
     ]}
 
 
+@pytest.mark.parametrize(("name_field", "value_field"), [("Name", "Value"), ("Key", "Value"), ("NAME", "VALUE"), ("key", "Val")])
+def test_a_pairs_fields_count_whatever_their_case(name_field, value_field):
+    pair = {name_field: "X-Api-Key", value_field: "k-123"}
+    assert redact([pair]) == [{name_field: "X-Api-Key", value_field: REDACTED}]
+
+
+def test_a_two_item_header_list_hides_its_value():
+    headers = [["Authorization", "Bearer abc123456"], ["Accept", "json"]]
+    assert redact({"headers": headers}) == {"headers": [["Authorization", REDACTED], ["Accept", "json"]]}
+    assert redact(("Cookie", "s=1")) == ["Cookie", REDACTED]
+    assert redact(["deploy", "prod"]) == ["deploy", "prod"]
+
+
+@pytest.mark.parametrize(("sent", "kept"), [
+    (["DB_PASSWORD=hunter2", "PATH=/bin"], ["DB_PASSWORD=[redacted]", "PATH=/bin"]),
+    ("export API_TOKEN=abc123 PATH=/usr/bin", "export API_TOKEN=[redacted] PATH=/usr/bin"),
+    ("host=db user=app password=s3cret dbname=main", "host=db user=app password=[redacted] dbname=main"),
+    ("host=db password='se cret' dbname=main", "host=db password=[redacted] dbname=main"),
+    ("psql --password=x --host=db", "psql --password=[redacted] --host=db"),
+    ("Authorization=Bearer abc123def", "Authorization=[redacted]"),
+    ("mode=fast retries=3", "mode=fast retries=3"),
+])
+def test_name_equals_value_in_env_lists_dsns_and_commands_hides_the_value(sent, kept):
+    assert redact(sent) == kept
+
+
+@pytest.mark.parametrize(("command", "value"), [
+    ("curl -H 'X-Api-Key: YOUR_API_KEY' -H \"Accept: json\" https://x", "YOUR_API_KEY"),
+    ("curl --header 'Authorization: Bearer YOUR_API_KEY' x", "Bearer YOUR_API_KEY"),
+    ("curl -H Cookie:s=1 x", "s=1 x"),
+])
+def test_a_header_inside_a_command_hides_its_value(command, value):
+    assert redact(command) == command.replace(value, REDACTED)
+
+
+@pytest.mark.parametrize("text", [
+    "basic monitoring",
+    "The token expired.",
+    "a basic check of the bearer of bad news",
+    "it sent basic dXNlcjpwYXNz to them",  # no Authorization: words, for all anyone knows
+    "token count is high",
+    "please pass through the gate",
+])
+def test_words_that_only_sit_near_a_secret_stay(text):
+    assert redact(text) == text
+
+
+def test_keys_that_only_look_like_pass_stay():
+    sent = {"pass_through": True, "passwordless": False, "compass": "north"}
+    assert redact(sent) == sent
+
+
 @pytest.mark.parametrize(("text", "kept"), [
     ("Authorization: abc123", "Authorization: [redacted]"),
     ("GET / HTTP/1.1\nHost: example.com\nCookie: s=1; t=2\nAccept: */*",
      "GET / HTTP/1.1\nHost: example.com\nCookie: [redacted]\nAccept: */*"),
     ("x-api-key: k-1", "x-api-key: [redacted]"),
-    ("curl -H 'Accept: json' -H 'Bearer eyJhbGciOiJIUzI1NiJ9'", "curl -H 'Accept: json' -H 'Bearer [redacted]'"),
-    ("it sent basic dXNlcjpwYXNz to them", "it sent basic [redacted] to them"),
+    ("curl -H 'Accept: json' -H 'Authorization: Bearer YOUR_API_KEY'", "curl -H 'Accept: json' -H 'Authorization: [redacted]'"),
+    ("sent with authorization Basic dXNlcjpwYXNz to them", "sent with authorization Basic [redacted] to them"),
     ("use Token ghp_abc12345xyz now", "use Token [redacted] now"),
 ])
 def test_header_lines_and_logins_in_text_go(text, kept):

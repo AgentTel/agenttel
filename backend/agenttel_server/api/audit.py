@@ -29,9 +29,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.schemas import AuditListResponse, AuditSummaryResponse
+from agenttel_server.api.shown_to import audit_row_shown_to
 from agenttel_server.api.time_range import requested_range_7d
 from agenttel_server.auth.dependencies import get_current_user
-from agenttel_server.auth.models import ROLE_RANK, Role, UserResponse
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentStatus
@@ -142,7 +143,7 @@ async def list_audit(
     }
     next_cursor = _encode_cursor(order, page.next_key) if page.next_key else None
     return {
-        "data": [_shown_to(audit_view(e, agent_names), user) for e in page.entries],
+        "data": [audit_row_shown_to(audit_view(e, agent_names), user) for e in page.entries],
         "meta": {
             "total": total,
             "limit": limit,
@@ -210,20 +211,6 @@ async def audit_summary(
         "meta": meta.model_dump(by_alias=True),
         "error": None,
     }
-
-
-def _shown_to(view: dict[str, object], user: UserResponse) -> dict[str, object]:
-    """A row as ``user`` reads it: an answer kept for whoever asked (output_data.details.answer) only for the person
-    who asked, an operator or an admin."""
-    output, asked = view.get("output_data"), view.get("input_data")
-    details = output.get("details") if isinstance(output, dict) else None
-    if not isinstance(details, dict) or "answer" not in details:
-        return view
-    asked_by = asked.get("asked_by") if isinstance(asked, dict) else None
-    if ROLE_RANK[user.role] >= ROLE_RANK[Role.OPERATOR] or (asked_by and asked_by == user.username):
-        return view
-    shown_details = {key: value for key, value in details.items() if key != "answer"}
-    return {**view, "output_data": {**output, "details": shown_details}}
 
 
 def _bounds(from_: str | None, to: str | None) -> tuple[datetime | None, datetime | None]:

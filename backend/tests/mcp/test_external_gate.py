@@ -477,7 +477,10 @@ async def audit_client(monkeypatch):
     await auth_storage.initialize(storage.db)
     app = FastAPI()
     register_auth_error_handlers(app)
+    from agenttel_server.api import approvals as approvals_api
+
     app.include_router(audit_api.router, prefix="/api/audit")
+    app.include_router(approvals_api.router, prefix="/api/approvals")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
 
@@ -512,3 +515,46 @@ async def test_an_approved_calls_answer_is_read_by_who_asked_and_operators(audit
     me = (await auth_storage.list_users(tenant_id=tenant))[0].username if asker else "someone-else"
     await _answered_row(tenant, me)
     assert await _answers_read(audit_client, headers) == [{"status": "deployed"} if reads else None]
+
+
+SENT = {"env": "prod", "api_token": "CALLER-SECRET", "note": "basic monitoring"}
+NAMES_ONLY = {"env": "[redacted]", "api_token": "[redacted]", "note": "[redacted]"}
+REDACTED_VALUES = {"env": "prod", "api_token": "[redacted]", "note": "basic monitoring"}
+
+
+async def _asked(tenant: str, asked_by: str) -> None:
+    """A call waiting on a person, as one asked over /mcp leaves it: its row and its request."""
+    from agenttel_server.platform.context import set_tenant_id
+
+    set_tenant_id(tenant)
+    params = {"server": NAME, "tool": "deploy", "arguments": SENT, "asked_by": asked_by}
+    await audit_logger.log_action(
+        agent_id=AGENT_ID, action_type=CALL_EXTERNAL_TOOL, description=f"Call deploy on the MCP server {NAME}",
+        input_data=params, status="pending_approval", person=asked_by,
+    )
+    await approval_workflow.create_request(
+        agent_id=AGENT_ID, action_id=f"a-{uuid.uuid4().hex[:8]}", action_type=CALL_EXTERNAL_TOOL,
+        description=f"Call deploy on the MCP server {NAME}", reasoning="r", params=params, person=asked_by,
+    )
+
+
+@pytest.mark.parametrize(("role", "asker", "values"), [
+    (Role.VIEWER, False, False),
+    (Role.VIEWER, True, True),
+    (Role.OPERATOR, False, True),
+    (Role.ADMIN, False, True),
+])
+async def test_a_calls_argument_values_are_read_by_who_asked_and_operators_and_only_names_by_anyone_else(
+    audit_client, role, asker, values,
+):
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    headers = await _bearer(role, tenant)
+    me = (await auth_storage.list_users(tenant_id=tenant))[0].username if asker else "someone-else"
+    await _asked(tenant, me)
+    shown = REDACTED_VALUES if values else NAMES_ONLY
+
+    rows = (await audit_client.get("/api/audit", params={"agent": AGENT_ID}, headers=headers)).json()["data"]
+    assert [row["input_data"]["arguments"] for row in rows] == [shown]
+    requests = (await audit_client.get("/api/approvals", headers=headers)).json()["data"]
+    assert [r["params"]["arguments"] for r in requests if r["agent_id"] == AGENT_ID] == [shown]
+    assert "CALLER-SECRET" not in str(rows) + str(requests)
