@@ -7,27 +7,35 @@
                                                      ({"Name": "Authorization", "Value": "…"}, or key/header/field)
     a two-item list that is one ──▶ its value redacted (["Authorization", "Bearer …"])
     a flag in an argument list ──▶ its value redacted ("--password", "x" and "--token=x")
+    bytes ──▶ read as text
     text ──▶ JSON in it parsed, redacted and written back; else, wherever they are in it:
-               a header line ("Authorization: …", "Cookie: …") ──▶ its value redacted
-               a header in a command (-H 'X-Api-Key: …') ──▶ its value redacted
-               NAME=value (env entries, libpq DSNs, --password=x) ──▶ the value redacted, to the end
-                                                     of its quotes, or else to the next whitespace
-               Bearer and a token-shaped value, Basic and a base64-shaped one ──▶ redacted anywhere
-               Bearer or Basic and a credential ──▶ the credential redacted, in an Authorization
-                                                     context, or when that's all the text is
-               "token" and what looks like a credential ──▶ the credential redacted
                a URL's or DSN's login (user:password@, token@) ──▶ redacted, the user kept
                a query parameter that looks like a secret (?api_key=…, &token=…) ──▶ its value redacted
+               a quoted header in a command (-H 'X-Api-Key: …') ──▶ its value redacted, to its quote
+               a header line ("Authorization: …", "password: …") ──▶ the rest of its line redacted
+               a secret-named key, quoted or not, then = or :, then its value ──▶ the value redacted
+                   (env, DSNs, JSON and dict reprs in text, YAML, INI, --password=x; --password x too)
+                   the value: a quoted string, backslash escapes and all, or else up to whitespace, a
+                   comma or a closing bracket; a scheme (Bearer, Basic, token) goes with what follows it
+               Bearer and a credential-shaped token, Basic and base64 of user:password ──▶ redacted anywhere
+               Bearer or Basic after "Authorization" on its line, or alone ──▶ the credential redacted
+               "token" and what looks like a credential ──▶ the credential redacted
     the rest ──▶ kept, then cut to ``max_bytes`` of JSON: {"truncated": true, "bytes": n, "preview": "…"}
+
+One rule for keys and values, not one per format: tests/test_redaction.py holds the corpus it must pass (one
+secret in every format, none of it left) and the prose it must leave alone. Text is cut before the patterns run:
+``stored`` cuts each string to what can be kept, and no text over ``MAX_TEXT_CHARS`` is read further.
 
 For an audit row or an approval request: what a person reads there, never what runs (that's the caller's
 own, or a sealed copy: mcp/external_agent.py). Patterns can't find every shape, so it isn't what keeps a value
-from a viewer, who sees no value at all (api/shown_to.py). Words stay words: "basic monitoring", "The token
-expired." and a key such as ``pass_through`` are kept; a key holding "password" or "passwd" anywhere is not.
+from a viewer, who sees no value at all (api/shown_to.py). Words stay words: "Bearer authentication is
+required", "basic monitoring", "The token expired." and a key such as ``pass_through`` are kept; a key holding
+"password" or "passwd" anywhere is not.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Any
@@ -59,21 +67,28 @@ _LOGIN = re.compile(r"\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{6,}", re.IGNORECAS
 _WHOLE_LOGIN = re.compile(rf"^\s*(bearer|basic|token)(\s+){_CREDENTIAL}\s*$", re.IGNORECASE)
 _AUTHORIZATION = re.compile(r"authori[sz]ation", re.IGNORECASE)
 _TOKEN_LOGIN = re.compile(rf"\b(token)(\s+){_CREDENTIAL}", re.IGNORECASE)
-_HEADER_LINE = re.compile(r"^([ \t]*)([A-Za-z0-9_-]+)([ \t]*:[ \t]*)(\S.*?)[ \t]*$", re.MULTILINE)
-# A header in a command: quoted, its value runs to the quote; unquoted, to the next whitespace
+# A header line: the rest of the line after a secret-named key's colon
+_HEADER_LINE = re.compile(r"^([ \t]*)([A-Za-z0-9_-]+)([ \t]*:[ \t]*)(\S[^\r\n]*)", re.MULTILINE)
+# A quoted header in a command: its value runs to its own closing quote (an unquoted one is a key and value)
 _INLINE_HEADER = re.compile(
-    r"""((?:-H|--header)(?:\s+|=))(?:(['"])([A-Za-z0-9_-]+)(\s*:\s*)([^'"\n]*)|()([A-Za-z0-9_-]+)(:\s*)(\S*))""",
+    r"""((?:-H|--header)(?:\s+|=))(?:'([A-Za-z0-9_-]+)(\s*:\s*)[^'\n]*'|"([A-Za-z0-9_-]+)(\s*:\s*)(?:[^"\\\n]|\\.)*")""",
 )
-# NAME=value: quoted, the value runs to the end of its quotes; else to the next whitespace, whatever it holds
-# (; & ' "). Not a URL's query parameter, which _QUERY_PARAM reads.
-_ASSIGNMENT = re.compile(
-    r"""(?<![\w.?&;-])(-{0,2}[A-Za-z_][A-Za-z0-9_.-]*)=((?i:bearer|basic|token)\s+\S+|'[^']*'|"[^"]*"|\S+)""",
+# The one rule for keys and values: a key, quoted or not, not inside a word or a URL's query (_QUERY_PARAM's),
+# then = or : (one line break allowed after it), or, for a flag, spaces. Its value is read by _VALUE.
+_KEY = re.compile(
+    r"""(?<![\w.?&;\\-])(['"]?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]*)\1([ \t]*[=:][ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?=\S))""",
 )
-# Bearer and a token-shaped value, anywhere; Basic and a base64-shaped one (_base64_login), anywhere
-_BEARER = re.compile(r"\b(bearer)(\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+_VALUE = re.compile(r"""\[redacted\]|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s,\]})\[{(][^\s,\]})]*""")
+_SCHEME = re.compile(r"(?:bearer|basic|token)", re.IGNORECASE)
+_NEXT_WORD = re.compile(r"""[ \t]+(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s,\]})]+)""")
+# Bearer and a token, anywhere, when it's shaped as a credential (_credential_shaped); Basic and base64 of
+# user:password, anywhere. A trailing full stop ends the sentence, not the token.
+_BEARER = re.compile(r"\b(bearer)(\s+)([A-Za-z0-9._~+/=-]*[A-Za-z0-9_~+/=-])", re.IGNORECASE)
 _BASIC = re.compile(r"\b(basic)(\s+)([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])", re.IGNORECASE)
-_URL_LOGIN = re.compile(r"\b([a-z][a-z0-9+.-]*://)([^\s/@?#]+)@", re.IGNORECASE)
+_URL_LOGIN = re.compile(r"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}://)([^\s/@?#]+)@", re.IGNORECASE)
 _QUERY_PARAM = re.compile(r"([?&;])([^=&#\s;?]+)=([^&#\s;]*)")
+# Text past this is not read: what's kept is cut far shorter (stored), and no pattern sees more
+MAX_TEXT_CHARS = 256 * 1024
 _FLAG = re.compile(r"^-{1,2}([A-Za-z0-9][A-Za-z0-9_.-]*)(?:=(.*))?$", re.DOTALL)
 
 
@@ -97,6 +112,8 @@ def redact(value: Any, _depth: int = 0) -> Any:
         return _redact_dict(value, _depth)
     if isinstance(value, (list, tuple)):
         return _redact_list(list(value), _depth)
+    if isinstance(value, (bytes, bytearray)):
+        return _redact_text(bytes(value).decode("utf-8", errors="replace"), _depth)
     if isinstance(value, str):
         return _redact_text(value, _depth)
     return value
@@ -153,6 +170,7 @@ def _redact_list(items: list, depth: int) -> list:
 
 
 def _redact_text(text: str, depth: int) -> str:
+    text = text[:MAX_TEXT_CHARS]
     stripped = text.strip()
     if stripped[:1] in ("{", "[") and stripped[-1:] in ("}", "]"):
         try:
@@ -168,30 +186,60 @@ def _redact_text(text: str, depth: int) -> str:
     text = _QUERY_PARAM.sub(lambda m: f"{m[1]}{m[2]}={REDACTED}" if is_secret_key(m[2]) and m[3] else m[0], text)
     text = _INLINE_HEADER.sub(_inline_header, text)
     text = _HEADER_LINE.sub(lambda m: f"{m[1]}{m[2]}{m[3]}{REDACTED}" if is_secret_key(m[2]) else m[0], text)
-    text = _ASSIGNMENT.sub(lambda m: f"{m[1]}={REDACTED}" if is_secret_key(m[1]) else m[0], text)
+    text = _key_values(text)
     text = "".join(_authorized_logins(line) for line in text.splitlines(keepends=True))
-    text = _BEARER.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}", text)
-    text = _BASIC.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}" if _base64_shaped(m[3]) else m[0], text)
+    text = _BEARER.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}" if _credential_shaped(m[3]) else m[0], text)
+    text = _BASIC.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}" if _basic_login(m[3]) else m[0], text)
     return _TOKEN_LOGIN.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}", text)
 
 
+def _key_values(text: str) -> str:
+    """Each secret-named key's value redacted (_KEY, _VALUE). A key that isn't one keeps its value, which is read
+    on, so a key inside it is found; a value that opens a {, [ or ( is read on too, for the keys inside it."""
+    out: list[str] = []
+    done = 0
+    for key in _KEY.finditer(text):
+        if key.start() < done or not is_secret_key(key[2]):
+            continue
+        separator = key[3]
+        if "=" not in separator and ":" not in separator and not key[2].startswith("-"):
+            continue  # a word and a space: "password reset", not "--password x"
+        value = _VALUE.match(text, key.end())
+        if value is None or value[0] == REDACTED:
+            continue
+        end = value.end()
+        if _SCHEME.fullmatch(value[0]):  # "Authorization: Bearer x": the scheme and its credential
+            following = _NEXT_WORD.match(text, end)
+            end = following.end() if following else end
+        out += [text[done:key.end()], REDACTED]
+        done = end
+    out.append(text[done:])
+    return "".join(out)
+
+
 def _inline_header(match: re.Match[str]) -> str:
-    """-H 'X-Api-Key: …' or -H X-Api-Key:…: a secret header's value redacted, what's after it kept."""
-    quoted = match[2] is not None
-    flag, quote = match[1], match[2] if quoted else ""
-    name, sep = (match[3], match[4]) if quoted else (match[7], match[8])
+    """-H 'X-Api-Key: …': a secret header's value redacted, inside its quotes."""
+    single = match[2] is not None
+    flag, quote = match[1], "'" if single else '"'
+    name, sep = (match[2], match[3]) if single else (match[4], match[5])
     if not is_secret_key(name):
         return match[0]
-    return f"{flag}{quote}{name}{sep}{REDACTED}"
+    return f"{flag}{quote}{name}{sep}{REDACTED}{quote}"
 
 
-def _base64_shaped(value: str) -> bool:
-    """What a Basic login looks like (base64 of user:password): whole groups of four, and not a word, as it holds a
-    digit, + / or =, or a capital after its first letter. "monitoring" and "Settings" aren't."""
-    if len(value) % 4:
+def _credential_shaped(token: str) -> bool:
+    """A Bearer token, not a word: with a digit, one of . _ - / + =, or 20 characters or more.
+    "authentication" and "instruments" aren't."""
+    return len(token) >= 20 or any(c.isdigit() or c in "._-/+=" for c in token)
+
+
+def _basic_login(value: str) -> bool:
+    """A Basic credential: base64 of user:password. "Settings" decodes, but not to that."""
+    try:
+        decoded = base64.b64decode(value, validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
         return False
-    body = value.rstrip("=")
-    return value != body or any(c.isdigit() or c in "+/" for c in body) or any(c.isupper() for c in body[1:])
+    return ":" in decoded
 
 
 def _authorized_logins(line: str) -> str:
@@ -221,5 +269,21 @@ def capped(value: Any, max_bytes: int) -> Any:
 
 
 def stored(value: Any, max_bytes: int) -> Any:
-    """What's kept of ``value``: redacted, then capped."""
-    return capped(redact(value), max_bytes)
+    """What's kept of ``value``: each string cut to what could be kept, so no pattern reads more than that, then
+    redacted, then capped."""
+    return capped(redact(_cut(value, max_bytes)), max_bytes)
+
+
+def _cut(value: Any, limit: int, depth: int = 0) -> Any:
+    """``value`` with each string or bytes longer than ``limit`` cut to its first ``limit`` characters."""
+    if depth > _MAX_DEPTH:
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value[:limit])
+    if isinstance(value, str):
+        return value[:limit]
+    if isinstance(value, dict):
+        return {key: _cut(item, limit, depth + 1) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_cut(item, limit, depth + 1) for item in value]
+    return value

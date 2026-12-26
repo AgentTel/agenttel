@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -223,9 +224,9 @@ def test_an_assigned_value_runs_to_its_quotes_or_to_whitespace_whatever_it_holds
 
 @pytest.mark.parametrize(("text", "kept"), [
     ("sent with Bearer abcdefgh1234 then", "sent with Bearer [redacted] then"),
-    ("Authorization:\n  Bearer eyJhbGciOiJIUzI1NiJ9xyz", "Authorization:\n  Bearer [redacted]"),
+    ("Authorization:\n  Bearer eyJhbGciOiJIUzI1NiJ9xyz", "Authorization:\n  [redacted]"),  # a header's scheme goes too
     ("it sent basic dXNlcjpwYXNz to them", "it sent basic [redacted] to them"),
-    ("Authorization:\n  Basic dXNlcjpwYXNzd29yZA==", "Authorization:\n  Basic [redacted]"),
+    ("Authorization:\n  Basic dXNlcjpwYXNzd29yZA==", "Authorization:\n  [redacted]"),
 ])
 def test_bearer_and_basic_logins_go_wherever_they_are(text, kept):
     assert redact(text) == kept
@@ -234,3 +235,132 @@ def test_bearer_and_basic_logins_go_wherever_they_are(text, kept):
 def test_an_unquoted_header_in_a_command_keeps_the_url_and_what_follows():
     command = "curl -H Cookie:s=1 https://example.com/a -d x"
     assert redact(command) == "curl -H Cookie:[redacted] https://example.com/a -d x"
+
+
+# --- the corpus: one secret in every format, and the prose left alone ------------------------------------------------
+# This is the spec. A format that leaks a piece of the secret fails here; the fix is the general rule in
+# platform/redaction.py, not a pattern for that format.
+
+_PIECES = ("Zq7vK", "Lm2pW", "Xr9tB", "Hy4nC", "Jd8sF", "Pw3gT", "Vb6kR")
+# Plain: safe anywhere (URLs, headers, unquoted values)
+PLAIN = "".join(_PIECES[:3])
+# Every hard character but whitespace: ; & ' " and a backslash
+NO_SPACE = f"{_PIECES[0]};{_PIECES[1]}&{_PIECES[2]}'{_PIECES[3]}\"{_PIECES[4]}\\{_PIECES[5]}"
+# And a space too, for the quoted formats
+HARD = f"{NO_SPACE} {_PIECES[6]}"
+
+
+def _sq(value: str) -> str:
+    """Inside single quotes, backslash-escaped (libpq, a Python repr)."""
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _dq(value: str) -> str:
+    """Inside double quotes, backslash-escaped (shell, JSON, INI)."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+_BASIC_LOGIN = __import__("base64").b64encode(f"admin:{PLAIN}".encode()).decode()
+
+CORPUS = {
+    "env unquoted": f"DB_PASSWORD={NO_SPACE} next",
+    "env double-quoted": f'DB_PASSWORD="{_dq(HARD)}" next',
+    "env single-quoted": f"API_TOKEN='{_sq(HARD)}' next",
+    "libpq DSN": f"host=db password='{_sq(HARD)}' dbname=app",
+    "libpq DSN unquoted": f"host=db password={NO_SPACE} dbname=app",
+    "shell export": f'export PGPASSWORD="{_dq(HARD)}"; psql',
+    "flag with =": f"run --password={NO_SPACE} now",
+    "flag with a space": f"run --password {NO_SPACE} now",
+    "flag quoted": f'run --password "{_dq(HARD)}" now',
+    "curl -d JSON": "curl -d '" + json.dumps({"user": "u", "password": HARD}) + "' https://example.com/login",
+    "JSON in an error": "request failed: " + json.dumps({"user": "u", "password": HARD}) + " (status 401)",
+    "JSON nested in text": "sent " + json.dumps({"db": {"auth": {"secret": HARD}}, "n": 1}),
+    "dict repr": "kwargs=" + repr({"user": "u", "password": HARD}),
+    "near-JSON with a trailing comma": f'{{"user": "u", "password": "{_dq(HARD)}", }}',
+    "YAML list item": f"users:\n  - password: {NO_SPACE}\n    name: u\n",
+    "YAML": f"name: u\npassword: {NO_SPACE}\n",
+    "YAML quoted": f'password: "{_dq(HARD)}"\n',
+    "INI": f'[db]\npassword = "{_dq(HARD)}"\nhost = db\n',
+    "TOML inline": f'db = {{ host = "db", password = "{_dq(HARD)}" }}',
+    "AWS credentials": f"[default]\naws_secret_access_key = {NO_SPACE}\nregion = eu-west-1\n",
+    "URL login": f"postgres://admin:{PLAIN}@db:5432/app",
+    "query string": f"https://example.com/cb?password={PLAIN}&user=y",
+    "curl Bearer quoted": f"curl -H 'Authorization: Bearer {PLAIN}' https://example.com",
+    "curl Bearer double-quoted": f'curl -H "Authorization: Bearer {PLAIN}" https://example.com',
+    "curl Bearer unquoted": f"curl -H Authorization: Bearer {PLAIN} https://example.com",
+    "curl Basic": f"curl -H 'Authorization: Basic {_BASIC_LOGIN}' https://example.com",
+    "Authorization over two lines": f"Authorization:\n  Bearer {PLAIN}\nAccept: json",
+    "Bearer in prose": f"retried with Bearer {PLAIN} and failed",
+    "Basic in prose": f"it sent basic {_BASIC_LOGIN} to them",
+    "header dict": {"Authorization": f"Bearer {PLAIN}", "Accept": "json"},
+    "header list": [["Authorization", f"Bearer {PLAIN}"], ["Accept", "json"]],
+    "name/value headers": [{"name": "X-Api-Key", "value": HARD}],
+    "nested": {"steps": [{"env": {"DB_PASSWORD": HARD}}, {"args": ["--token", HARD]}]},
+    "nested text": {"log": [f"connecting with password={NO_SPACE}"]},
+    "bytes": f"password={NO_SPACE}".encode(),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CORPUS))
+def test_no_piece_of_the_secret_survives_any_format(name):
+    left = json.dumps(redact(CORPUS[name]), ensure_ascii=False)
+    assert [piece for piece in _PIECES if piece in left] == [], left
+
+
+PROSE = [
+    "Bearer authentication is required",
+    "Bearer instruments",
+    "The token expired.",
+    "Basic Settings",
+    "basic monitoring",
+    "password reset email sent",
+    "please pass through the gate",
+    {"pass_through": True, "compass": "north"},
+]
+
+
+@pytest.mark.parametrize("text", PROSE, ids=str)
+def test_prose_comes_back_unchanged(text):
+    assert redact(text) == text
+
+
+# --- no pattern runs away on pathological text -------------------------------------------------------------------------
+
+_PATHOLOGICAL = {
+    "a-": "a-" * 100_000,
+    "a. then =": "a." * 100_000 + "=",
+    "digits": "1" * 200_000,
+    "word then colon": "a" * 200_000 + ":",
+    "key and spaces": "password:" + " " * 200_000 + "x",
+    "header and spaces": "X-Api-Key: b" + " " * 200_000 + "c",
+    "schemes": "a+" * 100_000 + "://",
+    "quotes": '"' + "\\a" * 100_000,
+    "bearer runs": "Bearer " + "a" * 200_000 + ".",
+    "query": "?" + "a" * 200_000,
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PATHOLOGICAL))
+def test_every_pattern_finishes_quickly_on_pathological_text(name):
+    import time
+
+    from agenttel_server.platform import redaction
+
+    text = _PATHOLOGICAL[name]
+    patterns = [value for value in vars(redaction).values() if isinstance(value, re.Pattern)]
+    for pattern in patterns:
+        started = time.perf_counter()
+        for _ in pattern.finditer(text):
+            pass
+        assert time.perf_counter() - started < 0.5, pattern.pattern
+    started = time.perf_counter()
+    redact(text)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_stored_cuts_text_before_it_is_read():
+    from agenttel_server.platform.redaction import stored
+
+    sent = {"log": "x" * 5_000_000 + f" password={PLAIN}"}
+    kept = stored(sent, 4096)
+    assert kept["truncated"] is True and len(kept["preview"]) <= 4096
