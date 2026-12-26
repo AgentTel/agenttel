@@ -35,3 +35,7 @@ opentelemetry-proto>=1.45,<2
 # The code doesn't import the OTel API, but anthropic and fastapi install it. Releases before 1.45.2
 # parse a crafted traceparent in quadratic time (GHSA-mf5v-w3w3-f6cg). Same floor in pyproject.toml.
 opentelemetry-api>=1.45.2,<2
+# AgentTel's own traces of its agents' cycles (platform/self_telemetry.py), sent only when
+# SELF_TELEMETRY_OTLP_ENDPOINT is set.
+opentelemetry-sdk>=1.45.2,<2
+opentelemetry-exporter-otlp-proto-http>=1.45.2,<2

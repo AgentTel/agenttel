@@ -1415,6 +1415,8 @@ export interface ApprovalInfo {
   closed_reason?: string | null
   /** Who wrote what the card says; null when not said. */
   worded_by?: WordedBy | null
+  /** The agent cycle that asked: its audit entries carry it too (GET /api/audit?cycle=). */
+  cycle_id?: string | null
   incident_id?: string
   related_incident_id?: string
 }
@@ -1457,6 +1459,8 @@ export interface AuditEntryInfo {
   params?: Record<string, unknown>
   result?: Record<string, unknown> | string
   duration_ms?: number | null
+  /** The agent cycle that wrote it: that cycle's entries, its requests and its LLM calls carry the same id. */
+  cycle_id?: string | null
 }
 
 /**

@@ -24,6 +24,7 @@ from typing import Literal
 
 from ulid import ULID
 
+from agenttel_server.platform.agent_cycle import current_cycle_id
 from agenttel_server.platform.llm.cost import compute_cost
 
 logger = logging.getLogger(__name__)
@@ -402,11 +403,13 @@ async def record_llm_usage(
     action_type: str = "",
     cache_creation_input_tokens: int = 0,
     cache_read_input_tokens: int = 0,
+    cycle_id: str | None = None,
 ) -> None:
     """Record a single LLM call to the database.
 
     This is called as a fire-and-forget task after each LLM call.
-    Failures are logged but never propagated.
+    Failures are logged but never propagated. ``cycle_id``: the agent cycle that made it, by default the one
+    running (platform/agent_cycle.py).
     """
     try:
         from agenttel_server.data.storage import storage
@@ -432,6 +435,7 @@ async def record_llm_usage(
             "latency_ms": latency_ms,
             "success": success,
             "created_at": datetime.now(timezone.utc).isoformat(),
+            "cycle_id": cycle_id or current_cycle_id(),
         })
     except Exception:
         logger.debug("Failed to record LLM usage", exc_info=True)

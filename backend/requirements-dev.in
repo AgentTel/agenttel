@@ -7,8 +7,6 @@ pytest-httpx==0.36.2
 pytest-timeout==2.4.0
 ruff==0.17.3
 import-linter==2.15
-opentelemetry-sdk==1.45.3
-opentelemetry-exporter-otlp-proto-http==1.45.3
 pyyaml==6.0.3
 # tests/test_dependency_lock.py reads the locks with it.
 packaging>=24

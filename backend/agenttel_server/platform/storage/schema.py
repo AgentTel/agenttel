@@ -200,6 +200,7 @@ approvals = Table(
     Column("resolved_by", Text, nullable=True),
     Column("asked_by", Text, nullable=True),
     Column("handed", JSONB, nullable=True),
+    Column("cycle_id", Text, nullable=True),
     Column("worded_by", Text, nullable=True),
 )
 
@@ -218,6 +219,7 @@ audit_entries = Table(
     Column("status", Text, nullable=False),
     Column("duration_ms", Float, nullable=True),
     Column("timestamp", Text, nullable=False),
+    Column("cycle_id", Text, nullable=True),
 )
 
 # ------------------------------------------------------------------

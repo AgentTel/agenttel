@@ -56,6 +56,7 @@ from agenttel_server.models.capabilities import (
     mcp_namespace,
     mcp_tool_name,
 )
+from agenttel_server.platform import self_telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +241,21 @@ class CapabilityRegistry:
         return next((t for t in self._tenant_tools.get((tenant_id, agent_id), []) if t.name == tool_name), None)
 
     async def call_tool(
+        self,
+        agent_id: str,
+        tool_name: str,
+        params: dict[str, object],
+        context: ToolCallContext,
+    ) -> ToolCallResult:
+        """Invoke a tool (``_call_tool``), inside its execute_tool span (platform/self_telemetry.py): a result
+        that isn't a success sets the span's error.type to its error code. Never raises."""
+        with self_telemetry.tool_span(tool_name, agent_id) as span:
+            result = await self._call_tool(agent_id, tool_name, params, context)
+            if not result.success:
+                span.failed(result.error.code.value if result.error is not None else "failed")
+            return result
+
+    async def _call_tool(
         self,
         agent_id: str,
         tool_name: str,

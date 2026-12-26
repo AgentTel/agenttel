@@ -278,11 +278,15 @@ def _pyproject_requirements() -> list[Requirement]:
 
 
 def test_no_opentelemetry_api_with_the_traceparent_advisory_can_be_installed():
-    """Both locks pin a fixed API, and every list that names the API, its SDK or an exporter keeps the
-    affected releases out, so neither a new lock nor an install from pyproject.toml can bring one back."""
+    """The runtime lock pins a fixed API, as does the dev lock if it pins one at all, and every list that
+    names the API, its SDK or an exporter keeps the affected releases out, so neither a new lock nor an
+    install from pyproject.toml can bring one back."""
+    assert "opentelemetry-api" in _lock("requirements.txt"), "requirements.txt leaves out opentelemetry-api"
     for _, lock in LOCKS:
-        version = Version(_pinned_version(_lock(lock)["opentelemetry-api"][0]))
-        assert version >= OTEL_API_FIXED, f"{lock} pins opentelemetry-api {version}"
+        # The dev lock is compiled against requirements.txt, so the API it installs may be only there.
+        if pinned := _lock(lock).get("opentelemetry-api"):
+            version = Version(_pinned_version(pinned[0]))
+            assert version >= OTEL_API_FIXED, f"{lock} pins opentelemetry-api {version}"
     locked = _pinned_version(_lock("requirements.txt")["opentelemetry-api"][0])
     lists = {
         "requirements.in": _sources("requirements.in"),
@@ -310,5 +314,6 @@ def test_no_opentelemetry_api_with_the_traceparent_advisory_can_be_installed():
             if name == "opentelemetry-api":
                 assert requirement.specifier.contains(locked), f"{source} leaves out the locked API {locked}"
     assert "opentelemetry-api" in named["requirements.in"] and "opentelemetry-api" in named["pyproject.toml"]
-    assert {"opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http"} <= named["requirements-dev.in"]
+    # The SDK and OTLP exporter are runtime packages: AgentTel traces its own agents with them.
+    assert {"opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http"} <= named["requirements.in"]
     assert {"opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http"} <= named["traffic-generator"]

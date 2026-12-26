@@ -342,6 +342,16 @@ class Settings(BaseSettings):
     # person is told once. A cycle that works closes it.
     agent_breaker_failures: int = Field(5, ge=1)
     agent_breaker_backoff_minutes: str = "1,5,15,60"
+    # The dead-man check (agents/deadman.py): an agent that runs for a tenant and has had no cycle work for this
+    # many of its cycle intervals is said to a person once, in the app and on every channel that's on, as a pause
+    # is. A tenant its breaker paused is told by that. 0: no check.
+    agent_deadman_intervals: int = Field(3, ge=0)
+
+    # AgentTel's own traces (platform/self_telemetry.py): an OTLP/HTTP traces URL, such as
+    # http://collector:4318/v1/traces, gets a span for each agent cycle, its phases, LLM calls and tool calls,
+    # with no prompt or reply in them. The exporter reads OTEL_EXPORTER_OTLP_HEADERS for any headers. Empty: none,
+    # at no cost. Never this server's own ingest: its agents would read their own cycles as a tenant's service.
+    self_telemetry_otlp_endpoint: str = ""
 
     # Per-agent token budgets for background LLM calls, per clock hour and per UTC day, checked before
     # each call (usage_tracker.check_budget()): past either, the agent runs on its rules until the

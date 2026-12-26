@@ -15,6 +15,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 
 from agenttel_server.models.attribute_registry import AGENTTEL_ATTRIBUTE_TYPES
+from agenttel_server.platform.self_telemetry import OWN_SPAN_ATTRIBUTES
 
 BACKEND = Path(__file__).resolve().parents[1]
 _PLUGIN_PACKAGES = {ep.module.partition(".")[0] for ep in entry_points(group="agenttel.plugins")}
@@ -56,6 +57,10 @@ NOT_ATTRIBUTES = {
     "agenttel.transport",  # an ASGI scope key
     "agenttel.deploy",  # how a deploy log names itself; agenttel.deployment.info starts with it too
 }
+
+# What AgentTel writes on its own spans (platform/self_telemetry.py), never read from ingested telemetry: named
+# there alone, and in the docstrings of the module that hands out a cycle's id
+OWN_SPAN_FILES = {"platform/self_telemetry.py", "platform/agent_cycle.py"}
 
 _KEY = re.compile(r"(?<![\w.@/-])agenttel(?:\.(?:[a-z0-9_]+|\*))+\.?")
 
@@ -116,8 +121,37 @@ def _known(key: str) -> bool:
     return key in AGENTTEL_ATTRIBUTE_TYPES or key in ALIASES or key in NOT_ATTRIBUTES
 
 
+def _own(key: str, where: str) -> bool:
+    """One of AgentTel's own span attributes, where it may be named."""
+    root = BACKEND / "agenttel_server"
+    return key in OWN_SPAN_ATTRIBUTES and Path(where).is_relative_to(root) and (
+        Path(where).relative_to(root).as_posix() in OWN_SPAN_FILES
+    )
+
+
 def unknown_keys(roots: Iterable[Path]) -> dict[str, str]:
-    return {key: where for key, where in keys_read(roots).items() if not _known(key)}
+    return {key: where for key, where in keys_read(roots).items() if not _known(key) and not _own(key, where)}
+
+
+def test_agenttels_own_span_attributes_are_named_only_where_it_writes_them():
+    """Each is in no other file (keys_read keeps one place per key, so every file is read here), and none is a
+    key the SDK registry defines, so its spans can't be mistaken for an app's."""
+    root = BACKEND / "agenttel_server"
+    named_in: dict[str, set[str]] = {}
+    for path in sorted(root.rglob("*.py")):
+        for key in keys_read_in(path):
+            if key in OWN_SPAN_ATTRIBUTES:
+                named_in.setdefault(key, set()).add(path.relative_to(root).as_posix())
+    assert set(named_in) == set(OWN_SPAN_ATTRIBUTES)
+    assert all(files <= OWN_SPAN_FILES for files in named_in.values()), named_in
+    assert not OWN_SPAN_ATTRIBUTES & set(AGENTTEL_ATTRIBUTE_TYPES)
+    assert not OWN_SPAN_ATTRIBUTES & set(ALIASES)
+
+
+def keys_read_in(path: Path) -> set[str]:
+    strings = _Strings()
+    strings.visit(ast.parse(path.read_text()))
+    return {key for text in strings.found for key in _keys_in(text)}
 
 
 def test_every_agenttel_key_the_platform_reads_is_in_the_registry():

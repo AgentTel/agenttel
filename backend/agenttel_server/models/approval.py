@@ -100,6 +100,8 @@ class ApprovalRequest(BaseModel):
     # None here, for such an ask, is one saved before requests kept it: it lifts whatever freeze is on when it's
     # approved, as before. The agent's own ask names its freeze in its params (freeze_id), so it keeps none here.
     ask_freeze_id: str | None = None
+    # The agent cycle that asked (platform/agent_cycle.py): the cycle's rows, the decision's and the run's carry it.
+    cycle_id: str | None = None
     # Who wrote what the card says: the agent's rules or the model (models/explanation.py). None: not said.
     worded_by: WordedBy | None = None
 

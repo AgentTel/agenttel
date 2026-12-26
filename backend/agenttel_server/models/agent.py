@@ -35,6 +35,17 @@ UNKNOWN_POLICY_MESSAGE = "Policy must be one of auto-approve, require-approval, 
 RECORDED_ONLY_STATUS = "skipped"
 
 
+class CycleOutcome(str, Enum):
+    """How one agent cycle ended, for a tenant (platform/agent_cycle.py). One per cycle: the first that applies, in
+    this order. A cycle the breaker skips isn't one."""
+
+    ERROR = "error"  # it raised: nothing after the failure ran
+    REFUSED = "refused"  # the action gate refused an action it decided: denied by policy or over a cap
+    BUDGET_EXHAUSTED = "budget_exhausted"  # it wanted the LLM and its token budget was spent: its rules answered
+    LLM_FALLBACK = "llm_fallback"  # an LLM call failed or its reply didn't fit the schema: its rules answered
+    OK = "ok"  # it ran to the end; with no key, the rules answering is ok
+
+
 class AgentConfig(BaseModel):
     """Per-agent configuration."""
 
@@ -78,6 +89,9 @@ class AgentAction(BaseModel):
     tenant_id: str
     # The person who approved it, for an action run on approval (ApprovalWorkflow._run); None otherwise.
     approved_by: str | None = None
+    # The cycle that decided it (platform/agent_cycle.py), which its audit row, its request and the cycle's LLM calls
+    # carry too. None for one no cycle decided, such as a person's request.
+    cycle_id: str | None = None
     # Who wrote its description: its agent's rules or the model (models/explanation.py). None: not said.
     worded_by: WordedBy | None = None
     # The freeze the request it runs for was asked about and kept beside its params (ApprovalRequest.ask_freeze_id),
