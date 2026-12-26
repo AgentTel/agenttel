@@ -443,6 +443,20 @@ async def refuse_action(
         await _execute_action(str(uuid4()), action_type, agent_id, params, context, description, service, handler=refused)
 
 
+async def recorded_if_record_only(agent: GatedAgent, action: AgentAction) -> bool:
+    """The gate's record-only branch for an action an agent decides outside act(), such as an alert it sends as an
+    event from its cycle: where the policy only records the action (policy.records_only), its one "would have" row,
+    written in the gate, and True. Otherwise nothing, and False: the agent goes on as it would. The policy decides
+    here, not the agent, so no agent writes a would-have row its policy didn't call for."""
+    from agenttel_server.platform.policy import records_only
+
+    with in_the_gate(agent.id):
+        if not records_only(action.action_type, agent.config.policy, agent.id):
+            return False
+        await agent.record_only(action)
+        return True
+
+
 def action_message(outcome: dict, awaiting_approval: str) -> str:
     """What a tool says about ``execute_or_propose``'s outcome: the action's own message when it
     ran, the record-only one when it was only recorded, else ``awaiting_approval``.
