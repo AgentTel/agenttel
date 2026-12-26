@@ -496,9 +496,8 @@ def test_the_shared_key_allows_for_the_longest_call_by_default(monkeypatch):
     assert CycleBreaker("a").cycle_allowance == timedelta(seconds=3 * 120 + 2 * 1.5 * 10 + 120)
 
 
-async def test_a_paused_tick_writes_the_key_again_past_half_its_life_with_the_cycle_it_has_now(told, monkeypatch):
-    """A tenant that lengthens its cycle interval while paused: the key still lasts until its next cycle can run.
-    Ticks before half the key's life ask nothing of Redis."""
+async def test_a_paused_tick_writes_the_key_again_only_past_half_its_life(told, monkeypatch):
+    """Ticks before half the key's life ask nothing of Redis; one past it writes the key again."""
     redis = _FakeRedis()
     monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", redis)
     clock = FakeClock()
@@ -511,15 +510,36 @@ async def test_a_paused_tick_writes_the_key_again_past_half_its_life_with_the_cy
     assert redis.ttl[key] == _key_ttl(timedelta(minutes=5))
     writes = redis.writes
 
-    agent.config = agent.config.model_copy(update={"loop_interval_seconds": 600})
     clock.advance(timedelta(minutes=1))
     await agent.run_cycle()  # paused, before half the key's life: nothing written
     assert redis.writes == writes
     clock.advance(timedelta(minutes=3))
-    await agent.run_cycle()  # half its life gone: written again, with the cycle the tenant has now
+    await agent.run_cycle()  # half its life gone: written again
     assert agent.observed == 2
     assert redis.writes == writes + 1
-    assert redis.ttl[key] == _key_ttl(timedelta(minutes=1), cycle=timedelta(seconds=600))
+    assert redis.ttl[key] == _key_ttl(timedelta(minutes=1))
+
+
+async def test_a_paused_tick_writes_the_key_again_at_once_when_the_cycle_interval_changed(told, monkeypatch):
+    """A tenant that lengthens its cycle interval while paused: the next tick writes the key with it, however young
+    the key is, so it still lasts until the tenant's next cycle can run."""
+    redis = _FakeRedis()
+    monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", redis)
+    clock = FakeClock()
+    agent = _agent(clock, threshold=1)
+    key = f"agenttel:agent-breaker:{agent.id}:{get_tenant_id()}"
+
+    await agent.run_cycle()  # paused 1 minute
+    writes = redis.writes
+    agent.config = agent.config.model_copy(update={"loop_interval_seconds": 600})
+    clock.advance(timedelta(seconds=30))
+    await agent.run_cycle()  # paused: runs nothing, writes the key again with the new interval
+    assert agent.observed == 1
+    assert redis.writes == writes + 1
+    assert redis.ttl[key] == _key_ttl(timedelta(seconds=30), cycle=timedelta(seconds=600))
+    clock.advance(timedelta(seconds=10))
+    await agent.run_cycle()  # the same interval, the key young: nothing written
+    assert redis.writes == writes + 1
 
 
 async def test_a_redis_that_hangs_doesnt_hold_the_tick(told, monkeypatch, caplog):

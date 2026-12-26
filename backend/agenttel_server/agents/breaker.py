@@ -18,7 +18,7 @@ process also writes each paused tenant's state there (``agenttel:agent-breaker:<
 expiring after the rest of the pause it's in, two of the agent's cycle intervals and the longest a cycle waits
 on an LLM call, with its retries, their waits and a fallback, ``cycle_allowance``: the scheduler runs every agent
 and tenant in turn, so a slow tick can come late; a tick that finds it paused writes it again, with the cycle
-interval the tenant has then, once it's past half its life; each Redis call gives up after
+interval the tenant has then, once it's past half its life or at once when that interval changed; each Redis call gives up after
 ``REDIS_TIMEOUT_SECONDS``, so a hung Redis doesn't hold the scheduler),
 and the API reads it (``refresh_shared``), so the agent page reads error under split roles too, where the API
 process runs no agent. A cycle that works clears it, also one an earlier process left: the first in this process
@@ -145,7 +145,7 @@ class CycleBreaker:
         # Tenants whose shared key this process knows is gone: deleted by it, and not written since
         self._shared_clear: set[str] = set()
         # When this process last wrote each paused tenant's key, and for how long (refresh_paused)
-        self._shared_written: dict[str, tuple[datetime, timedelta]] = {}
+        self._shared_written: dict[str, tuple[datetime, timedelta, timedelta]] = {}
         # When a Redis that failed was last warned about, and whether its trace has been logged once
         self._redis_warned_at: datetime | None = None
         self._redis_traced = False
@@ -207,7 +207,7 @@ class CycleBreaker:
                     json.dumps({"paused_until": health.paused_until.isoformat(), "failures": health.consecutive_failures}),
                     ex=max(1, int(ttl.total_seconds())),
                 ), REDIS_TIMEOUT_SECONDS)
-                self._shared_written[tenant_id] = (now, ttl)
+                self._shared_written[tenant_id] = (now, ttl, health.cycle)
             elif tenant_id not in self._shared_clear:
                 self._shared_written.pop(tenant_id, None)
                 await asyncio.wait_for(redis_client.delete(self._shared_key(tenant_id)), REDIS_TIMEOUT_SECONDS)
@@ -217,14 +217,19 @@ class CycleBreaker:
 
     async def refresh_paused(self, tenant_id: str) -> None:
         """A tick that finds the tenant paused: its key written again (share), with the cycle interval it has now,
-        only when this process hasn't written it or it's past half its life. Every other paused tick asks nothing of
-        Redis."""
+        only when this process hasn't written it, the tenant's cycle interval has changed since it did, or it's past
+        half its life. Every other paused tick asks nothing of Redis."""
         from agenttel_server.platform.redis_client import redis_client
 
         if not redis_client.configured:
             return
         written = self._shared_written.get(tenant_id)
-        if written is None or self.clock() - written[0] >= written[1] / 2:
+        health = self._by_tenant.get(tenant_id)
+        if (
+            written is None
+            or (health is not None and health.cycle != written[2])
+            or self.clock() - written[0] >= written[1] / 2
+        ):
             await self.share(tenant_id)
 
     def _redis_failed(self, what: str, tenant_id: str, exc: Exception) -> None:
