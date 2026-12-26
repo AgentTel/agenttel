@@ -25,6 +25,7 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.slo.definition import with_definition
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
@@ -92,7 +93,8 @@ async def _raise(agent, *entries: dict) -> tuple[str, str]:
         id=str(uuid.uuid4()), agent_id=agent.id, action_type="burn_rate_alert", description="d",
         params={**entries[0], "slos": list(entries)}, tenant_id=get_tenant_id(),
     )
-    await execute_burn_rate_alert(agent.id, agent.memory, action)
+    with in_the_gate(agent.id):
+        await execute_burn_rate_alert(agent.id, agent.memory, action)
     [record] = await storage.list_notifications(limit=None)
     [row] = (await storage.query_audit_entries(AuditQuery(action_types=("burn_rate_alert",)), limit=5)).entries
     return record.subject, row.description
