@@ -52,7 +52,8 @@ async def password_place() -> AsyncIterator[None]:
     Each takes a quarter of a second or more of CPU and stays in memory while it waits, and anyone can send
     them, so without an end to the queue a flood of sign-ins fills the memory. Whether there's a place
     doesn't depend on who is signing in, so the answer is the same whether or not the user exists. Sign-in
-    takes one only for the password check, after any wait its failures call for (auth/login_failures.py).
+    takes one only for the password check, once its client has a check slot and the attempt is counted
+    and let through (auth/login_failures.py); an attempt refused for want of a place is taken back.
     """
     global _password_requests
     if _password_requests >= MAX_PASSWORD_REQUESTS:
