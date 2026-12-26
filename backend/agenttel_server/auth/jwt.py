@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -35,9 +36,10 @@ class JWTManager:
         self._expire_minutes = access_token_expire_minutes
 
     def create_access_token(
-        self, user_id: str, username: str, role: str, tenant_id: str = "default",
+        self, user_id: str, username: str, role: str, tenant_id: str = "default", token_version: int = 0,
     ) -> str:
-        """Create a JWT access token."""
+        """Create a JWT access token. ``ver`` is the user's token version (users.token_version): a token
+        with another is refused, so raising it ends every sign-in made before."""
         now = datetime.now(timezone.utc)
         expire = now + timedelta(minutes=self._expire_minutes)
         payload = {
@@ -45,6 +47,7 @@ class JWTManager:
             "username": username,
             "role": role,
             "tid": tenant_id,
+            "ver": token_version,
             "exp": expire,
             "iat": now,
         }
@@ -77,6 +80,11 @@ class JWTManager:
         return hashed.decode("utf-8")
 
     @staticmethod
+    def is_legacy_hash(hashed: str) -> bool:
+        """A hash from before bcrypt, replaced at its next sign-in (AuthStorage.upgrade_password_hash)."""
+        return not (hashed.startswith("$2b$") or hashed.startswith("$2a$"))
+
+    @staticmethod
     def verify_password(password: str, hashed: str) -> bool:
         """Verify password against stored hash.
 
@@ -86,10 +94,10 @@ class JWTManager:
             # bcrypt refuses more than it reads, and no password that long was ever set.
             encoded = password.encode("utf-8")
             return len(encoded) <= MAX_PASSWORD_BYTES and bcrypt.checkpw(encoded, hashed.encode("utf-8"))
-        # Legacy SHA-256 fallback — supports existing hashes until migrated
+        # Salted SHA-256, from before bcrypt (March 2026): an account that old can still hold one
         if ":" in hashed:
             salt, hash_val = hashed.split(":", 1)
-            return hashlib.sha256(f"{salt}{password}".encode()).hexdigest() == hash_val
+            return hmac.compare_digest(hashlib.sha256(f"{salt}{password}".encode()).hexdigest(), hash_val)
         return False
 
     @staticmethod

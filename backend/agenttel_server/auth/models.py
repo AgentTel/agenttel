@@ -28,6 +28,12 @@ Email = Annotated[
 ]
 
 
+# A username a user is made with. No @: only an email has one, so sign-in (and the count of its failures,
+# auth/login_failures.account_subject) reads a name with an @ as an email and one without as a username.
+# Users made before this rule can still have one, and still sign in with it.
+Username = Annotated[str, StringConstraints(min_length=3, max_length=50, pattern=r"^[^@]*$")]
+
+
 class Role(str, Enum):
     ADMIN = "admin"  # Full access: manage users, agents, policies
     OPERATOR = "operator"  # Manage agents, approve actions, resolve incidents
@@ -39,7 +45,7 @@ ROLE_RANK: dict[Role, int] = {Role.VIEWER: 0, Role.OPERATOR: 1, Role.ADMIN: 2}
 
 
 class UserCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=50)
+    username: Username
     password: NewPassword
     email: Email
     role: Role = Role.VIEWER
@@ -54,6 +60,9 @@ class UserResponse(BaseModel):
     tenant_id: str = "default"
     created_at: str
     is_active: bool = True
+    # users.token_version: every login token carries it as "ver", and one with another is refused. A
+    # password change or reset raises it. Never in an answer.
+    token_version: int = Field(0, exclude=True)
 
 
 class TokenResponse(BaseModel):

@@ -173,16 +173,24 @@ async def test_two_workers_redeeming_one_ticket_at_once_get_it_once(redis_conn):
 async def test_redis_keeps_the_hash_and_the_login_for_30_seconds_and_never_the_ticket(redis_conn):
     ws_tickets.use_ticket_store(RedisTicketStore(lambda: redis_conn))
 
-    ticket = await ws_tickets.issue_ticket("u1", "t1", 1_900_000_000.0)
+    ticket = await ws_tickets.issue_ticket("u1", "t1", 1_900_000_000.0, 2)
 
     key = f"agenttel:ws-ticket:{_sha(ticket)}"
     assert 0 < await redis_conn.ttl(key) <= ws_tickets.TICKET_TTL_SECONDS
     kept = await redis_conn.get(key)
-    assert json.loads(kept) == {"user_id": "u1", "tenant_id": "t1", "login_expires_at": 1_900_000_000.0}
+    assert json.loads(kept) == {"user_id": "u1", "tenant_id": "t1", "login_expires_at": 1_900_000_000.0, "token_version": 2}
     assert ticket not in kept
     assert [k async for k in redis_conn.scan_iter(match="agenttel:ws-ticket:*")] == [key]
-    assert await ws_tickets.redeem_ticket(ticket) == WsTicket("u1", "t1", 1_900_000_000.0)
+    assert await ws_tickets.redeem_ticket(ticket) == WsTicket("u1", "t1", 1_900_000_000.0, 2)
     assert await redis_conn.exists(key) == 0
+
+
+async def test_a_ticket_kept_before_token_versions_reads_as_version_0(redis_conn):
+    """A ticket an older server put in Redis, in the 30 seconds around an upgrade, has no token_version."""
+    ws_tickets.use_ticket_store(RedisTicketStore(lambda: redis_conn))
+    await redis_conn.set("agenttel:ws-ticket:" + _sha("old"), json.dumps(
+        {"user_id": "u1", "tenant_id": "t1", "login_expires_at": 1_900_000_000.0}), ex=30)
+    assert await ws_tickets.redeem_ticket("old") == WsTicket("u1", "t1", 1_900_000_000.0, 0)
 
 
 class _Down:

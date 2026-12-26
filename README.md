@@ -136,7 +136,7 @@ set it to nothing for no link.
 | **Report** | A reliability report over a time span |
 | **Agents** | A page for each built-in agent, listed in the sidebar: an overview, its decisions, its activity and its settings |
 | **Settings** | General, Team, Connect your app (ingest keys), Agent policies, LLM, LLM usage, Notifications (Slack, webhook and email channels) and Audit log |
-| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it answers from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app and whether it's safe to deploy a service |
+| **Ask Agent** | A chat in the sidebar about your services, SLOs and approvals. With no LLM key it answers from built-in rules: what needs you, which SLOs are burning, what's waiting, how to connect an app and whether it's safe to deploy a service. With a key, the LLM answers operators and admins, within each tenant's hourly and daily token budget (`LLM_BUDGET_PER_AGENT_*`); viewers get the built-in rules |
 
 The **SLO agent** proposes availability and latency SLOs where the data supports them, then tracks
 budgets and burn rates and alerts when a budget burns too fast.
@@ -325,10 +325,12 @@ newer code with `git checkout -` and run `docker compose --profile demo up -d --
   AgentTel has no CI/CD integration.
 - **A service can't be deleted yet.**
 - **A sign-in lasts 60 minutes; set `JWT_EXPIRE_MINUTES` to change it.**
-- **Sign-in is basic.** There's no SSO, MFA or lockout after failed sign-ins. A login token stays
-  valid for its 60 minutes even after signing out or a password change. API keys work until
-  deleted, and ingest keys until revoked. Deactivating a user cuts off their sign-ins and API keys
-  at once.
+- **Sign-in is basic.** There's no SSO or MFA. Past 10 failed sign-ins at one account, from any
+  addresses, it takes one attempt every few seconds (4 at most) and refuses the rest with 429; one
+  address gets 10 at an account and 100 in all every 15 minutes. A login token stays
+  valid for its 60 minutes even after signing out. Changing or resetting a password ends every
+  sign-in made before it; API keys keep working until deleted, and ingest keys until revoked.
+  Deactivating a user cuts off their sign-ins and API keys at once.
 - **Point uptime checks at `/health`, and load balancers at `/health/ready`.** `/health` answers 503
   when PostgreSQL, or Redis when it's configured, doesn't answer. `/health/ready` answers 503 only
   when PostgreSQL is down, as requests are still served while Redis is. Neither checks ClickHouse.

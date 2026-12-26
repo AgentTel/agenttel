@@ -51,6 +51,7 @@ class WsTicket(NamedTuple):
     user_id: str
     tenant_id: str
     login_expires_at: float | None
+    token_version: int = 0  # the login's (users.token_version): a password change since ends the socket
 
 
 class TicketStoreUnavailableError(Exception):
@@ -124,7 +125,7 @@ class RedisTicketStore:
         if raw is None:
             return None
         held = json.loads(raw)
-        return WsTicket(held["user_id"], held["tenant_id"], held["login_expires_at"])
+        return WsTicket(held["user_id"], held["tenant_id"], held["login_expires_at"], int(held.get("token_version", 0)))
 
 
 _store: TicketStore | None = None
@@ -160,10 +161,11 @@ def _digest(ticket: str) -> str:
     return hashlib.sha256(ticket.encode()).hexdigest()
 
 
-async def issue_ticket(user_id: str, tenant_id: str, login_expires_at: float | None) -> str:
+async def issue_ticket(user_id: str, tenant_id: str, login_expires_at: float | None, token_version: int = 0) -> str:
     """A new ticket for this login. Only its hash is kept. Raises TicketStoreUnavailableError."""
     ticket = secrets.token_urlsafe(32)
-    await ticket_store().put(_digest(ticket), WsTicket(user_id, tenant_id, login_expires_at), TICKET_TTL_SECONDS)
+    held = WsTicket(user_id, tenant_id, login_expires_at, token_version)
+    await ticket_store().put(_digest(ticket), held, TICKET_TTL_SECONDS)
     return ticket
 
 

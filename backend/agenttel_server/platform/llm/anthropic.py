@@ -91,6 +91,10 @@ class AnthropicProvider(LLMProvider):
     def effort(self) -> str | None:
         return self._effort if _supports_effort(self._model) else None
 
+    def max_tokens_sent(self, max_tokens: int) -> int:
+        """Never less than MIN_MAX_TOKENS: the model's thinking counts toward it."""
+        return max(max_tokens, MIN_MAX_TOKENS)
+
     async def complete(
         self,
         system_prompt: str,
@@ -106,7 +110,7 @@ class AnthropicProvider(LLMProvider):
         # cache_control on the system prompt enables prompt caching.
         request: dict[str, object] = {
             "model": self._model,
-            "max_tokens": max(max_tokens, MIN_MAX_TOKENS),
+            "max_tokens": self.max_tokens_sent(max_tokens),
             "system": [
                 {
                     "type": "text",

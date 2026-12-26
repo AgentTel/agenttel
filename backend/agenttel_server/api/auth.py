@@ -14,13 +14,15 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from ulid import ULID
 
-from agenttel_server.auth import ws_tickets
+from agenttel_server.auth import login_failures, ws_tickets
 from agenttel_server.auth.dependencies import (
     PLATFORM_TENANT,
     caller_is_a_key,
     get_current_user,
     is_platform_admin,
+    password_place,
     password_turn,
+    refuse_a_suspended_tenant,
     require_role,
     security,
 )
@@ -205,34 +207,71 @@ async def register(
 # password: a hash made as every password's is, of a password nobody has.
 _NO_USER_HASH = JWTManager.hash_password(secrets.token_urlsafe(32))
 
+# What a sign-in refused before its password is checked is told, by why (login_failures.reserve)
+_SIGN_IN_REFUSED = {
+    "client": "Too many failed sign-ins from your address. Try again later.",
+    "pair": "Too many failed sign-ins. Try again later.",
+    "paced": "Too many failed sign-ins for this account. Try again in a few seconds.",
+}
 
-@router.post("/login", response_model=TokenResponse, dependencies=[_password_turn])
-async def login(form: LoginRequest):
+
+@router.post("/login", response_model=TokenResponse)
+async def login(form: LoginRequest, request: Request):
     """Sign in with a username or an email, and a password. Returns a JWT access token.
 
     Sign-up makes the username from the email and never shows it, so people sign in with the
     email: ``username`` is the user with that username, else the one with that email, ignoring
     capitals (AuthStorage.get_user_signing_in). No such user and a wrong password get the same
     answer, each after one bcrypt check at the cost every password has.
+
+    Failed sign-ins are limited before any password is checked (auth/login_failures.py): a client
+    gets a few checks running at once, then each attempt is counted in one step, and a client past
+    its limit, an account from one client past its limit, or an account paced and asked too soon
+    gets 429 with Retry-After. The password is then checked in one of password_place's places.
     """
     found = await auth_storage.get_user_signing_in(form.username)
     user, password_hash = found if found is not None else (None, _NO_USER_HASH)
-
-    password_right = await JWTManager.verify_password_in_thread(form.password, password_hash)
+    address = await client_address(request)
+    try:
+        async with login_failures.check_slot(address):
+            try:
+                attempt = await login_failures.reserve(user.id if user is not None else None, form.username, address)
+            except login_failures.TooManyFailuresError as refused:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=_SIGN_IN_REFUSED[refused.why],
+                    headers={"Retry-After": str(refused.retry_after)},
+                ) from None
+            try:
+                async with password_place():
+                    password_right = await JWTManager.verify_password_in_thread(form.password, password_hash)
+            except HTTPException:  # no place free: 503, and the attempt, never checked, doesn't count
+                await login_failures.not_checked(attempt)
+                raise
+    except login_failures.ClientBusyError:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-ins at once from your address. Try again in a moment.",
+            headers={"Retry-After": "1"},
+        ) from None
     if user is None or not password_right:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
+    await login_failures.signed_in(attempt)
+    if JWTManager.is_legacy_hash(password_hash):
+        await auth_storage.upgrade_password_hash(user.id, password_hash, form.password)
 
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account is deactivated",
         )
+    await refuse_a_suspended_tenant(user.tenant_id)
 
     jwt_mgr = _get_jwt_manager()
-    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id)
+    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id, user.token_version)
     return TokenResponse(
         access_token=token,
         expires_in=settings.jwt_expire_minutes * 60,
@@ -322,7 +361,7 @@ async def signup(form: SignupRequest, request: Request):
 
     # Issue JWT
     jwt_mgr = _get_jwt_manager()
-    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id)
+    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id, user.token_version)
     return TokenResponse(
         access_token=token,
         expires_in=settings.jwt_expire_minutes * 60,
@@ -422,12 +461,24 @@ async def change_password(
     body: PasswordChange,
     current_user: UserResponse = Depends(get_current_user),
 ) -> dict:
-    """Change the signed-in user's password; the current one is required."""
+    """Change the signed-in user's password; the current one is required.
+
+    Every sign-in made before ends, this one included (AuthStorage.set_password), so the answer carries a
+    new login token for the caller to go on with. The user's API keys keep working.
+    """
     found = await auth_storage.get_user_by_username(current_user.username)
     if found is None or not await JWTManager.verify_password_in_thread(body.current_password, found[1]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is wrong")
-    await auth_storage.set_password(current_user.id, body.new_password)
-    return {"data": {"changed": True}, "error": None}
+    version = await auth_storage.set_password(current_user.id, body.new_password)
+    await login_failures.forget_account(current_user.id)
+    data: dict[str, object] = {"changed": True}
+    if settings.auth_enabled and version is not None:
+        # The version this change set, not a fresh read: a reset made since ends this sign-in too
+        data["access_token"] = _get_jwt_manager().create_access_token(
+            current_user.id, current_user.username, current_user.role.value, current_user.tenant_id, version,
+        )
+        data["expires_in"] = settings.jwt_expire_minutes * 60
+    return {"data": data, "error": None}
 
 
 # ------------------------------------------------------------------
@@ -442,7 +493,7 @@ async def create_ws_ticket(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     x_api_key: str | None = Header(None),
 ) -> dict:
-    """A one-time ticket to open ``/ws/events`` or ``/ws/notifications`` with: ``?ticket=<ticket>``.
+    """A one-time ticket to open ``/ws/events`` with: ``?ticket=<ticket>``.
 
     A browser can't set a header on a WebSocket and URLs are logged, so the socket takes this
     rather than the login itself. It is good for ``expires_in`` seconds and one socket, and that
@@ -461,7 +512,9 @@ async def create_ws_ticket(
         except (JWTError, KeyError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
     try:
-        ticket = await ws_tickets.issue_ticket(current_user.id, current_user.tenant_id, login_expires_at)
+        ticket = await ws_tickets.issue_ticket(
+            current_user.id, current_user.tenant_id, login_expires_at, current_user.token_version,
+        )
     except ws_tickets.TicketStoreUnavailableError as exc:
         logger.warning("Couldn't issue a WebSocket ticket", exc_info=True)
         raise HTTPException(

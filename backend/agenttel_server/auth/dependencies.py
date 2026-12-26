@@ -16,6 +16,7 @@ A user whose role can't do something gets ``ForbiddenRole``: 403 forbidden_role.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ from agenttel_server.auth.errors import ForbiddenRole
 from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.auth.storage import auth_storage
+from agenttel_server.platform import tenant_status
 from agenttel_server.platform.context import PLATFORM_TENANT, set_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -43,13 +45,15 @@ PASSWORDS_BUSY = "The server is busy. Try again in a few seconds."
 _password_requests = 0
 
 
-async def password_turn() -> AsyncIterator[None]:
-    """For a route that hashes or checks a password: 503 when MAX_PASSWORD_REQUESTS are in hand already.
+@contextlib.asynccontextmanager
+async def password_place() -> AsyncIterator[None]:
+    """A place to hash or check a password in: 503 when MAX_PASSWORD_REQUESTS are in hand already.
 
     Each takes a quarter of a second or more of CPU and stays in memory while it waits, and anyone can send
-    them, so without an end to the queue a flood of sign-ins fills the memory. It's decided before anyone is
-    looked up, so the answer is the same whether or not the user exists. The body has been read by then:
-    one still arriving doesn't take a place.
+    them, so without an end to the queue a flood of sign-ins fills the memory. Whether there's a place
+    doesn't depend on who is signing in, so the answer is the same whether or not the user exists. Sign-in
+    takes one only for the password check, once its client has a check slot and the attempt is counted
+    and let through (auth/login_failures.py); an attempt refused for want of a place is taken back.
     """
     global _password_requests
     if _password_requests >= MAX_PASSWORD_REQUESTS:
@@ -61,6 +65,13 @@ async def password_turn() -> AsyncIterator[None]:
         yield
     finally:
         _password_requests -= 1
+
+
+async def password_turn() -> AsyncIterator[None]:
+    """``password_place`` as a route dependency, held until the route is done. The body has been read by
+    then: one still arriving doesn't take a place."""
+    async with password_place():
+        yield
 
 
 def demo_viewer() -> UserResponse:
@@ -101,6 +112,15 @@ def tenant_of_token(token: str) -> str | None:
         logger.debug("Not a login token this server signed", exc_info=True)
         return None
     return tid if isinstance(tid, str) and tid else None
+
+
+TENANT_SUSPENDED = "This tenant is suspended. Ask the install's admin to resume it."
+
+
+async def refuse_a_suspended_tenant(tenant_id: str) -> None:
+    """403 while the tenant is suspended (platform/tenant_status.py)."""
+    if await tenant_status.is_suspended(tenant_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SUSPENDED)
 
 
 async def get_current_user(
@@ -156,6 +176,12 @@ async def get_current_user(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="User account is deactivated",
                 )
+            if payload.get("ver", 0) != user.token_version:  # signed before a password change or reset
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="This sign-in ended when the password changed: sign in again",
+                )
+            await refuse_a_suspended_tenant(user.tenant_id)
             set_tenant_id(user.tenant_id)
             return user
         except JWTError as exc:
@@ -180,6 +206,7 @@ async def get_current_user(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User account is deactivated",
             )
+        await refuse_a_suspended_tenant(user.tenant_id)
         set_tenant_id(user.tenant_id)
         return user
 

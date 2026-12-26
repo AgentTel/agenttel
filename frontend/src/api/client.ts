@@ -75,18 +75,23 @@ async function fetchWithRetry(url: string, options: LongRequest = {}, retries = 
 /**
  * The login is over (a 401, or the live socket's 4001): drop the token and go to sign in. The page it was on is kept
  * to go back to, and if the token's exp has passed, the sign-in page says the sign-in ran out.
+ *
+ * `failedWith` is the token the refused request sent. If another is held by now (a password change's new one, or
+ * another tab's sign-in), that request's 401 says nothing about it, and nothing happens.
  */
-export function sendToSignIn(): void {
-  keepPlace(localStorage.getItem('agenttel_token'), currentPage())
+export function sendToSignIn(failedWith?: string | null): void {
+  const held = localStorage.getItem('agenttel_token')
+  if (failedWith !== undefined && held && held !== failedWith) return
+  keepPlace(held, currentPage())
   localStorage.removeItem('agenttel_token')
   if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
     window.location.href = '/login'
   }
 }
 
-function getAuthHeaders(): Record<string, string> {
+/** The headers a request sends, signed in with `token`: the one held now unless the caller read it already. */
+function getAuthHeaders(token: string | null = localStorage.getItem('agenttel_token')): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  const token = localStorage.getItem('agenttel_token')
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
   }
@@ -175,14 +180,15 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
  * a list has more than it returned. Failures are thrown as `request` throws them.
  */
 export async function requestEnvelope<T, M>(path: string, options?: LongRequest): Promise<{ data: T; meta: M | undefined }> {
+  const token = localStorage.getItem('agenttel_token')
   const response = await fetchWithRetry(`${BASE_URL}${path}`, {
-    headers: getAuthHeaders(),
+    headers: getAuthHeaders(token),
     ...options,
   })
 
   if (!response.ok) {
     if (response.status === 401 && options?.signInOn401 !== false) {
-      sendToSignIn()
+      sendToSignIn(token)
     }
     throw await responseError(response)
   }
@@ -196,10 +202,11 @@ export async function requestEnvelope<T, M>(path: string, options?: LongRequest)
 
 /** For the few routes that answer with the object itself, not in the envelope. */
 async function requestPlain<T>(path: string): Promise<T> {
-  const response = await fetchWithRetry(`${BASE_URL}${path}`, { headers: getAuthHeaders() })
+  const token = localStorage.getItem('agenttel_token')
+  const response = await fetchWithRetry(`${BASE_URL}${path}`, { headers: getAuthHeaders(token) })
   if (!response.ok) {
     if (response.status === 401) {
-      sendToSignIn()
+      sendToSignIn(token)
     }
     throw await responseError(response)
   }
@@ -215,13 +222,14 @@ async function requestPaginated<T>(
   path: string,
   options?: RequestInit,
 ): Promise<{ data: T; meta: SloListPaginationMeta; summary?: SloListSummary }> {
+  const token = localStorage.getItem('agenttel_token')
   const response = await fetchWithRetry(`${BASE_URL}${path}`, {
-    headers: getAuthHeaders(),
+    headers: getAuthHeaders(token),
     ...options,
   })
   if (!response.ok) {
     if (response.status === 401) {
-      sendToSignIn()
+      sendToSignIn(token)
     }
     throw await responseError(response)
   }
@@ -531,7 +539,8 @@ export const api = {
   deactivateTeammate: (userId: string) =>
     request<{ deactivated: boolean }>(`/team/users/${userId}/deactivate`, { method: 'POST' }),
   changePassword: (currentPassword: string, newPassword: string) =>
-    request<{ changed: boolean }>('/auth/password', {
+    // The sign-in this came from ended with the old password: access_token is the one to keep (none with sign-in off)
+    request<{ changed: boolean; access_token?: string; expires_in?: number }>('/auth/password', {
       method: 'POST',
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     }),

@@ -316,3 +316,41 @@ def test_key_is_revoked_reads_revoked_at_as_a_time():
     assert key_is_revoked({"revoked_at": (now - timedelta(seconds=1)).isoformat()}, now)
     assert not key_is_revoked({"revoked_at": (now + timedelta(hours=24)).isoformat()}, now)
     assert key_is_revoked({"revoked_at": "garbage"}, now)  # unreadable: fail closed
+
+
+# --- failed lookups count each client behind a trusted proxy -----------------
+
+
+async def _post_from(client: AsyncClient, key: str, forwarded_for: str):
+    return await client.post(
+        "/v1/metrics", json={"resourceMetrics": []},
+        headers={"X-AgentTel-API-Key": key, "X-Forwarded-For": forwarded_for},
+    )
+
+
+async def test_behind_a_trusted_proxy_one_client_s_flood_throttles_only_that_client(
+    client: AsyncClient, auth_on, monkeypatch,
+):
+    """Behind the bundled nginx every exporter reached ingest from nginx's address, so one sender of bad keys
+    throttled new keys for everyone. Through a proxy in TRUSTED_PROXIES, each client has its own count."""
+    from agenttel_server.config import settings
+
+    monkeypatch.setattr(settings, "trusted_proxies", "127.0.0.1")  # the test client's own address
+    monkeypatch.setattr(ingest_auth, "FAILED_LOOKUPS_PER_MINUTE", 2)
+    codes = [(await _post_from(client, f"at_flood_{i}", "203.0.113.9")).status_code for i in range(3)]
+    assert codes == [401, 401, 429]
+
+    # Another client behind the same proxy, with a key this process has never seen, still reaches Postgres
+    new_key = (await _create_key(client, "new-exporter"))["raw_key"]
+    assert (await _post_from(client, new_key, "198.51.100.4")).status_code == 200
+    assert (await _post_from(client, "at_another_unknown", "198.51.100.4")).status_code == 401
+
+
+async def test_the_header_from_a_peer_not_trusted_is_never_read(client: AsyncClient, auth_on, monkeypatch):
+    """Without TRUSTED_PROXIES, a client can't dodge its own count by writing a new X-Forwarded-For each time."""
+    from agenttel_server.config import settings
+
+    monkeypatch.setattr(settings, "trusted_proxies", "")
+    monkeypatch.setattr(ingest_auth, "FAILED_LOOKUPS_PER_MINUTE", 2)
+    codes = [(await _post_from(client, f"at_dodge_{i}", f"203.0.113.{i}")).status_code for i in range(3)]
+    assert codes == [401, 401, 429]

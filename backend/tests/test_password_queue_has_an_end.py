@@ -13,7 +13,7 @@ import uuid
 import pytest
 
 from agenttel_server.api import auth as auth_api
-from agenttel_server.auth import dependencies
+from agenttel_server.auth import dependencies, login_failures
 from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.models import Role, UserCreate
 from agenttel_server.auth.storage import auth_storage
@@ -29,6 +29,8 @@ async def auth_on(monkeypatch):
     monkeypatch.setattr(settings, "auth_enabled", True)
     monkeypatch.setattr(settings, "signup_enabled", True)
     monkeypatch.setattr(dependencies, "MAX_PASSWORD_REQUESTS", PLACES)
+    # Every test request comes from one address, which gets only so many checks at once of its own
+    monkeypatch.setattr(login_failures, "CLIENT_CHECKS", PLACES + 2)
     await auth_storage.initialize(storage.db)
 
 
@@ -69,18 +71,22 @@ async def queue_full(client, admin, monkeypatch):
 
 async def test_a_sign_in_over_the_limit_is_refused_the_same_whoever_it_names(client, admin, queue_full, monkeypatch):
     username, _ = admin
-    looked_up: list[str] = []
+    checked: list[str] = []
+    real = JWTManager.verify_password_in_thread
 
-    async def look_up(name: str):
-        looked_up.append(name)
+    async def check(password: str, hashed: str) -> bool:
+        checked.append(password)
+        return await real(password, hashed)
 
-    monkeypatch.setattr(auth_storage, "get_user_signing_in", look_up)
+    monkeypatch.setattr(JWTManager, "verify_password_in_thread", staticmethod(check))
     known, nobody = await _sign_in(client, username), await _sign_in(client, f"nobody-{uuid.uuid4().hex}")
 
     assert (known.status_code, known.json()["detail"]) == (503, dependencies.PASSWORDS_BUSY)
     assert (nobody.status_code, nobody.content) == (known.status_code, known.content)
     assert known.headers["retry-after"] == nobody.headers["retry-after"] == "5"
-    assert set(looked_up) <= {"nobody"}  # neither of the two: only the sign-ins that had a place
+    # Neither got as far as a password check, and neither counts as a try (auth/login_failures.py)
+    assert checked == []
+    assert list(login_failures._accounts) == [login_failures._account_key("name:nobody")]  # the sign-ins holding every place
 
 
 async def test_every_route_that_hashes_a_password_is_refused(client, admin, queue_full):
@@ -117,7 +123,7 @@ async def test_a_sign_in_that_is_cancelled_frees_its_place(client, auth_on, monk
         started.set()
         await finish.wait()
 
-    monkeypatch.setattr(auth_storage, "get_user_signing_in", never)
+    monkeypatch.setattr(JWTManager, "verify_password_in_thread", staticmethod(never))
     signing_in = asyncio.create_task(_sign_in(client, "nobody"))
     await started.wait()
     assert dependencies._password_requests == 1

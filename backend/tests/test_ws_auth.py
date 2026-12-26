@@ -50,7 +50,7 @@ async def _ticket(user: UserResponse, tenant: str | None = None, login_left: flo
 
 
 class _Socket:
-    """/ws/events or /ws/notifications driven directly, as an ASGI server would."""
+    """/ws/events driven directly, as an ASGI server would."""
 
     def __init__(self, path: str, ticket: str | None = None, **query: str) -> None:
         self.to_app: asyncio.Queue = asyncio.Queue()
@@ -95,7 +95,7 @@ async def _refused(socket: _Socket) -> dict:
 # --- signing in with a ticket --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", ["/ws/events", "/ws/notifications"])
+@pytest.mark.parametrize("path", ["/ws/events"])
 async def test_a_ticket_opens_its_users_socket(auth_on, path):
     user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
     socket = _Socket(path, await _ticket(user))
@@ -371,34 +371,6 @@ async def test_closing_a_user_with_no_socket_starts_nothing():
     assert event_bus.close_user("nobody-at-all") is None
 
 
-async def test_deactivating_someone_closes_their_notification_socket_at_once(http):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
-    user, _ = await _user(tenant)
-    admin = await _admin(tenant)
-    socket = _Socket("/ws/notifications", await _ticket(user))
-    assert (await socket.open())["type"] == "websocket.accept"
-
-    assert (await http.post(f"/api/team/users/{user.id}/deactivate", headers=admin)).status_code == 200
-
-    assert (await socket.next_close())["code"] == 4001
-    await socket.shut()
-    assert user.id not in event_bus._users.values()
-
-
-async def test_a_notification_socket_gets_no_events_and_is_forgotten_when_it_goes(auth_on):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
-    user, _ = await _user(tenant)
-    socket = _Socket("/ws/notifications", await _ticket(user))
-    assert (await socket.open())["type"] == "websocket.accept"
-    assert user.id in event_bus._users.values()
-
-    await event_bus.publish("probe", {"n": "x"}, tenant_id=tenant)
-
-    assert socket.sent.empty()
-    await socket.shut()
-    assert user.id not in event_bus._users.values()
-
-
 async def test_deactivating_someone_leaves_a_teammates_socket_open(http):
     tenant = f"t-{uuid.uuid4().hex[:8]}"
     user, _ = await _user(tenant)
@@ -418,7 +390,7 @@ async def test_deactivating_someone_leaves_a_teammates_socket_open(http):
     await teammate.shut()
 
 
-@pytest.mark.parametrize("path", ["/ws/events", "/ws/notifications"])
+@pytest.mark.parametrize("path", ["/ws/events"])
 async def test_the_tick_closes_a_socket_whose_user_was_deactivated_elsewhere(auth_on, monkeypatch, path):
     """Another worker's deactivation can't reach this process's sockets: the check on the tick does."""
     monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 0.05)
@@ -535,3 +507,15 @@ async def test_without_auth_a_socket_stays_open_and_pings(monkeypatch):
 
     assert json.loads((await socket.next())["text"])["type"] == "ping"
     await socket.shut()
+
+
+async def test_events_is_the_only_socket(auth_on):
+    """/ws/notifications had no client, and its broadcast went to every tenant's sockets: it's gone."""
+    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    gone = _Socket("/ws/notifications", await _ticket(user))
+    assert (await gone.open())["type"] == "websocket.close"
+    await gone.shut()
+    events = _Socket("/ws/events", await _ticket(user))
+    assert (await events.open())["type"] == "websocket.accept"
+    await events.shut()
+    assert not hasattr(endpoint, "broadcast_notification")

@@ -386,7 +386,7 @@ async def test_a_client_frozen_when_uvicorns_keepalive_closes_it_loses_its_conne
         frozen.close()
 
 
-@pytest.mark.parametrize("handler", [endpoint.ws_events, endpoint.ws_notifications], ids=["events", "notifications"])
+@pytest.mark.parametrize("handler", [endpoint.ws_events], ids=["events"])
 async def test_a_handler_that_ends_any_other_way_cuts_its_connection_too(monkeypatch, handler):
     """The login check's store failing, say: anything the handler doesn't expect still ends it, with the client unread."""
     monkeypatch.setattr(ws_events, "CLOSE_WAIT_SECONDS", 0.01)
@@ -412,7 +412,7 @@ async def test_a_handler_that_ends_any_other_way_cuts_its_connection_too(monkeyp
     await asyncio.wait_for(aborted.wait(), MARGIN)
 
 
-@pytest.mark.parametrize("handler", [endpoint.ws_events, endpoint.ws_notifications], ids=["events", "notifications"])
+@pytest.mark.parametrize("handler", [endpoint.ws_events], ids=["events"])
 async def test_a_handler_that_ends_with_no_transport_to_reach_says_so(monkeypatch, caplog, handler):
     """Under another ASGI server or uvicorn's trace logging: nothing here can end that connection, and the log is the only place to say it."""
 

@@ -6,11 +6,16 @@ Pydantic models (``models/otlp.py``, which follow OTLP/JSON), so ``OtlpRoute``
 turns any protobuf or gzip body into OTLP/JSON before the handler sees it,
 and answers in the request's encoding:
 
-    JSON, uncompressed ──────────────────────────────────────▶ handler (unchanged)
-    protobuf and/or gzip ──decode_otlp_request──▶ OTLP/JSON ──▶ handler
-                                                                  │
-    protobuf reply ◀──encode_otlp_response── JSON reply ◀─────────┘
+    request ─▶ ingest key (verify_ingest_api_key) ─▶ 401/429 with the body unread
+            ─▶ body read up to MAX_BODY_BYTES ─────▶ 413 past it, as declared or as read
+            ─▶ JSON, uncompressed ───────────────────────────────────▶ handler (unchanged)
+            ─▶ protobuf and/or gzip ──decode_otlp_request──▶ OTLP/JSON ──▶ handler
+                                                                             │
+               protobuf reply ◀──encode_otlp_response── JSON reply ◀─────────┘
 
+FastAPI reads a route's body before it resolves the route's dependencies, so the key is checked
+here, before that, and the route's own Depends(verify_ingest_api_key) gets the context found
+here. Every route of an ``OtlpRoute`` router is an ingest route, /api/ingest/spans included.
 Handlers keep their typed body, so OpenAPI keeps documenting the JSON schema.
 """
 
@@ -33,10 +38,12 @@ from opentelemetry.proto.collector.logs.v1 import logs_service_pb2
 from opentelemetry.proto.collector.metrics.v1 import metrics_service_pb2
 from opentelemetry.proto.collector.trace.v1 import trace_service_pb2
 
+from agenttel_server.middleware.ingest_auth import INGEST_KEY_HEADER, verify_ingest_api_key
+
 PROTOBUF = "application/x-protobuf"
 JSON = "application/json"
 
-# Largest body accepted after decompression (also bounds a gzip bomb).
+# Largest body accepted, as sent and after decompression (which also bounds a gzip bomb).
 MAX_BODY_BYTES = 16 * 1024 * 1024
 
 # Bytes fields holding trace/span ids: OTLP/JSON writes them as hex, while
@@ -109,20 +116,40 @@ def _ids_to_hex(node: Any) -> None:
             _ids_to_hex(item)
 
 
-async def decode_otlp_request(request: Request, message_cls: type[Message]) -> dict[str, Any]:
+def _too_large() -> HTTPException:
+    return HTTPException(status_code=413, detail="Body exceeds 16 MB")
+
+
+async def read_capped_body(request: Request) -> bytes:
+    """The request's body, read no further than MAX_BODY_BYTES: 413 once it declares or sends more."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+        raise _too_large()
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY_BYTES:
+            raise _too_large()
+    return bytes(body)
+
+
+async def decode_otlp_request(
+    request: Request, message_cls: type[Message], body: bytes | None = None,
+) -> dict[str, Any]:
     """Decode an OTLP/HTTP body (protobuf or JSON, optionally gzip) to an OTLP/JSON dict.
 
-    Raises HTTPException: 415 for an unsupported content type or encoding,
-    413 when the body exceeds 16 MB, 400 when it can't be parsed.
+    ``body`` is the body already read; None reads it, capped. Raises HTTPException: 415 for an
+    unsupported content type or encoding, 413 when the body exceeds 16 MB, 400 when it can't be parsed.
     """
-    body = await request.body()
+    if body is None:
+        body = await read_capped_body(request)
     encoding = _content_encoding(request)
     if encoding == "gzip":
         body = _gunzip(body)
     elif encoding not in ("", "identity"):
         raise HTTPException(status_code=415, detail=f"Unsupported Content-Encoding: {encoding}")
     if len(body) > MAX_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="Body exceeds 16 MB")
+        raise _too_large()
 
     media_type = _media_type(request)
     if media_type == PROTOBUF:
@@ -161,6 +188,17 @@ def encode_otlp_response(
     return json_response
 
 
+class _ReadBodyRequest(Request):
+    """The same request, with its body already read."""
+
+    def __init__(self, request: Request, body: bytes) -> None:
+        super().__init__(request.scope, request.receive)
+        self._read_body = body
+
+    async def body(self) -> bytes:
+        return self._read_body
+
+
 class _JsonBodyRequest(Request):
     """The same request, presented as uncompressed OTLP/JSON."""
 
@@ -178,23 +216,25 @@ class _JsonBodyRequest(Request):
 
 
 class OtlpRoute(APIRoute):
-    """Route class that lets an OTLP path accept protobuf and gzip bodies.
+    """Route class for ingest: the key checked first, the body capped, protobuf and gzip taken.
 
-    Paths not in ``OTLP_SIGNALS`` and uncompressed JSON requests pass through
-    untouched; other content types get a 415 from ``decode_otlp_request``.
+    Paths not in ``OTLP_SIGNALS`` and uncompressed JSON requests reach the handler with the body
+    as sent; other content types get a 415 from ``decode_otlp_request``.
     """
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handler = super().get_route_handler()
         signal = OTLP_SIGNALS.get(self.path)
-        if signal is None:
-            return handler
-        request_cls, response_cls = signal
 
         async def otlp_handler(request: Request) -> Response:
-            if _media_type(request) == JSON and _content_encoding(request) in ("", "identity"):
-                return await handler(request)
-            data = await decode_otlp_request(request, request_cls)
+            request.state.ingest_context = await verify_ingest_api_key(
+                request.headers.get(INGEST_KEY_HEADER), request,
+            )
+            body = await read_capped_body(request)
+            if signal is None or (_media_type(request) == JSON and _content_encoding(request) in ("", "identity")):
+                return await handler(_ReadBodyRequest(request, body))
+            request_cls, response_cls = signal
+            data = await decode_otlp_request(request, request_cls, body)
             json_request = _JsonBodyRequest(request, json.dumps(data).encode())
             return encode_otlp_response(request, response_cls, await handler(json_request))
 

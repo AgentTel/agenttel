@@ -1,13 +1,18 @@
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { api } from '../api/client'
+import { useAuth } from '../auth/useAuth'
 import { Modal } from './Modal'
 import { SmallSpinner } from './Spinner'
 
 const MIN_LENGTH = 8
 
-/** Change the signed-in user's password. The current password is required. */
+/**
+ * Change the signed-in user's password. The current password is required. Every sign-in made with the old password
+ * ends, this one too, so this tab carries on with the token the server sends back.
+ */
 export function ChangePasswordDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { replaceToken } = useAuth()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -37,7 +42,8 @@ export function ChangePasswordDialog({ open, onClose }: { open: boolean; onClose
     setSaving(true)
     setError('')
     try {
-      await api.changePassword(current, next)
+      const changed = await api.changePassword(current, next)
+      if (changed.access_token) replaceToken(changed.access_token)
       toast.success('Password changed')
       close()
     } catch (err) {

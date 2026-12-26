@@ -132,6 +132,54 @@ PLACEHOLDER_SECRETS = frozenset({
     "GENERATE_ME_WITH_OPENSSL_RAND_HEX_32",
 })
 
+# A JWT_SECRET_KEY set by the operator signs every login token (HS256) and derives the key that
+# encrypts the saved LLM key, so a short one can be found offline from one token.
+MIN_JWT_SECRET_BYTES = 32
+# The first admin is always "admin", so its password is the first one guessed.
+MIN_ADMIN_PASSWORD_LENGTH = 12
+_BCRYPT_MAX_BYTES = 72  # auth/models.MAX_PASSWORD_BYTES: config can't import auth
+
+
+def _jwt_secret_problem(secret: str) -> str | None:
+    """Why an operator's JWT_SECRET_KEY is refused, or None. Empty is fine: one is generated."""
+    if not secret:
+        return None
+    if secret in PLACEHOLDER_SECRETS:
+        return (
+            "JWT_SECRET_KEY is set to a published placeholder. Unset it to have "
+            "AgentTel generate one, or set your own (e.g. `openssl rand -hex 32`)."
+        )
+    if not secret.strip() or len(secret.encode("utf-8")) < MIN_JWT_SECRET_BYTES:
+        return (
+            f"JWT_SECRET_KEY is too short: it needs at least {MIN_JWT_SECRET_BYTES} bytes, as it signs "
+            "every login token. Unset it to have AgentTel generate one, or set a random one "
+            "(e.g. `openssl rand -hex 32`)."
+        )
+    return None
+
+
+def _admin_password_problem(password: str) -> str | None:
+    """Why an operator's DEFAULT_ADMIN_PASSWORD is refused, or None. Empty is fine: one is generated."""
+    if not password:
+        return None
+    if password == "admin":
+        return (
+            "DEFAULT_ADMIN_PASSWORD=admin is not allowed. Unset it to have AgentTel "
+            "generate a password on first start, or choose a strong one."
+        )
+    weak = (
+        len(password.strip()) < MIN_ADMIN_PASSWORD_LENGTH
+        or len(set(password)) == 1
+        or len(password.encode("utf-8")) > _BCRYPT_MAX_BYTES
+    )
+    if weak:
+        return (
+            f"DEFAULT_ADMIN_PASSWORD is too weak for the 'admin' account: use {MIN_ADMIN_PASSWORD_LENGTH} "
+            f"or more characters (at most {_BCRYPT_MAX_BYTES} bytes), not one character repeated. "
+            "Unset it to have AgentTel generate a password on first start."
+        )
+    return None
+
 
 class Settings(BaseSettings):
     """Application settings — all values can be overridden via env vars."""
@@ -230,7 +278,8 @@ class Settings(BaseSettings):
     # API requests a minute for each tenant's signed-in users together (token bucket,
     # middleware/rate_limit_tenant.py); a tenant's own tenants.rate_limit_rpm replaces it. 0 = no limit.
     tenant_rate_limit_rpm: int = Field(600, ge=0)
-    # The proxies whose X-Forwarded-For the sign-up limit believes, comma-separated: host names,
+    # The proxies whose X-Forwarded-For the per-client limits believe (requests without a login, failed
+    # sign-ins, sign-ups, failed ingest-key lookups), comma-separated: host names,
     # addresses and CIDRs (middleware/client_address.py). Empty = none: every caller is counted by
     # the address it connects from. "*", a /0 and an entry that can't be read are ignored, with a warning.
     trusted_proxies: str = ""
@@ -402,16 +451,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _reject_default_secrets(self) -> Settings:
-        if self.jwt_secret_key in PLACEHOLDER_SECRETS:
-            raise ValueError(
-                "JWT_SECRET_KEY is set to a published placeholder. Unset it to have "
-                "AgentTel generate one, or set your own (e.g. `openssl rand -hex 32`)."
-            )
-        if self.default_admin_password == "admin":
-            raise ValueError(
-                "DEFAULT_ADMIN_PASSWORD=admin is not allowed. Unset it to have AgentTel "
-                "generate a password on first start, or choose a strong one."
-            )
+        for problem in (_jwt_secret_problem(self.jwt_secret_key), _admin_password_problem(self.default_admin_password)):
+            if problem:
+                raise ValueError(problem)
         if self.read_only_demo and not self.auth_enabled:
             raise ValueError(
                 "READ_ONLY_DEMO needs AUTH_ENABLED=true: with auth off every visitor is an admin."
