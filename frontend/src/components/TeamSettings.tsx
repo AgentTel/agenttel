@@ -59,7 +59,9 @@ export function TeamSettings() {
     onError: err => toastFailed('Couldn’t deactivate', err instanceof Error ? err.message : undefined),
   })
 
-  const valid = username.trim().length >= 3 && email.includes('@')
+  // Only an email has an @: sign-in reads a name with one as an email (the server refuses it in a username)
+  const usernameHasAt = username.includes('@')
+  const valid = username.trim().length >= 3 && !usernameHasAt && email.includes('@')
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (valid) add.mutate()
@@ -158,7 +160,15 @@ export function TeamSettings() {
             <form onSubmit={submit} aria-label="Add a teammate" className="grid items-end gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_140px_auto]">
               <div>
                 <label htmlFor="team-username" className="mb-1 block text-[13px] font-medium">Username</label>
-                <input id="team-username" value={username} onChange={e => setUsername(e.target.value)} autoComplete="off" className={INPUT} />
+                <input
+                  id="team-username" value={username} onChange={e => setUsername(e.target.value)} autoComplete="off" className={INPUT}
+                  aria-invalid={usernameHasAt || undefined} aria-describedby={usernameHasAt ? 'team-username-problem' : undefined}
+                />
+                {usernameHasAt && (
+                  <p id="team-username-problem" role="alert" className="mt-1 text-xs text-bad-text">
+                    A username can’t have an @. The email goes in its own box.
+                  </p>
+                )}
               </div>
               <div>
                 <label htmlFor="team-email" className="mb-1 block text-[13px] font-medium">Email</label>

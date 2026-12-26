@@ -60,6 +60,19 @@ describe('Settings → Team', () => {
     expect(screen.getByText(/be shown again/)).toBeInTheDocument()
   })
 
+  it("says a username can't have an @, and won't send one", async () => {
+    listTeam.mockResolvedValue([member('me', 'admin', { role: 'admin' })])
+    const user = userEvent.setup()
+    render(<TeamSettings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Add teammate' }))
+    await user.type(screen.getByLabelText('Username'), 'sam@t.test')
+    await user.type(screen.getByLabelText('Email'), 'sam@t.test')
+    expect(screen.getByRole('alert')).toHaveTextContent('A username can’t have an @')
+    expect(screen.getByRole('button', { name: 'Add teammate' })).toBeDisabled()
+    expect(addTeammate).not.toHaveBeenCalled()
+  })
+
   it('deactivates teammates but never yourself', async () => {
     listTeam.mockResolvedValue([member('me', 'admin', { role: 'admin' }), member('u2', 'sam')])
     deactivateTeammate.mockResolvedValue({ deactivated: true })
