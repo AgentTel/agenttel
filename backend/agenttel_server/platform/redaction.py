@@ -49,6 +49,8 @@ import re
 import warnings
 from bisect import bisect_left
 from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 REDACTED = "[redacted]"
@@ -133,6 +135,10 @@ _QUOTE_OPENS = frozenset(" \t\r\n([{,:=")
 # of twice its length: bounds on hostile text, never reached by real JSON
 _MATCH_DEPTH = 8
 _PARSE_ALLOWANCE = 64 * 1024
+# A line that is a key of its own (YAML "host: db", env "HOST=db"), so not the value of an empty key above it
+_SIBLING = re.compile(r"""(?<![^\n])[ \t]*(?:-[ \t]+)?(['"]?)[A-Za-z0-9_.-]+\1[ \t]*(?::(?=[ \t]|\r?\n|\Z)|=[^=\s])""")
+# JSON's names, as a Python parse reads them
+_JSON_NAMES = {"true": True, "false": False, "null": None, "True": True, "False": False, "None": None}
 # Credentials known by their shape, with no key naming them (as gitleaks finds them). Each starts where no
 # character of its own run comes before it, so hostile runs are read once.
 _KNOWN = re.compile(
@@ -167,19 +173,74 @@ def is_secret_key(name: object) -> bool:
     return bool(parts) and parts[-1] == _PASS
 
 
+@dataclass
+class _Call:
+    """One top-level redact() or stored() call, shared by every text in it.
+
+    ``budget``: characters of literal parsing left for the whole call (_structures). ``limit``: stored's cut, each
+    text past it cut before it's read, unless it's JSON. ``keep``: stored's size; once texts this long are kept,
+    in the order they're written, those after can't reach what's kept and aren't read. ``skipped``: characters
+    left unread, counted into the size stored() reports."""
+
+    budget: int = 2 * MAX_TEXT_CHARS + _PARSE_ALLOWANCE
+    limit: int | None = None
+    keep: int | None = None
+    kept: int = 0
+    skipped: int = 0
+    reading: int = 0  # inside a text: the texts it holds are part of it, not counted again
+
+
+_call: ContextVar[_Call | None] = ContextVar("redaction_call", default=None)
+
+
 def redact(value: Any, _depth: int = 0) -> Any:
     """``value`` with every secret-looking value replaced, at any depth. The original is untouched."""
-    if _depth > _MAX_DEPTH:
+    if _call.get() is not None:
+        return _redact(value, _depth)
+    token = _call.set(_Call())
+    try:
+        return _redact(value, _depth)
+    finally:
+        _call.reset(token)
+
+
+def _redact(value: Any, depth: int) -> Any:
+    if depth > _MAX_DEPTH:
         return TOO_DEEP
     if isinstance(value, dict):
-        return _redact_dict(value, _depth)
+        return _redact_dict(value, depth)
     if isinstance(value, (list, tuple)):
-        return _redact_list(list(value), _depth)
+        return _redact_list(list(value), depth)
     if isinstance(value, (bytes, bytearray)):
-        return _redact_text(bytes(value).decode("utf-8", errors="replace"), _depth)
+        value = bytes(value).decode("utf-8", errors="replace")
     if isinstance(value, str):
-        return _redact_text(value, _depth)
+        return _read(value, depth)
     return value
+
+
+def _read(text: str, depth: int) -> str:
+    """A text, redacted. Under stored(): one past what can be kept is left as "", and one past its cut is cut,
+    unless it parses as JSON, which is redacted as JSON (one linear parse), its texts counted as it's written."""
+    call = _call.get()
+    assert call is not None
+    if call.reading:
+        return _redact_text(text, depth)
+    if call.keep is not None and call.kept >= call.keep:
+        call.skipped += len(text)
+        return ""
+    if call.limit is not None and len(text) > call.limit:
+        parsed = _parse_json(text) if text.lstrip()[:1] in ("{", "[") else None
+        if isinstance(parsed, (dict, list)):
+            return json.dumps(redact(parsed, depth + 1), ensure_ascii=False)
+        call.skipped += len(text) - call.limit
+        text = text[:call.limit]
+    call.reading += 1
+    try:
+        out = _redact_text(text, depth)
+    finally:
+        call.reading -= 1
+    call.kept += len(out)
+    return out
 
 
 def _redact_dict(value: dict, depth: int) -> dict:
@@ -238,20 +299,19 @@ def _redact_text(text: str, depth: int) -> str:
     if stripped[:1] in ("{", "[") and stripped[-1:] in ("}", "]"):
         parsed = _parse_json(stripped)
         if isinstance(parsed, (dict, list)):
-            cleaned = redact(parsed, depth + 1)
-            return text if cleaned == parsed else json.dumps(cleaned, ensure_ascii=False)
+            lead = len(text) - len(text.lstrip())
+            return _apply(text, _structure_edits(text, lead, lead + len(stripped), parsed, _json_dump, None, depth))
     if _WHOLE_LOGIN.match(text):
         return _WHOLE_LOGIN.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}", text.strip())
-    budget = [2 * len(text) + _PARSE_ALLOWANCE]
     text = _pem_blocks(text)
-    text = _apply(text, _structures(text, depth, budget))
+    text = _apply(text, _structures(text, depth))
     text = _URL_LOGIN.sub(_url_login, text)
     text = _QUERY_PARAM.sub(lambda m: f"{m[1]}{m[2]}={REDACTED}" if is_secret_key(m[2]) and m[3] else m[0], text)
     text = _INLINE_HEADER.sub(_inline_header, text)
     text = _HEADER_LINE.sub(_header_line, text)
     text = _apply(text, _pairs(text))
     text = _apply(text, _key_values(text))
-    text = _escaped_json(text, depth, budget)
+    text = _escaped_json(text, depth)
     text = _XML_ELEMENT.sub(_xml_element, text)
     text = "".join(_authorized_logins(line) for line in text.splitlines(keepends=True))
     text = _BEARER.sub(lambda m: f"{m[1]}{m[2]}{REDACTED}" if _credential_shaped(m[3]) else m[0], text)
@@ -303,26 +363,43 @@ def _key_values(text: str) -> list[_Edit]:
         separator = key[3]
         if "=" not in separator and ":" not in separator and not key[2].startswith("-"):
             continue  # a word and a space: "password reset", not "--password x"
-        span = _value_span(text, key.end(), bracketed=_bracketed(text, key.start()))
+        span = _value_span(text, key.end(), bracketed=_bracketed(text, key.start()), key_at=key.start())
         if span is not None:
             edits.append((*span, REDACTED))
             done = span[1]
     return edits
 
 
-def _value_span(text: str, pos: int, *, bracketed: bool, line: bool = False) -> tuple[int, int] | None:
+def _starts_line(text: str, pos: int) -> bool:
+    """Whether only spaces (or a YAML list's dash) come before ``pos`` on its line; looks back 512 characters."""
+    window = text[max(0, pos - 512):pos]
+    newline = window.rfind("\n")
+    if newline < 0 and pos > 512:
+        return False
+    return not window[newline + 1:].strip(" \t-")
+
+
+def _value_span(
+    text: str, pos: int, *, bracketed: bool, line: bool = False, key_at: int | None = None,
+) -> tuple[int, int] | None:
     """Where the value that starts at ``pos`` ends: [pos, end), or None for no value (or one already redacted).
 
     A quoted string runs to its closing quote, escapes and all. A bracket runs to its match (_brackets), and on to
-    the end of the word. Nothing on the line, or a YAML block indicator, takes the block under it. Else the value
-    runs to whitespace (``line``: the rest of the line); ``bracketed``, a key inside a bracket, stops at , ) ] }
-    too. Bearer, Basic and token take the word after them."""
-    if text.startswith(REDACTED, pos):
+    the end of the word. Nothing on the line, or a YAML block indicator, takes the block under it; with no block,
+    the next line's value, unless that line is a key of its own. Else the value runs to whitespace (``line``: the
+    rest of the line); ``bracketed``, a key inside a bracket, stops at , ) ] } too. A quote or bracket that never
+    closes runs to the end of the line when its key (at ``key_at``) starts the line. Bearer, Basic and token take
+    the word after them, after an opening quote or bracket too."""
+    if text.startswith(REDACTED, pos) or (text[pos:pos + 1] in ("'", '"') and text.startswith(REDACTED, pos + 1)):
         return None
     head = _block_head(text, pos)
     if head is not None:
-        return _block(text, pos, head)
+        block = _block(text, pos, head)
+        if block is not None or _BLOCK_INDICATOR.match(text, pos):
+            return block
+        return _next_line_value(text, head)
     first = text[pos]
+    opened = first in "'\"" or first in _CLOSERS
     if first in "'\"":
         quoted = _QUOTED.match(text, pos)
         if quoted is not None:
@@ -332,14 +409,32 @@ def _value_span(text: str, pos: int, *, bracketed: bool, line: bool = False) -> 
         if close is not None:
             tail = (_TAIL_IN if bracketed else _TAIL).match(text, close)
             return pos, tail.end() if tail else close
+    if opened and (line or (key_at is not None and _starts_line(text, key_at))):
+        return pos, _REST_OF_LINE.match(text, pos).end()  # cut before it closes: the rest of the line
     found = (_REST_OF_LINE if line else _UNQUOTED_IN if bracketed else _UNQUOTED).match(text, pos)
     if found is None:
         return None
     end = found.end()
-    if _SCHEME.fullmatch(text, pos, end):  # "Authorization: Bearer x": the scheme and its credential
+    word = pos + 1 if opened else pos
+    if _SCHEME.fullmatch(text, word, end):  # "Authorization: Bearer x": the scheme and its credential
         following = _NEXT_WORD.match(text, end)
         end = following.end() if following else end
     return pos, end
+
+
+def _next_line_value(text: str, newline: int) -> tuple[int, int] | None:
+    """A key with nothing after it on its line ("Password:", then "hunter2"): the next line that isn't blank is its
+    value, the whole line, unless it's a key of its own (_SIBLING)."""
+    while newline < len(text):
+        start = newline + 1
+        stop = text.find("\n", start)
+        stop = len(text) if stop < 0 else stop
+        content = _INDENT.match(text, start).end()
+        end = len(text[content:stop].rstrip()) + content
+        if end > content:
+            return None if _SIBLING.match(text, start) else (content, end)
+        newline = stop
+    return None
 
 
 def _block_head(text: str, pos: int) -> int | None:
@@ -436,12 +531,14 @@ def _brackets(text: str) -> dict[int, int]:
     return table
 
 
-def _structures(text: str, depth: int, budget: list[int]) -> list[_Edit]:
+def _structures(text: str, depth: int) -> list[_Edit]:
     """Each JSON or Python literal inside ``text`` ({…} or […], as _brackets matches them), redacted by the rules
-    for structures and written back where something in it was a secret. One that doesn't parse is passed over,
-    and the brackets inside it tried. What's parsed comes out of ``budget``."""
+    for structures. One that doesn't parse is passed over, and the brackets inside it tried. Parsing comes out of
+    the call's budget (_Call), shared by every text in it."""
     if "{" not in text and "[" not in text:
         return []
+    call = _call.get()
+    assert call is not None
     table = _brackets(text)
     edits: list[_Edit] = []
     done = 0
@@ -450,57 +547,192 @@ def _structures(text: str, depth: int, budget: list[int]) -> list[_Edit]:
         end = table.get(start)
         if start < done or end is None or end - start < 3:
             continue
-        if budget[0] <= 0:
+        if call.budget <= 0:
             break
-        budget[0] -= end - start
-        parsed, dump = _parse_structure(text[start:end])
+        call.budget -= end - start
+        parsed, dump, tree = _parse_structure(text[start:end])
         if dump is None:
             continue
         done = end
-        cleaned = redact(parsed, depth + 1)
-        if cleaned != parsed:
-            edits.append((start, end, dump(cleaned)))
+        edits += _structure_edits(text, start, end, parsed, dump, tree, depth)
     return edits
+
+
+def _structure_edits(
+    text: str, start: int, end: int, parsed: Any, dump: Callable[[Any], str], tree: _Node | None, depth: int,
+) -> list[_Edit]:
+    """The literal at [start, end) of ``text``, redacted: nothing when no secret in it was replaced (a tuple read as
+    a list, bytes as text or nesting past _MAX_DEPTH aren't secrets), else each replaced value's own span, so the
+    rest stays as written. Where the spans can't be read, the whole literal written back."""
+    cleaned = redact(parsed, depth + 1)
+    if not _replaced(parsed, cleaned):
+        return []
+    call = _call.get()
+    if tree is None and end - start <= MAX_TEXT_CHARS and call is not None and call.budget > 0:
+        call.budget -= end - start
+        tree = _literal_tree(text[start:end])
+    if tree is None:
+        return [(start, end, dump(cleaned))]
+    edits: list[_Edit] = []
+    _node_edits(tree, cleaned, dump, depth, edits)
+    return [(start + at, start + to, new) for at, to, new in edits]
+
+
+def _replaced(before: Any, after: Any) -> bool:
+    """Whether redaction replaced a secret in ``before`` (``after`` is what redact made of it)."""
+    if isinstance(after, str) and after == TOO_DEEP and before != TOO_DEEP:
+        return _hides_secret(before)
+    if isinstance(after, str) and after == REDACTED:
+        return before != REDACTED
+    if isinstance(before, dict) and isinstance(after, dict):
+        return any(_replaced(item, after.get(key)) for key, item in before.items())
+    if isinstance(before, (list, tuple)) and isinstance(after, list):
+        return len(before) != len(after) or any(map(_replaced, before, after))
+    if isinstance(before, (str, bytes)) and isinstance(after, str):
+        return after != (before.decode("utf-8", errors="replace") if isinstance(before, bytes) else before)
+    return False
+
+
+def _hides_secret(value: Any) -> bool:
+    """Whether something nested past _MAX_DEPTH holds what redaction would replace: a secret-named key or pair, a
+    secret flag or header in a list, or a text with a secret in it. Walked without recursion."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if any(is_secret_key(key) for key in item) or any(
+                str(key).lower() in _PAIR_NAMES and isinstance(name, str) and is_secret_key(name)
+                for key, name in item.items()
+            ):
+                return True
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            if any(isinstance(i, str) and (flag := _FLAG.match(i)) and is_secret_key(flag.group(1)) for i in item):
+                return True
+            if (
+                len(item) == 2 and isinstance(item, (list, tuple)) and all(isinstance(i, str) for i in item)
+                and _NAME.match(item[0]) and not item[0].startswith("-") and is_secret_key(item[0])
+            ):
+                return True
+            stack.extend(item)
+        elif isinstance(item, (str, bytes)):
+            text = item.decode("utf-8", errors="replace") if isinstance(item, bytes) else item
+            if _redact_text(text, 0) != text:
+                return True
+    return False
+
+
+# A literal's node: its span in the literal's text, its value, and its children: (key, node) pairs for a dict,
+# nodes for a list or tuple, None otherwise
+_Node = tuple[int, int, Any, Any]
+
+
+def _node_edits(node: _Node, after: Any, dump: Callable[[Any], str], depth: int, edits: list[_Edit]) -> None:
+    """The edits that make ``node`` what redaction made of it (``after``), value by value."""
+    start, end, before, kids = node
+    if isinstance(after, str) and after == TOO_DEEP and before != TOO_DEEP:
+        if _hides_secret(before):
+            edits.append((start, end, dump(TOO_DEEP)))
+    elif isinstance(after, str) and after == REDACTED and before != REDACTED:
+        edits.append((start, end, dump(REDACTED)))
+    elif isinstance(before, dict) and isinstance(after, dict):
+        for key, child in kids:
+            redacted = after.get(key)
+            if child[2] is not before[key]:  # a key given twice: this one isn't the value the dict kept
+                redacted = REDACTED if redacted == REDACTED else redact(child[2], depth + 1)
+            _node_edits(child, redacted, dump, depth + 1, edits)
+    elif isinstance(before, (list, tuple)) and isinstance(after, list) and len(before) == len(after):
+        for child, redacted in zip(kids, after):
+            _node_edits(child, redacted, dump, depth + 1, edits)
+    elif isinstance(before, (str, bytes)) and isinstance(after, str) and _replaced(before, after):
+        edits.append((start, end, dump(after)))
+
+
+def _literal_tree(chunk: str) -> _Node | None:
+    """``chunk`` read as a literal (JSON or Python), each value with its span in ``chunk``; None if it isn't one."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            body = ast.parse(chunk, mode="eval").body
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return None
+    starts = [0]
+    for at, char in enumerate(chunk):
+        if char == "\n":
+            starts.append(at + 1)
+    ascii_only = chunk.isascii()
+
+    def offset(line: int, column: int) -> int:  # the parser's column counts UTF-8 bytes
+        if ascii_only:
+            return starts[line - 1] + column
+        line_start = starts[line - 1]
+        stop = starts[line] if line < len(starts) else len(chunk)
+        return line_start + len(chunk[line_start:stop].encode("utf-8")[:column].decode("utf-8", errors="ignore"))
+
+    def build(node: ast.expr) -> _Node:
+        span = offset(node.lineno, node.col_offset), offset(node.end_lineno or node.lineno, node.end_col_offset or 0)
+        if isinstance(node, ast.Constant):
+            return (*span, node.value, None)
+        if isinstance(node, ast.Name) and node.id in _JSON_NAMES:
+            return (*span, _JSON_NAMES[node.id], None)
+        if (
+            isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd))
+            and isinstance(node.operand, ast.Constant) and isinstance(node.operand.value, (int, float, complex))
+        ):
+            value = node.operand.value
+            return (*span, -value if isinstance(node.op, ast.USub) else value, None)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            kids = [build(element) for element in node.elts]
+            kind = {ast.List: list, ast.Tuple: tuple, ast.Set: set}[type(node)]
+            return (*span, kind(kid[2] for kid in kids), None if kind is set else kids)
+        if isinstance(node, ast.Dict) and all(key is not None for key in node.keys):
+            pairs = [(build(key), build(value)) for key, value in zip(node.keys, node.values)]  # type: ignore[arg-type]
+            return (*span, {key[2]: value[2] for key, value in pairs}, [(key[2], value) for key, value in pairs])
+        raise ValueError("not a literal")
+
+    try:
+        tree = build(body)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return tree if isinstance(tree[2], (dict, list)) else None
 
 
 def _json_dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _parse_structure(chunk: str) -> tuple[Any, Callable[[Any], str] | None]:
-    """``chunk`` as a JSON or Python list or dict, and how to write it back; (None, None) when it's neither."""
+def _parse_structure(chunk: str) -> tuple[Any, Callable[[Any], str] | None, _Node | None]:
+    """``chunk`` as a JSON or Python list or dict, how to write a value back, and, for a Python literal, its nodes
+    (JSON's are read only when a secret was replaced); (None, None, None) when it's neither."""
     parsed = _parse_json(chunk)
     if isinstance(parsed, (dict, list)):
-        return parsed, _json_dump
+        return parsed, _json_dump, None
     if "'" not in chunk:
-        return None, None
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            parsed = ast.literal_eval(chunk)
-    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-        return None, None
-    return (parsed, repr) if isinstance(parsed, (dict, list)) else (None, None)
+        return None, None, None
+    tree = _literal_tree(chunk)
+    return (tree[2], repr, tree) if tree is not None else (None, None, None)
 
 
 def _pairs(text: str) -> list[_Edit]:
     """A name/value pair named as a secret, in text: the value goes. On the next line (YAML), the value is the rest
     of its line or the block under it; after a comma or a space, as a value inside a bracket."""
     edits: list[_Edit] = []
+    done = 0
     for pair in _NAME_THEN_VALUE.finditer(text):
-        if not is_secret_key(pair["name"]):
+        if pair.start() < done or not is_secret_key(pair["name"]):
             continue
         yaml = "\n" in pair["between"] and "," not in pair["between"]
         span = _value_span(text, pair.end(), bracketed=not yaml, line=yaml)
         if span is not None:
             edits.append((*span, REDACTED))
+            done = span[1]
     for pair in _VALUE_THEN_NAME.finditer(text):
         if is_secret_key(pair["name"]) and pair["value"] != REDACTED:
             edits.append((pair.start("value"), pair.end("value"), REDACTED))
     return edits
 
 
-def _escaped_json(text: str, depth: int, budget: list[int]) -> str:
+def _escaped_json(text: str, depth: int) -> str:
     """JSON escaped inside text (\"password\":\"x\"): a copy with one level of escapes read back is redacted by the
     rules for text, and each edit made where it is in the original, escaped again."""
     if '\\"' not in text:
@@ -514,7 +746,7 @@ def _escaped_json(text: str, depth: int, budget: list[int]) -> str:
         done = escape.end()
     pieces.append(text[done:])
     copy = "".join(pieces)
-    edits = _structures(copy, depth, budget) + _pairs(copy) + _key_values(copy)
+    edits = _structures(copy, depth) + _pairs(copy) + _key_values(copy)
 
     def back(at: int) -> int:
         return at + bisect_left(points, at)
@@ -540,9 +772,12 @@ def _pem_blocks(text: str) -> str:
 
 def _header_line(match: re.Match[str]) -> str:
     """A secret-named key or header at the start of a line: the rest of the line goes, so "password = my secret"
-    keeps none of it. A quoted value, a bracket or a YAML block is left to the key rule (_value_span)."""
+    keeps none of it, nor does "Authorization: \"Bearer x" cut before its quote closes. A YAML block is left to
+    the key rule (_value_span), and so is a quoted value or a bracket after = (an env file's NAME="x" next)."""
     value = match[4]
-    if not is_secret_key(match[2]) or value[0] in "'\"([{" or _block_head(value, 0) is not None:
+    if not is_secret_key(match[2]) or _block_head(value, 0) is not None:
+        return match[0]
+    if "=" in match[3] and value[0] in "'\"([{":
         return match[0]
     return f"{match[1]}{match[2]}{match[3]}{REDACTED}"
 
@@ -607,6 +842,18 @@ def capped(value: Any, max_bytes: int) -> Any:
 
 
 def stored(value: Any, max_bytes: int) -> Any:
-    """What's kept of ``value``: redacted whole, so a long JSON answer is still read as JSON (each text up to
-    MAX_TEXT_CHARS), then capped."""
-    return capped(redact(value), max_bytes)
+    """What's kept of ``value``, redacted, then capped at ``max_bytes`` of JSON. A text that parses as JSON is
+    redacted as JSON; any other is cut to twice ``max_bytes`` before it's read. Once ``max_bytes`` of text are
+    kept, the texts written after it can't be in what's kept, so they aren't read: an answer of any size costs
+    about what's kept, and one parse budget (_Call) covers it all. The size reported counts what wasn't read."""
+    call = _Call(limit=2 * max_bytes, keep=max_bytes)
+    token = _call.set(call)
+    try:
+        cleaned = redact(value)
+    finally:
+        _call.reset(token)
+    if not call.skipped:
+        return capped(cleaned, max_bytes)
+    text = json.dumps(cleaned, default=str, ensure_ascii=False).encode("utf-8")
+    preview = text[:max_bytes].decode("utf-8", errors="ignore")
+    return {"truncated": True, "bytes": len(text) + call.skipped, "preview": preview}

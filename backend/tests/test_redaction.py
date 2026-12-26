@@ -417,6 +417,93 @@ def test_a_credential_known_by_its_shape_goes_with_no_key_naming_it(name, shape)
     assert token not in left and token[8:] not in left, left
 
 
+# --- a value on the next line, and one cut before it closes ------------------------------------------------------------
+
+def _next_line_texts():
+    for key in ("password", "token", "api_key", "Secret", "DB_PASSWORD"):
+        for separator in (":", "=", " = ", " :", ": "):
+            for indent in ("", "  "):
+                for value_indent in (indent, ""):
+                    for value in (f"{PLAIN}", f"{_PIECES[3]}{_PIECES[4]}!", f"sk_{_PIECES[5]}"):
+                        yield f"{indent}{key}{separator}\n{value_indent}{value}\n{indent}next: 1\n"
+
+
+def test_a_value_on_the_line_after_its_key_goes():
+    """A prompt and its answer, or a key whose value was put on the next line: the next line is the value."""
+    leaked = [text for text in _next_line_texts() if any(p in redact(text) for p in _PIECES)]
+    assert leaked == []
+
+
+@pytest.mark.parametrize("text", [
+    "Password:\nhunter2",
+    "token:\nabc123def456",
+    "Enter API key:\nsk_abcdef",
+    "password=\nhunter2",
+    "  api_key:\n  sk_abcdef123\n",
+    "password:\n\nhunter2",
+])
+def test_the_value_after_an_empty_key_line_goes(text):
+    value = text.split("\n")[-1] or text.split("\n")[-2]
+    assert value not in redact(text)
+
+
+@pytest.mark.parametrize(("text", "secret"), [
+    ('Authorization: "Bearer abc123def456ghi', "abc123def456ghi"),
+    ("password: 'my secret phrase", "secret phrase"),
+    ("password: [abc def ghi", "def ghi"),
+    ('password: "abc" def', "def"),
+    ("connect(token=(Bearer abc123def456", "abc123def456"),
+    ('x Authorization: "Bearer abc123def456ghi', "abc123def456ghi"),
+    ("password='my secret phrase", "secret phrase"),
+])
+def test_a_value_cut_before_its_quote_or_bracket_closes_goes(text, secret):
+    """A log line cut short: at the start of a line the rest of it goes; mid-line, a scheme takes its credential."""
+    assert secret not in redact(text)
+
+
+def test_only_a_replaced_value_changes_in_a_literal():
+    """A secret inside a literal in text: its value goes, and everything else stays as written."""
+    assert redact("got {'password': 'Zq7', 'n': 1e5, 't': (1, 2)} end") == (
+        "got {'password': '[redacted]', 'n': 1e5, 't': (1, 2)} end"
+    )
+    assert redact('got {"auth": {"token": "Zq7"}, "n": 1e5, "x": [1.50]} end') == (
+        'got {"auth": "[redacted]", "n": 1e5, "x": [1.50]} end'
+    )
+    assert redact('{"password": "Zq7",  "n": 1e5}') == '{"password": "[redacted]",  "n": 1e5}'
+
+
+# --- stored() costs about what it keeps --------------------------------------------------------------------------------
+
+_HOSTILE_ITEM = repr("[" * 200 + "'a' b" + "]" * 200)
+
+
+@pytest.mark.parametrize("answer", [
+    [_HOSTILE_ITEM] * (5 * 1024 * 1024 // len(_HOSTILE_ITEM)),
+    {"content": [{"type": "text", "text": _HOSTILE_ITEM} for _ in range(5 * 1024 * 1024 // len(_HOSTILE_ITEM))]},
+    ["The service answered normally and nothing was wrong with it. "] * 80_000,
+    "The service answered normally and nothing was wrong with it. " * 80_000,
+    _HOSTILE_ITEM * 12_000,
+], ids=["hostile list", "hostile content", "prose list", "prose", "hostile text"])
+def test_stored_on_a_five_megabyte_answer_takes_well_under_a_second(answer):
+    import time
+
+    from agenttel_server.platform.redaction import stored
+
+    started = time.perf_counter()
+    kept = stored(answer, 16 * 1024)
+    assert time.perf_counter() - started < 1
+    assert kept["truncated"] is True and len(kept["preview"].encode()) <= 16 * 1024
+    assert kept["bytes"] >= 5 * 1024 * 1024 * 0.9  # what wasn't read still counts
+
+
+def test_stored_keeps_a_secret_out_of_what_it_kept_and_counts_the_rest():
+    from agenttel_server.platform.redaction import stored
+
+    answer = [f"password={PLAIN}"] + ["filler text " * 100] * 200 + [f"password={PLAIN}"]
+    kept = stored(answer, 4096)
+    assert PLAIN not in kept["preview"] and kept["preview"].startswith('["password=[redacted]"')
+
+
 def test_nesting_too_deep_to_parse_is_read_as_text():
     """json.loads raises RecursionError, not ValueError, on nesting too deep for it (how deep depends on the Python
     version): the text is read as text and kept, and a secret beside it still goes."""
@@ -445,6 +532,14 @@ PROSE = [
     "name: MODE\nvalue: prod",
     "[INFO] started (pid 42) {ok}",
     "it's [not] {json}, 'is it'?",
+    "rows: [('a', 1), ('b', 2)] loaded",
+    "{'shape': (3, 4), 'name': 'x'}",
+    "frames [b'abc', b'def'] read",
+    "x " + "[" * 40 + "1" + "]" * 40,
+    "[" * 40 + "]" * 40,
+    '{"n": 1e5, "ok": true, "list": [1.50, -0]}',
+    "password:\nhost: db",
+    "db:\n  password:\n  host: x",
 ]
 
 
@@ -483,6 +578,11 @@ _PATHOLOGICAL = {
     "block heads": "password: |\n" * 20_000,
     "hash rockets": "'password' => " * 15_000,
     "line keys": "password = a\n" * 15_000,
+    "pairs over deeper lines": "".join(" " * i + "name=password value=\n" for i in range(700)),
+    "empty keys": "password:\n" * 20_000,
+    "sibling lines": "token:\nhost: db\n" * 12_000,
+    "unclosed openers": "\npassword: '" * 20_000,
+    "unclosed mid-line": "x token=(Bearer " * 12_000,
 }
 
 
