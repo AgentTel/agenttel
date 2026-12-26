@@ -505,12 +505,14 @@ class BaseAgent(ABC):
         )
 
     def _tenant_status(self) -> AgentStatus:
-        """The status the current tenant sees: stopped or disabled for it shows as stopped, even while the agent
-        runs for other tenants; paused by its breaker for it (or due its one cycle to try again) shows as error."""
+        """The status the current tenant sees: paused by its breaker for it (or due its one cycle to try again)
+        shows as error, here or, read first, in the process running its cycles, so an api process that runs no
+        agent (AGENTTEL_ROLE) shows it too; stopped or disabled for it shows as stopped, even while the agent
+        runs for other tenants."""
+        if self.runs_for_tenant and self.breaker.is_tripped(self._get_tenant_id()):
+            return AgentStatus.ERROR
         if self.status == AgentStatus.RUNNING and not self.runs_for_tenant:
             return AgentStatus.STOPPED
-        if self.status == AgentStatus.RUNNING and self.breaker.is_tripped(self._get_tenant_id()):
-            return AgentStatus.ERROR
         return self.status
 
     @property

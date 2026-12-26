@@ -15,10 +15,12 @@ until one has, each pause after sends it again. The agent working again is said 
 
 What it holds lives in the process that runs cycles: a restart starts it closed. With Redis, that
 process also writes each paused tenant's state there (``agenttel:agent-breaker:<agent>:<tenant>``,
-expiring after the pause it's in and a cycle and a minute), and the API reads it (``refresh_shared``), so
-the agent page reads error under split roles too. A cycle that works clears it, also one an earlier process
-left: the first in this process for that tenant deletes it whatever this process saw. Redis failing is
-warned about once a minute per agent, with the trace the first time only. A tenant no tick has seen for the
+expiring after the rest of the pause it's in, two of the agent's cycle intervals and the longest a cycle waits
+on a call, ``cycle_allowance``: the scheduler runs every agent and tenant in turn, so a slow tick can come late),
+and the API reads it (``refresh_shared``), so the agent page reads error under split roles too, where the API
+process runs no agent. A cycle that works clears it, also one an earlier process left: the first in this process
+for that tenant deletes it whatever this process saw. Redis failing is warned about once a minute per agent,
+always with what failed (its type and message) and with the trace the first time only. A tenant no tick has seen for the
 longest wait and a cycle is forgotten.
 
 Per agent, across tenants, Prometheus has the last cycle that worked (0 until one has), the most
@@ -37,6 +39,12 @@ from datetime import datetime, timedelta, timezone
 from agenttel_server.platform import prometheus
 
 logger = logging.getLogger(__name__)
+
+
+def _longest_call() -> timedelta:
+    from agenttel_server.config import settings
+
+    return timedelta(seconds=settings.llm_timeout_seconds)
 
 # Agents whose last-success number has been set from a cycle that worked, in this process
 _last_success_set: set[str] = set()
@@ -109,8 +117,11 @@ class CycleBreaker:
         threshold: int = 5,
         backoff: Sequence[timedelta] = DEFAULT_BACKOFF,
         clock: Callable[[], datetime] = _utcnow,
+        cycle_allowance: timedelta | None = None,
     ) -> None:
         self.agent_id = agent_id
+        # The longest one cycle waits on a call (the LLM's time limit; there's no limit on a whole cycle)
+        self.cycle_allowance = cycle_allowance if cycle_allowance is not None else _longest_call()
         self.threshold = max(1, threshold)
         self.backoff = tuple(backoff) or DEFAULT_BACKOFF
         self.clock = clock
@@ -161,8 +172,8 @@ class CycleBreaker:
         return f"agenttel:agent-breaker:{self.agent_id}:{tenant_id}"
 
     async def share(self, tenant_id: str) -> None:
-        """Write this tenant's state where the API reads it: tripped, until when, for the pause it's in and a
-        cycle and a minute; or nothing once closed. Closed, the key is deleted unless this process knows it's
+        """Write this tenant's state where the API reads it: tripped, until when, for the rest of the pause it's in,
+        two cycle intervals and the cycle allowance; or nothing once closed. Closed, the key is deleted unless this process knows it's
         gone already, so the first cycle that works here clears one an earlier process left."""
         from agenttel_server.platform.redis_client import redis_client
 
@@ -171,7 +182,7 @@ class CycleBreaker:
         health = self._by_tenant.get(tenant_id)
         try:
             if health is not None and health.tripped and health.paused_until is not None:
-                ttl = max(health.paused_until - self.clock(), timedelta()) + health.cycle + timedelta(minutes=1)
+                ttl = max(health.paused_until - self.clock(), timedelta()) + 2 * health.cycle + self.cycle_allowance
                 self._shared_clear.discard(tenant_id)
                 await redis_client.set(
                     self._shared_key(tenant_id),
@@ -181,20 +192,21 @@ class CycleBreaker:
             elif tenant_id not in self._shared_clear:
                 await redis_client.delete(self._shared_key(tenant_id))
                 self._shared_clear.add(tenant_id)
-        except Exception:
-            self._redis_failed("share", tenant_id)
+        except Exception as exc:
+            self._redis_failed("share", tenant_id, exc)
 
-    def _redis_failed(self, what: str, tenant_id: str) -> None:
-        """A Redis read or write failed: warned about once a minute for this agent, with its trace only the first
-        time; the rest at debug."""
+    def _redis_failed(self, what: str, tenant_id: str, exc: Exception) -> None:
+        """A Redis read or write failed: warned about once a minute for this agent, each time with the error's type
+        and message, and with its trace only the first time; the rest at debug."""
         now = self.clock()
+        failure = f"{type(exc).__name__}: {exc}"
         if self._redis_warned_at is not None and now - self._redis_warned_at < REDIS_WARNING_EVERY:
-            logger.debug("Couldn't %s agent %s's breaker for tenant %s", what, self.agent_id, tenant_id)
+            logger.debug("Couldn't %s agent %s's breaker for tenant %s: %s", what, self.agent_id, tenant_id, failure)
             return
         self._redis_warned_at = now
         logger.warning(
-            "Couldn't %s agent %s's breaker for tenant %s (Redis); said once a minute",
-            what, self.agent_id, tenant_id, exc_info=not self._redis_traced,
+            "Couldn't %s agent %s's breaker for tenant %s (Redis): %s; said once a minute",
+            what, self.agent_id, tenant_id, failure, exc_info=exc if not self._redis_traced else None,
         )
         self._redis_traced = True
 
@@ -206,8 +218,8 @@ class CycleBreaker:
             return
         try:
             self._shared_tripped[tenant_id] = await redis_client.get(self._shared_key(tenant_id)) is not None
-        except Exception:
-            self._redis_failed("read", tenant_id)
+        except Exception as exc:
+            self._redis_failed("read", tenant_id, exc)
 
     def succeeded(self, tenant_id: str) -> bool:
         """A cycle worked: closed. True when it had tripped, so it has just recovered."""

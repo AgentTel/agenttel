@@ -244,10 +244,19 @@ def told(monkeypatch):
     return sent
 
 
+# What a test's breakers allow a cycle to wait on a call (cycle_allowance)
+ALLOWANCE = timedelta(minutes=2)
+
+
 def _agent(clock: FakeClock, threshold: int = 5) -> _Breaking:
     agent = _Breaking()
-    agent._breaker = CycleBreaker(agent.id, threshold=threshold, clock=clock)
+    agent._breaker = CycleBreaker(agent.id, threshold=threshold, clock=clock, cycle_allowance=ALLOWANCE)
     return agent
+
+
+def _key_ttl(pause: timedelta, cycle: timedelta = timedelta(seconds=30)) -> int:
+    """The shared key's life: the rest of the pause, two cycle intervals and the allowance."""
+    return int((pause + 2 * cycle + ALLOWANCE).total_seconds())
 
 
 async def test_an_agent_that_keeps_failing_pauses_tells_once_and_reads_error(told):
@@ -378,32 +387,33 @@ class _FakeRedis:
 
 async def test_the_api_process_reads_error_from_the_one_running_cycles(told, monkeypatch):
     """Under split roles the worker runs cycles and the API serves the page: the worker writes the tenant's
-    breaker to Redis, the API reads it before it answers (registry.read_shared_breakers)."""
+    breaker to Redis, the API reads it before it answers (registry.read_shared_breakers). The API process's agent
+    is as an api-only process has it: registered to serve its state, never started (main.py)."""
     from agenttel_server.agents.registry import AgentRegistry
 
     redis = _FakeRedis()
     monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", redis)
     clock = FakeClock()
     worker = _agent(clock, threshold=1)
-    api = _agent(clock, threshold=1)  # the same agent in another process: runs nothing
+    api = _agent(clock, threshold=1)
+    api.status = AgentStatus.STOPPED  # an api process starts no agent: only the worker does
     registry = AgentRegistry()
-    registry._agents[api.id] = api
+    registry._agents[api.id] = api  # as register() keeps it, without its executor
 
     await worker.run_cycle()
     key = f"agenttel:agent-breaker:{worker.id}:{get_tenant_id()}"
     assert key in redis.data
-    # the pause it's in (the first: 1 minute), a cycle and a minute
-    assert redis.ttl[key] == int((timedelta(minutes=1) + timedelta(seconds=30) + timedelta(minutes=1)).total_seconds())
-    assert api.info.status == AgentStatus.RUNNING  # not read yet
+    assert redis.ttl[key] == _key_ttl(timedelta(minutes=1))  # the pause it's in, the first: 1 minute
+    assert registry.get(api.id).info.status == AgentStatus.STOPPED  # not read yet
     await registry.read_shared_breakers()
-    assert api.info.status == AgentStatus.ERROR
+    assert registry.get(api.id).info.status == AgentStatus.ERROR
 
     worker.broken = False
     clock.advance(timedelta(minutes=1))
     await worker.run_cycle()
     assert key not in redis.data
     await registry.read_shared_breakers()
-    assert api.info.status == AgentStatus.RUNNING
+    assert registry.get(api.id).info.status == AgentStatus.STOPPED
 
 
 async def test_a_redis_that_fails_keeps_the_last_read(told, monkeypatch):
@@ -471,7 +481,13 @@ async def test_the_shared_key_lasts_the_pause_its_in(told, monkeypatch):
     await agent.run_cycle()  # paused 1 minute
     clock.advance(timedelta(minutes=1))
     await agent.run_cycle()  # its one cycle fails: paused 5 minutes
-    assert redis.ttl[key] == int((timedelta(minutes=5) + timedelta(seconds=30) + timedelta(minutes=1)).total_seconds())
+    assert redis.ttl[key] == _key_ttl(timedelta(minutes=5))
+
+
+def test_the_shared_key_allows_for_the_longest_call_by_default():
+    from agenttel_server.config import settings
+
+    assert CycleBreaker("a").cycle_allowance == timedelta(seconds=settings.llm_timeout_seconds)
 
 
 async def test_a_key_an_earlier_process_left_goes_with_the_first_cycle_that_works(told, monkeypatch):
@@ -520,3 +536,4 @@ async def test_a_redis_thats_down_is_warned_about_once_a_minute(told, monkeypatc
     for _ in range(50):
         await breaker.refresh_shared(get_tenant_id())
     assert len(warnings()) == 2 and not warnings()[1].exc_info  # a minute on: one more, no trace
+    assert all("ConnectionError: redis down" in r.getMessage() for r in warnings())  # what failed, each time
