@@ -1,0 +1,136 @@
+name: Agent Evals
+
+# Evals call the real model and cost money, so they run only when asked for:
+#   - Actions tab -> "Agent Evals" -> Run workflow (or `gh workflow run evals.yml`)
+#   - add the `run-evals` label to a pull request (runs on that PR's code)
+# A scheduled run would catch what breaks the agents with no code change, such as a
+# dependency or API change:
+#   schedule:
+#     - cron: "0 3 * * 1"  # weekly, Mondays 03:00 UTC
+on:
+  workflow_dispatch:
+    inputs:
+      marker:
+        description: "Pytest marker expression (default: eval)"
+        required: false
+        default: eval
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  # Per label: adding some other label to a PR must not cancel a running eval.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name || 'manual' }}
+  cancel-in-progress: true
+
+# Read-only unless a job asks for more (the eval job files and closes its failure issue)
+permissions:
+  contents: read
+
+jobs:
+  agent-evals:
+    name: Agent Evaluation Suite
+    # On PRs, only for the `run-evals` label, and never for forks: secrets are
+    # not available to fork PRs (keep it that way; never switch this to
+    # pull_request_target).
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.label.name == 'run-evals' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.13-alpine
+        env:
+          POSTGRES_USER: agenttel
+          POSTGRES_PASSWORD: agenttel_test
+          POSTGRES_DB: agenttel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+
+      - name: Run eval suite
+        run: |
+          pytest tests/evals/ \
+            -m "$MARKER" \
+            -v --tb=long --timeout=300 \
+            --junitxml=tests/evals/results/eval-results.xml
+        env:
+          # Through env, never pasted into the script: a quote in the input can't run as a command
+          MARKER: ${{ inputs.marker || 'eval' }}
+          LLM_PROVIDER: anthropic
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          STORAGE_BACKEND: postgres
+          DATABASE_URL: "postgresql://agenttel:agenttel_test@localhost:5432/agenttel_test"
+          REDIS_URL: "redis://localhost:6379"
+
+      - name: Upload eval results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-${{ github.run_id }}
+          path: backend/tests/evals/results/
+          retention-days: 30
+
+      # A red scheduled run must reach a human: open (or update) one issue, and
+      # close it on the next green run. Manual and label runs are watched by
+      # whoever started them, so they don't alert. These steps are idle until a
+      # schedule is added back (see the top of this file).
+      - name: Open or update the "evals failing" issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly agent evals failing"
+          number=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$REPO" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --repo "$REPO" --title "$title" --body "The nightly agent eval run failed: $RUN_URL
+
+          Agents fall back to heuristics when the LLM fails, so a red eval can mean the agents are running without the LLM. This issue closes itself on the next green nightly run."
+          fi
+
+      - name: Close the "evals failing" issue
+        if: success() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly agent evals failing"
+          number=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue close "$number" --repo "$REPO" --comment "Evals green again: $RUN_URL"
+          fi

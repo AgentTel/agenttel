@@ -1,0 +1,34 @@
+# Import rules for the backend package. Run from backend/:  lint-imports
+#
+# CI fails on any violation. An `ignore_imports` entry is an import a rule allows on purpose, and
+# one that no longer matches a real import fails too.
+
+[importlinter]
+root_package = agenttel_server
+include_external_packages = True
+
+[importlinter:contract:layers]
+name = Layering: api > agents > platform > models
+type = layers
+layers =
+    agenttel_server.api
+    agenttel_server.agents
+    agenttel_server.platform
+    agenttel_server.models
+
+[importlinter:contract:agents-independent]
+name = Domain agents do not import each other
+type = independence
+modules =
+    agenttel_server.agents.slo
+    agenttel_server.agents.error_budget
+
+[importlinter:contract:clickhouse-client-confined]
+name = Only the ClickHouse telemetry store imports the ClickHouse client
+type = forbidden
+source_modules =
+    agenttel_server
+forbidden_modules =
+    clickhouse_connect
+ignore_imports =
+    agenttel_server.platform.telemetry_store.clickhouse.** -> clickhouse_connect

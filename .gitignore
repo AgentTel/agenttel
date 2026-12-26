@@ -1,0 +1,48 @@
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Node.js
+node_modules/
+dist/
+.next/
+
+# Data (top-level only — don't ignore backend/agenttel_server/data/)
+/data/
+backend/data/
+
+# Secrets
+.env
+/backups/
+*.key
+*.pem
+
+# Build
+*.egg-info/
+build/
+
+# Test
+.pytest_cache/
+backend/tests/evals/results/
+!backend/tests/evals/results/.gitkeep
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+frontend/test-results/
+frontend/playwright-report/
+
+# TypeScript incremental build state
+*.tsbuildinfo

@@ -1,0 +1,16 @@
+# Test and lint tools, on top of requirements.in. Edit this file, not requirements-dev.txt, which is
+# the lock compiled from it against requirements.txt (CONTRIBUTING.md says how to change it).
+# The tools are pinned too: bump one on purpose, in its own PR, and run both suites.
+pytest==9.2.0
+pytest-asyncio==1.4.1
+pytest-httpx==0.36.2
+pytest-timeout==2.4.0
+ruff==0.17.3
+import-linter==2.15
+opentelemetry-sdk==1.45.1
+opentelemetry-exporter-otlp-proto-http==1.45.1
+pyyaml==6.0.3
+# tests/test_dependency_lock.py reads the locks with it.
+packaging>=24
+# The tests' own Postgres and Redis in Docker (tests/conftest.py), with the Docker SDK.
+testcontainers[postgres,redis]>=4.0.0
