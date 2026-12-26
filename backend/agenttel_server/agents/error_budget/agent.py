@@ -1921,6 +1921,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             action.description = LIFT_ASK_APPROVED.format(service=svc, approver=action.approved_by)
         return await execute_lift_freeze(self.id, action, names_its_freeze=True, already_lifted=lifted)
 
+    @gate_only
     async def _lift_only(self, action: AgentAction, freeze_id: str) -> DeployFreeze | None:
         """Lift ``freeze_id``, the freeze a request was asked about or the agent's own lift decided to lift, only
         while it's the one on the action's service, in one step (storage.lift_deploy_freeze), so a freeze that
