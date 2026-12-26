@@ -113,7 +113,7 @@ def _call(name: str) -> dict:
 
 
 def _context(tenant: str) -> ToolCallContext:
-    return ToolCallContext(tenant_id=tenant, caller_agent_id="test")
+    return ToolCallContext(tenant_id=tenant, caller_agent_id="mcp")
 
 
 # --- registering ----------------------------------------------------------------------------

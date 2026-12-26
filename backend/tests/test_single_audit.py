@@ -30,6 +30,7 @@ from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.notifications import notification_service
 from agenttel_server.ws.events import event_bus
 from tests.test_record_only_sweep import AGENTS
@@ -121,7 +122,8 @@ async def test_an_action_the_agent_cant_carry_out_is_audited_once(audits_own):
     agent = _QuietAgent(audits_own=audits_own)
     action = AgentAction(id=str(uuid.uuid4()), agent_id=agent.id, action_type="no_such_action", description="impossible", tenant_id=get_tenant_id())
 
-    action = await agent.execute(action)
+    with in_the_gate(agent.id):  # as an approved request's run is
+        action = await agent.execute(action)
     await AgentScheduler._record_actions(agent, [action])
 
     assert action.status == "failed"

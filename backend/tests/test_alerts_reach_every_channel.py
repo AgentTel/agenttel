@@ -727,7 +727,7 @@ async def test_a_cycle_that_fails_after_deciding_an_alert_loses_it_for_one_cycle
     with monkeypatch.context() as patched:
         patched.setattr(agent, "_decide_target_adjustments", down)
         await agent.run_cycle()
-        assert agent._consecutive_failures == 1 and receivers.tried == []
+        assert agent.consecutive_failures == 1 and receivers.tried == []
 
     for _ in range(2):
         await agent.run_cycle()

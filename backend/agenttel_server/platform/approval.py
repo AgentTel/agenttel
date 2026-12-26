@@ -40,24 +40,28 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from ulid import ULID
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import (
+    ApprovalCount,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalStatus,
     AskedAbout,
+    WaitingHandover,
 )
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
-from agenttel_server.platform.actions import missing_params
+from agenttel_server.platform.actions import ActionRefusedError, missing_params
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.audit_labels import label_for_actor
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate, outside_the_gate, refuse_outside
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -187,8 +191,13 @@ class ApprovalWorkflow:
         the request. ``asked``: that read, made already by the agent before policy (read_ask), kept as it is and
         not read again, so what the agent checked and what the request keeps are one read. Params that name an SLO
         keep no other beside them, but the freeze all the same. A read that fails keeps neither, and the request is
-        saved all the same."""
+        saved all the same. From an agent's own code, asking is the gate's: outside it, nobody is asked
+        (platform/gate_scope.py), and in production the action is refused with one row saying so."""
         params = params or {}
+        if outside_the_gate(from_agent_only=True):
+            refuse_outside("Asking a person", agent_id, action_type)
+            await audit_logger.log_outside_the_gate(agent_id, action_type, description, params)
+            raise ActionRefusedError()
         if asked is None:
             asked = await asked_about(agent_id, action_type, params)
         request = ApprovalRequest(
@@ -242,6 +251,7 @@ class ApprovalWorkflow:
         raises ApprovalAlreadyResolvedError if it isn't pending any more.
         """
         status = ApprovalStatus.APPROVED if decision.approved else ApprovalStatus.REJECTED
+        await close_external_calls()  # one that waited too long is closed now, not approved late
         request = await storage.resolve_pending_approval(
             request_id, status, decision.decided_by, datetime.now(timezone.utc),
         )
@@ -334,7 +344,8 @@ class ApprovalWorkflow:
             )
             outcome, result = "failed", ACTION_FAILED_MESSAGE
         else:
-            with audit_logger.counting() as written:
+            # An approved request's run is the gate's second half: what the person approved runs through it
+            with audit_logger.counting() as written, in_the_gate(request.agent_id):
                 try:
                     done = await executor(action)
                     outcome = "executed" if done.status == "executed" else "failed"
@@ -357,10 +368,41 @@ class ApprovalWorkflow:
         }), run_logged, missing, named
 
     async def list_pending(self) -> list[ApprovalRequest]:
-        return await storage.list_approvals(status="pending")
+        return await list_requests("pending")
 
     async def list_all(self) -> list[ApprovalRequest]:
-        return await storage.list_approvals()
+        return await list_requests()
+
+
+async def list_requests(status: str | None = None, **filters: Any) -> list[ApprovalRequest]:
+    """The one read of the current tenant's requests (storage.list_approvals, with its filters): a call to an
+    external tool that waited too long is closed first (close_external_calls), so it's never listed, sent or
+    decided as waiting. The approvals API, the feed, chat and the workflow read through here."""
+    await close_external_calls()
+    return await storage.list_approvals(status, **filters)
+
+
+async def count_requests(status: str | None = None, **filters: Any) -> int:
+    """How many of the current tenant's requests there are (storage.count_approvals, with its filters), counted as
+    list_requests reads them: an expired call to an external tool is closed first, so it's never counted as
+    waiting. The Report and the approvals API count through here, so they agree with Decisions."""
+    await close_external_calls()
+    return await storage.count_approvals(status=status, **filters)
+
+
+async def count_requests_by_action(start: datetime, end: datetime) -> list[ApprovalCount]:
+    """The current tenant's requests created in [start, end), by agent, action type and status now
+    (storage.count_approvals_by_action), counted as list_requests reads them: an expired call to an external tool
+    is closed first, so the audit summary never counts it as waiting."""
+    await close_external_calls()
+    return await storage.count_approvals_by_action(start, end)
+
+
+async def waiting_handovers() -> list[WaitingHandover]:
+    """The requests still waiting on a person, with who has each (storage.list_waiting_handovers), read as
+    list_requests reads them: an expired call to an external tool is closed first, so it's sent to nobody."""
+    await close_external_calls()
+    return await storage.list_waiting_handovers()
 
 
 # Singleton
@@ -386,6 +428,32 @@ async def close_freeze_requests(
     closed = await storage.expire_freeze_requests(list(services), reason, datetime.now(timezone.utc))
     await _record_closed(
         closed, reason, action_type="close_freeze_request", words="Closed the freeze request on {service}: {reason}", person=person,
+    )
+    return closed
+
+
+# Why a call to an external MCP server's tool, waiting on a person, closed
+EXTERNAL_CALL_EXPIRED = "it waited longer than {hours:g} hours"
+EXTERNAL_CALL_SERVER_REMOVED = "its server was removed"
+
+
+async def close_external_calls(*, server: str | None = None) -> list[ApprovalRequest]:
+    """Close the calls to an external tool still waiting on a person: those to ``server``, once it's removed, or
+    with none, those waiting longer than MCP_EXTERNAL_APPROVAL_HOURS. Their held arguments go with them
+    (storage), each gets its row, and open approval screens are told. Run before any request is resolved or
+    listed, so a call that waited too long can't be approved late."""
+    from agenttel_server.config import settings
+
+    now = datetime.now(timezone.utc)
+    if server is not None:
+        reason = EXTERNAL_CALL_SERVER_REMOVED
+        closed = await storage.expire_external_calls(reason, now, server=server)
+    else:
+        hours = settings.mcp_external_approval_hours
+        reason = EXTERNAL_CALL_EXPIRED.format(hours=hours)
+        closed = await storage.expire_external_calls(reason, now, asked_before=now - timedelta(hours=hours))
+    await _record_closed(
+        closed, reason, action_type="close_external_call", words="Closed the call to {tool} on {server}: {reason}",
     )
     return closed
 
@@ -416,7 +484,10 @@ async def _record_closed(
             await audit_logger.log_action(
                 agent_id=approval.agent_id,
                 action_type=action_type,
-                description=words.format(service=service, reason=reason),
+                description=words.format(
+                    service=service, reason=reason,
+                    server=approval.params.get("server", ""), tool=approval.params.get("tool", ""),
+                ),
                 input_data={
                     "service": service, "approval_id": approval.id,
                     **({"slo_id": slo_id} if isinstance(slo_id, str) and slo_id else {}),

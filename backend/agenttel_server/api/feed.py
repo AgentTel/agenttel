@@ -24,6 +24,7 @@ from agenttel_server.api.response_models import FeedResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.approval import list_requests
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ async def get_feed(
     # ------------------------------------------------------------------
     active_incidents = await storage.list_incidents(status="active")
     mitigated_incidents = await storage.list_incidents(status="mitigated")
-    pending_approvals = await storage.list_approvals(status="pending")
+    pending_approvals = await list_requests("pending")
     pending_proposals = await storage.list_slo_proposals("pending")
     audit_entries = await audit_logger.list_actions(limit=100)
     services = await storage.list_services()

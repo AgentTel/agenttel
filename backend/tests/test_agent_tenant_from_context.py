@@ -26,6 +26,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction, AgentConfig, AgentConfigUpdate
 from agenttel_server.models.capabilities import AgentTool, ToolCallContext, ToolSideEffect
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 
 AGENT_ID = "tenant-test-agent"
 
@@ -49,7 +50,8 @@ class _Agent(BaseAgent):
         return [AgentAction(id=str(uuid.uuid4()), agent_id=self.id, action_type="note", description="A note", tenant_id=get_tenant_id())]
 
     async def act(self, action: AgentAction) -> AgentAction:
-        await audit_logger.log_action(self.id, "note", "A note")
+        with in_the_gate(self.id):  # a stand-in for the gate: the row is the action's
+            await audit_logger.log_action(self.id, "note", "A note")
         action.status = "executed"
         return action
 

@@ -29,6 +29,7 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.approval import ApprovalAlreadyResolvedError, approval_workflow
+from agenttel_server.platform.gate_scope import in_the_gate
 from tests.test_freeze_request_closing import (
     SERVICE,
     _agent,
@@ -719,7 +720,8 @@ async def test_closing_an_ask_says_how_many_it_closed(agent, found, result):
         params={"service": SERVICE, "approval_id": ask.id if found else "no-such-request", "closed_reason": "freeze already ended"},
     )
 
-    done = await agent.execute(action)
+    with in_the_gate(agent.id):  # as an approved request's run is
+        done = await agent.execute(action)
 
     assert (done.status, done.result) == ("executed", result)
 

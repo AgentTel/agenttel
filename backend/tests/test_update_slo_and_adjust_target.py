@@ -19,6 +19,7 @@ from ulid import ULID
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.platform.gate_scope import in_the_gate
 
 pytestmark = pytest.mark.asyncio
 
@@ -112,13 +113,14 @@ class TestAdjustSloTargetAction:
         await storage.save_slo(slo)
 
         ctx = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id="slo-agent")
-        result = await actions._do_execute(
-            action_type="adjust_slo_target",
-            agent_id="slo-agent",
-            params={"slo_id": slo.id, "new_target": 175.0},
-            context=ctx,
-            service="test-service",
-        )
+        with in_the_gate("slo-agent"):
+            result = await actions._do_execute(
+                action_type="adjust_slo_target",
+                agent_id="slo-agent",
+                params={"slo_id": slo.id, "new_target": 175.0},
+                context=ctx,
+                service="test-service",
+            )
         assert result["success"] is True
 
         fetched = await storage.get_slo(slo.id)

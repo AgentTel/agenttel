@@ -5,15 +5,20 @@ Dependency rules:
   - NEVER imports from any agent implementation (slo/, error_budget/, etc.)
   - Agent code imports FROM this module (via base.py)
 
-A built-in agent's tools are every tenant's. An external server's belong to one tenant:
+A built-in agent's tools are every tenant's. An external server's belong to one tenant, and are only
+for a person calling them over POST /mcp: no agent's or chat's pool holds one, so no LLM picks one.
 
     register_tools("external:x", tools, tenant_id="a") ──▶ kept apart, under ("a", "external:x")
-    call_tool("external:x", ..., context) ───────────────▶ the context's tenant's, or not found
-    find / get / list (tenant_id="a") ───────────────────▶ built-ins plus a's
-    find / get / list (no tenant) ───────────────────────▶ built-ins only
+    call_tool("external:x", ..., context) ───────────────▶ only a person's over /mcp (context.caller_agent_id
+                                                            MCP_CALLER), of the context's tenant; else not found
+    list / find / get (any tenant) ──────────────────────▶ built-ins only
+    tools_by_agent(tenant_id="a", external=True) ────────▶ built-ins plus a's: what a person over /mcp, or
+                                                            the pages that list them, sees
+    get_tools("external:x", tenant_id="a") ──────────────▶ that server's, by name (its connector's)
     self._tools ─────────────────────────────────────────▶ built-ins only
 
-So code that doesn't say which tenant it is working for can't reach an external tool.
+So code that doesn't say which tenant it is working for, and that a person is asking, can't reach an
+external tool.
 """
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ from pydantic import ValidationError
 
 from agenttel_server.models.capabilities import (
     EXTERNAL_AGENT_PREFIX,
+    MCP_CALLER,
     TOOL_FAILED_MESSAGE,
     AgentTool,
     SynthesisContribution,
@@ -128,20 +134,23 @@ class CapabilityRegistry:
         if existing:
             logger.info("Unregistered %d tool(s) for agent '%s'", len(existing), agent_id)
 
-    def tools_by_agent(self, tenant_id: str | None = None) -> dict[str, list[AgentTool]]:
-        """Every agent's tools this tenant has: the built-in agents' first, then its own."""
+    def tools_by_agent(self, tenant_id: str | None = None, *, external: bool = False) -> dict[str, list[AgentTool]]:
+        """Every built-in agent's tools; with ``external``, this tenant's own servers' after them. Only what a
+        person reaches over POST /mcp, or a page that lists them, passes ``external``: never an agent's or a
+        chat's pool, which an LLM picks from."""
         visible = dict(self._tools)
-        if tenant_id is not None:
+        if tenant_id is not None and external:
             for (owner, agent_id), tools in self._tenant_tools.items():
                 if owner == tenant_id:
                     visible[agent_id] = tools
         return visible
 
     def get_tools(self, agent_id: str | None = None, tenant_id: str | None = None) -> list[AgentTool]:
-        """Return tools for a specific agent, or ALL tools if agent_id is None."""
-        visible = self.tools_by_agent(tenant_id)
+        """Return tools for a specific agent, or every built-in agent's if agent_id is None: an external
+        server's only by its name, with its tenant."""
         if agent_id is not None:
-            return list(visible.get(agent_id, []))
+            return list(self.tools_by_agent(tenant_id, external=agent_id.startswith(EXTERNAL_AGENT_PREFIX)).get(agent_id, []))
+        visible = self.tools_by_agent(tenant_id)
         # All tools across all agents
         all_tools: list[AgentTool] = []
         for tools in visible.values():
@@ -149,7 +158,7 @@ class CapabilityRegistry:
         return all_tools
 
     def list_all_tools(self, tenant_id: str | None = None) -> list[AgentTool]:
-        """Return all registered tools across all agents.
+        """Return all registered tools across the built-in agents.
 
         Convenience alias for get_tools(agent_id=None).
         """
@@ -182,8 +191,9 @@ class CapabilityRegistry:
         """
         start = time.monotonic()
 
-        # 1. Look up tool
-        tool = self.get_tool(agent_id, tool_name, context.tenant_id)
+        # 1. Look up tool: an external server's only for a person over /mcp
+        external = agent_id.startswith(EXTERNAL_AGENT_PREFIX)
+        tool = None if external and context.caller_agent_id != MCP_CALLER else self.get_tool(agent_id, tool_name, context.tenant_id)
         if tool is None:
             return ToolCallResult(
                 success=False,
@@ -280,6 +290,8 @@ class CapabilityRegistry:
         if not need_keywords:
             return []
 
+        if agent_id is not None and agent_id.startswith(EXTERNAL_AGENT_PREFIX):
+            return []  # what's found is an agent's to call: never an external tool
         candidates = self.get_tools(agent_id=agent_id, tenant_id=tenant_id)
         scored: list[tuple[float, AgentTool]] = []
 

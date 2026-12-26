@@ -330,6 +330,18 @@ class Settings(BaseSettings):
     agent_loop_interval_seconds: int = 30
     # require-approval, auto-approve, record-only or disabled (models/agent.py AgentPolicy)
     agent_default_policy: str = "require-approval"
+    # Caps on what an agent does or asks, per agent and tenant in a sliding hour (platform/policy.py):
+    # comma-separated type=count, empty for none. Past one, the action is refused as rate-limited and
+    # its row says denied. Counted per process. A plugin adds caps for its own types
+    # (register_action_policy(caps=)): naming one here replaces it, `type=0` drops it, and empty sets none.
+    # Pages (burn_rate_alert, custom_alert, alert_oncall) have none by default: a shared outage raises many
+    # at once, and a cap would drop the ones past it.
+    agent_action_caps: str = "enforce_deployment_freeze=10,slo_risk_warning=60,budget_warning=60"
+    # The cycle breaker (agents/breaker.py): after this many failed cycles in a row for a tenant, the agent
+    # pauses for that tenant, for each wait in turn (minutes, comma-separated; the last repeats), and a
+    # person is told once. A cycle that works closes it.
+    agent_breaker_failures: int = Field(5, ge=1)
+    agent_breaker_backoff_minutes: str = "1,5,15,60"
 
     # Per-agent token budgets for background LLM calls, per clock hour and per UTC day, checked before
     # each call (usage_tracker.check_budget()): past either, the agent runs on its rules until the
@@ -363,6 +375,8 @@ class Settings(BaseSettings):
     mcp_allowed_private_destinations: str = ""
     mcp_external_timeout_seconds: float = 15.0  # Timeout for external MCP calls
     mcp_external_rate_limit: int = 100  # Max external MCP calls per minute per tenant
+    # A call to an external tool waiting for a person's approval expires after this long (hours), its arguments gone
+    mcp_external_approval_hours: float = 24.0
 
     # Plugins that must load at startup (comma-separated names, env
     # AGENTTEL_REQUIRED_PLUGINS). A deployment lists the plugins it relies on so a

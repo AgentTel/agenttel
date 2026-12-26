@@ -17,6 +17,7 @@ from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 
 from agenttel_server.platform.bus.base import BusMessage, BusResponse, HandlerFn, MessageBus
+from agenttel_server.platform.gate_scope import OutsideTheGateError, agent_code, gate_closed
 
 try:
     from redis.exceptions import ConnectionError as RedisConnectionError
@@ -157,11 +158,14 @@ class RedisBus(MessageBus):
             )
 
         try:
-            if asyncio.iscoroutinefunction(handler):
-                result = await handler(message)
-            else:
-                result = handler(message)  # type: ignore[misc]
+            with gate_closed(), agent_code(message.to_agent):  # the receiving agent's own code
+                if asyncio.iscoroutinefunction(handler):
+                    result = await handler(message)
+                else:
+                    result = handler(message)  # type: ignore[misc]
             return BusResponse(from_agent=message.to_agent, data=result or {})
+        except OutsideTheGateError:
+            raise  # a bug, never swallowed: raised only outside production (platform/gate_scope.py)
         except Exception as e:
             logger.exception("Error handling message to %s", message.to_agent)
             return BusResponse(from_agent=message.to_agent, error=str(e))
@@ -201,10 +205,13 @@ class RedisBus(MessageBus):
         # Always deliver locally (in-process subscribers)
         for handler in self._subscribers.get(topic, []):
             try:
-                if asyncio.iscoroutinefunction(handler):
-                    await handler(msg)
-                else:
-                    handler(msg)  # type: ignore[misc]
+                with gate_closed():  # a subscriber runs nothing through the publisher's gate
+                    if asyncio.iscoroutinefunction(handler):
+                        await handler(msg)
+                    else:
+                        handler(msg)  # type: ignore[misc]
+            except OutsideTheGateError:
+                raise
             except Exception as e:
                 logger.exception("Error in subscriber for topic %s: %s", topic, e)
 
@@ -419,10 +426,13 @@ class RedisBus(MessageBus):
 
         for handler in self._subscribers.get(topic, []):
             try:
-                if asyncio.iscoroutinefunction(handler):
-                    await handler(bus_msg)
-                else:
-                    handler(bus_msg)  # type: ignore[misc]
+                with gate_closed():
+                    if asyncio.iscoroutinefunction(handler):
+                        await handler(bus_msg)
+                    else:
+                        handler(bus_msg)  # type: ignore[misc]
+            except OutsideTheGateError:
+                raise
             except Exception as e:
                 logger.exception("Error in stream subscriber for topic %s: %s", topic, e)
 

@@ -39,6 +39,7 @@ from agenttel_server.platform import notifications as notifications_module
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.dispatchers import email as email_module
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.notifications import notification_service
 from tests.test_mail_outcomes import _Dripping
 
@@ -187,7 +188,8 @@ async def test_the_slo_agents_slack_alert_doesnt_wait_for_slack(monkeypatch, iso
         tenant_id=get_tenant_id(),
     )
 
-    done = await asyncio.wait_for(execute_burn_rate_alert("slo-agent", SimpleNamespace(), action), _AT_ONCE)
+    with in_the_gate("slo-agent"):
+        done = await asyncio.wait_for(execute_burn_rate_alert("slo-agent", SimpleNamespace(), action), _AT_ONCE)
 
     assert done.status == "executed"
     await asyncio.wait_for(started.wait(), 5)  # it has to have gone somewhere, or this shows nothing

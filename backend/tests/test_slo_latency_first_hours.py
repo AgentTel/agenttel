@@ -43,6 +43,7 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloProposal, SloType
 from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.slo import reads
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import TelemetryStoreUnavailableError
@@ -420,11 +421,12 @@ async def test_the_report_counts_the_7_still_waiting_and_not_the_one_skipped(cli
     and the audit log's rows still read the wait as one."""
     for i, (service, operation) in enumerate(_STILL_WAITING):  # as the agent says each wait
         entry = _waiting_entry(service, operation, i % 3)
-        await execute_skipped_proposal("slo-agent", AgentAction(
-            id=str(ULID()), agent_id="slo-agent", action_type="skip_slo_proposal",
-            description=f"No latency SLO proposed for {operation} on {service}: {entry['reason']}",
-            params=dict(entry), tenant_id=get_tenant_id(),
-        ))
+        with in_the_gate("slo-agent"):
+            await execute_skipped_proposal("slo-agent", AgentAction(
+                id=str(ULID()), agent_id="slo-agent", action_type="skip_slo_proposal",
+                description=f"No latency SLO proposed for {operation} on {service}: {entry['reason']}",
+                params=dict(entry), tenant_id=get_tenant_id(),
+            ))
     await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
     for hours in (1, 5):

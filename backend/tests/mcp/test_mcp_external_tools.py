@@ -119,7 +119,7 @@ def _register_failing_external_tool():
 
 
 def _make_context() -> ToolCallContext:
-    return ToolCallContext(tenant_id="test-tenant", caller_agent_id="test")
+    return ToolCallContext(tenant_id="test-tenant", caller_agent_id="mcp")
 
 
 # ---------------------------------------------------------------------------
@@ -129,12 +129,11 @@ def _make_context() -> ToolCallContext:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_register_external_tools")
-async def test_external_tool_in_find_tools() -> None:
-    """find_tools(need='deployment status') discovers external tools by keyword match."""
+async def test_external_tool_not_in_find_tools() -> None:
+    """find_tools is what an agent picks from: an external server's tools are for a person over /mcp, so it never
+    finds one, its own tenant's either."""
     results = capability_registry.find_tools(need="deployment status", tenant_id="test-tenant")
-    assert len(results) >= 1
-    names = [t.name for t in results]
-    assert "get_deployment_status" in names
+    assert "get_deployment_status" not in [t.name for t in results]
 
 
 @pytest.mark.asyncio
@@ -160,17 +159,14 @@ async def test_external_tool_callable_via_call_tool() -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_register_external_tools", "_register_internal_tools")
 async def test_external_tools_alongside_internal() -> None:
-    """list_all_tools returns both internal and external tools."""
-    all_tools = capability_registry.list_all_tools(tenant_id="test-tenant")
-    names = [t.name for t in all_tools]
-
-    # Both should be present
-    assert "get_deployment_status" in names, "External tool missing from list_all_tools"
+    """list_all_tools has the built-in agents' tools; what a person over /mcp sees has the tenant's own too."""
+    names = [t.name for t in capability_registry.list_all_tools(tenant_id="test-tenant")]
     assert "check_health" in names, "Internal tool missing from list_all_tools"
-    assert len(all_tools) >= 2
+    assert "get_deployment_status" not in names, "An external tool reached list_all_tools"
+    seen = {t.name for tools in capability_registry.tools_by_agent("test-tenant", external=True).values() for t in tools}
+    assert {"get_deployment_status", "check_health"} <= seen
 
     # Verify they belong to distinct agent IDs
-    agent_ids = {t.name: None for t in all_tools}
     external_tools = capability_registry.get_tools("external:mock_server", tenant_id="test-tenant")
     internal_tools = capability_registry.get_tools("slo_agent")
     assert len(external_tools) >= 1

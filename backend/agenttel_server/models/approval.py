@@ -6,9 +6,20 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from enum import Enum
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, field_serializer
 
 from agenttel_server.models.words import NoLinks
+
+# A request's params it holds only to run with once approved (an external tool's sealed arguments,
+# mcp/external_agent.py): never on an audit row (platform/audit.py), never in what the API shows of the request,
+# and gone from it once it's decided or closed (storage/repositories/approvals.py).
+SEALED_PARAM = "sealed_arguments"
+HELD_PARAMS = frozenset({SEALED_PARAM})
+
+
+def without_held(params: dict[str, object]) -> dict[str, object]:
+    """``params`` with what a request holds only to run with left out."""
+    return {key: value for key, value in params.items() if key not in HELD_PARAMS}
 
 
 class ApprovalStatus(str, Enum):
@@ -64,7 +75,7 @@ class ApprovalRequest(BaseModel):
     # a telemetry name a template quotes can write it, so it's saved and read with no link or image in it.
     reasoning: NoLinks
     risk_level: str = "medium"  # "low", "medium", "high"
-    params: dict[str, object] = Field(default_factory=dict)  # the action's parameters
+    params: dict[str, object] = Field(default_factory=dict)  # the action's parameters (HELD_PARAMS too, until decided)
     status: ApprovalStatus = ApprovalStatus.PENDING
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     resolved_at: datetime | None = None
@@ -88,6 +99,11 @@ class ApprovalRequest(BaseModel):
     # None here, for such an ask, is one saved before requests kept it: it lifts whatever freeze is on when it's
     # approved, as before. The agent's own ask names its freeze in its params (freeze_id), so it keeps none here.
     ask_freeze_id: str | None = None
+
+    @field_serializer("params")
+    def _shown_params(self, params: dict[str, object]) -> dict[str, object]:
+        """What's shown of its params, to the API and on every page: never what it holds only to run with."""
+        return without_held(params)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

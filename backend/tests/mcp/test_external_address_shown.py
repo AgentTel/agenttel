@@ -87,6 +87,11 @@ async def _file_server(tmp_path, monkeypatch, tenant: str) -> None:
     assert external_agent_connector.get_server("ci", tenant).status.value == "connected"
 
 
+def _shown(row: dict) -> str:
+    """Everything a server's row says, but its time: a timestamp's digits can hold a port's by chance."""
+    return json.dumps({key: value for key, value in row.items() if key != "last_connected_at"})
+
+
 # --- an admin's URL ---------------------------------------------------------------------------
 
 
@@ -100,10 +105,10 @@ async def test_an_admin_reads_their_servers_url_without_login_query_or_fragment(
     listed = await mcp_client.get("/api/mcp/servers", headers=admin)
 
     assert created.status_code == 200, created.text
-    for resp, row in ((created, created.json()["data"]), (listed, listed.json()["data"][0])):
+    for row in (created.json()["data"], listed.json()["data"][0]):
         assert row["url"] == "http://mcp.example.com:8091/mcp"
         for secret in ("URLPASS", "QTOKEN", "frag", "svc"):
-            assert secret not in resp.text
+            assert secret not in _shown(row)
 
 
 async def test_the_whole_url_is_still_what_gets_called(mcp_client, answers, monkeypatch):
@@ -130,7 +135,7 @@ async def test_nobody_in_the_tenant_reads_a_file_servers_address(mcp_client, tmp
     assert row["display_url"] == MASK
     assert row["operator_configured"] is True
     for secret in ("OPERATOR-SECRET", "FILE-PASS", "cicd", "internal", "8091"):
-        assert secret not in resp.text
+        assert secret not in _shown(row)
 
 
 async def test_a_tenant_admin_cant_delete_a_file_server(mcp_client, tmp_path, monkeypatch):

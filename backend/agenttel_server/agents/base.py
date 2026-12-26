@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -11,8 +12,9 @@ from collections import deque
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
+from agenttel_server.agents.breaker import CycleBreaker, parse_backoff, tell_paused, tell_recovered
 from agenttel_server.models.agent import (
     RECORDED_ONLY_STATUS,
     AgentAction,
@@ -21,9 +23,14 @@ from agenttel_server.models.agent import (
     AgentLogEntry,
     AgentPolicy,
     AgentStatus,
-    RateLimit,
 )
 from agenttel_server.platform.context import in_dry_run
+from agenttel_server.platform.gate_scope import (
+    agent_code,
+    in_the_gate,
+    outside_the_gate,
+    refuse_outside,
+)
 from agenttel_server.platform.llm.base import reset_agent_records_only, set_agent_records_only
 from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
@@ -71,12 +78,55 @@ def _later_stamp(real: object, would_have: object) -> object:
     return would_have if would_have_at >= real_at else real
 
 
+def _as_agent_code(act: Any) -> Any:
+    """act() as the agent's own code (platform/gate_scope.py): what it reaches, by any route, runs, asks and
+    writes an action's row only through the gate."""
+
+    @functools.wraps(act)
+    async def acting(self: BaseAgent, action: AgentAction) -> AgentAction:
+        with agent_code(self.id):
+            return await act(self, action)
+
+    acting.__agent_code__ = True  # type: ignore[attr-defined]
+    return acting
+
+
+def _only_in_the_gate(execute: Any) -> Any:
+    """execute() runs an action: only where the gate opened for it (auto-approve, or an approved request's run).
+    Outside, it raises outside production; in production it runs nothing and writes the one row saying so."""
+
+    @functools.wraps(execute)
+    async def executing(self: BaseAgent, action: AgentAction) -> AgentAction:
+        with agent_code(self.id):
+            if outside_the_gate(from_agent_only=False):
+                from agenttel_server.platform.actions import refused_outside_the_gate
+
+                refuse_outside("Running the action", self.id, action.action_type)
+                return await refused_outside_the_gate(action)
+            return await execute(self, action)
+
+    executing.__agent_code__ = True  # type: ignore[attr-defined]
+    return executing
+
+
 class BaseAgent(ABC):
     """Abstract base class for all agents.
 
     Each agent implements the autonomous loop:
         observe → reason → decide → act → record → learn
+
+    What an agent does to the world goes through the action gate (platform/actions.py), checked as it runs
+    (platform/gate_scope.py): a cycle, a reactive cycle, a message, every act() and every execute() are the
+    agent's own code, and in it running an action, asking a person and an action's row need the gate open.
+    Every subclass's act() and execute() are wrapped so, whatever calls them.
     """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for name, wrap in (("act", _as_agent_code), ("execute", _only_in_the_gate)):
+            method = cls.__dict__.get(name)
+            if method is not None and not getattr(method, "__agent_code__", False):
+                setattr(cls, name, wrap(method))
 
     # Position in agent lists (GET /api/agents); lower comes first.
     display_order: ClassVar[int] = 100
@@ -133,15 +183,11 @@ class BaseAgent(ABC):
         self._max_actions_per_tenant: int = 50
         # Number of actions exposed via ``/api/agents``.
         self._max_recent_actions_in_response: int = 20
-        # Circuit-breaker: agent transitions to ERROR after this many
-        # consecutive cycle failures.  Not tenant-partitioned by design —
-        # assumes failures here reflect shared infra, not per-tenant data.
-        # For per-tenant failure visibility, use metrics on (agent, tenant).
-        self._max_consecutive_failures: int = 5
-        self._consecutive_failures: int = 0
+        # The cycle breaker, per tenant (agents/breaker.py): after AGENT_BREAKER_FAILURES failed cycles in
+        # a row the agent pauses for that tenant, for a wait that grows, and a person is told once.
+        self._breaker: CycleBreaker | None = None
 
-        # Shared patterns: rate limiting, log buffer
-        self._rate_limiter: dict[str, RateLimit] = {}
+        # Shared patterns: the log buffer. Rate limits are the policy engine's (platform/policy.py)
         # One agent runs every tenant's cycles: a log line is its tenant's alone.
         self._log_buffer_by_tenant: dict[str, list[AgentLogEntry]] = {}
         self._max_log_buffer: int = 500
@@ -160,6 +206,20 @@ class BaseAgent(ABC):
 
             self.runtime = create_default_runtime()
 
+    @property
+    def breaker(self) -> CycleBreaker:
+        """This agent's cycle breaker, made on first use from the settings."""
+        breaker = getattr(self, "_breaker", None)
+        if breaker is None:
+            from agenttel_server.config import settings
+
+            breaker = self._breaker = CycleBreaker(
+                self.id,
+                threshold=settings.agent_breaker_failures,
+                backoff=parse_backoff(settings.agent_breaker_backoff_minutes),
+            )
+        return breaker
+
     def _emit_log(
         self, level: str, message: str, action_type: str | None = None, duration_ms: float | None = None,
     ) -> None:
@@ -177,19 +237,6 @@ class BaseAgent(ABC):
 
         log_fn = getattr(logger, level if level != "warn" else "warning", logger.info)
         log_fn("Agent %s: %s", self.id, message)
-
-    def _is_rate_limited(self, action_type: str) -> bool:
-        """Check if an action type is rate-limited. Prunes old timestamps."""
-        rl = self._rate_limiter.get(action_type)
-        if rl is None:
-            return False
-        now = datetime.now(timezone.utc)
-        cutoff = now.timestamp() - rl.window_seconds
-        rl.timestamps = [t for t in rl.timestamps if t.timestamp() > cutoff]
-        if len(rl.timestamps) >= rl.max_count:
-            return True
-        rl.timestamps.append(now)
-        return False
 
     def get_logs(
         self, since: str | None = None, limit: int = 100,
@@ -417,14 +464,15 @@ class BaseAgent(ABC):
     async def _record_only_in_cycle(self, action: AgentAction) -> bool:
         """Record a decided action the agent's policy only records; False when the same
         "would have" was recorded in this episode (see record_only_repeats)."""
-        now = datetime.now(timezone.utc)
-        key = self._repeat_key(action.action_type, action.params)
-        if key is not None and self._recorded_recently(key, now):
-            return False
-        await self.record_only(action)
-        if key is not None:
-            await self.memory.set(key, now.isoformat())  # type: ignore[attr-defined]
-        return True
+        with in_the_gate(self.id):
+            now = datetime.now(timezone.utc)
+            key = self._repeat_key(action.action_type, action.params)
+            if key is not None and self._recorded_recently(key, now):
+                return False
+            await self.record_only(action)
+            if key is not None:
+                await self.memory.set(key, now.isoformat())  # type: ignore[attr-defined]
+            return True
 
     @property
     def info(self) -> AgentInfo:
@@ -447,8 +495,7 @@ class BaseAgent(ABC):
             description=self.description,
             # Stopped or disabled for this tenant shows as stopped, even while
             # the agent runs for other tenants.
-            status=self.status if self.status != AgentStatus.RUNNING or self.runs_for_tenant
-            else AgentStatus.STOPPED,
+            status=self._tenant_status(),
             config=self.config,
             last_run=self.last_run,
             last_heartbeat=self.last_run,
@@ -456,6 +503,22 @@ class BaseAgent(ABC):
             execution_summary=execution_summary,
             recent_actions=actions[-self._max_recent_actions_in_response:],
         )
+
+    def _tenant_status(self) -> AgentStatus:
+        """The status the current tenant sees: paused by its breaker for it (or due its one cycle to try again)
+        shows as error, here or, read first, in the process running its cycles, so an api process that runs no
+        agent (AGENTTEL_ROLE) shows it too; stopped or disabled for it shows as stopped, even while the agent
+        runs for other tenants."""
+        if self.runs_for_tenant and self.breaker.is_tripped(self._get_tenant_id()):
+            return AgentStatus.ERROR
+        if self.status == AgentStatus.RUNNING and not self.runs_for_tenant:
+            return AgentStatus.STOPPED
+        return self.status
+
+    @property
+    def consecutive_failures(self) -> int:
+        """The current tenant's failed cycles in a row."""
+        return self.breaker.health(self._get_tenant_id()).consecutive_failures
 
     def _get_tenant_id(self) -> str:
         """Return the tenant_id this agent should operate under: the one in context, always.
@@ -474,121 +537,131 @@ class BaseAgent(ABC):
         Sets tenant context before running so that all storage calls
         within the cycle are scoped to the correct tenant.
 
-        Transient errors (DB locks, timeouts) are logged but do NOT
-        change the agent status — the next scheduler tick will retry.
-        Only repeated consecutive failures transition to ERROR.
+        A failed cycle is logged and the next tick tries again, until the tenant's breaker opens
+        (agents/breaker.py): then nothing runs for it until its wait is over.
         """
-        if self.status != AgentStatus.RUNNING:
-            return []
-
-        # Ensure tenant context is set for background agent loops
-        from agenttel_server.platform.context import set_tenant_id
-
-        set_tenant_id(self._get_tenant_id())
-
-        # Read this tenant's memory if this process hasn't yet (e.g. a new tenant).
-        memory = getattr(self, "memory", None)
-        if memory is not None and hasattr(memory, "ensure_loaded"):
-            await memory.ensure_loaded()
-
-        # Set current agent for LLM usage attribution
-        try:
-            from agenttel_server.platform.llm.usage_tracker import set_current_agent
-            set_current_agent(self.id)
-        except Exception:
-            pass
-
-        import time as _time
-        cycle_start = _time.monotonic()
-        # Under record-only nothing it decides runs: no background LLM call (get_provider_for_scope).
-        records_only_token = set_agent_records_only(self.records_only_for_tenant)
-
-        try:
-            self._emit_log("info", "Cycle started: observing", action_type="observe")
-            observations = await self.observe()
-            if not observations:
-                # Advance last_run on the idle-cycle path so an agent that ticks
-                # but sees no work doesn't look identical to a broken/uncalled one.
-                # Exception paths still leave last_run stale (the "agent broken"
-                # signal).
-                self.last_run = datetime.now(timezone.utc)
-                self._consecutive_failures = 0
-                self._emit_log("info", "No observations, cycle complete", action_type="complete")
+        with agent_code(self.id):
+            if self.status != AgentStatus.RUNNING:
                 return []
 
-            obs_count = len(observations) if isinstance(observations, dict) else 0
-            self._emit_log("info", f"Observed {obs_count} data points", action_type="observe")
+            # Ensure tenant context is set for background agent loops
+            from agenttel_server.platform.context import set_tenant_id
 
-            # Observation fingerprinting: skip LLM if data is unchanged.
-            # Cache is per-tenant — see _last_fingerprint_by_tenant.
-            fingerprint = hashlib.sha256(
-                json.dumps(observations, default=str, sort_keys=True).encode()
-            ).hexdigest()
-            tid = self._get_tenant_id()
-            cached_fingerprint = self._last_fingerprint_by_tenant.get(tid)
-            cached_analysis = self._last_analysis_by_tenant.get(tid)
+            tenant_id = self._get_tenant_id()
+            set_tenant_id(tenant_id)
+            if self.breaker.tick(tenant_id, timedelta(seconds=self.config.loop_interval_seconds)):
+                # Paused: the shared key is written again with this tick's cycle interval once it's past half its
+                # life, so a tenant that lengthened it is still read as paused until its next cycle can run
+                await self.breaker.refresh_paused(tenant_id)
+                return []
 
-            if fingerprint == cached_fingerprint and cached_analysis:
-                logger.debug(
-                    "Agent %s tenant %s: observations unchanged, reusing cached analysis",
-                    self.id, tid,
+            # Read this tenant's memory if this process hasn't yet (e.g. a new tenant).
+            memory = getattr(self, "memory", None)
+            if memory is not None and hasattr(memory, "ensure_loaded"):
+                await memory.ensure_loaded()
+
+            # Set current agent for LLM usage attribution
+            try:
+                from agenttel_server.platform.llm.usage_tracker import set_current_agent
+                set_current_agent(self.id)
+            except Exception:
+                pass
+
+            import time as _time
+            cycle_start = _time.monotonic()
+            # Under record-only nothing it decides runs: no background LLM call (get_provider_for_scope).
+            records_only_token = set_agent_records_only(self.records_only_for_tenant)
+
+            try:
+                self._emit_log("info", "Cycle started: observing", action_type="observe")
+                observations = await self.observe()
+                if not observations:
+                    # Advance last_run on the idle-cycle path so an agent that ticks
+                    # but sees no work doesn't look identical to a broken/uncalled one.
+                    # Exception paths still leave last_run stale (the "agent broken"
+                    # signal).
+                    self.last_run = datetime.now(timezone.utc)
+                    await self._cycle_worked(tenant_id)
+                    self._emit_log("info", "No observations, cycle complete", action_type="complete")
+                    return []
+
+                obs_count = len(observations) if isinstance(observations, dict) else 0
+                self._emit_log("info", f"Observed {obs_count} data points", action_type="observe")
+
+                # Observation fingerprinting: skip LLM if data is unchanged.
+                # Cache is per-tenant — see _last_fingerprint_by_tenant.
+                fingerprint = hashlib.sha256(
+                    json.dumps(observations, default=str, sort_keys=True).encode()
+                ).hexdigest()
+                tid = self._get_tenant_id()
+                cached_fingerprint = self._last_fingerprint_by_tenant.get(tid)
+                cached_analysis = self._last_analysis_by_tenant.get(tid)
+
+                if fingerprint == cached_fingerprint and cached_analysis:
+                    logger.debug(
+                        "Agent %s tenant %s: observations unchanged, reusing cached analysis",
+                        self.id, tid,
+                    )
+                    analysis = cached_analysis
+                    self._emit_log("info", "Reusing cached analysis (fingerprint match)", action_type="reason")
+                else:
+                    self._emit_log("info", "Reasoning over observations", action_type="reason")
+                    analysis = await self.reason(observations)
+                    self._last_fingerprint_by_tenant[tid] = fingerprint
+                    self._last_analysis_by_tenant[tid] = analysis
+                    self._emit_log("info", "Analysis complete", action_type="reason")
+
+                self._emit_log("info", "Deciding on actions", action_type="decide")
+                actions = await self.decide(analysis)
+                self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
+
+                executed = await self.act_on_decided(actions)
+                await self.learn(executed)
+
+                # Only a whole cycle, learn() too, is one that worked
+                self.last_run = datetime.now(timezone.utc)
+                await self._cycle_worked(tenant_id)
+
+                duration_ms = (_time.monotonic() - cycle_start) * 1000
+                self._emit_log(
+                    "info",
+                    f"Cycle complete: {len(executed)} action(s) in {duration_ms:.0f}ms",
+                    action_type="complete",
+                    duration_ms=duration_ms,
                 )
-                analysis = cached_analysis
-                self._emit_log("info", "Reusing cached analysis (fingerprint match)", action_type="reason")
-            else:
-                self._emit_log("info", "Reasoning over observations", action_type="reason")
-                analysis = await self.reason(observations)
-                self._last_fingerprint_by_tenant[tid] = fingerprint
-                self._last_analysis_by_tenant[tid] = analysis
-                self._emit_log("info", "Analysis complete", action_type="reason")
+                return executed
 
-            self._emit_log("info", "Deciding on actions", action_type="decide")
-            actions = await self.decide(analysis)
-            self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
+            except Exception:
+                trip = self.breaker.failed(tenant_id)
+                failures = self.breaker.health(tenant_id).consecutive_failures
+                logger.warning("Agent %s cycle failed (attempt %d)", self.id, failures, exc_info=True)
+                self._emit_log("error", f"Cycle failed (attempt {failures})")
+                if trip is not None:
+                    self._emit_log(
+                        "error", f"Paused after {failures} failed cycles in a row, until {trip.paused_until.isoformat()}",
+                    )
+                    if trip.tell:
+                        await tell_paused(self.name, self.id, trip, self.breaker.health(tenant_id))
+                    await self.breaker.share(tenant_id)
+                return []
+            finally:
+                reset_agent_records_only(records_only_token)
 
-            executed = await self.act_on_decided(actions)
-
-            self.last_run = datetime.now(timezone.utc)
-            self._consecutive_failures = 0
-            await self.learn(executed)
-
-            duration_ms = (_time.monotonic() - cycle_start) * 1000
-            self._emit_log(
-                "info",
-                f"Cycle complete: {len(executed)} action(s) in {duration_ms:.0f}ms",
-                action_type="complete",
-                duration_ms=duration_ms,
-            )
-            return executed
-
-        except Exception:
-            self._consecutive_failures = getattr(self, "_consecutive_failures", 0) + 1
-            logger.warning(
-                "Agent %s cycle failed (attempt %d)",
-                self.id, self._consecutive_failures, exc_info=True,
-            )
-            self._emit_log("error", f"Cycle failed (attempt {self._consecutive_failures})")
-            if self._consecutive_failures >= self._max_consecutive_failures:
-                logger.error(
-                    "Agent %s: %d consecutive failures, transitioning to ERROR",
-                    self.id, self._consecutive_failures,
-                )
-                self.status = AgentStatus.ERROR
-            return []
-        finally:
-            reset_agent_records_only(records_only_token)
+    async def _cycle_worked(self, tenant_id: str) -> None:
+        """A cycle worked: the tenant's breaker closes, also where the API reads it (one an earlier process left
+        too), and a person told it was paused hears it works again."""
+        recovered = self.breaker.succeeded(tenant_id)
+        await self.breaker.share(tenant_id)
+        if recovered:
+            self._emit_log("info", "Working again after a pause", action_type="complete")
+            await tell_recovered(self.name, self.id)
 
     async def act_on_decided(self, actions: list[AgentAction]) -> list[AgentAction]:
-        """Do with what decide() returned what a cycle does: rate limits, dry run, record-only,
-        act(). Returns what happened: an action only recorded isn't in it."""
+        """Do with what decide() returned what a cycle does: dry run, record-only, act() (whose gate applies
+        the policy and its rate limits). Returns what happened: an action only recorded isn't in it."""
         executed: list[AgentAction] = []
         for action in actions:
             recording_only = records_only(action.action_type, self.config.policy, self.id)
-
-            # Rate limiting check (an action only recorded uses none)
-            if not recording_only and self._is_rate_limited(action.action_type):
-                self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
-                continue
 
             # Dry-run mode
             if in_dry_run():
@@ -676,50 +749,55 @@ class BaseAgent(ABC):
         actions away would hold back the next real one, and lose its record under
         record-only. An agent that isn't running for this tenant doesn't react.
         """
-        if self.status != AgentStatus.RUNNING or not self.runs_for_tenant:
-            return []
-        memory = getattr(self, "memory", None)
-        if memory is not None and hasattr(memory, "ensure_loaded"):
-            await memory.ensure_loaded()
-
-        # Its LLM calls are its own, as in a scheduled cycle: counted against its token budget, and none
-        # under record-only. An event can arrive from inside another agent's cycle, with that agent's.
-        from agenttel_server.platform.llm.usage_tracker import get_current_agent, set_current_agent
-
-        calling = get_current_agent()
-        set_current_agent(self.id)
-        records_only_token = set_agent_records_only(self.records_only_for_tenant)
-        try:
-            observations = await self.observe()
-            if not observations:
+        with agent_code(self.id):
+            if self.status != AgentStatus.RUNNING or not self.runs_for_tenant or self.breaker.is_paused(self._get_tenant_id()):
                 return []
-            analysis = await self.reason(observations)
-            if not analysis:
-                return []
-            executed = await self.act_on_decided(await self.decide(analysis))
-            await self.learn(executed)
-        finally:
-            reset_agent_records_only(records_only_token)
-            set_current_agent(calling)
-        await self.audit_actions(executed)
-        await self.announce_actions(executed)
-        return executed
+            memory = getattr(self, "memory", None)
+            if memory is not None and hasattr(memory, "ensure_loaded"):
+                await memory.ensure_loaded()
+
+            # Its LLM calls are its own, as in a scheduled cycle: counted against its token budget, and none
+            # under record-only. An event can arrive from inside another agent's cycle, with that agent's.
+            from agenttel_server.platform.llm.usage_tracker import (
+                get_current_agent,
+                set_current_agent,
+            )
+
+            calling = get_current_agent()
+            set_current_agent(self.id)
+            records_only_token = set_agent_records_only(self.records_only_for_tenant)
+            try:
+                observations = await self.observe()
+                if not observations:
+                    return []
+                analysis = await self.reason(observations)
+                if not analysis:
+                    return []
+                executed = await self.act_on_decided(await self.decide(analysis))
+                await self.learn(executed)
+            finally:
+                reset_agent_records_only(records_only_token)
+                set_current_agent(calling)
+            await self.audit_actions(executed)
+            await self.announce_actions(executed)
+            return executed
 
     async def audit_actions(self, actions: list[AgentAction]) -> None:
         """A cycle's actions' audit rows, once: agents that audit their own already have."""
-        if self.audits_own_actions:
-            return
-        from agenttel_server.platform.audit import audit_logger
+        with in_the_gate(self.id):
+            if self.audits_own_actions:
+                return
+            from agenttel_server.platform.audit import audit_logger
 
-        for action in actions:
-            await audit_logger.log_action(
-                agent_id=self.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data=action.params,
-                output_data={"result": action.result},
-                status=action.status,
-            )
+            for action in actions:
+                await audit_logger.log_action(
+                    agent_id=self.id,
+                    action_type=action.action_type,
+                    description=action.description,
+                    input_data=action.params,
+                    output_data={"result": action.result},
+                    status=action.status,
+                )
 
     async def announce_actions(self, actions: list[AgentAction], tenant_id: str | None = None) -> None:
         """The action event of each of a cycle's actions."""
@@ -853,40 +931,41 @@ class BaseAgent(ABC):
         3. If no match: fall back to self.handle_message(message) if it exists
         4. If no handle_message: return error dict
         """
-        from agenttel_server.agents.capabilities import capability_registry
-        from agenttel_server.models.capabilities import ToolCallContext
+        with agent_code(self.id):
+            from agenttel_server.agents.capabilities import capability_registry
+            from agenttel_server.models.capabilities import ToolCallContext
 
-        query = message.query if hasattr(message, "query") else ""
-        params = message.params if hasattr(message, "params") else {}
+            query = message.query if hasattr(message, "query") else ""
+            params = message.params if hasattr(message, "params") else {}
 
-        # Check if query matches a registered tool name
-        tool_index_key = (self.id, query)
-        if tool_index_key in capability_registry._tool_index:
-            # Route through registry for validation + timeout
-            context = ToolCallContext(
-                tenant_id=self._get_tenant_id(),
-                caller_agent_id=getattr(message, "from_agent", "unknown"),
-            )
-            result = await capability_registry.call_tool(
-                self.id, query, params, context,
-            )
-            if result.success:
-                if hasattr(result.data, "model_dump"):
-                    return result.data.model_dump()
-                return result.data if isinstance(result.data, dict) else {"data": result.data}
-            return {"error": result.error.message if result.error else "Unknown error"}
+            # Check if query matches a registered tool name
+            tool_index_key = (self.id, query)
+            if tool_index_key in capability_registry._tool_index:
+                # Route through registry for validation + timeout
+                context = ToolCallContext(
+                    tenant_id=self._get_tenant_id(),
+                    caller_agent_id=getattr(message, "from_agent", "unknown"),
+                )
+                result = await capability_registry.call_tool(
+                    self.id, query, params, context,
+                )
+                if result.success:
+                    if hasattr(result.data, "model_dump"):
+                        return result.data.model_dump()
+                    return result.data if isinstance(result.data, dict) else {"data": result.data}
+                return {"error": result.error.message if result.error else "Unknown error"}
 
-        # Fallback to existing handle_message
-        if hasattr(self, "handle_message"):
-            handler = self.handle_message
-            if callable(handler):
-                import asyncio
-                if asyncio.iscoroutinefunction(handler):
-                    return await handler(message)
-                return handler(message)
+            # Fallback to existing handle_message
+            if hasattr(self, "handle_message"):
+                handler = self.handle_message
+                if callable(handler):
+                    import asyncio
+                    if asyncio.iscoroutinefunction(handler):
+                        return await handler(message)
+                    return handler(message)
 
-        # No handler found
-        return {"error": f"Unknown query '{query}' for agent {self.id}"}
+            # No handler found
+            return {"error": f"Unknown query '{query}' for agent {self.id}"}
 
     async def call_tool(
         self,
@@ -921,7 +1000,7 @@ class BaseAgent(ABC):
 
     def start(self) -> None:
         self.status = AgentStatus.RUNNING
-        self._consecutive_failures = 0
+        _ = self.breaker  # its health numbers have a series from the start
 
         # Register tools and route coordinator messages through them
         from agenttel_server.config import settings
@@ -957,3 +1036,6 @@ class BaseAgent(ABC):
 
         self.status = AgentStatus.STOPPED
         logger.info("Agent %s stopped", self.id)
+
+
+BaseAgent.execute = _only_in_the_gate(BaseAgent.execute)  # type: ignore[method-assign]

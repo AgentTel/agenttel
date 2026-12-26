@@ -10,6 +10,7 @@ from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType, slo_subject
 from agenttel_server.platform.actions import register_action_handler
 from agenttel_server.platform.approval import FREEZE_CLOSED_SLO_CHANGED, close_freeze_requests
+from agenttel_server.platform.gate_scope import gate_only
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
     check_definition,
@@ -20,6 +21,7 @@ from agenttel_server.platform.slo.definition import (
 logger = logging.getLogger(__name__)
 
 
+@gate_only
 async def create_slo(params: dict, context: ToolCallContext, service: str) -> dict:
     from agenttel_server.data.storage import storage
 
@@ -55,6 +57,7 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
         return {"success": False, "message": "Couldn't create the SLO"}
 
 
+@gate_only
 async def adjust_slo_target(params: dict, context: ToolCallContext, service: str) -> dict:
     """Set an SLO's target. The details carry the target before and after, which the
     gate's audit row keeps (the Report's target_changed note reads them)."""

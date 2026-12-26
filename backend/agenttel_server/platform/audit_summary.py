@@ -5,7 +5,7 @@
                                               approval decisions left out, unless a decision is the
                                               only record of its run: audit_facts.counts_as_action;
                                               then it counts as the run, the agent's, not the person's)
-    storage.count_approvals_by_action(...) ─▶ requests created in the range, by status now
+    count_requests_by_action(...) ─▶ requests created in the range, by status now (platform/approval.py)
     storage.proposal_wait_ends(from, to) ───▶ what else ends a wait, by operation and type (below)
             │
             ▼

@@ -903,7 +903,7 @@ async def test_a_saved_row_with_a_tiny_latency_target_doesnt_poison_the_agent(
 
     actions = await heuristic_slo_agent.run_cycle()
 
-    assert heuristic_slo_agent._consecutive_failures == 0
+    assert heuristic_slo_agent.consecutive_failures == 0
     assert ("burn_rate_alert", good.id) in [(a.action_type, a.params.get("slo_id")) for a in actions]
 
 

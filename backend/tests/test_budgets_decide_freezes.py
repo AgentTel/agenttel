@@ -39,6 +39,7 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from tests.test_freeze_request_closing import SERVICE, _agent, _cycle, _left, _requests
 
 OTHER = "payments"
@@ -383,7 +384,8 @@ async def test_a_freeze_asked_for_through_the_tool_stays_once_approved(memory_te
         params={"service": SERVICE, "reason": "launch week", "requested_by": "sam"},
         tenant_id=get_tenant_id(),
     )
-    await execute_freeze("error-budget-agent", action, lift="15%")
+    with in_the_gate("error-budget-agent"):
+        await execute_freeze("error-budget-agent", action, lift="15%")
     agent = _agent()
 
     for _ in range(2):
@@ -398,7 +400,8 @@ async def test_a_tool_freeze_with_no_name_on_it_isnt_the_agents(memory_telemetry
     """Under auto-approve the tool runs this handler, not execute_freeze."""
     await _slo_on(SERVICE, 0.9)
     context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id="")
-    await enforce_deploy_freeze({"reason": "launch week"}, context, SERVICE)
+    with in_the_gate("error-budget-agent"):
+        await enforce_deploy_freeze({"reason": "launch week"}, context, SERVICE)
 
     for _ in range(2):
         await _cycle(_agent())

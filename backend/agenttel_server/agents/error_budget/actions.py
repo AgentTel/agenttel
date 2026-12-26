@@ -20,8 +20,10 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.platform.actions import register_action_handler
+from agenttel_server.platform.gate_scope import gate_only
 
 
+@gate_only
 async def enforce_deploy_freeze(params: dict, context: ToolCallContext, service: str) -> dict:
     _, started = await storage.start_deploy_freeze(
         service, reason=str(params.get("reason") or "Budget exhausted"),
@@ -32,6 +34,7 @@ async def enforce_deploy_freeze(params: dict, context: ToolCallContext, service:
     return {"success": True, "message": f"Deploy freeze enforced on {service}"}
 
 
+@gate_only
 async def lift_deploy_freeze(
     params: dict, context: ToolCallContext, service: str, *, already_lifted: DeployFreeze | None = None,
 ) -> dict:

@@ -61,6 +61,7 @@ from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider, log_llm_fallback
 from agenttel_server.models.llm_status import FAILURE_LABELS, LlmFailureReason
+from agenttel_server.platform.approval import list_requests
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.llm import usage_tracker
 from agenttel_server.platform.llm.base import LLMNotConfiguredError, max_tokens_sent
@@ -258,7 +259,7 @@ async def _gather_context(message: str) -> tuple[dict[str, object], list[str], s
 
     # Approval context: everything the Decisions page lists, agent requests and SLO proposals
     if wants_decisions:
-        approvals = await storage.list_approvals(status="pending", limit=_DECISION_REQUESTS_READ)
+        approvals = await list_requests("pending", limit=_DECISION_REQUESTS_READ)
         if approvals:
             context["pending_approvals"] = [
                 {"risk": a.risk_level, "action": a.action_type, "description": a.description, "agent": a.agent_id}

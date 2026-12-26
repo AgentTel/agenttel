@@ -44,6 +44,7 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.slo import SloDefinition, SloProposal, SloType
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.slo.proposals import headroom_pct
 from tests import sli_traffic
 from tests.test_slo_agent import _seed_service
@@ -323,7 +324,8 @@ async def test_a_stale_recheck_leaves_a_persons_restore_alone(client):
     assert action.params["rechecks"][0]["update"]["decided_by"] == "agent"  # the plan, as decide() made it
     restored = (await client.post(f"/api/slos/proposals/{proposal.id}/restore")).json()["data"]
 
-    await execute_proposal_rechecks("slo-agent", None, action)
+    with in_the_gate("slo-agent"):
+        await execute_proposal_rechecks("slo-agent", None, action)
 
     stored = await storage.get_slo_proposal(proposal.id)
     assert stored.status == "pending" and stored.snoozed_until is None

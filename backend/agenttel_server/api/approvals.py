@@ -5,7 +5,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from agenttel_server.api.schemas import ApprovalDetailEnvelope, ApprovalListResponse
-from agenttel_server.auth.dependencies import ensure_can_approve, require_operator
+from agenttel_server.api.shown_to import approval_shown_to
+from agenttel_server.auth.dependencies import ensure_can_approve, get_current_user, require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalDecision
@@ -19,22 +20,27 @@ router = APIRouter()
     response_model=ApprovalListResponse,
     summary="List approval requests",
     description="Return a paginated list of approval requests. By default only "
-    "pending approvals are shown. Supports filtering by status and risk level.",
+    "pending approvals are shown. Supports filtering by status and risk level. A call to an external "
+    "MCP server's tool shows its argument values, redacted, to the person who asked, operators and "
+    "admins; anyone else sees only the arguments' names.",
 )
 async def list_approvals(
     status: str | None = None,
     risk_level: str | None = None,
     pending_only: bool = True,
     pagination: PaginationParams = Depends(),
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     # Backward compat: if no explicit status filter and pending_only is True,
     # default to showing only pending approvals.
+    from agenttel_server.platform.approval import count_requests, list_requests
+
     effective_status = status
     if effective_status is None and pending_only:
         effective_status = "pending"
 
-    total = await storage.count_approvals(status=effective_status, risk_level=risk_level)
-    approvals = await storage.list_approvals(
+    # Read first: a call to an external tool that waited too long is closed then, and counted as expired
+    approvals = await list_requests(
         effective_status,
         risk_level=risk_level,
         limit=pagination.limit,
@@ -42,8 +48,9 @@ async def list_approvals(
         sort_by=pagination.sort_by,
         sort_order=pagination.sort_order,
     )
+    total = await count_requests(effective_status, risk_level=risk_level)
     return PaginatedResponse(
-        data=[a.model_dump() for a in approvals],
+        data=[approval_shown_to(a.model_dump(), user) for a in approvals],
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,
@@ -80,4 +87,4 @@ async def resolve_approval(
         raise HTTPException(status_code=409, detail=f"Already {exc.request.status.value}") from exc
     if result is None:
         raise HTTPException(status_code=404, detail=f"Approval {request_id} not found")
-    return {"data": result.model_dump(), "error": None}
+    return {"data": approval_shown_to(result.model_dump(), user), "error": None}

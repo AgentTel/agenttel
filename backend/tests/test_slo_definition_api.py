@@ -25,6 +25,7 @@ from agenttel_server.models.capabilities import ToolCallContext, ToolFailedError
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.benchmarks import SLO_RULES
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from tests.sli_traffic import OPERATION, SERVICE
 
 AVAILABILITY_FIELDS = {
@@ -261,7 +262,8 @@ async def test_a_saved_service_wide_latency_slo_needs_an_operation_to_be_edited(
 
 
 async def test_the_action_creates_a_latency_slo_on_its_operation():
-    out = await create_slo({"slo_type": "latency", "target": 300.0, "operation_name": OPERATION}, _ctx(), SERVICE)
+    with in_the_gate("slo-agent"):
+        out = await create_slo({"slo_type": "latency", "target": 300.0, "operation_name": OPERATION}, _ctx(), SERVICE)
     assert out["success"], out
     slo = await storage.get_slo(out["slo_id"])
     assert (slo.operation_name, slo.objective) == (OPERATION, 0.99)
@@ -275,7 +277,8 @@ async def test_the_action_creates_a_latency_slo_on_its_operation():
     {"slo_type": "availability", "target": 99.9},
 ])
 async def test_the_action_refuses_what_post_refuses(params):
-    out = await create_slo(params, _ctx(), SERVICE)
+    with in_the_gate("slo-agent"):
+        out = await create_slo(params, _ctx(), SERVICE)
 
     assert out["success"] is False
     assert out["message"] != "Couldn't create the SLO"  # it says what's wrong
@@ -292,7 +295,8 @@ async def test_the_action_refuses_a_target_out_of_range(slo_type, target, bad):
     slo = _slo(slo_type, target, operation_name=OPERATION)
     await storage.save_slo(slo)
 
-    out = await adjust_slo_target({"slo_id": slo.id, "new_target": bad}, _ctx(), SERVICE)
+    with in_the_gate("slo-agent"):
+        out = await adjust_slo_target({"slo_id": slo.id, "new_target": bad}, _ctx(), SERVICE)
 
     assert out["success"] is False
     assert (await storage.get_slo(slo.id)).target == target
@@ -301,7 +305,8 @@ async def test_the_action_refuses_a_target_out_of_range(slo_type, target, bad):
 async def test_the_action_refuses_a_saved_service_wide_latency_slo():
     slo = _slo()
     await storage.save_slo(slo)
-    result = await adjust_slo_target({"slo_id": slo.id, "new_target": 450.0}, _ctx(), SERVICE)
+    with in_the_gate("slo-agent"):
+        result = await adjust_slo_target({"slo_id": slo.id, "new_target": 450.0}, _ctx(), SERVICE)
     assert result["success"] is False and "operation" in result["message"]
 
 

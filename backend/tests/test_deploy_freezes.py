@@ -23,6 +23,7 @@ from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.events import EventType
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import set_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 
 # --- the table ---------------------------------------------------------------------
 
@@ -77,9 +78,10 @@ async def test_a_manual_freeze_records_who_and_shows_everywhere(client, as_role)
 async def test_the_freeze_tool_and_the_agent_see_the_same_freeze(isolated_test_tenant):
     import agenttel_server.agents.error_budget.actions as eb_actions
 
-    out = await eb_actions.enforce_deploy_freeze(
-        {"reason": "budget exhausted"}, ToolCallContext(tenant_id=isolated_test_tenant, caller_agent_id="error-budget-agent"), "checkout",
-    )
+    with in_the_gate("error-budget-agent"):
+        out = await eb_actions.enforce_deploy_freeze(
+            {"reason": "budget exhausted"}, ToolCallContext(tenant_id=isolated_test_tenant, caller_agent_id="error-budget-agent"), "checkout",
+        )
     assert out["success"]
     agent = ErrorBudgetAgent()
     assert "checkout" in await agent._frozen_services()

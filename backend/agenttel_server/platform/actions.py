@@ -1,5 +1,11 @@
 """Action gate: every agent action goes through the PolicyEngine before it runs.
 
+Two doors, one engine: an agent's decided action goes through ``gate_action`` (every agent's
+``act()`` calls it, and tests/test_action_gate_guard.py fails on one that doesn't); a tool call
+goes through ``execute_or_propose``. In both, a type no policy list names is refused. Each holds the gate
+open while it decides (platform/gate_scope.py), as an approved request's run does: running an action, asking
+a person and an agent action's row refuse outside it, whatever route reached them.
+
     agent tool ──► execute_or_propose(action_type, ...)   (with the agent's saved policy)
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
                      ├─ the policy can't be read ──► PolicyUnreadableError: the tool call fails, nobody asked
@@ -27,12 +33,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Protocol
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.agent import AgentAction, AgentConfig
 from agenttel_server.models.approval import AskedAbout
 from agenttel_server.models.capabilities import (
     ACTION_FAILED_MESSAGE,
@@ -40,6 +48,14 @@ from agenttel_server.models.capabilities import (
     ToolFailedError,
 )
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import (
+    OUTSIDE_THE_GATE,
+    gate_closed,
+    gate_only,
+    in_the_gate,
+    outside_the_gate,
+    refuse_outside,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +91,152 @@ class ActionRefusedError(ToolFailedError):
         super().__init__(REFUSED_BY_POLICY)
 
 
+class GatedAgent(Protocol):
+    """What the agents' gate needs of an agent (agents/base.py BaseAgent has it all)."""
+
+    id: str
+
+    @property
+    def config(self) -> AgentConfig: ...
+
+    async def record_only(self, action: AgentAction, *, asked: AskedAbout | None = None) -> AgentAction: ...
+
+    def not_done_description(self, action: AgentAction) -> str: ...
+
+    async def unasked_names(self, action: AgentAction, asked: AskedAbout | None = None) -> dict[str, object]: ...
+
+    async def execute(self, action: AgentAction) -> AgentAction: ...
+
+
+# What an agent's action refused by policy says, denied or rate-limited.
+DENIED_RESULT = "Action denied by policy"
+
+
+@dataclass(frozen=True)
+class RefusedBeforePolicy:
+    """What an agent's check before policy (gate_action's ``before_policy``) answers when it refuses the action
+    itself, with nothing to act on: the one row the gate writes for it, inside the gate, and what the action says.
+    Nobody is asked and nothing runs, whatever the policy."""
+
+    status: str
+    result: str
+    description: str
+    output_data: dict[str, object]
+    action_type: str | None = None  # the row's type, when it's another's (an override that lifts nothing)
+    outcome_detail: str | None = None
+
+
+async def gate_action(
+    agent: GatedAgent,
+    action: AgentAction,
+    *,
+    run: Callable[[AgentAction], Awaitable[AgentAction]] | None = None,
+    asked: AskedAbout | None = None,
+    risk_level: str = "medium",
+    reasoning: str | None = None,
+    before_ask: Callable[[AgentAction], Awaitable[None]] | None = None,
+    before_policy: Callable[[AgentAction], Awaitable[AskedAbout | RefusedBeforePolicy]] | None = None,
+) -> AgentAction:
+    """The one way an agent's decided action runs: every agent's ``act()`` ends here.
+
+        before_policy (gate closed) ──▶ refused: one row, written by the gate
+          └─ the agent's policy (PolicyEngine.evaluate), then the gate opens for what it decided:
+               ├─ record-only ──▶ agent.record_only: one row, skipped
+               ├─ deny, rate-limited, a type on no list ──▶ one row, denied
+               ├─ require-approval ──▶ before_ask (gate closed), then a request holding it, one row, pending
+               └─ auto-approve ──▶ ``run`` (agent.execute), which writes its row
+
+    Nothing runs and nobody is asked unless the policy says so, and each outcome has one audit row. A policy
+    that can't be evaluated raises: nothing ran, so the cycle drops the action and gives its stamps back.
+    ``run``: what auto-approve runs, when it isn't what an approval runs (agent.execute). ``asked``: what its ask
+    is about, read before policy (BaseAgent.ask_slo). ``before_ask``: what the agent does just before asking (a
+    stamp a request without its row still needs). ``before_policy``: a check the agent makes before policy: what
+    its ask is about, or a RefusedBeforePolicy when there's nothing to act on (the Error Budget agent's override of
+    a freeze that isn't on), whose row the gate writes, and then nothing else happens. Both callbacks run with the
+    gate closed: what the agent hands the gate can't run, ask or write an action's row through it.
+    """
+    from agenttel_server.platform.approval import approval_workflow
+    from agenttel_server.platform.audit import audit_logger
+    from agenttel_server.platform.policy import PolicyDecision, policy_engine
+
+    if before_policy is not None:
+        with gate_closed():
+            checked = await before_policy(action)
+        if isinstance(checked, RefusedBeforePolicy):
+            with in_the_gate(agent.id):
+                return await _write_refused_before_policy(agent, action, checked)
+        asked = checked
+
+    decision = policy_engine.evaluate(action, agent.config.policy)
+
+    if decision == PolicyDecision.RECORD_ONLY:
+        with in_the_gate(agent.id):
+            return await agent.record_only(action, asked=asked)
+
+    if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
+        action.status = "denied"
+        action.result = DENIED_RESULT
+        with in_the_gate(agent.id):
+            # Nobody is asked, so no request keeps the SLO its ask would name: the row names it, as a row only
+            # recorded does (unasked_names)
+            await audit_logger.log_action(
+                agent_id=agent.id,
+                action_type=action.action_type,
+                description=agent.not_done_description(action),
+                input_data={**action.params, **await agent.unasked_names(action, asked)},
+                status="denied",
+            )
+        return action
+
+    if decision == PolicyDecision.REQUIRE_APPROVAL:
+        if before_ask is not None:
+            with gate_closed():
+                await before_ask(action)
+        with in_the_gate(agent.id):
+            request = await approval_workflow.create_request(
+                agent_id=agent.id,
+                action_id=action.id,
+                action_type=action.action_type,
+                description=action.description,
+                reasoning=reasoning if reasoning is not None else str(action.params.get("reasoning", action.description)),
+                params=action.params,
+                risk_level=risk_level,
+                asked=asked,
+            )
+            action.status = "pending_approval"
+            action.result = f"Approval request {request.id} created, awaiting human review"
+            # The row saying it asked names the SLO its request keeps for its ask (ask_slo), as every row
+            # answering it will
+            await audit_logger.log_action(
+                agent_id=agent.id,
+                action_type=action.action_type,
+                description=action.description,
+                input_data={**action.params, **({"slo_id": request.ask_slo_id} if request.ask_slo_id else {})},
+                status="pending_approval",
+            )
+        return action
+
+    with in_the_gate(agent.id):
+        return await (run or agent.execute)(action)
+
+
+async def _write_refused_before_policy(agent: GatedAgent, action: AgentAction, refused: RefusedBeforePolicy) -> AgentAction:
+    from agenttel_server.platform.audit import audit_logger
+
+    action.status, action.result = refused.status, refused.result
+    action.executed_at = datetime.now(timezone.utc)
+    await audit_logger.log_action(
+        agent_id=agent.id,
+        action_type=refused.action_type or action.action_type,
+        description=refused.description,
+        input_data=action.params,
+        output_data=refused.output_data,
+        status=refused.status,
+        outcome_detail=refused.outcome_detail,
+    )
+    return action
+
+
 class ActionProposal(BaseModel):
     """Returned when an action requires approval before execution."""
     action_id: str
@@ -103,8 +265,9 @@ def register_action_handler(
 ) -> None:
     """Register the function that performs ``action_type``, and the params it can't run without:
     what it acts on (a freeze's service), and what it says it does (a new SLO's target).
-    Re-registering replaces the handler, and its needs when it gives them."""
-    _HANDLERS[action_type] = handler
+    Re-registering replaces the handler, and its needs when it gives them. A handler changes state for its
+    action, so it runs only in the gate (gate_scope.gate_only): one that isn't marked yet is."""
+    _HANDLERS[action_type] = gate_only(handler)
     if needs is not None:
         _NEEDS[action_type] = tuple(needs)
 
@@ -137,7 +300,11 @@ async def run_action(action: AgentAction, *, handler: ActionHandler | None = Non
     don't, one it created or the one the freeze it lifted named, names it in its params from then on, so the
     person's row of its approval names it too (approval.py). ``handler``: the agent's own for this run, in
     place of the one registered for its type, as when its executor has already done what the request was
-    asked about and the handler only records it; its row is the gate's all the same."""
+    asked about and the handler only records it; its row is the gate's all the same. Outside the gate it runs
+    nothing (refused_outside_the_gate)."""
+    if outside_the_gate(from_agent_only=False):
+        refuse_outside("Running the action", action.agent_id, action.action_type)
+        return await refused_outside_the_gate(action)
     context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id=action.agent_id)
     result = await _execute_action(
         action.id, action.action_type, action.agent_id, action.params, context,
@@ -148,6 +315,16 @@ async def run_action(action: AgentAction, *, handler: ActionHandler | None = Non
     action.executed_at = datetime.now(timezone.utc)
     if "slo_id" in result:
         action.params = {**action.params, "slo_id": result["slo_id"]}
+    return action
+
+
+async def refused_outside_the_gate(action: AgentAction) -> AgentAction:
+    """An action that would have run outside the gate, in production: it doesn't run, and its one row says so."""
+    from agenttel_server.platform.audit import audit_logger
+
+    action.status = "denied"
+    action.result = OUTSIDE_THE_GATE
+    await audit_logger.log_outside_the_gate(action.agent_id, action.action_type, action.description, action.params)
     return action
 
 
@@ -162,11 +339,15 @@ async def execute_or_propose(
     service: str = "",
     *,
     asked: AskedAbout | None = None,
+    handler: ActionHandler | None = None,
+    policy: str | None = None,
 ) -> dict:
-    """Check PolicyEngine, with the agent's policy for the current tenant, and execute
+    """Check PolicyEngine, with the agent's policy for the current tenant (or ``policy``), and execute
     the action, only record it, or create an approval proposal. ``asked``: what its ask is about, read by the
     agent before policy (approval.read_ask): its request keeps that read, and so does its row when it's only
-    recorded, rather than reading it again.
+    recorded, rather than reading it again. ``handler``: what runs it now, when policy lets it, in place of the
+    one registered for its type (which runs it once a person approves). ``policy``: the policy to evaluate with,
+    when the caller has read its own (an external MCP server's, mcp/external_agent.py) instead of the agent's.
 
     Returns dict with:
     - executed=True, result={...} for auto-executed actions
@@ -178,109 +359,113 @@ async def execute_or_propose(
     denies or rate-limits the action: one audit row (status denied), no handler, no approval request. A policy
     engine that raises still asks for approval, or only records under record-only.
     """
-    from agenttel_server.models.agent import AgentPolicy
-    from agenttel_server.platform.policy import (
-        RECORDED_ONLY_RESULT,
-        PolicyDecision,
-        agent_policy,
-        policy_engine,
-        records_only,
-    )
-
-    action_id = str(uuid4())
-
-    # Build AgentAction for PolicyEngine
-    action = AgentAction(
-        id=action_id,
-        agent_id=agent_id,
-        action_type=action_type,
-        description=description,
-        params=params,
-        tenant_id=get_tenant_id(),
-    )
-
-    try:
-        policy = await agent_policy(agent_id)
-    except Exception as exc:
-        logger.warning("Couldn't read the policy of %s for %s", agent_id, action_type, exc_info=True)
-        raise PolicyUnreadableError(agent_id) from exc
-
-    # Check policy
-    try:
-        evaluation = policy_engine.evaluate_full(
-            action,
-            agent_default=policy,
-            context={"risk_level": risk_level, "service": service},
-        )
-        decision = evaluation.decision
-    except Exception:
-        # If PolicyEngine fails, default to require-approval for safety. Under record-only nobody
-        # is asked, whatever else fails.
-        logger.warning("Policy check failed for %s; asking for approval", action_type, exc_info=True)
-        decision = (
-            PolicyDecision.RECORD_ONLY.value if records_only(action_type, policy, agent_id)
-            else AgentPolicy.REQUIRE_APPROVAL.value
+    with in_the_gate(agent_id):
+        from agenttel_server.models.agent import AgentPolicy
+        from agenttel_server.platform.policy import (
+            RECORDED_ONLY_RESULT,
+            PolicyDecision,
+            agent_policy,
+            policy_engine,
+            records_only,
         )
 
-    if decision in (PolicyDecision.DENY.value, PolicyDecision.RATE_LIMITED.value):
-        await _refused_row(
-            action_type, agent_id, params, description, service, person=context.person or None, asked=asked,
-        )
-        raise ActionRefusedError
-    if decision == PolicyDecision.RECORD_ONLY.value:
-        await record_action_only(
-            action_id, action_type, agent_id, params, description, service, person=context.person or None,
-            asked=asked,
-        )
-        return {
-            "executed": False,
-            "recorded_only": True,
-            "message": RECORDED_ONLY_RESULT,
-            "action_id": action_id,
-        }
-    if decision == PolicyDecision.AUTO_APPROVE.value:
-        # Execute immediately
-        result = await _execute_action(action_id, action_type, agent_id, params, context, description, service)
-        return {
-            "executed": True,
-            "result": result,
-            "action_id": action_id,
-        }
-    else:
-        # Create approval proposal
-        proposal = ActionProposal(
-            action_id=action_id,
-            action_type=action_type,
+        action_id = str(uuid4())
+
+        # Build AgentAction for PolicyEngine
+        action = AgentAction(
+            id=action_id,
             agent_id=agent_id,
-            service=service,
+            action_type=action_type,
             description=description,
-            risk_level=risk_level,
-            reversible=reversible,
             params=params,
-            status="pending",
-            created_at=datetime.now(timezone.utc).isoformat(),
+            tenant_id=get_tenant_id(),
         )
 
-        # The approval request holds the whole action, so it survives restarts
-        # and approving it (anywhere) runs it.
-        from agenttel_server.platform.approval import approval_workflow
-        await approval_workflow.create_request(
-            agent_id=agent_id,
-            action_id=action_id,
-            action_type=action_type,
-            description=description,
-            reasoning=f"{context.person} asked for this: {description}" if context.person else f"{agent_id} proposes: {description}",
-            risk_level=risk_level,
-            params={**params, "service": service} if service else params,
-            person=context.person or None,
-            asked=asked,
-        )
+        if policy is None:
+            try:
+                policy = await agent_policy(agent_id)
+            except Exception as exc:
+                logger.warning("Couldn't read the policy of %s for %s", agent_id, action_type, exc_info=True)
+                raise PolicyUnreadableError(agent_id) from exc
 
-        return {
-            "executed": False,
-            "proposal": proposal.model_dump(),
-            "action_id": action_id,
-        }
+        # Check policy
+        try:
+            evaluation = policy_engine.evaluate_full(
+                action,
+                agent_default=policy,
+                context={"risk_level": risk_level, "service": service},
+            )
+            decision = evaluation.decision
+        except Exception:
+            # If PolicyEngine fails, default to require-approval for safety. Under record-only nobody
+            # is asked, whatever else fails.
+            logger.warning("Policy check failed for %s; asking for approval", action_type, exc_info=True)
+            decision = (
+                PolicyDecision.RECORD_ONLY.value if records_only(action_type, policy, agent_id)
+                else AgentPolicy.REQUIRE_APPROVAL.value
+            )
+
+        if decision in (PolicyDecision.DENY.value, PolicyDecision.RATE_LIMITED.value):
+            await _refused_row(
+                action_type, agent_id, params, description, service, person=context.person or None, asked=asked,
+            )
+            raise ActionRefusedError
+        if decision == PolicyDecision.RECORD_ONLY.value:
+            await record_action_only(
+                action_id, action_type, agent_id, params, description, service, person=context.person or None,
+                asked=asked,
+            )
+            return {
+                "executed": False,
+                "recorded_only": True,
+                "message": RECORDED_ONLY_RESULT,
+                "action_id": action_id,
+            }
+        if decision == PolicyDecision.AUTO_APPROVE.value:
+            # Execute immediately
+            result = await _execute_action(
+                action_id, action_type, agent_id, params, context, description, service, handler=handler,
+            )
+            return {
+                "executed": True,
+                "result": result,
+                "action_id": action_id,
+            }
+        else:
+            # Create approval proposal
+            proposal = ActionProposal(
+                action_id=action_id,
+                action_type=action_type,
+                agent_id=agent_id,
+                service=service,
+                description=description,
+                risk_level=risk_level,
+                reversible=reversible,
+                params=params,
+                status="pending",
+                created_at=datetime.now(timezone.utc).isoformat(),
+            )
+
+            # The approval request holds the whole action, so it survives restarts
+            # and approving it (anywhere) runs it.
+            from agenttel_server.platform.approval import approval_workflow
+            await approval_workflow.create_request(
+                agent_id=agent_id,
+                action_id=action_id,
+                action_type=action_type,
+                description=description,
+                reasoning=f"{context.person} asked for this: {description}" if context.person else f"{agent_id} proposes: {description}",
+                risk_level=risk_level,
+                params={**params, "service": service} if service else params,
+                person=context.person or None,
+                asked=asked,
+            )
+
+            return {
+                "executed": False,
+                "proposal": proposal.model_dump(),
+                "action_id": action_id,
+            }
 
 
 async def refuse_action(
@@ -297,10 +482,39 @@ async def refuse_action(
     nothing writes (_execute_action), failed, with ``message`` as why, the person's when a person asked for it,
     and the tool answers an error with the same words (ToolFailedError), as for a run that failed."""
 
-    async def refused(_params: dict, _context: ToolCallContext, _service: str) -> dict:
-        return {"success": False, "message": message}
+    with in_the_gate(agent_id):
+        async def refused(_params: dict, _context: ToolCallContext, _service: str) -> dict:
+            return {"success": False, "message": message}
 
-    await _execute_action(str(uuid4()), action_type, agent_id, params, context, description, service, handler=refused)
+        await _execute_action(str(uuid4()), action_type, agent_id, params, context, description, service, handler=refused)
+
+
+async def recorded_if_record_only(
+    agent: GatedAgent | str, action: AgentAction, *, policy: str | None = None, service: str = "",
+) -> bool:
+    """The gate's record-only branch for an action an agent decides outside act(), such as an alert it sends as an
+    event from its cycle or from an event it was sent: where the policy only records the action
+    (policy.records_only), its one "would have" row, written in the gate, and True. Otherwise nothing, and False:
+    the agent goes on as it would. The policy decides here, not the agent, so no agent writes a would-have row its
+    policy didn't call for. ``agent``: the agent, whose policy is its config's, or, for code that acts for an agent
+    without holding it, the agent's id and the ``policy`` it read for the current tenant."""
+    from agenttel_server.platform.policy import records_only
+
+    agent_id = agent if isinstance(agent, str) else agent.id
+    agent_policy = policy if policy is not None else (agent.config.policy if not isinstance(agent, str) else None)
+    if agent_policy is None:
+        raise ValueError("recorded_if_record_only needs the policy of an agent given by its id")
+    if not records_only(action.action_type, agent_policy, agent_id):
+        return False
+    with in_the_gate(agent_id):
+        if isinstance(agent, str):
+            await record_action_only(
+                action.id, action.action_type, agent_id, action.params, action.description,
+                service or str(action.params.get("service", "")),
+            )
+        else:
+            await agent.record_only(action)
+    return True
 
 
 def action_message(outcome: dict, awaiting_approval: str) -> str:

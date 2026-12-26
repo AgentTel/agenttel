@@ -110,7 +110,7 @@ async def test_last_run_does_not_advance_on_observe_exception():
 
     assert actions == []
     assert agent.last_run is None
-    assert agent._consecutive_failures == 1
+    assert agent.consecutive_failures == 1
 
 
 async def test_last_run_unchanged_when_not_running():

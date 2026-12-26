@@ -7,11 +7,15 @@
                for a service-wide SLO its operations' burn-rate alerts (unless operation_alerts=false):
                what an SLO chart's drill-down lists, so it reads no row it would leave out
     entries ─▶ audit_view: labels from platform/audit_labels.py, names from the agents' metadata
+    an answer a run kept for whoever asked (output_data.details.answer: an approved external tool call's)
+             ─▶ shown to the person who asked (input_data.asked_by) and to operators and admins; a viewer
+               else gets the row without it
 
     A cursor names the order it was made in ([order, timestamp, id]) and works only in that one.
 
     GET /api/audit/summary?from&to&include_routine= ─▶ counts by actor and action label
-        (platform/audit_summary.py): two storage reads and the agent registry
+        (platform/audit_summary.py): two storage reads, the requests counted through the one read path
+        (count_requests_by_action, which closes expired external calls first) and the agent registry
 """
 
 from __future__ import annotations
@@ -26,7 +30,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.schemas import AuditListResponse, AuditSummaryResponse
+from agenttel_server.api.shown_to import audit_row_shown_to
 from agenttel_server.api.time_range import requested_range_7d
+from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentStatus
@@ -39,6 +46,7 @@ from agenttel_server.models.audit import (
     AuditSummaryMeta,
 )
 from agenttel_server.models.pagination import MAX_OFFSET
+from agenttel_server.platform.approval import count_requests_by_action
 from agenttel_server.platform.audit_labels import (
     agent_display_name,
     audit_view,
@@ -107,6 +115,7 @@ async def list_audit(
         None, description="meta.next_cursor from the previous page, asked for in the same order",
     ),
     offset: int = Query(0, ge=0, le=MAX_OFFSET, description="Entries to skip; older callers only, use cursor"),
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     if cursor is not None and offset:
         raise HTTPException(status_code=422, detail="give either cursor or offset, not both")
@@ -136,7 +145,7 @@ async def list_audit(
     }
     next_cursor = _encode_cursor(order, page.next_key) if page.next_key else None
     return {
-        "data": [audit_view(e, agent_names) for e in page.entries],
+        "data": [audit_row_shown_to(audit_view(e, agent_names), user) for e in page.entries],
         "meta": {
             "total": total,
             "limit": limit,
@@ -187,7 +196,7 @@ async def audit_summary(
     include_routine: bool = Query(False, description="Return the routine entries as groups too"),
 ) -> dict:
     activity = await storage.audit_activity(time_range.start, time_range.end)
-    approvals = await storage.count_approvals_by_action(time_range.start, time_range.end)
+    approvals = await count_requests_by_action(time_range.start, time_range.end)
     wait_ends = await storage.proposal_wait_ends(time_range.start, time_range.end)
     registered = agent_registry.list_all()
     agents = [

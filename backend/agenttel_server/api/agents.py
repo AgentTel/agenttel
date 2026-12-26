@@ -65,7 +65,12 @@ async def _load_saved_settings() -> None:
         logger.warning("Could not read agent settings; using the last loaded", exc_info=True)
 
 
-router = APIRouter(dependencies=[Depends(_load_saved_settings)])
+async def _read_shared_breakers() -> None:
+    """An agent paused by its breaker reads error here too when another process runs its cycles."""
+    await agent_registry.read_shared_breakers()
+
+
+router = APIRouter(dependencies=[Depends(_load_saved_settings), Depends(_read_shared_breakers)])
 _operator = [Depends(require_operator)]
 
 
@@ -200,7 +205,7 @@ async def list_all_capabilities() -> dict:
     from agenttel_server.platform.context import get_tenant_id
 
     result = []
-    for agent_id, tools in capability_registry.tools_by_agent(get_tenant_id()).items():
+    for agent_id, tools in capability_registry.tools_by_agent(get_tenant_id(), external=True).items():
         result.append({
             "agent_id": agent_id,
             "agent_name": agent_id.replace("-", " ").title(),

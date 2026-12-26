@@ -83,7 +83,7 @@ def _server(tenant: str, *, name: str = NAME, host: str = "a.test", token: str =
 
 
 def _context(tenant: str) -> ToolCallContext:
-    return ToolCallContext(tenant_id=tenant, caller_agent_id="test")
+    return ToolCallContext(tenant_id=tenant, caller_agent_id="mcp")
 
 
 # --- the registry ---------------------------------------------------------------------------
@@ -105,27 +105,32 @@ async def test_call_tool_refuses_another_tenants_tool(servers):
 
 
 async def test_finding_and_listing_tools_keeps_to_the_tenant(servers):
+    """A tenant's own tools show only where a person over /mcp, or a page, asks for them (``external``), and only
+    for that tenant; no search or pool an agent or a chat picks from has them, its own tenant's either."""
     a, b = _tenant(), _tenant()
     await external_agent_connector.connect(_server(a))
     need = "looks up something private"
 
-    assert TOOL in {t.name for t in capability_registry.find_tools(need, tenant_id=a)}
-    assert TOOL not in {t.name for t in capability_registry.find_tools(need, tenant_id=b)}
-    assert TOOL not in {t.name for t in capability_registry.find_tools(need)}
-    assert TOOL not in {t.name for t in capability_registry.find_tools(need, agent_id=f"external:{NAME}", tenant_id=b)}
+    for tenant in (a, b, None):
+        assert TOOL not in {t.name for t in capability_registry.find_tools(need, tenant_id=tenant)}
+    assert TOOL not in {t.name for t in capability_registry.find_tools(need, agent_id=f"external:{NAME}", tenant_id=a)}
 
-    def pairs(tenant: str | None) -> set[tuple[str, str]]:
-        return {(agent_id, t.name) for agent_id, tools in capability_registry.tools_by_agent(tenant).items() for t in tools}
+    def pairs(tenant: str | None, *, external: bool) -> set[tuple[str, str]]:
+        return {
+            (agent_id, t.name)
+            for agent_id, tools in capability_registry.tools_by_agent(tenant, external=external).items() for t in tools
+        }
 
-    assert (f"external:{NAME}", TOOL) in pairs(a)
-    assert (f"external:{NAME}", TOOL) not in pairs(b)
-    assert (f"external:{NAME}", TOOL) not in pairs(None)
+    assert (f"external:{NAME}", TOOL) in pairs(a, external=True)
+    assert (f"external:{NAME}", TOOL) not in pairs(b, external=True)
+    assert (f"external:{NAME}", TOOL) not in pairs(None, external=True)
+    assert (f"external:{NAME}", TOOL) not in pairs(a, external=False)
 
     assert capability_registry.get_tools(f"external:{NAME}", tenant_id=b) == []
     assert capability_registry.get_tools(f"external:{NAME}") == []
-    assert TOOL not in {t.name for t in capability_registry.list_all_tools()}
-    assert TOOL not in {t.name for t in capability_registry.list_all_tools(tenant_id=b)}
-    assert TOOL in {t.name for t in capability_registry.list_all_tools(tenant_id=a)}
+    assert [t.name for t in capability_registry.get_tools(f"external:{NAME}", tenant_id=a)] == [TOOL]  # by its name
+    for tenant in (a, b, None):
+        assert TOOL not in {t.name for t in capability_registry.list_all_tools(tenant_id=tenant)}
 
 
 async def test_an_external_tool_can_change_things_as_far_as_anyone_knows(servers):
