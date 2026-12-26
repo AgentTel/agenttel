@@ -96,6 +96,11 @@ export function serviceVerdict(
     case 'breached':
       return `${title} is breached: its error budget for the ${worst.window_days}-day window is spent.`
     case 'at_risk': {
+      // While warming up, or by too few requests to act on, a spent budget reads At risk, not Breached
+      if (worst.budget_remaining != null && worst.budget_remaining <= 0) {
+        const quiet = worst.budget_status_reason === 'low_traffic' ? ', but by too few requests to act on' : ''
+        return `${title} is at risk: its budget is spent${quiet}.`
+      }
       const runsOut = worst.budget_exhaustion_hours != null ? `, and at this rate it runs out in ${formatHours(worst.budget_exhaustion_hours)}` : ''
       return `${title} is at risk: ${formatBudgetLeft(worst.budget_remaining)} of its budget is left${runsOut}.`
     }

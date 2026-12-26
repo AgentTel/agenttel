@@ -39,6 +39,24 @@ describe('service verdict', () => {
     )
   })
 
+  // Warming up with an alert firing, or by too few requests: spent, though not Breached
+  it('says a spent budget is spent, not that it runs out in a minute', () => {
+    const spent = (over: Partial<SloInfo> = {}) =>
+      serviceVerdict(service({ status: 'at_risk' }), [slo({ budget_status: 'at_risk', budget_remaining: 0, budget_exhaustion_hours: 0, ...over })], 0, 'Last 1 hour', NOW)
+    expect(spent({ budget_status_reason: 'alert_firing', budget_warming_up: true })).toBe('POST /payments availability is at risk: its budget is spent.')
+    expect(spent({ slo_type: 'latency', target: 300 })).toBe('POST /payments latency is at risk: its budget is spent.')
+    expect(spent({ budget_status_reason: 'low_traffic', budget_exhaustion_hours: null })).toBe(
+      'POST /payments availability is at risk: its budget is spent, but by too few requests to act on.',
+    )
+  })
+
+  it('keeps when a budget with some left runs out, and leaves it out with nothing to go by', () => {
+    const left = (over: Partial<SloInfo>) =>
+      serviceVerdict(service({ status: 'at_risk' }), [slo({ budget_status: 'at_risk', budget_remaining: 0.12, ...over })], 0, 'Last 1 hour', NOW)
+    expect(left({ budget_exhaustion_hours: 3 })).toBe('POST /payments availability is at risk: 12.0% of its budget is left, and at this rate it runs out in 3 h.')
+    expect(left({ budget_exhaustion_hours: null })).toBe('POST /payments availability is at risk: 12.0% of its budget is left.')
+  })
+
   it("uses availability's sentences for latency, so the two kinds can't drift apart", () => {
     const one = (over: Partial<SloInfo>) => [slo({ slo_type: 'latency', target: 300, operation_name: 'GET /q', ...over })]
     expect(serviceVerdict(service({ status: 'breached' }), one({ budget_status: 'breached' }), 0, 'Last 1 hour', NOW)).toBe(
