@@ -53,11 +53,12 @@ from agenttel_server.models.approval import (
     AskedAbout,
 )
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
-from agenttel_server.platform.actions import missing_params
+from agenttel_server.platform.actions import ActionRefusedError, missing_params
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.audit_labels import label_for_actor
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate, outside_the_gate, refuse_outside
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -187,8 +188,13 @@ class ApprovalWorkflow:
         the request. ``asked``: that read, made already by the agent before policy (read_ask), kept as it is and
         not read again, so what the agent checked and what the request keeps are one read. Params that name an SLO
         keep no other beside them, but the freeze all the same. A read that fails keeps neither, and the request is
-        saved all the same."""
+        saved all the same. From an agent's own code, asking is the gate's: outside it, nobody is asked
+        (platform/gate_scope.py), and in production the action is refused with one row saying so."""
         params = params or {}
+        if outside_the_gate(from_agent_only=True):
+            refuse_outside("Asking a person", agent_id, action_type)
+            await audit_logger.log_outside_the_gate(agent_id, action_type, description, params)
+            raise ActionRefusedError()
         if asked is None:
             asked = await asked_about(agent_id, action_type, params)
         request = ApprovalRequest(
@@ -334,7 +340,8 @@ class ApprovalWorkflow:
             )
             outcome, result = "failed", ACTION_FAILED_MESSAGE
         else:
-            with audit_logger.counting() as written:
+            # An approved request's run is the gate's second half: what the person approved runs through it
+            with audit_logger.counting() as written, in_the_gate(request.agent_id):
                 try:
                     done = await executor(action)
                     outcome = "executed" if done.status == "executed" else "failed"

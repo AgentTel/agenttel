@@ -61,7 +61,10 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   (`platform/approval.py`), runs the action and writes its one audit row (`platform/audit.py`); a tool call goes
   through `execute_or_propose` there. A type on no policy list is refused, and record-only records it as
   would-have: put a new one on a list (`register_action_policy` for a plugin, with its default caps).
-  `tests/test_action_gate_guard.py` fails an `act()` that doesn't use the gate.
+  The gate holds at run time too (`platform/gate_scope.py`): from an agent's code, running an action, asking a person
+  or writing an action's audit row outside it raises (outside production), so call the gate, never `execute()`,
+  `run_action`, `create_request` or `log_action` for an action yourself. `tests/test_action_gate_guard.py` warns
+  earlier, failing an `act()` that doesn't use the gate.
 - **Breaker:** an agent whose cycles fail `AGENT_BREAKER_FAILURES` times in a row for a tenant pauses for that
   tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
   (`agents/breaker.py`). Don't restart an agent to clear it.

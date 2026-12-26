@@ -46,6 +46,7 @@ from agenttel_server.models.slo import (
 from agenttel_server.platform import report as report_module
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.report import REMOVAL_READS_AT_ONCE, _slo_order
 from agenttel_server.platform.telemetry_store.series import floor_to
 from tests.sli_traffic import write_history, write_traffic
@@ -451,14 +452,15 @@ async def test_a_proposal_decided_just_before_stops_with_a_sentence(client):
     await _remove(client, await _slo(service))
     agent = SloAgent()
 
-    done = await agent.execute(AgentAction(
-        id=str(uuid.uuid4()), agent_id=agent.id, action_type="propose_slo", description="Propose it",
-        params={
-            "service": service, "operation": "POST /pay", "slo_type": "availability", "target": 0.99,
-            "baseline": 0.995, "headroom_pct": 0.5,
-        },
-        tenant_id=get_tenant_id(),
-    ))
+    with in_the_gate(agent.id):  # as an approved request's run is
+        done = await agent.execute(AgentAction(
+            id=str(uuid.uuid4()), agent_id=agent.id, action_type="propose_slo", description="Propose it",
+            params={
+                "service": service, "operation": "POST /pay", "slo_type": "availability", "target": 0.99,
+                "baseline": 0.995, "headroom_pct": 0.5,
+            },
+            tenant_id=get_tenant_id(),
+        ))
 
     assert done.status == "failed"
     assert done.result == (
@@ -628,11 +630,12 @@ async def test_an_action_on_it_refuses_with_a_sentence(client, isolated_test_ten
     assert answer == {"success": False, "message": "SLO checkout availability was removed, so its target can't change"}
 
     agent = SloAgent()
-    done = await agent.execute(AgentAction(
-        id=str(uuid.uuid4()), agent_id=agent.id, action_type="recommend_target_adjustment",
-        description="Tighten it", params={"slo_id": slo.id, "old_target": 0.999, "new_target": 0.9995},
-                                  tenant_id=get_tenant_id(),
-    ))
+    with in_the_gate(agent.id):  # as an approved request's run is
+        done = await agent.execute(AgentAction(
+            id=str(uuid.uuid4()), agent_id=agent.id, action_type="recommend_target_adjustment",
+            description="Tighten it", params={"slo_id": slo.id, "old_target": 0.999, "new_target": 0.9995},
+                                      tenant_id=get_tenant_id(),
+        ))
     assert done.status == "failed"
     assert done.result == "SLO checkout availability was removed, so this wasn't done"
 
@@ -738,11 +741,12 @@ async def _approved_then_removed(client, agent, service: str, low: SloDefinition
     )
     approved = await storage.resolve_pending_approval(request.id, ApprovalStatus.APPROVED, "sam", datetime.now(timezone.utc))
     await _remove(client, low)
-    return await agent.execute(AgentAction(
-        id=approved.action_id, agent_id=agent.id, action_type=approved.action_type,
-        description=approved.description, params=approved.params, status="approved",
-                                                                  tenant_id=get_tenant_id(),
-    ))
+    with in_the_gate(agent.id):  # as an approved request's run is
+        return await agent.execute(AgentAction(
+            id=approved.action_id, agent_id=agent.id, action_type=approved.action_type,
+            description=approved.description, params=approved.params, status="approved",
+                                                                      tenant_id=get_tenant_id(),
+        ))
 
 
 async def test_a_freeze_approved_just_before_a_removal_refuses_with_a_sentence(client):
@@ -783,11 +787,12 @@ async def test_a_freeze_asked_after_a_removal_runs(client):
         params={"service": service, "zone": "red", "budget_remaining": 0.02},
     )
 
-    done = await agent.execute(AgentAction(
-        id=request.action_id, agent_id=agent.id, action_type=request.action_type,
-        description=request.description, params=request.params, status="approved",
-                                                                tenant_id=get_tenant_id(),
-    ))
+    with in_the_gate(agent.id):  # as an approved request's run is
+        done = await agent.execute(AgentAction(
+            id=request.action_id, agent_id=agent.id, action_type=request.action_type,
+            description=request.description, params=request.params, status="approved",
+                                                                    tenant_id=get_tenant_id(),
+        ))
 
     assert done.status == "executed"
 

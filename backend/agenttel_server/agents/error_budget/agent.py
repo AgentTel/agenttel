@@ -1729,14 +1729,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         """Through the one gate (platform/actions.py gate_action). A person's override reads the freeze on its
         service first, once, before policy (_override_asks_about): with none on, or a read that fails, it asks
         nobody and runs nothing, whatever the policy; with one on, its request, or its row when nobody is asked,
-        keeps that read."""
-        asked: AskedAbout | None = None
-        if action.action_type == "override_deployment_freeze":
-            asked = await self._override_asks_about(action)
-            if asked is None:
-                return action
+        keeps that read. That read and its refusal are the gate's own first step (before_policy), so the row a
+        refusal writes is written in the gate."""
+        overriding = action.action_type == "override_deployment_freeze"
         return await gate_action(
-            self, action, asked=asked, risk_level="high" if "freeze" in action.action_type else "medium",
+            self, action, risk_level="high" if "freeze" in action.action_type else "medium",
+            before_policy=self._override_asks_about if overriding else None,
         )
 
     async def ask_slo(self, action_type: str, params: Mapping[str, object]) -> AskedAbout | None:

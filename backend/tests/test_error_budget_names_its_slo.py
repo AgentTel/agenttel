@@ -714,15 +714,17 @@ async def _replaced(other: SloDefinition, by: str = "error-budget-agent"):
     """The freeze on checkout ends, lifted by hand, and another starts: the agent's, naming ``other``, or one a person
     started (``by``), which the agent doesn't lift by itself (held_freezes). The newer one."""
     from agenttel_server.platform.audit import audit_logger
+    from agenttel_server.platform.gate_scope import in_the_gate
 
     await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
     newer, _ = await storage.start_deploy_freeze(SERVICE, reason="r", started_by=by)
     if by == "error-budget-agent":
-        await audit_logger.log_action(  # the newer freeze's row (execute_freeze), naming its SLO
-            agent_id="error-budget-agent", action_type="enforce_deployment_freeze", description="r",
-            input_data={"service": SERVICE, "zone": "red", "budget_remaining": 0.05, "burn_rate": 3.1, "slo_id": other.id},
-            output_data={"service": SERVICE, "freeze_active": True, "freeze_id": newer.id},
-        )
+        with in_the_gate("error-budget-agent"):  # written by that freeze's own run, through the gate
+            await audit_logger.log_action(  # the newer freeze's row (execute_freeze), naming its SLO
+                agent_id="error-budget-agent", action_type="enforce_deployment_freeze", description="r",
+                input_data={"service": SERVICE, "zone": "red", "budget_remaining": 0.05, "burn_rate": 3.1, "slo_id": other.id},
+                output_data={"service": SERVICE, "freeze_active": True, "freeze_id": newer.id},
+            )
     return newer
 
 
