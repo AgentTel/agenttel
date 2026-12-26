@@ -12,6 +12,7 @@ from enum import Enum
 
 from agenttel_server.models.events import AgentEvent
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import OutsideTheGateError, agent_code, gate_closed
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +89,14 @@ class AgentCoordinator:
             )
 
         try:
-            if asyncio.iscoroutinefunction(handler):
-                result = await handler(message)
-            else:
-                result = handler(message)  # type: ignore[operator]
+            with gate_closed(), agent_code(message.to_agent):  # the receiving agent's own code
+                if asyncio.iscoroutinefunction(handler):
+                    result = await handler(message)
+                else:
+                    result = handler(message)  # type: ignore[operator]
             return AgentResponse(from_agent=message.to_agent, data=result or {})
+        except OutsideTheGateError:
+            raise  # a bug, never swallowed: raised only outside production (platform/gate_scope.py)
         except Exception as e:
             logger.exception("Error handling message to %s", message.to_agent)
             return AgentResponse(from_agent=message.to_agent, error=str(e))
@@ -169,11 +173,16 @@ class AgentCoordinator:
         notified = 0
         for agent_id, handler in subscribers.items():
             try:
-                if asyncio.iscoroutinefunction(handler):
-                    await handler(event)
-                else:
-                    handler(event)  # type: ignore[operator]
+                # The subscriber's own code, with the publisher's gate closed: what it does, and the tasks it
+                # starts, go through its own gate (platform/gate_scope.py)
+                with gate_closed(), agent_code(agent_id):
+                    if asyncio.iscoroutinefunction(handler):
+                        await handler(event)
+                    else:
+                        handler(event)  # type: ignore[operator]
                 notified += 1
+            except OutsideTheGateError:
+                raise  # a bug, never swallowed: raised only outside production (platform/gate_scope.py)
             except Exception:
                 logger.exception(
                     "Error in event handler for agent %s on %s",

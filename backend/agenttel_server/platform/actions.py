@@ -489,18 +489,32 @@ async def refuse_action(
         await _execute_action(str(uuid4()), action_type, agent_id, params, context, description, service, handler=refused)
 
 
-async def recorded_if_record_only(agent: GatedAgent, action: AgentAction) -> bool:
+async def recorded_if_record_only(
+    agent: GatedAgent | str, action: AgentAction, *, policy: str | None = None, service: str = "",
+) -> bool:
     """The gate's record-only branch for an action an agent decides outside act(), such as an alert it sends as an
-    event from its cycle: where the policy only records the action (policy.records_only), its one "would have" row,
-    written in the gate, and True. Otherwise nothing, and False: the agent goes on as it would. The policy decides
-    here, not the agent, so no agent writes a would-have row its policy didn't call for."""
+    event from its cycle or from an event it was sent: where the policy only records the action
+    (policy.records_only), its one "would have" row, written in the gate, and True. Otherwise nothing, and False:
+    the agent goes on as it would. The policy decides here, not the agent, so no agent writes a would-have row its
+    policy didn't call for. ``agent``: the agent, whose policy is its config's, or, for code that acts for an agent
+    without holding it, the agent's id and the ``policy`` it read for the current tenant."""
     from agenttel_server.platform.policy import records_only
 
-    with in_the_gate(agent.id):
-        if not records_only(action.action_type, agent.config.policy, agent.id):
-            return False
-        await agent.record_only(action)
-        return True
+    agent_id = agent if isinstance(agent, str) else agent.id
+    agent_policy = policy if policy is not None else (agent.config.policy if not isinstance(agent, str) else None)
+    if agent_policy is None:
+        raise ValueError("recorded_if_record_only needs the policy of an agent given by its id")
+    if not records_only(action.action_type, agent_policy, agent_id):
+        return False
+    with in_the_gate(agent_id):
+        if isinstance(agent, str):
+            await record_action_only(
+                action.id, action.action_type, agent_id, action.params, action.description,
+                service or str(action.params.get("service", "")),
+            )
+        else:
+            await agent.record_only(action)
+    return True
 
 
 def action_message(outcome: dict, awaiting_approval: str) -> str:
