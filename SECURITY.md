@@ -166,15 +166,16 @@ generates new passwords.
   request under the address it came from. `X-Forwarded-For` is believed only from a
   proxy listed in `TRUSTED_PROXIES` (host names, addresses or CIDRs), read
   from the right, so what a client writes to the left of the address its
-  proxy saw is never read; `*` and a `/0` are ignored. docker-compose.yml
-  lists the bundled `frontend`. A proxy you put in front of AgentTel has to
+  proxy saw is never read; `*` and a `/0` are ignored. The backend and the
+  ingest service each read `TRUSTED_PROXIES`, and docker-compose.yml gives
+  both the same list: the bundled `frontend`. A proxy you put in front of AgentTel has to
   be added to it, and has to set or append the header itself; otherwise
   everyone behind it shares one count. Compose publishes port 3000 on
   127.0.0.1 only, so a proxy on the host reaches nginx from the Docker
   network's gateway: people get their own limit once you add that gateway's
-  address. That also believes the header from anyone who can reach port 8000
-  on the host, so it's safe only while 8000 is published on 127.0.0.1 and the
-  host's users are trusted. Outside Docker, uvicorn itself already believes
+  address. That also believes the header from anyone who can reach port 8000,
+  or ingest's 4318, on the host, so it's safe only while both are published on
+  127.0.0.1 and the host's users are trusted. Outside Docker, uvicorn itself already believes
   the header from 127.0.0.1 and ::1; that doesn't change.
 - **A read-only demo is off** (`READ_ONLY_DEMO=false`). Turned on, anyone who
   can open the web app is a viewer of the install's own tenant, without

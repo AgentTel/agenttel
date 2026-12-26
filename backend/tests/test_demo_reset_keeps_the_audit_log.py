@@ -55,3 +55,16 @@ async def test_each_demo_change_is_audited(client, as_admin, path, body, action)
     assert resp.status_code == 200
     mine = [e for e in await _entries() if e.action_type == action]
     assert mine and mine[0].actor == "demo-admin"
+
+
+async def test_seeding_is_audited(client, as_admin, monkeypatch):
+    from agenttel_server.api import demo as demo_api
+
+    async def seeded():  # the seed itself writes 24 hours of telemetry: only its audit entry is under test here
+        return {"services": 0}
+
+    monkeypatch.setattr(demo_api, "seed_demo_data", seeded)
+    resp = await client.post("/api/demo/seed")
+    assert resp.status_code == 200
+    mine = [e for e in await _entries() if e.action_type == "demo_seed"]
+    assert mine and mine[0].actor == "demo-admin" and mine[0].agent_id == "demo"
