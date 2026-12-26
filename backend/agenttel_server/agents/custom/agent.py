@@ -126,8 +126,9 @@ def _parse_rule(raw: dict[str, object]) -> dict[str, object] | None:
     action_type = str(raw.get("action_type", "custom_alert"))
     if not is_registered(action_type):
         logger.warning(
-            "Rule %s names the action type %s, which no policy list decides: its alerts will be refused "
-            "(name custom_alert or alert_oncall)", raw["name"], action_type,
+            "Rule %s names the action type %s, which no policy list decides: under record-only its alerts are "
+            "recorded as would-have, under every other policy refused (name a type on a list, such as "
+            "custom_alert or alert_oncall)", raw["name"], action_type,
         )
 
     return {

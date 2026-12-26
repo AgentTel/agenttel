@@ -59,9 +59,9 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **Actions:** every action an agent decides goes through one gate: `act()` calls `gate_action`
   (`platform/actions.py`), which checks the policy (`platform/policy.py`), waits for a person where it says so
   (`platform/approval.py`), runs the action and writes its one audit row (`platform/audit.py`); a tool call goes
-  through `execute_or_propose` there. A type on no policy list is denied, whatever the tenant's policy: put a new
-  one on a list (`register_action_policy` for a plugin). `tests/test_action_gate_guard.py` fails an `act()` that
-  doesn't use the gate.
+  through `execute_or_propose` there. A type on no policy list is refused, and record-only records it as
+  would-have: put a new one on a list (`register_action_policy` for a plugin, with its default caps).
+  `tests/test_action_gate_guard.py` fails an `act()` that doesn't use the gate.
 - **Breaker:** an agent whose cycles fail `AGENT_BREAKER_FAILURES` times in a row for a tenant pauses for that
   tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
   (`agents/breaker.py`). Don't restart an agent to clear it.
