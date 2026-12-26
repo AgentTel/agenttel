@@ -385,6 +385,62 @@ async def test_a_closed_request_keeps_no_held_params():
     assert closed.status.value == "expired" and SEALED_PARAM not in closed.params
 
 
+async def test_a_call_that_waited_too_long_expires_and_cant_be_approved_late(connected, monkeypatch):
+    from agenttel_server.platform.approval import ApprovalAlreadyResolvedError
+
+    await _call(connected, "deploy", {"env": "prod"})
+    [request] = await approval_workflow.list_all()
+    monkeypatch.setattr(settings, "mcp_external_approval_hours", 0.0)  # it has waited longer than that now
+
+    with _server_answers(connected), pytest.raises(ApprovalAlreadyResolvedError):
+        await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, comment="ok", decided_by="lee"))
+    [closed] = await approval_workflow.list_all()
+    assert closed.status.value == "expired" and closed.closed_reason == "it waited longer than 0 hours"
+    assert SEALED_PARAM not in closed.params
+    assert _tool_calls(connected) == []
+    assert ("close_external_call", "executed", AGENT_ID) in await _rows()
+
+
+async def test_a_call_waiting_less_than_that_stays(connected):
+    from agenttel_server.platform.approval import close_external_calls
+
+    await _call(connected, "deploy", {"env": "prod"})
+    assert await close_external_calls() == []
+    [request] = await approval_workflow.list_all()
+    assert request.status.value == "pending" and SEALED_PARAM in request.params
+
+
+async def test_removing_a_server_closes_the_calls_to_it_waiting_on_a_person(connected):
+    from agenttel_server.platform.approval import close_external_calls
+
+    await _call(connected, "deploy", {"env": "prod"})
+    other = await approval_workflow.create_request(
+        agent_id="external:other", action_id=f"a-{uuid.uuid4().hex[:8]}", action_type=CALL_EXTERNAL_TOOL,
+        description="Call deploy on the MCP server other", reasoning="r",
+        params={"server": "other", "tool": "deploy", SEALED_PARAM: "x"},
+    )
+    [closed] = await close_external_calls(server=NAME)
+    assert closed.status.value == "expired" and closed.closed_reason == "its server was removed"
+    assert SEALED_PARAM not in closed.params
+    [still] = [r for r in await approval_workflow.list_all() if r.id == other.id]
+    assert still.status.value == "pending"  # another server's call waits on
+
+
+async def test_the_remove_route_closes_them(mcp_client, held_server):
+    from agenttel_server.platform.context import set_tenant_id
+
+    set_tenant_id(held_server.tenant_id)
+    request = await approval_workflow.create_request(
+        agent_id=AGENT_ID, action_id=f"a-{uuid.uuid4().hex[:8]}", action_type=CALL_EXTERNAL_TOOL,
+        description=f"Call deploy on the MCP server {NAME}", reasoning="r",
+        params={"server": NAME, "tool": "deploy", SEALED_PARAM: "x"},
+    )
+    resp = await mcp_client.delete(f"/api/mcp/servers/{NAME}", headers=await _bearer(Role.ADMIN, held_server.tenant_id))
+    assert resp.status_code == 200, resp.text
+    [closed] = [r for r in await approval_workflow.list_all() if r.id == request.id]
+    assert closed.status.value == "expired" and SEALED_PARAM not in closed.params
+
+
 async def test_arguments_too_large_to_hold_fail_with_their_one_row(connected):
     big = {"env": "prod", "notes": "x" * (MAX_HELD_ARGUMENT_BYTES + 1)}
     result = await _call(connected, "deploy", big)

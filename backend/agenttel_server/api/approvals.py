@@ -33,6 +33,9 @@ async def list_approvals(
 ) -> dict:
     # Backward compat: if no explicit status filter and pending_only is True,
     # default to showing only pending approvals.
+    from agenttel_server.platform.approval import close_external_calls
+
+    await close_external_calls()  # a call to an external tool that waited too long is listed as expired
     effective_status = status
     if effective_status is None and pending_only:
         effective_status = "pending"

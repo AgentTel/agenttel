@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ulid import ULID
 
@@ -248,6 +248,7 @@ class ApprovalWorkflow:
         raises ApprovalAlreadyResolvedError if it isn't pending any more.
         """
         status = ApprovalStatus.APPROVED if decision.approved else ApprovalStatus.REJECTED
+        await close_external_calls()  # one that waited too long is closed now, not approved late
         request = await storage.resolve_pending_approval(
             request_id, status, decision.decided_by, datetime.now(timezone.utc),
         )
@@ -397,6 +398,32 @@ async def close_freeze_requests(
     return closed
 
 
+# Why a call to an external MCP server's tool, waiting on a person, closed
+EXTERNAL_CALL_EXPIRED = "it waited longer than {hours:g} hours"
+EXTERNAL_CALL_SERVER_REMOVED = "its server was removed"
+
+
+async def close_external_calls(*, server: str | None = None) -> list[ApprovalRequest]:
+    """Close the calls to an external tool still waiting on a person: those to ``server``, once it's removed, or
+    with none, those waiting longer than MCP_EXTERNAL_APPROVAL_HOURS. Their held arguments go with them
+    (storage), each gets its row, and open approval screens are told. Run before any request is resolved or
+    listed, so a call that waited too long can't be approved late."""
+    from agenttel_server.config import settings
+
+    now = datetime.now(timezone.utc)
+    if server is not None:
+        reason = EXTERNAL_CALL_SERVER_REMOVED
+        closed = await storage.expire_external_calls(reason, now, server=server)
+    else:
+        hours = settings.mcp_external_approval_hours
+        reason = EXTERNAL_CALL_EXPIRED.format(hours=hours)
+        closed = await storage.expire_external_calls(reason, now, asked_before=now - timedelta(hours=hours))
+    await _record_closed(
+        closed, reason, action_type="close_external_call", words="Closed the call to {tool} on {server}: {reason}",
+    )
+    return closed
+
+
 async def close_lift_requests(approval_ids: Iterable[str], reason: str) -> list[ApprovalRequest]:
     """Close these requests to lift a freeze, still waiting on a person, that name the freeze they're about:
     the Error Budget agent's own ask, and a person's override or lift through a tool, which kept the freeze
@@ -423,7 +450,10 @@ async def _record_closed(
             await audit_logger.log_action(
                 agent_id=approval.agent_id,
                 action_type=action_type,
-                description=words.format(service=service, reason=reason),
+                description=words.format(
+                    service=service, reason=reason,
+                    server=approval.params.get("server", ""), tool=approval.params.get("tool", ""),
+                ),
                 input_data={
                     "service": service, "approval_id": approval.id,
                     **({"slo_id": slo_id} if isinstance(slo_id, str) and slo_id else {}),

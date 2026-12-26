@@ -225,6 +225,31 @@ class ApprovalRepository:
         await db.commit()
         return [self._row_to_approval(r) for r in rows]
 
+    async def expire_external_calls(
+        self, db: Any, tenant_id: str, reason: str, at: datetime, *,
+        server: str | None = None, asked_before: datetime | None = None,
+    ) -> list[ApprovalRequest]:
+        """Close the calls to an external MCP server's tool still waiting on a person: to ``server``, or asked
+        before ``asked_before``. Status expired, with ``reason``, and the arguments held to run with gone.
+        Returns them."""
+        if server is None and asked_before is None:
+            return []
+        async with db.execute(
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?,
+                 params = CASE WHEN jsonb_typeof(params) = 'object' THEN params - ?::text[] ELSE params END
+               WHERE tenant_id = ? AND status = 'pending' AND action_type = 'call_external_tool'
+                 AND (?::text IS NULL OR params->>'server' = ?::text)
+                 AND (?::timestamptz IS NULL OR created_at::timestamptz < ?::timestamptz)
+               RETURNING *""",
+            (
+                reason, AGENT_DECIDER, at.isoformat(), _HELD, tenant_id, server, server,
+                asked_before, asked_before,
+            ),
+        ) as cur:
+            rows = await cur.fetchall()
+        await db.commit()
+        return [self._row_to_approval(r) for r in rows]
+
     async def expire_lift_requests(
         self, db: Any, tenant_id: str, approval_ids: Sequence[str], reason: str, at: datetime,
     ) -> list[ApprovalRequest]:

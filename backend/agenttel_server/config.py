@@ -326,6 +326,8 @@ class Settings(BaseSettings):
     mcp_allowed_private_destinations: str = ""
     mcp_external_timeout_seconds: float = 15.0  # Timeout for external MCP calls
     mcp_external_rate_limit: int = 100  # Max external MCP calls per minute per tenant
+    # A call to an external tool waiting for a person's approval expires after this long (hours), its arguments gone
+    mcp_external_approval_hours: float = 24.0
 
     # Plugins that must load at startup (comma-separated names, env
     # AGENTTEL_REQUIRED_PLUGINS). A deployment lists the plugins it relies on so a

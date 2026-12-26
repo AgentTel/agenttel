@@ -59,6 +59,7 @@ from agenttel_server.mcp.models import (
     ExternalMcpServerResponse,
 )
 from agenttel_server.models.capabilities import EXTERNAL_AGENT_PREFIX
+from agenttel_server.platform.approval import close_external_calls
 from agenttel_server.platform.channel_secrets import MASK, ChannelConfigError, shown_host
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.destinations import check_mcp_server_url, names_internal_mcp_server
@@ -183,6 +184,7 @@ async def remove_external_server(name: str) -> dict[str, Any]:
     if _own_server(name).operator_configured:
         raise HTTPException(status_code=409, detail=f"Server '{name}' is set by this install's operator")
     await external_agent_connector.disconnect(name, get_tenant_id())
+    await close_external_calls(server=name)  # nothing waiting on a person can run against a server that's gone
     return {
         "data": {"name": name, "status": "removed"},
         "error": None,

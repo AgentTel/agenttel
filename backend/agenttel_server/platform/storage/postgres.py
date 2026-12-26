@@ -1180,6 +1180,13 @@ class PostgresStorage(StorageBackend):
     async def expire_freeze_requests(self, services: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
         return await self._approvals.expire_freeze_requests(self.db, get_tenant_id(), services, reason, at)
 
+    async def expire_external_calls(
+        self, reason: str, at: datetime, *, server: str | None = None, asked_before: datetime | None = None,
+    ) -> list[ApprovalRequest]:
+        return await self._approvals.expire_external_calls(
+            self.db, get_tenant_id(), reason, at, server=server, asked_before=asked_before,
+        )
+
     async def expire_lift_requests(self, approval_ids: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
         return await self._approvals.expire_lift_requests(self.db, get_tenant_id(), approval_ids, reason, at)
 
