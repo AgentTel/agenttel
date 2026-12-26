@@ -111,6 +111,19 @@ describe('Connect your app snippets', () => {
     expect(snippet).not.toContain('0.0.0.0:4318')
   })
 
+  it("give a Collector's docker-compose.yml lines word for word", () => {
+    expect(snippetText(composeParts('agenttel-otlp-14318'))).toBe(
+      `# docker-compose.yml of your Collector's project
+services:
+  otel-collector:  # your Collector's service name
+    networks: [default, agenttel]  # keep any others it's on
+networks:
+  agenttel:
+    external: true
+    name: agenttel-otlp-14318`,
+    )
+  })
+
   it("put a Collector on the server's network and leave it on its own", () => {
     const snippet = snippetText(composeParts('agenttel-otlp-14318'))
     expect(snippet).toContain("networks: [default, agenttel]  # keep any others it's on")
