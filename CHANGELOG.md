@@ -28,6 +28,29 @@ All notable changes to AgentTel are listed here. The format follows
 - **Alert rules keep when a silence ends, a for-duration and a clear threshold.** `alert_rules` gains
   `silenced_until`, `for_minutes` (default 0) and `clear_threshold` (revision 027). A rule saved before
   fires at once and clears at its threshold, as it did, and one already silenced has a silence with no end.
+- **AgentTel traces its own agents.** With `SELF_TELEMETRY_OTLP_ENDPOINT` set to an OTLP/HTTP traces URL,
+  each agent cycle is one `invoke_workflow {agent}` span, following the OpenTelemetry GenAI conventions. Under
+  it are a span for each step (observe, reason, decide, act, learn), a `chat {model}` span for each LLM call,
+  with its token counts, and an `execute_tool {tool}` span for each tool call. A failure sets `error.type`. No
+  prompt, reply or error message goes into a span. Unset, nothing is made and it costs nothing. The spans go to
+  their own exporter, never into a tenant's telemetry.
+- **Every row an agent cycle writes carries that cycle's id.** Its audit entries, approval requests and LLM
+  usage rows all carry it, so they can be joined, and the trace has it as `agenttel.cycle.id`. A request a
+  person approves later keeps the asking cycle's id on its decision and on the run it makes.
+  `GET /api/audit?cycle=` lists one cycle's entries. Alembic revision 025 adds the column.
+- **Each cycle ends with one of five outcomes.** They are `ok`, `llm_fallback` (the rules answered where the
+  LLM didn't), `budget_exhausted`, `refused` or `error`, counted in `agenttel_agent_cycles_total`. New
+  Prometheus metrics, per agent:
+  - `agenttel_agent_cycle_seconds`
+  - `agenttel_agent_llm_fallbacks_total`, by reason: `error`, `invalid_reply` or `budget`
+  - `agenttel_agent_approvals_pending`
+  - `agenttel_agent_tenants_silent`
+- **A person is told when an agent goes quiet.** An agent running for a tenant that has had no cycle work
+  for `AGENT_DEADMAN_INTERVALS` of its cycle intervals (3 by default; 0 turns it off) is reported once, in the
+  app and on every channel that's on. The app says when it works again. This catches a cycle that never ends,
+  or a scheduler that never reaches the agent, which a failing cycle's pause can't see. An agent its breaker
+  paused isn't reported twice. `examples/prometheus/` has Prometheus rules that alert from outside, on
+  `agenttel_agent_last_success_timestamp_seconds`, when the whole server is down.
 - **Cards say who wrote their words.** SLO proposals and approval requests keep `worded_by`: `rules` when the
   agent's own code wrote the text (also when an LLM call failed), `model` when the LLM worded what the rules
   decided. Their cards show "written by its rules" or "written by the LLM". An SLO proposal the model worded no
