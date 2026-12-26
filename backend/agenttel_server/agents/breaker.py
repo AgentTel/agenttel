@@ -17,8 +17,9 @@ What it holds lives in the process that runs cycles: a restart starts it closed.
 process also writes each paused tenant's state there (``agenttel:agent-breaker:<agent>:<tenant>``,
 expiring after the rest of the pause it's in, two of the agent's cycle intervals and the longest a cycle waits
 on an LLM call, with its retries, their waits and a fallback, ``cycle_allowance``: the scheduler runs every agent
-and tenant in turn, so a slow tick can come late; every tick that finds it paused writes it again, with the cycle
-interval the tenant has then),
+and tenant in turn, so a slow tick can come late; a tick that finds it paused writes it again, with the cycle
+interval the tenant has then, once it's past half its life; each Redis call gives up after
+``REDIS_TIMEOUT_SECONDS``, so a hung Redis doesn't hold the scheduler),
 and the API reads it (``refresh_shared``), so the agent page reads error under split roles too, where the API
 process runs no agent. A cycle that works clears it, also one an earlier process left: the first in this process
 for that tenant deletes it whatever this process saw. Redis failing is warned about once a minute per agent,
@@ -32,6 +33,7 @@ tick. No tenant labels.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Sequence
@@ -45,18 +47,21 @@ logger = logging.getLogger(__name__)
 
 def _longest_call() -> timedelta:
     """The longest a cycle can wait on one LLM call (platform/llm/resilience.py): every attempt timing out, the
-    longest wait between each, then the fallback provider's one call, which has the same time limit."""
+    longest wait between each (its jitter can add half again), then the fallback provider's one call, which has the
+    same time limit."""
     from agenttel_server.config import settings
 
     attempts = max(1, settings.llm_retry_max_attempts)
     return timedelta(seconds=(
         attempts * settings.llm_timeout_seconds
-        + (attempts - 1) * settings.llm_retry_max_delay
+        + (attempts - 1) * 1.5 * settings.llm_retry_max_delay
         + settings.llm_timeout_seconds
     ))
 
 # Agents whose last-success number has been set from a cycle that worked, in this process
 _last_success_set: set[str] = set()
+# The longest a Redis call may take: one that hangs is a failed one, so the scheduler's tick doesn't wait on it
+REDIS_TIMEOUT_SECONDS = 0.5
 # How often a Redis that fails is warned about, per agent
 REDIS_WARNING_EVERY = timedelta(minutes=1)
 
@@ -139,6 +144,8 @@ class CycleBreaker:
         self._shared_tripped: dict[str, bool] = {}
         # Tenants whose shared key this process knows is gone: deleted by it, and not written since
         self._shared_clear: set[str] = set()
+        # When this process last wrote each paused tenant's key, and for how long (refresh_paused)
+        self._shared_written: dict[str, tuple[datetime, timedelta]] = {}
         # When a Redis that failed was last warned about, and whether its trace has been logged once
         self._redis_warned_at: datetime | None = None
         self._redis_traced = False
@@ -191,18 +198,34 @@ class CycleBreaker:
         health = self._by_tenant.get(tenant_id)
         try:
             if health is not None and health.tripped and health.paused_until is not None:
-                ttl = max(health.paused_until - self.clock(), timedelta()) + 2 * health.cycle + self.cycle_allowance
+                now = self.clock()
+                ttl = max(health.paused_until - now, timedelta()) + 2 * health.cycle + self.cycle_allowance
                 self._shared_clear.discard(tenant_id)
-                await redis_client.set(
+                self._shared_written.pop(tenant_id, None)  # until this write is known to have landed
+                await asyncio.wait_for(redis_client.set(
                     self._shared_key(tenant_id),
                     json.dumps({"paused_until": health.paused_until.isoformat(), "failures": health.consecutive_failures}),
                     ex=max(1, int(ttl.total_seconds())),
-                )
+                ), REDIS_TIMEOUT_SECONDS)
+                self._shared_written[tenant_id] = (now, ttl)
             elif tenant_id not in self._shared_clear:
-                await redis_client.delete(self._shared_key(tenant_id))
+                self._shared_written.pop(tenant_id, None)
+                await asyncio.wait_for(redis_client.delete(self._shared_key(tenant_id)), REDIS_TIMEOUT_SECONDS)
                 self._shared_clear.add(tenant_id)
-        except Exception as exc:
+        except Exception as exc:  # a timeout too: tried again on the next tick
             self._redis_failed("share", tenant_id, exc)
+
+    async def refresh_paused(self, tenant_id: str) -> None:
+        """A tick that finds the tenant paused: its key written again (share), with the cycle interval it has now,
+        only when this process hasn't written it or it's past half its life. Every other paused tick asks nothing of
+        Redis."""
+        from agenttel_server.platform.redis_client import redis_client
+
+        if not redis_client.configured:
+            return
+        written = self._shared_written.get(tenant_id)
+        if written is None or self.clock() - written[0] >= written[1] / 2:
+            await self.share(tenant_id)
 
     def _redis_failed(self, what: str, tenant_id: str, exc: Exception) -> None:
         """A Redis read or write failed: warned about once a minute for this agent, each time with the error's type
@@ -226,7 +249,8 @@ class CycleBreaker:
         if not redis_client.configured:
             return
         try:
-            self._shared_tripped[tenant_id] = await redis_client.get(self._shared_key(tenant_id)) is not None
+            found = await asyncio.wait_for(redis_client.get(self._shared_key(tenant_id)), REDIS_TIMEOUT_SECONDS)
+            self._shared_tripped[tenant_id] = found is not None
         except Exception as exc:
             self._redis_failed("read", tenant_id, exc)
 

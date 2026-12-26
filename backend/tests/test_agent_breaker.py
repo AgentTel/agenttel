@@ -372,12 +372,14 @@ class _FakeRedis:
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
         self.ttl: dict[str, int | None] = {}
+        self.writes = 0
 
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
 
     async def set(self, key: str, value: str, ex: int | None = None) -> bool:
         self.data[key], self.ttl[key] = value, ex
+        self.writes += 1
         return True
 
     async def delete(self, key: str) -> bool:
@@ -485,17 +487,18 @@ async def test_the_shared_key_lasts_the_pause_its_in(told, monkeypatch):
 
 
 def test_the_shared_key_allows_for_the_longest_call_by_default(monkeypatch):
-    """Every attempt timing out, the longest wait between each, and the fallback's one call."""
+    """Every attempt timing out, the longest wait between each with its jitter (1.5 times), and the fallback's call."""
     from agenttel_server.config import settings
 
     monkeypatch.setattr(settings, "llm_retry_max_attempts", 3)
     monkeypatch.setattr(settings, "llm_timeout_seconds", 120.0)
     monkeypatch.setattr(settings, "llm_retry_max_delay", 10.0)
-    assert CycleBreaker("a").cycle_allowance == timedelta(seconds=3 * 120 + 2 * 10 + 120)
+    assert CycleBreaker("a").cycle_allowance == timedelta(seconds=3 * 120 + 2 * 1.5 * 10 + 120)
 
 
-async def test_each_paused_tick_writes_the_key_again_with_the_cycle_the_tenant_has_now(told, monkeypatch):
-    """A tenant that lengthens its cycle interval while paused: the key still lasts until its next cycle can run."""
+async def test_a_paused_tick_writes_the_key_again_past_half_its_life_with_the_cycle_it_has_now(told, monkeypatch):
+    """A tenant that lengthens its cycle interval while paused: the key still lasts until its next cycle can run.
+    Ticks before half the key's life ask nothing of Redis."""
     redis = _FakeRedis()
     monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", redis)
     clock = FakeClock()
@@ -503,12 +506,43 @@ async def test_each_paused_tick_writes_the_key_again_with_the_cycle_the_tenant_h
     key = f"agenttel:agent-breaker:{agent.id}:{get_tenant_id()}"
 
     await agent.run_cycle()  # paused 1 minute
-    assert redis.ttl[key] == _key_ttl(timedelta(minutes=1))
+    clock.advance(timedelta(minutes=1))
+    await agent.run_cycle()  # its one cycle fails: paused 5 minutes, the key for 5 + 1 + 2
+    assert redis.ttl[key] == _key_ttl(timedelta(minutes=5))
+    writes = redis.writes
+
     agent.config = agent.config.model_copy(update={"loop_interval_seconds": 600})
-    clock.advance(timedelta(seconds=30))
-    await agent.run_cycle()  # paused: runs nothing, writes the key again
-    assert agent.observed == 1
-    assert redis.ttl[key] == _key_ttl(timedelta(seconds=30), cycle=timedelta(seconds=600))
+    clock.advance(timedelta(minutes=1))
+    await agent.run_cycle()  # paused, before half the key's life: nothing written
+    assert redis.writes == writes
+    clock.advance(timedelta(minutes=3))
+    await agent.run_cycle()  # half its life gone: written again, with the cycle the tenant has now
+    assert agent.observed == 2
+    assert redis.writes == writes + 1
+    assert redis.ttl[key] == _key_ttl(timedelta(minutes=1), cycle=timedelta(seconds=600))
+
+
+async def test_a_redis_that_hangs_doesnt_hold_the_tick(told, monkeypatch, caplog):
+    """Each Redis call gives up after REDIS_TIMEOUT_SECONDS: the tick goes on, a warning says what failed, and the
+    next paused tick tries the write again."""
+    import asyncio
+    import time
+
+    class _Hung(_FakeRedis):
+        async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+            await asyncio.sleep(60)
+            return True
+
+    monkeypatch.setattr("agenttel_server.platform.redis_client.redis_client", _Hung())
+    monkeypatch.setattr(breaker_module, "REDIS_TIMEOUT_SECONDS", 0.05)
+    clock = FakeClock()
+    agent = _agent(clock, threshold=1)
+
+    started = time.perf_counter()
+    await agent.run_cycle()  # paused: its write hangs and is given up
+    await agent.run_cycle()  # paused tick: nothing was written, so it tries again, and gives up again
+    assert time.perf_counter() - started < 1
+    assert any("TimeoutError" in r.getMessage() for r in caplog.records)
 
 
 async def test_a_key_an_earlier_process_left_goes_with_the_first_cycle_that_works(told, monkeypatch):
