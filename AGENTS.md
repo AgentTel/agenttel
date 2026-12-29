@@ -130,6 +130,7 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **Tests:** every change comes with tests for what it changes. Tests marked `eval` call a real LLM and cost money,
   so `pytest` leaves them out by default: don't run them unless asked. Their offline replays
   (`tests/evals/*replay*`) run with the normal suite.
+  Every plugin, built-in or installed, runs the conformance suite in `tests/telemetry_store/conformance/`.
 
 ## Check a change
 
