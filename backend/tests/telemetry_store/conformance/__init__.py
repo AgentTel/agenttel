@@ -5,6 +5,11 @@
     trial.py ────▶ a plugin's agents run on it as the scheduler runs them ──▶ what they sent and what they show
 
     test_every_plugin.py    which plugins the suite runs on
+    test_what_it_says.py    a quiet route pages nobody; a call out never "stopped"; no data is never 0;
+                            an alert reaches the bell and each channel once
 
-The fake plugin keeps every rule, and there is a copy of it for each rule, which breaks that one.
+A rule is one ``check_...`` function. Each runs on every plugin and passes; and each runs on a copy of the fake
+plugin that breaks that rule and no other, and fails there. (One that sends an alert again also fails after a
+restart, where copies count too.) What a plugin shows is read by the shapes the API
+gives out (trial.figures, trial.budgets): a figure under another name isn't seen, so a plugin that has one tests it itself.
 """
