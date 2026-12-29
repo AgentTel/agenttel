@@ -10,6 +10,7 @@
     test_rate_limits.py     an action past its cap never runs
     test_routes.py          its routes answer, and show a tenant nothing of another's
     test_restart.py         an alert a channel missed reaches it after a restart
+    test_slo_maths.py       its budget maths read an SLO's objective, never its target
 
 A rule is one ``check_...`` function. Each runs on every plugin and passes; and each runs on a copy of the fake
 plugin that breaks that rule and no other, and fails there. (One that sends an alert again also fails after a

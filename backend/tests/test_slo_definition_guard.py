@@ -7,6 +7,7 @@ one. So the maths after ``definition.sli_counts`` reads ``slo.objective``, and a
 SLO it has nowhere: a new kind then has one place to go.
 
     ast of each file ──▶ a kind branch, a .target where an objective belongs ──▶ fails, naming the line
+    every plugin's package, installed ones too ──▶ a .target where an objective belongs, the same
 """
 
 from __future__ import annotations
@@ -14,12 +15,14 @@ from __future__ import annotations
 import ast
 import importlib
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 from agenttel_server.platform.slo.windows import alert_windows
+from tests.telemetry_store.conformance.plugins import installed
 
 PACKAGE = Path(__file__).resolve().parents[1] / "agenttel_server"
 
@@ -37,6 +40,8 @@ MATHS = frozenset({
     "bad_ratio", "burn_rate", "budget_remaining", "burn_rows", "burn_alerts", "may_fire_early", "budget_minutes_remaining",
     "slice_status", "WindowWalk", "allowed_bad", "can_fire", "budget_left_at", "ratio_met",
 })
+# Reads a target as what it is, by the SLO's kind, and gives the share of requests that met it: that may go in.
+TO_A_SHARE = frozenset({"observed_share"})
 
 
 def _is_target(node: ast.AST) -> bool:
@@ -47,15 +52,27 @@ def target_reads(tree: ast.AST) -> list[int]:
     return [node.lineno for node in ast.walk(tree) if _is_target(node)]
 
 
+def _given(argument: ast.AST) -> Iterator[ast.AST]:
+    """What an argument is made of, but for what goes into a share of good requests."""
+    if isinstance(argument, ast.Call) and _called(argument) in TO_A_SHARE:
+        return
+    yield argument
+    for child in ast.iter_child_nodes(argument):
+        yield from _given(child)
+
+
+def _called(node: ast.Call) -> str:
+    return node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+
+
 def target_in_maths(tree: ast.AST) -> list[int]:
     """A .target given to the maths, or taken away from 1: the inline form of a burn rate."""
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            if name in MATHS:
+            if _called(node) in MATHS:
                 arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
-                found.extend(sub.lineno for argument in arguments for sub in ast.walk(argument) if _is_target(sub))
+                found.extend(sub.lineno for argument in arguments for sub in _given(argument) if _is_target(sub))
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub) and _is_target(node.right):
             found.append(node.lineno)
     return found
@@ -95,12 +112,25 @@ def test_no_target_goes_into_the_maths(path):
     assert target_in_maths(_tree(path)) == [], f"{path} does maths on a target: use slo.objective"
 
 
+@pytest.mark.parametrize("name", installed())
+def test_no_target_goes_into_a_plugins_maths(name):
+    module = importlib.import_module(installed()[name])
+    package = Path(module.__file__).parent
+    sources = sorted(package.rglob("*.py")) if module.__package__ else [Path(module.__file__)]
+    assert sources
+    found = [f"{path.relative_to(package)}:{line}" for path in sources for line in target_in_maths(ast.parse(path.read_text()))]
+    assert found == [], f"the {name} plugin does maths on a target: use slo.objective"
+
+
 @pytest.mark.parametrize(("source", "check", "lines"), [
     ("x = slo.target", target_reads, [1]),
     ("x = slo.objective", target_reads, []),
     ("burn_rate(counts, slo.target)", target_in_maths, [1]),
     ("burn_rate(counts, objective=slo.target)", target_in_maths, [1]),
     ("burn_rate(counts, slo.objective)", target_in_maths, []),
+    ("burn_rate(counts, float(slo.target))", target_in_maths, [1]),
+    ("budget_left_at(slo.objective, observed_share(kind, slo.target, window))", target_in_maths, []),
+    ("budget_left_at(slo.target, observed_share(kind, slo.target, window))", target_in_maths, [1]),
     ("x = 1.0 - slo.target", target_in_maths, [1]),
     ("x = 1 - slo.target", target_in_maths, [1]),
     ("x = slo.target - 1", target_in_maths, []),
