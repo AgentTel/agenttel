@@ -1,0 +1,341 @@
+"""A plugin made for these tests: a small agent that keeps every rule here, and a copy of it for each rule, which
+breaks that rule and no other (__init__.py names the one overlap).
+
+    RouteWatcher   observe  the burn alerts firing on the tenant's SLOs, routes whose requests stopped,
+                            and each SLO's budget and its last hour in 5-minute pieces
+                   decide   tell a person of each SLO that burns, for as long as someone hasn't been told
+                   act      through the action gate
+                   shows    insights, findings, and its log at GET /api/fake-plugin/log
+
+The copy whose maths read an SLO's target is in fake_plugin_on_target.py, as a check that reads source files
+would find it in the good one's.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter
+
+from agenttel_server.agents.base import BaseAgent
+from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.agents.registry import agent_registry
+from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentAction, AgentLogEntry
+from agenttel_server.models.slo import SloBudget, SloDefinition
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSet
+from agenttel_server.platform.actions import gate_action
+from agenttel_server.platform.audit import audit_logger
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.gate_scope import gate_only
+from agenttel_server.platform.notifications import (
+    IN_APP,
+    Alert,
+    goes_to_channels,
+    notification_service,
+)
+from agenttel_server.platform.policy import register_action_policy
+from agenttel_server.platform.slo.definition import sli_counts
+from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.reads import slo_key
+from agenttel_server.platform.slo.windows import bad_ratio, burn_rate
+from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.plugins import PluginContext
+
+AGENT_API_VERSION = 1
+
+AGENT_ID = "fake-agent"
+ROUTE = "/api/fake-plugin/log"
+BURNING = "tell_a_person_it_burns"
+PIECE = timedelta(minutes=5)
+HOUR = timedelta(hours=1)
+QUIET = timedelta(minutes=10)
+
+Seen = dict[str, object]
+
+
+class BurnAlert:
+    """One SLO's alert, and who has it, kept in the agent's memory (``platform.notifications.OwedAlert``)."""
+
+    def __init__(self, memory: AgentMemory, params: Mapping[str, object]) -> None:
+        self._memory = memory
+        self.key = f"told_{params['slo_id']}"
+        self._alert = Alert(
+            subject=f"{params['operation']} on {params['service']} is failing", body="Its budget is burning.",
+            severity="critical", link=f"/slos/{params['slo_id']}",
+        )
+
+    def _told(self) -> dict[str, bool]:
+        return dict(self._memory.get(self.key) or {})  # type: ignore[call-overload]
+
+    def owed(self, to: str) -> Alert | None:
+        return None if self._told().get(to) else self._alert
+
+    async def still_wanted(self, to: str) -> bool:
+        return True
+
+    async def taken(self, to: str) -> bool:
+        await self._memory.set(self.key, {**self._told(), to: True})
+        return True
+
+    async def not_sent(self, to: str) -> None:
+        await self._memory.set(self.key, {**self._told(), to: False})
+
+
+class RouteWatcher(BaseAgent):
+    audits_own_actions = True
+
+    def __init__(self, runtime: object = None) -> None:
+        super().__init__(AGENT_ID, "Route watcher", "Says which routes fail and which stopped", runtime)  # type: ignore[arg-type]
+        self.memory = AgentMemory(self.id)
+
+    async def observe(self) -> dict[str, object]:
+        slos = await storage.list_slos()
+        if not slos:
+            return {}
+        now = datetime.now(timezone.utc)
+        return {
+            "burning": await self.burning(slos, now), "stopped": await self.stopped(now),
+            "last_hour": [piece for slo in slos for piece in await self.last_hour(slo, now)], "budgets": await self.budgets(slos, now),
+        }
+
+    async def burning(self, slos: list[SloDefinition], now: datetime) -> list[Seen]:
+        """The SLOs with a critical or high burn alert firing: the table's, with its floor of bad requests."""
+        measured = await measure_slos(get_tenant_id(), slos, now)
+        return [
+            self.about(slo) for slo in slos
+            if slo.id in measured and any(goes_to_channels(alert["severity"]) for alert in measured[slo.id].alerts)
+        ]
+
+    def about(self, slo: SloDefinition) -> Seen:
+        return {"slo_id": slo.id, "service": slo.service_name, "operation": slo.operation_name}
+
+    async def stopped(self, now: datetime) -> list[Seen]:
+        """The routes that had requests in the last hour and none in the last 10 minutes."""
+        found: list[Seen] = []
+        for service in await storage.list_services():
+            for operation in await storage.get_operations(service.name):
+                key = OperationKey(service.name, operation.name)
+                earlier = await self.requests(key, now - HOUR, now - QUIET, now)
+                lately = await self.requests(key, now - QUIET, now, now)
+                if earlier and lately == 0:
+                    found.append({
+                        "service": key.service_name, "operation": key.operation_name,
+                        "summary": f"{key.operation_name} on {key.service_name} stopped getting requests",
+                    })
+        return found
+
+    async def requests(self, key: OperationKey, start: datetime, end: datetime, now: datetime) -> float | None:
+        """What the key served, or None for one that serves nothing: its spans are calls out."""
+        bucket = (await telemetry_store.sli_window(get_tenant_id(), [key], start, end, now=now))[key]
+        return bucket.total if bucket.sli_set == SliSet.SERVED else None
+
+    async def budgets(self, slos: list[SloDefinition], now: datetime) -> list[Seen]:
+        measured = await measure_slos(get_tenant_id(), slos, now)
+        return [{**self.about(slo), "budget_remaining": self.left(measured[slo.id].budget)} for slo in slos if slo.id in measured]
+
+    def left(self, budget: SloBudget) -> float | None:
+        return budget.budget_remaining if budget.has_data else None
+
+    async def last_hour(self, slo: SloDefinition, now: datetime) -> list[Seen]:
+        key = slo_key(slo)
+        series = await telemetry_store.sli_series(get_tenant_id(), [key], now - HOUR, now, PIECE, now=now)
+        return [
+            {**self.about(slo), "start": bucket.start.isoformat(), "end": (bucket.start + PIECE).isoformat(), **self.figures(slo, bucket)}
+            for bucket in series[key].buckets
+        ]
+
+    def figures(self, slo: SloDefinition, bucket: SliBucket) -> Seen:
+        counts = sli_counts(slo, bucket)
+        bad = bad_ratio(counts)
+        return {"sli": None if bad is None else 1 - bad, "burn_rate": burn_rate(counts, slo.objective)}
+
+    async def reason(self, observations: dict[str, object]) -> dict[str, object]:
+        await self.memory.set("shown", {name: observations[name] for name in ("stopped", "last_hour", "budgets")})
+        return observations
+
+    def alert(self, params: Mapping[str, object]) -> BurnAlert:
+        return BurnAlert(self.memory, params)
+
+    async def decide(self, analysis: dict[str, object]) -> list[AgentAction]:
+        burning: list[Seen] = analysis["burning"]  # type: ignore[assignment]
+        still = {self.alert(params).key for params in burning}
+        for key in self.memory.keys_with_prefix("told_"):
+            if key not in still:
+                await self.memory.set(key, None)  # it's over: the next one is a new alert
+        people = [IN_APP, *(channel.id for channel in await notification_service.channels_on())]
+        return [
+            AgentAction(
+                id=uuid.uuid4().hex, agent_id=self.id, action_type=BURNING, params=params, tenant_id=get_tenant_id(),
+                description=f"Tell a person {params['operation']} on {params['service']} is failing",
+            )
+            for params in burning if any(self.alert(params).owed(to) for to in people)
+        ]
+
+    async def act(self, action: AgentAction) -> AgentAction:
+        return await gate_action(self, action)
+
+    async def execute(self, action: AgentAction) -> AgentAction:
+        await self.tell(action)
+        action.status, action.result = "executed", "Told"
+        action.executed_at = datetime.now(timezone.utc)
+        await audit_logger.log_action(
+            agent_id=self.id, action_type=action.action_type, description=action.description,
+            input_data=action.params, status=action.status,
+        )
+        return action
+
+    @gate_only
+    async def tell(self, action: AgentAction) -> None:
+        await self.send(self.alert(action.params))
+
+    async def send(self, alert: BurnAlert) -> None:
+        await notification_service.send_alert(alert, recipient="ops-team", event_type="slo_alert")
+
+    def shown(self) -> dict[str, list[Seen]]:
+        return dict(self.memory.get("shown") or {"stopped": [], "last_hour": [], "budgets": []})  # type: ignore[call-overload]
+
+    async def insights(self) -> dict | None:
+        await self.memory.ensure_loaded()
+        return self.shown()
+
+    async def service_findings(self, service: str | None) -> list[dict] | None:  # type: ignore[override]
+        await self.memory.ensure_loaded()
+        return [
+            {"agent": self.id, "type": "stopped", "severity": "info", "service": one["service"], "summary": one["summary"], "data": one}
+            for one in self.shown()["stopped"] if service in (None, one["service"])
+        ]
+
+
+def _its_log(agent: BaseAgent) -> list[AgentLogEntry]:
+    return agent.get_logs()
+
+
+def _plugin(agent: type[RouteWatcher], log: Callable[[BaseAgent], list[AgentLogEntry]] = _its_log) -> Callable[[PluginContext], None]:
+    def register(ctx: PluginContext) -> None:
+        router = APIRouter()
+
+        @router.get(ROUTE)
+        async def get_log() -> dict:
+            running = agent_registry.get(AGENT_ID)
+            return {"data": [entry.model_dump() for entry in log(running)] if running else [], "error": None}
+
+        register_action_policy(safe=[BURNING])
+        ctx.add_agent(lambda runtime: agent(runtime))
+        ctx.add_router(router)
+
+    return register
+
+
+register = _plugin(RouteWatcher)
+
+
+# --- the same agent, one rule broken in each -----------------------------------------------------------------
+
+
+class PagesOnAQuietRoute(RouteWatcher):
+    async def burning(self, slos: list[SloDefinition], now: datetime) -> list[Seen]:
+        """Any 5 minutes that burn fast, on however few bad requests."""
+        found = []
+        for slo in slos:
+            key = slo_key(slo)
+            bucket = (await telemetry_store.sli_window(get_tenant_id(), [key], now - PIECE, now, now=now))[key]
+            if (burn_rate(sli_counts(slo, bucket), slo.objective) or 0) >= 14.4:
+                found.append(self.about(slo))
+        return found
+
+
+class SaysACallOutStopped(RouteWatcher):
+    async def requests(self, key: OperationKey, start: datetime, end: datetime, now: datetime) -> float | None:
+        """Every span under the key, whether it's a request or not."""
+        return (await telemetry_store.sli_window(get_tenant_id(), [key], start, end, all_spans=True, now=now))[key].total
+
+
+class ShowsNoDataAsZero(RouteWatcher):
+    def figures(self, slo: SloDefinition, bucket: SliBucket) -> Seen:
+        return {name: value or 0.0 for name, value in super().figures(slo, bucket).items()}  # type: ignore[misc]
+
+
+class ShowsNoDataAsAFullBudget(RouteWatcher):
+    def left(self, budget: SloBudget) -> float | None:
+        return budget.budget_remaining
+
+
+class SendsItTwice(RouteWatcher):
+    async def send(self, alert: BurnAlert) -> None:
+        await super().send(alert)
+        await self.memory.set(alert.key, None)  # forgets who has it
+        await super().send(alert)
+
+
+class AlertsEveryCycle(RouteWatcher):
+    """Each cycle's alert has words of its own, and forgets the last one's."""
+
+    def __init__(self, runtime: object = None) -> None:
+        super().__init__(runtime)
+        self.cycles = 0
+
+    async def observe(self) -> dict[str, object]:
+        self.cycles += 1
+        return await super().observe()
+
+    def alert(self, params: Mapping[str, object]) -> BurnAlert:
+        alert = super().alert({**params, "operation": f"{params['operation']} (seen {self.cycles} times)"})
+        alert.key = f"{alert.key}_{self.cycles}"
+        return alert
+
+
+class RunsOutsideTheGate(RouteWatcher):
+    async def act(self, action: AgentAction) -> AgentAction:
+        await self.send(self.alert(action.params))
+        action.status, action.result = "executed", "Told"
+        return action
+
+
+class AlertOwedInProcess(BurnAlert):
+    """Who has it is saved, and who missed it isn't."""
+
+    def __init__(self, memory: AgentMemory, params: Mapping[str, object], missed: set[tuple[str, str]]) -> None:
+        super().__init__(memory, params)
+        self._missed = missed
+
+    def owed(self, to: str) -> Alert | None:
+        return self._alert if (self.key, to) in self._missed else super().owed(to)
+
+    async def taken(self, to: str) -> bool:
+        self._missed.discard((self.key, to))
+        return await super().taken(to)
+
+    async def not_sent(self, to: str) -> None:
+        self._missed.add((self.key, to))
+
+
+class ForgetsWhoIsOwed(RouteWatcher):
+    def __init__(self, runtime: object = None) -> None:
+        super().__init__(runtime)
+        self.missed: set[tuple[str, str]] = set()
+
+    def alert(self, params: Mapping[str, object]) -> BurnAlert:
+        return AlertOwedInProcess(self.memory, params, self.missed)
+
+
+def _every_tenants_log(agent: BaseAgent) -> list[AgentLogEntry]:
+    return [entry for entries in agent._log_buffer_by_tenant.values() for entry in entries]
+
+
+def _no_log(agent: BaseAgent) -> list[AgentLogEntry]:
+    raise RuntimeError("the log can't be read")
+
+
+register_pages_on_a_quiet_route = _plugin(PagesOnAQuietRoute)
+register_says_a_call_out_stopped = _plugin(SaysACallOutStopped)
+register_shows_no_data_as_zero = _plugin(ShowsNoDataAsZero)
+register_shows_no_data_as_a_full_budget = _plugin(ShowsNoDataAsAFullBudget)
+register_sends_it_twice = _plugin(SendsItTwice)
+register_alerts_every_cycle = _plugin(AlertsEveryCycle)
+register_runs_outside_the_gate = _plugin(RunsOutsideTheGate)
+register_forgets_who_is_owed = _plugin(ForgetsWhoIsOwed)
+register_shows_another_tenants_log = _plugin(RouteWatcher, _every_tenants_log)
+register_has_a_route_that_fails = _plugin(RouteWatcher, _no_log)
