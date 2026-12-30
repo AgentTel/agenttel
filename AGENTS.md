@@ -56,6 +56,7 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **Schema:** a Postgres change is an Alembic revision in `backend/alembic/versions/` plus the same change to
   `_PG_SCHEMA` in `platform/storage/postgres.py` (startup applies it), with `platform/storage/schema.py`
   kept matching. A ClickHouse change is a new numbered file in `platform/telemetry_store/clickhouse/migrations/`.
+  A branch numbers its Alembic revision when it merges, after main's latest, so there is one head.
 - **Actions:** every action an agent decides goes through one gate: `act()` calls `gate_action`
   (`platform/actions.py`), which checks the policy (`platform/policy.py`), waits for a person where it says so
   (`platform/approval.py`), runs the action and writes its one audit row (`platform/audit.py`); a tool call goes
@@ -68,6 +69,19 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   refuses it on entry outside the gate (`tests/test_action_gate_runtime.py` sweeps for one that isn't); a check run
   before policy (`before_policy=`, `before_ask=`) runs with the gate closed and returns what to write, never
   writing it. `tests/test_action_gate_guard.py` warns earlier, failing an `act()` that doesn't use the gate.
+- **Policy outcomes:** only `AUTO_APPROVE` (`platform/policy.py`) runs an action at once. Record-only, deny and
+  rate-limited never run it, and require-approval runs it only once a person approves. Every action type an agent
+  can produce goes through `tests/test_record_only_sweep.py`, which fails on a new one until it's added there.
+- **Alerts:** an agent tells a person through `send_alert` (`platform/notifications.py`) with an `OwedAlert`: the
+  bell first, then, for critical and high, every channel the tenant has on, each with its own record that outlives
+  a restart. It never picks channel types or calls `send()` itself, and its tests send through the real
+  `send_alert` with a channel on, as `tests/test_alerts_reach_every_channel.py` does.
+- **One outage, one alert:** the SLO agent alerts once per service per run, naming every SLO burning there
+  (`burn_alert_notice` in `agents/slo/handlers.py`). An agent that reacts to a burn the SLO agent has alerted on
+  links to that alert and sends no second one.
+- **Events are hints:** an agent that reacts to another agent's event (`agents/coordinator.py`) also re-reads, each
+  cycle, the state the event announced, as the Error Budget agent reads the SLOs from storage in `observe()`, so a
+  missed event is caught up, never lost.
 - **Breaker:** an agent whose cycles fail `AGENT_BREAKER_FAILURES` times in a row for a tenant pauses for that
   tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
   (`agents/breaker.py`). Don't restart an agent to clear it.
@@ -81,12 +95,20 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   into tables. A new store method gets a test in `tests/telemetry_store/test_contract.py`, run on all three stores.
   Only SERVER, CONSUMER and unknown-kind spans decide that a key has entry spans. A service page's numbers
   (headline, charts, drill-downs) count by that rule, as its SLOs do; only a read that wants every span of
-  a key passes `all_spans=True` (`platform/telemetry_store/series.py`).
+  a key passes `all_spans=True` (`platform/telemetry_store/series.py`). A key has requests only if its SLI read
+  says so (`is_deciding_span` in `models/service.py`): a read with `all_spans=True` never decides that something
+  gets requests or has stopped getting them.
 - **SLO maths** (budgets, burn rates, multiwindow alerts, charts) lives in `platform/slo/`, shared by both
   agents and the SLO API; burn and baseline history never live in agent memory. A window with no requests
   is "No data" (`has_data` False on its budget): never treat it as a full budget or alert on it. What counts
   as bad is decided once, in `definition.sli_counts`; after that the maths reads `slo.objective`, never
   `slo.target`, which is in milliseconds for a latency SLO (`tests/test_slo_definition_guard.py`).
+- **Enough data:** a burn alert fires only on enough bad requests (`MIN_LONG_BAD`, `MIN_SHORT_BAD` in
+  `platform/slo/windows.py`) and a target is proposed only on enough data (the `PROPOSAL_MIN_*` values in
+  `platform/benchmarks.py`). Nothing new an agent decides from telemetry (an alert, a freeze, a target) rests on
+  fewer requests than these shared minimums; a new minimum is named in `platform/` beside them, not in an agent.
+  A figure over less than its window says its span (`MEASURED_OVER` in `platform/slo/windows.py`); a missing
+  figure is None, never 0.
 - **Frontend** (`frontend/src/`): TypeScript strict mode, React Router, TanStack Query for server data, Tailwind
   for styles. No UI framework: shared pieces are in `ui/`, some on headless Radix primitives; charts use ECharts.
   Live updates come over `/ws/events` (`hooks/useWebSocket.ts`), which refreshes TanStack Query caches.
