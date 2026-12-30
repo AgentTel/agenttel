@@ -10,6 +10,11 @@
 # volume. Tests run on an internal Docker network with no way out, sharing one network namespace so
 # that the services are on localhost, as in CI: the tests refuse any other host. Only installing
 # packages has network access, and those stay in the agenttel-ci-* volumes between runs.
+#
+# Each job installs into its own venv volume, which every run empties first. To run one job twice at
+# once, give each run its own CI_LOCAL_TAG: it is added to the venv and container names
+# (agenttel-ci-venv-core-$CI_LOCAL_TAG), so neither run empties the other's venv. Untagged runs keep the
+# plain names.
 set -euo pipefail
 
 ref="${1:-HEAD}"
@@ -19,9 +24,16 @@ postgres_image="postgres:16.13-alpine"
 redis_image="redis:7-alpine"
 clickhouse_image="clickhouse/clickhouse-server:26.8.32.14"
 
+tag="${CI_LOCAL_TAG:-}"
+if [[ -n "$tag" && ! "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+  echo "CI_LOCAL_TAG must be letters, digits, '_', '.' or '-', starting with a letter or digit" >&2
+  exit 2
+fi
+venv_core="agenttel-ci-venv-core${tag:+-$tag}"
+
 repo="$(git rev-parse --show-toplevel)"
 sha="$(git -C "$repo" rev-parse --short "$ref")"
-run="agenttel-ci-$$"
+run="agenttel-ci-${tag:+$tag-}$$"
 export_dir="$(mktemp -d)"
 out_dir="${CI_LOCAL_OUT:-$export_dir/out}"
 mkdir -p "$out_dir"
@@ -103,13 +115,13 @@ fi
 
 if [[ "$jobs" == "core" ]]; then
   echo "== Backend (core) on $python_image at $sha"
-  in_python bridge agenttel-ci-venv-core "$fresh_venv
+  in_python bridge "$venv_core" "$fresh_venv
     /venv/bin/pip install -q --require-hashes -r requirements.txt -r requirements-dev.txt" >"$out_dir/install-core.txt" 2>&1
   start_services "$postgres_image"
-  gate core-no-plugins agenttel-ci-venv-core "/venv/bin/python -c \"from importlib.metadata import entry_points as e; assert not e(group='agenttel.plugins')\""
-  gate core-ruff agenttel-ci-venv-core '/venv/bin/ruff check agenttel_server/ tests/'
-  gate core-imports agenttel-ci-venv-core '/venv/bin/lint-imports'
-  gate core-tests agenttel-ci-venv-core "$pytest_cmd tests/"
+  gate core-no-plugins "$venv_core" "/venv/bin/python -c \"from importlib.metadata import entry_points as e; assert not e(group='agenttel.plugins')\""
+  gate core-ruff "$venv_core" '/venv/bin/ruff check agenttel_server/ tests/'
+  gate core-imports "$venv_core" '/venv/bin/lint-imports'
+  gate core-tests "$venv_core" "$pytest_cmd tests/"
   stop_services
 fi
 
