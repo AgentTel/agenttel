@@ -46,7 +46,7 @@ def test_the_revision_follows_023_and_leaves_one_head():
 
     text = _revision().read_text()
     assert 'revision: str = "024"' in text and 'down_revision: str | None = "023"' in text
-    assert ScriptDirectory(str(VERSIONS.parent)).get_heads() == ["024"]
+    assert len(ScriptDirectory(str(VERSIONS.parent)).get_heads()) == 1
 
 
 async def test_the_revision_adds_the_columns_and_takes_them_away(_pg_storage):

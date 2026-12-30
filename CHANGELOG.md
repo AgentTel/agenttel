@@ -13,6 +13,12 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **A link can open Create SLO filled in.** `/slos?create=1&service=<s>&operation=<o>` opens Create SLO
+  with that service and operation, for someone who may write. A value the lists don't offer is dropped.
+  Closing it takes `create` and `operation` out of the address.
+- **Alert rules keep when a silence ends, a for-duration and a clear threshold.** `alert_rules` gains
+  `silenced_until`, `for_minutes` (default 0) and `clear_threshold` (revision 027). A rule saved before
+  fires at once and clears at its threshold, as it did, and one already silenced has a silence with no end.
 - **Cards say who wrote their words.** SLO proposals and approval requests keep `worded_by`: `rules` when the
   agent's own code wrote the text (also when an LLM call failed), `model` when the LLM worded what the rules
   decided. Their cards show "written by its rules" or "written by the LLM". An SLO proposal the model worded no

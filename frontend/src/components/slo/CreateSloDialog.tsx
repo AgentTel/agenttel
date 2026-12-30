@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api } from '@/api/client'
@@ -24,6 +24,7 @@ import {
 import { sloKind, type SloKind } from './sloText'
 
 const DEFAULT_TARGET: Record<SloKind, string> = { availability: '99.9', latency: '500' }
+const CHECKED = { service: false, operation: false }
 
 const FIELD =
   'h-control w-full rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-text ' +
@@ -32,14 +33,31 @@ const FIELD =
 /**
  * Create an SLO by hand. Most arrive as the SLO agent's proposals in Decisions; this
  * is for the one you already know you want. One unit per type, checked as you type.
+ * `initial` fills in Service and Operation as it opens, for a link to it; each is dropped
+ * if its list, once loaded, doesn't offer it. `returnFocus` is where focus goes back on
+ * close, for an opening that nothing on the page had focus for, as a link's has.
  */
-export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function CreateSloDialog({
+  open,
+  onClose,
+  initial,
+  returnFocus,
+}: {
+  open: boolean
+  onClose: () => void
+  initial?: { service?: string; operation?: string }
+  returnFocus?: RefObject<HTMLElement>
+}) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const services = useServices()
   const ids = useId()
+  const initialService = initial?.service ?? ''
+  const initialOperation = initial?.operation ?? ''
   const [service, setService] = useState('')
   const [operation, setOperation] = useState('')
+  // Which initial values wait for their list to load, to show whether it offers them
+  const [unchecked, setUnchecked] = useState(CHECKED)
   const [kind, setKind] = useState<SloKind>('availability')
   const [raw, setRaw] = useState(DEFAULT_TARGET.availability)
   // Null until someone types: the rules' default, once they've loaded
@@ -70,15 +88,41 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
         : 'No operations that serve requests seen for this service yet.'
 
   useEffect(() => {
-    if (!open) return
-    setService('')
-    setOperation('')
+    // Closed, nothing waits: a check left over from the last time it was open would undo the next opening's values
+    if (!open) {
+      setUnchecked(CHECKED)
+      return
+    }
+    setService(initialService)
+    setOperation(initialOperation)
+    setUnchecked({ service: !!initialService, operation: !!initialOperation })
     setKind('availability')
     setRaw(DEFAULT_TARGET.availability)
     setTypedObjective(null)
     setWindowDays(30)
     setLeaving(false)
-  }, [open])
+  }, [open, initialService, initialOperation])
+
+  // An initial value its list doesn't offer, once that list has loaded (or failed to), isn't kept: the field shows
+  // nothing chosen, and nothing it doesn't show is saved. Until then it waits, to apply once the list is in.
+  const servicesSettled = services.data != null || !!services.isError
+  const detailSettled = detail.data != null || !!detail.isError
+  useEffect(() => {
+    if (!open) return
+    if (unchecked.service) {
+      if (!servicesSettled) return
+      const listed = (services.data ?? []).some(s => s.name === service)
+      if (!listed) {
+        setService('')
+        setOperation('')
+      }
+      setUnchecked({ service: false, operation: listed && unchecked.operation })
+    } else if (unchecked.operation) {
+      if (service && !detailSettled) return
+      if (!service || !operations.includes(operation)) setOperation('')
+      setUnchecked(CHECKED)
+    }
+  }, [open, unchecked, servicesSettled, services.data, service, detailSettled, operations, operation])
 
   const latency = kind === 'latency'
   const defaultObjective = rules ? String(Number((rules.latency_objective.default * 100).toFixed(3))) : ''
@@ -89,7 +133,8 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
   // The default hasn't loaded yet: nothing wrong has been typed
   const objectiveError = latency && (typedObjective != null || rules) ? parsedObjective.error : ''
   const valid = value != null && (!latency || objective != null)
-  const canSave = !!service && !!operation && valid && !saving
+  // An initial value still waiting for its list isn't on screen yet, so it can't be saved until it is
+  const canSave = !!service && !!operation && valid && !saving && !unchecked.service && !unchecked.operation
   const preview = useSloPreview(
     open && service && operation && valid
       ? {
@@ -135,6 +180,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
       onClose={onClose}
       title="Create SLO"
       description="The SLO agent proposes SLOs from traffic in Decisions; create one here when you already know the target."
+      returnFocus={returnFocus}
       restoreFocus={!leaving}
     >
       <div className="space-y-3 text-[13px]">

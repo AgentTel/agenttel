@@ -8,6 +8,11 @@ from datetime import datetime, timezone
 logger = logging.getLogger(__name__)
 
 
+def _float_or_none(value: object) -> float | None:
+    """A clear threshold as stored: a float, or None for clearing at the threshold itself."""
+    return None if value is None else float(value)
+
+
 class AlertRuleRepository:
     """Persistent storage for alert rules."""
 
@@ -18,8 +23,9 @@ class AlertRuleRepository:
             """INSERT INTO alert_rules
                  (id, tenant_id, service_name, operation_name, metric_name,
                   condition, threshold, window_minutes, severity, enabled,
-                  silenced_at, silence_reason, created_by, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  silenced_at, silence_reason, created_by, created_at, updated_at,
+                  silenced_until, for_minutes, clear_threshold)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  threshold = excluded.threshold,
                  condition = excluded.condition,
@@ -28,7 +34,10 @@ class AlertRuleRepository:
                  enabled = excluded.enabled,
                  silenced_at = excluded.silenced_at,
                  silence_reason = excluded.silence_reason,
-                 updated_at = excluded.updated_at""",
+                 updated_at = excluded.updated_at,
+                 silenced_until = excluded.silenced_until,
+                 for_minutes = excluded.for_minutes,
+                 clear_threshold = excluded.clear_threshold""",
             (
                 rule["id"],
                 tenant_id,
@@ -45,6 +54,9 @@ class AlertRuleRepository:
                 rule.get("created_by", "agent"),
                 rule.get("created_at", now),
                 now,
+                rule.get("silenced_until"),
+                int(rule.get("for_minutes") or 0),
+                _float_or_none(rule.get("clear_threshold")),
             ),
         )
         await db.commit()
@@ -114,13 +126,20 @@ class AlertRuleRepository:
         self, db, tenant_id: str, rule_id: str, updates: dict,
     ) -> bool:
         """Partial update of an alert rule. Returns True if updated."""
-        allowed = {"threshold", "condition", "window_minutes", "severity", "enabled", "silenced_at", "silence_reason"}
+        allowed = {
+            "threshold", "condition", "window_minutes", "severity", "enabled", "silenced_at", "silence_reason",
+            "silenced_until", "for_minutes", "clear_threshold",
+        }
         sets = []
         params: list[object] = []
         for key, val in updates.items():
             if key in allowed:
                 if key == "enabled":
                     val = 1 if val else 0
+                elif key == "for_minutes":
+                    val = int(val or 0)
+                elif key == "clear_threshold":
+                    val = _float_or_none(val)
                 sets.append(f"{key} = ?")
                 params.append(val)
         if not sets:

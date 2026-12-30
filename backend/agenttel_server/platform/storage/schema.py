@@ -362,3 +362,41 @@ Index(
     health_scores.c.service_name,
     health_scores.c.computed_at,
 )
+
+# ------------------------------------------------------------------
+# alert_rules
+# ------------------------------------------------------------------
+alert_rules = Table(
+    "alert_rules",
+    target_metadata,
+    Column("id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False, server_default="default"),
+    Column("service_name", Text, nullable=False),
+    Column("operation_name", Text, nullable=False),
+    Column("metric_name", Text, nullable=False),
+    Column("condition", Text, nullable=False, server_default="gt"),
+    Column("threshold", Float, nullable=False),
+    Column("window_minutes", Integer, nullable=False, server_default="5"),
+    Column("severity", Text, nullable=False, server_default="medium"),
+    Column("enabled", Integer, nullable=False, server_default="1"),
+    Column("silenced_at", Text, nullable=True),
+    Column("silence_reason", Text, nullable=True),
+    Column("created_by", Text, nullable=False, server_default="agent"),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    Column("silenced_until", Text, nullable=True),
+    Column("for_minutes", Integer, nullable=False, server_default="0"),
+    Column("clear_threshold", Float, nullable=True),
+)
+
+Index("idx_alert_rules_tenant", alert_rules.c.tenant_id)
+Index("idx_alert_rules_service", alert_rules.c.tenant_id, alert_rules.c.service_name)
+Index("idx_alert_rules_enabled", alert_rules.c.tenant_id, alert_rules.c.enabled)
+Index(
+    "uq_alert_rules_metric",
+    alert_rules.c.tenant_id,
+    alert_rules.c.service_name,
+    alert_rules.c.operation_name,
+    alert_rules.c.metric_name,
+    unique=True,
+)

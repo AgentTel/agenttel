@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import type { SloInfo, SloProposalInfo } from '@/api/client'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { api, type OperationInfo, type SloInfo, type SloProposalInfo } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
 
 // The SLO list: one DataTable, the API's status words, worst first, keyboard-driven,
@@ -39,9 +39,22 @@ vi.mock('@/hooks/useSlos', () => ({
   useSlos: () => slosResult,
   useSloProposals: () => ({ data: proposals }),
 }))
+const op = (name: string, is_entry: boolean): OperationInfo => ({
+  name,
+  service_name: 'checkout',
+  latency_p50_ms: 10,
+  latency_p99_ms: 50,
+  error_rate: 0,
+  throughput_rpm: 60,
+  is_entry,
+})
+
 vi.mock('@/hooks/useServices', () => ({
   useServices: () => ({ data: [{ name: 'checkout', tier: 'critical', first_seen: null, last_seen: null }] }),
-  useService: () => ({ data: undefined, isLoading: false }),
+  useService: (name: string) =>
+    name === 'checkout'
+      ? { data: { name, operations: [op('POST /checkout', true), op('POST /v1/charges', false)] }, isLoading: false, isSuccess: true }
+      : { data: undefined, isLoading: false },
 }))
 
 import { Slos } from '../Slos'
@@ -51,14 +64,25 @@ function Where() {
   return <span data-testid="where">{pathname + search}</span>
 }
 
-function renderList({ url = '/slos', role = 'operator' }: { url?: string; role?: string } = {}) {
+/** Goes back a step in the history, as the browser's Back does. */
+function Back() {
+  const navigate = useNavigate()
+  return <button onClick={() => navigate(-1)}>Back</button>
+}
+
+function renderList({
+  url = '/slos',
+  role = 'operator',
+  readOnlyDemo = false,
+  before = [],
+}: { url?: string; role?: string; readOnlyDemo?: boolean; before?: string[] } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <WriteAccessProvider readOnlyDemo={false} role={role}>
-        <MemoryRouter initialEntries={[url]}>
+      <WriteAccessProvider readOnlyDemo={readOnlyDemo} role={role}>
+        <MemoryRouter initialEntries={[...before, url]} initialIndex={before.length}>
           <Routes>
-            <Route path="*" element={<><Slos /><Where /></>} />
+            <Route path="*" element={<><Slos /><Where /><Back /></>} />
           </Routes>
         </MemoryRouter>
       </WriteAccessProvider>
@@ -71,6 +95,10 @@ const bodyRows = () => within(screen.getByRole('table', { name: 'SLOs' })).getAl
 beforeEach(() => {
   slosResult = { data: SLOS, isLoading: false, isError: false, refetch: vi.fn() }
   proposals = []
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('SLO list', () => {
@@ -237,5 +265,126 @@ describe('SLO list', () => {
     await userEvent.type(field, '99.95')
     // 21.6 min
     expect(dialog).toHaveTextContent('99.95% allows about 22 min of full outage in 30 days.')
+  })
+})
+
+// A link can open Create SLO with a service and operation filled in: /slos?create=1&service=<s>&operation=<o>
+describe('SLO list, opened from a link to Create SLO', () => {
+  const LINK = '/slos?create=1&service=checkout&operation=POST+%2Fcheckout'
+  const where = () => screen.getByTestId('where')
+  const dialog = () => screen.getByRole('dialog', { name: 'Create SLO' })
+
+  it("opens Create SLO filled in, over the list filtered to the link's service", () => {
+    renderList({ url: LINK })
+
+    expect(within(dialog()).getByLabelText('Service')).toHaveValue('checkout')
+    expect(within(dialog()).getByLabelText('Operation')).toHaveValue('POST /checkout')
+    expect(within(dialog()).getByRole('button', { name: 'Create SLO' })).toBeEnabled()
+    expect(within(screen.getByRole('table', { name: 'SLOs', hidden: true })).getAllByRole('row', { hidden: true })).toHaveLength(3) // the header and checkout's two
+  })
+
+  it.each([
+    ['a viewer', { role: 'viewer' }],
+    ['the read-only demo', { readOnlyDemo: true }],
+  ])('opens nothing for %s, and says nothing', (_who, access) => {
+    renderList({ url: LINK, ...access })
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByText(/isn't available/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(bodyRows()).toHaveLength(2)
+  })
+
+  it.each(['/slos', '/slos?service=checkout', '/slos?create=0&service=checkout', '/slos?create=true&service=checkout', '/slos?create=&service=checkout'])(
+    "doesn't open it at %s",
+    url => {
+      renderList({ url })
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    },
+  )
+
+  /** Chooses checkout's POST /checkout by hand in the dialog, and finds it ready to save */
+  async function chooseByHand() {
+    await userEvent.selectOptions(within(dialog()).getByLabelText('Service'), 'checkout')
+    expect(within(dialog()).getByLabelText('Operation')).toHaveValue('')
+    await userEvent.selectOptions(within(dialog()).getByLabelText('Operation'), 'POST /checkout')
+    expect(within(dialog()).getByRole('button', { name: 'Create SLO' })).toBeEnabled()
+  }
+
+  it("drops an operation that isn't where requests come in", async () => {
+    // An SLO already on it, so a dialog that kept the operation out of sight would name it
+    slosResult = { ...slosResult, data: [...SLOS, row({ id: 'charges', operation_name: 'POST /v1/charges' })] }
+    renderList({ url: '/slos?create=1&service=checkout&operation=POST+%2Fv1%2Fcharges' })
+
+    expect(within(dialog()).getByLabelText('Service')).toHaveValue('checkout')
+    expect(within(dialog()).getByLabelText('Operation')).toHaveValue('')
+    expect(within(dialog()).getByLabelText('Operation')).toHaveDisplayValue('Choose an operation')
+    expect(dialog()).not.toHaveTextContent('already has')
+    expect(within(dialog()).getByRole('button', { name: 'Create SLO' })).toBeDisabled()
+    await chooseByHand()
+  })
+
+  it('drops an operation the link gives without a service', async () => {
+    renderList({ url: '/slos?create=1&operation=POST+%2Fcheckout' })
+
+    expect(within(dialog()).getByLabelText('Service')).toHaveValue('')
+    expect(within(dialog()).getByLabelText('Operation')).toHaveValue('')
+    expect(within(dialog()).getByLabelText('Operation')).toHaveDisplayValue('Choose a service first')
+    expect(within(dialog()).getByRole('button', { name: 'Create SLO' })).toBeDisabled()
+    await chooseByHand()
+  })
+
+  it.each([
+    ['Escape', () => userEvent.keyboard('{Escape}')],
+    ['Cancel', () => userEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))],
+  ])('closed with %s, takes create and operation out of the URL in its place, keeping service', async (_how, close) => {
+    renderList({ url: `${LINK}&sort=budget&order=asc`, before: ['/elsewhere'] })
+    await close()
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(where()).toHaveTextContent(/^\/slos\?service=checkout&sort=budget&order=asc$/)
+    expect(bodyRows()).toHaveLength(2)
+    // Nothing had focus as the link opened it, so focus goes back to the page's Create SLO
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create SLO' })).toHaveFocus())
+    // Replaced, not added to: Back leaves the page rather than opening it again
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(where()).toHaveTextContent(/^\/elsewhere$/)
+  })
+
+  // A service no SLO is on yet isn't one the list can filter by: kept, it would hide every row behind a filter the
+  // Service field can't show or clear
+  it('closed, takes out a service no SLO is on, and the list shows every SLO', async () => {
+    renderList({ url: '/slos?create=1&service=newsvc&operation=GET%20/x' })
+    await userEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(where()).toHaveTextContent(/^\/slos$/)
+    expect(bodyRows()).toHaveLength(SLOS.length)
+    expect(screen.getByRole('combobox', { name: 'Service' })).toHaveValue('')
+  })
+
+  it('goes to the new SLO when it saves, and Back from there gives the list without it', async () => {
+    vi.spyOn(api, 'createSlo').mockResolvedValue({ id: 'slo-new' } as SloInfo)
+    renderList({ url: LINK })
+    await userEvent.click(within(dialog()).getByRole('button', { name: 'Create SLO' }))
+
+    await waitFor(() => expect(where()).toHaveTextContent(/^\/slos\/slo-new$/))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(where()).toHaveTextContent(/^\/slos\?service=checkout$/)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('opens empty from Create SLO after the link opened it and it closed', async () => {
+    renderList({ url: LINK })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create SLO' }))
+    expect(within(dialog()).getByLabelText('Service')).toHaveValue('')
+    expect(within(dialog()).getByLabelText('Operation')).toHaveValue('')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(where()).toHaveTextContent(/^\/slos\?service=checkout$/)
   })
 })
