@@ -4,8 +4,8 @@
 
     filters ─▶ AuditQuery ─▶ storage (tenant-scoped, keyset by (timestamp, id) either way)
     slo ─────▶ the entries whose input names that SLO (slo_id, or an slo_id in slos), or names none, and
-               for a service-wide SLO its operations' burn-rate alerts (unless operation_alerts=false):
-               what an SLO chart's drill-down lists, so it reads no row it would leave out
+               for a service-wide SLO its operations' burn-rate alerts and their clears (unless
+               operation_alerts=false): what an SLO chart's drill-down lists, so it reads no row it would leave out
     entries ─▶ audit_view: labels from platform/audit_labels.py, names from the agents' metadata
     an answer a run kept for whoever asked (output_data.details.answer: an approved external tool call's)
              ─▶ shown to the person who asked (input_data.asked_by) and to operators and admins; a viewer

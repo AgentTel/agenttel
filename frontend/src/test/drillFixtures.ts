@@ -259,6 +259,18 @@ export const OUTAGE_ACTIVITY: AuditEntryInfo[] = [
   auditRow('a-correction', at(12, 14, 52), correctionRow('payment-gateway outage')),
 ]
 
+/** A clear of checkout's burn-rate alerts at `when`: the severities it ends for this SLO. */
+export function clearRow(id: string, when: number, severities: string[], overrides: Partial<AuditEntryInfo> = {}): AuditEntryInfo {
+  const entry = { slo_id: paymentsSlo.id, service: 'checkout', reason: 'stopped_firing', severities: severities.map(severity => ({ severity, fired_at: iso(when) })) }
+  return auditRow(id, when, {
+    action_type: 'burn_rate_alert_cleared',
+    action_label: 'Cleared a burn-rate alert',
+    description: 'POST /payments availability has stopped burning.',
+    input_data: { ...entry, slos: [entry] },
+    ...overrides,
+  })
+}
+
 /** A person's correction row of this SLO's, as POST /api/slos/{id}/correction-windows writes it. */
 export function correctionRow(reason: string, overrides: Partial<AuditEntryInfo> = {}): Partial<AuditEntryInfo> {
   return {
@@ -300,6 +312,8 @@ export interface DrillAnswers {
   hasMore?: boolean
   activity?: AuditEntryInfo[] | StubHandler
   alerts?: AuditEntryInfo[] | StubHandler
+  /** The SLO's cleared burn-rate alerts before the selection. */
+  clears?: AuditEntryInfo[] | StubHandler
   deploys?: Deployment[] | StubHandler
   corrections?: CorrectionWindowInfo[] | StubHandler
 }
@@ -313,8 +327,8 @@ const HELD_SLOS = [paymentsSlo, searchSlo, checkoutSlo]
 /**
  * Whether GET /api/audit's slo keeps a row, as the API does (repositories/audit.py): its input names that SLO, in
  * slo_id or an slo_id in slos when each is a string, or names none; and for a service-wide SLO, unless
- * operation_alerts is false, a burn-rate alert naming an SLO held on one of its service's operations, but a
- * person's decision on one.
+ * operation_alerts is false, a burn-rate alert, or a clear of one, naming an SLO held on one of its service's
+ * operations, but a person's decision on one.
  */
 function keptForSlo(entry: AuditEntryInfo, slo: string, operationAlerts: boolean): boolean {
   const input = entry.input_data ?? {}
@@ -322,7 +336,7 @@ function keptForSlo(entry: AuditEntryInfo, slo: string, operationAlerts: boolean
   const ids = [input.slo_id, ...listed].filter((id): id is string => typeof id === 'string')
   if (ids.length === 0 || ids.includes(slo)) return true
   const whole = HELD_SLOS.find(s => s.id === slo && !s.operation_name)
-  if (!operationAlerts || whole == null || entry.action_type !== 'burn_rate_alert' || isDecision(entry)) return false
+  if (!operationAlerts || whole == null || !['burn_rate_alert', 'burn_rate_alert_cleared'].includes(entry.action_type) || isDecision(entry)) return false
   return HELD_SLOS.some(s => ids.includes(s.id) && s.service_name === whole.service_name && Boolean(s.operation_name))
 }
 
@@ -350,7 +364,7 @@ const newestFirst = (rows: AuditEntryInfo[]) =>
  */
 export function serveDrill(api: ApiStub, bySelection: Record<number, DrillAnswers>) {
   const find = (from: string | null) => bySelection[Date.parse(from ?? '')] ?? {}
-  // The audit's and the deploys' from is an hour before the selection's; the alert read's to is its start
+  // The audit's and the deploys' from is an hour before the selection's; the alert and clear reads' to is its start
   const findBefore = (from: string | null) => bySelection[Date.parse(from ?? '') + HOUR] ?? {}
   api.use({
     'GET /api/slos/:id/breakdown': req => answer(find(req.query.get('from')).breakdown, breakdown(), req),
@@ -362,12 +376,14 @@ export function serveDrill(api: ApiStub, bySelection: Record<number, DrillAnswer
     },
     'GET /api/slos/:id/correction-windows': req => answer(findBefore(req.query.get('from')).corrections, [], req),
     'GET /api/deployments': req => answer(findBefore(req.query.get('from')).deploys, [], req),
-    // The audit reads answer as the API pages the selection's log, the alert read's newest first as it asks with no
+    // The audit reads answer as the API pages the selection's log, the alert and clear reads' newest first as they ask with no
     // order; a test's own handler answers as it says
     'GET /api/audit': req => {
-      if (req.query.get('action') === 'burn_rate_alert') {
-        const alerts = find(req.query.get('to')).alerts
-        return typeof alerts === 'function' ? alerts(req) : auditPages(newestFirst(alerts ?? []))(req)
+      const action = req.query.get('action')
+      if (action === 'burn_rate_alert' || action === 'burn_rate_alert_cleared') {
+        const { alerts, clears } = find(req.query.get('to'))
+        const rows = action === 'burn_rate_alert' ? alerts : clears
+        return typeof rows === 'function' ? rows(req) : auditPages(newestFirst(rows ?? []))(req)
       }
       const activity = find(req.query.get('from')).activity
       return typeof activity === 'function' ? activity(req) : auditPages(activity ?? [])(req)

@@ -80,6 +80,11 @@ SLO_ACTIONS: dict[str, dict] = {
         "budget_remaining": 0.0, "severity": "page", "warming_up": False,
         "alert_window": {"long_window_hours": 1, "short_window_minutes": 5},
     },
+    "burn_rate_alert_cleared": {
+        "slo_id": "slo-1", "slo_name": "Pay availability", **_CHECKOUT, "slo_type": "availability",
+        "budget_remaining": 0.4, "reason": "stopped_firing",
+        "severities": [{"severity": "critical", "fired_at": "2030-01-01T00:00:00+00:00"}],
+    },
     "recommend_target_adjustment": {
         "slo_id": "slo-1", **_CHECKOUT, "slo_type": "availability", "old_target": 0.99,
         "new_target": 0.995, "direction": "tighten", "metric": "error_rate", "change_pct": -40.0,
@@ -162,6 +167,9 @@ CHANGES_WHAT_IT_SEES: dict[str, set[str]] = {
 SEES_THE_SAME: dict[str, set[str]] = {
     "slo-agent": {
         "burn_rate_alert", "recommend_target_adjustment", "slo_risk_warning", "skip_slo_proposal",  # cadence stamps
+        # Its real run empties open_burn_alerts; under record-only the burn_cleared_ stamp holding the fired_at
+        # keeps it to one row
+        "burn_rate_alert_cleared",
         "incident_budget_impact",  # decided again every run an incident burns the budget
     },
     "error-budget-agent": {
@@ -392,7 +400,7 @@ NON_ACT_CALLS = {
     ("error_budget/agent.py", "_move_memory_freezes_to_table", "storage.start_deploy_freeze"),
     # The agent's own status: the budgets it measured, sent to nobody.
     ("error_budget/agent.py", "_current_budgets", "storage.save_slo_budget"),
-    ("slo/agent.py", "observe", "storage.save_slo_budget"),
+    ("slo/agent.py", "_observe", "storage.save_slo_budget"),
     ("slo/agent.py", "_mark_unmeasured", "storage.mark_slo_budgets_stale"),
 }
 OUTBOUND = {

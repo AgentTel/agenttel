@@ -23,7 +23,7 @@ from ulid import ULID
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.slo.agent import SloAgent
-from agenttel_server.agents.slo.handlers import burn_alert_line
+from agenttel_server.agents.slo.handlers import burn_alert_line, burn_cleared_line
 from agenttel_server.auth.models import Role
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
@@ -764,6 +764,52 @@ async def test_a_service_wide_slo_lists_its_operations_burn_rate_alerts(client: 
     assert await storage.count_audit_entries(query=AuditQuery(slo_id=whole, operation_alerts=False)) == 0
 
 
+async def _clear(*entries: dict[str, object], status: str = "executed", at: datetime | None = None, **row: object) -> AuditEntry:
+    """The row of a clear of burn-rate alerts as the SLO agent writes it: the first SLO's fields, every SLO in slos."""
+    slos = [
+        {**{key: e[key] for key in ("slo_id", "slo_name", "service", "operation", "slo_type", "budget_remaining")},
+         "reason": "stopped_firing", "severities": [{"severity": "critical", "fired_at": "2030-01-01T00:00:00+00:00"}]}
+        for e in entries
+    ]
+    entry = audit_logger.entry(
+        "slo-agent", "burn_rate_alert_cleared", burn_cleared_line(slos), {**slos[0], "slos": slos},
+        row.pop("output_data", None), status, **row,  # type: ignore[arg-type]
+    )
+    entry = entry.model_copy(update={"timestamp": at}) if at is not None else entry
+    await storage.save_audit_entry(entry)
+    return entry
+
+
+async def test_a_service_wide_slo_lists_its_operations_cleared_alerts_as_it_lists_the_alerts(client: AsyncClient):
+    """An operation's alert and the clear that ended it both come in on the service-wide SLO, in every form the
+    alert does; a person's decision on a clear doesn't, nor another service's. operation_alerts=false leaves the
+    alert and the clear out."""
+    whole = await _slo(None)
+    pay = await _slo("POST /pay")
+    cart = await _slo("GET /cart")
+    query = await _slo("GET /q", service="search")
+    paying, base = _burning(pay, "POST /pay"), datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    listed = [
+        await _alert(paying, at=base),
+        await _clear(paying, at=base + timedelta(minutes=1)),
+        await _clear(_burning(str(ULID()), "GET /gone"), _burning(cart, "GET /cart"), at=base + timedelta(minutes=2)),
+        await _clear(paying, at=base + timedelta(minutes=3), status=RECORDED_ONLY_STATUS),
+        await _clear(paying, at=base + timedelta(minutes=4), status="pending_approval"),
+    ]
+    await _clear(_burning(query, "GET /q", service="search"), at=base + timedelta(minutes=5))
+    await _clear(
+        paying, at=base + timedelta(minutes=6), status="rejected", output_data={"approval_id": str(ULID())}, person="kim",
+    )
+    own = await _clear(_burning(whole, ""), at=base + timedelta(minutes=7))
+
+    body = (await client.get(f"/api/audit?slo={whole}&order=oldest")).json()
+    assert [e["id"] for e in body["data"]] == [*(e.id for e in listed), own.id]
+    assert [e["action_label"] for e in body["data"]][:2] == ["Raised a burn-rate alert", "Cleared a burn-rate alert"]
+    assert body["meta"]["total"] == 6
+    assert await _ids(client, f"slo={whole}&operation_alerts=false") == [own.id]
+    assert await storage.count_audit_entries(query=AuditQuery(slo_id=whole, operation_alerts=False)) == 1
+
+
 async def test_a_persons_decision_on_an_operations_alert_stays_on_the_operations_chart(client: AsyncClient):
     """An approval or a rejection of an operation SLO's alert reads its label alone, which names no SLO, so it
     doesn't come in on the service-wide SLO: an approval stored as the agent's, from before, neither. The ask
@@ -1228,6 +1274,7 @@ PLAIN_FORM_OF_LABEL = {
     "Created an SLO": "create an SLO",
     "Changed an SLO target": "change an SLO target",
     "Raised a burn-rate alert": "raise a burn-rate alert",
+    "Cleared a burn-rate alert": "clear a burn-rate alert",
     "Warned that an SLO is at risk": "warn that an SLO is at risk",
     "Recommended a new SLO target": "recommend a new SLO target",
     "Wrote the SLO report": "write the SLO report",

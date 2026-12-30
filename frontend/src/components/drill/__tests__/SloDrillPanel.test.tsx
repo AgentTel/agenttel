@@ -32,6 +32,7 @@ import {
   breakdown,
   chartSeries,
   checkoutSlo,
+  clearRow,
   correctionRow,
   heldTraces,
   iso,
@@ -3440,6 +3441,25 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('L: an alert that cleared before the bucket isn’t listed above the one raised when the burn came back', async () => {
+    const from = at(12, 15)
+    const critical = { slo_id: paymentsSlo.id, severity: 'critical', alert_window: { long_window_hours: 1, short_window_minutes: 5 } }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        alerts: [auditRow('alert-1438', at(12, 14, 38), { input_data: critical })],
+        clears: [clearRow('clear-1450', at(12, 14, 50), ['critical'])],
+        activity: [auditRow('alert-1505', at(12, 15, 5), { input_data: critical })],
+      },
+    })
+    open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)
+    expect(timedRows('What the agents did')).toEqual([
+      '15:05 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.',
+    ])
+    expect(screen.queryByText(/isn't raised again/)).not.toBeInTheDocument()
+  })
+
   it('L: an alert with a 72-hour window says so in days, as a length does', async () => {
     const from = at(12, 15)
     serveDrill(api, {
@@ -3792,16 +3812,17 @@ describe('agents and changes, at their edges', () => {
     serveDrill(api, { [from]: { activity: OUTAGE_ACTIVITY }, [from - Q]: {} })
     const { move, reopen } = open({ from, to: from + Q })
     await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)
+    // The audit log's three reads (the list, the alerts before and the clears), the deploys and the corrections
     const around = () =>
       ['GET /api/audit', 'GET /api/deployments', 'GET /api/slos/:id/correction-windows'].map(r => api.callsTo(r).length).join(' ')
-    expect(around()).toBe('2 1 1')
+    expect(around()).toBe('3 1 1')
     move({ from: from - Q, to: from })
-    await waitFor(() => expect(around()).toBe('4 2 2'))
+    await waitFor(() => expect(around()).toBe('6 2 2'))
     move({ from, to: from + Q })
     await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)
-    expect(around()).toBe('4 2 2')
+    expect(around()).toBe('6 2 2')
     reopen({ from, to: from + Q })
-    await waitFor(() => expect(around()).toBe('6 3 3'))
+    await waitFor(() => expect(around()).toBe('9 3 3'))
   })
 
   it('waits for the page’s own deploys while they load, rather than read them again', async () => {
@@ -4278,7 +4299,7 @@ describe('the one reading of the chart again', () => {
     expect(refetchChart).toHaveBeenCalledTimes(1)
     expect(cells()[0]).toBe('Errors · 404 · of 1,814 requests')
     // What happened around the bucket doesn't count from the chart: it isn't read again with it
-    expect(api.callsTo('GET /api/audit')).toHaveLength(2)
+    expect(api.callsTo('GET /api/audit')).toHaveLength(3)
     expect(api.callsTo('GET /api/deployments')).toHaveLength(1)
     expect(api.callsTo('GET /api/slos/:id/correction-windows')).toHaveLength(1)
   })

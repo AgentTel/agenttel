@@ -335,6 +335,22 @@ describe('what the agents did', () => {
     ]);
   });
 
+  it('counts cleared burn alerts beside the ones raised, and only raised ones answer "Raised no burn alerts"', () => {
+    const cleared = { action_label: 'Cleared a burn-rate alert', action_types: ['burn_rate_alert_cleared'], subjects: [{ service: 'search', operation: 'GET /q' }], subjects_total: 1 };
+    expect(lines(report(), audit([group({}), group({ ...cleared, count: 2 })])).filter(l => l.startsWith('SLO agent:'))).toEqual([
+      'SLO agent: Raised 3 burn alerts (search · GET /q and checkout · POST /payments)',
+      'SLO agent: Cleared 2 burn alerts (search · GET /q)',
+      'SLO agent: Proposed 7 SLOs · you accepted 4; 3 are waiting',
+    ]);
+    expect(lines(report(), audit([group({ ...cleared, count: 1 })])).filter(l => l.startsWith('SLO agent:'))).toEqual([
+      'SLO agent: Cleared 1 burn alert (search · GET /q)',
+      'SLO agent: Proposed 7 SLOs · you accepted 4; 3 are waiting',
+      'SLO agent: Raised no burn alerts',
+    ]);
+    const recorded = group({ ...cleared, action_label: 'Would have cleared a burn-rate alert', count: 0, outcomes: { executed: 0, failed: 0, denied: 0, skipped: 2 } });
+    expect(lines(report(), audit([recorded]), [])).toContain('SLO agent: Would have cleared 2 burn alerts (search · GET /q) · Off: record only');
+  });
+
   it('counts corrections a person added and removed', () => {
     const person = { actor_kind: 'person', actor: 'rohit', actor_label: 'rohit', subjects: [{ service: 'checkout', operation: 'POST /checkout' }], subjects_total: 1 } as const;
     const a = audit([

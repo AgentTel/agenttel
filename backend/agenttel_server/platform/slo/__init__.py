@@ -6,6 +6,8 @@
     measure.py  an SLO's budget and burn alerts as of now
     charts.py   what the SLO page draws over time: chart series, budget history and its steps
     proposals.py  a proposal's data hours, hourly backtest (met_pct) and risk
+    burn_events.py  what the burn-alert-fired and burn-cleared events carry, one key per outage (outage_key),
+                    and which burn alerts are open (read_open_burn_alerts)
 
 Shared by the SLO and Error Budget agents and the SLO API.
 """

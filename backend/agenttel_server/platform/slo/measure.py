@@ -28,7 +28,8 @@
                           counted before corrections and spans its rule left out is
                           stopped_serving, not no_requests
         burn_window_table ▶ budget.burn_windows: every row of the alert table, from
-                          the same rows the alerts come from
+                          the same rows the alerts come from; burn_quiet reads them for
+                          whether a severity's burn stopped, rather than went unmeasured
 
 Every kind of SLO goes through this one path: what's bad comes from ``definition.sli_counts``,
 and everything here reads ``slo.objective``, never a target that can be milliseconds.
@@ -42,7 +43,7 @@ the caller marks it stale; a failure of every SLO is the store's, and stops the 
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -236,6 +237,41 @@ def burn_window_table(
         )
         for row in burn_rows(reading.by_window, slo.objective, ALERT_WINDOWS, covered, early)
     ]
+
+
+def clear_wait(severity: str) -> timedelta:
+    """How much measured quiet time an open burn alert of ``severity`` counts before it clears, and how long a
+    clear decided for it that never ran waits before it's decided again: the severity's shortest short window in
+    ALERT_WINDOWS (critical 5 min, high 30 min, medium 2 h, the shorter of its two rows). A severity not in the
+    table waits the longest of those."""
+    shortest: dict[str, timedelta] = {}
+    for row in ALERT_WINDOWS:
+        shortest[row.severity] = min(shortest.get(row.severity, row.short), row.short)
+    return shortest.get(severity, max(shortest.values()))
+
+
+def burn_quiet(rows: Iterable[BurnWindow] | None, severities: Collection[str]) -> bool | None:
+    """Whether the rows of ``severities`` in ``budget.burn_windows`` read quiet: True when every one was measured
+    in both its windows and burns under its threshold in at least one of them, or over it in both on too few bad
+    requests to fire (``enough_traffic``); False when one was measured over its threshold in both on enough of them;
+    None ("No data") when there are no rows at all, or a row of them has a window with no requests and none is over.
+    No severities: True. A row measured over its threshold wins over one without requests: medium with one row
+    burning and the other without requests is burning.
+
+    On a quiet route one bad request in ten can burn at any rate. A row over its threshold on that alone was
+    measured, and couldn't have fired, so it doesn't hold an alert open either."""
+    if rows is None:
+        return None
+    no_data = False
+    for row in rows:
+        if row.severity not in severities:
+            continue
+        if row.long_burn_rate is None or row.short_burn_rate is None:
+            no_data = True
+            continue
+        if min(row.long_burn_rate, row.short_burn_rate) >= row.threshold and row.enough_traffic:
+            return False
+    return None if no_data else True
 
 
 @dataclass

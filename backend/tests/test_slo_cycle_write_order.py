@@ -218,7 +218,7 @@ async def test_decide_puts_every_skip_before_the_proposals(heuristic_slo_agent):
 
 
 async def test_decide_keeps_what_follows_the_proposals_in_its_order(heuristic_slo_agent, monkeypatch):
-    """A cycle that skips and proposes, re-checks a card, raises a burn alert, recommends a target,
+    """A cycle that skips and proposes, re-checks a card, raises a burn alert, clears another, recommends a target,
     weighs an incident's impact and reports: the skips, the proposals, then the rest in the order they
     had before. The re-check and the recommendation need days of traffic to be due, so they're stood in
     for here; the rest are decided from what's given."""
@@ -247,13 +247,19 @@ async def test_decide_keeps_what_follows_the_proposals_in_its_order(heuristic_sl
         "skipped_proposals": [{"service": SERVICE, "operation": OPERATION, "target": None, "slo_type": "latency",
                                "hourly_readings": 2, "reason": WAIT}],
         "budgets": [budget],
+        "cleared_burn_alerts": [{
+            "slo_id": "slo-quiet", "slo_name": "quiet", "service": SERVICE, "operation": "GET /quiet",
+            "slo_type": "availability", "budget_remaining": 0.9, "reason": "stopped_firing",
+            "severities": [{"severity": "critical", "fired_at": "2030-01-01T00:00:00+00:00"}],
+        }],
         "incident_correlations": [impact],
     }
 
     actions = await heuristic_slo_agent.decide(analysis)
 
     assert [a.action_type for a in actions] == [
-        "skip_slo_proposal", "propose_slo", "recheck_slo_proposals", "burn_rate_alert", "recommend_target_adjustment",
+        "skip_slo_proposal", "propose_slo", "recheck_slo_proposals", "burn_rate_alert", "burn_rate_alert_cleared",
+        "recommend_target_adjustment",
         "incident_budget_impact", "generate_slo_report",
     ]
 

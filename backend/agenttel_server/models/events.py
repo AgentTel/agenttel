@@ -24,6 +24,10 @@ class EventType(str, Enum):
     SLO_PROPOSED = "slo.proposed"
     DEPLOY_DETECTED = "deploy.detected"
     CARDINALITY_WARNING = "telemetry.cardinality_warning"
+    # One SLO's burn-rate alert went out, and later stopped firing: one event per SLO and severity.
+    # Their data is in platform/slo/burn_events.py.
+    SLO_BURN_ALERT_FIRED = "slo.burn_alert_fired"
+    SLO_BURN_CLEARED = "slo.burn_cleared"
 
 
 _plugin_event_types: list[Enum] = []

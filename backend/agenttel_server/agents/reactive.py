@@ -43,7 +43,9 @@ class EventReactivity(str, Enum):
 class ReactivePolicy:
     """Policy for how an agent should handle a specific event type."""
     reactivity: EventReactivity
-    rate_limit_seconds: float = 300.0  # Min interval between reactive actions per service
+    # Min interval between reactive actions per service; 0 holds none back, for events each of which says
+    # something new that a subscriber must act on
+    rate_limit_seconds: float = 300.0
     description: str = ""
 
 
@@ -64,6 +66,19 @@ REACTIVE_EVENT_POLICIES: dict[Enum, ReactivePolicy] = {
         reactivity=EventReactivity.REACTIVE,
         rate_limit_seconds=300.0,
         description="Anomaly detected — immediate correlation",
+    ),
+    # Each burn event is one alert opening or closing, sent once (the SLO agent's alert stamps and clear waits
+    # space them out), and several on one service come back to back: one clear publishes an event per SLO and
+    # severity, the last ending the outage. Held back by service, a subscriber would miss the one that ends it.
+    EventType.SLO_BURN_ALERT_FIRED: ReactivePolicy(
+        reactivity=EventReactivity.REACTIVE,
+        rate_limit_seconds=0.0,
+        description="An SLO's burn-rate alert went out: subscribed agents act on it immediately",
+    ),
+    EventType.SLO_BURN_CLEARED: ReactivePolicy(
+        reactivity=EventReactivity.REACTIVE,
+        rate_limit_seconds=0.0,
+        description="That alert stopped firing: subscribed agents close what they opened for it",
     ),
 
     # PASSIVE: these events save to memory only (V1 behavior)
@@ -266,7 +281,7 @@ class ReactiveEventHandler:
     Provides:
       - _wrap_subscription_reactive(): wrap a subscription with reactive behavior
       - _register_reactive_action(): register reactive action for an event type
-      - Rate limiting per (agent_id, event_type, service)
+      - Rate limiting per (agent_id, event_type, service), unless the event's policy has none
       - Circuit breaker for consecutive failures
       - Metrics collection
 
@@ -352,7 +367,7 @@ class ReactiveEventHandler:
             rate_key = f"{agent_id}:{event.event_type.value}:{service}"
             now = time.monotonic()
             last_fired = self._reactive_last_fired.get(rate_key, 0.0)
-            if now - last_fired < policy.rate_limit_seconds:
+            if policy.rate_limit_seconds > 0 and now - last_fired < policy.rate_limit_seconds:
                 reactive_metrics.record_rate_limited(event.event_type.value, agent_id)
                 logger.debug(
                     "Reactive: rate limited %s for %s:%s (%.0fs remaining)",

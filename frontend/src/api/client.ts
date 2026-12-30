@@ -1542,7 +1542,7 @@ export interface AuditListParams {
    * SLO, also the burn-rate alerts naming an SLO on one of its service's operations, but a person's decision on one.
    */
   slo?: string
-  /** False: with a service-wide SLO's slo, leave out its operations' burn-rate alerts. */
+  /** False: with a service-wide SLO's slo, leave out its operations' burn-rate alerts and their clears. */
   operation_alerts?: boolean
   actor?: AuditActorKind
   /** Include periodic reports and other bookkeeping (hidden by default). */

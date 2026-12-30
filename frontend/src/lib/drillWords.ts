@@ -229,7 +229,8 @@ export const nothingRecorded = (of: string, from: string, to: string) => `Nothin
  */
 export const nothingRecordedToNow = (of: string, from: string) => `Nothing recorded for ${of} from ${from} to now.`
 /**
- * Under the burn-rate alert raised before the selection, still in its long window, that window's length
+ * Under the burn-rate alert raised before the selection, still in its long window and not cleared by the selection's
+ * start (an alert that cleared can be raised again at once), that window's length
  * (lengthWords): "… within 1 h.", "… within 24 h.", "… within 3 days."
  */
 export const raisedBefore = (unit: SelectionUnit, window: string) => `Raised before this ${unit}. It isn't raised again within ${window}.`

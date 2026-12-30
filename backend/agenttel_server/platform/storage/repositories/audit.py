@@ -141,11 +141,11 @@ _WITH_OPERATION_SLOS = (
     " WHERE service_slo.id = ? AND service_slo.tenant_id = ? AND COALESCE(service_slo.operation_name, '') = ''"
     " AND COALESCE(operation_slo.operation_name, '') <> '') "
 )
-# A service-wide SLO's chart also lists its operations' burn-rate alerts: an entry passes as above, or
-# when it's a burn-rate alert that names one of _WITH_OPERATION_SLOS and isn't a person's decision.
+# A service-wide SLO's chart also lists its operations' burn-rate alerts and their clears: an entry passes as
+# above, or when it's one of those that names one of _WITH_OPERATION_SLOS and isn't a person's decision.
 _NAMES_SLO_OR_NONE_OR_OPERATION_ALERT = (
     "(SELECT COALESCE(bool_or(named.slo_id = ?), TRUE)"
-    " OR (action_type = 'burn_rate_alert'"
+    " OR (action_type IN ('burn_rate_alert', 'burn_rate_alert_cleared')"
     " AND COALESCE(bool_or(named.slo_id IN (SELECT id FROM operation_slos)), FALSE)"
     f" AND NOT {_DECISION})" + _NAMED_SLOS
 )

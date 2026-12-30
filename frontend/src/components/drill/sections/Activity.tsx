@@ -139,18 +139,18 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
 }
 
 /**
- * What the agents did, from the selection's start to an hour after its end (or now, before that hour is
- * over): the audit log's rows for the chart's service (on an SLO's chart, those that name this SLO or none, and
- * on a service-wide SLO's the burn-rate alerts of its service's operation SLOs too), oldest first. The burn-rate
- * alerts raised before the selection and still in their long windows at its start come first, newest first, one for
- * each window, each with a line saying so, since none is raised again inside its window. `keptFrom` is where the audit
- * log starts, when it doesn't reach back to
- * the selection. With no rows, a line says nothing was recorded for this SLO (on a service's chart, for the
- * service, as the list then holds its every row), over the span, or under the line saying older activity isn't
- * kept, from where the log starts: to its end, or to now while the hour after hasn't ended, as the span line
- * reads. With more rows in the span than the 100 read, the list ends
- * saying it stops there, and that only a later start shows what came after where one lists the first row left out
- * (`later`): the 100 are the oldest from the span's start, so a shorter span with the same start shows the same rows.
+ * What the agents did, from the selection's start to an hour after its end (or now, before that hour is over):
+ * the audit log's rows for the chart's service (on an SLO's chart, those that name this SLO or none, and on a
+ * service-wide SLO's the burn-rate alerts of its service's operation SLOs, and their clears, too), oldest
+ * first. The burn-rate alerts raised before the selection, not cleared by its start and still in their long
+ * windows there, come first, newest first, one for each window, each with a line saying so, since none is
+ * raised again inside its window while it stays open. `keptFrom` is where the audit log starts, when it doesn't
+ * reach back to the selection. With no rows, a line says nothing was recorded for this SLO (on a service's
+ * chart, for the service, as the list then holds its every row), over the span, or under the line saying older
+ * activity isn't kept, from where the log starts: to its end, or to now while the hour after hasn't ended, as
+ * the span line reads. With more rows in the span than the 100 read, the list ends saying it stops there, and
+ * that only a later start shows what came after where one lists the first row left out (`later`): the 100 are
+ * the oldest from the span's start, so a shorter span with the same start shows the same rows.
  */
 export function Activity({
   activity,

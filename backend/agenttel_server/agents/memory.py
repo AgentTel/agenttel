@@ -60,6 +60,8 @@ class AgentMemory:
         self._loaded: set[str] = set()
         # Keys written with set_sync and not yet saved, per tenant.
         self._dirty: dict[str, set[str]] = {}
+        # The keys each save() under way is writing: (tenant, keys).
+        self._saving: list[tuple[str, set[str]]] = []
         # Per-tenant locks so writes for tenant A never block tenant B's writes.
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -114,22 +116,41 @@ class AgentMemory:
     async def reload_prefix(self, prefix: str) -> None:
         """Read the current tenant's keys starting with ``prefix`` again, for keys another process saves
         (an api process, say, saving what a worker's agent reads): this process's copy of each takes the
-        stored value. Keys written with ``set_sync`` and not saved yet stay as written."""
+        stored value. Keys written with ``set_sync`` and not saved yet, or being saved, stay as written."""
         await self.ensure_loaded()
         tid = _current_tenant()
         async with self._lock_for(tid):
+            unsaved = self._unsaved(tid)
             stored = await _storage().load_agent_memory_prefix(self.agent_id, tid, prefix)
-            unsaved = self._dirty.get(tid, set())
+            unsaved |= self._unsaved(tid)  # before and after: a save can finish, or a key be marked, during the read
             self._store_for(tid).update({k: v for k, v in stored.items() if k not in unsaved})
 
+    def _unsaved(self, tenant_id: str) -> set[str]:
+        """The tenant's keys marked with ``set_sync``, and those a save() is writing."""
+        return self._dirty.get(tenant_id, set()).union(*(keys for t, keys in self._saving if t == tenant_id))
+
     async def save(self) -> None:
-        """Write keys changed with ``set_sync`` (other writes are already saved)."""
-        for tenant_id, keys in list(self._dirty.items()):
+        """Write keys changed with ``set_sync`` (other writes are already saved).
+
+        A key changed while its tenant's write is under way is written by the next ``save()``,
+        and so are the keys of a write that fails.
+        """
+        for tenant_id in list(self._dirty):
+            # Taken before the write, so a key marked while it waits isn't cleared with the ones it wrote.
+            keys = self._dirty.pop(tenant_id, set())
             store = self._stores.get(tenant_id, {})
             items = {k: store[k] for k in keys if k in store}
-            if items:
+            if not items:
+                continue
+            saving = (tenant_id, keys)
+            self._saving.append(saving)
+            try:
                 await _storage().save_agent_memory(tenant_id, self.agent_id, items)
-        self._dirty = {}
+            except BaseException:  # a cancelled save too
+                self._dirty.setdefault(tenant_id, set()).update(keys)
+                raise
+            finally:
+                self._saving.remove(saving)
 
     # ------------------------------------------------------------------
     # Tenant-scoped key-value API (each method operates on the calling
