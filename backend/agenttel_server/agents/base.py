@@ -9,7 +9,7 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Iterable, Mapping
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -906,11 +906,16 @@ class BaseAgent(ABC):
         """
         return None
 
-    def service_findings(self, service: str | None) -> list[dict] | None:
+    def service_findings(
+        self, service: str | None,
+    ) -> list[dict] | None | Awaitable[list[dict] | None]:
         """This agent's findings for GET /api/agents/insights, optionally for one service.
 
         Each item: {"agent", "type", "severity", "service", "summary", "data"}.
         Return None to use the platform's built-in view for this agent.
+
+        May be ``async def``, so it can read storage. For this version, the platform awaits
+        the result only when it is awaitable, so a plain ``def`` keeps working.
         """
         return None
 

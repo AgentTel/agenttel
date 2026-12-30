@@ -473,6 +473,7 @@ TRIED = {
     "Created an SLO": "Tried to create an SLO",
     "Changed an SLO target": "Tried to change an SLO target",
     "Raised a burn-rate alert": "Tried to raise a burn-rate alert",
+    "Cleared a burn-rate alert": "Tried to clear a burn-rate alert",
     "Warned that an SLO is at risk": "Tried to warn that an SLO is at risk",
     "Recommended a new SLO target": "Tried to recommend a new SLO target",
     "Wrote the SLO report": "Tried to write the SLO report",

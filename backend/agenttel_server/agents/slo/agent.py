@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from ulid import ULID
@@ -17,7 +19,13 @@ from agenttel_server.agents.parallel import gather_operation_metrics
 from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import SloDecideResponse, SloReasonResponse
 from agenttel_server.agents.schemas import SloProposal as SloProposalSchema
-from agenttel_server.agents.slo.alert_delivery import fired_stamp, owed_again, raised_within
+from agenttel_server.agents.slo.alert_delivery import (
+    fired_stamp,
+    owed_again,
+    raised_within,
+    recent_clears,
+    resolves_owed,
+)
 from agenttel_server.agents.slo.baselines import (
     analyze_baseline_shifts,
     compute_percentile_baselines,
@@ -46,8 +54,12 @@ from agenttel_server.agents.slo.formatting import (
     tidy_numbers,
 )
 from agenttel_server.agents.slo.handlers import (
+    QuietMark,
     burn_alert_line,
+    burn_cleared_line,
+    clear_held_back,
     execute_burn_rate_alert,
+    execute_burn_rate_alert_cleared,
     execute_incident_budget_impact,
     execute_proposal_rechecks,
     execute_risk_warning,
@@ -55,9 +67,16 @@ from agenttel_server.agents.slo.handlers import (
     execute_slo_proposal,
     execute_slo_report,
     execute_target_recommendation,
+    forget_recorded_open_burns,
     forget_removed_slos,
+    note_quiet_time,
+    open_burn_alerts,
+    record_burn_alert_cleared,
+    record_burn_alert_opened,
+    recorded_open_burns,
     refuse_if_slo_removed,
     suggestion_line,
+    worst_cleared_first,
 )
 from agenttel_server.agents.slo.learning import (
     PROPOSED,
@@ -102,7 +121,7 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
-from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.agent import RECORDED_ONLY_STATUS, AgentAction
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
@@ -129,7 +148,19 @@ from agenttel_server.platform.notifications import (
     notification_service,
 )
 from agenttel_server.platform.service_summary import record_service_statuses
-from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.burn_events import (
+    BURN_AGENT,
+    LAST_QUIET_AT,
+    OPEN_BURN_ALERTS,
+    QUIET_SECONDS,
+    burn_cleared_stamp,
+)
+from agenttel_server.platform.slo.measure import (
+    ALERT_WINDOWS,
+    burn_quiet,
+    clear_wait,
+    measure_slos,
+)
 from agenttel_server.platform.slo.proposals import (
     ROOMY_BUDGET_LEFT,
     availability_note,
@@ -177,6 +208,8 @@ logger = logging.getLogger(__name__)
 
 # How long budgets wait through a telemetry store outage before they read as stale.
 STORE_OUTAGE_GRACE = timedelta(minutes=5)
+# The alert table's severities, most severe first: an SLO's open burn alerts clear in this order.
+_SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
@@ -831,6 +864,180 @@ def _no_counts_after(
     return after
 
 
+def _quiet_this_run(status: object, severity: str) -> bool | None:
+    """Whether this run measured ``severity``'s rows of an SLO quiet (``burn_quiet``): None when the SLO wasn't
+    measured or has no data in its window ("No data"), False when any row of the SLO fires."""
+    budget = getattr(status, "budget", None)
+    if status is None or budget is None or not budget.has_data:
+        return None
+    if getattr(status, "alerts", None):
+        return False
+    return burn_quiet(getattr(budget, "burn_windows", None), {severity})
+
+
+def _counted_seconds(alert: Mapping[str, object]) -> float:
+    """An open alert's ``QUIET_SECONDS``: the measured quiet time it has counted, in seconds; 0 when absent or not
+    a count of seconds."""
+    seconds = alert.get(QUIET_SECONDS)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+        return 0.0
+    return float(seconds)
+
+
+def _last_quiet(alert: Mapping[str, object], now: datetime) -> datetime | None:
+    """An open alert's ``LAST_QUIET_AT`` as a time (naive read as UTC); None when absent, unreadable or later than
+    ``now`` (another clock's: nothing counted up to now)."""
+    try:
+        last = datetime.fromisoformat(str(alert[LAST_QUIET_AT]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    last = last if last.tzinfo is not None else last.replace(tzinfo=timezone.utc)
+    return None if last > now else last
+
+
+def quiet_counted(alert: Mapping[str, object], now: datetime) -> float:
+    """The measured quiet time, in seconds, an open alert has counted once a measured quiet run at ``now`` counts:
+    its ``QUIET_SECONDS``, plus the time since ``LAST_QUIET_AT`` when the last run that measured it counted as
+    measured quiet too. The first measured quiet run of a stretch adds nothing."""
+    last = _last_quiet(alert, now)
+    return _counted_seconds(alert) + ((now - last).total_seconds() if last is not None else 0.0)
+
+
+def burn_quiet_marks(
+    opened: Mapping[str, Mapping[str, Mapping[str, object]]], live_slo_ids: set[str],
+    statuses: Mapping[str, object], now: datetime,
+) -> list[QuietMark]:
+    """What this run changes in each live open alert's wait: the measured quiet time it has counted
+    (``QUIET_SECONDS``) and the last run that counted as measured quiet (``LAST_QUIET_AT``):
+
+        its rows measured quiet (burn_quiet) ──────▶ counted = quiet_counted, last quiet = now
+        a row of the SLO fires, or its rows are ───▶ both dropped: the wait starts again
+        measured over their threshold in both windows
+        "No data", or not measured this run ───────▶ last quiet dropped, counted kept: the run neither counts
+                                                     toward the wait nor starts it again (a run whose observe()
+                                                     raised before it got here too: _drop_burn_waits)
+
+    So only time between two measured quiet runs in a row counts, the agent's downtime between them included (no
+    run said otherwise). A removed SLO clears at once and has no wait. Only what changes is marked, and each mark
+    carries the values it was worked out from (seen): note_quiet_time writes a quiet run's mark only if they're
+    still there, and a drop whatever they are. Two cycles that overlap each decide their clears from their own
+    read."""
+    marks: list[QuietMark] = []
+    for slo_id, severities in opened.items():
+        if slo_id not in live_slo_ids:
+            continue
+        status = statuses.get(slo_id)
+        for severity, alert in severities.items():
+            quiet = _quiet_this_run(status, severity)
+            seen = (alert.get(QUIET_SECONDS), alert.get(LAST_QUIET_AT))
+            fired_at = str(alert.get("fired_at") or "")
+            if quiet is True:
+                counted, last = quiet_counted(alert, now), now.isoformat()
+                if (counted, last) != seen:
+                    marks.append(QuietMark(slo_id, severity, fired_at, seen, counted, last))
+            elif quiet is False and seen != (None, None):
+                marks.append(QuietMark(slo_id, severity, fired_at, seen, None, None, restarts=True))
+            elif quiet is None and seen[1] is not None:
+                marks.append(QuietMark(slo_id, severity, fired_at, seen, None, None))
+    return marks
+
+
+def _short_spans(slos: Iterable[SloDefinition], statuses: Mapping[str, object]) -> dict[str, str]:
+    """``coverage_span`` of each SLO measured this run with data, by its id, where it's less than its window."""
+    spans: dict[str, str] = {}
+    for slo in slos:
+        budget = getattr(statuses.get(slo.id), "budget", None)
+        if budget is None or not budget.has_data:
+            continue
+        span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at)
+        if span:
+            spans[slo.id] = span
+    return spans
+
+
+def cleared_burn_alerts(
+    opened: Mapping[str, Mapping[str, Mapping[str, object]]],
+    live_slo_ids: set[str],
+    statuses: Mapping[str, object],
+    spans: Mapping[str, str],
+    *,
+    now: datetime,
+) -> list[dict[str, object]]:
+    """The open burn alerts (``open_burn_alerts``) that clear on this run, one entry per SLO:
+
+        SLO no longer live ──────────────────────────▶ every open severity, reason "slo_removed", at once
+        measured, with data, no row of it fires, and ─▶ those severities, reason "stopped_firing", with its
+        a severity's rows measured in both windows        budget left and the span that covers
+        and under their threshold (burn_quiet), its
+        measured quiet time with this run's
+        (quiet_counted) at least its wait (clear_wait),
+        and every more severe open one clears too
+        anything else (a row still fires, not measured this run, the store down, no data in the window
+        or in a window the severity's row reads, not enough measured quiet time counted) ──▶ nothing for it
+
+    While any row fires the burn is still on, whichever severity first fired. A row that can't fire because
+    its short or long window had no requests is "No data", not a burn that stopped: its alert stays open until
+    a run measures it under its threshold. Each severity clears on its own run, once measured quiet runs have
+    counted its short window (burn_quiet_marks: only time between two measured quiet runs in a row counts), but
+    never before a more severe open one: after an escalation, high clears with critical or after it.
+    ``statuses``: this run's ``measure_slos``; ``spans``: each measured SLO's ``coverage_span`` when it's less
+    than its window."""
+    cleared: list[dict[str, object]] = []
+    for slo_id, open_severities in opened.items():
+        if not open_severities:
+            continue
+        if slo_id in live_slo_ids:
+            status = statuses.get(slo_id)
+            due = {
+                severity: alert for severity, alert in open_severities.items()
+                if _quiet_this_run(status, severity) is True
+                and quiet_counted(alert, now) >= clear_wait(severity).total_seconds()
+            }
+            # A severity clears only if every more severe open one of the SLO clears on this run too. Otherwise
+            # that alert's stamp would hold back (_alert_held_back) a burn that returns at the cleared severity,
+            # and no new alert would go out for it.
+            still_open = [_SEVERITIES.index(s) for s in open_severities if s not in due and s in _SEVERITIES]
+            first_open = min(still_open, default=len(_SEVERITIES))
+            severities = {
+                severity: alert for severity, alert in due.items()
+                if severity not in _SEVERITIES or _SEVERITIES.index(severity) < first_open
+            }
+            if not severities:
+                continue
+            reason, remaining = "stopped_firing", status.budget.budget_remaining  # type: ignore[union-attr]
+            span = spans.get(slo_id)
+        else:
+            severities = dict(open_severities)
+            reason, remaining, span = "slo_removed", None, None
+        about = next(iter(open_severities.values()))
+        cleared.append({
+            "slo_id": slo_id,
+            "slo_name": about.get("slo_name", ""),
+            "service": about.get("service", ""),
+            "operation": about.get("operation", ""),
+            "slo_type": about.get("slo_type", ""),
+            # The target its alert named, so its resolve names the same, also once the SLO is removed
+            **({"statement_short": about["statement_short"]} if about.get("statement_short") else {}),
+            "budget_remaining": remaining,
+            **({"budget_span": span} if span else {}),
+            "reason": reason,
+            "severities": sorted(
+                # "" for one kept without its time: the value its clear's stamp holds, so it's held back the same
+                ({"severity": severity, "fired_at": str(alert.get("fired_at") or "")} for severity, alert in severities.items()),
+                key=lambda one: (_SEVERITIES.index(one["severity"]) if one["severity"] in _SEVERITIES else len(_SEVERITIES)),
+            ),
+        })
+    return cleared
+
+
+@dataclass
+class _BurnRun:
+    """How far one observe() got with the open burn alerts, for a run that raises."""
+
+    statuses: Mapping[str, object] = field(default_factory=dict)  # what it measured, once it has
+    waits_moved: bool = False
+
+
 class SloAgent(BaseAgent):
     """Analyzes traffic to propose data-driven SLOs and tracks error budgets."""
 
@@ -850,6 +1057,7 @@ class SloAgent(BaseAgent):
         "propose_slo": ("service", "slo_type", "target", "baseline", "headroom_pct"),
         "skip_slo_proposal": ("service",),
         "burn_rate_alert": ("service", "slo_id"),
+        "burn_rate_alert_cleared": ("service", "slo_id"),
         "recommend_target_adjustment": ("slo_id", "service", "new_target"),
         "slo_risk_warning": ("slo_id", "service"),
         "incident_budget_impact": ("incident_id", "slo_id"),
@@ -859,12 +1067,12 @@ class SloAgent(BaseAgent):
 
     def __init__(self, runtime=None) -> None:
         super().__init__(
-            agent_id="slo-agent",
+            agent_id=BURN_AGENT,
             name="SLO Agent",
             description="Proposes data-driven SLOs based on observed traffic and tracks error budgets",
             runtime=runtime,
         )
-        self.memory = AgentMemory("slo-agent")
+        self.memory = AgentMemory(BURN_AGENT)
         coordinator.register_handler(self.id, self.handle_message)
         coordinator.subscribe(self.id, EventType.BUDGET_ZONE_CHANGED, self._on_budget_zone_changed)
         # Each tenant's hourly SLI readings from the last observe, for reason() and
@@ -896,15 +1104,30 @@ class SloAgent(BaseAgent):
         """Query telemetry for operation baselines and existing SLO budget status.
 
             operations ──▶ services[] (+ percentile baselines from 14 days of hourly SLI)
-            SLOs ──▶ measure_slos ──▶ budgets[] (+ burn_alerts), saved for the API
+            SLOs ──▶ measure_slos ──▶ the open burn alerts' waits, before anything else is written
+                 ──▶ budgets[] (+ burn_alerts), saved for the API
                  ──▶ each service's status from the saved budgets (status_since on a change)
             telemetry store down, or a read too costly ──▶ budgets left as last saved,
                                                            no alerts for them this run, marked
                                                            stale (a store outage after 5 minutes)
+            it raises before the waits moved ──▶ a run that measured nothing, for every open burn alert
         """
+        run = _BurnRun()
+        try:
+            return await self._observe(run)
+        except BaseException:  # a cancelled run too
+            if not run.waits_moved:
+                await self._drop_burn_waits(run.statuses)
+            raise
+
+    async def _observe(self, run: _BurnRun) -> dict[str, object]:
+        """observe(), noting in ``run`` how far it got with the open burn alerts."""
         services = await query_engine.list_services()
         if not services:
-            return {}
+            # A removed SLO is a recorded fact, not missing telemetry: its alerts clear even with no services left.
+            cleared = await self._burn_alert_clears(datetime.now(timezone.utc), {}, {}, None)
+            run.waits_moved = True
+            return {"cleared_burn_alerts": cleared} if cleared else {}
 
         observations: dict[str, object] = {"services": [], "budgets": []}
         tenant_id = get_tenant_id()
@@ -975,6 +1198,15 @@ class SloAgent(BaseAgent):
             logger.warning("Telemetry store can't answer: SLO budgets left as last saved")
             statuses = {}
             store_answered = False
+        run.statuses = statuses
+        spans = _short_spans(existing_slos, statuses)
+        # The burn alerts to clear: their SLO stopped burning, or was removed. Before anything below that writes to
+        # the database: whatever fails after this, the run counts for their waits as it measured them. A clear lost
+        # with the rest of a failed run is found again on the next quiet one: its wait has passed.
+        cleared = await self._burn_alert_clears(now, statuses, spans, {slo.id for slo in existing_slos})
+        run.waits_moved = True
+        if cleared:
+            observations["cleared_burn_alerts"] = cleared
         await self._mark_unmeasured(existing_slos, statuses, store_answered, now)
         await self._clear_resolved_alerts(statuses)
         await forget_removed_slos(self.memory, {slo.id for slo in await storage.list_removed_slos()})
@@ -987,7 +1219,7 @@ class SloAgent(BaseAgent):
             await storage.save_slo_budget(budget)
             if not budget.has_data:
                 continue  # nothing served in the window: nothing to decide on
-            span = coverage_span(budget.covered_from, slo.window_days, budget.computed_at)
+            span = spans.get(slo.id)
             observations["budgets"].append({  # type: ignore[union-attr]
                 "slo_id": slo.id,
                 "slo_name": slo.name,
@@ -1031,6 +1263,52 @@ class SloAgent(BaseAgent):
 
         return observations
 
+    async def _burn_alert_clears(
+        self, now: datetime, statuses: Mapping[str, object], spans: Mapping[str, str], live_slo_ids: set[str] | None,
+    ) -> list[dict[str, object]]:
+        """The burn alerts this run clears (cleared_burn_alerts). Under record-only, the open ones it recorded
+        (recorded_open_burns); an agent that acts keeps no such copy. ``live_slo_ids`` None: the tenant has no
+        services, so nothing was measured: only a removed SLO's alerts can clear, and the SLOs are read only when
+        something is open."""
+        if self.records_only_for_tenant:
+            opened = recorded_open_burns(self.memory)
+        else:
+            await forget_recorded_open_burns(self.memory)
+            opened = open_burn_alerts(self.memory)
+        if live_slo_ids is None:
+            if not opened:
+                return []
+            live_slo_ids = {slo.id for slo in await storage.list_slos()}
+            # Read again: another cycle may have moved a wait while the SLOs were read.
+            opened = recorded_open_burns(self.memory) if self.records_only_for_tenant else open_burn_alerts(self.memory)
+        # The waits this run moves, then what clears: both from the open alerts as read before this run's marks.
+        # A clear counts this run's quiet time as its mark does (quiet_counted), and a run that drops a severity's
+        # wait clears neither that severity nor a less severe one.
+        marks = burn_quiet_marks(opened, live_slo_ids, statuses, now)
+        if marks:
+            await note_quiet_time(self.memory, marks, records_only=self.records_only_for_tenant)
+        return cleared_burn_alerts(opened, live_slo_ids, statuses, spans, now=now)
+
+    async def _drop_burn_waits(self, statuses: Mapping[str, object]) -> None:
+        """A run that raised before it moved the open burn alerts' waits measured nothing: each one's last quiet run
+        goes and its count stays, as on a run that didn't measure its SLO. Except where ``statuses``, when it got
+        that far, measured a burn: that still starts the wait again. A failure here is logged, so the run's own
+        error is the one raised."""
+        try:
+            if self.records_only_for_tenant:
+                opened = recorded_open_burns(self.memory)
+            else:
+                await forget_recorded_open_burns(self.memory)
+                opened = open_burn_alerts(self.memory)
+            dropped = [
+                QuietMark(slo_id, severity, str(alert.get("fired_at") or ""), (None, None), None, None,
+                          restarts=_quiet_this_run(statuses.get(slo_id), severity) is False)
+                for slo_id, severities in opened.items() for severity, alert in severities.items()
+            ]
+            await note_quiet_time(self.memory, dropped, records_only=self.records_only_for_tenant)
+        except Exception:
+            logger.warning("Failed to end the burn alerts' quiet stretch after a run that failed", exc_info=True)
+
     # ------------------------------------------------------------------
     # reason: LLM-powered analysis of uncovered operations
     # ------------------------------------------------------------------
@@ -1045,6 +1323,7 @@ class SloAgent(BaseAgent):
             return {
                 "proposals": [],
                 "budgets": budgets if isinstance(budgets, list) else [],
+                "cleared_burn_alerts": observations.get("cleared_burn_alerts", []),
                 "baseline_shifts": [],
                 "incident_correlations": [],
             }
@@ -1292,6 +1571,7 @@ class SloAgent(BaseAgent):
         return {
             "proposals": proposals,
             "budgets": budgets if isinstance(budgets, list) else [],
+            "cleared_burn_alerts": observations.get("cleared_burn_alerts", []),
             "baseline_shifts": baseline_shifts,
             "incident_correlations": incident_correlations,
             "growth_trends": growth_trends,
@@ -1696,6 +1976,8 @@ class SloAgent(BaseAgent):
         actions.extend(self._decide_proposals(proposals, submit_indexes))
         actions.extend(await self._decide_rechecks(analysis.get("services", [])))
         actions.extend(await self._decide_burn_rate_alerts(budgets))
+        actions.extend(await self._decide_cleared_burn_alerts(analysis.get("cleared_burn_alerts", [])))
+        actions.extend(await self._decide_resolve_resends())
         actions.extend(
             await self._decide_target_adjustments(
                 analysis.get("baseline_shifts", []),
@@ -2214,14 +2496,102 @@ class SloAgent(BaseAgent):
         return actions
 
     async def action_handled(self, action: AgentAction) -> None:
-        """A burn alert that was only recorded, or refused, is stamped by its row."""
+        """A burn alert that was only recorded, or refused, is stamped by its row.
+
+        A burn-rate alert or its clear only recorded (record-only) also changes the record-only copy of the open
+        alerts as the real one would have changed: an alert opens its SLOs there, a clear takes them out and gives
+        back the "would have" alert stamps. So a recorded burn that stops records its clear once, and one that
+        comes back records its alert again, as an agent that acts would clear and page."""
         await self._stamp_due(action)
+        if action.status != RECORDED_ONLY_STATUS:
+            return
+        if action.action_type == "burn_rate_alert":
+            await record_burn_alert_opened(self.memory, action, self.cadence_stamp)
+        elif action.action_type == "burn_rate_alert_cleared":
+            await record_burn_alert_cleared(self.memory, action, self.cadence_stamp)
 
     async def _stamp_due(self, action: AgentAction) -> None:
         """The stamps a burn alert is due, unless it has them from being sent (``execute_burn_rate_alert``)."""
         for key in map(self.cadence_key, action.due_stamps.values()):
             if key not in action.stamps:
                 await self.stamp_decided(action, key)
+
+    async def _decide_cleared_burn_alerts(self, cleared: object) -> list[AgentAction]:
+        """Clear actions from the burn alerts observe() found cleared: one action per service a run, the SLO whose
+        most urgent alert cleared first, every SLO in ``params["slos"]``. Each (SLO, severity) is stamped with the
+        fired_at it clears (``burn_cleared_stamp``): an agent that only records records each clear once, while its
+        alert stays open; one that acts holds back a clear that ran while its alert stays listed, and decides one
+        that never ran again after its severity's short window (``clear_wait``, ``clear_held_back``)."""
+        by_service: dict[str, list[dict[str, object]]] = {}
+        stamps: dict[str, list[tuple[str, str]]] = {}
+        now = datetime.now(timezone.utc)
+        for entry in cleared if isinstance(cleared, list) else []:
+            if not isinstance(entry, dict) or not entry.get("slo_id"):
+                continue
+            slo_id = str(entry["slo_id"])
+            due = [
+                one for one in entry.get("severities") or []
+                if isinstance(one, dict) and not clear_held_back(
+                    self.cadence_stamp(burn_cleared_stamp(slo_id, str(one.get("severity")))),
+                    str(one.get("fired_at") or ""), now, records_only=self.records_only_for_tenant,
+                    wait=clear_wait(str(one.get("severity"))),
+                )
+            ]
+            if not due:
+                continue
+            service = str(entry.get("service", ""))
+            by_service.setdefault(service, []).append({**entry, "severities": due})
+            stamps.setdefault(service, []).extend(
+                (self.cadence_key(burn_cleared_stamp(slo_id, str(one.get("severity")))), str(one.get("fired_at") or ""))
+                for one in due
+            )
+
+        actions: list[AgentAction] = []
+        for service, entries in by_service.items():
+            slos = worst_cleared_first(entries)
+            action = AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="burn_rate_alert_cleared",
+                # Its line in the activity: the first SLO by name, then the others
+                description=burn_cleared_line(slos),
+                params={**slos[0], "slos": slos},
+                tenant_id=get_tenant_id(),
+            )
+            actions.append(action)
+            for key, fired_at in stamps[service]:
+                await self.stamp_decided(action, key, {"fired_at": fired_at, "at": now.isoformat()})
+        return actions
+
+    async def _decide_resolve_resends(self) -> list[AgentAction]:
+        """A clear's resolve message decided again for whoever missed it (a channel that was down), in an action of
+        its own that only ``finishes`` the clear: see ``alert_delivery``. One action per service. Under record-only
+        nothing went out, so nothing is owed."""
+        if self.records_only_for_tenant:
+            return []
+        now = datetime.now(timezone.utc)
+        kept = recent_clears(self.memory, self.memory.keys_with_prefix("resolve_kept_"), now)
+        if not kept:  # the channels are read only for a clear that can still be owed
+            return []
+        owed = resolves_owed(self.memory, kept, [IN_APP, *await self._channels_on()], now, open_key=OPEN_BURN_ALERTS)
+        by_service: dict[str, list[tuple[datetime, dict[str, object]]]] = {}
+        for cleared_at, entry in owed:
+            by_service.setdefault(str(entry.get("service", "")), []).append((cleared_at, dict(entry)))
+        actions: list[AgentAction] = []
+        for clears in by_service.values():
+            slos = worst_cleared_first([entry for _, entry in clears])
+            action = AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="burn_rate_alert_cleared",
+                description=burn_cleared_line(slos),
+                params={**slos[0], "slos": slos},
+                tenant_id=get_tenant_id(),
+            )
+            for cleared_at, entry in clears:
+                action.finishes[str(entry["slo_id"])] = cleared_at
+            actions.append(action)
+        return actions
 
     async def _decide_target_adjustments(
         self,
@@ -2483,6 +2853,9 @@ class SloAgent(BaseAgent):
     async def execute(self, action: AgentAction) -> AgentAction:
         """Carry out an action that policy or a person approved."""
         try:
+            if action.action_type == "burn_rate_alert_cleared":
+                # Before the removed-SLO check: clearing a removed SLO's alerts is what it's for
+                return await execute_burn_rate_alert_cleared(self.id, self.memory, action)
             refused = await refuse_if_slo_removed(self.id, action)
             if refused is not None:
                 return refused

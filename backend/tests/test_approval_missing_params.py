@@ -66,6 +66,7 @@ NEEDS: dict[tuple[str, str], list[str]] = {
     (SLO, "propose_slo"): ["service", "slo_type", "target", "baseline", "headroom_pct"],
     (SLO, "skip_slo_proposal"): ["service"],
     (SLO, "burn_rate_alert"): ["service", "slo_id"],
+    (SLO, "burn_rate_alert_cleared"): ["service", "slo_id"],
     (SLO, "recommend_target_adjustment"): ["slo_id", "service", "new_target"],
     (SLO, "slo_risk_warning"): ["slo_id", "service"],
     (SLO, "incident_budget_impact"): ["incident_id", "slo_id"],

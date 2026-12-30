@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -136,6 +137,8 @@ async def get_aggregated_insights(
 
         # Agents that describe themselves come first.
         own = agent.service_findings(service)
+        if inspect.isawaitable(own):
+            own = await own
         if own is not None:
             all_insights.extend(own)
             continue

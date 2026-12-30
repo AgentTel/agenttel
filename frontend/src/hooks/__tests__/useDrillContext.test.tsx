@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { stubApi, type ApiStub } from '@/test/apiStub'
-import { HOUR, OUTAGE_ACTIVITY, OUTAGE_CORRECTION, OUTAGE_DEPLOY, Q, at, auditRow, paymentsSlo, serveDrill } from '@/test/drillFixtures'
+import { failed, stubApi, type ApiStub } from '@/test/apiStub'
+import { HOUR, OUTAGE_ACTIVITY, OUTAGE_CORRECTION, OUTAGE_DEPLOY, Q, at, auditRow, clearRow, paymentsSlo, serveDrill } from '@/test/drillFixtures'
 import { useDrillActivity, useDrillChanges, type DrillSubject, type PageDeploys } from '../useDrillContext'
 
 // What any chart's panel shows beside its own figures, keyed by the service, the SLO and the selection: on an SLO's
@@ -48,25 +48,106 @@ describe('useDrillActivity and useDrillChanges', () => {
     // The API keeps this SLO's rows and those naming none (slo), so another SLO's at 14:40 isn't read
     expect(activityRead(api)?.query.get('slo')).toBe(paymentsSlo.id)
     expect(activityRead(api)?.query.get('limit')).toBe('101')
-    // And the 10 newest alerts before the selection that name this SLO or none, whatever another SLO raised after: on a
+    // And the 50 newest alerts before the selection that name this SLO or none, whatever another SLO raised after: on a
     // service-wide SLO's chart, not its operations' alerts, which the list's read takes
     expect(alertReads[0]?.query.get('slo')).toBe(paymentsSlo.id)
     expect(alertReads[0]?.query.get('operation_alerts')).toBe('false')
-    expect(alertReads[0]?.query.get('limit')).toBe('10')
+    expect(alertReads[0]?.query.get('limit')).toBe('50')
     expect(activityRead(api)?.query.has('operation_alerts')).toBe(false)
+    // The clears that may have ended those alerts, read the same way
+    const clearReads = api.callsTo('GET /api/audit').filter(c => c.query.get('action') === 'burn_rate_alert_cleared')
+    expect(clearReads.map(c => [c.query.get('slo'), c.query.get('operation_alerts'), c.query.get('to'), c.query.get('limit')])).toEqual([
+      [paymentsSlo.id, 'false', alertReads[0]?.query.get('to'), '100'],
+    ])
   })
 
-  it('on an SLO’s chart: an alert listing it after another SLO, behind 10 newer of that SLO’s, is its alert, with its own window', async () => {
+  it('on an SLO’s chart: an alert listing it after another SLO, behind 50 newer of that SLO’s, is its alert, with its own window', async () => {
     // As the SLO agent writes one: the worst SLO's fields on top, and every SLO it was raised for in slos
     const cart = { slo_id: 'slo-cart', alert_window: { long_window_hours: 1 } }
     const listed = auditRow('alert-listed', at(12, 14), {
       input_data: { ...cart, slos: [cart, { slo_id: paymentsSlo.id, alert_window: { long_window_hours: 6 } }] },
     })
-    const newer = Array.from({ length: 10 }, (_, i) => auditRow(`alert-cart-${i}`, at(12, 14, 5 + i), { input_data: cart }))
+    const newer = Array.from({ length: 50 }, (_, i) => auditRow(`alert-cart-${i}`, at(12, 14, 5) + i * 1000, { input_data: cart }))
     serveDrill(api, { [from]: { alerts: [listed, ...newer] } })
     const { result } = renderHook(() => useDrillActivity({ service: 'checkout', sloId: paymentsSlo.id, from, to: from + Q }), { wrapper })
     await waitFor(() => expect(result.current.pending).toBe(false))
     expect(result.current.earlierAlerts).toEqual([{ entry: listed, hours: 6 }])
+  })
+
+  describe('an earlier alert that cleared before the selection', () => {
+    const own = (severity: string, hours = 1) => ({ slo_id: paymentsSlo.id, severity, alert_window: { long_window_hours: hours } })
+    /** An alert of this SLO's, with the severity the agent gives each SLO it lists. */
+    const raised = (id: string, when: number, severity = 'critical', hours = 1, overrides = {}) =>
+      auditRow(id, when, { input_data: { ...own(severity, hours), slos: [own(severity, hours)] }, ...overrides })
+    const earlier = async (answers: Parameters<typeof serveDrill>[1][number]) => {
+      serveDrill(api, { [from]: answers })
+      const { result } = renderHook(() => useDrillActivity({ service: 'checkout', sloId: paymentsSlo.id, from, to: from + Q }), { wrapper })
+      await waitFor(() => expect(result.current.pending).toBe(false))
+      return { ids: result.current.earlierAlerts.map(a => a.entry.id), failed: result.current.failed }
+    }
+
+    it('is left out: the burn can be raised again at once', async () => {
+      expect((await earlier({ alerts: [raised('a', at(12, 14, 5))], clears: [clearRow('c', at(12, 14, 15), ['critical'])] })).ids).toEqual([])
+    })
+
+    it('gives way to the alert raised when the burn came back', async () => {
+      const alerts = [raised('a', at(12, 14, 5)), raised('again', at(12, 14, 20))]
+      expect((await earlier({ alerts, clears: [clearRow('c', at(12, 14, 15), ['critical'])] })).ids).toEqual(['again'])
+    })
+
+    it('leaves the other severities’ alerts listed', async () => {
+      const alerts = [raised('high', at(12, 14), 'high', 6), raised('critical', at(12, 14, 5))]
+      expect((await earlier({ alerts, clears: [clearRow('c', at(12, 14, 15), ['critical'])] })).ids).toEqual(['high'])
+      expect((await earlier({ alerts, clears: [clearRow('c', at(12, 14, 15), ['critical', 'high'])] })).ids).toEqual([])
+    })
+
+    it('doesn’t take the place of an older one still open, however often the burn came back', async () => {
+      const starts = Array.from({ length: 45 }, (_, i) => at(12, 8, 50) + i * 7 * 60_000)
+      const alerts = [raised('high', at(12, 8, 40), 'high', 6), ...starts.map((when, i) => raised(`critical-${i}`, when))]
+      const clears = starts.map((when, i) => clearRow(`c-${i}`, when + 6 * 60_000, ['critical']))
+      expect((await earlier({ alerts, clears })).ids).toEqual(['high'])
+      // With asks for clears among them, the clears that ran are still all read
+      const asks = starts.map((when, i) => clearRow(`ask-${i}`, when + 5 * 60_000, ['critical'], { outcome: 'pending' }))
+      expect((await earlier({ alerts, clears: [...clears, ...asks] })).ids).toEqual(['high'])
+    })
+
+    it('is found by this SLO’s own entry in a clear and an alert that list another SLO first', async () => {
+      const cart = { slo_id: 'slo-cart', severity: 'high', alert_window: { long_window_hours: 6 } }
+      const alert = auditRow('a', at(12, 14, 5), { input_data: { ...cart, slos: [cart, own('critical')] } })
+      const clear = (cartEnds: string, ownEnds: string) => {
+        const other = { slo_id: 'slo-cart', severities: [{ severity: cartEnds }] }
+        return clearRow('c', at(12, 14, 15), [], { input_data: { ...other, slos: [other, { slo_id: paymentsSlo.id, severities: [{ severity: ownEnds }] }] } })
+      }
+      expect((await earlier({ alerts: [alert], clears: [clear('high', 'critical')] })).ids).toEqual([])
+      expect((await earlier({ alerts: [alert], clears: [clear('critical', 'medium')] })).ids).toEqual(['a'])
+    })
+
+    it('stays listed when the clear came before it, or at the selection’s start or later', async () => {
+      const alerts = [raised('a', at(12, 14, 5))]
+      for (const when of [at(12, 14), from, at(12, 14, 40)]) {
+        expect((await earlier({ alerts, clears: [clearRow('c', when, ['critical'])] })).ids).toEqual(['a'])
+      }
+    })
+
+    it('stays listed when the clear didn’t run: asked for, refused, failed, or decided on by a person', async () => {
+      const alerts = [raised('a', at(12, 14, 5))]
+      const decision = { status: 'approved', outcome: 'executed', output_data: { approval_id: 'ap-1' } } as const
+      for (const ended of [{ outcome: 'pending' }, { outcome: 'denied' }, { outcome: 'failed' }, decision] as const) {
+        expect((await earlier({ alerts, clears: [clearRow('c', at(12, 14, 15), ['critical'], ended)] })).ids).toEqual(['a'])
+      }
+    })
+
+    it('a clear only recorded ends an alert only recorded, not one really raised', async () => {
+      const clears = [clearRow('c', at(12, 14, 15), ['critical'], { status: 'skipped', outcome: 'skipped' })]
+      expect((await earlier({ alerts: [raised('a', at(12, 14, 5))], clears })).ids).toEqual(['a'])
+      const recorded = raised('a', at(12, 14, 5), 'critical', 1, { status: 'skipped', outcome: 'skipped' })
+      expect((await earlier({ alerts: [recorded], clears })).ids).toEqual([])
+    })
+
+    it('isn’t listed while the clears can’t be read, and the read has failed', async () => {
+      const read = await earlier({ alerts: [raised('a', at(12, 14, 5))], clears: () => failed(422, 'The read is too costly: narrow it') })
+      expect(read).toEqual({ ids: [], failed: true })
+    })
   })
 
   it('on a service’s chart: every row of the service and its deploys; no SLO’s alert or corrections are read', async () => {

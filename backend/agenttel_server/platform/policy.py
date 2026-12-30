@@ -324,6 +324,7 @@ SAFE_ACTIONS = frozenset({
     # or lift through a tool, freeze ended
     "close_lift_request",
     "burn_rate_alert",
+    "burn_rate_alert_cleared",  # the burn stopped, or its SLO was removed: the alert's resolve message
     "recommend_target_adjustment",
     "slo_risk_warning",
     "incident_budget_impact",
