@@ -23,7 +23,7 @@ from agenttel_server.main import app
 from agenttel_server.models.approval import ApprovalRequest
 from agenttel_server.models.audit import AuditEntry
 from agenttel_server.models.deployment import Deployment, DeploymentSource
-from agenttel_server.models.incident import Incident, Severity
+from agenttel_server.models.incident import Incident, IncidentEvent, Severity
 from agenttel_server.models.notification import NotificationChannel, NotificationRecord
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import (
@@ -218,6 +218,37 @@ async def test_writes_cant_reach_another_tenants_data(client, isolated_test_tena
     assert [w.reason for w in await storage.list_correction_windows(values["slo_id"])] == [f"{mark} maintenance"]
     assert await storage.get_active_deploy_freeze(values["service"]) is not None
     assert (await task_queue.get_task(values["task_id"])).status == TaskStatus.PENDING
+    set_tenant_id(isolated_test_tenant)
+
+
+# Storage writes that name a record by id and have no route of their own. Each runs
+# as tenant B with tenant A's id: it must write nothing and say so.
+_STORAGE_WRITES_BY_ID = {
+    "append_incident_event": lambda values: storage.append_incident_event(
+        values["incident_id"],
+        IncidentEvent(
+            timestamp=datetime.now(timezone.utc), source="system", event_type="note",
+            description="cross-tenant row",
+        ),
+    ),
+    "update_incident_state": lambda values: storage.update_incident_state(
+        values["incident_id"], expected_status="active", status="resolved",
+        resolved_at=datetime.now(timezone.utc),
+    ),
+}
+
+
+@pytest.mark.parametrize("method", sorted(_STORAGE_WRITES_BY_ID))
+async def test_storage_writes_cant_reach_another_tenants_data(isolated_test_tenant, method):
+    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    values = await _seed_tenant_a(tenant_a, mark)
+    set_tenant_id(isolated_test_tenant)
+
+    assert await _STORAGE_WRITES_BY_ID[method](values) is False
+
+    set_tenant_id(tenant_a)
+    incident = await storage.get_incident(values["incident_id"])
+    assert (incident.status, incident.resolved_at, incident.timeline) == ("active", None, [])
     set_tenant_id(isolated_test_tenant)
 
 

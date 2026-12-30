@@ -18,6 +18,11 @@ something that sends no spans is a CLIENT span named by its attributes:
     minute   0 ────────── 15 ── 18 ─────────────── 35 ── 38 ──── …
              steady       burst                    burst
 
+A demo outage runs only when someone starts it by hand, with SIGUSR1: for 5
+minutes every accounts GET /me request fails, and so does each storefront or
+checkout request whose GET /me call failed. Outside it, a call's failure stays
+with the call, so the callers' error rates are their own.
+
 Configuration is the standard OTEL_* environment variables (endpoint, protocol,
 compression) plus an AgentTel ingest key, read from AGENTTEL_INGEST_KEY_FILE
 (the backend writes one for the quickstart) or AGENTTEL_INGEST_KEY.
@@ -49,6 +54,8 @@ BURST_FIRST_MINUTE = 15
 BURST_EVERY_MINUTES = 20
 BURST_MINUTES = 3
 BURST_ERROR_RATE = 0.25
+OUTAGE_SECONDS = 5 * 60
+OUTAGE_OPERATION = ("accounts", "GET /me")
 
 
 @dataclass(frozen=True)
@@ -126,10 +133,25 @@ def in_burst(started: float, now: float) -> bool:
     return (minutes - BURST_FIRST_MINUTE) % BURST_EVERY_MINUTES < BURST_MINUTES
 
 
-def emit(tracers, service: str, op: Operation, burst: bool, *, parent=None, window=None) -> bool:
+def start_outage(now: float) -> float:
+    """When a demo outage started at ``now`` ends.
+
+    Starting one while another runs restarts the 5 minutes.
+    """
+    return now + OUTAGE_SECONDS
+
+
+def in_outage(until: float, now: float) -> bool:
+    return now < until
+
+
+def emit(tracers, service: str, op: Operation, burst: bool, outage: bool, *,
+         parent=None, window=None) -> bool:
     """One server span for one request, with its calls; returns whether it failed.
 
     A request comes in now, or, as a callee, within its caller's CLIENT span (``window``).
+    In a demo outage (``outage``), accounts GET /me fails, and so does a request whose GET /me
+    call failed.
     """
     if window is None:
         duration_ms = random.lognormvariate(0, 0.5) * op.median_ms
@@ -139,9 +161,12 @@ def emit(tracers, service: str, op: Operation, burst: bool, *, parent=None, wind
         start_ns, end_ns = window
     error_rate = BURST_ERROR_RATE if burst and op.bursts else op.error_rate
     failed = random.random() < error_rate
+    if outage and (service, op.name) == OUTAGE_OPERATION:
+        failed = True
 
     span = tracers[service].start_span(op.name, kind=SpanKind.SERVER, start_time=start_ns, context=parent)
-    make_calls(tracers, service, op, burst, span, start_ns, end_ns)
+    if make_calls(tracers, service, op, burst, outage, span, start_ns, end_ns) and outage:
+        failed = True
     span.set_attribute("http.request.method", op.method)
     span.set_attribute("http.route", op.route)
     span.set_attribute("url.path", op.route.replace("{id}", str(random.randint(1, 5000))))
@@ -157,8 +182,13 @@ def emit(tracers, service: str, op: Operation, burst: bool, *, parent=None, wind
     return failed
 
 
-def make_calls(tracers, service: str, op: Operation, burst: bool, span, start_ns: int, end_ns: int) -> None:
-    """The request's calls, one after another inside its span, each a CLIENT span."""
+def make_calls(tracers, service: str, op: Operation, burst: bool, outage: bool, span,
+               start_ns: int, end_ns: int) -> bool:
+    """The request's calls, one after another inside its span, each a CLIENT span.
+
+    Returns whether its GET /me call failed (a request with none returns False).
+    """
+    outage_call_failed = False
     context = trace.set_span_in_context(span)
     slot = (end_ns - start_ns) * 0.8 / max(len(op.calls), 1)
     at = start_ns + (end_ns - start_ns) // 10
@@ -171,14 +201,17 @@ def make_calls(tracers, service: str, op: Operation, burst: bool, span, start_ns
             client.set_attribute("server.address", call.service)
             callee = OPERATIONS[(call.service, call.name)]
             margin = max(call_ns // 20, 1)
-            failed = emit(tracers, call.service, callee, burst, parent=trace.set_span_in_context(client),
-                          window=(at + margin, at + call_ns - margin))
+            failed = emit(tracers, call.service, callee, burst, outage,
+                          parent=trace.set_span_in_context(client), window=(at + margin, at + call_ns - margin))
+            if (call.service, call.name) == OUTAGE_OPERATION:
+                outage_call_failed = outage_call_failed or failed
         else:
             failed = random.random() < call.error_rate
         if failed:
             client.set_status(Status(StatusCode.ERROR, f"{call.name} failed"))
         client.end(end_time=at + call_ns)
         at += int(slot)
+    return outage_call_failed
 
 
 def main() -> None:
@@ -196,27 +229,43 @@ def main() -> None:
     tracers = {service: provider.get_tracer("traffic-generator") for service, provider in providers.items()}
 
     running = True
+    outage_until = 0.0
 
     def stop(*_):
         nonlocal running
         running = False
 
+    def start_demo_outage(*_):
+        nonlocal outage_until
+        outage_until = start_outage(time.time())
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    if hasattr(signal, "SIGUSR1"):  # Windows has none
+        signal.signal(signal.SIGUSR1, start_demo_outage)
 
     started = last_report = time.time()
     sent = 0
+    announced_until = 0.0  # none announced; a signal before the loop is announced on its first tick
+    outage = False
     log.info("Sending demo traffic for %s to %s", ", ".join(SERVICES),
              os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "the default OTLP endpoint"))
     while running:
         now = time.time()
         burst = in_burst(started, now)
+        until = outage_until  # read once: the signal handler can change it at any time
+        was_outage, outage = outage, in_outage(until, now)
+        if until != announced_until:
+            announced_until = until
+            log.info("Demo outage started by hand: accounts GET /me fails every request for 5 minutes")
+        elif was_outage and not outage:
+            log.info("Demo outage over")
         for service, operations in SERVICES.items():
             for op in operations:
                 op._due += op.per_second * TICK_SECONDS * random.uniform(0.8, 1.2)
                 while op._due >= 1:
                     op._due -= 1
-                    emit(tracers, service, op, burst)
+                    emit(tracers, service, op, burst, outage)
                     sent += 1
         if now - last_report >= 60:
             log.info("%d requests sent%s", sent, " (POST /payments error burst)" if burst else "")

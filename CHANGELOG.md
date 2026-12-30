@@ -16,6 +16,10 @@ All notable changes to AgentTel are listed here. The format follows
 - **A link can open Create SLO filled in.** `/slos?create=1&service=<s>&operation=<o>` opens Create SLO
   with that service and operation, for someone who may write. A value the lists don't offer is dropped.
   Closing it takes `create` and `operation` out of the address.
+- **An agent can try a rate-limited action again once the cap's window has passed.** A plugin's agent calls
+  `platform/retry.py` after the gate returns. An action refused for good is never tried again. One that failed is
+  tried after 1, 2, 4… cycles, at most 30 minutes apart. When a rate limit has refused an action for 24 hours, a
+  person is told once, in the app. No built-in agent uses it yet.
 - **Alert rules keep when a silence ends, a for-duration and a clear threshold.** `alert_rules` gains
   `silenced_until`, `for_minutes` (default 0) and `clear_threshold` (revision 027). A rule saved before
   fires at once and clears at its threshold, as it did, and one already silenced has a silence with no end.
@@ -28,6 +32,16 @@ All notable changes to AgentTel are listed here. The format follows
   `inconclusive` when there was no data, `cant_check` when something couldn't be read. No data is never a 0.
 - **A plugin agent's `service_findings` may be `async`.** It can then read storage for its findings in
   `GET /api/agents/insights`. One written as a plain `def` keeps working, and `AGENT_API_VERSION` stays 1.
+- **Storage can add one row to an incident's timeline, and change an incident's state only if it hasn't
+  moved.** `append_incident_event` writes one timeline row, and only for the tenant's own incident.
+  `update_incident_state` changes the status, severity, resolved time, context or SLO impact only while
+  the status is still the one the caller read; with `raise_severity_only`, also only while that raises
+  the severity.
+- **A demo outage you start by hand.**
+  `docker compose --profile demo exec traffic-generator sh -c 'kill -USR1 1'` makes every `accounts`
+  `GET /me` request of the demo traffic fail for 5 minutes, and with it each `storefront` or `checkout`
+  request whose `GET /me` call failed. Its failures count against SLOs and proposals like any others.
+  Until you start one, the demo traffic is as before.
 - **A burn-rate alert now clears, and says so.** Once an SLO's burn stops, its alert clears and a resolve message
   ("POST /pay on checkout has stopped burning its availability budget (99.9%)") goes where the alert went: the bell, and
   for a critical or high alert every channel that's on. A channel that misses it is sent it again on later cycles

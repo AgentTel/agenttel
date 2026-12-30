@@ -439,6 +439,19 @@ def is_registered(action_type: str) -> bool:
     )
 
 
+def refused_for_good(action_type: str) -> bool:
+    """Of a type the gate refused, whether trying it again is no use: it's on the deny list, on no list with no
+    override, or its override says DENY. Any other refusal is a rate limit's, and the caps per tenant empty with
+    time, so the same action can go through later (platform/retry.py). An override that says RATE_LIMITED reads the
+    same here, though it stays until someone changes it. Read-only: evaluating an action to find out would count it."""
+    if action_type in DENIED_ACTIONS:
+        return True
+    override = policy_engine._overrides.get(action_type)
+    if override is not None:
+        return override == PolicyDecision.DENY
+    return not is_registered(action_type)
+
+
 # Why a type on no list was refused: its row's reason, and the log's.
 UNREGISTERED_REASON = "No policy list names this action type, so it's refused"
 

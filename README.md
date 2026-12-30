@@ -72,6 +72,11 @@ Accept a few, then open **SLOs** to see their budgets and burn rates. Starting 1
 accepted on it burns budget. The Error Budget agent stays quiet at first: budget zones, warnings and
 freeze requests start after 24 hours of history.
 
+To see a burn alert, create an SLO on `accounts GET /me` at 99.9%, then start a 5-minute
+[demo outage](examples/traffic-generator/README.md#start-a-demo-outage).
+On a new install, start it after the first 15 minutes; the alert fires about 2 minutes later. It
+spends that SLO's budget: after 24 hours the Error Budget agent asks for a freeze on `accounts`.
+
 To stop the demo traffic and keep everything else running:
 
 ```bash

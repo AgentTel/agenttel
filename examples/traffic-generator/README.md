@@ -52,6 +52,37 @@ docker compose --profile demo down -v
 find backups -name 'agenttel-*.sql.gz*' -delete
 ```
 
+## Start a demo outage
+
+A demo outage runs only when you start it. For 5 minutes, every `accounts`
+`GET /me` request fails (a span with an `ERROR` status), and so does each
+`storefront` `POST /cart` and `checkout` `POST /checkout` request whose
+`GET /me` call failed, so the errors start in `accounts` and show in its
+callers. Outside an outage, a failed `GET /me` call doesn't fail its caller. To
+start one:
+
+```bash
+docker compose --profile demo exec traffic-generator sh -c 'kill -USR1 1'
+```
+
+The generator logs
+`Demo outage started by hand: accounts GET /me fails every request for 5 minutes`,
+and `Demo outage over` when it ends. Starting one during an outage restarts its
+5 minutes. The `POST /payments` bursts keep their schedule.
+
+Its failures are real requests, and they count against SLOs and proposals like
+any others:
+
+- It moves `GET /me`'s numbers and its callers': on their first day, the hourly
+  re-check can lower their proposed targets.
+- It spends budget: about 1,140 failed `GET /me` requests (5 minutes at about
+  3.8 a second, its own and its callers'), against about 330 a day that a 99.9%
+  SLO on it allows, half of them already spent by its own small error rate.
+  After 24 hours the Error Budget agent puts `accounts` in the red zone and asks
+  for a freeze. It lifts the freeze by itself only once the budget is back above
+  15%, about 10 days in at the generator's rates. Accepted `POST /cart` and
+  `POST /checkout` SLOs spend budget too.
+
 ## Run it against another AgentTel
 
 ```bash

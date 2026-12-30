@@ -7,6 +7,13 @@ from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.incident import Incident, IncidentContext, IncidentEvent, Severity
+from agenttel_server.platform.storage.base import UNCHANGED, Unchanged
+
+# Severities lowest first, and the stored severity's place in that order as SQL (-1 for a value outside it).
+_SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
+_SEVERITY_RANK_SQL = (
+    "(CASE severity WHEN 'low' THEN 0 WHEN 'medium' THEN 1 WHEN 'high' THEN 2 WHEN 'critical' THEN 3 ELSE -1 END)"
+)
 
 
 def _dt(val: str | None) -> datetime | None:
@@ -101,6 +108,111 @@ class IncidentRepository:
                     json.dumps(evt.data, default=str),
                 ),
             )
+
+    async def append_incident_event(
+        self, db: Any, tenant_id: str, incident_id: str, event: IncidentEvent
+    ) -> bool:
+        """Add one row to an incident's timeline; return whether it was written.
+
+        ``save_incident`` deletes the incident's rows and writes its whole timeline
+        again, so two writers that each saved their own copy would drop each other's
+        rows. Writers that share an incident append instead: each call inserts one
+        row and leaves every other row as it is.
+
+        The row is written only if this tenant has an incident with this id. The
+        INSERT takes the id and tenant from that incident's row, so an unknown id,
+        or another tenant's, writes nothing and returns False.
+
+        The append has no other condition: two writers that each check for a row
+        and then append can both write it. A row that must appear only once needs
+        its own guard.
+        """
+        async with db.execute(
+            """INSERT INTO incident_events
+                 (incident_id, tenant_id, timestamp, source, event_type, description, data)
+               SELECT i.id, i.tenant_id, ?, ?, ?, ?, ?
+               FROM incidents i
+               WHERE i.tenant_id = ? AND i.id = ?""",
+            (
+                event.timestamp.isoformat(),
+                event.source,
+                event.event_type,
+                event.description,
+                json.dumps(event.data, default=str),
+                tenant_id,
+                incident_id,
+            ),
+        ) as cur:
+            written = cur.rowcount > 0
+        await db.commit()
+        return written
+
+    async def update_incident_state(
+        self,
+        db: Any,
+        tenant_id: str,
+        incident_id: str,
+        *,
+        expected_status: str,
+        status: str | None = None,
+        severity: Severity | str | None = None,
+        resolved_at: datetime | None | Unchanged = UNCHANGED,
+        context: IncidentContext | None = None,
+        slo_impact: dict[str, float] | None = None,
+        raise_severity_only: bool = False,
+    ) -> bool:
+        """Change an incident's state only if its status is still ``expected_status``.
+
+        A writer reads the incident, decides, then writes. If another writer changed
+        the status in between, this writer's decision rests on a status that is gone,
+        so nothing is written and the call returns False; the writer can read again
+        and decide again. True means the status was still ``expected_status`` and
+        the given fields were written, even when they already held those values.
+
+        ``status`` is the new status (None keeps ``expected_status``). ``severity``,
+        ``context`` and ``slo_impact`` are kept when None. ``resolved_at`` is kept
+        when left out, set by a datetime and cleared by None. The timeline is never
+        touched: rows are added with ``append_incident_event``.
+
+        Only the status is compared. Two writers that expect the same status and
+        change other fields both succeed, and the last write wins. ``save_incident``
+        makes no comparison at all and overwrites what this call wrote.
+
+        ``raise_severity_only`` (with a ``severity``) also writes only while the
+        stored severity is lower than ``severity`` (low < medium < high < critical),
+        compared in the same UPDATE: a raise decided on a severity read earlier never
+        lowers one another writer raised meanwhile. A call that would keep or lower
+        the severity writes nothing, none of its other fields either, and returns
+        False, as when the status moved; the writer can read again and decide again.
+        """
+        if raise_severity_only and severity is None:
+            raise ValueError("raise_severity_only needs a severity")
+        sets = ["status = ?"]
+        params: list[object] = [status if status is not None else expected_status]
+        if severity is not None:
+            sets.append("severity = ?")
+            params.append(Severity(severity).value)
+        if not isinstance(resolved_at, Unchanged):
+            sets.append("resolved_at = ?")
+            params.append(_dt_str(resolved_at))
+        if context is not None:
+            sets.append("context = ?")
+            params.append(context.model_dump_json())
+        if slo_impact is not None:
+            sets.append("slo_impact = ?")
+            params.append(json.dumps(slo_impact))
+        params.extend([tenant_id, incident_id, expected_status])
+        sql = (
+            f"UPDATE incidents SET {', '.join(sets)}"
+            " WHERE tenant_id = ? AND id = ? AND status = ?"
+        )
+        if raise_severity_only:
+            sql += f" AND {_SEVERITY_RANK_SQL} < ?"
+            params.append(_SEVERITY_RANK[Severity(severity)])
+        async with db.execute(sql, params) as cur:
+            updated = cur.rowcount > 0
+        await db.commit()
+        return updated
 
     async def get_incident(
         self, db: Any, tenant_id: str, incident_id: str
