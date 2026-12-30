@@ -19,6 +19,16 @@ for a person calling them over POST /mcp: no agent's or chat's pool holds one, s
 
 So code that doesn't say which tenant it is working for, and that a person is asking, can't reach an
 external tool.
+
+Over MCP a tool has one more name, its agent's namespace and its own (``models/capabilities.py``
+``mcp_tool_name``: ``slo_get_budget_status``), and no two tools a tenant can see may share one:
+
+    register_tools(agent_id, tools[, tenant_id]) ─▶ a name another agent's tool has, or one MCP can't hold
+                                                     ──▶ ToolNameClashError, and nothing changes
+    mcp_tools(tenant_id) ─────────────────────────▶ MCP name -> (agent_id, tool): what tools/list sends
+
+A built-in agent's namespace is never an external server's ("ext", "ext_..."), so a tenant's server can't take
+a name a built-in agent later needs: a clash is between built-in agents, or within one tenant's servers.
 """
 from __future__ import annotations
 
@@ -30,7 +40,9 @@ from pydantic import ValidationError
 
 from agenttel_server.models.capabilities import (
     EXTERNAL_AGENT_PREFIX,
+    EXTERNAL_MCP_NAMESPACE,
     MCP_CALLER,
+    MCP_TOOL_NAME_PATTERN,
     TOOL_FAILED_MESSAGE,
     AgentTool,
     SynthesisContribution,
@@ -41,6 +53,8 @@ from agenttel_server.models.capabilities import (
     ToolFailedError,
     ToolIntent,
     ToolSideEffect,
+    mcp_namespace,
+    mcp_tool_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,6 +63,7 @@ logger = logging.getLogger(__name__)
 #   from agenttel_server.agents.capabilities import capability_registry, SynthesisContribution
 __all__ = [
     "CapabilityRegistry",
+    "ToolNameClashError",
     "capability_registry",
     "AgentTool",
     "ToolCallResult",
@@ -68,6 +83,16 @@ def _validation_sentence(exc: Exception) -> str:
     return "; ".join(
         f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors(include_url=False, include_input=False)
     )
+
+
+class ToolNameClashError(ValueError):
+    """Tools that can't be registered: each would have an MCP name another tool has, or one MCP can't hold."""
+
+    def __init__(self, agent_id: str, conflicts: list[tuple[AgentTool, str]]) -> None:
+        self.agent_id = agent_id
+        self.conflicts = conflicts
+        reasons = "; ".join(f"'{tool.name}': {why}" for tool, why in conflicts)
+        super().__init__(f"Agent '{agent_id}' can't register these tools over MCP: {reasons}")
 
 
 class CapabilityRegistry:
@@ -95,6 +120,10 @@ class CapabilityRegistry:
         if tenant_id is None and agent_id.startswith(EXTERNAL_AGENT_PREFIX):
             raise ValueError(f"'{agent_id}' needs the tenant it belongs to")
 
+        conflicts = self.mcp_name_conflicts(agent_id, tools, tenant_id=tenant_id)
+        if conflicts:
+            raise ToolNameClashError(agent_id, conflicts)
+
         # Unregister existing tools first (idempotent)
         self.unregister_tools(agent_id, tenant_id=tenant_id)
 
@@ -104,19 +133,58 @@ class CapabilityRegistry:
             return
 
         self._tools[agent_id] = list(tools)
-        for tool in tools:
-            key = (agent_id, tool.name)
-            if key in self._tool_index:
-                logger.warning(
-                    "Duplicate tool name '%s' for agent '%s' — overwriting",
-                    tool.name, agent_id,
-                )
-            self._tool_index[key] = tool
+        for tool in tools:  # a name twice in the list is a clash, refused above
+            self._tool_index[(agent_id, tool.name)] = tool
 
         logger.info(
             "Registered %d tool(s) for agent '%s': %s",
             len(tools), agent_id, [t.name for t in tools],
         )
+
+    def mcp_name_conflicts(
+        self, agent_id: str, tools: list[AgentTool], tenant_id: str | None = None,
+    ) -> list[tuple[AgentTool, str]]:
+        """The tools of this list that can't have their MCP name, each with why: empty when all can.
+
+        What they'd replace (this agent's own tools, for this tenant) doesn't count; every other tool the same
+        callers see does, and so does an earlier tool of the list.
+        """
+        namespace = mcp_namespace(agent_id)
+        external = agent_id.startswith(EXTERNAL_AGENT_PREFIX)
+        if not external and (namespace == EXTERNAL_MCP_NAMESPACE or namespace.startswith(f"{EXTERNAL_MCP_NAMESPACE}_")):
+            why = f"the namespace '{namespace}' is kept for external servers"
+            return [(tool, why) for tool in tools]
+
+        taken: dict[str, tuple[str, str]] = {}
+        others = {other: listed for other, listed in self._tools.items() if other != agent_id}
+        if tenant_id is not None:
+            others.update({
+                other: listed for (owner, other), listed in self._tenant_tools.items()
+                if owner == tenant_id and other != agent_id
+            })
+        for other, listed in others.items():
+            for tool in listed:
+                taken[mcp_tool_name(other, tool.name)] = (other, tool.name)
+
+        conflicts: list[tuple[AgentTool, str]] = []
+        for tool in tools:
+            name = mcp_tool_name(agent_id, tool.name)
+            if not MCP_TOOL_NAME_PATTERN.fullmatch(name):
+                conflicts.append((tool, f"'{name}' isn't an MCP tool name (1 to 128 of A-Z, a-z, 0-9, _ and -)"))
+            elif name in taken:
+                holder, held = taken[name]
+                conflicts.append((tool, f"'{name}' is already the MCP name of '{holder}/{held}'"))
+            else:
+                taken[name] = (agent_id, tool.name)
+        return conflicts
+
+    def mcp_tools(self, tenant_id: str | None = None) -> dict[str, tuple[str, AgentTool]]:
+        """Every tool this tenant reaches over MCP, by its MCP name: the built-in agents' and its own servers'."""
+        return {
+            mcp_tool_name(agent_id, tool.name): (agent_id, tool)
+            for agent_id, tools in self.tools_by_agent(tenant_id, external=True).items()
+            for tool in tools
+        }
 
     def unregister_tools(self, agent_id: str, tenant_id: str | None = None) -> None:
         """Remove all tools for an agent, or a tenant's agent. No-op if it has no tools.
@@ -330,3 +398,12 @@ class CapabilityRegistry:
 
 # Singleton — shared across all agents
 capability_registry = CapabilityRegistry()
+
+
+def check_mcp_names(agents: list) -> None:
+    """Raise ToolNameClashError when two of these agents' tools would have one MCP name, or one can't be an MCP
+    name: startup calls it with every registered agent, so a server whose tools a client couldn't tell apart
+    doesn't start. It registers into a registry of its own, so the real one is left as it was."""
+    scratch = CapabilityRegistry()
+    for agent in agents:
+        scratch.register_tools(agent.id, agent.register_capabilities() or [])

@@ -144,6 +144,7 @@ slo_proposals = Table(
     Column("observed_share_from", DateTime(timezone=True), nullable=True),
     Column("observed_share_days", Integer, nullable=True),
     Column("agent_target", Float, nullable=True),
+    Column("worded_by", Text, nullable=True),
 )
 
 # ------------------------------------------------------------------
@@ -199,6 +200,7 @@ approvals = Table(
     Column("resolved_by", Text, nullable=True),
     Column("asked_by", Text, nullable=True),
     Column("handed", JSONB, nullable=True),
+    Column("worded_by", Text, nullable=True),
 )
 
 # ------------------------------------------------------------------

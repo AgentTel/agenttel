@@ -94,10 +94,10 @@ async def test_tools_list(handler: McpJsonRpcHandler) -> None:
 
     # Find our mock tool
     tool_names = [t["name"] for t in tools]
-    assert "get_health" in tool_names
+    assert "test_agent_get_health" in tool_names
 
     # Verify MCP schema structure
-    our_tool = next(t for t in tools if t["name"] == "get_health")
+    our_tool = next(t for t in tools if t["name"] == "test_agent_get_health")
     assert our_tool["inputSchema"]["type"] == "object"
     assert "service" in our_tool["inputSchema"]["properties"]
 
@@ -106,7 +106,7 @@ async def test_tools_list(handler: McpJsonRpcHandler) -> None:
 async def test_tools_call_success(handler: McpJsonRpcHandler) -> None:
     """tools/call invokes the mock tool and returns content with text."""
     body = _rpc_request("tools/call", {
-        "name": "get_health",
+        "name": "test_agent_get_health",
         "arguments": {"service": "api-gateway"},
     })
     resp = await handler.handle(body, TENANT_ID, can_write=True)
@@ -190,7 +190,7 @@ async def test_tools_call_agent_slash_format(handler: McpJsonRpcHandler) -> None
 async def test_tenant_id_passed_to_context(handler: McpJsonRpcHandler) -> None:
     """tenant_id from the handle() call is forwarded to ToolCallContext."""
     body = _rpc_request("tools/call", {
-        "name": "get_health",
+        "name": "test_agent_get_health",
         "arguments": {"service": "billing"},
     })
     await handler.handle(body, TENANT_ID, can_write=True)

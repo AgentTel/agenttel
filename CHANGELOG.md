@@ -5,7 +5,21 @@ All notable changes to AgentTel are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **MCP tools have one name each, and say whether they change anything.** `tools/list` names each tool with
+  its agent's namespace plus its own name, such as `slo_get_budget_status` and `error_budget_get_budget_status`
+  (before, both were `get_budget_status`), or `ext_<server>_<tool>` for an external server's tools. Each tool
+  carries `readOnlyHint` and `destructiveHint` from its side effects. `tools/call` takes that name or
+  `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
+
 ### Added
+- **Cards say who wrote their words.** SLO proposals and approval requests keep `worded_by`: `rules` when the
+  agent's own code wrote the text (also when an LLM call failed), `model` when the LLM worded what the rules
+  decided. Their cards show "written by its rules" or "written by the LLM". An SLO proposal the model worded no
+  longer loses that once it's saved. Alembic revision 024 adds the column.
+- **One shape for what an agent checked.** `Evidence` (`models/explanation.py`) holds the facts an agent
+  checked, each measured or worked out, and what it couldn't see. Its status follows from them: `ok`,
+  `inconclusive` when there was no data, `cant_check` when something couldn't be read. No data is never a 0.
 - **A plugin agent's `service_findings` may be `async`.** It can then read storage for its findings in
   `GET /api/agents/insights`. One written as a plain `def` keeps working, and `AGENT_API_VERSION` stays 1.
 - **A burn-rate alert now clears, and says so.** Once an SLO's burn stops, its alert clears and a resolve message

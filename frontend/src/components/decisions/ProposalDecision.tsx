@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Info } from 'lucide-react'
-import type { SloProposalInfo, SloProposalRisk, SloRules } from '../../api/client'
+import type { SloProposalInfo, SloProposalRisk, SloRules, WordedBy as WordedByValue } from '../../api/client'
 import { formatBudgetLeft, formatDataSpan, formatHours, formatMs, formatObjective, formatPercent, formatRelativeTime, formatTarget, formatThreshold, formatWhen } from '../../lib/format'
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
@@ -8,6 +8,7 @@ import { DecisionCard } from '@/ui/DecisionCard'
 import { Pill, type PillDot, type PillTone } from '@/ui/Pill'
 import { StatusPill } from '@/ui/Pill'
 import { useWriteAccess } from '@/ui/WriteAccess'
+import { WordedBy } from '@/ui/WordedBy'
 import {
   burnText,
   criticalCanFire,
@@ -271,9 +272,11 @@ export function ProposalDecision({ item, onDecided, onRestored, as }: { item: Pr
 
   // The accent's blue: a change is news, not a state (green, amber and red are SLO state only)
   const changed = item.proposals.filter(p => p.previous_target != null)
+  const wordedBy = cardWordedBy(item.proposals)
   const meta = (
     <>
       creates {sloCount(n)} · {freshness(item)}
+      {wordedBy && <> · <WordedBy by={wordedBy} /></>}
       {changed.length > 0 && (
         <span className="text-accent-text">
           {' · changed since proposed: '}
@@ -601,4 +604,10 @@ function TargetField({
       </p>
     </>
   )
+}
+
+/** Who wrote a card's reasons: the LLM where it wrote any of them, else the rules where they said so. */
+export function cardWordedBy(proposals: SloProposalInfo[]): WordedByValue | null {
+  if (proposals.some(p => p.worded_by === 'model')) return 'model'
+  return proposals.some(p => p.worded_by === 'rules') ? 'rules' : null
 }

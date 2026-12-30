@@ -10,6 +10,13 @@ JSON-RPC 2.0 methods:
   tools/list   -> returns all tools with MCP schemas
   tools/call   -> validates input, invokes tool, returns result
 
+A tool's name here is its agent's namespace and its own (``models/capabilities.py`` ``mcp_tool_name``), unique
+in the list, with its annotations from its side effects (``AgentTool.mcp_annotations``). tools/call takes:
+
+    "error_budget_get_budget_status" ───▶ the name tools/list gives
+    "error-budget-agent/get_budget_status" ▶ agent id and tool, as before
+    "get_budget_status" ────────────────▶ not found: a tool's own name alone could be two tools
+
 A client needs no role for the handshake, and there is no session: every request stands on its
 login alone, so a client that skips the handshake works too.
 
@@ -101,11 +108,10 @@ class McpJsonRpcHandler:
     def _handle_tools_list(
         self, req_id: Any, tenant_id: str,
     ) -> dict[str, Any]:
-        """Return the tools this tenant can call, with MCP schemas."""
+        """Return the tools this tenant can call, with MCP schemas: each by its namespaced name, with its annotations."""
         tool_schemas = [
-            t.to_mcp_schema()
-            for tools in capability_registry.tools_by_agent(tenant_id, external=True).values()
-            for t in tools
+            tool.to_mcp_schema(agent_id)
+            for agent_id, tool in capability_registry.mcp_tools(tenant_id).values()
         ]
         return _jsonrpc_result(req_id, {"tools": tool_schemas})
 
@@ -115,7 +121,7 @@ class McpJsonRpcHandler:
         """Call a tool by name via capability_registry.
 
         Expected params:
-            name: str -- tool name ("agent_id/tool_name" or just "tool_name")
+            name: str -- the tool's MCP name, or "agent_id/tool_name"
             arguments: dict -- tool input params
         """
         if not isinstance(params, dict):
@@ -180,19 +186,18 @@ class McpJsonRpcHandler:
 def _resolve_tool_name(tool_name: str, tenant_id: str) -> tuple[Any, str]:
     """Resolve a tool name to (agent_id, tool_name).
 
-    Supports two formats:
+    Supports two formats, and nothing else: a tool's own name alone could be two agents' tools.
+    - the MCP name tools/list gives ("slo_get_budget_status") -> that tool
     - "agent_id/tool_name" -> direct lookup
-    - "tool_name" -> scan this tenant's agents, the built-in ones first, return first match
     """
+    named = capability_registry.mcp_tools(tenant_id).get(tool_name)
+    if named is not None:
+        agent_id, tool = named
+        return agent_id, tool.name
+
     if "/" in tool_name:
         parts = tool_name.split("/", 1)
         return parts[0], parts[1]
-
-    # Scan all agents for this tool name
-    for agent_id, tools in capability_registry.tools_by_agent(tenant_id, external=True).items():
-        for t in tools:
-            if t.name == tool_name:
-                return agent_id, tool_name
 
     return None, tool_name
 

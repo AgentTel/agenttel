@@ -131,7 +131,7 @@ async def test_tool_calls_run_in_the_callers_tenant(client, auth_on):
     try:
         resp = await client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "whoami_tenant", "arguments": {}},
+            "params": {"name": "mcp_auth_test_whoami_tenant", "arguments": {}},
         })
     finally:
         capability_registry.unregister_tools("mcp-auth-test")
@@ -179,8 +179,8 @@ async def test_a_viewer_cant_call_a_write_tool(client, as_role, write_tool):
     assert resp.json()["error"]["message"] == "Requires role: operator, admin"
     assert _WRITES == []
 
-    # By its bare name too, which scans every agent's tools.
-    resp = await client.post("/mcp", json=_call("change_something"))
+    # By its MCP name too
+    resp = await client.post("/mcp", json=_call("mcp_role_test_change_something"))
     assert resp.json()["error"]["message"] == "Requires role: operator, admin"
     assert _WRITES == []
 
@@ -287,7 +287,7 @@ def untagged_tool():
 
 async def test_a_tool_nobody_put_on_the_read_list_fails_closed(client, as_role, untagged_tool):
     as_role(Role.VIEWER)
-    for name in ("mcp-role-test/never_classified", "never_classified"):
+    for name in ("mcp-role-test/never_classified", "mcp_role_test_never_classified"):
         resp = await client.post("/mcp", json=_call(name))
         assert resp.json()["error"]["message"] == "Requires role: operator, admin", resp.text
     assert _WRITES == []

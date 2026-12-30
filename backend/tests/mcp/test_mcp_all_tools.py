@@ -140,9 +140,9 @@ async def test_tools_list_returns_all_tools(handler_and_tools: McpJsonRpcHandler
 
     tools = response["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert "get_metrics" in names
-    assert "get_incident" in names
-    assert "get_error_budget" in names
+    assert "test_agent_a_get_metrics" in names
+    assert "test_agent_a_get_incident" in names
+    assert "test_agent_b_get_error_budget" in names
     assert len(tools) >= 3
 
 
@@ -181,9 +181,9 @@ async def test_tools_call_valid_returns_success(handler_and_tools: McpJsonRpcHan
     """Calling each registered tool with valid params returns a JSON-RPC success envelope."""
     handler = handler_and_tools
     test_cases = [
-        ("get_metrics", {"service": "api-gateway", "window_minutes": 30}),
-        ("get_incident", {"incident_id": "INC-001"}),
-        ("get_error_budget", {"slo_id": "SLO-001"}),
+        ("test_agent_a_get_metrics", {"service": "api-gateway", "window_minutes": 30}),
+        ("test_agent_a/get_incident", {"incident_id": "INC-001"}),
+        ("test_agent_b_get_error_budget", {"slo_id": "SLO-001"}),
     ]
 
     for tool_name, args in test_cases:

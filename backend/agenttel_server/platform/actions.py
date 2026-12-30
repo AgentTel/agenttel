@@ -202,6 +202,7 @@ async def gate_action(
                 params=action.params,
                 risk_level=risk_level,
                 asked=asked,
+                worded_by=action.worded_by,
             )
             action.status = "pending_approval"
             action.result = f"Approval request {request.id} created, awaiting human review"

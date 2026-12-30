@@ -74,7 +74,8 @@ async def mcp_docs() -> dict[str, Any]:
     for agent_id, tools in visible.items():
         agent_tools = []
         for tool in tools:
-            doc = tool.to_mcp_schema()
+            doc = tool.to_mcp_schema(agent_id)
+            doc["tool_name"] = tool.name
             doc["when_to_use"] = tool.when_to_use
             doc["tags"] = tool.tags
             doc["examples"] = tool.examples
@@ -82,7 +83,7 @@ async def mcp_docs() -> dict[str, Any]:
             doc["call_format"] = {
                 "method": "tools/call",
                 "params": {
-                    "name": tool.name,
+                    "name": doc["name"],
                     "arguments": {
                         prop: f"<{prop_schema.get('type', 'any')}>"
                         for prop, prop_schema in doc.get(
@@ -122,7 +123,7 @@ async def mcp_docs() -> dict[str, Any]:
                         "jsonrpc": "2.0",
                         "id": 1,
                         "method": "tools/call",
-                        "params": {"name": "<tool_name>", "arguments": {}},
+                        "params": {"name": "<name from tools/list>", "arguments": {}},
                     },
                 },
             },

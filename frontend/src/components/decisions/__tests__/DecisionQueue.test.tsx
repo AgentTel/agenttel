@@ -211,6 +211,20 @@ describe('DecisionQueue: what it shows', () => {
     expect(screen.getByText(/3 proposals on 2 operations/)).toBeInTheDocument()
   })
 
+  it('says who wrote a card: the LLM where it wrote any of its reasons, its rules where they did, nothing when not said', async () => {
+    const [availability, latency, other] = PROPOSALS
+    setup({
+      proposals: [{ ...availability!, worded_by: 'model' }, { ...latency!, worded_by: 'rules' }, other!],
+      approvals: [{ ...APPROVAL, worded_by: 'rules' }],
+    })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent('written by the LLM')
+    expect(pay).not.toHaveTextContent('written by its rules')
+    expect(card(QA)).not.toHaveTextContent('written by')
+    expect(await screen.findByRole('article', { name: /Freeze deploys to checkout/ })).toHaveTextContent('written by its rules')
+  })
+
   it('shows the budget left as the API rounds it, one per proposal, and nothing without the field', async () => {
     const [availability, latency, other] = PROPOSALS
     setup({

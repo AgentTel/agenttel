@@ -186,6 +186,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # the api role registers them to serve their state; only the worker runs them.
         await run_plugin_startup(runtime, active_storage.apply_schema if plan.once_only else _no_schema)
         custom_agent_registry.load_from_storage()
+        if settings.agent_tools_enabled:  # two tools with one MCP name: refuse to start (agents/capabilities.py)
+            from agenttel_server.agents.capabilities import check_mcp_names
+
+            check_mcp_names([a for info in agent_registry.list_all() if (a := agent_registry.get(info.id))])
         # Agent memory: import the old JSON files once, then read every agent's keys.
         from agenttel_server.agents.memory import load_registered_memories
         await load_registered_memories()

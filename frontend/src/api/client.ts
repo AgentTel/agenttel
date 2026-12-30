@@ -1280,6 +1280,27 @@ export type SloProposalRisk = 'roomy' | 'tight' | 'risky' | 'provisional'
 /** How often the agent re-checks a waiting proposal (`recheck_every`). */
 export type SloProposalRecheck = 'hourly' | 'daily'
 
+/** Who wrote what a person reads (backend models/explanation.py): the agent's rules, or the LLM wording what the rules decided. */
+export type WordedBy = 'rules' | 'model'
+
+/** How a fact an agent checked is known: measured as it is, or worked out from measured numbers. */
+export type HowKnown = 'measured' | 'worked_out'
+
+/** Why something an agent needed wasn't seen: nothing to go on, or it couldn't be read. */
+export type Missing = 'no_data' | 'unreadable'
+
+/** What the evidence lets the agent say: ok; inconclusive (too little to go on); cant_check (something couldn't be read). */
+export type EvidenceStatus = 'ok' | 'inconclusive' | 'cant_check'
+
+/** What an agent checked to answer a question. Its status follows from what was unseen; nothing is decided on evidence that isn't ok. */
+export interface Evidence {
+  question: string
+  facts: { code: string; words: string; how_known: HowKnown; value?: number | null }[]
+  unseen: { code: string; words: string; why: Missing }[]
+  worded_by: WordedBy
+  status: EvidenceStatus
+}
+
 /** One proposed target (availability or latency) for one operation. */
 export interface SloProposalInfo {
   id: string
@@ -1296,6 +1317,8 @@ export interface SloProposalInfo {
   bad_noun: string
   /** The evidence, numbers rounded; no "provisional" note (see `provisional`). */
   reasoning: string
+  /** Who wrote `reasoning`; null on a card saved before this was kept. */
+  worded_by?: WordedBy | null
   observed_baseline: number
   /** The share of requests the target counts as good (availability: not failed; latency: under the threshold; no SLO's correction windows removed, as the SLO an accept creates has none) over the last `observed_share_days`, counted from `observed_share_from`, later when less is held. Null until read, and without requests. Up to 12 decimals: format it. */
   observed_share?: number | null
@@ -1390,6 +1413,8 @@ export interface ApprovalInfo {
   execution_result?: string | null
   /** Why it closed without anyone deciding on it (status expired): "SLO removed", "budget recovered", "SLO changed". */
   closed_reason?: string | null
+  /** Who wrote what the card says; null when not said. */
+  worded_by?: WordedBy | null
   incident_id?: string
   related_incident_id?: string
 }
