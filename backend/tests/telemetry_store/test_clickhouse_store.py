@@ -307,10 +307,21 @@ def _primary_key_granules(plan: str) -> tuple[int, int]:
     return int(selected), int(total)
 
 
-async def test_a_span_lookup_reads_its_rows_by_their_place_in_the_sorting_key(clickhouse_store, monkeypatch):
+async def test_a_span_lookup_reads_its_rows_by_their_place_in_the_sorting_key(_clickhouse, _pg_storage, monkeypatch):
     """Slowest first finds spans spread over the range. Their rows are then looked up by (service, operation,
     time), a granule each, not over the range from the oldest of them by trace id, which read the trace id
-    index of every granule in it and each granule its false positives let through."""
+    index of every granule in it and each granule its false positives let through.
+
+    On a database of its own: another test's rows of the same hours, in a granule whose tenants sort either side
+    of this one's, would be one the sorting key can't leave out, and counted here."""
+    clickhouse_store, database = await _own_store(_clickhouse, _pg_storage, "plan")
+    try:
+        await _plan_reads_a_granule_a_span(clickhouse_store, monkeypatch)
+    finally:
+        await _drop_database(_clickhouse, clickhouse_store, database)
+
+
+async def _plan_reads_a_granule_a_span(clickhouse_store, monkeypatch) -> None:
     tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
     slow = {4_000, 36_000}  # in the first granule of 8,192 rows and the last of five
     spans = [
