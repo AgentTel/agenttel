@@ -23,10 +23,9 @@ from datetime import datetime, timezone
 
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError
 
 from agenttel_server.auth.errors import ForbiddenRole
-from agenttel_server.auth.jwt import JWTManager
+from agenttel_server.auth.jwt import JWTError, JWTManager
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.platform import tenant_status
