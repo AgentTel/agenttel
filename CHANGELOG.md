@@ -78,6 +78,9 @@ All notable changes to AgentTel are listed here. The format follows
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 
 ### Fixed
+- **A budget warning that needs action reaches your channels.** A high or critical Error Budget warning now goes to
+  Slack, email and webhooks as well as the bell. A channel that was down is sent it
+  again for up to a day while the warning still holds, also after a restart. A medium or low one stays in the bell.
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
 
