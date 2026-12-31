@@ -480,7 +480,9 @@ async def execute_budget_warning(
     action: AgentAction,
 ) -> AgentAction:
     """Issue a budget warning: its audit row, its event and its notice. A high or critical one goes to the bell and
-    every channel the tenant has on (``notification_service.send_alert``), a medium or low one to the bell alone.
+    every channel the tenant has on (``notification_service.send_alert``) that hasn't had one within a day about this
+    zone or a worse one (``WarningDelivery``), one about a deploy to every one of them; a medium or low one to the
+    bell alone.
 
     One decided again because somebody missed it (``finishes``, see ``warning_delivery``) goes to whoever is still
     owed it and is the same warning: no second row or event."""
@@ -541,7 +543,7 @@ async def execute_budget_warning(
         if goes_to_channels(alert.severity):
             delivery = WarningDelivery(memory, KeptWarning(
                 service=svc, zone=zone, raised_at=action.executed_at, alert=alert,
-                about_deploy="deploy_correlation" in action.params, frozen=frozen,
+                about_deploy="deploy_correlation" in action.params, frozen=frozen, decided_at=action.created_at,
             ))
             await delivery.keep()
             await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")

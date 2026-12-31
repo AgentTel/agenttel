@@ -2,8 +2,9 @@
 
     warning_kept_<service>              the service's last high or critical warning: when it was raised, the zone the
                                         service was in, whether it was frozen, whether it's about a deploy, its words
-    warning_handed_<service>_to_<recipient>  the last one handed to the recipient, by when it was raised, and when it
-                                        turned out to have missed them, if it did
+    warning_handed_<service>_to_<recipient>  the last one handed to the recipient, by when it was raised, its zone, and
+                                        when it turned out to have missed them, if it did; and the one before it that
+                                        they have
 
     a cycle, the service still in that zone ──▶ sent again to whoever it missed, or who was never handed it
       (or a worse one, about a deploy)
@@ -13,6 +14,13 @@ serves a channel that was down. A service has one warning kept: a later high or 
 what's still waiting to go of the earlier one isn't sent. A medium one ends it too, unless it's about a deploy, which
 the medium one doesn't mention. It's kept until it's over (``over_in``, ``over_once_frozen_is``) or ``KEPT_FOR`` has
 passed.
+
+A budget at a zone's edge crosses it again and again. A channel that has a service's warning isn't sent another for
+``QUIET_FOR``, unless the zone is worse: it stays in the bell, which gets every one.
+
+    orange ──▶ sent    green, orange again ──▶ the bell only    red ──▶ sent    orange a day after red ──▶ sent
+
+A deploy to roll back is news of its own: its warning always goes, and counts for no zone.
 """
 
 from __future__ import annotations
@@ -23,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.agents.memory import AgentMemory
-from agenttel_server.platform.notifications import Alert, due_again
+from agenttel_server.platform.notifications import IN_APP, Alert, due_again
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +40,9 @@ _KEPT = "warning_kept_"
 _ALERT_PARTS = ("subject", "body", "severity", "link")
 # How long a warning that missed someone is tried again for them.
 KEPT_FOR = timedelta(hours=24)
+# How long a channel that has a service's warning gets no other one, unless its zone is worse: from when that one was
+# decided, however late it reached the channel.
+QUIET_FOR = timedelta(hours=24)
 # A channel that stays down is tried at the next cycle, then less and less often, and at least this often.
 _LONGEST_WAIT = timedelta(minutes=15)
 # The zones a service's own warnings are about: moving between them is one low budget, not a recovery.
@@ -48,13 +59,15 @@ class KeptWarning:
     alert: Alert
     about_deploy: bool = False
     frozen: bool = False
+    # When the agent decided it, a moment before it was raised; None counts as then.
+    decided_at: datetime | None = None
 
     def over_in(self, zone: str) -> bool:
         """Whether a service now in ``zone`` has left what this warned about: its budget recovered, or reached red,
         where what to do is no longer what this says. A deploy to roll back is one while the budget falls further."""
         if zone == self.zone or {zone, self.zone} <= _LOW_ZONES:
             return False
-        return not (self.about_deploy and self._worse(zone))
+        return not (self.about_deploy and _worse(zone, than=self.zone))
 
     def over_once_frozen_is(self, frozen: bool) -> bool:
         """Whether the service being frozen or not by now ended this: it says what to do about deploys, and that has
@@ -64,10 +77,11 @@ class KeptWarning:
     def goes_again_in(self, zone: str) -> bool:
         """Whether whoever missed it is sent it with the service now in ``zone``: the zone it was raised in, or for
         one about a deploy a worse one too."""
-        return zone == self.zone or (self.about_deploy and self._worse(zone))
+        return zone == self.zone or (self.about_deploy and _worse(zone, than=self.zone))
 
-    def _worse(self, zone: str) -> bool:
-        return zone in _ZONES and self.zone in _ZONES and _ZONES.index(zone) > _ZONES.index(self.zone)
+
+def _worse(zone: str, *, than: str) -> bool:
+    return zone in _ZONES and than in _ZONES and _ZONES.index(zone) > _ZONES.index(than)
 
 
 def _handed(service: str, to: str) -> str:
@@ -81,13 +95,24 @@ def _time(value: object) -> datetime | None:
         return None
 
 
+def _had(handed: object) -> dict[str, object] | None:
+    """The last warning about a zone that a recipient has, by its zone and when it was decided and raised: the one
+    handed to them last, or the one before when that missed them or was about a deploy."""
+    if not isinstance(handed, dict):
+        return None
+    if handed.get("zone") and handed.get("missed_at") is None:
+        return {part: handed.get(part) for part in ("zone", "raised_at", "decided_at")}
+    before = handed.get("before")
+    return before if isinstance(before, dict) else None
+
+
 def kept_warning(memory: AgentMemory, service: str) -> KeptWarning | None:
     """The service's last warning that went to the channels, None once it's over, and for a record this can't read:
     one bad record mustn't stop the cycle."""
     kept = memory.get(f"{_KEPT}{service}")
     if not isinstance(kept, dict):
         return None
-    raised_at = _time(kept.get("raised_at"))
+    raised_at, decided_at = _time(kept.get("raised_at")), _time(kept.get("decided_at"))
     try:
         alert = Alert(**{part: kept[part] for part in _ALERT_PARTS})
         zone = str(kept["zone"])
@@ -98,6 +123,7 @@ def kept_warning(memory: AgentMemory, service: str) -> KeptWarning | None:
     return KeptWarning(
         service=service, zone=zone, raised_at=raised_at, alert=alert,
         about_deploy=kept.get("about_deploy") is True, frozen=kept.get("frozen") is True,
+        decided_at=decided_at if decided_at is not None and decided_at.tzinfo is not None else None,
     )
 
 
@@ -138,37 +164,71 @@ class WarningDelivery:
         warning = self._warning
         await _save(self._memory, f"{_KEPT}{warning.service}", {
             "raised_at": warning.raised_at.isoformat(), "zone": warning.zone, "about_deploy": warning.about_deploy,
-            "frozen": warning.frozen, **{part: getattr(warning.alert, part) for part in _ALERT_PARTS},
+            "frozen": warning.frozen, "decided_at": warning.decided_at.isoformat() if warning.decided_at else None,
+            **{part: getattr(warning.alert, part) for part in _ALERT_PARTS},
         })
 
     def owed(self, to: str) -> Alert | None:
         handed = self._memory.get(_handed(self._warning.service, to))
-        if isinstance(handed, dict) and handed.get("raised_at") == self._warning.raised_at.isoformat():
+        if isinstance(handed, dict) and handed.get("raised_at") == self._raised_at:
             missed_at = _time(handed.get("missed_at"))
             if missed_at is None or not due_again(
                 self._warning.raised_at, missed_at, datetime.now(timezone.utc), _LONGEST_WAIT,
             ):
                 return None
+        if to != IN_APP and self._stays_in_the_bell(_had(handed)):
+            return None
         return self._warning.alert
 
     async def still_wanted(self, to: str) -> bool:
         kept = kept_warning(self._memory, self._warning.service)
-        return kept is not None and kept.raised_at == self._warning.raised_at
+        if kept is not None and kept.raised_at == self._warning.raised_at:
+            return True
+        await self.not_sent(to)  # over while it waited to go, so it doesn't: ``to`` never had it
+        return False
 
     async def taken(self, to: str) -> bool:
         if self.owed(to) is None or not await self.still_wanted(to):  # another cycle is sending it, or a later one is
             return False
-        await self._write(to, missed_at=None)
+        handed = self._memory.get(_handed(self._warning.service, to))
+        again = isinstance(handed, dict) and handed.get("raised_at") == self._raised_at
+        await _save(self._memory, _handed(self._warning.service, to), {
+            "raised_at": self._raised_at, "missed_at": None, "zone": None if self._warning.about_deploy else self._warning.zone,
+            "decided_at": self._decided_at.isoformat(), "before": handed.get("before") if again else _had(handed),
+        })
         return True
 
     async def not_sent(self, to: str) -> None:
-        if await self.still_wanted(to):  # a later one's record isn't this one's to change
-            await self._write(to, missed_at=datetime.now(timezone.utc).isoformat())
+        """Also once a later warning took this one's place: ``to`` hasn't had this, so it keeps no later one from them.
+        A later one handed to them since has a record of its own, of which only the one before can be this."""
+        key = _handed(self._warning.service, to)
+        handed = self._memory.get(key)
+        if not isinstance(handed, dict):
+            return
+        before = handed.get("before")
+        if handed.get("raised_at") == self._raised_at:
+            await _save(self._memory, key, {**handed, "missed_at": datetime.now(timezone.utc).isoformat()})
+        elif isinstance(before, dict) and before.get("raised_at") == self._raised_at:
+            await _save(self._memory, key, {**handed, "before": None})
 
-    async def _write(self, to: str, *, missed_at: str | None) -> None:
-        await _save(self._memory, _handed(self._warning.service, to), {
-            "raised_at": self._warning.raised_at.isoformat(), "missed_at": missed_at,
-        })
+    @property
+    def _raised_at(self) -> str:
+        return self._warning.raised_at.isoformat()
+
+    @property
+    def _decided_at(self) -> datetime:
+        return self._warning.decided_at or self._warning.raised_at
+
+    def _stays_in_the_bell(self, had: Mapping[str, object] | None) -> bool:
+        """Whether a channel that has ``had`` isn't sent this one: decided within ``QUIET_FOR`` of it, in no worse zone.
+        Not by now: one that stayed in the bell isn't sent when the day is over. Nor by when they were raised: the agent
+        warns again a day after it decided the last one, and that one can have taken longer to be raised."""
+        had_at = _time(had.get("decided_at")) if had else None
+        if had is None or had_at is None or had_at.tzinfo is None or self._warning.about_deploy:
+            return False
+        zone = str(had.get("zone"))
+        same_or_better = self._warning.zone == zone or _worse(zone, than=self._warning.zone)
+        return same_or_better and self._decided_at - had_at < QUIET_FOR
 
 
 def kept_services(memory: AgentMemory) -> list[str]:
