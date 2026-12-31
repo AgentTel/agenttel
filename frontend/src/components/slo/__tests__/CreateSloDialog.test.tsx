@@ -34,14 +34,25 @@ const OPERATIONS: Record<string, OperationInfo[]> = {
   fresh: [],
 }
 
+// The lists still loading, for a test that sets them: the service list, and the services whose detail hasn't come in;
+// and the service list failing to load
+let servicesLoading = false
+let detailsLoading: string[] = []
+let servicesFailed = false
+
 vi.mock('@/hooks/useServices', () => ({
-  useServices: () => ({
-    data: ['checkout', 'mailer', 'fresh', 'flaky'].map(name => ({ name, tier: 'critical', first_seen: null, last_seen: null })),
-  }),
+  useServices: () =>
+    servicesLoading
+      ? { data: undefined, isLoading: true }
+      : servicesFailed
+        ? { data: undefined, isLoading: false, isError: true, error: new Error('API error: 503') }
+        : { data: ['checkout', 'mailer', 'fresh', 'flaky'].map(name => ({ name, tier: 'critical', first_seen: null, last_seen: null })) },
   useService: (name: string) =>
     !name
       ? { data: undefined, isLoading: false, isSuccess: false, isError: false }
-      : name === 'flaky'
+      : detailsLoading.includes(name)
+        ? { data: undefined, isLoading: true, isSuccess: false, isError: false }
+        : name === 'flaky'
         ? { data: undefined, isLoading: false, isSuccess: false, isError: true, error: new Error('API error: 503') }
         : { data: { name, operations: OPERATIONS[name] }, isLoading: false, isSuccess: true, isError: false },
 }))
@@ -49,16 +60,25 @@ vi.mock('@/hooks/useAgentInsights', () => ({ useBenchmarks: () => ({ data: undef
 
 import { CreateSloDialog } from '../CreateSloDialog'
 
-function renderDialog() {
+function renderDialog(initial?: { service?: string; operation?: string }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const tree = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <CreateSloDialog open onClose={() => {}} />
+        <CreateSloDialog open onClose={() => {}} initial={initial} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const view = render(tree())
+  /** Renders it again, as a list that has come in would */
+  return { ...view, reload: () => view.rerender(tree()) }
 }
+
+beforeEach(() => {
+  servicesLoading = false
+  detailsLoading = []
+  servicesFailed = false
+})
 
 const offered = () =>
   within(screen.getByLabelText('Operation'))
@@ -295,6 +315,164 @@ describe('CreateSloDialog, on the target against now', () => {
     await fill('99')
     await says('the budget would already be spent')
     expect(text()).not.toContain('already has')
+  })
+})
+
+// A link can open it with a service and operation filled in; each is kept only if its list offers it
+describe('CreateSloDialog with initial values', () => {
+  const service = () => screen.getByLabelText('Service')
+  const operation = () => screen.getByLabelText('Operation')
+  const createButton = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Create SLO' })
+  afterEach(() => vi.restoreAllMocks())
+
+  /** Chooses checkout's POST /checkout by hand, as someone would once a value was dropped, and finds it ready to save */
+  async function chooseByHand() {
+    await userEvent.selectOptions(service(), 'checkout')
+    expect(operation()).toHaveValue('')
+    await userEvent.selectOptions(operation(), 'POST /checkout')
+    expect(createButton()).toBeEnabled()
+  }
+
+  /** An SLO already on the dropped operation, so a dialog that kept it out of sight would name it */
+  function sloOn(service_name: string, operation_name: string) {
+    vi.spyOn(api, 'listSlos').mockResolvedValue([
+      { id: 's', service_name, operation_name, slo_type: 'availability', statement_short: '95.5%' } as SloInfo,
+    ])
+  }
+  /** Lets the SLO list come in, as the sentence on SLOs already there waits for it */
+  const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 10)))
+
+  it('opens with the service and operation filled in, ready to save, and the rest as it always opens', () => {
+    renderDialog({ service: 'checkout', operation: 'POST /checkout' })
+
+    expect(service()).toHaveValue('checkout')
+    expect(operation()).toHaveValue('POST /checkout')
+    expect(screen.getByRole('radio', { name: 'Availability' })).toBeChecked()
+    expect(screen.getByLabelText('Availability target')).toHaveValue('99.9')
+    expect(screen.getByLabelText('Window')).toHaveValue('30')
+    expect(createButton()).toBeEnabled()
+  })
+
+  it('opens with only the service filled in when no operation is given', () => {
+    renderDialog({ service: 'checkout' })
+
+    expect(service()).toHaveValue('checkout')
+    expect(operation()).toHaveValue('')
+    expect(operation()).toBeEnabled()
+    expect(createButton()).toBeDisabled()
+  })
+
+  it("drops a service the list doesn't offer, and its operation with it", async () => {
+    renderDialog({ service: 'nowhere', operation: 'POST /checkout' })
+
+    expect(service()).toHaveValue('')
+    expect(service()).toHaveDisplayValue('Choose a service')
+    expect(operation()).toHaveValue('')
+    expect(operation()).toHaveDisplayValue('Choose a service first')
+    expect(operation()).toBeDisabled()
+    expect(createButton()).toBeDisabled()
+    await chooseByHand()
+  })
+
+  it("drops both when the service list didn't load", () => {
+    servicesFailed = true
+    renderDialog({ service: 'checkout', operation: 'POST /checkout' })
+
+    expect(service()).toHaveValue('')
+    expect(service()).toHaveDisplayValue('Choose a service')
+    expect(operation()).toHaveValue('')
+    expect(operation()).toHaveDisplayValue('Choose a service first')
+    expect(operation()).toBeDisabled()
+    expect(createButton()).toBeDisabled()
+  })
+
+  it('drops an operation given without a service', async () => {
+    renderDialog({ operation: 'POST /checkout' })
+
+    expect(service()).toHaveValue('')
+    expect(operation()).toHaveValue('')
+    expect(operation()).toHaveDisplayValue('Choose a service first')
+    expect(operation()).toBeDisabled()
+    expect(createButton()).toBeDisabled()
+    await chooseByHand()
+  })
+
+  it.each([
+    ['the service has no such operation', 'checkout', 'GET /nowhere'],
+    ['the operation is a call out, not where requests come in', 'checkout', 'POST /v1/charges'],
+    ['the operation is inner work', 'checkout', 'SELECT orders'],
+    ["the service's detail didn't load", 'flaky', 'POST /checkout'],
+  ])("drops the operation when %s, keeping the service", async (_case, name, op) => {
+    sloOn(name, op)
+    renderDialog({ service: name, operation: op })
+    await settle()
+
+    expect(service()).toHaveValue(name)
+    expect(operation()).toHaveValue('')
+    expect(operation()).toHaveDisplayValue('Choose an operation')
+    expect(screen.queryByText(/already has/)).not.toBeInTheDocument()
+    expect(createButton()).toBeDisabled()
+    await chooseByHand()
+  })
+
+  it('keeps both while their lists load, and fills them in once they have', () => {
+    servicesLoading = true
+    detailsLoading = ['checkout']
+    const { reload } = renderDialog({ service: 'checkout', operation: 'orders.created process' })
+    // Neither is on screen yet, so neither can be saved
+    expect(createButton()).toBeDisabled()
+
+    servicesLoading = false
+    reload()
+    expect(service()).toHaveValue('checkout')
+    expect(operation()).toBeDisabled()
+    expect(createButton()).toBeDisabled()
+
+    detailsLoading = []
+    reload()
+    expect(service()).toHaveValue('checkout')
+    expect(operation()).toHaveValue('orders.created process')
+    expect(createButton()).toBeEnabled()
+  })
+
+  it("drops a service once the list loads without it", async () => {
+    servicesLoading = true
+    const { reload } = renderDialog({ service: 'nowhere', operation: 'POST /checkout' })
+    servicesLoading = false
+    reload()
+
+    expect(service()).toHaveDisplayValue('Choose a service')
+    expect(operation()).toHaveValue('')
+    expect(operation()).toHaveDisplayValue('Choose a service first')
+    expect(createButton()).toBeDisabled() // nothing it doesn't show is kept to save
+    await chooseByHand()
+  })
+
+  it("drops an operation once the service's detail loads without it", async () => {
+    sloOn('checkout', 'GET /nowhere')
+    detailsLoading = ['checkout']
+    const { reload } = renderDialog({ service: 'checkout', operation: 'GET /nowhere' })
+    detailsLoading = []
+    reload()
+    await settle()
+
+    expect(service()).toHaveValue('checkout')
+    expect(operation()).toHaveValue('')
+    expect(operation()).toHaveDisplayValue('Choose an operation')
+    expect(operation()).toBeEnabled()
+    expect(screen.queryByText(/already has/)).not.toBeInTheDocument()
+    expect(createButton()).toBeDisabled()
+    await chooseByHand()
+  })
+
+  it('saves what it was opened with', async () => {
+    const create = vi.spyOn(api, 'createSlo').mockResolvedValue({ id: 'slo-new' } as SloInfo)
+    renderDialog({ service: 'checkout', operation: 'POST /checkout' })
+    await userEvent.click(createButton())
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ service_name: 'checkout', operation_name: 'POST /checkout', slo_type: 'availability', window_days: 30 }),
+    )
   })
 })
 

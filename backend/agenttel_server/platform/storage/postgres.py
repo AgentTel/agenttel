@@ -549,6 +549,11 @@ CREATE INDEX IF NOT EXISTS idx_alert_rules_tenant ON alert_rules(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_alert_rules_service ON alert_rules(tenant_id, service_name);
 CREATE INDEX IF NOT EXISTS idx_alert_rules_enabled ON alert_rules(tenant_id, enabled);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_rules_metric ON alert_rules(tenant_id, service_name, operation_name, metric_name);
+-- When a silence ends (NULL with silenced_at set: no end), how long the condition must hold before the rule
+-- fires (0: at once, as before), and the value a firing rule must get back past to clear (NULL: the threshold).
+ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS silenced_until TEXT;
+ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS for_minutes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS clear_threshold DOUBLE PRECISION;
 
 CREATE TABLE IF NOT EXISTS spans (
     id              TEXT PRIMARY KEY,

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import type { SortingState } from '@tanstack/react-table'
 import type { SloStatusCode } from '@/api/client'
@@ -7,7 +7,7 @@ import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
 import { sloKind, sloTitle } from '@/components/slo/sloText'
 import { useSloProposals, useSlos } from '@/hooks/useSlos'
 import { cn } from '@/lib/utils'
-import { Button, Count, DataTable, EmptyState, PageHeading, STATUS_LABEL } from '@/ui'
+import { Button, Count, DataTable, EmptyState, PageHeading, STATUS_LABEL, useWriteAccess } from '@/ui'
 
 const ORDER: SloStatusCode[] = ['breached', 'at_risk', 'warming_up', 'healthy', 'no_data']
 const SORTS = ['slo', 'status', 'budget', 'burn'] as const
@@ -19,11 +19,17 @@ const FIELD =
 /** A select's ring sits on its edge; the search field's sits 2 px in, as Tailwind's preflight has every search field's. */
 const SELECT = `${FIELD} focus-visible:outline-offset-0`
 
-/** Every SLO, worst first; filters and sort live in the URL so a link shows the same list. */
+/**
+ * Every SLO, worst first; filters and sort live in the URL so a link shows the same list. A link with create=1 opens
+ * Create SLO, for someone who may write, with its service and operation filled in.
+ */
 export function Slos() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const [creating, setCreating] = useState(false)
+  // Where focus goes back when Create SLO closes: when a link opened it on arrival, nothing on the page had focus
+  const createButton = useRef<HTMLButtonElement>(null)
+  const canCreate = useWriteAccess().check().allowed
   const slos = useSlos({ refetchInterval: 30_000 })
   const proposals = useSloProposals({ refetchInterval: 60_000 })
   const pending = (proposals.data ?? []).filter(p => p.status === 'pending').length
@@ -32,6 +38,7 @@ export function Slos() {
   const service = params.get('service') ?? ''
   const type = params.get('type') ?? ''
   const sortParam = params.get('sort') as SortId | null
+  const linked = canCreate && params.get('create') === '1'
   const sorting: SortingState = [
     { id: sortParam && SORTS.includes(sortParam) ? sortParam : 'status', desc: params.get('order') !== 'asc' },
   ]
@@ -66,6 +73,24 @@ export function Slos() {
 
   const columns = useSloColumns()
 
+  // A close takes the link's create and operation out of the URL in its place, so neither a reload nor Back opens it
+  // again. Service stays as the list's filter when an SLO is on it; one no SLO is on goes too, as a filter the Service
+  // field can't show or clear would hide every row
+  const closeCreate = () => {
+    setCreating(false)
+    const unlisted = !!service && slos.data != null && !services.includes(service)
+    if (!params.has('create') && !params.has('operation') && !unlisted) return
+    setParams(
+      p => {
+        p.delete('create')
+        p.delete('operation')
+        if (unlisted) p.delete('service')
+        return p
+      },
+      { replace: true },
+    )
+  }
+
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
@@ -95,7 +120,7 @@ export function Slos() {
               {pending === 1 ? 'proposal' : 'proposals'} waiting in Decisions
             </Link>
           )}
-          <Button write onClick={() => setCreating(true)}>
+          <Button ref={createButton} write onClick={() => setCreating(true)}>
             Create SLO
           </Button>
         </div>
@@ -173,7 +198,12 @@ export function Slos() {
         />
       )}
 
-      <CreateSloDialog open={creating} onClose={() => setCreating(false)} />
+      <CreateSloDialog
+        open={creating || linked}
+        onClose={closeCreate}
+        returnFocus={createButton}
+        initial={linked ? { service: service || undefined, operation: params.get('operation') || undefined } : undefined}
+      />
     </div>
   )
 }
