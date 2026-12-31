@@ -10,8 +10,7 @@ wrote and for rows from before. Each has a partial index on (tenant_id, cycle_id
 CONCURRENTLY so writes carry on (each needs its own transaction).
 
 Additive and nullable, and an older image ignores it. The storage bootstrap has the same ADD COLUMN IF NOT EXISTS and
-CREATE INDEX IF NOT EXISTS for a database that doesn't run Alembic. Numbered by the migration ledger; down_revision
-is main's head when it merges.
+CREATE INDEX IF NOT EXISTS for a database that doesn't run Alembic.
 """
 from collections.abc import Sequence
 
