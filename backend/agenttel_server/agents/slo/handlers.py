@@ -269,6 +269,7 @@ async def execute_slo_proposal(
         observed_share_from=action.params.get("observed_share_from"),  # type: ignore[arg-type]
         observed_share_days=action.params.get("observed_share_days"),  # type: ignore[arg-type]
         agent_target=action.params.get("agent_target"),  # type: ignore[arg-type]
+        worded_by=action.worded_by,
     )
     await storage.save_slo_proposal(proposal)
     action.status = "executed"

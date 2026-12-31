@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS, service_tier
 from agenttel_server.models.slo import (
     SLO_REMOVED_REASON,
@@ -646,8 +647,9 @@ class SloRepository:
                   created_at, updated_at, status, snoozed_until,
                   provisional, data_hours, rechecked_at, previous_target, risk, met_pct,
                   target_edited, decided_by, decided_at, slo_id,
-                  latency_objective, observed_share, observed_share_from, observed_share_days, agent_target)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  latency_objective, observed_share, observed_share_from, observed_share_days, agent_target,
+                  worded_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  snoozed_until=excluded.snoozed_until,
@@ -670,6 +672,7 @@ class SloRepository:
                  observed_share_from=excluded.observed_share_from,
                  observed_share_days=excluded.observed_share_days,
                  agent_target=excluded.agent_target,
+                 worded_by=excluded.worded_by,
                  updated_at=NOW()
                WHERE slo_proposals.tenant_id = excluded.tenant_id AND slo_proposals.status <> 'expired'""",
             (
@@ -701,6 +704,7 @@ class SloRepository:
                 proposal.observed_share_from,
                 proposal.observed_share_days,
                 proposal.agent_target,
+                proposal.worded_by.value if proposal.worded_by is not None else None,
             ),
         )
         await db.commit()
@@ -889,6 +893,7 @@ class SloRepository:
             observed_share_days=r.get("observed_share_days"),
             closed_reason=r.get("closed_reason"),
             agent_target=r.get("agent_target"),
+            worded_by=_worded_by(r.get("worded_by")),
         )
 
     # ------------------------------------------------------------------
@@ -956,3 +961,11 @@ class SloRepository:
             }
             for r in rows
         ]
+
+
+def _worded_by(value: object) -> WordedBy | None:
+    """A stored worded_by; None for one not said, or a value this version doesn't know."""
+    try:
+        return WordedBy(value) if value else None
+    except ValueError:
+        return None

@@ -56,6 +56,7 @@ from agenttel_server.models.approval import (
     WaitingHandover,
 )
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.platform.actions import ActionRefusedError, missing_params
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
@@ -182,6 +183,7 @@ class ApprovalWorkflow:
         *,
         person: str | None = None,
         asked: AskedAbout | None = None,
+        worded_by: WordedBy | None = None,
     ) -> ApprovalRequest:
         """Save a request for a person to decide on, and tell the approvers, in the app and on every channel
         that's on (approval_delivery.py). ``person``: who asked, when a person made the request (through a tool),
@@ -211,6 +213,7 @@ class ApprovalWorkflow:
             params=params,
             ask_slo_id=asked.slo_id,
             ask_freeze_id=asked.freeze_id,
+            worded_by=worded_by,
         )
         await storage.save_approval(request, asked_by=person, handed={})  # {}: nobody has it yet, and everyone is owed it
         logger.info("Approval request %s created for %s", request.id, action_type)
@@ -332,6 +335,7 @@ class ApprovalWorkflow:
             tenant_id=get_tenant_id(),
             approved_by=request.resolved_by,
             ask_freeze_id=request.ask_freeze_id,
+            worded_by=request.worded_by,
         )
         if executor is None:
             outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"

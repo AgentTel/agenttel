@@ -317,7 +317,7 @@ def test_on_a_sample_a_models_target_under_the_floor_gives_the_agents_own():
 
     assert proposal["target"] == 0.999
     assert proposal["reasoning"].startswith("Availability SLO based on 0 failed of 10,000 requests")
-    assert "by_model" not in proposal
+    assert proposal.get("worded_by", "rules") == "rules"  # the heuristics' words, not the model's
 
 
 @pytest.mark.parametrize(("models", "made"), [

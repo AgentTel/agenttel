@@ -8,6 +8,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field, computed_field, field_serializer
 
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.words import NoLinks
 
 # A request's params it holds only to run with once approved (an external tool's sealed arguments,
@@ -99,6 +100,8 @@ class ApprovalRequest(BaseModel):
     # None here, for such an ask, is one saved before requests kept it: it lifts whatever freeze is on when it's
     # approved, as before. The agent's own ask names its freeze in its params (freeze_id), so it keeps none here.
     ask_freeze_id: str | None = None
+    # Who wrote what the card says: the agent's rules or the model (models/explanation.py). None: not said.
+    worded_by: WordedBy | None = None
 
     @field_serializer("params")
     def _shown_params(self, params: dict[str, object]) -> dict[str, object]:

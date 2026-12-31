@@ -11,7 +11,9 @@ Flow:
 2. Connect, pinned to the checked address, open a session (initialize, notifications/initialized)
    and call tools/list to discover available tools
 3. For each tool: create a proxy handler and register in capability_registry. One that can't be
-   built is skipped with a warning, and a description too short for AgentTool gets the fallback text
+   built is skipped with a warning, and a description too short for AgentTool gets the fallback text.
+   Over POST /mcp each is named "ext_<server>_<tool>" (models/capabilities.py mcp_tool_name), and one
+   whose name another of the tenant's tools has, or that MCP can't hold, is skipped with a warning too
 4. Proxy handler checks again and makes tools/call to external server on invocation, through the
    action gate (platform/actions.py): a call is the action ``call_external_tool`` of the server's
    agent (``external:<name>``), and the audit log has its one row:
@@ -558,6 +560,18 @@ def _build_tools(server: ExternalMcpServer, entries: list[Any]) -> tuple[list[Mc
     return schemas, tools
 
 
+def _without_name_clashes(
+    server: ExternalMcpServer, schemas: list[McpToolSchema], tools: list[AgentTool],
+) -> tuple[list[McpToolSchema], list[AgentTool]]:
+    """The tools whose MCP name no other tool of this tenant has: one that clashes doesn't cost the server its others."""
+    clashes = capability_registry.mcp_name_conflicts(_agent_id(server.name), tools, tenant_id=server.tenant_id)
+    for tool, why in clashes:
+        logger.warning("External MCP server '%s': skipped tool '%s': %s", server.name, tool.name, why)
+    skipped = {id(tool) for tool, _ in clashes}
+    kept = [(schema, tool) for schema, tool in zip(schemas, tools) if id(tool) not in skipped]
+    return [schema for schema, _ in kept], [tool for _, tool in kept]
+
+
 class ExternalAgentConnector:
     """Manages connections to external MCP servers."""
 
@@ -577,6 +591,7 @@ class ExternalAgentConnector:
             if "error" in body and body["error"] is not None:
                 raise RuntimeError("The server's tools/list answered with an error")
             discovered, agent_tools = _build_tools(server, body.get("result", {}).get("tools", []))
+            discovered, agent_tools = _without_name_clashes(server, discovered, agent_tools)
             capability_registry.register_tools(_agent_id(server.name), agent_tools, tenant_id=server.tenant_id)
         except Exception as e:
             # A first try that failed holds nothing, not even the name: an operator's server stays

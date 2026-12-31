@@ -77,6 +77,7 @@ from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus, Ask
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.slo import SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliSet
 from agenttel_server.platform.actions import (
@@ -374,6 +375,8 @@ def _budgets_decide(heuristic: Mapping[str, object], answer: ErrorBudgetReasonRe
         assessments.append({**assessment, **({
             "deployment_recommendation": words.deployment_recommendation or assessment["deployment_recommendation"],
             "reasoning": words.reasoning or assessment["reasoning"],
+            # Whose words its reasoning is, for the cards made from it (models/explanation.py)
+            "worded_by": (WordedBy.MODEL if words.reasoning else WordedBy.RULES).value,
         } if agrees else {})})
     return {**answer.model_dump(), "service_assessments": assessments, "overall_summary": answer.overall_summary or heuristic["overall_summary"]}
 
@@ -1073,6 +1076,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             max_burn = burn_or_none(assessment.get("max_burn_rate"))
             recommendation = str(assessment.get("deployment_recommendation", ""))
             reasoning = str(assessment.get("reasoning", ""))
+            # The model's words where it wrote the reasoning and they agree with the budgets (_budgets_decide)
+            worded_by = WordedBy.MODEL if assessment.get("worded_by") == WordedBy.MODEL.value else WordedBy.RULES
 
             # Graduated policy for this zone
             policy = get_deployment_policy(zone)
@@ -1135,6 +1140,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "sli_sets": recorded_sets(counted.get(svc, {})),
                             **named,
                         },
+                        worded_by=worded_by,
                         tenant_id=get_tenant_id(),
                     ))
                     await self.memory.set(freeze_key, 0)
@@ -1160,6 +1166,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "policy": policy,
                 }, named)
                 if lift is not None:
+                    lift.worded_by = worded_by
                     actions.append(lift)
             else:
                 await self.end_would_have("lift_deployment_freeze", {"service": svc})
@@ -1198,6 +1205,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         description=warning_notice(warning, frozen=svc in active_freezes)[1],
                         params=warning,
                         tenant_id=get_tenant_id(),
+                        worded_by=worded_by,
                     ))
                     # Under record-only a stamp of its own: a warning only recorded wasn't sent.
                     await self.stamp_decided(

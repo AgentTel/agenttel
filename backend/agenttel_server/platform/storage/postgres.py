@@ -309,6 +309,8 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS asked_by TEXT;
 -- NULL: saved before requests went to channels, so it stays in the app.
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS handed JSONB;
 CREATE INDEX IF NOT EXISTS idx_approvals_tenant_action ON approvals(tenant_id, action_id);
+-- Who wrote its words: 'rules' or 'model' (models/explanation.py; Alembic 024).
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS worded_by TEXT;
 
 CREATE TABLE IF NOT EXISTS audit_entries (
     id           TEXT PRIMARY KEY,
@@ -825,6 +827,8 @@ ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_days INTEGER;
 -- A target the model proposed: the agent's own on the same data, which the re-check holds it to until
 -- the data move. NULL on the agent's own proposals, and on those saved before it.
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS agent_target DOUBLE PRECISION;
+-- Who wrote its reasoning: 'rules' or 'model' (models/explanation.py; Alembic 024).
+ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS worded_by TEXT;
 """ + USERS_EMAIL_INDEX
 
 

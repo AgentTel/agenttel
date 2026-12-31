@@ -9,6 +9,7 @@ from enum import Enum
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
 from agenttel_server.models.approval import ApprovalRequest
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.telemetry_store import SliSet
 
 # The share of its requests a latency SLO promises under its threshold, unless it says otherwise.
@@ -380,6 +381,9 @@ class SloProposal(BaseModel):
     # the data move. None on the agent's own cards, and once a re-check gives a card the agent's own
     # target. Internal: the proposals API doesn't serve it (``exclude``).
     agent_target: float | None = Field(default=None, exclude=True)
+    # Who wrote its reasoning: the agent's rules, or the model where its proposal stood (models/explanation.py).
+    # A re-check that gives it the agent's own reasoning makes it the rules'. None: saved before this was kept.
+    worded_by: WordedBy | None = None
     # Who last changed its status, and when: a person's username (accept, snooze,
     # dismiss, restore), or AGENT_DECIDER when the agent did (the daily re-check
     # bringing a snoozed proposal back). None until its status first changes.

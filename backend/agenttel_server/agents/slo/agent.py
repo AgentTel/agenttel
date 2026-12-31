@@ -124,6 +124,7 @@ from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import RECORDED_ONLY_STATUS, AgentAction
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import (
     DEFAULT_LATENCY_OBJECTIVE,
@@ -289,8 +290,9 @@ def _optional_float(value: object) -> float | None:
 
 # What an operation gets proposed: each by itself, as whatever the other has come to.
 PROPOSED_TYPES = (SloType.AVAILABILITY, SloType.LATENCY)
-# On a proposal the LLM made, from ``_on_the_steps`` until ``_with_agent_target`` gives it ``agent_target``.
-_BY_MODEL = "by_model"
+# Who wrote a proposal's reasoning (models/explanation.py): "model" on one the LLM made that stands
+# (``_on_the_steps``), kept to its card (SloProposal.worded_by); one without it is the rules'.
+_WORDED_BY = "worded_by"
 
 
 def _skip_stamp(service: object, operation: object) -> str:
@@ -1596,9 +1598,8 @@ class SloAgent(BaseAgent):
         reasoning, until that one moves or a new card's rules would change the LLM's
         (``recheck.recheck_update``). Without a target of the agent's own for it there's none, and the
         agent's own proposals carry none."""
-        if not proposal.get(_BY_MODEL):
+        if proposal.get(_WORDED_BY) != WordedBy.MODEL.value:
             return proposal
-        proposal = {key: value for key, value in proposal.items() if key != _BY_MODEL}
         own = self._todays_own(entry, _slo_type(proposal.get("type")), histories)
         if own is None:
             return proposal
@@ -1750,17 +1751,17 @@ class SloAgent(BaseAgent):
         where every sentence of its reasoning is about the target it had. One under the floor
         (``_model_floor``) gives way to the heuristics' too. With no heuristics' proposal for that
         operation there's none, and the next look is the heuristics' too. What's kept of the LLM's is
-        marked as its (``_BY_MODEL``), for ``_with_agent_target``."""
+        marked as its (``worded_by`` "model"), for ``_with_agent_target`` and the card."""
         entries = {(e["service"], e["operation"]): e for e in asked}
         kept: list[dict[str, object]] = []
         for proposal in proposals:
             entry = entries.get((proposal.get("service"), proposal.get("operation")))
             if entry is None or _slo_type(proposal.get("type")) != SloType.AVAILABILITY:
-                kept.append({**proposal, _BY_MODEL: True})
+                kept.append({**proposal, _WORDED_BY: WordedBy.MODEL.value})
                 continue
             held = held_to_the_baseline(proposal, entry) if stands_on_the_steps(proposal, entry) else None
             if held is not None and not _under_the_floor(held, entry):
-                kept.append({**held, _BY_MODEL: True})
+                kept.append({**held, _WORDED_BY: WordedBy.MODEL.value})
                 continue
             logger.info(
                 "An LLM's availability target %s for %s %s can't stand as the agent's rules hold it: the heuristics' proposal instead",
@@ -2027,7 +2028,9 @@ class SloAgent(BaseAgent):
                 system_prompt=SLO_ANALYSIS_SYSTEM,
                 data={
                     # As they were asked about before agent_target: it's the re-check's, not this question's.
-                    "proposals": [{key: value for key, value in p.items() if key != "agent_target"} for p in asked],
+                    "proposals": [
+                        {key: value for key, value in p.items() if key not in ("agent_target", _WORDED_BY)} for p in asked
+                    ],
                     # For the prompt's duplicate and consistency checks: the SLOs on the same services.
                     "existing_slos": [
                         {
@@ -2086,6 +2089,8 @@ class SloAgent(BaseAgent):
                 if baseline is not None else "N/A"
             )
             headroom = _optional_float(p.get("headroom_pct"))
+            # Its card says whose words its reasoning is: the model's where its proposal stood, else the rules'
+            worded_by = WordedBy.MODEL if p.get(_WORDED_BY) == WordedBy.MODEL.value else WordedBy.RULES
 
             action = AgentAction(
                 id=str(ULID()),
@@ -2122,6 +2127,7 @@ class SloAgent(BaseAgent):
                     **({"agent_target": p["agent_target"]} if p.get("agent_target") is not None else {}),
                 },
                 tenant_id=get_tenant_id(),
+                worded_by=worded_by,
             )
             actions.append(action)
         return actions

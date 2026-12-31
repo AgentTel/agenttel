@@ -101,10 +101,10 @@ async def test_tools_list_returns_valid_jsonrpc() -> None:
         assert len(tools) >= 1
 
         tool_names = [t["name"] for t in tools]
-        assert "check_health" in tool_names
+        assert "test_agent_check_health" in tool_names
 
         # Each tool has MCP-required keys
-        check = next(t for t in tools if t["name"] == "check_health")
+        check = next(t for t in tools if t["name"] == "test_agent_check_health")
         assert "description" in check
         assert "inputSchema" in check
         assert check["inputSchema"]["type"] == "object"
@@ -126,7 +126,7 @@ async def test_tools_call_returns_tool_result() -> None:
                 "id": 2,
                 "method": "tools/call",
                 "params": {
-                    "name": "check_health",
+                    "name": "test_agent_check_health",
                     "arguments": {"service": "api-gateway", "window_minutes": 30},
                 },
             })

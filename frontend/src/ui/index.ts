@@ -7,6 +7,7 @@ export type { ButtonProps, ButtonVariant, ButtonSize, IconButtonProps } from './
 export { Chip, ModeChip, Count, Kbd } from './Chip'
 export type { AgentMode } from './Chip'
 export { Pill, StatusPill, Tag } from './Pill'
+export { WordedBy, WORDED_BY_LABEL } from './WordedBy'
 export type { PillTone, PillDot } from './Pill'
 export { STATUS_LABEL, STATUS_RANK, worstStatus } from './status'
 export type { StatusWord } from './status'

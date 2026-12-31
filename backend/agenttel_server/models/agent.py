@@ -7,6 +7,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from agenttel_server.models.explanation import WordedBy
+
 
 class AgentStatus(str, Enum):
     IDLE = "idle"
@@ -76,6 +78,8 @@ class AgentAction(BaseModel):
     tenant_id: str
     # The person who approved it, for an action run on approval (ApprovalWorkflow._run); None otherwise.
     approved_by: str | None = None
+    # Who wrote its description: its agent's rules or the model (models/explanation.py). None: not said.
+    worded_by: WordedBy | None = None
     # The freeze the request it runs for was asked about and kept beside its params (ApprovalRequest.ask_freeze_id),
     # for an action run on approval (ApprovalWorkflow._run): it lifts that freeze or nothing. None otherwise, and for
     # a request that kept none.

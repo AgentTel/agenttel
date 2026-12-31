@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agenttel_server.models.audit import ActivityGroup, AuditOutcome, AuditSummaryMeta
 from agenttel_server.models.drill import RequestPage, ServiceBreakdown, SloBreakdown
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.report import Report
 from agenttel_server.models.slo import (
     RecheckCadence,
@@ -368,6 +369,10 @@ class SloProposalResponse(BaseModel):
     statement_short: str = Field(..., description="The promise where a row has little room", examples=["99% under 725 ms", "99.9%"])
     bad_noun: str = Field(..., description="What counts against its budget, for a sentence", examples=["failed requests", "slow requests"])
     reasoning: str = Field(..., description="Agent's reasoning for the proposal")
+    worded_by: WordedBy | None = Field(
+        None, description="Who wrote its reasoning: the agent's rules, or the LLM from what the rules decided; null for "
+        "proposals from before this was kept",
+    )
     observed_baseline: float = Field(..., description="Measured baseline value", examples=[0.9995])
     observed_share: float | None = Field(None, description="The share of requests the proposed target counts as good over the last observed_share_days days: not failed for availability; under the threshold for latency. Null until read, and without requests", examples=[0.993])
     observed_share_from: OptionalTimestamp = Field(None, description="When what observed_share counted begins: later than observed_share_days ago when less is held")
@@ -661,6 +666,10 @@ class ApprovalResponse(BaseModel):
     executed_at: OptionalTimestamp = Field(None, description="ISO-8601 time the action ran")
     closed_reason: str | None = Field(
         None, description="Why it closed without anyone deciding on it (status expired)", examples=["SLO removed"],
+    )
+    worded_by: WordedBy | None = Field(
+        None, description="Who wrote its words: the agent's rules, or the LLM from what the rules decided; null when "
+        "a person asked, or for requests from before this was kept",
     )
 
 

@@ -31,6 +31,7 @@ from agenttel_server.agents.slo.benchmarks import (
 from agenttel_server.agents.slo.prompts import SLO_BUDGET_ANALYSIS_PROMPT
 from agenttel_server.agents.slo.recheck import recheck_due, recheck_update
 from agenttel_server.data.storage import storage
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
 from agenttel_server.platform.context import get_tenant_id
@@ -656,6 +657,26 @@ async def test_only_a_models_card_carries_agent_target_in_its_action(
         assert availability["agent_target"] == 0.999
     else:
         assert "agent_target" not in availability
+    assert "worded_by" not in availability  # kept on the card and the action, not in its params
+    [card] = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
+    assert card.worded_by is (WordedBy.MODEL if by_model else WordedBy.RULES)
+
+
+async def test_a_card_whose_llm_call_failed_says_the_rules_wrote_it(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """The model is asked and its call fails: the card is the agent's own, and says so."""
+    class Failing:
+        async def analyze(self, *_a, **_k):
+            raise RuntimeError("the call failed")
+
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: Failing())
+    await _sdk_operation()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2_000, at=_ago(minutes=30))
+    await _cycle(heuristic_slo_agent)
+    [card] = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
+    assert (card.worded_by, card.agent_target) == (WordedBy.RULES, None)
+    assert MODEL_SAID not in card.reasoning
 
 
 # --- a target a new card's rules would change isn't held: the data moved --------------------------------
@@ -677,6 +698,7 @@ async def test_a_models_threshold_the_floor_would_raise_is_not_held(
     await _cycle(heuristic_slo_agent)
     card = await _card(SloType.LATENCY)
     assert (card.proposed_target, card.agent_target) == (105.0, 110.0)
+    assert card.worded_by is WordedBy.MODEL
 
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=108.0, at=_ago(minutes=20))
     _hours_pass(monkeypatch, 25)
@@ -687,6 +709,7 @@ async def test_a_models_threshold_the_floor_would_raise_is_not_held(
     assert not target_moved(SloType.LATENCY, 105.0, 110.0)  # under 5%: no previous target, as for any card
     assert (moved.proposed_target, moved.previous_target, moved.agent_target) == (110.0, None, None)
     assert MODEL_SAID not in moved.reasoning
+    assert moved.worded_by is WordedBy.RULES  # its words are the rules' again
 
 
 async def test_a_models_availability_target_over_todays_bound_is_not_held(

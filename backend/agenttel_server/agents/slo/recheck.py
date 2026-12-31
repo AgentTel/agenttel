@@ -51,6 +51,7 @@ from datetime import datetime, timedelta
 
 from agenttel_server.agents.slo.formatting import tidy_numbers
 from agenttel_server.agents.slo.sample import strip_provisional
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.slo import (
     AGENT_DECIDER,
     RecheckCadence,
@@ -217,8 +218,9 @@ def recheck_update(
             "headroom_pct": float(fresh.get("headroom_pct", 0.0)),  # type: ignore[arg-type]
             "reasoning": tidy_numbers(strip_provisional(str(fresh.get("reasoning", "")))),
             "previous_target": proposal.proposed_target if moved else None,
-            # The card's target is the agent's own from here.
+            # The card's target is the agent's own from here, and so are its words.
             **({"agent_target": None} if proposal.agent_target is not None else {}),
+            "worded_by": WordedBy.RULES,
         }
     met = met_pct(history, slo_type, target)
     share = observed_share(slo_type, target, window)

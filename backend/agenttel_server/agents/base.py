@@ -1021,7 +1021,12 @@ class BaseAgent(ABC):
                 # (routes to tools first, falls back to handle_message)
                 from agenttel_server.agents.coordinator import coordinator
                 coordinator.register_handler(self.id, self._dispatch_message)
-            except Exception:
+            except Exception as exc:
+                from agenttel_server.agents.capabilities import ToolNameClashError
+
+                if isinstance(exc, ToolNameClashError):
+                    # Two tools with one MCP name: a client couldn't tell them apart, so the server doesn't start
+                    raise
                 logger.warning(
                     "Agent %s: tool registration failed, continuing without tools",
                     self.id, exc_info=True,

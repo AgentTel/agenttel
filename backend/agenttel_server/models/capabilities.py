@@ -10,6 +10,8 @@ Dependency rules:
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from enum import Enum
@@ -21,6 +23,21 @@ T = TypeVar("T")
 
 # An external MCP server's tools are registered under "external:<server name>".
 EXTERNAL_AGENT_PREFIX = "external:"
+# A tool's name over MCP (tools/list, tools/call) is its agent's namespace, "_", then its own name:
+#
+#     ("slo-agent", "get_budget_status") ──────────▶ slo_get_budget_status
+#     ("error-budget-agent", "get_budget_status") ─▶ error_budget_get_budget_status
+#     ("external:GitHub", "search.issues") ────────▶ ext_github_search_issues
+#
+# The MCP spec (2025-11-25, server/tools, "Tool Names") allows 1 to 128 of A-Z a-z 0-9 _ - and . in a name; the
+# Claude API's tool names (^[a-zA-Z0-9_-]{1,128}$) leave out the dot, so ours do too and a client can hand them
+# to a model as they are. Within AgentTel a tool is still (agent_id, name): only the MCP endpoint uses these.
+MCP_TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+# An external server's namespace: "ext_" and its name. No built-in agent's namespace may be this or start with it.
+EXTERNAL_MCP_NAMESPACE = "ext"
+_AGENT_SUFFIX = "-agent"
+_ONE_WORD = re.compile(r"[^a-z0-9]+")
+_NOT_IN_A_NAME = re.compile(r"[^A-Za-z0-9_-]")
 # The caller of a tool a person called over POST /mcp (mcp/server.py): the one caller of an external tool.
 MCP_CALLER = "mcp"
 
@@ -28,6 +45,27 @@ MCP_CALLER = "mcp"
 TOOL_FAILED_MESSAGE = "The tool failed"
 # And when an action behind a tool, or an approved one, raises. Its text stays in the log.
 ACTION_FAILED_MESSAGE = "The action failed"
+
+
+def _snake(text: str) -> str:
+    """Lower case, every run of anything else one underscore; a short digest of the text when nothing is left."""
+    word = _ONE_WORD.sub("_", text.lower()).strip("_")
+    return word or hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def mcp_namespace(agent_id: str) -> str:
+    """An agent's prefix on its tools' MCP names: its id without "-agent", in snake case (``error-budget-agent``
+    is ``error_budget``), and an external server's "ext_" and its name."""
+    if agent_id.startswith(EXTERNAL_AGENT_PREFIX):
+        return f"{EXTERNAL_MCP_NAMESPACE}_{_snake(agent_id[len(EXTERNAL_AGENT_PREFIX):])}"
+    base = agent_id[: -len(_AGENT_SUFFIX)] if agent_id.endswith(_AGENT_SUFFIX) else agent_id
+    return _snake(base)
+
+
+def mcp_tool_name(agent_id: str, tool_name: str) -> str:
+    """The name a tool has over MCP. A character the name can't hold becomes "_", so two tools can come out the
+    same: the registry refuses the second (``CapabilityRegistry.mcp_name_conflicts``)."""
+    return f"{mcp_namespace(agent_id)}_{_NOT_IN_A_NAME.sub('_', tool_name)}"
 
 
 class ToolFailedError(Exception):
@@ -207,19 +245,41 @@ class AgentTool(BaseModel):
             "version": self.version,
         }
 
-    def to_mcp_schema(self) -> dict[str, object]:
+    def mcp_annotations(self, agent_id: str) -> dict[str, bool]:
+        """MCP's tool annotations, from what we know of the tool (spec 2025-11-25, schema, ToolAnnotations).
+
+        A built-in agent's tool says both hints from ``side_effects``: READ is read-only and not destructive, WRITE
+        neither, DESTRUCTIVE destructive. Both are always set, since a hint left out means "may modify, may be
+        destructive". Nothing is said of idempotentHint or openWorldHint: no tool declares them.
+
+        An external server's tool says only that it reaches outside (openWorldHint). Its read-only and destructive
+        hints are that server's word, which AgentTel itself doesn't act on until an admin trusts it, so they aren't
+        passed on as ours: left out, a client takes the tool as one that may change and destroy.
+        """
+        if agent_id.startswith(EXTERNAL_AGENT_PREFIX):
+            return {"openWorldHint": True}
+        return {
+            "readOnlyHint": self.side_effects == ToolSideEffect.READ,
+            "destructiveHint": self.side_effects == ToolSideEffect.DESTRUCTIVE,
+        }
+
+    def to_mcp_schema(self, agent_id: str | None = None) -> dict[str, object]:
         """Export to MCP-compliant tool descriptor.
+
+        With the agent's id, this is the entry tools/list sends: its namespaced name (``mcp_tool_name``) and its
+        annotations (``mcp_annotations``). Without, the name is the tool's own and there are no annotations.
 
         Format follows MCP protocol spec and AgentTel SDK ToolDescriptor.to_dict():
         {
-            "name": "tool_name",
+            "name": "slo_tool_name",
             "description": "What this tool does",
             "inputSchema": {
                 "type": "object",
                 "properties": { ... },
                 "required": [ ... ]
             },
-            "version": "1.0.0"
+            "version": "1.0.0",
+            "annotations": {"readOnlyHint": true, "destructiveHint": false}
         }
 
         Differences from to_schema_dict():
@@ -229,8 +289,8 @@ class AgentTool(BaseModel):
         """
         input_json_schema = self.input_schema.model_json_schema()
 
-        return {
-            "name": self.name,
+        schema: dict[str, object] = {
+            "name": self.name if agent_id is None else mcp_tool_name(agent_id, self.name),
             "description": self.description,
             "inputSchema": {
                 "type": "object",
@@ -239,6 +299,9 @@ class AgentTool(BaseModel):
             },
             "version": self.version,
         }
+        if agent_id is not None:
+            schema["annotations"] = self.mcp_annotations(agent_id)
+        return schema
 
 
 class ToolCallResult(BaseModel):

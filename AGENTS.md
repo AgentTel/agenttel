@@ -85,8 +85,18 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **Breaker:** an agent whose cycles fail `AGENT_BREAKER_FAILURES` times in a row for a tenant pauses for that
   tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
   (`agents/breaker.py`). Don't restart an agent to clear it.
+- **MCP names:** over `POST /mcp` a tool is `mcp_tool_name(agent_id, tool)` (`models/capabilities.py`), its
+  agent's namespace then its name, and inside the app it stays `(agent_id, name)`. Two tools with one MCP name
+  stop the server at startup (`check_mcp_names`, `ToolNameClashError`); the `ext` namespace is external
+  servers'. `tools/list` sends `readOnlyHint` and `destructiveHint` from `side_effects`, so set it truthfully.
 - **Heuristics first:** each agent works its answer out in code and asks the LLM only where that adds
   something (see each agent's `reason()`). With no key, or a failed call, the code's answer stands.
+- **Words and evidence** (`models/explanation.py`): set `worded_by` on each `AgentAction` a person will read,
+  `WordedBy.MODEL` where an LLM's text went into it and `WordedBy.RULES` otherwise, a failed LLM call included;
+  the gate carries it to the request and the card shows it with `ui/WordedBy.tsx`. Keep it out of `params`. What
+  an agent checked is an `Evidence`: facts measured or worked out, and what it didn't see, which gives its status
+  (`ok`, `inconclusive` for no data, `cant_check` for something unreadable). Build a share with `share_of`, so no
+  data is inconclusive, never 0, and decide nothing on evidence that isn't `ok`.
 - **LLM output:** prompts live beside their agent, in `agents/<name>/prompts.py`. The built-in agents check
   each LLM reply with `parse_and_validate` (`agents/llm_helpers.py`) against a schema in `agents/schemas.py`.
 - **New agents** are plugins: a `plugin.py` with `register(ctx)` and `AGENT_API_VERSION`, listed in
@@ -103,6 +113,10 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   is "No data" (`has_data` False on its budget): never treat it as a full budget or alert on it. What counts
   as bad is decided once, in `definition.sli_counts`; after that the maths reads `slo.objective`, never
   `slo.target`, which is in milliseconds for a latency SLO (`tests/test_slo_definition_guard.py`).
+- **Alert text:** every alert an agent sends passes the checklist in `tests/alert_text.md`. It names its target,
+  states the span its figures are measured over, gives the clear time with a zone, says what happens next and
+  has a cause slot. A test reads each message with `tests/alert_text.py`; a gap a message still has is a strict
+  xfail that names it (`tests/test_alert_text_checklist.py`).
 - **Enough data:** a burn alert fires only on enough bad requests (`MIN_LONG_BAD`, `MIN_SHORT_BAD` in
   `platform/slo/windows.py`) and a target is proposed only on enough data (the `PROPOSAL_MIN_*` values in
   `platform/benchmarks.py`). Nothing new an agent decides from telemetry (an alert, a freeze, a target) rests on

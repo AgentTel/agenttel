@@ -15,6 +15,7 @@ from agenttel_server.models.approval import (
     HandoverRecord,
     WaitingHandover,
 )
+from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.slo import AGENT_DECIDER, SLO_REMOVED_REASON, RemovedSlo, slo_subject
 
 
@@ -49,6 +50,22 @@ def _order_clause(
 _HELD = sorted(HELD_PARAMS)
 
 
+def _optional_column(row: Any, name: str) -> Any:
+    """A column a row read with an explicit column list may leave out: None then."""
+    try:
+        return row[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def _worded_by(value: object) -> WordedBy | None:
+    """A stored worded_by; None for one not said, or a value this version doesn't know."""
+    try:
+        return WordedBy(value) if value else None
+    except ValueError:
+        return None
+
+
 class ApprovalRepository:
     """Approval CRUD operations."""
 
@@ -61,8 +78,8 @@ class ApprovalRepository:
             """INSERT INTO approvals
                  (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
                   risk_level, status, created_at, resolved_at, resolved_by, params, ask_slo_id, ask_freeze_id,
-                  asked_by, handed)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb)
+                  asked_by, handed, worded_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
@@ -85,6 +102,7 @@ class ApprovalRepository:
                 approval.ask_freeze_id,
                 asked_by,
                 None if handed is None else json.dumps(handed),
+                approval.worded_by.value if approval.worded_by is not None else None,
             ),
         )
         await db.commit()
@@ -436,4 +454,5 @@ class ApprovalRepository:
             closed_reason=r["closed_reason"],
             ask_slo_id=r["ask_slo_id"],
             ask_freeze_id=r["ask_freeze_id"],
+            worded_by=_worded_by(_optional_column(r, "worded_by")),
         )

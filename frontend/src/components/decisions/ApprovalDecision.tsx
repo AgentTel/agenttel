@@ -3,6 +3,7 @@ import { SERVICE_WIDE_ACTIONS } from '../../api/client'
 import { formatRelativeTime, formatWhen } from '../../lib/format'
 import { AgentMarkdown } from '../AgentMarkdown'
 import { DecisionCard } from '@/ui/DecisionCard'
+import { WordedBy } from '@/ui/WordedBy'
 import type { DecisionItemProps } from './ProposalDecision'
 import { useDecisionActions } from './useDecisionActions'
 import { approvalService, useAgentNames, type ApprovalItem } from './useDecisionQueue'
@@ -67,6 +68,7 @@ export function ApprovalDecision({ item, onDecided, onRestored, as }: { item: Ap
       {approval.risk_level} risk · asked {formatRelativeTime(approval.created_at)}
       {service && <> · {service}</>}
       {incident && <> · linked to an incident</>}
+      {approval.worded_by && <> · <WordedBy by={approval.worded_by} /></>}
     </>
   )
 
