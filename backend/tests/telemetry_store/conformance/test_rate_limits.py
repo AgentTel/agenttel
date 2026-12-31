@@ -11,12 +11,9 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.platform import policy
 from agenttel_server.platform.policy import TenantActionCaps, policy_engine
 from tests.kit.receivers import add_channel
-from tests.telemetry_store.conformance.plugins import EVERY_PLUGIN, FAKE
+from tests.telemetry_store.conformance.plugins import ACTS_ON_AN_OUTAGE, EVERY_PLUGIN
 from tests.telemetry_store.conformance.traffic import outage, play
 from tests.telemetry_store.conformance.trial import Trial
-
-# These decide something on an outage, so the case is one they can fail.
-ACTS_ON_AN_OUTAGE = {"slo", "error_budget", FAKE}
 
 
 def every_action_type() -> Collection[str]:

@@ -6,8 +6,9 @@
 
 A new GET route is swept automatically, a plugin's as the core's. A route whose
 path parameter has no seeded value is skipped and listed in UNSEEDED_PARAMS, so
-a skip is a decision someone made, not an accident. One that raises is an error,
-named by its path: it answered nothing, so nothing says what it would show.
+a skip is a decision someone made, not an accident. One that raises, or answers
+5xx (but 501, not built yet), is an error named by its path: it answered nothing,
+so nothing says what it would show.
 """
 
 from __future__ import annotations
@@ -148,7 +149,7 @@ def get_routes() -> list[str]:
 
 @dataclass
 class Sweep:
-    """What tenant B's requests found: tenant A's data, routes that raised, and how many answered."""
+    """What tenant B's requests found: tenant A's data, routes that raised or answered 5xx, and how many answered."""
 
     leaks: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -174,10 +175,15 @@ async def sweep(client, paths: Iterable[str], values: Mapping[str, str], mark: s
             except Exception as exc:
                 found.errors.append(f"GET {url}: {type(exc).__name__}")
                 continue
-            found.swept += 1
             assert resp.status_code != 429, f"GET {url} was rate limited, so the sweep can't see its data"
             if mark in resp.text:
                 found.leaks.append(f"{resp.status_code} GET {url}")
+            # One that failed without raising is no more an answer than one that raised. A 501 says the
+            # route isn't built yet, which is an answer.
+            if resp.status_code >= 500 and resp.status_code != 501:
+                found.errors.append(f"GET {url}: {resp.status_code}")
+            else:
+                found.swept += 1
     return found
 
 
@@ -195,7 +201,7 @@ async def test_no_get_route_shows_another_tenants_data(client, isolated_test_ten
     assert found.swept > 80  # the sweep really ran over the API (more with installed plugins)
     assert {"slo-agent", "error-budget-agent"} <= set(all_agents)
     assert found.leaks == [], "tenant A's data reached tenant B:\n" + "\n".join(found.leaks)
-    assert found.errors == [], "a route raised:\n" + "\n".join(found.errors)
+    assert found.errors == [], "a route raised or answered 5xx:\n" + "\n".join(found.errors)
 
 
 @pytest.mark.parametrize(("method", "path", "body"), [

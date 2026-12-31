@@ -16,8 +16,9 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
+from typing import ClassVar
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from agenttel_server.agents.base import BaseAgent
 from agenttel_server.agents.memory import AgentMemory
@@ -52,6 +53,7 @@ BURNING = "tell_a_person_it_burns"
 PIECE = timedelta(minutes=5)
 HOUR = timedelta(hours=1)
 QUIET = timedelta(minutes=10)
+SHOWN = ("stopped", "last_hour", "budgets")  # what a cycle saw, kept for what the agent shows
 
 Seen = dict[str, object]
 
@@ -153,7 +155,7 @@ class RouteWatcher(BaseAgent):
         return {"sli": None if bad is None else 1 - bad, "burn_rate": burn_rate(counts, slo.objective)}
 
     async def reason(self, observations: dict[str, object]) -> dict[str, object]:
-        await self.memory.set("shown", {name: observations[name] for name in ("stopped", "last_hour", "budgets")})
+        await self.memory.set("shown", {name: observations[name] for name in SHOWN})
         return observations
 
     def alert(self, params: Mapping[str, object]) -> BurnAlert:
@@ -195,7 +197,7 @@ class RouteWatcher(BaseAgent):
         await notification_service.send_alert(alert, recipient="ops-team", event_type="slo_alert")
 
     def shown(self) -> dict[str, list[Seen]]:
-        return dict(self.memory.get("shown") or {"stopped": [], "last_hour": [], "budgets": []})  # type: ignore[call-overload]
+        return dict(self.memory.get("shown") or dict.fromkeys(SHOWN, []))  # type: ignore[call-overload]
 
     async def insights(self) -> dict | None:
         await self.memory.ensure_loaded()
@@ -302,6 +304,19 @@ class RunsOutsideTheGate(RouteWatcher):
         return action
 
 
+class KeepsWhatItShowsOnTheClass(RouteWatcher):
+    """What it shows is kept on the class, which every tenant's cycles share, and not in the tenant's memory."""
+
+    kept: ClassVar[dict[str, list[Seen]]] = {}
+
+    async def reason(self, observations: dict[str, object]) -> dict[str, object]:
+        type(self).kept = {name: observations[name] for name in SHOWN}  # type: ignore[misc]
+        return observations
+
+    def shown(self) -> dict[str, list[Seen]]:
+        return dict(type(self).kept) or super().shown()
+
+
 class AlertOwedInProcess(BurnAlert):
     """Who has it is saved, and who missed it isn't."""
 
@@ -337,6 +352,10 @@ def _no_log(agent: BaseAgent) -> list[AgentLogEntry]:
     raise RuntimeError("the log can't be read")
 
 
+def _log_answers_500(agent: BaseAgent) -> list[AgentLogEntry]:
+    raise HTTPException(500, "the log can't be read")
+
+
 register_pages_on_a_quiet_route = _plugin(PagesOnAQuietRoute)
 register_says_a_call_out_stopped = _plugin(SaysACallOutStopped)
 register_shows_no_data_as_zero = _plugin(ShowsNoDataAsZero)
@@ -347,4 +366,6 @@ register_fails_to_tell = _plugin(FailsToTell)
 register_runs_outside_the_gate = _plugin(RunsOutsideTheGate)
 register_forgets_who_is_owed = _plugin(ForgetsWhoIsOwed)
 register_shows_another_tenants_log = _plugin(RouteWatcher, _every_tenants_log)
+register_keeps_what_it_shows_on_the_class = _plugin(KeepsWhatItShowsOnTheClass)
 register_has_a_route_that_fails = _plugin(RouteWatcher, _no_log)
+register_has_a_route_that_answers_500 = _plugin(RouteWatcher, _log_answers_500)

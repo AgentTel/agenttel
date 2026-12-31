@@ -21,9 +21,9 @@ from tests.sli_traffic import save_slo, seed_operation
 LONG_AGO = timedelta(days=5)
 
 
-def outage(now: datetime, tenant_id: str) -> Scenario:
+def outage(now: datetime, tenant_id: str, *, service: str = "checkout") -> Scenario:
     """A route with 10 requests a minute for an hour, where every request of the last 6 minutes failed."""
-    key = OperationKey("checkout", "POST /pay")
+    key = OperationKey(service, "POST /pay")
     end = floor_to(now, MINUTE)
     start = end - 60 * MINUTE
     return _scenario(
@@ -60,4 +60,4 @@ async def play(store: TelemetryStore, scenario: Scenario, *, window_days: int = 
         await seed_operation(service, operation, history=False)
         slo = await save_slo(SloType.AVAILABILITY, 0.999, service, operation)
         await storage.save_slo(slo.model_copy(update={"window_days": window_days}))
-    assert len(await storage.list_slos()) == len(first)
+    assert set(first) <= {(slo.service_name, slo.operation_name) for slo in await storage.list_slos()}

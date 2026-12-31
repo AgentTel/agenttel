@@ -30,6 +30,8 @@ def installed() -> dict[str, str]:
 
 # Each case's parameters: every plugin this server loaded, and the good fake one.
 EVERY_PLUGIN = [*(plugin.name for plugin in plugins.loaded_plugins()), FAKE]
+# These decide something on an outage, so a case about what they do on one is one they can fail.
+ACTS_ON_AN_OUTAGE = {"slo", "error_budget", FAKE}
 
 
 @dataclass(frozen=True)
