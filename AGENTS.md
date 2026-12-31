@@ -69,6 +69,7 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   refuses it on entry outside the gate (`tests/test_action_gate_runtime.py` sweeps for one that isn't); a check run
   before policy (`before_policy=`, `before_ask=`) runs with the gate closed and returns what to write, never
   writing it. `tests/test_action_gate_guard.py` warns earlier, failing an `act()` that doesn't use the gate.
+  An agent may try a rate-limited action again after the cap window, through `platform/retry.py`; never a denied one.
 - **Policy outcomes:** only `AUTO_APPROVE` (`platform/policy.py`) runs an action at once. Record-only, deny and
   rate-limited never run it, and require-approval runs it only once a person approves. Every action type an agent
   can produce goes through `tests/test_record_only_sweep.py`, which fails on a new one until it's added there.

@@ -32,7 +32,7 @@ from agenttel_server.models.audit import (
     ProposalWaitEnd,
 )
 from agenttel_server.models.deployment import DeployFreeze, Deployment
-from agenttel_server.models.incident import Incident
+from agenttel_server.models.incident import Incident, IncidentContext, IncidentEvent, Severity
 from agenttel_server.models.notification import NotificationChannel, NotificationRecord
 from agenttel_server.models.service import Operation, Service, ServiceSightings
 from agenttel_server.models.slo import (
@@ -46,7 +46,7 @@ from agenttel_server.models.slo import (
 )
 from agenttel_server.models.telemetry_store import ServiceEdge
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.storage.base import StorageBackend
+from agenttel_server.platform.storage.base import UNCHANGED, StorageBackend, Unchanged
 from agenttel_server.platform.storage.connection import AsyncpgPoolWrapper
 from agenttel_server.platform.storage.repositories import (
     AgentMemoryRepository,
@@ -1212,6 +1212,28 @@ class PostgresStorage(StorageBackend):
 
     async def save_incident(self, incident: Incident) -> None:
         return await self._incidents.save_incident(self.db, get_tenant_id(), incident)
+
+    async def append_incident_event(self, incident_id: str, event: IncidentEvent) -> bool:
+        return await self._incidents.append_incident_event(self.db, get_tenant_id(), incident_id, event)
+
+    async def update_incident_state(
+        self,
+        incident_id: str,
+        *,
+        expected_status: str,
+        status: str | None = None,
+        severity: Severity | str | None = None,
+        resolved_at: datetime | None | Unchanged = UNCHANGED,
+        context: IncidentContext | None = None,
+        slo_impact: dict[str, float] | None = None,
+        raise_severity_only: bool = False,
+    ) -> bool:
+        return await self._incidents.update_incident_state(
+            self.db, get_tenant_id(), incident_id,
+            expected_status=expected_status, status=status, severity=severity,
+            resolved_at=resolved_at, context=context, slo_impact=slo_impact,
+            raise_severity_only=raise_severity_only,
+        )
 
     async def get_incident(self, incident_id: str) -> Incident | None:
         return await self._incidents.get_incident(self.db, get_tenant_id(), incident_id)

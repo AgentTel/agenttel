@@ -9,6 +9,7 @@ import abc
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any
 
 from agenttel_server.models.agent import AgentConfig
@@ -27,7 +28,7 @@ from agenttel_server.models.audit import (
     ProposalWaitEnd,
 )
 from agenttel_server.models.deployment import DeployFreeze, Deployment
-from agenttel_server.models.incident import Incident
+from agenttel_server.models.incident import Incident, IncidentContext, IncidentEvent, Severity
 from agenttel_server.models.notification import NotificationChannel, NotificationRecord
 from agenttel_server.models.service import Operation, Service, ServiceSightings
 from agenttel_server.models.slo import (
@@ -39,6 +40,16 @@ from agenttel_server.models.slo import (
     SloRemoval,
 )
 from agenttel_server.models.telemetry_store import ServiceEdge
+
+
+class Unchanged(Enum):
+    """The type of ``UNCHANGED``: a value ``update_incident_state`` leaves as it is."""
+
+    UNCHANGED = "unchanged"
+
+
+# Default for update_incident_state's resolved_at, where None means "clear it".
+UNCHANGED = Unchanged.UNCHANGED
 
 
 class StorageBackend(abc.ABC):
@@ -361,6 +372,32 @@ class StorageBackend(abc.ABC):
 
     @abc.abstractmethod
     async def save_incident(self, incident: Incident) -> None: ...
+
+    @abc.abstractmethod
+    async def append_incident_event(self, incident_id: str, event: IncidentEvent) -> bool:
+        """Add one row to the incident's timeline, leaving its other rows as they are;
+        False when the tenant has no incident with this id
+        (IncidentRepository.append_incident_event)."""
+        ...
+
+    @abc.abstractmethod
+    async def update_incident_state(
+        self,
+        incident_id: str,
+        *,
+        expected_status: str,
+        status: str | None = None,
+        severity: Severity | str | None = None,
+        resolved_at: datetime | None | Unchanged = UNCHANGED,
+        context: IncidentContext | None = None,
+        slo_impact: dict[str, float] | None = None,
+        raise_severity_only: bool = False,
+    ) -> bool:
+        """Change the incident's state only if its status is still ``expected_status``
+        (and, with ``raise_severity_only``, only if that raises its severity);
+        False when it moved, the severity wouldn't rise, or the tenant has no such
+        incident (IncidentRepository.update_incident_state)."""
+        ...
 
     @abc.abstractmethod
     async def get_incident(self, incident_id: str) -> Incident | None: ...

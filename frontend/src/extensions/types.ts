@@ -10,6 +10,7 @@
  *     an installed extension ─┘                                    AgentDetailRouter, Home, ...
  */
 import type { ComponentType, ReactNode } from 'react'
+import type { QueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import type { AgentInfo, HealthScore, ServiceInfo, SloInfo } from '../api/client'
 import type { ChatMessage } from '../hooks/useChat'
@@ -138,8 +139,11 @@ export interface ChatSuggestions {
   questions: string[]
 }
 
-/** Runs a feed-card action (e.g. "acknowledge") on one entity of the slot's type. */
-export type EntityActionHandler = (action: string, entityId: string) => Promise<void>
+/**
+ * Runs a feed-card action (e.g. "acknowledge") on one entity of the slot's type. It gets the caller's query client, so
+ * it can refresh its own queries once the action settles.
+ */
+export type EntityActionHandler = (action: string, entityId: string, queryClient: QueryClient) => Promise<void>
 
 export interface Extensions {
   routes: ExtensionRoute[]
