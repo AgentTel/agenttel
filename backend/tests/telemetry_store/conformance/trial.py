@@ -143,6 +143,38 @@ def _points(shown: object, length: timedelta = POINT) -> Iterator[tuple[dict, ti
             yield from _points(value, length)
 
 
+def _covers(node: dict, length: timedelta) -> tuple[datetime, datetime] | None:
+    """The time a piece or a trend's point is for."""
+    start, end = _time(node.get("start")), _time(node.get("end"))
+    if start is not None and end is not None:
+        return start, end
+    at = _time(node.get("timestamp"))
+    return None if at is None else (at, at + length)
+
+
+def trends_across(shown: object, over: tuple[datetime, datetime]) -> list[str]:
+    """The trends shown, by name, that reach across a whole point's time of ``over``: from their first point to
+    their last, there's room inside ``over`` for one of theirs. Had one a point there, ``figures`` would see it."""
+    first, last = over
+    found: list[str] = []
+
+    def walk(value: object, name: str, length: timedelta) -> None:
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                walk(inner, key, timedelta(hours=1) if key in HOURLY else length)
+        elif isinstance(value, list):
+            times = [one for one in (_covers(item, length) for item in value if isinstance(item, dict)) if one is not None]
+            if times and min(last, max(end for _, end in times)) - max(first, min(start for start, _ in times)) >= min(
+                end - start for start, end in times
+            ):
+                found.append(name)
+            for item in value:
+                walk(item, name, length)
+
+    walk(shown, "", POINT)
+    return found
+
+
 def _time(value: object) -> datetime | None:
     try:
         at = datetime.fromisoformat(value) if isinstance(value, str) else None

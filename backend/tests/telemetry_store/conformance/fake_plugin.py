@@ -43,6 +43,7 @@ from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import slo_key
 from agenttel_server.platform.slo.windows import bad_ratio, burn_rate
 from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store.series import floor_to
 from agenttel_server.plugins import PluginContext
 
 AGENT_API_VERSION = 1
@@ -88,6 +89,7 @@ class BurnAlert:
 
 class RouteWatcher(BaseAgent):
     audits_own_actions = True
+    shows: ClassVar[tuple[str, ...]] = SHOWN
 
     def __init__(self, runtime: object = None) -> None:
         super().__init__(AGENT_ID, "Route watcher", "Says which routes fail and which stopped", runtime)  # type: ignore[arg-type]
@@ -155,7 +157,7 @@ class RouteWatcher(BaseAgent):
         return {"sli": None if bad is None else 1 - bad, "burn_rate": burn_rate(counts, slo.objective)}
 
     async def reason(self, observations: dict[str, object]) -> dict[str, object]:
-        await self.memory.set("shown", {name: observations[name] for name in SHOWN})
+        await self.memory.set("shown", {name: observations[name] for name in self.shows})
         return observations
 
     def alert(self, params: Mapping[str, object]) -> BurnAlert:
@@ -197,7 +199,7 @@ class RouteWatcher(BaseAgent):
         await notification_service.send_alert(alert, recipient="ops-team", event_type="slo_alert")
 
     def shown(self) -> dict[str, list[Seen]]:
-        return dict(self.memory.get("shown") or dict.fromkeys(SHOWN, []))  # type: ignore[call-overload]
+        return dict(self.memory.get("shown") or dict.fromkeys(self.shows, []))  # type: ignore[call-overload]
 
     async def insights(self) -> dict | None:
         await self.memory.ensure_loaded()
@@ -260,6 +262,28 @@ class ShowsNoDataAsZero(RouteWatcher):
         return {name: value or 0.0 for name, value in super().figures(slo, bucket).items()}  # type: ignore[misc]
 
 
+class ShowsAnEmptyHourAsZero(RouteWatcher):
+    """Beside its pieces, a trend of whole hours, which shows an hour with no requests as no burn."""
+
+    shows = (*SHOWN, "burn_sparklines")
+
+    async def observe(self) -> dict[str, object]:
+        seen = await super().observe()
+        if seen:
+            now = datetime.now(timezone.utc)
+            seen["burn_sparklines"] = [point for slo in await storage.list_slos() for point in await self.hours(slo, now)]
+        return seen
+
+    async def hours(self, slo: SloDefinition, now: datetime) -> list[Seen]:
+        key = slo_key(slo)
+        start = floor_to(now - 4 * HOUR, HOUR)
+        series = await telemetry_store.sli_series(get_tenant_id(), [key], start, now, HOUR, with_latency=True, now=now)
+        return [
+            {**self.about(slo), "timestamp": bucket.start.isoformat(), "burn_rate": burn_rate(sli_counts(slo, bucket), slo.objective) or 0.0}
+            for bucket in series[key].buckets
+        ]
+
+
 class ShowsNoDataAsAFullBudget(RouteWatcher):
     def left(self, budget: SloBudget) -> float | None:
         return budget.budget_remaining
@@ -289,6 +313,45 @@ class AlertsEveryCycle(RouteWatcher):
         return alert
 
 
+class OwedToOneChannel(BurnAlert):
+    """Owed to the bell, and to the first channel it's asked about, and never to another."""
+
+    one: str | None = None
+
+    def owed(self, to: str) -> Alert | None:
+        if to != IN_APP:
+            self.one = self.one or to
+            if to != self.one:
+                return None
+        return super().owed(to)
+
+
+class LeavesAChannelOut(RouteWatcher):
+    def alert(self, params: Mapping[str, object]) -> BurnAlert:
+        return OwedToOneChannel(self.memory, params)
+
+
+class TriesAChannelThatsOff(RouteWatcher):
+    """Its alert goes to every channel the tenant has, the ones turned off too."""
+
+    async def send(self, alert: BurnAlert) -> None:
+        await super().send(alert)
+        for channel in await storage.list_channels():
+            if not channel.enabled:
+                dispatcher = notification_service._dispatchers[channel.channel_type]
+                await dispatcher.deliver_with_retry(channel, "ops-team", alert._alert.subject, alert._alert.body)
+
+
+class OwedToChannelsOnly(BurnAlert):
+    def owed(self, to: str) -> Alert | None:
+        return None if to == IN_APP else super().owed(to)
+
+
+class AlertsChannelsAndNotTheBell(RouteWatcher):
+    def alert(self, params: Mapping[str, object]) -> BurnAlert:
+        return OwedToChannelsOnly(self.memory, params)
+
+
 class FailsToTell(RouteWatcher):
     """Each alert's run fails, and its action says so rather than raising, as when a built-in agent's run raises."""
 
@@ -310,7 +373,7 @@ class KeepsWhatItShowsOnTheClass(RouteWatcher):
     kept: ClassVar[dict[str, list[Seen]]] = {}
 
     async def reason(self, observations: dict[str, object]) -> dict[str, object]:
-        type(self).kept = {name: observations[name] for name in SHOWN}  # type: ignore[misc]
+        type(self).kept = {name: observations[name] for name in self.shows}  # type: ignore[misc]
         return observations
 
     def shown(self) -> dict[str, list[Seen]]:
@@ -359,9 +422,13 @@ def _log_answers_500(agent: BaseAgent) -> list[AgentLogEntry]:
 register_pages_on_a_quiet_route = _plugin(PagesOnAQuietRoute)
 register_says_a_call_out_stopped = _plugin(SaysACallOutStopped)
 register_shows_no_data_as_zero = _plugin(ShowsNoDataAsZero)
+register_shows_an_empty_hour_as_zero = _plugin(ShowsAnEmptyHourAsZero)
 register_shows_no_data_as_a_full_budget = _plugin(ShowsNoDataAsAFullBudget)
 register_sends_it_twice = _plugin(SendsItTwice)
 register_alerts_every_cycle = _plugin(AlertsEveryCycle)
+register_leaves_a_channel_out = _plugin(LeavesAChannelOut)
+register_tries_a_channel_thats_off = _plugin(TriesAChannelThatsOff)
+register_alerts_channels_and_not_the_bell = _plugin(AlertsChannelsAndNotTheBell)
 register_fails_to_tell = _plugin(FailsToTell)
 register_runs_outside_the_gate = _plugin(RunsOutsideTheGate)
 register_forgets_who_is_owed = _plugin(ForgetsWhoIsOwed)

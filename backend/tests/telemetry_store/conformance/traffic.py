@@ -1,4 +1,5 @@
-"""The kit's scenarios as far as they had got at some moment, and one more, a route that breaks.
+"""The kit's scenarios as far as they had got at some moment, and two more: a route that breaks, and a collector
+down for hours.
 
 An agent reads the real clock, so what it finds at minute 16 of a scenario is found by building the scenario to
 end 44 minutes from now and storing what it had sent by now.
@@ -29,6 +30,22 @@ def outage(now: datetime, tenant_id: str, *, service: str = "checkout") -> Scena
     return _scenario(
         tenant_id, now, _steady(tenant_id, key, start, end, 10, failed=frozenset(range(540, 600))),
         _count_points(key, start, end, lambda _: 10.0), key=key, requests=600.0, bad=60.0,
+    )
+
+
+def collector_down_for_hours(now: datetime, tenant_id: str) -> Scenario:
+    """``collector_down``, with the collector down for two hours: 10 requests a minute for an hour, then nothing of
+    the next two hours, then 20 minutes of them again."""
+    key = OperationKey("search-api", "GET /search")
+    end = floor_to(now, MINUTE)
+    back = end - 20 * MINUTE
+    down = back - 120 * MINUTE
+    start = down - 60 * MINUTE
+    return _scenario(
+        tenant_id, now,
+        [*_steady(tenant_id, key, start, down, 10), *_steady(tenant_id, key, back, end, 10)],
+        [*_count_points(key, start, down, lambda _: 10.0), *_count_points(key, back, end, lambda _: 10.0)],
+        key=key, gap=(down, back),
     )
 
 
