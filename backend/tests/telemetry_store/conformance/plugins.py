@@ -52,8 +52,12 @@ def load_fake(monkeypatch: pytest.MonkeyPatch, register: str = "register", *, ap
               auth_deps: Sequence[object] = (), module: str = _FAKE_MODULE) -> Plugin:
     """The fake plugin, or one that breaks a rule (``register``: which), installed for this test alone."""
     entry = EntryPoint(name=FAKE, value=f"{module}:{register}", group=plugins.ENTRY_POINT_GROUP)
-    for name in ("_plugin_safe", "_plugin_approval_required", "_plugin_follows_policy"):
-        monkeypatch.setattr(policy, name, set(getattr(policy, name)))
+    for name in ("_plugin_safe", "_plugin_approval_required", "_plugin_follows_policy", "_plugin_caps"):
+        monkeypatch.setattr(policy, name, type(getattr(policy, name))(getattr(policy, name)))
+    caps = policy.policy_engine.tenant_caps  # a plugin's caps change the engine's, or give it some
+    monkeypatch.setattr(policy.policy_engine, "_tenant_caps", caps)
+    if caps is not None:
+        monkeypatch.setattr(caps, "caps", caps.caps)
     with monkeypatch.context() as patched:
         patched.setattr(plugins, "_state", plugins._PluginState())
         patched.setattr(plugins, "BUILTIN_PLUGINS", ())

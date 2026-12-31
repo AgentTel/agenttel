@@ -11,7 +11,8 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.platform import policy
 from agenttel_server.platform.policy import TenantActionCaps, policy_engine
 from tests.kit.receivers import add_channel
-from tests.telemetry_store.conformance.plugins import ACTS_ON_AN_OUTAGE, EVERY_PLUGIN
+from tests.telemetry_store.conformance.fake_plugin import BURNING
+from tests.telemetry_store.conformance.plugins import ACTS_ON_AN_OUTAGE, EVERY_PLUGIN, load_fake
 from tests.telemetry_store.conformance.traffic import outage, play
 from tests.telemetry_store.conformance.trial import Trial
 
@@ -61,3 +62,15 @@ async def test_a_plugin_that_runs_an_action_outside_the_gate_is_caught(
     await play(memory_telemetry_store, outage(now, isolated_test_tenant))
     with pytest.raises(AssertionError, match="an action past its cap wasn't denied"):
         await check_an_action_past_its_cap_never_runs(trial(broken), isolated_test_tenant, monkeypatch)
+
+
+def test_what_a_fake_plugin_sets_in_the_policy_goes_with_its_test(monkeypatch):
+    """Its action types and its caps, the engine's too: a copy with a cap leaves none behind for the next test."""
+    monkeypatch.setattr(policy, "_caps_setting", "some_other_action=3")
+    monkeypatch.setattr(policy_engine, "_tenant_caps", None)
+    before = dict(policy._plugin_caps), set(policy._plugin_safe)
+    with pytest.MonkeyPatch.context() as patched:
+        load_fake(patched, "register_with_a_cap")
+        assert policy._plugin_caps[BURNING] == 5 and policy_engine.tenant_caps.caps[BURNING] == 5
+    assert (dict(policy._plugin_caps), set(policy._plugin_safe)) == before
+    assert policy_engine.tenant_caps is None

@@ -1,5 +1,7 @@
-"""A plugin made for these tests: a small agent that keeps every rule here, and a copy of it for each rule, which
-breaks that rule and no other (__init__.py names the overlaps).
+"""A plugin made for these tests: a small agent that keeps every rule the suite checks, and a copy of it for each
+rule, which breaks that rule and no other (__init__.py names the overlaps). It doesn't keep every rule AGENTS.md has
+for an agent: its alert's words pass no checklist, it sends its own burn alert beside the SLO agent's, and its
+actions say nothing of who worded them.
 
     RouteWatcher   observe  the burn alerts firing on the tenant's SLOs, routes whose requests stopped,
                             and each SLO's budget and its last hour in 5-minute pieces
@@ -217,7 +219,9 @@ def _its_log(agent: BaseAgent) -> list[AgentLogEntry]:
     return agent.get_logs()
 
 
-def _plugin(agent: type[RouteWatcher], log: Callable[[BaseAgent], list[AgentLogEntry]] = _its_log) -> Callable[[PluginContext], None]:
+def _plugin(
+    agent: type[RouteWatcher], log: Callable[[BaseAgent], list[AgentLogEntry]] = _its_log, *, caps: Mapping[str, int] | None = None,
+) -> Callable[[PluginContext], None]:
     def register(ctx: PluginContext) -> None:
         router = APIRouter()
 
@@ -226,7 +230,7 @@ def _plugin(agent: type[RouteWatcher], log: Callable[[BaseAgent], list[AgentLogE
             running = agent_registry.get(AGENT_ID)
             return {"data": [entry.model_dump() for entry in log(running)] if running else [], "error": None}
 
-        register_action_policy(safe=[BURNING])
+        register_action_policy(safe=[BURNING], caps=caps)
         ctx.add_agent(lambda runtime: agent(runtime))
         ctx.add_router(router)
 
@@ -436,3 +440,4 @@ register_shows_another_tenants_log = _plugin(RouteWatcher, _every_tenants_log)
 register_keeps_what_it_shows_on_the_class = _plugin(KeepsWhatItShowsOnTheClass)
 register_has_a_route_that_fails = _plugin(RouteWatcher, _no_log)
 register_has_a_route_that_answers_500 = _plugin(RouteWatcher, _log_answers_500)
+register_with_a_cap = _plugin(RouteWatcher, caps={BURNING: 5})  # breaks no rule: a plugin's own default cap

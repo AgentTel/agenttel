@@ -1,4 +1,4 @@
-"""Fixtures for the conformance suite: the kit's stores and receivers, a clock, and a plugin's trial."""
+"""Fixtures for the conformance suite: the kit's stores and receivers, the time, and a plugin's trial."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ from tests.kit.receivers import receivers  # noqa: F401 - a fixture
 from tests.kit.stores import each_store  # noqa: F401 - a fixture
 from tests.telemetry_store.conformance.plugins import FAKE, Plugin, load_fake, loaded
 from tests.telemetry_store.conformance.trial import Trial
-from tests.telemetry_store.test_contract import store_clock  # noqa: F401 - a fixture
 
 
 @pytest.fixture
-def now(store_clock) -> datetime:  # noqa: F811
-    """The stores' clock, read once: the agents' own is a moment on from it."""
+def now() -> datetime:
+    """The wall clock, read once. Nothing is pinned to it: the stores and the agents read the clock again, a moment
+    on, so a case's figures may hang on the minute it runs in (traffic.so_far builds a scenario to end then)."""
     return present(None)
 
 

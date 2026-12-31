@@ -2,7 +2,8 @@
 
     plugins.py ──▶ the plugins: the built-in ones, installed ones (entry points), and fake_plugin.py
     traffic.py ──▶ telemetry with known answers (tests/kit), as far as it had got at some moment
-    trial.py ────▶ a plugin's agents run on it as the scheduler runs them ──▶ what they sent and what they show
+    trial.py ────▶ a plugin's agents' cycles on it, each audited as the scheduler does, but none of their actions
+                   announced ──▶ what they sent and what they show
 
     test_every_plugin.py    which plugins the suite runs on
     test_what_it_says.py    a quiet route pages nobody; a call out never "stopped"; no data is never 0;
