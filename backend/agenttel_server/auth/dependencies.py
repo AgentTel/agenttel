@@ -164,7 +164,13 @@ async def get_current_user(
         jwt_mgr = _get_jwt_manager()
         try:
             payload = jwt_mgr.verify_token(credentials.credentials)
-            user = await auth_storage.get_user_by_id(payload["sub"])
+            user_id = payload.get("sub")
+            if not isinstance(user_id, str) or not user_id:  # signed with this key, yet names no user
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or expired token",
+                )
+            user = await auth_storage.get_user_by_id(user_id)
             if not user:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,

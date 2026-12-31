@@ -18,12 +18,6 @@ from agenttel_server.auth.models import MAX_PASSWORD_BYTES
 # bad token. Callers import it from here, never from the JWT library.
 JWTError = jwt.PyJWTError
 
-# PyJWT refuses a token whose ``iat`` is later than now, which python-jose (the library before it) never did,
-# so a token signed on a server whose clock runs a second ahead of this one's would be refused. verify_token
-# keeps the old check: ``iat`` only has to be a whole number. The signature, ``exp`` and ``nbf`` are checked
-# as before, with no leeway.
-_DECODE_OPTIONS = {"verify_iat": False}
-
 # Where the server runs bcrypt: each hash or check is a quarter of a second or more of work, which on the event
 # loop would hold up every other request. bcrypt lets go of the GIL, so a thread is enough. They're threads of its
 # own because the default executor also runs every to_thread in the app and its DNS lookups, which a flood of
@@ -87,7 +81,11 @@ class JWTManager:
         Only this manager's algorithm is accepted, whatever the token's header names, so neither ``none`` nor
         another algorithm gets through.
         """
-        payload = jwt.decode(token, self._secret, algorithms=[self._algorithm], options=_DECODE_OPTIONS)
+        # PyJWT refuses a token whose ``iat`` is later than now, which python-jose (the library before it) never
+        # did, so a token signed on a server whose clock runs a second ahead of this one's would be refused: that
+        # check is off, and ``iat`` only has to be a whole number, as before. The signature, ``exp`` and ``nbf``
+        # are checked with no leeway. The options are a new dict on every call, so no call can change another's.
+        payload = jwt.decode(token, self._secret, algorithms=[self._algorithm], options={"verify_iat": False})
         if "iat" in payload:
             try:
                 int(payload["iat"])

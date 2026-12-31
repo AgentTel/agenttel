@@ -78,3 +78,6 @@ All notable changes to AgentTel are listed here. The format follows
   checks are the same: HS256 alone, whatever a token's header names (never `none`), `exp` and `nbf` with no
   leeway, a future `iat` taken as before. `JWTError` from `agenttel_server.auth.jwt` is now PyJWT's error. PyJWT
   2.15.1 or later is required: every release before 2.15 has a published advisory.
+- **A token signed with the server's key but naming no user is a 401, not a 500.** A login token with no `sub` was
+  refused with an internal error on any signed-in route, `/api/auth/ws-ticket` included. It now gets the same 401
+  as any other refused token.

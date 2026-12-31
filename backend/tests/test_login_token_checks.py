@@ -23,10 +23,13 @@ from pathlib import Path
 
 import jwt
 import pytest
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from httpx import ASGITransport, AsyncClient
 from packaging.requirements import Requirement
 
 from agenttel_server.auth import jwt as jwt_module
+from agenttel_server.auth.dependencies import get_current_user
 from agenttel_server.auth.jwt import JWTError, JWTManager
 from agenttel_server.auth.models import Role, UserCreate
 from agenttel_server.auth.storage import auth_storage
@@ -225,6 +228,46 @@ def test_no_claim_is_required(manager, missing):
     assert manager.verify_token(by_hand(claims)) == claims
 
 
+def test_each_check_gets_options_of_its_own(manager, monkeypatch):
+    """The options go to PyJWT as a new dict on every call: no module holds one, no call sees another's,
+    and changing one call's options changes nothing for the next."""
+    seen = []
+    real_decode = jwt.decode
+
+    def decode(*args, **kwargs):
+        seen.append(kwargs["options"])
+        payload = real_decode(*args, **kwargs)
+        kwargs["options"]["verify_exp"] = False  # a caller that changes them afterwards
+        return payload
+
+    monkeypatch.setattr(jwt_module.jwt, "decode", decode)
+    token = by_hand({**CLAIMS, "exp": _in(5), "iat": _in(0)})
+    manager.verify_token(token)
+    manager.verify_token(token)
+    JWTManager(KEY).verify_token(token)
+
+    assert len(seen) == 3
+    assert len({id(options) for options in seen}) == 3
+    assert not any(options is value for options in seen for value in vars(jwt_module).values())
+    monkeypatch.setattr(jwt_module.jwt, "decode", real_decode)
+    with pytest.raises(jwt.ExpiredSignatureError):  # the change above reached no later check
+        manager.verify_token(by_hand({**CLAIMS, "exp": _in(-1)}))
+
+
+def test_a_check_leaves_its_options_as_it_gave_them(manager, monkeypatch):
+    seen = []
+    real_decode = jwt.decode
+
+    def decode(*args, **kwargs):
+        seen.append((kwargs["options"], dict(kwargs["options"])))
+        return real_decode(*args, **kwargs)
+
+    monkeypatch.setattr(jwt_module.jwt, "decode", decode)
+    manager.verify_token(by_hand({**CLAIMS, "exp": _in(5), "iat": _in(2)}))
+    [(options, as_given)] = seen
+    assert options == as_given == {"verify_iat": False}
+
+
 def test_jwt_error_is_every_error_the_library_raises():
     assert issubclass(jwt.InvalidTokenError, JWTError)
     assert issubclass(jwt.ExpiredSignatureError, JWTError)
@@ -295,6 +338,37 @@ async def test_a_refused_token_is_401(api, user):
         "not a token": "not-a-token",
     }
     assert {name: await _me(api, token) for name, token in refused.items()} == dict.fromkeys(refused, 401)
+
+
+@pytest.mark.parametrize("sub", ["missing", None, 123, "", ["user-123"]], ids=repr)
+async def test_a_signed_token_that_names_no_user_is_401(api, user, sub):
+    """Signed with this server's key, yet with no subject, or one that isn't a user id: 401, never a 500."""
+    claims = {key: value for key, value in _claims_of(user).items() if key != "sub" or sub != "missing"}
+    if sub != "missing":
+        claims["sub"] = sub
+    token = by_hand(claims, settings.jwt_secret_key)
+    assert await _me(api, token) == 401
+    clear_tenant_id()
+    ticket = await api.post("/api/auth/ws-ticket", headers={"Authorization": f"Bearer {token}"})
+    assert ticket.status_code == 401
+    assert ticket.json()["detail"] == "Invalid or expired token"
+
+
+async def test_get_current_user_refuses_a_token_with_no_subject(user):
+    claims = {key: value for key, value in _claims_of(user).items() if key != "sub"}
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=by_hand(claims, settings.jwt_secret_key))
+    with pytest.raises(HTTPException) as refused:
+        await get_current_user(credentials=credentials, x_api_key=None)
+    assert refused.value.status_code == 401
+
+
+async def test_a_ticket_still_comes_with_a_good_token(api, user):
+    clear_tenant_id()
+    resp = await api.post(
+        "/api/auth/ws-ticket", headers={"Authorization": f"Bearer {by_hand(_claims_of(user), settings.jwt_secret_key)}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["ticket"]
 
 
 # --- Which PyJWT may be installed ----------------------------------------------------------------
