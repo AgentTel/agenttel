@@ -13,6 +13,8 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
+  `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
 - **A link can open Create SLO filled in.** `/slos?create=1&service=<s>&operation=<o>` opens Create SLO
   with that service and operation, for someone who may write. A value the lists don't offer is dropped.
   Closing it takes `create` and `operation` out of the address.

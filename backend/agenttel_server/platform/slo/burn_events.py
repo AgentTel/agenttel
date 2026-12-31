@@ -30,14 +30,15 @@ A cleared alert never fires again on the same measurements: it clears only once 
 burn that comes back after it is a new alert, with a new ``fired_at``.
 
 Events can be missed (a consumer that was down), so the alerts still open can also be read from storage:
-``read_open_burn_alerts`` gives each with its outage key, SLO, service, operation, type, severity and
-``fired_at``, and ``burn_alert_clears`` when each one's last clear was decided, so a consumer that missed the
+``read_open_burn_alerts`` gives each with its outage key, SLO, service, operation, type, severity,
+``fired_at`` and the quiet time it has counted toward its clear, and ``burn_alert_clears`` when each one's last clear was decided, so a consumer that missed the
 cleared event still has the time the burn stopped, not the time it looked.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Literal, TypedDict
 
@@ -167,6 +168,17 @@ class OpenBurnAlert(TypedDict):
     severity: str
     fired_at: str  # ISO-8601, UTC: when this severity's alert first went out, as its fired event carried it
     link: str
+    # The measured quiet time it has counted toward its clear, in seconds (QUIET_SECONDS): 0.0 on the first quiet
+    # run, kept through a run with no data. None while no wait has started: it fired, or burned again since.
+    quiet_seconds: float | None
+
+
+def _quiet_seconds(alert: Mapping[str, object]) -> float | None:
+    """A stored open alert's ``QUIET_SECONDS``; None when absent or not a number."""
+    seconds = alert.get(QUIET_SECONDS)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
+        return None
+    return float(seconds)
 
 
 def open_alert_list(tenant_id: str, value: object, stamps: Mapping[str, object]) -> list[OpenBurnAlert] | None:
@@ -188,6 +200,7 @@ def open_alert_list(tenant_id: str, value: object, stamps: Mapping[str, object])
             severity=severity,
             fired_at=str(alert.get("fired_at") or ""),
             link=slo_link(slo_id),
+            quiet_seconds=_quiet_seconds(alert),
         )
         for slo_id, severities in open_alerts(value).items()
         for severity, alert in severities.items()
@@ -246,7 +259,8 @@ async def _read_open(tenant_id: str, load: LoadPrefix) -> list[OpenBurnAlert] | 
 async def read_open_burn_alerts(tenant_id: str) -> list[OpenBurnAlert] | None:
     """The tenant's burn alerts still open, the oldest first: each SLO and severity in the SLO agent's
     ``OPEN_BURN_ALERTS`` whose clear wasn't decided, with its outage key (``dedup_key``), SLO, service, operation,
-    type, severity and ``fired_at``. Read from storage, not from an agent's in-process memory, so any process reads
+    type, severity, ``fired_at`` and ``quiet_seconds``, the measured quiet time it has counted toward its clear
+    (None while no wait has started, so one that isn't None is waiting to clear). Read from storage, not from an agent's in-process memory, so any process reads
     what the agent last saved, also after a restart. The agent's own state only: what it only records under
     record-only (its would_have: keys) isn't read. None when the state can't be read (storage fails, or the stored
     value isn't a mapping): never take None as all cleared."""
