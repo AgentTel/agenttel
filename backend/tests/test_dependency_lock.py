@@ -300,7 +300,13 @@ def test_no_opentelemetry_api_with_the_traceparent_advisory_can_be_installed():
             if name not in OTEL_FAMILY:
                 continue
             named.setdefault(source, set()).add(name)
-            assert not requirement.specifier.contains("1.45.1"), f"{source} allows {name} 1.45.1"
+            # Every release up to 1.45.1 is affected, so the range needs a floor at the fix, not only to
+            # leave 1.45.1 out.
+            floors = [
+                Version(clause.version) for clause in requirement.specifier
+                if clause.operator in (">=", ">", "==", "~=", "===") and "*" not in clause.version
+            ]
+            assert floors and max(floors) >= OTEL_API_FIXED, f"{source} allows {name} before {OTEL_API_FIXED}"
             if name == "opentelemetry-api":
                 assert requirement.specifier.contains(locked), f"{source} leaves out the locked API {locked}"
     assert "opentelemetry-api" in named["requirements.in"] and "opentelemetry-api" in named["pyproject.toml"]
