@@ -16,12 +16,15 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import jwt
 import pytest
 from httpx import ASGITransport, AsyncClient
+from packaging.requirements import Requirement
 
 from agenttel_server.auth import jwt as jwt_module
 from agenttel_server.auth.jwt import JWTError, JWTManager
@@ -292,3 +295,34 @@ async def test_a_refused_token_is_401(api, user):
         "not a token": "not-a-token",
     }
     assert {name: await _me(api, token) for name, token in refused.items()} == dict.fromkeys(refused, 401)
+
+
+# --- Which PyJWT may be installed ----------------------------------------------------------------
+
+
+def _pyjwt_specifiers() -> dict:
+    """Where the backend lists PyJWT -> the versions that list allows."""
+    backend = Path(__file__).resolve().parents[1]
+    listed = {
+        # The quoted entries of pyproject's lists; tomllib would need Python 3.11.
+        "pyproject.toml": re.findall(r'^\s*"([^"]+)",?\s*$', (backend / "pyproject.toml").read_text(), re.M),
+        "requirements.in": [
+            line.split("#")[0].strip() for line in (backend / "requirements.in").read_text().splitlines()
+        ],
+    }
+    found = {}
+    for source, lines in listed.items():
+        for line in lines:
+            if line.lower().startswith("pyjwt"):
+                found[source] = Requirement(line).specifier
+    return found
+
+
+def test_no_pyjwt_release_with_an_advisory_can_be_installed():
+    """Releases up to 2.14.0 have published advisories (algorithm confusion, empty HMAC keys, claim checks
+    skipped), so both lists keep them out, not only the lock."""
+    specifiers = _pyjwt_specifiers()
+    assert set(specifiers) == {"pyproject.toml", "requirements.in"}
+    for source, specifier in specifiers.items():
+        assert not specifier.contains("2.14.0"), f"{source} allows PyJWT 2.14.0: {specifier}"
+        assert specifier.contains(jwt.__version__), f"{source} leaves out the locked PyJWT: {specifier}"

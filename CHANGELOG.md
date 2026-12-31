@@ -76,4 +76,5 @@ All notable changes to AgentTel are listed here. The format follows
   neither package is installed now, nor rsa, which only python-jose needed. Tokens are the same bytes as before,
   so a sign-in made before an upgrade keeps working, and one made after still works on a server rolled back. The
   checks are the same: HS256 alone, whatever a token's header names (never `none`), `exp` and `nbf` with no
-  leeway, a future `iat` taken as before. `JWTError` from `agenttel_server.auth.jwt` is now PyJWT's error.
+  leeway, a future `iat` taken as before. `JWTError` from `agenttel_server.auth.jwt` is now PyJWT's error. PyJWT
+  2.15.1 or later is required: every release before 2.15 has a published advisory.

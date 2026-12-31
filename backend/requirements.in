@@ -11,8 +11,9 @@ google-genai>=1.0.0
 httpx>=0.28.0
 websockets>=14.0
 python-ulid>=3.0.0
-# Signs and checks login tokens (auth/jwt.py).
-PyJWT>=2.10.1,<3
+# Signs and checks login tokens (auth/jwt.py). Every release before 2.15 has a published advisory;
+# same pin in pyproject.toml.
+PyJWT>=2.15.1,<3
 # Fernet for stored secrets (platform/secret_box.py); same pin in pyproject.toml.
 cryptography>=42.0
 bcrypt>=4.0.0
