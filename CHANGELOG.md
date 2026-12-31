@@ -13,6 +13,11 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
+  server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
+  the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant
+  nothing of another's, and its budget maths read an SLO's objective, never its target. AGENTS.md says how to run
+  it on an installed plugin.
 - **A link can open Create SLO filled in.** `/slos?create=1&service=<s>&operation=<o>` opens Create SLO
   with that service and operation, for someone who may write. A value the lists don't offer is dropped.
   Closing it takes `create` and `operation` out of the address.
