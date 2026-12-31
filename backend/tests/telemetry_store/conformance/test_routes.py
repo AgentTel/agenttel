@@ -59,14 +59,15 @@ async def _swept(client, store: TelemetryStore, tenant_b: str, trial: Trial, pat
     named with A's mark. What they keep of A, wherever they keep it, is then there for B's requests to find."""
     tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
-    await play(store, outage(present(None), tenant_a, service=f"{mark}-checkout"))
+    service = f"{mark}-checkout"  # named by the outage alone, so A's seeded rows don't show it
+    await play(store, outage(present(None), tenant_a, service=service))
     await trial.turns()
     for agent in trial.agents:
         agent._emit_log("info", f"{mark} from tenant A's cycle")
     agent_ids = [agent.id for agent in trial.agents]
     if trial.plugin.name in ACTS_ON_AN_OUTAGE:  # A sees its outage, and not only in the log lines put there
         with _as(client, tenant_a):
-            own = await sweep(client, paths, values, mark, agent_ids)
+            own = await sweep(client, paths, values, service, agent_ids)
         assert [seen for seen in own.leaks if not re.search(r"/logs?$", seen)], "tenant A's cycle left nothing to find"
     set_tenant_id(tenant_b)
     return await sweep(client, paths, values, mark, agent_ids)
