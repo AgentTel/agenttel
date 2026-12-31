@@ -71,11 +71,16 @@ All notable changes to AgentTel are listed here. The format follows
   finished, so a key changed during the write wasn't stored. The next save now writes it.
 
 ### Security
-- **The frontend's build and test tools are on their patched releases.** Vite goes to 6.4.6, Vitest and
-  `@vitest/coverage-v8` to 3.2.7 and PostCSS to 8.5.35, which fixes, among others, remote code execution through a
-  dev server exposed with `--host` and a file read through the Vitest UI server. Build- and test-only packages they
-  pull in move to their fixed releases too: `cross-spawn`, `js-yaml`, `brace-expansion`, `picomatch`,
+- **The frontend's build and test tools are on their patched releases.** Vite goes to 6.4.6 and PostCSS to 8.5.35, which
+  fixes, among others, remote code execution through a dev server exposed with `--host`. Build- and test-only packages
+  they pull in move to their fixed releases too: `cross-spawn`, `js-yaml`, `brace-expansion`, `picomatch`,
   `postcss-selector-parser`, `nanoid`, `source-map-js`, `ws`, `form-data`, `flatted`, `@babel/core`, `browserslist`,
-  `baseline-browser-mapping` and `@humanfs/node`. `typescript-eslint` stays at 8.56.1. None of these ship in the
-  built app, and no package the app ships changes. Fixes for `tinypool`, `@vitest/mocker` and the `minimatch` under
-  `@vitest/coverage-v8` exist only in Vitest 4, so they wait for that upgrade.
+  `baseline-browser-mapping` and `@humanfs/node`. `typescript-eslint` stays at 8.56.1. None of these ship in the built
+  app, and no package the app ships changes.
+- **The frontend's tests run on Vitest 4.** `vitest` and `@vitest/coverage-v8` go to 4.1.12, which fixes a file read
+  through the Vitest UI server, a file read through a mock's redirect and code injection through mock registration.
+  Vitest 4 runs its own workers, so `tinypool` and its prototype-pollution bugs are gone, and `@vitest/coverage-v8` 4 no
+  longer pulls in `test-exclude` and `glob` with their older `minimatch`. Vite stays on 6 and Node 20 is still
+  supported. Tests that spied on `focus()` again while a spy was already on it now read that spy's calls, as `vi.spyOn`
+  on a mock returns the same mock in Vitest 4. The `minimatch` 10 under `typescript-eslint` 8.56.1 has the same two
+  `minimatch` bugs and stays until `typescript-eslint` moves to `minimatch` 11.

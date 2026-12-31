@@ -725,14 +725,16 @@ describe('The command palette, closed without running an action', () => {
     await user.keyboard(PALETTE)
     expect(palette()).not.toBeNull()
     expect(box).not.toHaveFocus()
-    // Every way focus goes into the box scrolls nothing: this one too
-    const focus = vi.spyOn(box, 'focus')
+    // Every way focus goes into the box scrolls nothing: this one too. focusAsBrowsersDo's spy sees every element's
+    // focus(), so read the box's calls from here on
+    const focus = vi.mocked(HTMLElement.prototype.focus)
+    focus.mockClear()
     await close(user)
     await gone()
     expect(box).toHaveFocus()
-    expect(focus).toHaveBeenCalled()
-    expect(focus.mock.calls).toEqual(focus.mock.calls.map(() => [expect.objectContaining({ preventScroll: true })]))
-    focus.mockRestore()
+    const intoBox = focus.mock.calls.filter((_, i) => focus.mock.contexts[i] === box)
+    expect(intoBox).not.toEqual([])
+    expect(intoBox).toEqual(intoBox.map(() => [expect.objectContaining({ preventScroll: true })]))
     expect(box).toHaveValue('is checkout ok?')
     // Back in its box, the next Escape is the chat's own: it closes, focus back on its opener
     await user.keyboard('{Escape}')
