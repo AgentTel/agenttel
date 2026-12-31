@@ -69,3 +69,8 @@ All notable changes to AgentTel are listed here. The format follows
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
+
+### Security
+- **The frontend's runtime libraries are on patched releases.** react-router-dom and react-router 7.18.5, and ECharts
+  6.1.0. The unused PDF export (`src/lib/exportPdf.ts`) and html2pdf.js are removed, which takes jsPDF, html2canvas,
+  DOMPurify and fflate out of the frontend's dependencies; the Report's Save as PDF still opens the browser's print.
