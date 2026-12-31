@@ -145,7 +145,7 @@ class RouteWatcher(BaseAgent):
 
     async def last_hour(self, slo: SloDefinition, now: datetime) -> list[Seen]:
         key = slo_key(slo)
-        series = await telemetry_store.sli_series(get_tenant_id(), [key], now - HOUR, now, PIECE, now=now)
+        series = await telemetry_store.sli_series(get_tenant_id(), [key], now - HOUR, now, PIECE, with_latency=True, now=now)
         return [
             {**self.about(slo), "start": bucket.start.isoformat(), "end": (bucket.start + PIECE).isoformat(), **self.figures(slo, bucket)}
             for bucket in series[key].buckets

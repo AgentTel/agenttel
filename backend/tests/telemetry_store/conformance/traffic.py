@@ -59,8 +59,11 @@ def so_far(builder: Builder, now: datetime, tenant_id: str, *, ends_in: int) -> 
     )
 
 
-async def play(store: TelemetryStore, scenario: Scenario, *, window_days: int = 30) -> None:
-    """The scenario stored, and each of its operations known, with a 99.9% availability SLO.
+async def play(
+    store: TelemetryStore, scenario: Scenario, *, window_days: int = 30, slo_type: SloType = SloType.AVAILABILITY,
+    target: float = 0.999,
+) -> None:
+    """The scenario stored, and each of its operations known, with an SLO: 99.9% availability, unless it says.
 
     Each operation's first span is stored again 5 days back, with next to no weight: it changes no figure, and
     the SLO has the history its budget and every alert row wait for."""
@@ -75,6 +78,6 @@ async def play(store: TelemetryStore, scenario: Scenario, *, window_days: int = 
     await write(store, dataclasses.replace(scenario, spans=(*long_ago, *scenario.spans)))
     for service, operation in first:
         await seed_operation(service, operation, history=False)
-        slo = await save_slo(SloType.AVAILABILITY, 0.999, service, operation)
+        slo = await save_slo(slo_type, target, service, operation)
         await storage.save_slo(slo.model_copy(update={"window_days": window_days}))
     assert set(first) <= {(slo.service_name, slo.operation_name) for slo in await storage.list_slos()}

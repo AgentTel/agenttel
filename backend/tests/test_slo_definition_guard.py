@@ -7,7 +7,7 @@ one. So the maths after ``definition.sli_counts`` reads ``slo.objective``, and a
 SLO it has nowhere: a new kind then has one place to go.
 
     ast of each file ──▶ a kind branch, a .target where an objective belongs ──▶ fails, naming the line
-    every plugin's package, installed ones too ──▶ a .target where an objective belongs, the same
+    every plugin's package, installed ones too (plugin_sources) ──▶ a .target where an objective belongs, the same
 """
 
 from __future__ import annotations
@@ -112,14 +112,39 @@ def test_no_target_goes_into_the_maths(path):
     assert target_in_maths(_tree(path)) == [], f"{path} does maths on a target: use slo.objective"
 
 
+def plugin_sources(module_name: str) -> tuple[Path, list[Path]]:
+    """The folder and Python files of the plugin whose entry point is in ``module_name``.
+
+        a module of its own              that file
+        in a package                     the whole of its outermost package (below a namespace one): the entry
+                                         point may sit in a sub-package, away from its maths
+        built in (agenttel_server.…)     its agent's package, not the whole server
+    """
+    module = importlib.import_module(module_name)
+    if not module.__package__:
+        return Path(module.__file__).parent, [Path(module.__file__)]
+    if module_name.startswith("agenttel_server."):
+        root = Path(module.__file__).parent
+    else:
+        parts = module.__package__.split(".")
+        outer = next(
+            package for package in (importlib.import_module(".".join(parts[:end])) for end in range(1, len(parts) + 1))
+            if package.__file__ is not None
+        )
+        root = Path(outer.__file__).parent
+    return root, sorted(root.rglob("*.py"))
+
+
+def targets_in_plugin(module_name: str) -> list[str]:
+    """Where the plugin whose entry point is in ``module_name`` does maths on a target: file and line."""
+    root, sources = plugin_sources(module_name)
+    assert sources
+    return [f"{path.relative_to(root)}:{line}" for path in sources for line in target_in_maths(ast.parse(path.read_text()))]
+
+
 @pytest.mark.parametrize("name", installed())
 def test_no_target_goes_into_a_plugins_maths(name):
-    module = importlib.import_module(installed()[name])
-    package = Path(module.__file__).parent
-    sources = sorted(package.rglob("*.py")) if module.__package__ else [Path(module.__file__)]
-    assert sources
-    found = [f"{path.relative_to(package)}:{line}" for path in sources for line in target_in_maths(ast.parse(path.read_text()))]
-    assert found == [], f"the {name} plugin does maths on a target: use slo.objective"
+    assert targets_in_plugin(installed()[name]) == [], f"the {name} plugin does maths on a target: use slo.objective"
 
 
 @pytest.mark.parametrize(("source", "check", "lines"), [
