@@ -69,3 +69,13 @@ All notable changes to AgentTel are listed here. The format follows
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
+
+### Security
+- **The frontend's build and test tools are on their patched releases.** Vite goes to 6.4.6, Vitest and
+  `@vitest/coverage-v8` to 3.2.7 and PostCSS to 8.5.35, which fixes, among others, remote code execution through a
+  dev server exposed with `--host` and a file read through the Vitest UI server. Build- and test-only packages they
+  pull in move to their fixed releases too: `cross-spawn`, `js-yaml`, `brace-expansion`, `picomatch`,
+  `postcss-selector-parser`, `nanoid`, `source-map-js`, `ws`, `form-data`, `flatted`, `@babel/core`, `browserslist`,
+  `baseline-browser-mapping` and `@humanfs/node`. `typescript-eslint` stays at 8.56.1. None of these ship in the
+  built app, and no package the app ships changes. Fixes for `tinypool`, `@vitest/mocker` and the `minimatch` under
+  `@vitest/coverage-v8` exist only in Vitest 4, so they wait for that upgrade.
