@@ -1,4 +1,4 @@
-"""Revision 025: cycle_id on audit_entries, approvals and llm_usage; the storage bootstrap and schema.py have the
+"""Revision 028: cycle_id on audit_entries, approvals and llm_usage; the storage bootstrap and schema.py have the
 same.
 
 Each schema test runs in a schema of its own on a raw connection, in a transaction that is rolled back, as
@@ -9,6 +9,7 @@ can, so here they're built plainly: what they index is what's checked.
 from __future__ import annotations
 
 import pytest
+from alembic.script import ScriptDirectory
 
 from agenttel_server.platform.storage import schema
 from agenttel_server.platform.storage.postgres import _PG_SCHEMA
@@ -19,7 +20,7 @@ NEW = {(t, "cycle_id") for t in CYCLE_TABLES}
 
 
 def _revision():
-    (path,) = VERSIONS.glob("025_*.py")
+    (path,) = VERSIONS.glob("028_*.py")
     return path
 
 
@@ -45,7 +46,7 @@ async def _indexes(conn, schema_name: str) -> dict[str, str]:
 
 
 async def _before(conn) -> None:
-    """The tables as they were before revision 025: the bootstrap's, less what it adds."""
+    """The tables as they were before revision 028: the bootstrap's, less what it adds."""
     await conn.execute(_PG_SCHEMA)
     for table in CYCLE_TABLES:
         await conn.execute(f"DROP INDEX IF EXISTS idx_{table}_cycle")
@@ -53,9 +54,10 @@ async def _before(conn) -> None:
         await conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
 
 
-def test_the_revision_follows_024():
+def test_the_revision_follows_027_and_leaves_one_head():
     text = _revision().read_text()
-    assert 'revision: str = "025"' in text and 'down_revision: str | None = "024"' in text
+    assert 'revision: str = "028"' in text and 'down_revision: str | None = "027"' in text
+    assert len(ScriptDirectory(str(VERSIONS.parent)).get_heads()) == 1
 
 
 def test_the_revision_builds_its_indexes_without_holding_writes():

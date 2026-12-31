@@ -1,7 +1,7 @@
 """Join one agent cycle's rows
 
-Revision ID: 025
-Revises: 024
+Revision ID: 028
+Revises: 027
 Create Date: 2026-12-26
 
 audit_entries, approvals and llm_usage gain cycle_id: the agent cycle that wrote the row (platform/agent_cycle.py),
@@ -17,8 +17,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "025"
-down_revision: str | None = "024"
+revision: str = "028"
+down_revision: str | None = "027"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

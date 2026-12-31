@@ -37,7 +37,7 @@ All notable changes to AgentTel are listed here. The format follows
 - **Every row an agent cycle writes carries that cycle's id.** Its audit entries, approval requests and LLM
   usage rows all carry it, so they can be joined, and the trace has it as `agenttel.cycle.id`. A request a
   person approves later keeps the asking cycle's id on its decision and on the run it makes.
-  `GET /api/audit?cycle=` lists one cycle's entries. Alembic revision 025 adds the column.
+  `GET /api/audit?cycle=` lists one cycle's entries. Alembic revision 028 adds the column.
 - **Each cycle ends with one of five outcomes.** They are `ok`, `llm_fallback` (the rules answered where the
   LLM didn't), `budget_exhausted`, `refused` or `error`, counted in `agenttel_agent_cycles_total`. New
   Prometheus metrics, per agent:

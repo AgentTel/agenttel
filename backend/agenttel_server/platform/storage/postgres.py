@@ -311,7 +311,7 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS handed JSONB;
 CREATE INDEX IF NOT EXISTS idx_approvals_tenant_action ON approvals(tenant_id, action_id);
 -- Who wrote its words: 'rules' or 'model' (models/explanation.py; Alembic 024).
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS worded_by TEXT;
--- The agent cycle that asked (platform/agent_cycle.py; Alembic 025).
+-- The agent cycle that asked (platform/agent_cycle.py; Alembic 028).
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS cycle_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_approvals_cycle ON approvals (tenant_id, cycle_id) WHERE cycle_id IS NOT NULL;
 
@@ -339,7 +339,7 @@ ALTER TABLE audit_entries ADD COLUMN IF NOT EXISTS approved_by TEXT;
 CREATE INDEX IF NOT EXISTS idx_audit_tenant_time ON audit_entries (tenant_id, timestamp DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_tenant_service_time ON audit_entries (tenant_id, service, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_facts_missing ON audit_entries (id) WHERE actor_kind IS NULL;
--- The agent cycle that wrote it (platform/agent_cycle.py; Alembic 025).
+-- The agent cycle that wrote it (platform/agent_cycle.py; Alembic 028).
 ALTER TABLE audit_entries ADD COLUMN IF NOT EXISTS cycle_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_audit_entries_cycle ON audit_entries (tenant_id, cycle_id) WHERE cycle_id IS NOT NULL;
 -- What agents did, newest first, past any run of actions only recorded (record-only).
@@ -615,7 +615,7 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_tenant ON llm_usage(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_agent ON llm_usage(tenant_id, agent_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_time ON llm_usage(tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(tenant_id, model);
--- The agent cycle that made the call (platform/agent_cycle.py; Alembic 025).
+-- The agent cycle that made the call (platform/agent_cycle.py; Alembic 028).
 ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS cycle_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_llm_usage_cycle ON llm_usage (tenant_id, cycle_id) WHERE cycle_id IS NOT NULL;
 
