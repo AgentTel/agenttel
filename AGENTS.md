@@ -35,12 +35,13 @@ unless they start with `backend/`.
 | `core/`, `data/`, `llm/` | Backward-compatible shims over `platform/`: new code imports from `platform/` |
 
 Elsewhere: `backend/alembic/versions/` holds the Postgres migrations; `backend/tests/` the backend tests (test
-paths below are relative to `backend/`), with the store contract suite in `tests/telemetry_store/` and agent evals
-in `tests/evals/`. `frontend/src/` is React 18, TypeScript and Vite: `pages/` has a component per screen, routed
-in `App.tsx` and `routes.tsx`; `components/` and `ui/` hold shared pieces (`ui/` has a gallery at `/dev/ui`,
-screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `hooks/` the TanStack Query hooks;
-`agents/slo/` and `agents/error-budget/` each agent's screens, registered in `extensions/index.ts`.
-`docker-compose.yml` runs the stack; `examples/traffic-generator/` sends the demo traffic.
+paths below are relative to `backend/`), with the store contract suite in `tests/telemetry_store/`, the plugin
+conformance suite in `tests/telemetry_store/conformance/` and agent evals in `tests/evals/`. `frontend/src/` is
+React 18, TypeScript and Vite: `pages/` has a component per screen, routed in `App.tsx` and `routes.tsx`;
+`components/` and `ui/` hold shared pieces (`ui/` has a gallery at `/dev/ui`, screenshot-tested from
+`frontend/e2e/`); `api/client.ts` is the fetch wrapper; `hooks/` the TanStack Query hooks; `agents/slo/` and
+`agents/error-budget/` each agent's screens, registered in `extensions/index.ts`. `docker-compose.yml` runs the
+stack; `examples/traffic-generator/` sends the demo traffic.
 
 ## Rules the code keeps
 
@@ -101,7 +102,11 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **LLM output:** prompts live beside their agent, in `agents/<name>/prompts.py`. The built-in agents check
   each LLM reply with `parse_and_validate` (`agents/llm_helpers.py`) against a schema in `agents/schemas.py`.
 - **New agents** are plugins: a `plugin.py` with `register(ctx)` and `AGENT_API_VERSION`, listed in
-  `BUILTIN_PLUGINS`. The plugin API is experimental (`plugins.py`).
+  `BUILTIN_PLUGINS`. The plugin API is experimental (`plugins.py`). The conformance suite in
+  `tests/telemetry_store/conformance/` runs on every plugin the server loads, so on the built-in ones in CI. For
+  an installed one, install it into `backend/`'s environment and run `pytest tests/telemetry_store/conformance/`;
+  a path parameter of its own needs a value seeded for the tenant sweep (`tests/test_tenant_isolation_sweep.py`).
+  The suite's `__init__.py` says what it checks.
 - **Telemetry** (spans, logs, metric points, SLI series) goes only through the `TelemetryStore` interface, never
   into tables. A new store method gets a test in `tests/telemetry_store/test_contract.py`, run on all three stores.
   Only SERVER, CONSUMER and unknown-kind spans decide that a key has entry spans. A service page's numbers
@@ -130,7 +135,6 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **Tests:** every change comes with tests for what it changes. Tests marked `eval` call a real LLM and cost money,
   so `pytest` leaves them out by default: don't run them unless asked. Their offline replays
   (`tests/evals/*replay*`) run with the normal suite.
-  Every plugin, built-in or installed, runs the conformance suite in `tests/telemetry_store/conformance/`.
 
 ## Check a change
 
