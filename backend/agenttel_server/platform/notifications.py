@@ -9,10 +9,10 @@ Who gets what is decided here, and no agent names a channel type for an alert of
 
 An alert some got and others didn't: each channel answers for itself. One that took the alert is never
 sent it again; one that failed, after the three tries a send makes, is owed it, and it's raised again for that one
-alone (``OwedAlert``): a burn alert by its agent for as long as it fires, a request for approval by a sweep for as
-long as it waits on a person. The bell is one more that can have it or be owed
-it. No answer counts as not sent: a receiver that took the alert and whose answer was lost can get a second,
-rather than nobody knowing whether it got one.
+alone (``OwedAlert``): a burn alert by its agent for as long as it fires, a budget warning by its agent while it
+still holds, for a day at most, a request for approval by a sweep for as long as it waits on
+a person. The bell is one more that can have it or be owed it. No answer counts as not sent: a receiver that
+took the alert and whose answer was lost can get a second, rather than nobody knowing whether it got one.
 """
 
 from __future__ import annotations
