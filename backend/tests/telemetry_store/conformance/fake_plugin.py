@@ -1,5 +1,5 @@
 """A plugin made for these tests: a small agent that keeps every rule here, and a copy of it for each rule, which
-breaks that rule and no other (__init__.py names the one overlap).
+breaks that rule and no other (__init__.py names the overlaps).
 
     RouteWatcher   observe  the burn alerts firing on the tenant's SLOs, routes whose requests stopped,
                             and each SLO's budget and its last hour in 5-minute pieces
@@ -287,6 +287,14 @@ class AlertsEveryCycle(RouteWatcher):
         return alert
 
 
+class FailsToTell(RouteWatcher):
+    """Each alert's run fails, and its action says so rather than raising, as when a built-in agent's run raises."""
+
+    async def execute(self, action: AgentAction) -> AgentAction:
+        action.status, action.result = "failed", "The action failed"
+        return action
+
+
 class RunsOutsideTheGate(RouteWatcher):
     async def act(self, action: AgentAction) -> AgentAction:
         await self.send(self.alert(action.params))
@@ -335,6 +343,7 @@ register_shows_no_data_as_zero = _plugin(ShowsNoDataAsZero)
 register_shows_no_data_as_a_full_budget = _plugin(ShowsNoDataAsAFullBudget)
 register_sends_it_twice = _plugin(SendsItTwice)
 register_alerts_every_cycle = _plugin(AlertsEveryCycle)
+register_fails_to_tell = _plugin(FailsToTell)
 register_runs_outside_the_gate = _plugin(RunsOutsideTheGate)
 register_forgets_who_is_owed = _plugin(ForgetsWhoIsOwed)
 register_shows_another_tenants_log = _plugin(RouteWatcher, _every_tenants_log)

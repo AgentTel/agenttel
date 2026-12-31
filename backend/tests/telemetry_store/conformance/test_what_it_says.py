@@ -190,3 +190,11 @@ async def test_a_plugin_that_sends_an_alert_again_is_caught(each_store, now, iso
     await play(each_store, outage(now, isolated_test_tenant))
     with pytest.raises(AssertionError, match=caught):
         await check_an_alert_reaches_everyone_once(trial(broken))
+
+
+@pytest.mark.parametrize("broken", ["fails_to_tell"], indirect=True)
+async def test_a_plugin_whose_alert_fails_is_caught(each_store, now, isolated_test_tenant, trial, broken):
+    """It alerts nobody, which on its own reads as a plugin with nothing to say."""
+    await play(each_store, outage(now, isolated_test_tenant))
+    with pytest.raises(AssertionError, match="fake-agent's action failed"):
+        await check_an_alert_reaches_everyone_once(trial(broken))

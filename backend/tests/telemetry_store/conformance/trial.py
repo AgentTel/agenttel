@@ -63,9 +63,11 @@ class Trial:
             for agent in self.agents:
                 done = await agent.run_cycle()
                 assert agent.consecutive_failures == 0, f"{agent.id}'s cycle failed"
-                # A cycle goes on past an action that raises, and only its log says so.
-                failed = [entry.message for entry in agent.get_logs() if re.fullmatch(r"Action .+ failed", entry.message)]
-                assert failed == [], f"{agent.id}'s action raised"
+                # A cycle goes on past an action that raises: only its log says so, or its status if the run caught it.
+                raised = [entry.message for entry in agent.get_logs() if re.fullmatch(r"Action .+ failed", entry.message)]
+                assert raised == [], f"{agent.id}'s action raised"
+                failed = [(action.action_type, action.result) for action in done if action.status == "failed"]
+                assert failed == [], f"{agent.id}'s action failed"
                 await agent.audit_actions(done)
                 self.actions += done
             await approval_delivery.send_owed()

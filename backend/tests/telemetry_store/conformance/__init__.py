@@ -14,6 +14,6 @@
 
 A rule is one ``check_...`` function. Each runs on every plugin and passes; and each runs on a copy of the fake
 plugin that breaks that rule and no other, and fails there. (One that sends an alert again also fails after a
-restart, where copies count too.) What a plugin shows is read by the shapes the API
+restart, where copies count too, and one whose alert fails does wherever it alerts.) What a plugin shows is read by the shapes the API
 gives out (trial.figures, trial.budgets): a figure under another name isn't seen, so a plugin that has one tests it itself.
 """
