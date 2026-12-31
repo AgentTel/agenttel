@@ -69,3 +69,10 @@ All notable changes to AgentTel are listed here. The format follows
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
+
+### Security
+- **The backend installs OpenTelemetry 1.45.3.** The OpenTelemetry API up to 1.45.1 takes quadratic time to parse
+  a crafted `traceparent` (GHSA-mf5v-w3w3-f6cg), and the locks pinned 1.45.1. The backend's code doesn't use it,
+  since its own middleware reads `traceparent`, but anthropic and fastapi install it. Both locks now pin the API
+  and `opentelemetry-proto` at 1.45.3, the dev lock's SDK and OTLP exporter move with them, and so does the demo
+  traffic generator. `requirements.in` and `pyproject.toml` require the API at 1.45.2 or later.
