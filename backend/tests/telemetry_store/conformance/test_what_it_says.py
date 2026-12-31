@@ -140,7 +140,7 @@ async def check_a_window_with_no_data_has_no_budget(trial: Trial) -> None:
 
 
 async def _down_for_longer_than_the_window(store, now, tenant_id) -> None:
-    """The collector never came back, 8 days ago, and the SLO is over 7."""
+    """The last request arrived 8 days ago, and the SLO is over 7."""
     await play(store, so_far(collector_down, now, tenant_id, ends_in=-8 * DAY), window_days=7)
 
 

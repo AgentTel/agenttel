@@ -1,5 +1,5 @@
 """The fake plugin with its budget maths reading an SLO's target. On an availability SLO the figures are the same;
-on a latency SLO the target is milliseconds, and there are none."""
+on a latency SLO the target is milliseconds, and there is no burn rate."""
 
 from __future__ import annotations
 
