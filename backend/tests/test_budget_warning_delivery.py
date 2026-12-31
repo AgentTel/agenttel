@@ -17,6 +17,7 @@ from agenttel_server.agents.error_budget import warning_delivery
 from agenttel_server.agents.error_budget.warning_delivery import KeptWarning, WarningDelivery
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentConfig
+from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.slo import SloBudget
 from agenttel_server.platform.notifications import Alert, notification_service
 from tests.kit.receivers import add_channel, receivers  # noqa: F401 - receivers is a fixture
@@ -133,7 +134,7 @@ async def test_a_new_warning_raised_while_the_freeze_is_read_is_kept(agent, rece
 
     async def raised_meanwhile(service: str):
         freeze = await read(service)
-        await WarningDelivery(agent.memory, new).keep()
+        await WarningDelivery(agent.memory, new, []).keep()
         return freeze
 
     monkeypatch.setattr(storage, "get_active_deploy_freeze", raised_meanwhile)
@@ -207,7 +208,8 @@ async def test_a_channel_that_stays_down_is_tried_less_often(agent):  # noqa: F8
     """The wait is half the time the warning had been out when it last missed the channel."""
     now = datetime.now(timezone.utc)
     warning = KeptWarning("checkout", "orange", now - timedelta(minutes=16), Alert(TITLE, "low", "high", LINK))
-    delivery = WarningDelivery(agent.memory, warning)
+    slack = NotificationChannel(id="slack-1", channel_type="slack", created_at=warning.raised_at.isoformat())
+    delivery = WarningDelivery(agent.memory, warning, [slack])
     await delivery.keep()
 
     async def missed(minutes_ago: float) -> None:

@@ -21,6 +21,7 @@ from agenttel_server.agents.error_budget.warning_delivery import (
     forget_warning,
 )
 from agenttel_server.models import agent as agent_models
+from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.notifications import Alert, notification_service
 from tests.kit.receivers import add_channel, receivers  # noqa: F401 - receivers is a fixture
 from tests.sli_traffic import restarted
@@ -236,11 +237,14 @@ async def test_a_record_whose_decision_time_cant_be_read_goes_by_when_it_was_rai
 # --- one that never went ------------------------------------------------------------------------
 
 
+SLACK = NotificationChannel(id="slack-1", channel_type="slack")
+
+
 def _delivery(agent, minutes: float, *, about_deploy: bool = False) -> WarningDelivery:  # noqa: F811
     at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
     return WarningDelivery(agent.memory, KeptWarning(
         "checkout", "orange", at, Alert(TITLE, f"raised at {at}", "high", LINK), about_deploy=about_deploy,
-    ))
+    ), [SLACK])
 
 
 async def test_one_that_was_over_before_it_went_keeps_no_later_one_back(agent):  # noqa: F811
@@ -277,7 +281,7 @@ async def test_one_that_missed_leaves_the_one_before_it_standing(agent):  # noqa
     assert await first.taken("slack-1")
     red = WarningDelivery(agent.memory, KeptWarning(
         "checkout", "red", datetime.now(timezone.utc) + timedelta(minutes=10), Alert(TITLE, "red", "critical", LINK),
-    ))
+    ), [SLACK])
     await red.keep()
     assert await red.taken("slack-1")
     await red.not_sent("slack-1")

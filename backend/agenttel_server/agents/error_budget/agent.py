@@ -64,7 +64,11 @@ from agenttel_server.agents.error_budget.service_budgets import (
     set_change,
     summarize,
 )
-from agenttel_server.agents.error_budget.warning_delivery import kept_services, warnings_owed
+from agenttel_server.agents.error_budget.warning_delivery import (
+    channels_now,
+    kept_services,
+    warnings_owed,
+)
 from agenttel_server.agents.llm_helpers import parse_and_validate
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.reactive import ReactiveEventHandler
@@ -98,7 +102,6 @@ from agenttel_server.platform.approval import (
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
 from agenttel_server.platform.gate_scope import gate_only
 from agenttel_server.platform.llm.killswitch import LLMDisabledError
-from agenttel_server.platform.notifications import IN_APP, notification_service
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import CURRENT, sli_window
 from agenttel_server.platform.slo.windows import (
@@ -1382,15 +1385,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return []
         if not kept_services(self.memory):  # the channels are read only for a warning that can still be owed
             return []
-        try:
-            channels = [channel.id for channel in await notification_service.channels_on()]
-        except Exception as exc:
-            logger.warning("Couldn't read the channels to see who missed a budget warning: %s", type(exc).__name__)
-            channels = []
+        channels = await channels_now()
         zones = {str(svc): str(info["zone"]) for svc, info in service_zones.items() if isinstance(info, dict) and info.get("zone")}
         warned_anew = {str(a.params.get("service", "")) for a in decided if a.action_type == "budget_warning"}
         actions: list[AgentAction] = []
-        for warning in await warnings_owed(self.memory, zones, [IN_APP, *channels], datetime.now(timezone.utc)):
+        for warning in await warnings_owed(self.memory, zones, channels, datetime.now(timezone.utc)):
             if self.records_only_for_tenant or warning.service in warned_anew:
                 continue
             action = AgentAction(

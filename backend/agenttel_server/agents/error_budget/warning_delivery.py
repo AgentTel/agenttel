@@ -20,18 +20,27 @@ A budget at a zone's edge crosses it again and again. A channel that has a servi
 
     orange ──▶ sent    green, orange again ──▶ the bell only    red ──▶ sent    orange a day after red ──▶ sent
 
+A channel added after a warning was raised never gets that one: it was news before the channel was there.
+
 A deploy to roll back is news of its own: its warning always goes, and counts for no zone.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.agents.memory import AgentMemory
-from agenttel_server.platform.notifications import IN_APP, Alert, due_again
+from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.platform.notifications import (
+    IN_APP,
+    Alert,
+    due_again,
+    notification_service,
+)
+from agenttel_server.platform.telemetry_store.series import to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -151,12 +160,31 @@ async def replaced_in_the_bell(memory: AgentMemory, service: str) -> None:
         await forget_warning(memory, service)
 
 
-class WarningDelivery:
-    """One budget warning on its way out (``platform.notifications.OwedAlert``)."""
+def _there_at(raised_at: datetime, channel: NotificationChannel) -> bool:
+    """Whether the channel had been added by then. An edit doesn't change when it was; one whose time can't be read
+    counts as there, rather than never getting a warning."""
+    added_at = _time(channel.created_at)
+    return added_at is None or to_utc(added_at) <= raised_at
 
-    def __init__(self, memory: AgentMemory, warning: KeptWarning) -> None:
+
+async def channels_now() -> list[NotificationChannel]:
+    """The tenant's channels that are on, or an empty list when they can't be read: the bell still gets the warning,
+    and they get it at a later cycle."""
+    try:
+        return await notification_service.channels_on()
+    except Exception as exc:
+        logger.warning("Couldn't read the channels a budget warning goes to: %s", type(exc).__name__)
+        return []
+
+
+class WarningDelivery:
+    """One budget warning on its way out (``platform.notifications.OwedAlert``), to the bell and those of ``channels``,
+    the tenant's now, that were there when it was raised. One this doesn't know, as it was added since, is owed nothing."""
+
+    def __init__(self, memory: AgentMemory, warning: KeptWarning, channels: Collection[NotificationChannel]) -> None:
         self._memory = memory
         self._warning = warning
+        self._to = {IN_APP, *(channel.id for channel in channels if _there_at(warning.raised_at, channel))}
 
     async def keep(self) -> None:
         """Kept before it's sent, in the place of the service's last one: whoever it misses, the server stopping
@@ -169,6 +197,8 @@ class WarningDelivery:
         })
 
     def owed(self, to: str) -> Alert | None:
+        if to not in self._to:
+            return None
         handed = self._memory.get(_handed(self._warning.service, to))
         if isinstance(handed, dict) and handed.get("raised_at") == self._raised_at:
             missed_at = _time(handed.get("missed_at"))
@@ -237,18 +267,20 @@ def kept_services(memory: AgentMemory) -> list[str]:
 
 
 async def warnings_owed(
-    memory: AgentMemory, zones: Mapping[str, str], recipients: Iterable[str], now: datetime,
+    memory: AgentMemory, zones: Mapping[str, str], channels: Collection[NotificationChannel], now: datetime,
 ) -> list[KeptWarning]:
-    """The kept warnings somebody of ``recipients`` missed and is due again, that still go in their service's zone
+    """The kept warnings the bell or one of ``channels`` missed and is due again, that still go in their service's zone
     (``goes_again_in``). ``zones``: each service's zone now; one with none, its budget unread, is left as it is. One
     that's over, unreadable or older than ``KEPT_FOR`` is forgotten."""
-    to = list(recipients)
+    to = [IN_APP, *(channel.id for channel in channels)]
     owed: list[KeptWarning] = []
     for service in kept_services(memory):
         warning = kept_warning(memory, service)
         zone = zones.get(service)
         if warning is None or now - warning.raised_at >= KEPT_FOR or (zone is not None and warning.over_in(zone)):
             await forget_warning(memory, service)
-        elif zone is not None and warning.goes_again_in(zone) and any(WarningDelivery(memory, warning).owed(one) for one in to):
-            owed.append(warning)
+        elif zone is not None and warning.goes_again_in(zone):
+            delivery = WarningDelivery(memory, warning, channels)
+            if any(delivery.owed(one) for one in to):
+                owed.append(warning)
     return owed

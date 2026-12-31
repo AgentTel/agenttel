@@ -16,6 +16,7 @@ from agenttel_server.agents.error_budget.service_budgets import (
 from agenttel_server.agents.error_budget.warning_delivery import (
     KeptWarning,
     WarningDelivery,
+    channels_now,
     forget_warning,
     kept_warning,
     replaced_in_the_bell,
@@ -544,7 +545,7 @@ async def execute_budget_warning(
             delivery = WarningDelivery(memory, KeptWarning(
                 service=svc, zone=zone, raised_at=action.executed_at, alert=alert,
                 about_deploy="deploy_correlation" in action.params, frozen=frozen, decided_at=action.created_at,
-            ))
+            ), await channels_now())
             await delivery.keep()
             await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")
         else:
@@ -582,7 +583,8 @@ async def _send_warning_again(memory: AgentMemory, service: str, action: AgentAc
             await forget_warning(memory, service)
             action.result = "Didn't send the budget warning again: the service's freeze has changed since"
             return action
-        await notification_service.send_alert(WarningDelivery(memory, warning), recipient="ops-team", event_type="slo_alert")
+        delivery = WarningDelivery(memory, warning, await channels_now())
+        await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")
     except Exception as e:
         logger.warning("Failed to send the budget warning on %s again: %s", service, type(e).__name__)
     return action
