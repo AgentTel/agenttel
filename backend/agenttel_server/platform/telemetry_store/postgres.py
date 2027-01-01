@@ -36,14 +36,17 @@ from ulid import ULID
 
 from agenttel_server.models.service import ENTRY_ROOT_SPAN_KIND, NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.telemetry_store import (
+    K8sBucket,
     K8sEvent,
     K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
+    K8sMetricSeries,
     K8sMetricValue,
     K8sMetricValues,
     K8sPodQuery,
     K8sPodWorkloads,
+    K8sSeriesQuery,
     K8sWorkloadEvent,
     K8sWorkloadEventQuery,
     LogQuery,
@@ -86,6 +89,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_event_query,
     check_k8s_metric_query,
     check_k8s_pod_query,
+    check_k8s_series_query,
     check_k8s_workload_event_query,
     check_keys,
     check_limit,
@@ -116,11 +120,14 @@ from agenttel_server.platform.telemetry_store.k8s import (
     OwnerFact,
     Owners,
     PodSeen,
+    SeriesSeen,
     WorkloadTies,
+    assemble_k8s_series,
     assemble_pods,
     assemble_workload_events,
     assemble_workloads,
     attributes_text,
+    choose_series,
     deployment_prefix,
 )
 from agenttel_server.platform.telemetry_store.series import (
@@ -138,6 +145,7 @@ from agenttel_server.platform.telemetry_store.series import (
     check_resolution,
     entry_cutoff,
     first_by_key,
+    first_counted,
     floor_to,
     join_inside,
     last_by_key,
@@ -1531,6 +1539,62 @@ class PostgresTelemetryStore(TelemetryStore):
                 conditions.append("type = 'Warning'")
             rows = await conn.fetch(_newest_events_sql(conditions), *q.values)
         return assemble_workload_events((_k8s_event(row) for row in rows), ties, query.limit)
+
+    async def k8s_metric_series(
+        self, tenant_id: str, query: K8sSeriesQuery, *, now: datetime | None = None,
+    ) -> K8sMetricSeries:
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        check_k8s_series_query(query, start, end)
+        held_from = first_counted(query.step, horizon=self._horizon(now))
+        start = max(start, held_from) if held_from is not None else start
+        if start >= end:
+            return K8sMetricSeries(series=[], capped=False, held_from=held_from)
+        p = _Params(tenant_id)
+        conditions = ["tenant_id = $1", *_in_range(p, start, end)]
+        for column in ("cluster", "namespace", "object_kind", "object_name"):
+            if (value := getattr(query, column)) is not None:
+                conditions.append(f"{column} = {p(value)}")
+        if query.metric_names:
+            conditions.append(f"metric_name = ANY({p(list(query.metric_names))}::text[])")
+        series = ", ".join(_K8S_SERIES)
+        async with self._lookup_conn() as conn:
+            rows = await conn.fetch(
+                f"""SELECT DISTINCT ON ({series}) {series}, workload_kind, workload_name
+                    FROM k8s_metric_points
+                    WHERE {' AND '.join(conditions)}
+                    ORDER BY {series}, recorded_at::timestamptz DESC, value DESC, workload_kind COLLATE "C" DESC,
+                             workload_name COLLATE "C" DESC""",  # noqa: S608 - fixed column names and placeholders only
+                *p.values,
+            )
+            owners = await self._owners(conn, tenant_id, start, end, query.cluster, query.namespace)
+            chosen, capped = choose_series((SeriesSeen(*row) for row in rows), owners, query)
+            buckets: dict[tuple[str, ...], list[K8sBucket]] = {}
+            if chosen:
+                step = p(query.step.total_seconds())
+                keys = [p([c.seen.key[i] for c in chosen]) for i in range(len(_K8S_SERIES))]
+                unnest = ", ".join(f"{key}::text[]" for key in keys)
+                rows = await conn.fetch(
+                    f"""WITH k AS (SELECT * FROM unnest({unnest}) AS k({series})),
+                        p AS (
+                            SELECT {series}, value, recorded_at::timestamptz AS t,
+                                   floor(extract(epoch FROM recorded_at::timestamptz)::float8 / {step}::float8)
+                                       * {step}::float8 AS at
+                            FROM k8s_metric_points JOIN k USING ({series})
+                            WHERE {' AND '.join(conditions)}
+                        )
+                        SELECT {series}, at, count(*) AS n, sum(value) AS total, min(value) AS lo, max(value) AS hi,
+                               (array_agg(value ORDER BY t DESC, value DESC))[1] AS last
+                        FROM p
+                        GROUP BY {series}, at""",  # noqa: S608 - fixed column names and placeholders only
+                    *p.values,
+                )
+                for row in rows:
+                    buckets.setdefault(tuple(row[c] for c in _K8S_SERIES), []).append(K8sBucket(
+                        at=datetime.fromtimestamp(float(row["at"]), tz=timezone.utc), count=int(row["n"]),
+                        sum=float(row["total"]), min=float(row["lo"]), max=float(row["hi"]), last=float(row["last"]),
+                    ))
+        return assemble_k8s_series(chosen, buckets, capped=capped, held_from=held_from)
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

@@ -70,11 +70,15 @@ from typing import NamedTuple
 
 from agenttel_server.models.telemetry_store import (
     MAX_K8S_EVENT_COUNT,
+    K8sBucket,
     K8sEvent,
     K8sMetricPoint,
+    K8sMetricSeries,
     K8sPodQuery,
     K8sPodWorkload,
     K8sPodWorkloads,
+    K8sSeries,
+    K8sSeriesQuery,
     K8sWorkloadEvent,
     K8sWorkloadEventQuery,
     ServiceWorkload,
@@ -693,3 +697,86 @@ def assemble_workload_events(events: Iterable[K8sEvent], ties: WorkloadTies, lim
     ]
     found.sort(key=lambda e: (e.seen_at, e.uid, e.cluster), reverse=True)
     return found[:limit]
+
+
+class SeriesSeen(NamedTuple):
+    """One k8s series in a range, keyed as ``k8s_metric_values`` keys it (its attributes as stored text), with its
+    newest point's workload (of several at that time, the highest value's, then the greatest workload)."""
+
+    cluster: str
+    namespace: str
+    object_kind: str
+    object_name: str
+    pod: str
+    metric_name: str
+    attributes: str
+    workload_kind: str
+    workload_name: str
+
+    @property
+    def key(self) -> tuple[str, str, str, str, str, str, str]:
+        return self[:7]
+
+
+class SeriesChosen(NamedTuple):
+    """A series ``k8s_metric_series`` returns, with its workload as decided (series_workload)."""
+
+    seen: SeriesSeen
+    workload_kind: str
+    workload_name: str
+    by_name: bool
+
+
+def series_workload(seen: SeriesSeen, owners: Owners) -> tuple[str, str, bool]:
+    """(kind, name, by name) of a series' workload: its newest point's, or, when that is a ReplicaSet, a ReplicaSet's
+    own series its owner (Owners.replicaset_owner) and a pod's the Deployment by name, as pod_workload decides."""
+    kind, name = seen.workload_kind, seen.workload_name
+    if kind != "replicaset":
+        return kind, name, False
+    if seen.object_kind == "replicaset":
+        owner = owners.replicaset_owner(seen.cluster, seen.namespace, name)
+        return owner if owner is not None else (kind, name, False)
+    deployment = owners.deployment_by_name(seen.cluster, seen.namespace, name)
+    return ("deployment", deployment, True) if deployment is not None else (kind, name, False)
+
+
+def choose_series(
+    seen: Iterable[SeriesSeen], owners: Owners, query: K8sSeriesQuery,
+) -> tuple[list[SeriesChosen], bool]:
+    """The series ``k8s_metric_series`` returns, in ``k8s_metric_values``' order, at most its limit, and whether more
+    matched: the query's filters applied after each series' workload is decided."""
+    names = set(query.metric_names or ())
+    found = []
+    for series in seen:
+        kind, name, by_name = series_workload(series, owners)
+        if (
+            (query.cluster is None or series.cluster == query.cluster)
+            and (query.namespace is None or series.namespace == query.namespace)
+            and (query.object_kind is None or series.object_kind == query.object_kind)
+            and (query.object_name is None or series.object_name == query.object_name)
+            and (not names or series.metric_name in names)
+            and (query.workload_kind is None or (kind, name) == (query.workload_kind, query.workload_name))
+        ):
+            found.append(SeriesChosen(series, kind, name, by_name))
+    found.sort(key=lambda chosen: chosen.seen.key)  # str order is code point order, UTF-8's byte order
+    return found[: query.limit], len(found) > query.limit
+
+
+def assemble_k8s_series(
+    chosen: Iterable[SeriesChosen], buckets: Mapping[tuple[str, ...], list[K8sBucket]], *, capped: bool,
+    held_from: datetime | None,
+) -> K8sMetricSeries:
+    """``k8s_metric_series``' answer: the chosen series, each with its buckets (by its key), oldest first."""
+    return K8sMetricSeries(
+        series=[
+            K8sSeries(
+                cluster=c.seen.cluster, namespace=c.seen.namespace, object_kind=c.seen.object_kind,
+                object_name=c.seen.object_name, pod=c.seen.pod, metric_name=c.seen.metric_name,
+                attributes=json.loads(c.seen.attributes) if c.seen.attributes else {},
+                workload_kind=c.workload_kind, workload_name=c.workload_name, workload_by_name=c.by_name,
+                buckets=sorted(buckets.get(c.seen.key, []), key=lambda b: b.at),
+            )
+            for c in chosen
+        ],
+        capped=capped, held_from=held_from,
+    )

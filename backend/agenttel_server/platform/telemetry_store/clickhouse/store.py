@@ -43,14 +43,17 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agenttel_server.models.telemetry_store import (
+    K8sBucket,
     K8sEvent,
     K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
+    K8sMetricSeries,
     K8sMetricValue,
     K8sMetricValues,
     K8sPodQuery,
     K8sPodWorkloads,
+    K8sSeriesQuery,
     K8sWorkloadEvent,
     K8sWorkloadEventQuery,
     LogQuery,
@@ -92,6 +95,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_event_query,
     check_k8s_metric_query,
     check_k8s_pod_query,
+    check_k8s_series_query,
     check_k8s_workload_event_query,
     check_keys,
     check_limit,
@@ -119,10 +123,13 @@ from agenttel_server.platform.telemetry_store.k8s import (
     OwnerFact,
     Owners,
     PodSeen,
+    SeriesSeen,
     WorkloadTies,
+    assemble_k8s_series,
     assemble_pods,
     assemble_workload_events,
     attributes_text,
+    choose_series,
     deployment_prefix,
 )
 from agenttel_server.platform.telemetry_store.series import (
@@ -1231,6 +1238,37 @@ class ClickHouseTelemetryStore(TelemetryStore):
             for cluster, uid, (namespace, object_kind, object_name, reason, kind, count), seen, first in rows
         )
         return assemble_workload_events(events, ties, query.limit)
+
+    async def k8s_metric_series(
+        self, tenant_id: str, query: K8sSeriesQuery, *, now: datetime | None = None,
+    ) -> K8sMetricSeries:
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        check_k8s_series_query(query, start, end)
+        held_from = first_counted(
+            query.step, horizon=self._horizon(self._retention.raw_days, now), store_start=self._started_at,
+        )
+        start = _held(start, held_from, end)
+        if start >= end:
+            return K8sMetricSeries(series=[], capped=False, held_from=held_from)
+        params = {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end), "cluster": query.cluster,
+            "namespace": query.namespace, "object_kind": query.object_kind, "object_name": query.object_name,
+            "metrics": list(query.metric_names or ()),
+        }
+        rows = await self._query(queries.K8S_SERIES_KEYS, params)
+        owners = await self._owners(tenant_id, start, end, query.cluster, query.namespace)
+        chosen, capped = choose_series((SeriesSeen(*key, *workload) for *key, workload in rows), owners, query)
+        buckets: dict[tuple[str, ...], list[K8sBucket]] = {}
+        minutes = int(query.step.total_seconds() // 60)
+        for run in _runs([c.seen.key for c in chosen]) if chosen else ():  # each series' buckets in one run
+            rows = await self._query(queries.K8S_SERIES_BUCKETS, {**params, "minutes": minutes, "keys": run})
+            for *key, at, count, total, low, high, last in rows:
+                buckets.setdefault(tuple(key), []).append(K8sBucket(
+                    at=to_utc(at), count=int(count), sum=float(total), min=float(low), max=float(high),
+                    last=float(last),
+                ))
+        return assemble_k8s_series(chosen, buckets, capped=capped, held_from=held_from)
 
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,

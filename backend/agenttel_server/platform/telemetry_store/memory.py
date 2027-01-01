@@ -15,14 +15,17 @@ from itertools import islice
 
 from agenttel_server.models.service import is_deciding_span, is_entry_span
 from agenttel_server.models.telemetry_store import (
+    K8sBucket,
     K8sEvent,
     K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
+    K8sMetricSeries,
     K8sMetricValue,
     K8sMetricValues,
     K8sPodQuery,
     K8sPodWorkloads,
+    K8sSeriesQuery,
     K8sWorkloadEvent,
     K8sWorkloadEventQuery,
     LogQuery,
@@ -63,6 +66,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_event_query,
     check_k8s_metric_query,
     check_k8s_pod_query,
+    check_k8s_series_query,
     check_k8s_workload_event_query,
     check_keys,
     check_limit,
@@ -80,11 +84,14 @@ from agenttel_server.platform.telemetry_store.edges import (
 )
 from agenttel_server.platform.telemetry_store.k8s import (
     Owners,
+    SeriesSeen,
     WorkloadTies,
+    assemble_k8s_series,
     assemble_pods,
     assemble_workload_events,
     assemble_workloads,
     attributes_text,
+    choose_series,
     deployment_prefix,
     names_deployments,
     owner_fact,
@@ -718,6 +725,59 @@ class MemoryTelemetryStore(TelemetryStore):
             ),
             ties, query.limit,
         )
+
+    async def k8s_metric_series(
+        self, tenant_id: str, query: K8sSeriesQuery, *, now: datetime | None = None,
+    ) -> K8sMetricSeries:
+        self._check()
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        check_k8s_series_query(query, start, end)
+        held_from = first_counted(query.step, horizon=self._horizon, store_start=self._started_at)
+        start = max(start, held_from) if held_from is not None else start
+        if start >= end:
+            return K8sMetricSeries(series=[], capped=False, held_from=held_from)
+        points = self._k8s_points_in(tenant_id, start, end)
+        names = set(query.metric_names or ())
+        newest: dict[tuple[str, ...], tuple] = {}
+        for p in points:
+            if (
+                (query.cluster is None or p.cluster == query.cluster)
+                and (query.namespace is None or p.namespace == query.namespace)
+                and (query.object_kind is None or p.object_kind == query.object_kind)
+                and (query.object_name is None or p.object_name == query.object_name)
+                and (not names or p.metric_name in names)
+            ):
+                key = (
+                    p.cluster, p.namespace, p.object_kind, p.object_name, p.pod, p.metric_name,
+                    attributes_text(p.attributes),
+                )
+                rank = (to_utc(p.timestamp), p.value, p.workload_kind, p.workload_name)
+                newest[key] = max(newest.get(key, rank), rank)
+        chosen, capped = choose_series(
+            (SeriesSeen(*key, rank[2], rank[3]) for key, rank in newest.items()),
+            self._owners(points, query.cluster, query.namespace), query,
+        )
+        keys = {c.seen.key for c in chosen}
+        cells: dict[tuple[str, ...], dict[datetime, list[tuple[datetime, float]]]] = {}
+        for p in points:
+            key = (
+                p.cluster, p.namespace, p.object_kind, p.object_name, p.pod, p.metric_name,
+                attributes_text(p.attributes),
+            )
+            if key in keys:
+                at = floor_to(p.timestamp, query.step)
+                cells.setdefault(key, {}).setdefault(at, []).append((to_utc(p.timestamp), p.value))
+        buckets = {
+            key: [
+                K8sBucket(
+                    at=at, count=len(values), sum=sum(v for _, v in values), min=min(v for _, v in values),
+                    max=max(v for _, v in values), last=max(values)[1],
+                )
+                for at, values in by_bucket.items()
+            ]
+            for key, by_bucket in cells.items()
+        }
+        return assemble_k8s_series(chosen, buckets, capped=capped, held_from=held_from)
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

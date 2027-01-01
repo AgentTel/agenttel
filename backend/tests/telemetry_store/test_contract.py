@@ -41,6 +41,7 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricQuery,
     K8sMetricValues,
     K8sPodQuery,
+    K8sSeriesQuery,
     K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
@@ -3204,6 +3205,156 @@ async def test_k8s_workload_events_read_the_pods_with_no_points_of_a_replicaset_
     assert [(e.uid, e.via, e.by_name) for e in found] == [("pointless", "pod", True), ("seen", "pod", False)]
 
 
+def _buckets(series) -> list[tuple]:
+    return [(b.at, b.count, b.sum, b.min, b.max, b.last) for b in series.buckets]
+
+
+async def test_k8s_metric_series_bucket_each_series_over_time(store):
+    """Buckets of 1, 5 and 420 minutes (7 hours, which doesn't divide a day: multiples of 7 hours since the epoch, not
+    since midnight), only those with points; last is the highest of a bucket's newest points. Values are whole or
+    halves, so every store's sums agree to the bit."""
+    tenant, base = _tenant(), _base()
+
+    def at(minutes: int, seconds: int = 0) -> datetime:
+        return base + timedelta(minutes=minutes, seconds=seconds)
+
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("app", at(0), 1.0), _k8s_point("app", at(0, 30), 3.0), _k8s_point("app", at(1, 15), 2.0),
+        _k8s_point("app", at(6), 4.5),
+        _k8s_point("app", at(7, 10), 5.0), _k8s_point("app", at(7, 10), 7.0),  # at one time, the lower written first
+        _k8s_point("checkout-1", at(2), 0.5, metric="k8s.pod.phase", kind="pod"),
+        _k8s_point("B", at(3), 1.0),  # upper case before lower in byte order
+    ])
+
+    async def read(step: timedelta):
+        found = await store.k8s_metric_series(tenant, K8sSeriesQuery(start=base, end=base + HOUR, step=step))
+        assert not found.capped
+        return found
+
+    minutes = await read(MINUTE)
+    values = await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR))
+    assert [(s.object_name, s.metric_name, s.pod) for s in minutes.series] == [
+        (v.object_name, v.metric_name, v.pod) for v in values.values
+    ] == [("B", "k8s.container.restarts", "checkout-1"), ("app", "k8s.container.restarts", "checkout-1"),
+          ("checkout-1", "k8s.pod.phase", "checkout-1")]
+    bee, app, pod = minutes.series
+    assert (app.cluster, app.namespace, app.object_kind, app.attributes) == ("prod", "shop", "container", {})
+    assert (app.workload_kind, app.workload_name, app.workload_by_name) == ("deployment", "checkout", False)
+    assert _buckets(app) == [
+        (at(0), 2, 4.0, 1.0, 3.0, 3.0), (at(1), 1, 2.0, 2.0, 2.0, 2.0), (at(6), 1, 4.5, 4.5, 4.5, 4.5),
+        (at(7), 2, 12.0, 5.0, 7.0, 7.0),
+    ]
+    assert _buckets(bee) == [(at(3), 1, 1.0, 1.0, 1.0, 1.0)]
+    assert _buckets(pod) == [(at(2), 1, 0.5, 0.5, 0.5, 0.5)]
+    five = (await read(5 * MINUTE)).series[1]
+    assert _buckets(five) == [(at(0), 3, 6.0, 1.0, 3.0, 2.0), (at(5), 3, 16.5, 4.5, 7.0, 7.0)]
+    seven_hours = 420 * MINUTE
+    [bucket] = (await read(seven_hours)).series[1].buckets
+    assert bucket.at == floor_to(base, seven_hours)
+    assert (bucket.at - datetime(1970, 1, 1, tzinfo=timezone.utc)) % seven_hours == timedelta(0)
+    assert (bucket.count, bucket.sum, bucket.min, bucket.max, bucket.last) == (6, 22.5, 1.0, 7.0, 7.0)
+
+
+async def test_k8s_metric_series_of_a_deployment_take_its_replicasets_series(store):
+    """A ReplicaSet's own series names no Deployment: a Deployment's filter takes those of its ReplicaSets a pod's point
+    names with it, and those its name gives it."""
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base, value=3.0),
+        _object_point("replicaset", _RS, base, value=3.0),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT),
+        _object_point("replicaset", _NEW_RS, base, value=1.0),  # no pods yet
+        _object_point("deployment", "checkout-v2", base),
+        _object_point("replicaset", _V2_RS, base),
+        # cache's Deployment has points only in another namespace.
+        _object_point("replicaset", "cache-7b9c8d", base),
+        _object_point("deployment", "cache", base, namespace="other"),
+    ])
+
+    async def series(**filters) -> list[tuple]:
+        found = await store.k8s_metric_series(tenant, K8sSeriesQuery(start=base, end=base + HOUR, **filters))
+        return [
+            (s.namespace, s.object_kind, s.object_name, s.metric_name, s.workload_kind, s.workload_name,
+             s.workload_by_name)
+            for s in found.series
+        ]
+
+    assert await series(workload_kind="deployment", workload_name="checkout") == [
+        ("shop", "deployment", "checkout", "k8s.deployment.desired", "deployment", "checkout", False),
+        ("shop", "pod", _POD, "k8s.pod.ready", "deployment", "checkout", False),
+        ("shop", "replicaset", _NEW_RS, "k8s.replicaset.desired", "deployment", "checkout", True),
+        ("shop", "replicaset", _RS, "k8s.replicaset.desired", "deployment", "checkout", False),
+    ]
+    assert await series(workload_kind="deployment", workload_name="cache") == [
+        ("other", "deployment", "cache", "k8s.deployment.desired", "deployment", "cache", False),
+    ]
+    assert await series(object_kind="replicaset", namespace="shop") == [
+        ("shop", "replicaset", "cache-7b9c8d", "k8s.replicaset.desired", "replicaset", "cache-7b9c8d", False),
+        ("shop", "replicaset", _NEW_RS, "k8s.replicaset.desired", "deployment", "checkout", True),
+        ("shop", "replicaset", _RS, "k8s.replicaset.desired", "deployment", "checkout", False),
+        ("shop", "replicaset", _V2_RS, "k8s.replicaset.desired", "deployment", "checkout-v2", True),
+    ]
+    assert await series(workload_kind="replicaset", workload_name=_RS) == []
+    assert await series(object_kind="replicaset", object_name=_RS) == [
+        ("shop", "replicaset", _RS, "k8s.replicaset.desired", "deployment", "checkout", False),
+    ]
+    with pytest.raises(ValueError):
+        K8sSeriesQuery(object_name=_RS)
+    with pytest.raises(ValueError):
+        K8sSeriesQuery(workload_name="checkout")
+
+
+async def test_k8s_metric_series_start_where_the_store_still_holds_whole_buckets(store, monkeypatch):
+    """``held_from``: None while the store holds everything; no earlier than the bucket a store's start falls in; after
+    a raw retention pass, the horizon rounded up to the step. No bucket starts before it."""
+    now = datetime.now(timezone.utc)
+    step = HOUR
+
+    def query(start: datetime, end: datetime = now) -> K8sSeriesQuery:
+        return K8sSeriesQuery(start=start, end=end, step=step, object_kind="container")
+
+    tenant = _tenant()
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("app", now - 3 * HOUR, 1.0), _k8s_point("app", now - 10 * MINUTE, 2.0),
+    ])
+    if hasattr(store, "_started_at"):  # the ClickHouse test store's began 400 days back
+        monkeypatch.setattr(store, "_started_at", None)
+    if isinstance(store, clickhouse_module.ClickHouseTelemetryStore):
+        await store.apply_retention(RetentionSettings(raw_days=0))  # keeps everything
+    whole = await store.k8s_metric_series(tenant, query(now - 4 * HOUR), now=now)
+    assert whole.held_from is None
+    assert [[b.at for b in s.buckets] for s in whole.series] == [[floor_to(now - 3 * HOUR, step), floor_to(now - 10 * MINUTE, step)]]
+
+    if hasattr(store, "_started_at"):
+        began = floor_to(now - 2 * HOUR, step) + 17 * MINUTE  # a bucket after the first point's, at any clock
+        monkeypatch.setattr(store, "_started_at", began)
+        started = await store.k8s_metric_series(tenant, query(now - 4 * HOUR), now=now)
+        assert started.held_from == floor_to(began, step)
+        assert [b.at for b in started.series[0].buckets] == [floor_to(now - 10 * MINUTE, step)]
+        monkeypatch.setattr(store, "_started_at", None)
+
+    if isinstance(store, PostgresTelemetryStore):  # as production builds it; a pass deletes up to the same horizon
+        store = PostgresTelemetryStore(store._storage, build_index=False, retention_days=7)
+    else:
+        await store.apply_retention(RetentionSettings(raw_days=7))
+    horizon = await store.span_retention_horizon(now=now)
+    held_from = ceil_to(horizon, step)
+    tenant = _tenant()
+    points = [_k8s_point("app", held_from + 5 * MINUTE, 1.0), _k8s_point("app", now - 10 * MINUTE, 2.0)]
+    if held_from - horizon > timedelta(seconds=2):  # a point the pass kept, in a bucket it cut through
+        points.append(_k8s_point("app", horizon + (held_from - horizon) / 2, 100.0))
+    await store.write_k8s_metric_points(tenant, points)
+
+    found = await store.k8s_metric_series(tenant, query(now - timedelta(days=7)), now=now)
+    assert found.held_from == held_from
+    [series] = found.series
+    assert [(b.at, b.count, b.sum) for b in series.buckets] == [
+        (held_from, 1, 1.0), (floor_to(now - 10 * MINUTE, step), 1, 2.0),
+    ]
+    before = await store.k8s_metric_series(tenant, query(now - timedelta(days=7), held_from), now=now)
+    assert before.series == [] and before.held_from == held_from
+
+
 async def test_the_k8s_workload_reads_take_a_range_over_an_hour(store):
     """Data over 3 hours: a read from 3 hours back takes it all; one with no start, the last hour."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
@@ -3227,6 +3378,13 @@ async def test_the_k8s_workload_reads_take_a_range_over_an_hour(store):
     assert [e.uid for e in events] == ["e2", "e1", "e0"]
     recent = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**workload), now=now)
     assert [e.uid for e in recent] == ["e2"]
+    # k8s_metric_series
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**three_hours, object_kind="pod"), now=now)
+    assert [(s.object_name, [b.at for b in s.buckets]) for s in series.series] == [
+        (pod, [floor_to(when, MINUTE)]) for pod, when in zip(pods, times, strict=True)
+    ]
+    recent_series = await store.k8s_metric_series(tenant, K8sSeriesQuery(object_kind="pod"), now=now)
+    assert [s.object_name for s in recent_series.series] == pods[2:]
 
 
 async def test_the_k8s_workload_reads_stay_with_their_tenant(store):
@@ -3248,6 +3406,9 @@ async def test_the_k8s_workload_reads_stay_with_their_tenant(store):
         **window, cluster="prod", namespace="shop", workload_kind="deployment", workload_name="checkout",
     )
     assert [e.uid for e in await store.k8s_workload_events(tenant, query)] == ["mine-event"]
+    # k8s_metric_series
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window))
+    assert [s.object_name for s in series.series] == ["mine-placed", "mine-pod"]
 
 
 async def test_k8s_workload_read_queries_over_the_limits_are_refused(store):
@@ -3282,12 +3443,34 @@ async def test_k8s_workload_read_queries_over_the_limits_are_refused(store):
             await store.k8s_workload_events(tenant, query)
     with pytest.raises(ValueError):
         K8sWorkloadEventQuery(namespace="shop", workload_kind="deployment")
+    # k8s_metric_series
+    cells = base_module.MAX_K8S_SERIES_CELLS
+    for query in (
+        K8sSeriesQuery(**window, limit=0),
+        K8sSeriesQuery(**window, limit=MAX_K8S_SERIES + 1),
+        K8sSeriesQuery(**window, metric_names=[f"m{i}" for i in range(MAX_K8S_METRIC_NAMES + 1)]),
+        K8sSeriesQuery(**window, limit=cells // 60 + 1),  # 60 buckets a series: over the cells
+        K8sSeriesQuery(**window, step=timedelta(seconds=90)),
+        K8sSeriesQuery(**window, step=timedelta(seconds=30)),
+        K8sSeriesQuery(**window, step=timedelta(days=1, minutes=1)),
+        K8sSeriesQuery(**week_and_more, step=timedelta(days=1)),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.k8s_metric_series(tenant, query)
+    for query in (
+        K8sSeriesQuery(**window, limit=cells // 60),
+        K8sSeriesQuery(start=base - timedelta(days=6), end=base + HOUR, step=timedelta(days=1), limit=MAX_K8S_SERIES),
+    ):
+        found = await store.k8s_metric_series(tenant, query)
+        assert found.series == [] and not found.capped
+    with pytest.raises(ValueError):
+        K8sSeriesQuery(workload_kind="deployment")
 
 
 async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(store):
-    """A pass keeping a day of raw telemetry and three of logs: the pods nothing from before the raw horizon, whether
-    or not it is deleted yet (Postgres reads by the horizon as production builds it); the events nothing from before
-    the log horizon."""
+    """A pass keeping a day of raw telemetry and three of logs: the pods and series nothing from before the raw
+    horizon, whether or not it is deleted yet (Postgres reads by the horizon as production builds it); the events nothing
+    from before the log horizon."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
     old, between, fresh = now - timedelta(days=4), now - timedelta(days=2), now - HOUR
     window = {"start": now - timedelta(days=5), "end": now}
@@ -3315,6 +3498,9 @@ async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(st
         **window, cluster="prod", namespace="shop", workload_kind="deployment", workload_name="checkout",
     )
     assert [e.uid for e in await store.k8s_workload_events(tenant, query, now=now)] == ["fresh", "between"]
+    # k8s_metric_series
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window, step=HOUR), now=now)
+    assert [s.object_name for s in series.series] == [f"{_RS}-npqrs"]
 
 
 async def test_the_k8s_workload_reads_take_long_lists(store):
@@ -3335,6 +3521,10 @@ async def test_the_k8s_workload_reads_take_long_lists(store):
     workload = {"cluster": "prod", "namespace": "shop", "workload_kind": "deployment", "workload_name": "checkout"}
     events = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**window, **workload))
     assert [(e.uid, e.via, e.by_name) for e in events] == [("last", "pod", False)]
+    # k8s_metric_series: each of those pods' series, keyed by its long names
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window, limit=len(tied) + 1, step=HOUR))
+    assert sorted(s.pod for s in series.series) == sorted([named[-1], *tied]) and not series.capped
+    assert all(len(s.buckets) == 1 for s in series.series)
 
 
 # --- ops ----------------------------------------------------------------------------

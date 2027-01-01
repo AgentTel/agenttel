@@ -138,8 +138,10 @@ All notable changes to AgentTel are listed here. The format follows
   `TelemetryStore.k8s_pod_workloads` gives each pod its workload, ReplicaSet and uid, from its metric points; a pod
   whose points name only its ReplicaSet belongs to that ReplicaSet's Deployment when the names Kubernetes gives them
   say so, the Deployment's own data is there and no data sent says otherwise. `TelemetryStore.k8s_workload_events`
-  reads the events about a workload, its ReplicaSets and its pods, each event as `k8s_events` reads it. Nothing in the
-  UI reads them, and no table changes.
+  reads the events about a workload, its ReplicaSets and its pods, each event as `k8s_events` reads it.
+  `TelemetryStore.k8s_metric_series` reads each k8s series in buckets over a range, with each bucket's count, total,
+  lowest, highest and last value, from the first bucket the store still holds whole. Nothing in the UI reads them, and
+  no table changes.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it

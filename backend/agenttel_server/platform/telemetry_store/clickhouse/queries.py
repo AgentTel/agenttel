@@ -467,6 +467,34 @@ K8S_WORKLOAD_EVENTS = """
       AND (NOT {warnings_only:Bool} OR type = 'Warning')
     GROUP BY cluster, uid"""
 
+_K8S_SERIES_FILTER = f"""{_K8S_POINTS_IN}
+      AND ({{object_kind:Nullable(String)}} IS NULL OR object_kind = {{object_kind:Nullable(String)}})
+      AND ({{object_name:Nullable(String)}} IS NULL OR object_name = {{object_name:Nullable(String)}})
+      AND (empty({{metrics:Array(String)}}) OR has({{metrics:Array(String)}}, metric_name))"""
+
+# Each k8s series in a range (k8s_metric_series), with its newest point's workload (the highest value's, then the
+# greatest workload, at one time).
+K8S_SERIES_KEYS = f"""
+    SELECT cluster, namespace, object_kind, object_name, pod, metric_name, attributes,
+           argMax(tuple(toString(workload_kind), toString(workload_name)),
+                  tuple(timestamp, value, toString(workload_kind), toString(workload_name)))
+    FROM k8s_metric_points
+    WHERE {_K8S_SERIES_FILTER}
+    GROUP BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes"""
+
+# The chosen series' buckets: a step of whole minutes from the epoch (toStartOfInterval counts a MINUTE interval
+# from 1970-01-01 00:00:00, an HOUR one from each day's midnight), each bucket's count, sum, min, max and last (the
+# highest value among its newest points).
+K8S_SERIES_BUCKETS = f"""
+    SELECT cluster, namespace, object_kind, object_name, pod, metric_name, attributes,
+           toStartOfInterval(timestamp, toIntervalMinute({{minutes:UInt32}})) AS at,
+           count(), sum(value), min(value), max(value), argMax(value, (timestamp, value))
+    FROM k8s_metric_points
+    WHERE {_K8S_SERIES_FILTER}
+      AND (toString(cluster), toString(namespace), toString(object_kind), object_name, pod, toString(metric_name),
+           attributes) IN {{keys:Array(Tuple(String, String, String, String, String, String, String))}}
+    GROUP BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes, at"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -568,6 +596,8 @@ def all_templates() -> dict[str, str]:
         "K8S_PODS": K8S_PODS,
         "K8S_REPLICASET_EVENT_NAMES": K8S_REPLICASET_EVENT_NAMES,
         "K8S_WORKLOAD_EVENTS": K8S_WORKLOAD_EVENTS,
+        "K8S_SERIES_KEYS": K8S_SERIES_KEYS,
+        "K8S_SERIES_BUCKETS": K8S_SERIES_BUCKETS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

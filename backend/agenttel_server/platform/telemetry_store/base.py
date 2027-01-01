@@ -61,9 +61,11 @@ from agenttel_server.models.telemetry_store import (
     K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
+    K8sMetricSeries,
     K8sMetricValues,
     K8sPodQuery,
     K8sPodWorkloads,
+    K8sSeriesQuery,
     K8sWorkloadEvent,
     K8sWorkloadEventQuery,
     LogQuery,
@@ -117,6 +119,11 @@ MAX_K8S_EVENT_REASONS = 50
 # k8s_pod_workloads: pods a read returns, and pods a query names.
 MAX_K8S_PODS = 10_000
 MAX_K8S_PODS_NAMED = 1000
+# k8s_metric_series: buckets a read may return in all (its limit of series times its buckets), each whole minutes
+# from a minute to a day.
+MAX_K8S_SERIES_CELLS = 200_000
+MIN_K8S_SERIES_STEP = timedelta(minutes=1)
+MAX_K8S_SERIES_STEP = timedelta(days=1)
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
 
@@ -230,6 +237,23 @@ def check_k8s_workload_event_query(query: K8sWorkloadEventQuery) -> None:
     check_limit(query.limit, MAX_K8S_EVENTS)
     if query.reasons is not None and len(query.reasons) > MAX_K8S_EVENT_REASONS:
         raise TelemetryRequestError(f"a query names at most {MAX_K8S_EVENT_REASONS} reasons")
+
+
+def check_k8s_series_query(query: K8sSeriesQuery, start: datetime, end: datetime) -> None:
+    """Reject a ``k8s_metric_series`` query over its limits, for its range [start, end) (``lookup_window``'s):
+    a step that isn't whole minutes from a minute to a day, or more than MAX_K8S_SERIES_CELLS buckets in all."""
+    check_limit(query.limit, MAX_K8S_SERIES)
+    if query.metric_names is not None and len(query.metric_names) > MAX_K8S_METRIC_NAMES:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_METRIC_NAMES} metrics")
+    step = query.step
+    if not MIN_K8S_SERIES_STEP <= step <= MAX_K8S_SERIES_STEP or step % MIN_K8S_SERIES_STEP:
+        raise TelemetryRequestError("a step is whole minutes, from a minute to a day")
+    buckets = -((end - start) // -step)  # ceil
+    if query.limit * buckets > MAX_K8S_SERIES_CELLS:
+        raise TelemetryRequestError(
+            f"{query.limit} series of {buckets} buckets is over {MAX_K8S_SERIES_CELLS}: a longer step, a shorter "
+            "range or a lower limit",
+        )
 
 
 class TelemetryStore(ABC):
@@ -505,7 +529,8 @@ class TelemetryStore(ABC):
         Never from before the raw retention horizon. Points are as ingest stores them: a cumulative monotonic
         sum's point is its increase since its stream's previous point (an interval's, not a running total);
         gauges and other sums are as sent. Raises TelemetryRequestError over MAX_K8S_SERIES series or
-        MAX_K8S_METRIC_NAMES names."""
+        MAX_K8S_METRIC_NAMES names. The workload filter is by the workload each point was stored with, so a
+        ReplicaSet's own points stay the ReplicaSet's; ``k8s_metric_series`` resolves a ReplicaSet's Deployment."""
 
     @abstractmethod
     async def k8s_events(
@@ -560,6 +585,22 @@ class TelemetryStore(ABC):
         observation, its newest observation, the earliest ``first_seen``, the same tie rule and order; at most
         ``limit``, taken after the rule. Never from before the log retention horizon (the pods' points: the raw
         horizon). Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
+
+    @abstractmethod
+    async def k8s_metric_series(
+        self, tenant_id: str, query: K8sSeriesQuery, *, now: datetime | None = None,
+    ) -> K8sMetricSeries:
+        """Each k8s series (as ``k8s_metric_values`` keys it) in [start, end) (``lookup_window``) in buckets of
+        ``step``, a multiple of it since the Unix epoch, only those with points, oldest first: each bucket's count,
+        sum, lowest and highest value, and last (the highest among its newest points). A series' workload is its
+        newest point's; a ReplicaSet's own series belongs to the Deployment a pod's point names with it, else the
+        one its name says (as ``k8s_pod_workloads`` decides for a pod), so a Deployment's filter takes its own
+        series, its pods' and containers' and its ReplicaSets'. ``held_from``: the first bucket the store holds
+        whole (series.first_counted: after the raw retention horizon, and from the bucket the store began in),
+        None while it holds everything; points count from the later of it and ``start``, and no bucket starts
+        before it. Series in ``k8s_metric_values``' order, at most ``limit``, ``capped`` when more matched. Raises
+        TelemetryRequestError over MAX_K8S_SERIES series, MAX_K8S_METRIC_NAMES names or MAX_K8S_SERIES_CELLS
+        buckets in all, or for a step that isn't whole minutes from a minute to a day."""
 
     @abstractmethod
     async def operation_activity(
