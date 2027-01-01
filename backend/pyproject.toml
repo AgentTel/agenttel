@@ -34,6 +34,12 @@ dependencies = [
     "opentelemetry-proto>=1.45,<2",
     # anthropic and fastapi install it; before 1.45.2 a crafted traceparent parses in quadratic time.
     "opentelemetry-api>=1.45.2,<2",
+    # AgentTel's own traces of its agents' cycles (platform/self_telemetry.py); same floor in requirements.in.
+    "opentelemetry-sdk>=1.45.2,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
+    # Settings given as AWS Secrets Manager ARNs (config.py), and the tables' metadata (platform/storage/schema.py).
+    "boto3>=1.34.0",
+    "sqlalchemy>=2.0.0",
 ]
 
 [project.optional-dependencies]
@@ -47,9 +53,6 @@ dev = [
     "import-linter>=2.5,<3",
     "mypy>=1.14.0",
     "pyyaml>=6.0.0",
-    # The plain-OpenTelemetry end-to-end test drives a real OTel SDK app.
-    "opentelemetry-sdk>=1.45.2,<2",
-    "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
 ]
 
 [tool.setuptools.packages.find]
@@ -87,6 +90,7 @@ addopts = "-m 'not eval and not golden'"
 markers = [
     "eval: agent evaluation tests that make real LLM calls (run with '-m eval')",
     "golden: regression tests against human-labeled production snapshots (run with '-m golden')",
+    "eval_kind(kind): what an eval case checks, which sets its bar over k trials (tests/evals/trials.py CaseKind)",
 ]
 
 [tool.mypy]

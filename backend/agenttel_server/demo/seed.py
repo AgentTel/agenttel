@@ -677,7 +677,7 @@ async def reset_demo() -> dict[str, object]:
         "slo_proposals", "slos",
         "metrics", "metrics_timeseries", "metrics_rollups",
         "health_scores", "operations", "dependencies", "services",
-        "approvals", "notification_history", "tasks",
+        "approvals", "notification_history", "alert_history", "tasks",
     ]
     for table in tenant_tables:
         with contextlib.suppress(Exception):

@@ -298,12 +298,12 @@ class SloResponse(BaseModel):
     budget_remaining: float | None = Field(None, description="Budget remaining 0.0-1.0", examples=[0.85])
     budget_minutes_remaining: float | None = Field(None, description="Estimated minutes of budget remaining")
     budget_computed_at: Timestamp | None = Field(None, description="When the budget was last computed")
-    budget_has_data: bool = Field(False, description="False until a budget is measured, or when the SLO window had no requests: no budget to report")
+    budget_has_data: bool = Field(False, description="False until a budget is measured, or with no requests in the window, or fewer than 5: no budget to report")
     budget_covered_from: OptionalTimestamp = Field(None, description="Set when the telemetry store's history starts inside the SLO window, so the budget covers this time to now; null: the whole window")
     budget_warming_up: bool = Field(False, description="True while the SLO has under 24 hours of history, counted from its own first request: the budget is shown but drives no zones, warnings or freezes. Burn alerts fire once a row's own long window is fully held")
     budget_warming_up_until: OptionalTimestamp = Field(None, description="When warming up ends: zones, warnings and freezes start then")
     budget_status: str = Field("no_data", description="One status for every screen: healthy, at_risk (a burn alert firing, or 25% or less of the budget left: the Error Budget agent's yellow line, a service's own where it has one), breached (budget spent), stale (its last measurement failed), warming_up or no_data", examples=["healthy", "at_risk"])
-    budget_status_reason: str | None = Field(None, description="Why: within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, stopped_serving, needs_operation or not_measured")
+    budget_status_reason: str | None = Field(None, description="Why: within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, too_few_requests, stopped_serving, needs_operation or not_measured")
     budget_status_since: OptionalTimestamp = Field(None, description="When the status last changed")
     budget_stale_since: OptionalTimestamp = Field(None, description="Set while the last measurement failed, from when: the figures are as of budget_computed_at")
     budget_sli: float | None = Field(None, description="The share of good requests over the measured window: availability, or the share under the threshold; null when there's nothing to measure", examples=[0.9947])
@@ -324,12 +324,12 @@ class SloBudgetResponse(BaseModel):
     burn_rate: float | None = Field(None, description="The last hour's burn rate (1.0 = nominal); null without requests in that hour: no rate, not a rate of zero", examples=[1.2])
     budget_minutes_remaining: float = Field(0.0, description="Minutes of budget remaining", examples=[4320.0])
     computed_at: Timestamp = Field(..., description="ISO-8601 computation timestamp")
-    has_data: bool = Field(True, description="False when the SLO window had no requests: no budget to report")
+    has_data: bool = Field(True, description="False with no requests in the window, or fewer than 5: no budget to report")
     covered_from: OptionalTimestamp = Field(None, description="Set when the telemetry store's history starts inside the SLO window, so the budget covers this time to now; null: the whole window")
     warming_up: bool = Field(False, description="True while the SLO has under 24 hours of history, counted from its own first request: the budget is shown but drives no zones, warnings or freezes. Burn alerts fire once a row's own long window is fully held")
     warming_up_until: OptionalTimestamp = Field(None, description="When warming up ends: zones, warnings and freezes start then")
     status: str | None = Field(None, description="healthy, at_risk (a burn alert firing, or the budget left at or under `at_risk_line`), breached (budget spent), stale (its last measurement failed), warming_up or no_data", examples=["healthy"])
-    status_reason: str | None = Field(None, description="within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, stopped_serving, needs_operation or not_measured")
+    status_reason: str | None = Field(None, description="within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, too_few_requests, stopped_serving, needs_operation or not_measured")
     status_since: OptionalTimestamp = Field(None, description="When the status last changed")
     at_risk_line: float | None = Field(None, description="The budget left at or under which the status reads at_risk: the Error Budget agent's yellow line for the service when the budget was measured, 0.25 by default, a service's own where it has one. Null on a budget measured before the line was kept; read it as 0.25.", examples=[0.25])
     firing_alert: dict | None = Field(None, description="The most severe firing multiwindow burn alert: severity, long_window_hours, short_window_minutes, threshold, long_burn_rate, short_burn_rate")
@@ -351,6 +351,7 @@ class SloWithBudgetResponse(BaseModel):
 
     slo: dict = Field(..., description="SLO definition")
     budget: dict | None = Field(None, description="Current budget state, or null if not computed")
+    status_reason: str | None = Field(None, description="Why the SLO has its status, also while `budget` is null: within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, too_few_requests, stopped_serving, needs_operation or not_measured; null until measured")
     service_frozen: bool = Field(False, description="True while the SLO's service has an active deployment freeze")
 
 
@@ -470,7 +471,7 @@ class SloListSummary(BaseModel):
     breached: int = Field(0, description="SLOs whose budget is spent", examples=[1])
     warming_up: int = Field(0, description="SLOs with under 24 hours of history", examples=[2])
     stale: int = Field(0, description="SLOs whose last measurement failed, last read as healthy or warming up", examples=[0])
-    no_data: int = Field(..., description="SLOs with no budget measured, or no requests in the window", examples=[14])
+    no_data: int = Field(..., description="SLOs with no budget measured, or no requests in the window, or fewer than 5", examples=[14])
     burning: int = Field(0, description="Old: SLOs with burn_rate > 1. Kept for one release", examples=[12])
 
 
@@ -667,6 +668,7 @@ class ApprovalResponse(BaseModel):
     closed_reason: str | None = Field(
         None, description="Why it closed without anyone deciding on it (status expired)", examples=["SLO removed"],
     )
+    cycle_id: str | None = Field(None, description="The agent cycle that asked: GET /api/audit?cycle= lists its rows")
     worded_by: WordedBy | None = Field(
         None, description="Who wrote its words: the agent's rules, or the LLM from what the rules decided; null when "
         "a person asked, or for requests from before this was kept",
@@ -726,6 +728,11 @@ class AuditEntryResponse(BaseModel):
     output_data: dict = Field(default_factory=dict, description="Output/result data")
     status: str = Field(..., description="Status as recorded", examples=["executed", "approved", "rejected", "failed"])
     duration_ms: float | None = Field(None, description="Action duration in milliseconds", examples=[150.0])
+    cycle_id: str | None = Field(
+        None, description="The agent cycle that wrote it, shared by that cycle's audit, approval and LLM usage rows; "
+        "null for a person's own action and rows from before cycles had ids",
+        examples=["01J5K3M7N8P9Q0R1S2T3U4V5W6"],
+    )
 
 
 class AuditPaginationMeta(PaginationMeta):
@@ -760,7 +767,7 @@ class NotificationChannelResponse(BaseModel):
     """A configured notification channel."""
 
     id: str = Field(..., description="Channel ID", examples=["01J5K3M7N8P9Q0R1S2T3U4V5W6"])
-    channel_type: str = Field(..., description="Channel type", examples=["slack", "email", "webhook", "in_app"])
+    channel_type: str = Field(..., description="Channel type", examples=["slack", "email", "webhook", "pagerduty", "in_app"])
     enabled: bool = Field(True, description="Whether channel is active")
     config_display: dict = Field(
         default_factory=dict,
@@ -773,7 +780,8 @@ class NotificationChannelResponse(BaseModel):
         "unchanged to keep the stored secret. For email, a missing or null smtp_host or "
         "smtp_port means the dispatcher's default, localhost:587, so removing one that isn't "
         "the default is a destination change, as is turning use_tls or verify_ssl off, and needs "
-        "the secrets typed again. A Slack channel's url is shown and saved as webhook_url.",
+        "the secrets typed again. A Slack channel's url is shown and saved as webhook_url. A PagerDuty "
+        "channel shows its routing_key as …a1b2 and its region (us or eu) in clear.",
     )
     config: dict = Field(
         default_factory=dict,

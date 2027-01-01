@@ -14,9 +14,16 @@ from ulid import ULID
 from agenttel_server.agents.base import WOULD_HAVE_PREFIX
 from agenttel_server.agents.coordinator import coordinator
 from agenttel_server.agents.memory import AgentMemory
-from agenttel_server.agents.slo.alert_delivery import BurnAlertDelivery, BurnClearDelivery, Entry
+from agenttel_server.agents.slo.alert_delivery import (
+    CLEARS_WITHIN,
+    ENDS_OUTAGE,
+    BurnAlertDelivery,
+    BurnClearDelivery,
+    Entry,
+)
 from agenttel_server.agents.slo.baselines import SHIFT_DAYS
 from agenttel_server.agents.slo.formatting import format_error_rate, format_p99, format_slo_target
+from agenttel_server.agents.slo.history import AlertChange, record_burn_change
 from agenttel_server.agents.slo.recheck import apply_update, still_waiting
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
@@ -32,10 +39,12 @@ from agenttel_server.models.slo import (
     format_objective,
     slo_subject,
 )
+from agenttel_server.platform.alert_events import AlertEvent, page_summary
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.gate_scope import gate_only
-from agenttel_server.platform.notifications import Alert, inbox_severity
+from agenttel_server.platform.notifications import Alert, goes_to_channels, inbox_severity
 from agenttel_server.platform.slo.burn_events import (
+    BURN_EVENT_CLASS,
     LAST_QUIET_AT,
     OPEN_BURN_ALERTS,
     QUIET_SECONDS,
@@ -47,14 +56,16 @@ from agenttel_server.platform.slo.burn_events import (
     burn_cleared_stamp,
     clear_decided,
     open_alerts,
+    outage_key,
     still_open_since,
 )
-from agenttel_server.platform.slo.measure import ALERT_WINDOWS
+from agenttel_server.platform.slo.measure import ALERT_WINDOWS, clears_within
 from agenttel_server.platform.slo.windows import (
     burn_or_none,
     burn_words,
     format_budget_left,
     format_burn,
+    format_clock,
     format_window,
     measured_over,
     measured_over_field,
@@ -67,6 +78,10 @@ logger = logging.getLogger(__name__)
 ALERT_NAMES_LISTED = 10
 # From this many SLOs burning on a service, the alert's title counts them rather than naming the worst.
 ALERT_COUNTED_FROM = 3
+# What the time an alert will clear by is rounded up to.
+_CLOCK_STEP = timedelta(minutes=5)
+# How late a clear can be seen by an agent that looks every 30 s (_clears_within in agent.py), for an entry without its time.
+_LOOKED_AT_LATE = timedelta(minutes=2)
 
 # The burn-rate alert, in the bell and on every channel: the title says what's burning, the line under it how
 # fast, what's left and how bad. An SLO is named as the screens name it, by its operation on its service
@@ -85,15 +100,26 @@ ALERT_NAMED = (
     "{name} is burning at {burn} over the last {window}, with {left} of its budget left{measured}. Severity: {severity}."
 )
 ALERT_ALSO = " Also burning: {names}"
+# When the alert clears at the latest once nothing burns, {at} a time of day with its zone (_clears_by).
+ALERT_CLEARS = " If the burn stops now, it will clear by about {at}."
 
 # The burn-rate alert's resolve message, in the bell and on the channels the alert's rule sends to, once no row of
 # its SLO fires (or the SLO was removed): its title and line as the alert's, its severity the highest that
-# cleared. {target}, {left} and {measured} as in the alert, {left} and {measured} from the run that cleared it.
+# cleared. {target}, {left} and {measured} as in the alert, {left} and {measured} from the run that cleared it, and
+# {at} when that was, a time of day with its zone.
 RESOLVED_TITLE = "{operation} on {service} has stopped burning its {kind} budget{target}"
 RESOLVED_TITLE_SERVICE = "{service} has stopped burning its {kind} budget{target}"
 RESOLVED_TITLE_COUNTED = "{count} SLOs on {service} have stopped burning their budgets"
-RESOLVED_BODY = "Its {severity} burn-rate alert has cleared, with {left} of its budget left{measured}."
-# Under a title that counts them, and as the line in the activity, which has no title.
+RESOLVED_BODY = "Its {severity} burn-rate alert cleared at {at}, with {left} of its budget left{measured}."
+# Under a title that counts them.
+RESOLVED_BODY_NAMED = "The {severity} burn-rate alert on {name} cleared at {at}, with {left} of its budget left{measured}."
+RESOLVED_BODY_REMOVED = "{name} was removed, so its {severity} burn-rate alert cleared at {at}."
+# After what cleared: what the reader hears next, and nothing more on a removed SLO.
+RESOLVED_NEXT = " Another alert will be sent if it burns again."
+RESOLVED_NEXT_ANY = " Another alert will be sent if one of them burns again."
+RESOLVED_NEXT_REMOVED = " No more alerts will be sent for it."
+RESOLVED_NEXT_ALL_REMOVED = " No more alerts will be sent for them."
+# The line in the activity, which has no title and its own time.
 RESOLVED_NAMED = "{name} has stopped burning, with {left} of its budget left{measured}."
 RESOLVED_REMOVED = "{name} was removed, so its {severity} burn-rate alert is closed."
 RESOLVED_ALSO = " Also stopped burning: {names}"
@@ -441,11 +467,30 @@ def _also_burning(entries: Sequence[Mapping[str, object]], stored: Mapping[str, 
     return ALERT_ALSO.format(names=", ".join(names)) + (f" and {rest} more." if rest > 0 else ".")
 
 
+def _clears_in(entry: Mapping[str, object], severity: str) -> timedelta:
+    minutes = entry.get(CLEARS_WITHIN)
+    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and minutes > 0:
+        return timedelta(minutes=minutes)
+    return clears_within(str(entry.get("severity") or severity)) + _LOOKED_AT_LATE
+
+
+def _clears_by(entries: Sequence[Mapping[str, object]], severity: str, now: datetime) -> datetime:
+    """When the last of these SLOs' alerts clears if nothing burns from ``now`` on, rounded up to five minutes: the
+    agent looks once a cycle, so a closer time would promise more than it can keep. Each entry says how long its own
+    takes, worked out from its SLO's rows (``CLEARS_WITHIN``); one decided without it takes as long as any alert can."""
+    at = now + max(_clears_in(entry, severity) for entry in entries)
+    past = (at - datetime.min.replace(tzinfo=timezone.utc)) % _CLOCK_STEP
+    return at + (_CLOCK_STEP - past) if past else at
+
+
 def burn_alert_notice(
     entries: Sequence[Mapping[str, object]], severity: str, stored: Mapping[str, SloDefinition] | None = None,
+    now: datetime | None = None,
 ) -> tuple[str, str]:
     """A burn-rate alert's title and body, from the SLOs that fired on one service, the worst first: its
-    figures, then the others by name. Under a title that counts them, the body names the worst.
+    figures, then the others by name, and when it clears if the burn stops at ``now`` (the time it's sent; without
+    one, this moment). It gives no cause, as the agent looks for none (tests/alert_text.md). Under a title that
+    counts them, the body names the worst.
     ``stored``: an SLO whose entry has no type or target, for them."""
     worst = entries[0]
     service, operation = _on(worst)
@@ -460,7 +505,9 @@ def burn_alert_notice(
             else ALERT_TITLE_SERVICE.format(service=service, kind=kind, target=target)
         )
         body = ALERT_BODY.format(**figures)
-    return title, body + _also_burning(entries, stored)
+    now = now or datetime.now(timezone.utc)
+    clears = ALERT_CLEARS.format(at=format_clock(_clears_by(entries, severity, now), now))
+    return title, body + _also_burning(entries, stored) + clears
 
 
 def burn_alert_line(
@@ -519,27 +566,37 @@ def _also_cleared(entries: list[dict[str, object]], stored: Mapping[str, SloDefi
     return RESOLVED_ALSO.format(names=", ".join(names)) + (f" and {rest} more." if rest > 0 else ".")
 
 
+def _next_after_clear(entries: list[dict[str, object]]) -> str:
+    if all(entry.get("reason") == "slo_removed" for entry in entries):
+        return RESOLVED_NEXT_REMOVED if len(entries) == 1 else RESOLVED_NEXT_ALL_REMOVED
+    return RESOLVED_NEXT if len(entries) == 1 else RESOLVED_NEXT_ANY
+
+
 def burn_cleared_notice(
     entries: list[dict[str, object]], stored: Mapping[str, SloDefinition] | None = None,
+    cleared_at: datetime | None = None,
 ) -> tuple[str, str]:
-    """The resolve message's title and body, from the SLOs on one service whose alerts cleared, the worst first.
-    Under a title that counts them, the body names the first."""
+    """The resolve message's title and body, from the SLOs on one service whose alerts cleared, the worst first,
+    the first's at ``cleared_at`` (without one, this moment). Under a title that counts them, the body names the
+    first."""
     first = entries[0]
+    now = datetime.now(timezone.utc)
+    at = format_clock(cleared_at or now, now)
     service, operation = _on(first)
     if len(entries) >= ALERT_COUNTED_FROM:
         title = RESOLVED_TITLE_COUNTED.format(count=len(entries), service=service)
-        body = _cleared_named(first, stored)
+        body = RESOLVED_BODY_NAMED
     else:
         kind, target = _kind(first, stored), _target(first, stored)
         title = (
             RESOLVED_TITLE.format(operation=operation, service=service, kind=kind, target=target) if operation
             else RESOLVED_TITLE_SERVICE.format(service=service, kind=kind, target=target)
         )
-        if first.get("reason") == "slo_removed":
-            body = _cleared_named(first, stored)
-        else:
-            body = RESOLVED_BODY.format(**_cleared_figures(first))
-    return title, body + _also_cleared(entries, stored)
+        body = RESOLVED_BODY
+    if first.get("reason") == "slo_removed":
+        body = RESOLVED_BODY_REMOVED
+    body = body.format(name=_named_with_target(first, stored), at=at, **_cleared_figures(first))
+    return title, body + _also_cleared(entries, stored) + _next_after_clear(entries)
 
 
 def burn_cleared_line(entries: list[dict[str, object]], stored: Mapping[str, SloDefinition] | None = None) -> str:
@@ -632,11 +689,65 @@ def suggestion_line(params: Mapping[str, object], *, tighter: bool) -> str:
     return NONE_SUGGESTED_LINE.format(name=name) if new is None else SUGGESTED_LINE.format(new=new, old=old, name=name)
 
 
-def _burn_alert(entries: list[Entry], stored: Mapping[str, SloDefinition]) -> Alert:
-    """A burn alert's notice about these SLOs, as bad as the worst of them, leading to its page."""
+def _burn_alert(entries: list[Entry], stored: Mapping[str, SloDefinition], now: datetime) -> Alert:
+    """A burn alert's notice about these SLOs, sent at ``now``, as bad as the worst of them, leading to its page; and
+    for a channel that keeps an alert open, the trigger that opens or updates its outage's (``_page_triggers``)."""
     severity = str(entries[0].get("severity", "medium"))
-    title, body = burn_alert_notice(entries, severity, stored)
-    return Alert(subject=title, body=body, severity=inbox_severity(severity), link=_slo_page(entries[0].get("slo_id")))
+    title, body = burn_alert_notice(entries, severity, stored, now)
+    return Alert(
+        subject=title, body=body, severity=inbox_severity(severity), link=_slo_page(entries[0].get("slo_id")),
+        page=_page_triggers(entries, stored, now),
+    )
+
+
+def _page_triggers(
+    entries: Sequence[Entry], stored: Mapping[str, SloDefinition], now: datetime,
+) -> tuple[AlertEvent, ...]:
+    """One trigger per outage (``outage_key``) a critical or high SLO in the alert belongs to, from the worst of them:
+    the same alert on the channel for every SLO burning on the service and as it goes from high to critical, and a new
+    one after a resolve. Its summary is what the alert says of that SLO, title and body; nothing of the tenant."""
+    tenant_id = get_tenant_id()
+    worst: dict[str, Entry] = {}
+    for entry in sorted(entries, key=lambda e: _severity_rank(e.get("severity"))):
+        if entry.get("slo_id") and goes_to_channels(inbox_severity(entry.get("severity", "medium"))):
+            worst.setdefault(outage_key(tenant_id, str(entry.get("service") or "")), entry)
+    events: list[AlertEvent] = []
+    for key, entry in worst.items():
+        severity, slo_id = str(entry.get("severity")), str(entry.get("slo_id"))
+        title, body = burn_alert_notice([entry], severity, stored, now)
+        figures = _figures(entry, severity)
+        service, operation = str(entry.get("service") or ""), str(entry.get("operation") or "")
+        events.append(AlertEvent(
+            action="trigger", dedup_key=key, severity=severity,
+            summary=page_summary(title, body), source=service, component=operation,
+            group=service, event_class=BURN_EVENT_CLASS, link=_slo_page(slo_id),
+            details={
+                "slo": str(entry.get("slo_name") or slo_id), "service": service, "operation": operation,
+                "slo_type": _stored_type(entry, stored), "severity": severity,
+                "burn": figures["burn"], "over_the_last": figures["window"], "budget_left": figures["left"],
+                **({"measured_over": figures["measured"].strip(" ()")} if figures["measured"] else {}),
+            },
+        ))
+    return tuple(events)
+
+
+def _page_resolves(
+    entries: Sequence[Entry], stored: Mapping[str, SloDefinition], cleared_at: datetime,
+) -> tuple[AlertEvent, ...]:
+    """One resolve per outage these clears end (``ENDS_OUTAGE``). A clear that leaves a burn alert open on the
+    service, critical gone and high still burning or another SLO's, resolves nothing: the channel's alert stays."""
+    tenant_id = get_tenant_id()
+    events: dict[str, AlertEvent] = {}
+    for entry in entries:
+        service = str(entry.get("service") or "")
+        if entry.get(ENDS_OUTAGE) is not True or outage_key(tenant_id, service) in events:
+            continue
+        title, body = burn_cleared_notice([dict(entry)], stored, cleared_at)
+        events[outage_key(tenant_id, service)] = AlertEvent(
+            action="resolve", dedup_key=outage_key(tenant_id, service), severity=cleared_severity(entry),
+            summary=page_summary(title, body), source=service,
+        )
+    return tuple(events.values())
 
 
 # The open burn-rate alerts (OPEN_BURN_ALERTS, platform/slo/burn_events.py) under record-only: the agent's own
@@ -883,7 +994,8 @@ async def execute_burn_rate_alert(
     except Exception:
         logger.warning("Failed to read the SLOs for the burn rate alert on %s", action.params.get("service", ""))
         stored = {}
-    delivery = BurnAlertDelivery(memory, action, entries, lambda owed: _burn_alert(owed, stored))
+    now = datetime.now(timezone.utc)
+    delivery = BurnAlertDelivery(memory, action, entries, lambda owed: _burn_alert(owed, stored, now))
     if delivery.entries and len(delivery.entries) < len(entries):
         action.params = {**delivery.entries[0], "slos": delivery.entries}
     entries = delivery.entries
@@ -972,6 +1084,7 @@ async def _record_burn_alert(
     targets = {str(entry.get("slo_id")): _statement(entry, stored) for entry in entries}
     await _remember_open_burns(memory, [{**data, "statement_short": targets.get(data["slo_id"], "")} for data in fired])
     for data in opened_now:
+        await record_burn_change(agent_id, AlertChange.FIRED, data)
         await _publish_burn_event(agent_id, EventType.SLO_BURN_ALERT_FIRED, data)
 
 
@@ -1305,26 +1418,59 @@ async def execute_burn_rate_alert_cleared(
     for service, i in last.items():
         events[i]["ends_outage"] = left_open is not None and service not in left_open
     for data in events:
+        await record_burn_change(agent_id, AlertChange.CLEARED, data)
         await _publish_burn_event(agent_id, EventType.SLO_BURN_CLEARED, data)
-    await _mark_clears_ran(memory, cleared, cleared_at)
-    await _forget_open_burns(memory, cleared)
-    # Each SLO's alerts this leaves open, and whose clear wasn't decided, keep their stamps: a severity can still
-    # be waiting out its own wait.
+    # The stamps first: a server that stops after any of these steps must not leave a burn that comes back held back by
+    # an alert whose resolve still goes. Each SLO's alerts this leaves open, and whose clear wasn't decided, keep
+    # theirs: a severity can still be waiting out its own wait.
     slo_ids = {slo_id for slo_id, _, _ in cleared}
     opened = open_burn_alerts(memory)
-    keep = {slo_id: _undecided(opened, slo_id, lambda key: memory.get(key)) for slo_id in slo_ids}
+    keep = {
+        slo_id: {
+            severity for severity in _undecided(opened, slo_id, lambda key: memory.get(key))
+            if (slo_id, severity, str(opened[slo_id][severity].get("fired_at") or "")) not in cleared
+        }
+        for slo_id in slo_ids
+    }
     await _give_back_alert_stamps(memory, slo_ids, keep=keep)
-
-    delivery = BurnClearDelivery(memory, action, entries, lambda owed: _resolve_alert(owed, stored), open_key=OPEN_BURN_ALERTS)
+    # Kept before the alerts are forgotten: a server that stops in between still owes the resolve, or a channel that
+    # keeps an alert open would keep it for good. Each clear's entry says whether its outage is over, so a resolve sent
+    # again closes that alert, or leaves it, as the first would have.
+    kept = [
+        {**entry, ENDS_OUTAGE: left_open is not None and str(entry.get("service") or "") not in left_open} for entry in entries
+    ]
+    at = {str(entry.get("slo_id", "")): action.executed_at for entry in entries}
+    delivery = BurnClearDelivery(
+        memory, action, kept, lambda owed: _resolve_alert(owed, stored, at), open_key=OPEN_BURN_ALERTS, pages=await _pages_on(),
+    )
     await delivery.keep()
+    await _mark_clears_ran(memory, cleared, cleared_at)
+    await _forget_open_burns(memory, cleared)
     await _send_resolve(action, delivery)
     return action
 
 
-def _resolve_alert(entries: list[Entry], stored: Mapping[str, SloDefinition]) -> Alert:
-    """A clear's resolve message about these SLOs, shown in the bell as info, leading to the first one's page."""
-    title, body = burn_cleared_notice(entries, stored)  # type: ignore[arg-type]
-    return Alert(subject=title, body=body, severity="info", link=_slo_page(entries[0].get("slo_id")))
+def _resolve_alert(
+    entries: list[Entry], stored: Mapping[str, SloDefinition], cleared_at: Mapping[str, datetime],
+) -> Alert:
+    """A clear's resolve message about these SLOs, each cleared at its time in ``cleared_at`` by SLO id, shown in the bell as info, leading to the first one's page; and
+    for a channel that keeps an alert open, a resolve where the outage is over (``_page_resolves``)."""
+    at = cleared_at.get(str(entries[0].get("slo_id", ""))) or datetime.now(timezone.utc)
+    title, body = burn_cleared_notice(entries, stored, at)  # type: ignore[arg-type]
+    return Alert(
+        subject=title, body=body, severity="info", link=_slo_page(entries[0].get("slo_id")),
+        page=_page_resolves(entries, stored, at),
+    )
+
+
+async def _pages_on() -> frozenset[str] | None:
+    """The channels that keep an alert open, as recipients. None when they can't be read: the resolve then goes to the bell
+    alone, as the send reads the channels again and couldn't tell one that keeps an alert open from the others."""
+    try:
+        return frozenset(await notification_service.pages_on())
+    except Exception as exc:
+        logger.warning("Couldn't read which channels page: %s", type(exc).__name__)
+        return None
 
 
 async def _send_resolve(action: AgentAction, delivery: BurnClearDelivery) -> None:
@@ -1349,7 +1495,10 @@ async def _resend_resolve(memory: AgentMemory, action: AgentAction) -> AgentActi
     action.status = "executed"
     action.executed_at = datetime.now(timezone.utc)
     action.result = "Sent the resolve message again to whoever missed it"
-    delivery = BurnClearDelivery(memory, action, entries, lambda owed: _resolve_alert(owed, stored), open_key=OPEN_BURN_ALERTS)
+    delivery = BurnClearDelivery(
+        memory, action, entries, lambda owed: _resolve_alert(owed, stored, dict(action.finishes)),  # when each cleared
+        open_key=OPEN_BURN_ALERTS, pages=await _pages_on(),
+    )
     await _send_resolve(action, delivery)
     return action
 

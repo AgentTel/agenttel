@@ -23,7 +23,10 @@ from agenttel_server.models.agent import (
     AgentLogEntry,
     AgentPolicy,
     AgentStatus,
+    CycleOutcome,
 )
+from agenttel_server.platform import self_telemetry
+from agenttel_server.platform.agent_cycle import current_cycle_id, cycle_scope
 from agenttel_server.platform.context import in_dry_run
 from agenttel_server.platform.gate_scope import (
     agent_code,
@@ -572,80 +575,105 @@ class BaseAgent(ABC):
             # Under record-only nothing it decides runs: no background LLM call (get_provider_for_scope).
             records_only_token = set_agent_records_only(self.records_only_for_tenant)
 
-            try:
-                self._emit_log("info", "Cycle started: observing", action_type="observe")
-                observations = await self.observe()
-                if not observations:
-                    # Advance last_run on the idle-cycle path so an agent that ticks
-                    # but sees no work doesn't look identical to a broken/uncalled one.
-                    # Exception paths still leave last_run stale (the "agent broken"
-                    # signal).
+            with cycle_scope(self.id, tenant_id) as cycle, self_telemetry.workflow_span(
+                self.id, cycle_id=cycle.id, tenant_id=tenant_id, description=self.description,
+            ) as span:
+                failed = True  # until it's through: a cancelled cycle didn't work either
+                try:
+                    self._emit_log("info", "Cycle started: observing", action_type="observe")
+                    with self_telemetry.phase_span("observe", self.id):
+                        observations = await self.observe()
+                    if not observations:
+                        # Advance last_run on the idle-cycle path so an agent that ticks
+                        # but sees no work doesn't look identical to a broken/uncalled one.
+                        # Exception paths still leave last_run stale (the "agent broken"
+                        # signal).
+                        self.last_run = datetime.now(timezone.utc)
+                        await self._cycle_worked(tenant_id)
+                        self._emit_log("info", "No observations, cycle complete", action_type="complete")
+                        failed = False
+                        return []
+
+                    obs_count = len(observations) if isinstance(observations, dict) else 0
+                    self._emit_log("info", f"Observed {obs_count} data points", action_type="observe")
+
+                    # Observation fingerprinting: skip LLM if data is unchanged.
+                    # Cache is per-tenant — see _last_fingerprint_by_tenant.
+                    fingerprint = hashlib.sha256(
+                        json.dumps(observations, default=str, sort_keys=True).encode()
+                    ).hexdigest()
+                    tid = self._get_tenant_id()
+                    cached_fingerprint = self._last_fingerprint_by_tenant.get(tid)
+                    cached_analysis = self._last_analysis_by_tenant.get(tid)
+
+                    if fingerprint == cached_fingerprint and cached_analysis:
+                        logger.debug(
+                            "Agent %s tenant %s: observations unchanged, reusing cached analysis",
+                            self.id, tid,
+                        )
+                        analysis = cached_analysis
+                        span.set(self_telemetry.CYCLE_REUSED_ANALYSIS, True)
+                        self._emit_log("info", "Reusing cached analysis (fingerprint match)", action_type="reason")
+                    else:
+                        self._emit_log("info", "Reasoning over observations", action_type="reason")
+                        with self_telemetry.phase_span("reason", self.id):
+                            analysis = await self.reason(observations)
+                        self._last_fingerprint_by_tenant[tid] = fingerprint
+                        self._last_analysis_by_tenant[tid] = analysis
+                        self._emit_log("info", "Analysis complete", action_type="reason")
+
+                    self._emit_log("info", "Deciding on actions", action_type="decide")
+                    with self_telemetry.phase_span("decide", self.id):
+                        actions = await self.decide(analysis)
+                    self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
+
+                    with self_telemetry.phase_span("act", self.id) as acting:
+                        executed = await self.act_on_decided(actions)
+                        acting.set(self_telemetry.ACTIONS_DECIDED, len(actions))
+                    with self_telemetry.phase_span("learn", self.id):
+                        await self.learn(executed)
+
+                    # Only a whole cycle, learn() too, is one that worked
                     self.last_run = datetime.now(timezone.utc)
                     await self._cycle_worked(tenant_id)
-                    self._emit_log("info", "No observations, cycle complete", action_type="complete")
-                    return []
 
-                obs_count = len(observations) if isinstance(observations, dict) else 0
-                self._emit_log("info", f"Observed {obs_count} data points", action_type="observe")
-
-                # Observation fingerprinting: skip LLM if data is unchanged.
-                # Cache is per-tenant — see _last_fingerprint_by_tenant.
-                fingerprint = hashlib.sha256(
-                    json.dumps(observations, default=str, sort_keys=True).encode()
-                ).hexdigest()
-                tid = self._get_tenant_id()
-                cached_fingerprint = self._last_fingerprint_by_tenant.get(tid)
-                cached_analysis = self._last_analysis_by_tenant.get(tid)
-
-                if fingerprint == cached_fingerprint and cached_analysis:
-                    logger.debug(
-                        "Agent %s tenant %s: observations unchanged, reusing cached analysis",
-                        self.id, tid,
-                    )
-                    analysis = cached_analysis
-                    self._emit_log("info", "Reusing cached analysis (fingerprint match)", action_type="reason")
-                else:
-                    self._emit_log("info", "Reasoning over observations", action_type="reason")
-                    analysis = await self.reason(observations)
-                    self._last_fingerprint_by_tenant[tid] = fingerprint
-                    self._last_analysis_by_tenant[tid] = analysis
-                    self._emit_log("info", "Analysis complete", action_type="reason")
-
-                self._emit_log("info", "Deciding on actions", action_type="decide")
-                actions = await self.decide(analysis)
-                self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
-
-                executed = await self.act_on_decided(actions)
-                await self.learn(executed)
-
-                # Only a whole cycle, learn() too, is one that worked
-                self.last_run = datetime.now(timezone.utc)
-                await self._cycle_worked(tenant_id)
-
-                duration_ms = (_time.monotonic() - cycle_start) * 1000
-                self._emit_log(
-                    "info",
-                    f"Cycle complete: {len(executed)} action(s) in {duration_ms:.0f}ms",
-                    action_type="complete",
-                    duration_ms=duration_ms,
-                )
-                return executed
-
-            except Exception:
-                trip = self.breaker.failed(tenant_id)
-                failures = self.breaker.health(tenant_id).consecutive_failures
-                logger.warning("Agent %s cycle failed (attempt %d)", self.id, failures, exc_info=True)
-                self._emit_log("error", f"Cycle failed (attempt {failures})")
-                if trip is not None:
+                    duration_ms = (_time.monotonic() - cycle_start) * 1000
                     self._emit_log(
-                        "error", f"Paused after {failures} failed cycles in a row, until {trip.paused_until.isoformat()}",
+                        "info",
+                        f"Cycle complete: {len(executed)} action(s) in {duration_ms:.0f}ms",
+                        action_type="complete",
+                        duration_ms=duration_ms,
                     )
-                    if trip.tell:
-                        await tell_paused(self.name, self.id, trip, self.breaker.health(tenant_id))
-                    await self.breaker.share(tenant_id)
-                return []
-            finally:
-                reset_agent_records_only(records_only_token)
+                    failed = False
+                    return executed
+
+                except Exception as exc:
+                    span.failed(exc)
+                    trip = self.breaker.failed(tenant_id)
+                    failures = self.breaker.health(tenant_id).consecutive_failures
+                    logger.warning("Agent %s cycle failed (attempt %d)", self.id, failures, exc_info=True)
+                    self._emit_log("error", f"Cycle failed (attempt {failures})")
+                    if trip is not None:
+                        self._emit_log(
+                            "error", f"Paused after {failures} failed cycles in a row, until {trip.paused_until.isoformat()}",
+                        )
+                        if trip.tell:
+                            await tell_paused(self.name, self.id, trip, self.breaker.health(tenant_id))
+                        await self.breaker.share(tenant_id)
+                    return []
+                finally:
+                    reset_agent_records_only(records_only_token)
+                    self._cycle_ended(cycle.outcome(failed=failed), _time.monotonic() - cycle_start, span)
+
+    def _cycle_ended(self, outcome: CycleOutcome, seconds: float, span: object) -> None:
+        """A cycle's outcome, where it's read: its span, Prometheus, and the agent's log when it isn't ok."""
+        from agenttel_server.platform import prometheus
+
+        span.set(self_telemetry.CYCLE_OUTCOME, outcome.value)  # type: ignore[attr-defined]
+        prometheus.AGENT_CYCLES.labels(self.id, outcome.value).inc()
+        prometheus.AGENT_CYCLE_SECONDS.labels(self.id).observe(seconds)
+        if outcome not in (CycleOutcome.OK, CycleOutcome.ERROR):  # an error has its own lines
+            self._emit_log("warn" if outcome != CycleOutcome.REFUSED else "info", f"Cycle outcome: {outcome.value}")
 
     async def _cycle_worked(self, tenant_id: str) -> None:
         """A cycle worked: the tenant's breaker closes, also where the API reads it (one an earlier process left
@@ -660,7 +688,10 @@ class BaseAgent(ABC):
         """Do with what decide() returned what a cycle does: dry run, record-only, act() (whose gate applies
         the policy and its rate limits). Returns what happened: an action only recorded isn't in it."""
         executed: list[AgentAction] = []
+        cycle_id = current_cycle_id()
         for action in actions:
+            if action.cycle_id is None:  # its rows say which cycle decided it, also those written after it ends
+                action.cycle_id = cycle_id
             recording_only = records_only(action.action_type, self.config.policy, self.id)
 
             # Dry-run mode
@@ -758,6 +789,8 @@ class BaseAgent(ABC):
 
             # Its LLM calls are its own, as in a scheduled cycle: counted against its token budget, and none
             # under record-only. An event can arrive from inside another agent's cycle, with that agent's.
+            import time as _time
+
             from agenttel_server.platform.llm.usage_tracker import (
                 get_current_agent,
                 set_current_agent,
@@ -766,19 +799,35 @@ class BaseAgent(ABC):
             calling = get_current_agent()
             set_current_agent(self.id)
             records_only_token = set_agent_records_only(self.records_only_for_tenant)
-            try:
-                observations = await self.observe()
-                if not observations:
-                    return []
-                analysis = await self.reason(observations)
-                if not analysis:
-                    return []
-                executed = await self.act_on_decided(await self.decide(analysis))
-                await self.learn(executed)
-            finally:
-                reset_agent_records_only(records_only_token)
-                set_current_agent(calling)
-            await self.audit_actions(executed)
+            started = _time.monotonic()
+            tenant_id = self._get_tenant_id()
+            with cycle_scope(self.id, tenant_id, reactive=True) as cycle, self_telemetry.workflow_span(
+                self.id, cycle_id=cycle.id, tenant_id=tenant_id, description=self.description, reactive=True,
+            ) as span:
+                failed = True  # until it's through: an exception leaves the span with its type
+                try:
+                    with self_telemetry.phase_span("observe", self.id):
+                        observations = await self.observe()
+                    if not observations:
+                        failed = False
+                        return []
+                    with self_telemetry.phase_span("reason", self.id):
+                        analysis = await self.reason(observations)
+                    if not analysis:
+                        failed = False
+                        return []
+                    with self_telemetry.phase_span("decide", self.id):
+                        decided = await self.decide(analysis)
+                    with self_telemetry.phase_span("act", self.id):
+                        executed = await self.act_on_decided(decided)
+                    with self_telemetry.phase_span("learn", self.id):
+                        await self.learn(executed)
+                    failed = False
+                finally:
+                    reset_agent_records_only(records_only_token)
+                    set_current_agent(calling)
+                    self._cycle_ended(cycle.outcome(failed=failed), _time.monotonic() - started, span)
+                await self.audit_actions(executed)
             await self.announce_actions(executed)
             return executed
 
@@ -797,6 +846,7 @@ class BaseAgent(ABC):
                     input_data=action.params,
                     output_data={"result": action.result},
                     status=action.status,
+                    cycle_id=action.cycle_id,
                 )
 
     async def announce_actions(self, actions: list[AgentAction], tenant_id: str | None = None) -> None:

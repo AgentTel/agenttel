@@ -1,0 +1,49 @@
+# promtool test rules agenttel-agents.rules.test.yml
+rule_files:
+  - agenttel-agents.rules.yml
+
+evaluation_interval: 30s
+
+tests:
+  # slo-agent last worked at t=0 and stopped; error-budget-agent keeps working
+  - interval: 30s
+    input_series:
+      - series: 'agenttel_agent_last_success_timestamp_seconds{agent="slo-agent"}'
+        values: '0+0x30'
+      - series: 'agenttel_agent_last_success_timestamp_seconds{agent="error-budget-agent"}'
+        values: '0+30x30'
+    alert_rule_test:
+      - eval_time: 6m  # 6 minutes quiet, 1 minute of it past 5: still pending
+        alertname: AgentTelAgentNotFinishingCycles
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: AgentTelAgentNotFinishingCycles
+        exp_alerts:
+          - exp_labels:
+              agent: slo-agent
+              severity: page
+            exp_annotations:
+              summary: "AgentTel's slo-agent hasn't finished a cycle in over 5 minutes"
+              description: >-
+                No cycle of slo-agent has worked for any tenant for 8m 0s.
+                Its page in AgentTel says whether its breaker paused it; the backend's log says why cycles fail.
+      - eval_time: 8m
+        alertname: AgentTelAgentMetricsMissing
+        exp_alerts: []
+
+  # nothing scraped at all
+  - interval: 30s
+    input_series:
+      - series: 'up{job="agenttel-backend"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AgentTelAgentMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "AgentTel's agent metrics are missing"
+              description: >-
+                Prometheus has had no agenttel_agent_last_success_timestamp_seconds for 5 minutes. Check that the
+                backend is running and that Prometheus can reach its /metrics.

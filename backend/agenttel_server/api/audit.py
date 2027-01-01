@@ -53,6 +53,7 @@ from agenttel_server.platform.audit_labels import (
     routine_action_types,
 )
 from agenttel_server.platform.audit_summary import summarize_activity
+from agenttel_server.platform.stored_text import storable_name
 from agenttel_server.platform.time_range import (
     CLOCK_SKEW,
     MAX_RANGE,
@@ -104,6 +105,9 @@ async def list_audit(
         True, description="With slo a service-wide SLO: false leaves out its operations' burn-rate alerts",
     ),
     actor: ActorKind | None = Query(None, description="agent or person"),
+    cycle: str | None = Query(
+        None, max_length=64, description="An agent cycle's id (cycle_id on its entries): only that cycle's entries",
+    ),
     include_routine: bool = Query(False, description="Include periodic reports and other bookkeeping"),
     from_: str | None = Query(None, alias="from", description="Start: ISO 8601, or now-<n><m|h|d>"),
     to: str | None = Query(None, description="End (exclusive): ISO 8601, now or now-<n><m|h|d>"),
@@ -126,10 +130,11 @@ async def list_audit(
         agent_id=agent or None,
         action_type=action or None,
         outcome=outcome,
-        service=service or None,
+        service=storable_name(service) if service else None,
         slo_id=slo or None,
         operation_alerts=operation_alerts,
         actor_kind=actor,
+        cycle_id=cycle or None,
         # An action asked for by name is shown even when it's routine.
         exclude_action_types=() if include_routine else tuple(sorted(routine_action_types() - {action})),
         start=start,

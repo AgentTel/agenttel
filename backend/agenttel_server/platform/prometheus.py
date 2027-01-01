@@ -11,8 +11,12 @@
     ingest ...... requests by route and code, request duration, spans by outcome, shed
                   requests, in-flight, store write latency, ingest-key lookups
     worker ...... derive and aggregate pass duration and last success (lag = now − that); per
-                  agent, its last cycle that worked, most failures in a row and tenants paused
-    any role .... telemetry store errors (unavailable, over a limit)
+                  agent, its last cycle that worked, most failures in a row and tenants paused,
+                  its cycles by outcome and their duration, its LLM fallbacks by reason, its
+                  requests waiting for a person and the tenants it has been silent for
+                  (agents/deadman.py)
+    any role .... telemetry store errors (unavailable, over a limit); channel sends by channel type and
+                  outcome, and each type's last delivered send (platform/delivery_telemetry.py)
 """
 
 from __future__ import annotations
@@ -75,6 +79,18 @@ PASS_LAST_SUCCESS = Gauge(
     "When each worker background pass last ran to the end (Unix time)", ["name"], multiprocess_mode="max",
 )
 
+# Channel sends, per channel type and how each send ended after its retries (platform/delivery_telemetry.py):
+# delivered, or the problem that stopped it (DeliveryProblem, a fixed set).
+CHANNEL_SENDS = Counter(
+    "agenttel_channel_sends_total",
+    "Sends to notification channels, after their retries: delivered, or the problem that stopped them",
+    ["channel_type", "outcome"],
+)
+CHANNEL_LAST_SUCCESS = Gauge(
+    "agenttel_channel_last_success_timestamp_seconds",
+    "When a send to each channel type was last delivered (Unix time)", ["channel_type"], multiprocess_mode="max",
+)
+
 # Per agent, across tenants (agents/breaker.py)
 AGENT_LAST_SUCCESS = Gauge(
     "agenttel_agent_last_success_timestamp_seconds",
@@ -87,6 +103,30 @@ AGENT_CONSECUTIVE_FAILURES = Gauge(
 AGENT_TENANTS_PAUSED = Gauge(
     "agenttel_agent_tenants_paused",
     "Tenants each agent is paused for by its cycle breaker (0 = running for all)", ["agent"], multiprocess_mode="max",
+)
+
+# Per agent, its cycles (platform/agent_cycle.py): failures are outcome="error"
+AGENT_CYCLES = Counter(
+    "agenttel_agent_cycles_total",
+    "Agent cycles by how they ended: ok, llm_fallback, budget_exhausted, refused or error", ["agent", "outcome"],
+)
+AGENT_CYCLE_SECONDS = Histogram(
+    "agenttel_agent_cycle_seconds", "Agent cycle duration, over every tenant's cycles", ["agent"],
+    buckets=(0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0),
+)
+AGENT_LLM_FALLBACKS = Counter(
+    "agenttel_agent_llm_fallbacks_total",
+    "LLM calls an agent's rules answered in place of: error (the call failed), invalid_reply (it didn't fit "
+    "the schema) or budget (the token budget was spent; once per cycle)", ["agent", "reason"],
+)
+AGENT_APPROVALS_PENDING = Gauge(
+    "agenttel_agent_approvals_pending",
+    "Requests of each agent waiting for a person, over its tenants", ["agent"], multiprocess_mode="max",
+)
+AGENT_TENANTS_SILENT = Gauge(
+    "agenttel_agent_tenants_silent",
+    "Tenants an agent runs for that have had no cycle work for AGENT_DEADMAN_INTERVALS of its intervals",
+    ["agent"], multiprocess_mode="max",
 )
 
 

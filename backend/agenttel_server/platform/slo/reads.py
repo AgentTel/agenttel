@@ -57,6 +57,7 @@ from agenttel_server.platform.slo.windows import (
     WindowWalk,
     budget_remaining,
     burn_rate,
+    enough_requests,
     without,
 )
 from agenttel_server.platform.telemetry.baselines import in_baseline_week, sli_baselines
@@ -310,7 +311,8 @@ async def budget_series(
     GET /budget's: ``read_slos`` at ``now``, corrections included, read once for every SLO
     with a point in that hour. A batch too costly for the store is read SLO by SLO, as GET /budget
     reads it; an SLO too costly alone has no budget for that hour. Hours without requests are left
-    out, so a quiet hour is a gap, not a zero.
+    out, so a quiet hour is a gap, not a zero, and a window under 5 requests has no budget
+    (windows.enough_requests), as GET /budget has none.
 
         hourly buckets  [ ─────── window ─────── ][ last `hours` ]
         point at a finished hour i ◀── sum of the window ending at i
@@ -344,9 +346,8 @@ async def budget_series(
                     continue
                 at = bucket.start + hour
                 lo = at - window_days * 24 * hour
-                remaining = budget_remaining(
-                    without(running.over(lo, at), [part.over(lo, at) for part in parts]), slo.objective,
-                )
+                held = without(running.over(lo, at), [part.over(lo, at) for part in parts])
+                remaining = budget_remaining(held, slo.objective) if enough_requests(held) else None
                 points.append({
                     "burn_rate": round(rate, 4),
                     "budget_remaining": round(remaining, 4) if remaining is not None else None,
@@ -360,7 +361,10 @@ async def budget_series(
         readings = await _readings_now(tenant_id, as_of_now, now)
         for slo in as_of_now:
             reading = readings.get(slo.id)
-            remaining = budget_remaining(reading.slo_window, slo.objective) if reading is not None else None
+            remaining = (
+                budget_remaining(reading.slo_window, slo.objective)
+                if reading is not None and enough_requests(reading.slo_window) else None
+            )
             running_hour[slo.id]["budget_remaining"] = round(remaining, 4) if remaining is not None else None
     return result
 

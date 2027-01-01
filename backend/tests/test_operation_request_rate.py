@@ -4,8 +4,9 @@
                                                               ├──▶ Operations: the spans' rate first
     OTLP http.server.request.duration ──▶ throughput_rpm ─────┘    (server_values.SERVER_METRICS)
         DELTA, with its interval: count ÷ the interval's minutes, and its p50, p99, mean, error rate
-        CUMULATIVE: none of them (one running total holds no rate, and its distribution is the app's
-                    whole life, not the period)
+        CUMULATIVE: the same, once its stream has a previous point, from the difference between the two
+                    (a stream's first point, one running total, holds no rate, and its distribution is the
+                    app's whole life, not the period)
 
 The current Node.js SDK sends its HTTP metrics once a minute, by default, as a cumulative
 histogram. Its count is everything the app has served since it started, and it was stored as
@@ -263,13 +264,21 @@ async def test_a_delta_histogram_gives_the_figures_of_its_interval(client: Async
 
 
 async def test_a_histogram_of_its_own_name_is_kept_as_it_comes(client: AsyncClient, stored):
-    """One AgentTel doesn't read as a request figure is the app's own metric, under its own names."""
+    """One AgentTel doesn't read as a request figure is the app's own metric, under its own names. A cumulative
+    one's first point is its stream's reference; the next stores its interval's figures, as a DELTA point of that
+    interval does (its error rate among them)."""
     now = datetime.now(timezone.utc)
-    body = _duration_histogram("svc", CUMULATIVE, [(200, 600)], start=now - timedelta(hours=2), at=now)
-    body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["name"] = "queue.wait"
-    response = await client.post("/v1/metrics", json=body)
-    assert response.status_code == 200, response.text
-    assert {p.metric_name for p in stored} == {"queue.wait.count", "queue.wait.mean", "queue.wait.p50", "queue.wait.p99"}
+    for count, at in ((600, now - timedelta(minutes=1)), (720, now)):
+        body = _duration_histogram("svc", CUMULATIVE, [(200, count)], start=now - timedelta(hours=2), at=at)
+        body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["name"] = "queue.wait"
+        response = await client.post("/v1/metrics", json=body)
+        assert response.status_code == 200, response.text
+        if count == 600:
+            assert stored == []
+    assert {p.metric_name for p in stored} == {
+        "queue.wait.count", "queue.wait.mean", "queue.wait.p50", "queue.wait.p99", "error_rate",
+    }
+    assert [p.value for p in stored if p.metric_name == "queue.wait.count"] == [120.0]
 
 
 @pytest.mark.parametrize(("seconds", "counts", "rpm"), [

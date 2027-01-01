@@ -61,6 +61,7 @@ from agenttel_server.platform.slo.windows import (
     bad_ratio,
     budget_remaining,
     burn_rate,
+    enough_requests,
     without,
 )
 from agenttel_server.platform.telemetry_store.series import (
@@ -152,8 +153,9 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
     """The SLO's budget as of each step over its window, oldest first, the last point as
     of ``now``. A point whose window starts before what the store holds is computed over what's
     held and marked ``partial`` (``covered_from`` on the result says from when). A point is
-    None ("No data") only when its window has no requests left to count. ``as_of`` is ``now``:
-    the past points' read planned against it, at ``resolution_seconds``.
+    None ("No data") only when its window has fewer than 5 requests left to count
+    (windows.enough_requests). ``as_of`` is ``now``: the past points' read planned against it,
+    at ``resolution_seconds``.
 
     Store reads: one for the past points, two for the point as of now (the SLO window and
     the last hour), and two per correction window. Raises
@@ -320,7 +322,7 @@ def _past_points(slo: SloDefinition, reads: _BudgetReads) -> list[_Point]:
         partial = reads.held_from is not None and is_cut_short(reads.held_from, lo)
         counts = reads.counts(reads.held(lo), at)
         points.append(_Point(
-            at=at, counts=counts, budget_remaining=_rounded(budget_remaining(counts, slo.objective)), partial=partial,
+            at=at, counts=counts, budget_remaining=_rounded(_floored_budget(counts, slo.objective)), partial=partial,
         ))
     return points
 
@@ -346,6 +348,11 @@ def _step_point(slo: SloDefinition, point: _Point) -> BudgetStepPoint:
         allowed_bad=round(allowed_bad(point.counts.total, slo.objective), 3),
         partial=point.partial,
     )
+
+
+def _floored_budget(counts: Counts, objective: float) -> float | None:
+    """A past point's budget, None ("No data") under MIN_REQUESTS requests, as GET /budget's is."""
+    return budget_remaining(counts, objective) if enough_requests(counts) else None
 
 
 def _rounded(remaining: float | None) -> float | None:
