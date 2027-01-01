@@ -57,6 +57,7 @@ from agenttel_server.platform.slo.burn_events import (
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
 from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
+from tests.alert_text import figures_of
 from tests.sli_traffic import OPERATION, SERVICE, restarted, save_slo, seed_operation, write_traffic
 
 SERVER_ROOT = Path(agenttel_server.__file__).parent
@@ -427,6 +428,7 @@ async def test_the_open_alerts_read_back_the_same_after_a_restart_and_clear_as_b
         "dedup_key": f"{tenant}:{SERVICE}", "slo_id": "pay", "slo_name": "pay", "service": SERVICE,
         "operation": "POST /pay", "slo_type": "availability", "severity": "critical",
         "fired_at": raised.executed_at.isoformat(), "link": "/slos/pay",
+        "quiet_seconds": None,
     }]
 
     stopped = _stopped(fresh, "pay", "critical")
@@ -455,9 +457,9 @@ async def test_a_resolve_names_the_target_its_alert_named_also_once_its_slo_is_r
     await _decide_and_act(agent, removed)
 
     [resolve] = [n for n in await storage.list_notifications(limit=None) if "stopped burning" in n.subject]
-    assert (resolve.subject, resolve.body) == (
+    assert (resolve.subject, figures_of(resolve.body)) == (
         "POST /pay on checkout has stopped burning its availability budget (99.9%)",
-        "POST /pay availability (99.9%) was removed, so its critical burn-rate alert is closed.",
+        "POST /pay availability (99.9%) was removed, so its critical burn-rate alert cleared.",
     )
 
 

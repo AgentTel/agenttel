@@ -10,9 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
-from jose import JWTError, jwt  # noqa: F401 — JWTError re-exported for callers
+import jwt
 
 from agenttel_server.auth.models import MAX_PASSWORD_BYTES
+
+# What verify_token raises for any token it refuses: PyJWT's base error, so a bad key is caught along with a
+# bad token. Callers import it from here, never from the JWT library.
+JWTError = jwt.PyJWTError
 
 # Where the server runs bcrypt: each hash or check is a quarter of a second or more of work, which on the event
 # loop would hold up every other request. bcrypt lets go of the GIL, so a thread is enough. They're threads of its
@@ -31,6 +35,8 @@ class JWTManager:
         algorithm: str = "HS256",
         access_token_expire_minutes: int = 60,
     ):
+        if algorithm.lower() == "none":
+            raise ValueError("A login token has to be signed: the 'none' algorithm isn't allowed")
         self._secret = secret_key
         self._algorithm = algorithm
         self._expire_minutes = access_token_expire_minutes
@@ -70,8 +76,22 @@ class JWTManager:
         return jwt.encode(payload, self._secret, algorithm=self._algorithm)
 
     def verify_token(self, token: str) -> dict:
-        """Verify and decode a JWT token. Raises JWTError on failure."""
-        return jwt.decode(token, self._secret, algorithms=[self._algorithm])
+        """Verify and decode a JWT token. Raises JWTError on failure.
+
+        Only this manager's algorithm is accepted, whatever the token's header names, so neither ``none`` nor
+        another algorithm gets through.
+        """
+        # PyJWT refuses a token whose ``iat`` is later than now, which python-jose (the library before it) never
+        # did, so a token signed on a server whose clock runs a second ahead of this one's would be refused: that
+        # check is off, and ``iat`` only has to be a whole number, as before. The signature, ``exp`` and ``nbf``
+        # are checked with no leeway. The options are a new dict on every call, so no call can change another's.
+        payload = jwt.decode(token, self._secret, algorithms=[self._algorithm], options={"verify_iat": False})
+        if "iat" in payload:
+            try:
+                int(payload["iat"])
+            except (TypeError, ValueError, OverflowError):
+                raise jwt.InvalidIssuedAtError("Issued At claim (iat) must be an integer.") from None
+        return payload
 
     @staticmethod
     def hash_password(password: str) -> str:

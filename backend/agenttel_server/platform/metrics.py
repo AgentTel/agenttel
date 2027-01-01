@@ -41,8 +41,9 @@ SLI_METRICS = frozenset({"latency_p50_ms", "latency_p99_ms", "error_rate", "thro
 STANDARD_METRICS = SLI_METRICS | {"latency_mean_ms", "request_count"}
 
 # OTLP metric names → standard names, applied when OTLP metrics are ingested. A histogram's figures are
-# stored under the standard names only from a DELTA point, of its own interval, its count as a rate
-# (api/ingest_metrics.holds_own_interval): a cumulative one holds the app's whole life, not the period.
+# stored under the standard names only from a point of its own interval, its count as a rate
+# (api/ingest_metrics.holds_own_interval): a DELTA point, or a cumulative one once its stream has a
+# previous point, as the difference from it (platform/telemetry/cumulative.py).
 METRIC_ALIASES: dict[str, list[str]] = {
     "latency_p99_ms": ["http.server.request.duration.p99"],
     "latency_p50_ms": ["http.server.request.duration.p50"],

@@ -12,9 +12,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import jwt
 import pytest
 from httpx import ASGITransport, AsyncClient
-from jose import jwt
 
 from agenttel_server import cli
 from agenttel_server.auth.jwt import JWTManager

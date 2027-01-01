@@ -3,7 +3,7 @@ import type { SloPreview } from '@/api/client'
 import { formatBudgetLeft, formatCoverage, formatSli, formatWhen } from '@/lib/format'
 import { StatusPill } from '@/ui'
 import { previewSpan } from './sloForm'
-import { alertName } from './sloText'
+import { alertName, tooFewRequests } from './sloText'
 
 /**
  * What a typed target would measure now, after the sentence saying what it allows: the SLI against it, the budget left
@@ -22,6 +22,9 @@ export function PreviewFacts({
   /** While warming up, also say when budget warnings start. */
   warningsStart?: boolean
 }) {
+  if (!preview.has_data && tooFewRequests(preview.status_reason)) {
+    return <> Too few requests in {windowDays} days to measure, so there is nothing to compare.</>
+  }
   if (!preview.has_data) return <> No requests in {windowDays} days, so there is nothing to compare.</>
   const share: ReactNode = threshold
     ? `Over the window, ${formatSli(preview)} were under ${threshold}, so`

@@ -13,6 +13,15 @@ from agenttel_server.agents.error_budget.service_budgets import (
     WarmingUpHold,
     lifted_freeze_slo,
 )
+from agenttel_server.agents.error_budget.warning_delivery import (
+    KeptWarning,
+    WarningDelivery,
+    channels_now,
+    forget_warning,
+    kept_warning,
+    replaced_in_the_bell,
+)
+from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
@@ -21,7 +30,7 @@ from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import format_threshold
 from agenttel_server.platform.actions import RefusedBeforePolicy
 from agenttel_server.platform.gate_scope import gate_only
-from agenttel_server.platform.notifications import inbox_severity
+from agenttel_server.platform.notifications import Alert, goes_to_channels, inbox_severity
 from agenttel_server.platform.slo.windows import (
     burn_or_none,
     format_budget_left,
@@ -468,10 +477,19 @@ async def lift_found_nothing(
 @gate_only
 async def execute_budget_warning(
     agent_id: str,
+    memory: AgentMemory,
     action: AgentAction,
 ) -> AgentAction:
-    """Issue a budget warning notification."""
+    """Issue a budget warning: its audit row, its event and its notice. A high or critical one goes to the bell and
+    every channel the tenant has on (``notification_service.send_alert``) that hasn't had one within a day about this
+    zone or a worse one (``WarningDelivery``), one about a deploy to every one of them; a medium or low one to the
+    bell alone.
+
+    One decided again because somebody missed it (``finishes``, see ``warning_delivery``) goes to whoever is still
+    owed it and is the same warning: no second row or event."""
     svc = str(action.params.get("service", ""))
+    if action.finishes:
+        return await _send_warning_again(memory, svc, action)
     zone = str(action.params.get("zone", "yellow"))
     severity = str(action.params.get("severity", "medium"))
 
@@ -482,11 +500,11 @@ async def execute_budget_warning(
         f"severity {severity}"
     )
 
+    frozen = False
     try:
         # Frozen, the agent's page says to hold deploys, whatever the zone.
-        notice: tuple[str, str] | None = warning_notice(
-            action.params, frozen=await storage.get_active_deploy_freeze(svc) is not None,
-        )
+        frozen = await storage.get_active_deploy_freeze(svc) is not None
+        notice: tuple[str, str] | None = warning_notice(action.params, frozen=frozen)
     except Exception as e:
         logger.warning("Failed to read whether %s is frozen for its budget warning: %s", svc, e)
         notice = None
@@ -520,20 +538,55 @@ async def execute_budget_warning(
 
     if notice is None:
         return action
+    title, body = notice
+    alert = Alert(subject=title, body=body, severity=inbox_severity(severity), link="/agents/error-budget-agent")
     try:
-        title, body = notice
-        await notification_service.send(
-            channel_type="in_app",
-            recipient="ops-team",
-            subject=title,
-            body=body,
-            event_type="slo_alert",
-            severity=inbox_severity(severity),
-            link="/agents/error-budget-agent",
-        )
+        if goes_to_channels(alert.severity):
+            delivery = WarningDelivery(memory, KeptWarning(
+                service=svc, zone=zone, raised_at=action.executed_at, alert=alert,
+                about_deploy="deploy_correlation" in action.params, frozen=frozen, decided_at=action.created_at,
+            ), await channels_now())
+            await delivery.keep()
+            await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")
+        else:
+            await replaced_in_the_bell(memory, svc)
+            await notification_service.send(
+                channel_type="in_app",
+                recipient="ops-team",
+                subject=alert.subject,
+                body=alert.body,
+                event_type="slo_alert",
+                severity=alert.severity,
+                link=alert.link,
+            )
     except Exception as e:
-        logger.warning("Failed to send budget warning notification: %s", e)
+        logger.warning("Failed to send budget warning notification: %s", type(e).__name__)
 
+    return action
+
+
+async def _send_warning_again(memory: AgentMemory, service: str, action: AgentAction) -> AgentAction:
+    """The service's last warning, for whoever missed it. One replaced since this was decided isn't sent, nor one
+    the service's freeze has ended (``over_once_frozen_is``)."""
+    action.status = "executed"
+    action.executed_at = datetime.now(timezone.utc)
+    action.result = "Sent the budget warning again to whoever missed it"
+    warning = kept_warning(memory, service)
+    if warning is None or warning.raised_at != action.finishes.get(service):
+        return action
+    try:
+        frozen = await storage.get_active_deploy_freeze(service) is not None
+        kept = kept_warning(memory, service)
+        if kept is None or kept.raised_at != warning.raised_at:  # replaced while the freeze was read
+            return action
+        if warning.over_once_frozen_is(frozen):
+            await forget_warning(memory, service)
+            action.result = "Didn't send the budget warning again: the service's freeze has changed since"
+            return action
+        delivery = WarningDelivery(memory, warning, await channels_now())
+        await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")
+    except Exception as e:
+        logger.warning("Failed to send the budget warning on %s again: %s", service, type(e).__name__)
     return action
 
 
