@@ -13,6 +13,8 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
+  `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
   server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
   the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant
@@ -80,6 +82,16 @@ All notable changes to AgentTel are listed here. The format follows
   6.1.0. The unused PDF export (`src/lib/exportPdf.ts`) and html2pdf.js are removed, which takes jsPDF, html2canvas,
   DOMPurify and fflate out of the frontend's dependencies; the Report's Save as PDF still opens the browser's print
   dialog.
+- **Login tokens are signed and checked with PyJWT, in place of python-jose.** python-jose has an open advisory
+  with no fixed release (GHSA-3qf3-8w2g-rqmx), and it brought in ecdsa, which has another (GHSA-wj6h-64fc-37mp);
+  neither package is installed now, nor rsa, which only python-jose needed. Tokens are the same bytes as before,
+  so a sign-in made before an upgrade keeps working, and one made after still works on a server rolled back. The
+  checks are the same: HS256 alone, whatever a token's header names (never `none`), `exp` and `nbf` with no
+  leeway, a future `iat` taken as before. `JWTError` from `agenttel_server.auth.jwt` is now PyJWT's error. PyJWT
+  2.15.1 or later is required: every release before 2.15 has a published advisory.
+- **A token signed with the server's key but naming no user is a 401, not a 500.** A login token with no `sub` was
+  refused with an internal error on any signed-in route, `/api/auth/ws-ticket` included. It now gets the same 401
+  as any other refused token.
 - **The backend installs OpenTelemetry 1.45.3.** The OpenTelemetry API up to 1.45.1 takes quadratic time to parse
   a crafted `traceparent` (GHSA-mf5v-w3w3-f6cg), and the locks pinned 1.45.1. The backend's code doesn't use it,
   since its own middleware reads `traceparent`, but anthropic and fastapi install it. Both locks now pin the API

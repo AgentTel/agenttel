@@ -177,23 +177,23 @@ class TestJWTToken:
         assert payload["role"] == "admin"
 
     def test_expired_token_rejected(self, jwt_manager: JWTManager):
-        from jose import JWTError
+        from agenttel_server.auth.jwt import JWTError
 
         token = jwt_manager.create_expired_token("user-123", "testuser", "admin")
         with pytest.raises(JWTError):
             jwt_manager.verify_token(token)
 
     def test_invalid_token_rejected(self, jwt_manager: JWTManager):
-        from jose import JWTError
+        from agenttel_server.auth.jwt import JWTError
 
         with pytest.raises(JWTError):
             jwt_manager.verify_token("not-a-valid-token")
 
     def test_wrong_secret_rejected(self, jwt_manager: JWTManager):
-        from jose import JWTError
+        from agenttel_server.auth.jwt import JWTError
 
         token = jwt_manager.create_access_token("user-123", "testuser", "admin")
-        other_mgr = JWTManager(secret_key="different-secret")
+        other_mgr = JWTManager(secret_key="a-different-secret-for-this-test-only-0000")
         with pytest.raises(JWTError):
             other_mgr.verify_token(token)
 
