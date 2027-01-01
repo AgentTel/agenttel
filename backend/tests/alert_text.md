@@ -19,8 +19,8 @@ Budget alerts against it.
    goes stale while the message waits unread; the time it started is not when it clears.
 4. **Say what happens next.** What the agent does next, what holds until when, or what the reader should do:
    "No deploys until it's back above 15%", "Next check: 14:10 UTC", "deploy fixes only".
-5. **Have a cause slot.** A place for the likely cause, kept even when it's empty: "Likely cause: a deploy of
-   v1.2.3", "Likely cause: not known yet". "Because" is not a slot.
+5. **Give its cause when there is one.** "Likely cause: a deploy of v1.2.3", in those words: "because" doesn't
+   count. When the agent has no cause the message leaves the line out, and never says "Likely cause: not known yet".
 
 And two misreadings that have reached people before, which fail on their own:
 
@@ -40,6 +40,7 @@ assert_alert_text(
     state="firing",                                        # or "resolved"
     span="1.1 of 30 days",                                 # coverage_span's words; None over the whole window
     budget_left=0.62,                                      # what it reports, 0 to 1; None if nothing
+    cause=None,                                            # what the agent found, "a deploy of v1.2.3"; None if nothing
 )
 ```
 

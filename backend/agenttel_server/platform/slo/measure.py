@@ -2,7 +2,8 @@
 
     measure_slos(tenant, slos, now)
         read_slos ──▶ SloReading per SLO (reads.py)
-        window_budget ──▶ SloBudget (has_data False when nothing was served;
+        window_budget ──▶ SloBudget (has_data False under 5 requests, none included
+                          (windows.enough_requests);
                           covered_from set when the store's history is shorter
                           than the window; warming_up under 24 h since its own start (the
                           SLO key's first request, never before the store began: the point
@@ -26,7 +27,7 @@
                           budget.at_risk_line; the saved row keeps
                           status_since while the status holds. No data with nothing
                           counted before corrections and spans its rule left out is
-                          stopped_serving, not no_requests
+                          stopped_serving, not no_requests; some but under 5, too_few_requests
         burn_window_table ▶ budget.burn_windows: every row of the alert table, from
                           the same rows the alerts come from; burn_quiet reads them for
                           whether a severity's burn stopped, rather than went unmeasured
@@ -63,6 +64,7 @@ from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import (
     MIN_LONG_BAD,
     Counts,
+    SliCounts,
     WindowWalk,
     alert_windows,
     allowed_bad,
@@ -73,6 +75,7 @@ from agenttel_server.platform.slo.windows import (
     burn_rate,
     burn_rows,
     can_fire,
+    enough_requests,
     even_window,
     may_fire_early,
     needed_windows,
@@ -100,12 +103,13 @@ THIN_BUDGET = 0.5
 def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
     """An SLO's budget from the SLI series: its bad requests over the SLO window
     (correction windows removed) ÷ (requests × (1 − objective)). The burn rate shown is the last
-    hour's, None without requests in that hour. No requests in the window means no budget to
-    report: ``has_data`` False, and nothing downstream may alert on it.
+    hour's, None without requests in that hour. Fewer than MIN_REQUESTS requests in the window, none
+    included, means no budget to report (``windows.enough_requests``): ``has_data`` False, and nothing
+    downstream may alert on it.
     """
     objective = slo.objective
     window = reading.slo_window
-    remaining = budget_remaining(window, objective)
+    remaining = budget_remaining(window, objective) if enough_requests(window) else None
     # What its SLI counted, which a freeze resting on this budget records.
     counted = {
         "sli_set": reading.sli_set, "entry_lookback_days": reading.entry_lookback_days,
@@ -248,6 +252,47 @@ def clear_wait(severity: str) -> timedelta:
     for row in ALERT_WINDOWS:
         shortest[row.severity] = min(shortest.get(row.severity, row.short), row.short)
     return shortest.get(severity, max(shortest.values()))
+
+
+def clears_within(severity: str, rows: Iterable[BurnWindow] | None = None, held: timedelta | None = None) -> timedelta:
+    """The longest a burn alert of ``severity`` stays open once nothing burns any more, while requests keep
+    coming at the same rate: until no row of its SLO fires and its own rows are quiet (``cleared_burn_alerts``), then its wait (``clear_wait``).
+    A row fires until the failed requests have left its short window. ``rows`` are the SLO's ``burn_windows``:
+
+        a row of the severity, or one that fires ──▶ its short window counts
+        one over its threshold in both windows,  ──▶ its short window counts if its long one is all held, given the
+        its long one not all held yet                history ``held``, while the failures are still in the short one
+                                                     and the alert is still open
+        any other ─────────────────────────────────▶ doesn't: with nothing burning at a steady rate of requests, it won't start
+
+    Without ``rows``, every row counts."""
+    wait = clear_wait(severity)
+    if rows is None:
+        return max(row.short for row in ALERT_WINDOWS) + wait
+    quiet_in = max(
+        [row.short for row in ALERT_WINDOWS if row.severity == severity] or [row.short for row in ALERT_WINDOWS]
+    )
+    later: list[tuple[timedelta, timedelta]] = []  # when a row starts to fire, and its short window
+    for row in rows:
+        short = timedelta(minutes=row.short_window_minutes)
+        if row.firing:
+            quiet_in = max(quiet_in, short)
+        elif not row.covered and row.enough_traffic and _over_threshold(row):
+            starts_in = timedelta(hours=row.long_window_hours) - held if held is not None else timedelta(0)
+            if starts_in <= short:
+                later.append((starts_in, short))
+    for starts_in, short in sorted(later):
+        if starts_in <= quiet_in + wait:
+            quiet_in = max(quiet_in, short)
+    return quiet_in + wait
+
+
+def _over_threshold(row: BurnWindow) -> bool:
+    """Whether both of a row's windows were measured at its threshold or over."""
+    return (
+        row.long_burn_rate is not None and row.short_burn_rate is not None
+        and min(row.long_burn_rate, row.short_burn_rate) >= row.threshold
+    )
 
 
 def burn_quiet(rows: Iterable[BurnWindow] | None, severities: Collection[str]) -> bool | None:
@@ -454,7 +499,9 @@ def _measured(
     status = slo_status(budget, alerts)
     budget = budget.model_copy(update={
         "status": status,
-        "status_reason": slo.unmeasurable_reason or status_reason(status, budget, alerts, stopped_serving=reading.stopped_serving),
+        "status_reason": slo.unmeasurable_reason or status_reason(
+            status, budget, alerts, stopped_serving=reading.stopped_serving, window=reading.slo_window,
+        ),
         "exhaustion_hours": 0.0 if budget.has_data and budget.budget_remaining <= 0 else None,  # and _with_forecasts
         "status_since": budget.computed_at,
         "firing_alert": alerts[0] if alerts else None,
@@ -463,14 +510,19 @@ def _measured(
     return SloStatus(budget=budget, alerts=alerts, corrections_removed=reading.corrections_removed)
 
 
-def status_reason(status: str, budget: SloBudget, alerts: list[dict], *, stopped_serving: bool = False) -> str:
+def status_reason(
+    status: str, budget: SloBudget, alerts: list[dict], *, stopped_serving: bool = False,
+    window: SliCounts | None = None,
+) -> str:
     """Why an SLO has its status, for the answer row's sentence. No data with nothing counted in the
     window, before correction windows were removed, and spans its rule left out of it is an operation
     that stopped serving (``SloReading.stopped_serving``): it had deciding spans in the lookback and
     none in the window, and it still calls out. Its charts show those calls, so it isn't "no requests".
-    One whose requests a correction covers served, so it's no_requests, as before."""
+    One whose requests a correction covers served, so it's no_requests, as before. A ``window`` that
+    held requests, but fewer than MIN_REQUESTS, is too_few_requests."""
+    too_few = window is not None and window.total > 0 and not enough_requests(window)
     return {
-        "no_data": "stopped_serving" if stopped_serving else "no_requests",
+        "no_data": "stopped_serving" if stopped_serving else "too_few_requests" if too_few else "no_requests",
         "warming_up": "warming_up",
         "breached": "budget_spent",
         "at_risk": "alert_firing" if alerts else "low_traffic" if budget.low_traffic else "low_budget",

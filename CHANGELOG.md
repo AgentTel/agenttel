@@ -6,6 +6,10 @@ All notable changes to AgentTel are listed here. The format follows
 ## [Unreleased]
 
 ### Changed
+- **A burn alert says when it will clear, and its resolve says when it did.** An alert ends with the time
+  it clears by if the burn stops now, worked out from every alert window its SLO is over. A resolve gives the time the
+  alert cleared, and whether another alert can follow. The bell and every channel show it.
+  The alert-text checklist (`tests/alert_text.md`) asks for a likely cause only when there is one.
 - **MCP tools have one name each, and say whether they change anything.** `tools/list` names each tool with
   its agent's namespace plus its own name, such as `slo_get_budget_status` and `error_budget_get_budget_status`
   (before, both were `get_budget_status`), or `ext_<server>_<tool>` for an external server's tools. Each tool
@@ -13,6 +17,27 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **Alert events, for a channel type that keeps an alert open until it ends.** A dispatcher that sets
+  `takes_events` is sent alert events (`platform/alert_events.py`) in place of the words: a trigger when a
+  critical or high burn alert fires, one per service, so two SLOs burning on one service are one alert and high
+  turning critical updates it, and a resolve when the last burn alert on that service clears. The key it gets is a
+  SHA-256, with nothing of the tenant in it. It gets nothing else: no request for approval and no notice, from a
+  built-in agent or an agent plugin. PagerDuty is the first channel type of this kind.
+- **PagerDuty, for burn-rate alerts.** A PagerDuty channel takes an Events API v2 integration key and the
+  service's region, US or EU. It gets burn-rate alerts and nothing else: a critical or high alert triggers a
+  PagerDuty alert, and the clear that leaves no burn alert open on the service resolves it. One outage is one
+  PagerDuty alert, whatever SLOs burn on the service: a high alert that turns critical goes to the same one, and a
+  burn that comes back after its clear opens a new one. A medium alert isn't sent. Approval requests, freezes and
+  every other message never go to PagerDuty. Give each AgentTel install a PagerDuty integration of its own: two that
+  share a key would close each other's alerts for a service they both watch. A new key or region, or removing the
+  channel, resolves what the old key has open.
+  The alert's key there is a hash, so no tenant name reaches PagerDuty, and the integration key is kept like
+  the other channel secrets, shown only as its last four. A miss is sent again as on the other channels, and a 429
+  is tried again after 30 s and 60 s. Test sends a test alert and then its resolve, so the service shows one alert,
+  already resolved. Depending on the service's urgency rules, it can notify whoever is on call. Each request to
+  PagerDuty is a CLIENT span (its event action, status, retry and `error.type`, never the key or the tenant), and
+  `agenttel_channel_sends_total{channel_type, outcome}` and `agenttel_channel_last_success_timestamp_seconds` count
+  every channel's sends, Tests left out.
 - **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
   `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
@@ -78,6 +103,14 @@ All notable changes to AgentTel are listed here. The format follows
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 
 ### Fixed
+- **An SLO with fewer than 5 requests in its window reads No data.** It used to read healthy with a full budget on a
+  few good requests, or a spent budget on one failure. Now it reads "too few requests to measure", with no budget
+  figure and nothing that alerts, warns or freezes. Burn alerts already needed 5 bad requests; on an SLO with a 1- or
+  2-day window and too few requests in it, the 72-hour row no longer fires either. An agent plugin can use the same
+  floor, `platform/slo/windows.enough_requests`.
+- **A budget warning that needs action reaches your channels.** A high or critical Error Budget warning now goes to
+  Slack, email and webhooks as well as the bell. A channel that was on when it was raised, but down, is sent it
+  again for up to a day while the warning still holds, also after a restart. A medium or low one stays in the bell.
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
 
