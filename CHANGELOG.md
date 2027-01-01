@@ -21,6 +21,8 @@ All notable changes to AgentTel are listed here. The format follows
   (`RETENTION_ALERT_HISTORY_DAYS`; 0 keeps them forever). `ControlPlaneRetention` has a new required field,
   `alert_history_days`: a plugin's tenant retention that copies the limits it's given keeps working, and one that
   builds its own now gives it.
+- **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
+  `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
   server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
   the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant
@@ -101,12 +103,43 @@ All notable changes to AgentTel are listed here. The format follows
   when it fired) and `burn_alert_clears` (when each one last cleared), both read from storage for a plugin that
   missed an event or restarted. A plugin agent's reactive action gets every one of them: unlike other reactive
   events, they aren't limited to one a service every 5 minutes, so the one that ends an outage is never held back.
+- **An agent plugin can add sections to its own agent page.** A frontend extension's `agentSections` names the
+  agent, the section's tab, where it goes (after Overview, Decisions or Activity) and an optional count. Only that
+  agent's page shows them, its own page or the generic one. A page may leave out Overview, and give the status line
+  its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
 
 ### Security
+- **The frontend's build and test tools are on their patched releases.** Vite goes to 6.4.6 and PostCSS to 8.5.35, which
+  fixes, among others, remote code execution through a dev server exposed with `--host`. Build- and test-only packages
+  they pull in move to their fixed releases too: `cross-spawn`, `js-yaml`, `brace-expansion`, `picomatch`,
+  `postcss-selector-parser`, `nanoid`, `source-map-js`, `ws`, `form-data`, `flatted`, `@babel/core`, `browserslist`,
+  `baseline-browser-mapping` and `@humanfs/node`. `typescript-eslint` stays at 8.56.1. None of these ship in the built
+  app, and no package the app ships changes.
+- **The frontend's tests run on Vitest 4.** `vitest` and `@vitest/coverage-v8` go to 4.1.12, which fixes a file read
+  through the Vitest UI server, a file read through a mock's redirect and code injection through mock registration.
+  Vitest 4 runs its own workers, so `tinypool` and its prototype-pollution bugs are gone, and `@vitest/coverage-v8` 4 no
+  longer pulls in `test-exclude` and `glob` with their older `minimatch`. Vite stays on 6 and Node 20 is still
+  supported. Tests that spied on `focus()` again while a spy was already on it now read that spy's calls, as `vi.spyOn`
+  on a mock returns the same mock in Vitest 4. The `minimatch` 10 under `typescript-eslint` 8.56.1 has the same two
+  `minimatch` bugs and stays until `typescript-eslint` moves to `minimatch` 11.
+- **The frontend's runtime libraries are on patched releases.** react-router-dom and react-router 7.18.5, and ECharts
+  6.1.0. The unused PDF export (`src/lib/exportPdf.ts`) and html2pdf.js are removed, which takes jsPDF, html2canvas,
+  DOMPurify and fflate out of the frontend's dependencies; the Report's Save as PDF still opens the browser's print
+  dialog.
+- **Login tokens are signed and checked with PyJWT, in place of python-jose.** python-jose has an open advisory
+  with no fixed release (GHSA-3qf3-8w2g-rqmx), and it brought in ecdsa, which has another (GHSA-wj6h-64fc-37mp);
+  neither package is installed now, nor rsa, which only python-jose needed. Tokens are the same bytes as before,
+  so a sign-in made before an upgrade keeps working, and one made after still works on a server rolled back. The
+  checks are the same: HS256 alone, whatever a token's header names (never `none`), `exp` and `nbf` with no
+  leeway, a future `iat` taken as before. `JWTError` from `agenttel_server.auth.jwt` is now PyJWT's error. PyJWT
+  2.15.1 or later is required: every release before 2.15 has a published advisory.
+- **A token signed with the server's key but naming no user is a 401, not a 500.** A login token with no `sub` was
+  refused with an internal error on any signed-in route, `/api/auth/ws-ticket` included. It now gets the same 401
+  as any other refused token.
 - **The backend installs OpenTelemetry 1.45.3.** The OpenTelemetry API up to 1.45.1 takes quadratic time to parse
   a crafted `traceparent` (GHSA-mf5v-w3w3-f6cg), and the locks pinned 1.45.1. The backend's code doesn't use it,
   since its own middleware reads `traceparent`, but anthropic and fastapi install it. Both locks now pin the API

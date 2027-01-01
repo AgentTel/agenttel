@@ -149,7 +149,7 @@ async def test_tenants_are_limited_apart(api, auth_on, monkeypatch):
 async def test_a_token_this_server_didnt_sign_counts_per_client_ip(api, auth_on):
     victim = await _tenant()
     user = await _user(victim)
-    forged = JWTManager("another-servers-secret").create_access_token(user.id, user.username, "viewer", victim)
+    forged = JWTManager("another-servers-secret-for-this-test-only").create_access_token(user.id, user.username, "viewer", victim)
 
     assert await _statuses(api, 1, {"Authorization": f"Bearer {forged}"}) == [401]
 
