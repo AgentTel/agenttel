@@ -141,6 +141,12 @@ All notable changes to AgentTel are listed here. The format follows
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 
 ### Fixed
+- **An audit row whose text holds a NUL or half a surrogate pair is saved.** Postgres holds neither, and a service or
+  operation name comes from whoever sends telemetry, so an audit row naming such a service failed to save. One cleaner,
+  `storable_text` in `platform/stored_text.py`, now prepares the text the audit log and notification history write: a
+  NUL is dropped, half a surrogate pair becomes U+FFFD (a notification had `?` there), and a whole pair held as two code
+  points becomes its character. An audit row's service and operation are cut to 256 characters, as ingest cuts names,
+  and so is the audit log's service filter. An agent plugin that writes text to Postgres uses the same cleaner.
 - **An SLO with fewer than 5 requests in its window reads No data.** It used to read healthy with a full budget on a
   few good requests, or a spent budget on one failure. Now it reads "too few requests to measure", with no budget
   figure and nothing that alerts, warns or freezes. Burn alerts already needed 5 bad requests; on an SLO with a 1- or

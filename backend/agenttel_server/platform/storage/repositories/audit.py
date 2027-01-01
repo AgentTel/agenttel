@@ -6,7 +6,9 @@ and pages continue after the last (timestamp, id) seen in that order (keyset
 pagination, stable when timestamps repeat).
 
 input_data and output_data are stored as JSON text that Postgres reads as jsonb, since the
-filters cast them: what it can't read is replaced on the way in (_stored_json).
+filters cast them: what it can't read is replaced on the way in (_stored_json). The text columns go
+in through storable_text, service and operation through storable_name (platform/stored_text.py), so
+what is read back is what was stored, and log_action's own return is the entry as built.
 """
 
 from __future__ import annotations
@@ -14,7 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -47,10 +48,15 @@ from agenttel_server.platform.audit_facts import (
     is_latency_wait,
     unfilled_row_status,
 )
+from agenttel_server.platform.stored_text import storable_name, storable_text
 
 logger = logging.getLogger(__name__)
 
 _FACT_COLUMNS = ("actor_kind", "actor", "service", "operation", "outcome", "outcome_detail", "approved_by")
+# Of the fact columns, service and operation are names, cut as ingest cuts them, and these three are text.
+# actor_kind and outcome are the app's own words.
+_NAME_FACTS = frozenset({"service", "operation"})
+_TEXT_FACTS = frozenset({"actor", "outcome_detail", "approved_by"})
 
 # audit_facts.is_decision and stands_in_for_run, in SQL (the parameter is NOT_RUNNING_SUFFIX).
 _DECISION = (
@@ -157,9 +163,6 @@ _PAGE_ORDER: dict[AuditOrder, tuple[str, str, str]] = {
     "newest": ("tenant_id", "DESC", "<"),
     "oldest": ("tenant_id DESC", "ASC", ">"),
 }
-# Half a surrogate pair, which Python's json writes as a \u escape and Postgres refuses as jsonb. A whole
-# pair held as two code points is written as the escapes of one character, which it reads.
-_HALF_SURROGATE_PAIR = re.compile("[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]")
 
 
 def _stored_time(value: datetime) -> str:
@@ -175,16 +178,12 @@ def _read_time(text: str) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
-def _jsonb_text(text: str) -> str:
-    """Text as Postgres reads it in jsonb: a NUL dropped, half a surrogate pair as U+FFFD."""
-    return _HALF_SURROGATE_PAIR.sub("\ufffd", text.replace("\x00", ""))
-
-
 def _jsonb_key(key: object) -> object:
-    """A key as Postgres reads it in jsonb. A float key that isn't finite is the text json wrote for it,
-    which Postgres reads: only a value that isn't finite is null."""
+    """A key as Postgres reads it in jsonb: text through storable_text (a NUL dropped, half a surrogate pair
+    as U+FFFD). A float key that isn't finite is the text json wrote for it, which Postgres reads: only a
+    value that isn't finite is null."""
     if isinstance(key, str):
-        return _jsonb_text(key)
+        return storable_text(key)
     if isinstance(key, float) and not math.isfinite(key):
         return "NaN" if math.isnan(key) else "Infinity" if key > 0 else "-Infinity"
     return key
@@ -192,8 +191,12 @@ def _jsonb_key(key: object) -> object:
 
 def _jsonb_safe(value: object) -> object:
     """``value`` with what Postgres can't read as jsonb replaced: a float value that isn't finite (NaN, an
-    infinity) is None, and a NUL is dropped and half a surrogate pair is U+FFFD, in keys too. All else is as
-    it was, a dict or list held twice or inside itself too, so json.dumps writes it, or refuses it, as before.
+    infinity) is None, and text goes through storable_text, in keys too: a NUL is dropped, half a surrogate pair
+    is U+FFFD, and a whole pair held as two code points is its character, which json.dumps writes as the same
+    escapes. Two keys that differ only by a NUL are one key then, and so are a key's two-code-point form and its
+    character, where json.dumps wrote that one twice: jsonb keeps the last of a repeated key, so what Postgres
+    reads is the same. All else is as it was, a dict or list held twice or inside itself too, so json.dumps
+    writes it, or refuses it, as before.
 
     Walks with a stack: nesting json.dumps can write mustn't overflow this.
     """
@@ -202,7 +205,7 @@ def _jsonb_safe(value: object) -> object:
 
     def copied(item: object) -> object:
         if isinstance(item, str):
-            return _jsonb_text(item)
+            return storable_text(item)
         if isinstance(item, float):
             return item if math.isfinite(item) else None
         if not isinstance(item, (dict, list, tuple)):
@@ -226,7 +229,26 @@ def _jsonb_safe(value: object) -> object:
 def _stored_json(data: dict[str, object]) -> str:
     """Data as the audit table stores it: JSON Postgres reads as jsonb, a value JSON has no type for written
     as its str. A number that isn't finite and got past _jsonb_safe fails the write, not each read after."""
-    return json.dumps(_jsonb_safe(data), default=lambda other: _jsonb_text(str(other)), allow_nan=False)
+    return json.dumps(_jsonb_safe(data), default=lambda other: storable_text(str(other)), allow_nan=False)
+
+
+def _stored_text(text: str | None) -> str | None:
+    """A text column as the audit table stores it (storable_text); None stays None."""
+    return None if text is None else storable_text(text)
+
+
+def _stored_facts(facts: object) -> tuple[object, ...]:
+    """The fact columns of an entry, or of audit_facts' answer, in _FACT_COLUMNS' order as the table stores
+    them: service and operation through storable_name, the other text through storable_text, None as None."""
+    stored: list[object] = []
+    for column in _FACT_COLUMNS:
+        value = getattr(facts, column)
+        if value is not None and column in _NAME_FACTS:
+            value = storable_name(value)
+        elif column in _TEXT_FACTS:
+            value = _stored_text(value)
+        stored.append(value)
+    return tuple(stored)
 
 
 def _json_object(text: Any) -> dict[str, object]:
@@ -262,15 +284,15 @@ class AuditRepository:
             (
                 entry.id,
                 tenant_id,
-                entry.agent_id,
-                entry.action_type,
-                entry.description,
+                storable_text(entry.agent_id),
+                storable_text(entry.action_type),
+                storable_text(entry.description),
                 _stored_json(entry.input_data),
                 _stored_json(entry.output_data),
-                entry.status,
+                storable_text(entry.status),
                 entry.duration_ms,
                 _stored_time(entry.timestamp),
-                *(getattr(entry, column) for column in _FACT_COLUMNS),
+                *_stored_facts(entry),
                 entry.cycle_id,
             ),
         )
@@ -535,7 +557,7 @@ class AuditRepository:
                     output_data=_json_object(r["output_data"]),
                     status=unfilled_row_status(r["status"] or ""),
                 )
-                updates.append((*(getattr(facts, c) for c in _FACT_COLUMNS), r["id"]))
+                updates.append((*_stored_facts(facts), r["id"]))
             await db.executemany(
                 f"""UPDATE audit_entries SET {', '.join(f'{c} = ?' for c in _FACT_COLUMNS)}
                     WHERE id = ? AND actor_kind IS NULL""",
@@ -560,7 +582,7 @@ class AuditRepository:
             ("agent_id", query.agent_id),
             ("action_type", query.action_type),
             ("outcome", query.outcome),
-            ("service", query.service),
+            ("service", query.service and storable_name(query.service)),  # as save_audit_entry stores it
             ("cycle_id", query.cycle_id),
         ):
             if value:

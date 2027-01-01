@@ -62,6 +62,7 @@ from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.pagerduty import OpenTestAlert, PagerDutyDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
+from agenttel_server.platform.stored_text import storable_text
 
 logger = logging.getLogger(__name__)
 
@@ -356,9 +357,9 @@ class NotificationService:
         In the app, the record is the delivery, so there it raises.
 
         ``event_type``, ``severity`` and ``link`` are what the inbox shows. Text Postgres
-        can't hold (half a surrogate pair, a NUL) doesn't stop the alert: it is replaced.
+        can't hold (half a surrogate pair, a NUL) doesn't stop the alert: storable_text replaces it.
         """
-        recipient, subject, body, link = _storable(recipient), _storable(subject), _storable(body), _storable(link)
+        recipient, subject, body, link = storable_text(recipient), storable_text(subject), storable_text(body), storable_text(link)
         channels = await storage.list_channels()
         matched = [
             ch for ch in channels
@@ -583,7 +584,7 @@ class NotificationService:
                 outcome = await self._page_until(ends_at, channel, message, partial(self._page_wanted, channel, to, message, alert))
             else:
                 outcome = await self._dispatch_until(
-                    ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(_with_link(message)), **check,
+                    ends_at, channel, storable_text(message.recipient), storable_text(message.subject), storable_text(_with_link(message)), **check,
                 )
             if not outcome.delivered:
                 await _note(alert.not_sent, to)
@@ -638,14 +639,14 @@ class NotificationService:
         record = NotificationRecord(
             id=str(ULID()),
             channel_type=message.channel_type,
-            recipient=_storable(message.recipient),
-            subject=_storable(message.subject),
-            body=_storable(message.body),
+            recipient=storable_text(message.recipient),
+            subject=storable_text(message.subject),
+            body=storable_text(message.body),
             status="sent" if error is None else "failed",
             error=error,
             event_type=message.event_type,
             severity=message.severity,
-            link=_storable(message.link),
+            link=storable_text(message.link),
             note=note,
         )
         try:
@@ -781,11 +782,6 @@ def _with_link(message: _Message) -> str:
     if not message.link or not base.startswith(("http://", "https://")):
         return message.body
     return f"{message.body}\n\n{base}{message.link}"
-
-
-def _storable(text: str) -> str:
-    """``text`` as Postgres can hold it and a message can carry it."""
-    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
 def _delivery_note(error: str | None, left_out: int, refused_by_server: int) -> str | None:
