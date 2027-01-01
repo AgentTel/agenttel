@@ -598,8 +598,9 @@ ALTER TABLE spans ADD COLUMN IF NOT EXISTS resource_attributes TEXT NOT NULL DEF
 ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS severity_number INTEGER;
 ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS resource_attributes TEXT NOT NULL DEFAULT '{}';
 
--- k8s metric points: data points whose resource names a k8s object and no service.name (the telemetry
--- store's k8s.py), as the OTel Collector's k8s_cluster and kubeletstats receivers send them. Ids as
+-- k8s metric points: data points on a resource that names a k8s object, of any metric when it has no
+-- service.name and of a k8s.* or container.* metric when it has one (the telemetry store's k8s.py), as the OTel
+-- Collector's k8s_cluster and kubeletstats receivers send them. Ids as
 -- telemetry_events' (with a dedup token, a resent batch gets the same ids); times as ISO text. Alembic 030.
 CREATE TABLE IF NOT EXISTS k8s_metric_points (
     id                  TEXT PRIMARY KEY,

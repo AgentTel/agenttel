@@ -11,6 +11,11 @@ All notable changes to AgentTel are listed here. The format follows
   (before, both were `get_budget_status`), or `ext_<server>_<tool>` for an external server's tools. Each tool
   carries `readOnlyHint` and `destructiveHint` from its side effects. `tools/call` takes that name or
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
+- **Kubernetes and container metrics are no longer stored as a service's metrics.** A metric named `k8s.*` or
+  `container.*` on a resource that names a Kubernetes object is stored as a k8s metric point even when the resource
+  has a `service.name`, as the Collector's k8sattributes processor gives one to the pod and container metrics of its
+  k8s_cluster and kubeletstats receivers. They used to be stored as metrics of that service. Points stored before stay
+  where they are.
 
 ### Added
 - **An alert history.** Each change of an alert (fired, updated or cleared) is one row in the new `alert_history`
@@ -107,12 +112,12 @@ All notable changes to AgentTel are listed here. The format follows
   agent, the section's tab, where it goes (after Overview, Decisions or Activity) and an optional count. Only that
   agent's page shows them, its own page or the generic one. A page may leave out Overview, and give the status line
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
-- **Kubernetes metrics from the OpenTelemetry Collector are kept.** Data points on a resource that names a Kubernetes
-  object (a pod, container, node, workload or namespace) and has no `service.name`, as the Collector's k8s_cluster
-  and kubeletstats receivers send them, are stored as k8s metric points instead of dropped: the metric name and
-  attributes as sent, and a cumulative counter as its increase since the previous point. A resource with a
-  `service.name` is read as before. `TelemetryStore.k8s_metric_values` reads each series over a range, on every
-  store (Alembic revision 030, ClickHouse migration 0006). Nothing in the UI reads them.
+- **Kubernetes metrics from the OpenTelemetry Collector are kept.** Gauge and sum points on a resource that names a
+  Kubernetes object (a pod, container, node, workload or namespace), as the Collector's k8s_cluster and kubeletstats
+  receivers send them, are stored as k8s metric points: those named `k8s.*` or `container.*` whether or not the
+  resource has a `service.name`, and any other when it has none. The metric name and attributes are as sent, and a
+  cumulative counter is stored as its increase since the previous point. `TelemetryStore.k8s_metric_values` reads each
+  series over a range, on every store (Alembic revision 030, ClickHouse migration 0006). Nothing in the UI reads them.
 - **Kubernetes events are kept as events too.** A log that carries a Kubernetes Event, from the Collector's k8sobjects
   or k8s_events receiver, is stored as a log as before and also as an event about its object: its reason, type and
   count, not its message text. `TelemetryStore.k8s_events` reads each event's newest observation (Alembic revision

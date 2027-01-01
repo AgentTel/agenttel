@@ -269,14 +269,16 @@ async def test_k8s_gauges_and_delta_sums_are_stored_as_sent(
 async def test_a_service_with_k8s_attributes_keeps_the_service_rule(
     each_store, now, isolated_test_tenant, cumulative_state, client,  # noqa: F811
 ):
-    """The same counter on a resource with a ``service.name`` and a pod's attributes: the service's increases in
-    metric points, nothing in k8s metric points."""
+    """An app's own counter on a resource with a ``service.name`` and a pod's attributes: the service's increases
+    in metric points, nothing in k8s metric points."""
     start, end = _window(now, 11)
     for n, at in enumerate(every_minute(start + timedelta(seconds=30), 10), start=1):
         await _send(client, sum_export(
-            "checkout", CPU, 3.0 * n, temporality=CUMULATIVE, start=start, at=at, resource=pod(), unit="s",
+            "checkout", "orders.placed", 3.0 * n, temporality=CUMULATIVE, start=start, at=at, resource=pod(),
         ))
 
-    buckets = await each_store.metric_series(isolated_test_tenant, "checkout", "", CPU, start, end, MINUTE, now=now)
+    buckets = await each_store.metric_series(
+        isolated_test_tenant, "checkout", "", "orders.placed", start, end, MINUTE, now=now,
+    )
     assert [(b.count, b.sum) for b in buckets] == [(1, 3.0)] * 9
     assert await _series(each_store, isolated_test_tenant, now, start, end) == []

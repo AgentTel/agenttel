@@ -323,6 +323,46 @@ async def test_a_service_with_k8s_attributes_stays_on_the_service_path(
     assert await _k8s_values(memory_telemetry_store, isolated_test_tenant) == []
 
 
+async def test_one_resource_sends_k8s_metrics_and_its_services_own(
+    client: AsyncClient, isolated_test_tenant, memory_telemetry_store, monkeypatch,
+):
+    """A container's resource with a ``service.name``, as the k8sattributes processor gives it: its ``k8s.*`` and
+    ``container.*`` metrics are k8s points (a histogram among them dropped), the app's own are the service's, and
+    every cumulative sum goes to the streams' state in one call."""
+    calls: list[list] = []
+    real = ingest_metrics.cumulative_streams.observe
+
+    async def observe(tenant_id, points):
+        calls.append([stream for stream, _ in points])
+        return await real(tenant_id, points)
+
+    monkeypatch.setattr(ingest_metrics.cumulative_streams, "observe", observe)
+    when = datetime.now(timezone.utc) - timedelta(minutes=5)
+    counter = {"isMonotonic": True, "aggregationTemporality": 2, "dataPoints": [
+        {"asInt": "9", "startTimeUnixNano": _nanos(when - timedelta(minutes=10)), "timeUnixNano": _nanos(when)},
+    ]}
+    body = await _send(client, _resource_metrics(
+        [{"key": "service.name", "value": {"stringValue": "checkout"}}, *_CONTAINER],
+        {"name": "k8s.container.restarts", "gauge": {"dataPoints": [{"asInt": "2", "timeUnixNano": _nanos(when)}]}},
+        {"name": "container.cpu.time", "unit": "s", "sum": counter},
+        {"name": "container.latency", "histogram": {"aggregationTemporality": 2, "dataPoints": [
+            {"count": "2", "sum": 3.0, "bucketCounts": ["1", "1"], "explicitBounds": [1.0], "timeUnixNano": _nanos(when)},
+        ]}},
+        {"name": "orders.placed", "sum": counter},
+        {"name": "queue.depth", "gauge": {"dataPoints": [{"asDouble": 7.0, "timeUnixNano": _nanos(when)}]}},
+    ))
+
+    # A cumulative sum's first point is only its stream's reference: nothing stored for either counter.
+    assert body["data"] == {"processed": 2, "dropped": 1, "rejected": 0}
+    assert [(p.service_name, p.metric_name) for p in memory_telemetry_store._points[isolated_test_tenant]] == [
+        ("checkout", "queue.depth"),
+    ]
+    [restarts] = await _k8s_values(memory_telemetry_store, isolated_test_tenant)
+    assert (restarts.object_kind, restarts.metric_name, restarts.last_value) == ("container", "k8s.container.restarts", 2.0)
+    assert restarts.resource_attributes["service.name"] == "checkout"
+    assert len(calls) == 1 and len(calls[0]) == 2  # both counters, no histogram
+
+
 async def test_k8s_points_too_old_not_finite_or_in_a_histogram_are_not_kept(
     client: AsyncClient, isolated_test_tenant, memory_telemetry_store, monkeypatch,
 ):

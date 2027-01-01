@@ -73,9 +73,10 @@ class MetricPoint(BaseModel):
 
 
 class K8sMetricPoint(BaseModel):
-    """One data point whose resource names a k8s object and no service (telemetry_store/k8s.py), as the OTel
-    Collector's k8s_cluster and kubeletstats receivers send them. A series is (cluster, namespace, object_kind,
-    object_name, pod, metric_name, attributes); the node, workload and resource go with each point."""
+    """One data point on a resource that names a k8s object: one with no service, or a ``k8s.*`` or
+    ``container.*`` metric of any (telemetry_store/k8s.py), as the OTel Collector's k8s_cluster and
+    kubeletstats receivers send them. A series is (cluster, namespace, object_kind, object_name, pod,
+    metric_name, attributes); the node, workload and resource go with each point."""
 
     cluster: str = ""
     namespace: str = ""

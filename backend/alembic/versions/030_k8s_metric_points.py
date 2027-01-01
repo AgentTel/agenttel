@@ -1,13 +1,13 @@
-"""Add k8s_metric_points: metric points from k8s resources with no service.name
+"""Add k8s_metric_points: metric points from k8s resources
 
 Revision ID: 030
 Revises: 029
 
-The telemetry store keeps data points whose resource names a k8s object (a pod, container, volume, node,
-workload or namespace) and no service.name, as the OTel Collector's k8s_cluster and kubeletstats receivers
-send them, in a table of their own: metrics ingest dropped them before. One row a point, keyed as
-telemetry_events is (a batch resent with its dedup token gets the same ids), times as ISO text, deleted by
-the retention run with the raw telemetry (RETENTION_RAW_DAYS).
+The telemetry store keeps data points on a resource that names a k8s object (a pod, container, volume, node,
+workload or namespace), of any metric when it has no service.name and of a k8s.* or container.* metric when it
+has one, as the OTel Collector's k8s_cluster and kubeletstats receivers send them, in a table of their own.
+One row a point, keyed as telemetry_events is (a batch resent with its dedup token gets the same ids), times
+as ISO text, deleted by the retention run with the raw telemetry (RETENTION_RAW_DAYS).
 
 Additive: an older image ignores the table. The storage bootstrap has the same CREATE TABLE IF NOT EXISTS for
 a database that doesn't run Alembic.
