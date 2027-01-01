@@ -122,19 +122,23 @@ All notable changes to AgentTel are listed here. The format follows
   now refused, reported as OTLP partial success.
 
 ### Security
+- **The frontend's lint tools are on `minimatch` 11.** `typescript-eslint` goes to 8.73.0, the first release whose
+  parser takes `minimatch` 11, so the `minimatch` under it moves from 10.2.4 to 11.0.25. That fixes a denial of service
+  through amplified glob parts and a `minimatch.escape()` whose output could match more or less than its input, and
+  11.0.25 also fixes two later `minimatch` bugs that could use too much CPU or memory on some patterns. Only the lint
+  tools change; nothing in the built app does.
 - **The frontend's build and test tools are on their patched releases.** Vite goes to 6.4.6 and PostCSS to 8.5.35, which
   fixes, among others, remote code execution through a dev server exposed with `--host`. Build- and test-only packages
   they pull in move to their fixed releases too: `cross-spawn`, `js-yaml`, `brace-expansion`, `picomatch`,
   `postcss-selector-parser`, `nanoid`, `source-map-js`, `ws`, `form-data`, `flatted`, `@babel/core`, `browserslist`,
-  `baseline-browser-mapping` and `@humanfs/node`. `typescript-eslint` stays at 8.56.1. None of these ship in the built
-  app, and no package the app ships changes.
+  `baseline-browser-mapping` and `@humanfs/node`. None of these ship in the built app, and no package the app ships
+  changes.
 - **The frontend's tests run on Vitest 4.** `vitest` and `@vitest/coverage-v8` go to 4.1.12, which fixes a file read
   through the Vitest UI server, a file read through a mock's redirect and code injection through mock registration.
   Vitest 4 runs its own workers, so `tinypool` and its prototype-pollution bugs are gone, and `@vitest/coverage-v8` 4 no
   longer pulls in `test-exclude` and `glob` with their older `minimatch`. Vite stays on 6 and Node 20 is still
   supported. Tests that spied on `focus()` again while a spy was already on it now read that spy's calls, as `vi.spyOn`
-  on a mock returns the same mock in Vitest 4. The `minimatch` 10 under `typescript-eslint` 8.56.1 has the same two
-  `minimatch` bugs and stays until `typescript-eslint` moves to `minimatch` 11.
+  on a mock returns the same mock in Vitest 4.
 - **The frontend's runtime libraries are on patched releases.** react-router-dom and react-router 7.18.5, and ECharts
   6.1.0. The unused PDF export (`src/lib/exportPdf.ts`) and html2pdf.js are removed, which takes jsPDF, html2canvas,
   DOMPurify and fflate out of the frontend's dependencies; the Report's Save as PDF still opens the browser's print
