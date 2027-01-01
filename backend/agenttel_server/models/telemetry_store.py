@@ -150,7 +150,12 @@ MAX_K8S_EVENT_COUNT = 2**31 - 1
 class K8sEvent(BaseModel):
     """One observation of a k8s Event (as written), or an event's newest observation in a range (as read).
     An event is (cluster, uid); k8s updates an Event in place, so one event is seen again as its count grows.
-    Its message text is not kept: it can hold anything a probe or a controller prints."""
+    Its message text is not kept: it can hold anything a probe or a controller prints.
+
+    ``first_seen`` is when the event first happened, as Kubernetes reports it (telemetry_store/k8s.py): k8s
+    keeps an Event about an hour, so its observations alone can't say whether it began before or after
+    something else. Built without one, it is ``seen_at``; one later than ``seen_at`` is held to it. As read, it
+    is the earliest among the observations the read takes."""
 
     uid: str
     cluster: str = ""
@@ -161,6 +166,20 @@ class K8sEvent(BaseModel):
     type: str = ""  # Normal, Warning
     count: int = Field(1, ge=1, le=MAX_K8S_EVENT_COUNT)  # how many times k8s saw it, as of this observation
     seen_at: datetime  # the log record's time
+    first_seen: datetime  # when it first happened; seen_at when not given, and never after it
+
+    @model_validator(mode="before")
+    @classmethod
+    def _first_seen_defaults_to_seen_at(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("first_seen") is None and "seen_at" in data:
+            return {**data, "first_seen": data["seen_at"]}
+        return data
+
+    @model_validator(mode="after")
+    def _first_seen_is_never_after_seen_at(self) -> K8sEvent:
+        if self.first_seen > self.seen_at:
+            self.first_seen = self.seen_at
+        return self
 
 
 class K8sEventQuery(BaseModel):

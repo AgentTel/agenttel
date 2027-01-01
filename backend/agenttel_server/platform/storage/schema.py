@@ -337,7 +337,8 @@ k8s_events = Table(
     Column("reason", Text, nullable=False, server_default=""),
     Column("type", Text, nullable=False, server_default=""),
     Column("count", Integer, nullable=False, server_default="1"),
-    Column("recorded_at", Text, nullable=False),
+    Column("recorded_at", Text, nullable=False),  # the observation's time
+    Column("first_seen_at", Text, nullable=False),  # when the event first happened, as k8s reports it
 )
 
 Index("idx_k8s_events_time", k8s_events.c.tenant_id, k8s_events.c.recorded_at)

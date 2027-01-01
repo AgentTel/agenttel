@@ -240,7 +240,7 @@ def _event(body, attributes=None, resource=None, severity_text="", severity_numb
 def test_a_watched_core_event_is_an_event(watch_type):
     assert _event({"type": watch_type, "object": CORE_EVENT}) == K8sEvent(
         uid="e-1", cluster="prod-eu", namespace="shop", object_kind="pod", object_name="checkout-1",
-        reason="BackOff", type="Warning", count=7, seen_at=AT,
+        reason="BackOff", type="Warning", count=7, seen_at=AT, first_seen=AT,  # CORE_EVENT reports no first time
     )
 
 
@@ -277,6 +277,7 @@ def test_a_k8s_events_receiver_record_is_an_event():
     assert event == K8sEvent(
         uid="e-3", cluster="prod-eu", namespace="shop", object_kind="pod", object_name="web-1",
         reason="FailedScheduling", type="Warning", count=4, seen_at=AT,
+        first_seen=datetime(2024, 3, 5, 11, 59, tzinfo=timezone.utc),  # its k8s.event.start_time
     )
     assert _event("ok", attributes, resource, "Normal", 9).type == "Normal"
     assert _event("ok", attributes, resource, "", 13).type == "Warning"  # no text: a warning by its number
@@ -318,3 +319,89 @@ def test_the_namespace_is_the_involved_objects_then_the_events_then_the_resource
 ])
 def test_counts_are_whole_numbers_from_1_to_2_to_the_31_less_1(count, stored):
     assert _event({**CORE_EVENT, "count": count}).count == stored
+
+
+# --- when an event first happened -----------------------------------------------------------------------------
+
+BEFORE = datetime(2024, 3, 5, 11, 0, 0, 250000, tzinfo=timezone.utc)
+RECEIVER = {"k8s.event.reason": "BackOff", "k8s.event.uid": "e-9"}
+RECEIVER_RESOURCE = {**CLUSTER, "k8s.object.kind": "Pod", "k8s.object.name": "web-1"}
+
+
+def _first(body=None, start_time=None) -> datetime:
+    if body is not None:
+        return _event(body).first_seen
+    attributes = RECEIVER if start_time is None else {**RECEIVER, "k8s.event.start_time": start_time}
+    return _event("message", attributes, RECEIVER_RESOURCE).first_seen
+
+
+def _meta(created: str) -> dict:
+    return {"metadata": {**CORE_EVENT["metadata"], "creationTimestamp": created}}
+
+
+@pytest.mark.parametrize(("event", "expected"), [
+    pytest.param({**CORE_EVENT, "firstTimestamp": "2024-03-05T11:00:00Z", "eventTime": "2024-03-05T11:30:00.000000Z",
+                  **_meta("2024-03-05T11:45:00Z")}, AT - timedelta(hours=1), id="core-firstTimestamp-first"),
+    pytest.param({**CORE_EVENT, "firstTimestamp": None, "eventTime": "2024-03-05T11:00:00.250000Z",
+                  **_meta("2024-03-05T11:45:00Z")}, BEFORE, id="core-eventTime-next"),
+    pytest.param({**CORE_EVENT, **_meta("2024-03-05T11:45:00Z")}, AT - timedelta(minutes=15), id="core-creationTimestamp"),
+    pytest.param({**EVENTS_V1, "deprecatedFirstTimestamp": "2024-03-05T11:00:00Z",
+                  "eventTime": "2024-03-05T11:30:00.000000Z"}, AT - timedelta(hours=1), id="v1-deprecatedFirstTimestamp"),
+    pytest.param({**EVENTS_V1, "firstTimestamp": "2024-03-05T10:00:00Z", "eventTime": "2024-03-05T11:00:00.250000Z"},
+                 BEFORE, id="v1-eventTime-not-core-field"),
+    pytest.param({**EVENTS_V1, "eventTime": None, "metadata": {**EVENTS_V1["metadata"],
+                  "creationTimestamp": "2024-03-05T11:45:00Z"}}, AT - timedelta(minutes=15), id="v1-creationTimestamp"),
+])
+def test_an_events_first_time_is_its_first_reported_field(event, expected):
+    assert _first(event) == expected
+    assert _first({"type": "MODIFIED", "object": event}) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    pytest.param("2024-03-05T11:00:00Z", AT - timedelta(hours=1), id="rfc3339"),
+    pytest.param("2024-03-05T11:00:00.25Z", BEFORE, id="rfc3339-fraction"),
+    pytest.param("2024-03-05T11:00:00.250000999Z", BEFORE, id="rfc3339-nanoseconds"),
+    pytest.param("2024-03-05T12:00:00.25+01:00", BEFORE, id="rfc3339-offset"),
+    pytest.param("2024-03-05t11:00:00z", AT - timedelta(hours=1), id="rfc3339-lower-case"),
+    pytest.param("2024-03-05 11:00:00 +0000 UTC", AT - timedelta(hours=1), id="go"),
+    pytest.param("2024-03-05 11:00:00.25 +0000 UTC", BEFORE, id="go-fraction"),
+    pytest.param("2024-03-05 06:00:00.25 -0500 EST", BEFORE, id="go-offset"),
+])
+def test_each_text_form_is_read(text, expected):
+    assert _first({**CORE_EVENT, "firstTimestamp": text}) == expected
+    assert _first(start_time=text) == expected
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param(None, id="null"),
+    pytest.param("", id="empty"),
+    pytest.param("yesterday", id="not-a-time"),
+    pytest.param("2024-03-05", id="a-date"),
+    pytest.param("2024-13-05T11:00:00Z", id="no-such-month"),
+    pytest.param("2024-03-05T11:00:00", id="no-zone"),
+    pytest.param("0001-01-01 00:00:00 +0000 UTC", id="go-zero-time"),
+    pytest.param("0001-01-01T00:00:00Z", id="zero-time"),
+    pytest.param("1969-12-31T23:59:59Z", id="before-1970"),
+    pytest.param(1709636400, id="a-number"),
+    pytest.param("2024-03-05 11:00:00 +0000 UTC m=+0.5", id="go-monotonic-reading"),
+])
+def test_what_is_no_first_time_is_skipped(value):
+    """Skipped for the next field; with none left, the record's own time."""
+    assert _first({**CORE_EVENT, "firstTimestamp": value}) == AT
+    assert _first({**CORE_EVENT, "firstTimestamp": value, "eventTime": "2024-03-05T11:00:00.25Z"}) == BEFORE
+    assert _first(start_time=value) == AT
+
+
+def test_no_first_time_at_all_is_the_records_time():
+    assert _first(CORE_EVENT) == AT
+    assert _first(EVENTS_V1) == AT
+    assert _first() == AT
+
+
+def test_a_first_time_after_the_records_time_is_held_to_it():
+    later = "2024-03-05T12:30:00Z"
+    assert _first({**CORE_EVENT, "firstTimestamp": later}) == AT
+    assert _first(start_time="2024-03-05 12:30:00 +0000 UTC") == AT
+    assert K8sEvent(uid="u", seen_at=AT, first_seen=AT + timedelta(seconds=1)).first_seen == AT
+    assert K8sEvent(uid="u", seen_at=AT).first_seen == AT
+    assert K8sEvent(uid="u", seen_at=AT, first_seen=BEFORE).first_seen == BEFORE

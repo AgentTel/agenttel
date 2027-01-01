@@ -489,8 +489,9 @@ class TelemetryStore(ABC):
         """k8s events observed in [start, end) (``lookup_window`` as of ``now``: the last hour by default, 7
         days at most), the filters applied to each observation, each event (cluster, uid) once as its newest
         observation there (of two at one time, the higher count, then the higher type, reason,
-        namespace, object kind and object name, in that order, in byte order: every store picks the same one).
-        Newest first, then by uid and cluster descending, each in byte order; at most ``limit``. Never from before the log retention horizon.
+        namespace, object kind and object name, in that order, in byte order: every store picks the same one),
+        its ``first_seen`` the earliest among the observations the read takes. Newest first, then by uid and
+        cluster descending, each in byte order; at most ``limit``. Never from before the log retention horizon.
         Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
 
     @abstractmethod

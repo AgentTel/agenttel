@@ -674,15 +674,15 @@ class PostgresTelemetryStore(TelemetryStore):
         rows = [
             (
                 _batch_id(tenant_id, dedup_token, i), tenant_id, e.cluster, e.namespace, e.uid, e.object_kind,
-                e.object_name, e.reason, e.type, int(e.count), _iso(e.seen_at),
+                e.object_name, e.reason, e.type, int(e.count), _iso(e.seen_at), _iso(e.first_seen),
             )
             for i, e in enumerate(events)
         ]
         async with self._conn() as conn:
             await conn.executemany(
                 """INSERT INTO k8s_events (id, tenant_id, cluster, namespace, uid, object_kind, object_name,
-                       reason, type, count, recorded_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                       reason, type, count, recorded_at, first_seen_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                    ON CONFLICT (id) DO NOTHING""",
                 rows,
             )
@@ -1289,7 +1289,8 @@ class PostgresTelemetryStore(TelemetryStore):
             rows = await conn.fetch(
                 f"""WITH e AS (
                         SELECT DISTINCT ON (cluster, uid) cluster, uid, namespace, object_kind, object_name,
-                               reason, type, count, recorded_at::timestamptz AS t
+                               reason, type, count, recorded_at::timestamptz AS t,
+                               min(first_seen_at::timestamptz) OVER (PARTITION BY cluster, uid) AS first
                         FROM k8s_events
                         WHERE {' AND '.join(conditions)}
                         ORDER BY cluster, uid, t DESC, count DESC, type COLLATE "C" DESC, reason COLLATE "C" DESC,
@@ -1305,7 +1306,7 @@ class PostgresTelemetryStore(TelemetryStore):
             K8sEvent(
                 uid=row["uid"], cluster=row["cluster"], namespace=row["namespace"], object_kind=row["object_kind"],
                 object_name=row["object_name"], reason=row["reason"], type=row["type"],
-                count=int(row["count"]), seen_at=to_utc(row["t"]),
+                count=int(row["count"]), seen_at=to_utc(row["t"]), first_seen=to_utc(row["first"]),
             )
             for row in rows
         ]

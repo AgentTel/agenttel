@@ -596,6 +596,7 @@ class MemoryTelemetryStore(TelemetryStore):
         start, end = lookup_window(query.start, query.end, now=self._present(now))
         reasons = set(query.reasons or ())
         newest: dict[tuple[str, str], K8sEvent] = {}
+        first: dict[tuple[str, str], datetime] = {}  # the earliest first time among each event's observations
         for event in self._k8s_events.get(tenant_id, []):
             if (
                 not start <= to_utc(event.seen_at) < end
@@ -610,8 +611,12 @@ class MemoryTelemetryStore(TelemetryStore):
             held = newest.get(key)
             if held is None or _event_rank(event) > _event_rank(held):
                 newest[key] = event
+            first[key] = min(first.get(key, to_utc(event.first_seen)), to_utc(event.first_seen))
         found = sorted(newest.values(), key=lambda e: (to_utc(e.seen_at), e.uid, e.cluster), reverse=True)
-        return [e.model_copy(update={"seen_at": to_utc(e.seen_at)}) for e in found[: query.limit]]
+        return [
+            e.model_copy(update={"seen_at": to_utc(e.seen_at), "first_seen": first[(e.cluster, e.uid)]})
+            for e in found[: query.limit]
+        ]
 
     async def service_workloads(
         self, tenant_id: str, since: datetime, *, now: datetime | None = None,

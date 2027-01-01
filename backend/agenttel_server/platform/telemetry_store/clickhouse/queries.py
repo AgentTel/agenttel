@@ -31,7 +31,7 @@ K8S_METRIC_POINT_COLUMNS = (
 )
 K8S_EVENT_COLUMNS = (
     "tenant_id", "timestamp", "cluster", "namespace", "uid", "object_kind", "object_name", "reason", "type",
-    "count",
+    "count", "first_seen",
 )
 
 _SPAN_SELECT = ", ".join(SPAN_COLUMNS[1:])
@@ -358,13 +358,14 @@ K8S_METRIC_VALUES = """
     LIMIT {limit:UInt32}"""
 
 # Each k8s event (cluster, uid) observed in a range, as its newest observation there (of two at one time, the
-# higher count, then the higher of the other columns in the order TelemetryStore.k8s_events gives), the filters
-# applied to each observation. Newest first, then uid and cluster descending.
+# higher count, then the higher of the other columns in the order TelemetryStore.k8s_events gives), with the
+# earliest first time among those observations, the filters applied to each observation. Newest first, then uid
+# and cluster descending.
 K8S_EVENTS = """
     SELECT cluster, uid,
            argMax(tuple(namespace, object_kind, object_name, reason, type, count),
                   (timestamp, count, type, reason, namespace, object_kind, object_name)),
-           max(timestamp) AS seen
+           max(timestamp) AS seen, min(first_seen)
     FROM k8s_events
     WHERE tenant_id = {tenant_id:String}
       AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}

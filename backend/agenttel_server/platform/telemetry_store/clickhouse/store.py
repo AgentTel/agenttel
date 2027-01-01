@@ -615,7 +615,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         rows = [
             [
                 tenant_id, to_utc(e.seen_at), e.cluster, e.namespace, e.uid, e.object_kind, e.object_name, e.reason,
-                e.type, int(e.count),
+                e.type, int(e.count), to_utc(e.first_seen),
             ]
             for e in events
         ]
@@ -1077,9 +1077,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return [
             K8sEvent(
                 uid=uid, cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name,
-                reason=reason, type=kind, count=int(count), seen_at=to_utc(seen),
+                reason=reason, type=kind, count=int(count), seen_at=to_utc(seen), first_seen=to_utc(first),
             )
-            for cluster, uid, (namespace, object_kind, object_name, reason, kind, count), seen in rows
+            for cluster, uid, (namespace, object_kind, object_name, reason, kind, count), seen, first in rows
         ]
 
     async def service_workloads(

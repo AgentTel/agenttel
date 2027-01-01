@@ -6,7 +6,8 @@ Revises: 030
 The telemetry store keeps each k8s Event a log record carries (the OTel Collector's k8sobjects and k8s_events
 receivers send them as logs) in a table of its own, beside the log record: one row an observation, keyed as
 telemetry_events is (a batch resent with its dedup token gets the same ids), times as ISO text, deleted by the
-retention run with the logs (RETENTION_EVENT_DAYS).
+retention run with the logs (RETENTION_EVENT_DAYS). recorded_at is the observation's time (the log record's);
+first_seen_at is when the event first happened, as Kubernetes reports it, else the observation's time.
 
 Additive: an older image ignores the table. The storage bootstrap has the same CREATE TABLE IF NOT EXISTS for
 a database that doesn't run Alembic.
@@ -33,7 +34,8 @@ def upgrade() -> None:
     reason       TEXT NOT NULL DEFAULT '',
     type         TEXT NOT NULL DEFAULT '',
     count        INTEGER NOT NULL DEFAULT 1,
-    recorded_at  TEXT NOT NULL
+    recorded_at  TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL
 )""")
     op.execute("CREATE INDEX IF NOT EXISTS idx_k8s_events_time ON k8s_events(tenant_id, recorded_at)")
 

@@ -31,6 +31,17 @@ An <Event> is core/v1 (involvedObject, message, count) or events.k8s.io/v1 (rega
 deprecatedCount, series.count). An event's message text (message, note, or the k8s_events receiver's body)
 is never kept as the event: it can hold anything a probe or a controller prints. An event's object kind is its k8s Kind, lower case ("pod",
 "horizontalpodautoscaler"), not always the word a metric's resource uses ("hpa").
+
+An event keeps when it first happened, as Kubernetes reports it (k8s keeps an Event about an hour, so its
+observations only say when it was last seen), the first of these that is a time from 1970 on:
+
+    core/v1 ───────────▶ firstTimestamp, eventTime, metadata.creationTimestamp
+    events.k8s.io/v1 ──▶ deprecatedFirstTimestamp, eventTime, metadata.creationTimestamp
+    k8s_events ────────▶ k8s.event.start_time (the Event's creationTimestamp, in Go's time.String() form,
+                         such as "2026-12-20 15:48:51 +0000 UTC")
+
+in RFC 3339 or Go's form, with or without a fraction. With none, or one after the record's time, it is the
+record's time.
 """
 
 from __future__ import annotations
@@ -38,7 +49,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
 from agenttel_server.models.telemetry_store import MAX_K8S_EVENT_COUNT, K8sEvent, ServiceWorkload
@@ -224,6 +235,50 @@ def _count(*candidates: object) -> int:
     return 1
 
 
+# RFC 3339, as the k8s API writes its times ("2026-12-20T15:48:51Z", "...51.123456Z", "...51+01:00"), and Go's
+# time.String() ("2026-12-20 15:48:51 +0000 UTC", "...51.123456789 +0000 UTC"), as the k8s_events receiver does.
+_RFC3339 = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:([Zz])|([+-])(\d{2}):(\d{2}))",
+)
+_GO_TIME = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))? ([+-])(\d{2})(\d{2}) [A-Za-z0-9+-]+",
+)
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _time(value: object) -> datetime | None:
+    """A time Kubernetes reports, in UTC (to the microsecond); None when it isn't one of the two forms, or is
+    before 1970 (Go's zero time, 0001-01-01, among them)."""
+    if not isinstance(value, str):
+        return None
+    if match := _RFC3339.fullmatch(value):
+        year, month, day, hour, minute, second, fraction, zulu, sign, off_h, off_m = match.groups()
+        if zulu:
+            sign, off_h, off_m = "+", "00", "00"
+    elif match := _GO_TIME.fullmatch(value):
+        year, month, day, hour, minute, second, fraction, sign, off_h, off_m = match.groups()
+    else:
+        return None
+    try:
+        offset = timedelta(hours=int(off_h), minutes=int(off_m)) * (-1 if sign == "-" else 1)
+        micros = int((fraction or "0").ljust(6, "0")[:6])
+        when = datetime(
+            int(year), int(month), int(day), int(hour), int(minute), int(second), micros, tzinfo=timezone(offset),
+        )
+        when = when.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    return when if when >= _EPOCH else None
+
+
+def _first_time(*candidates: object) -> datetime | None:
+    """The first candidate that is a time (_time)."""
+    for value in candidates:
+        if (when := _time(value)) is not None:
+            return when
+    return None
+
+
 def _event_object(body: object) -> Mapping[str, object] | None:
     """The Event a k8sobjects body carries, in watch or pull mode; None for anything else, or for a watch
     event saying k8s deleted it (it expired: nothing happened)."""
@@ -240,7 +295,8 @@ def k8s_event(
 ) -> K8sEvent | None:
     """The k8s Event a log record carries, observed at ``seen_at`` (the record's time as stored), from the
     k8sobjects receiver (a kvlist body) or the k8s_events receiver (attributes); None when it carries none, or
-    when it names no uid and no name to know it by. Its message text is not read."""
+    when it names no uid and no name to know it by. Its message text is not read. Its first time is the one
+    Kubernetes reports (see the module's docstring), else ``seen_at``."""
     event = _event_object(body)
     if event is not None:
         meta = _map(event.get("metadata"))
@@ -250,6 +306,8 @@ def k8s_event(
         object_kind, object_name = _text(involved.get("kind")), _text(involved.get("name"))
         reason, kind = _text(event.get("reason")), _text(event.get("type"))
         count = _count(event.get("count"), event.get("deprecatedCount"), _map(event.get("series")).get("count"))
+        first = "firstTimestamp" if "involvedObject" in event else "deprecatedFirstTimestamp"
+        first_seen = _first_time(event.get(first), event.get("eventTime"), meta.get("creationTimestamp"))
     elif (attributes.get("k8s.event.uid") or attributes.get("k8s.event.reason")) and _value(resource, "k8s.object.kind"):
         uid, name = _text(attributes.get("k8s.event.uid")), _text(attributes.get("k8s.event.name"))
         # The receiver puts the involved object's namespace on the record, not on the resource.
@@ -260,6 +318,7 @@ def k8s_event(
         if not kind and severity_number >= _WARN_SEVERITY:
             kind = "Warning"
         count = _count(attributes.get("k8s.event.count"))
+        first_seen = _first_time(attributes.get("k8s.event.start_time"))
     else:
         return None
     if not uid:
@@ -268,5 +327,5 @@ def k8s_event(
         uid = f"{event_namespace}/{name}"
     return K8sEvent(
         uid=uid, cluster=_value(resource, CLUSTER_KEY), namespace=namespace, object_kind=object_kind.lower(),
-        object_name=object_name, reason=reason, type=kind, count=count, seen_at=seen_at,
+        object_name=object_name, reason=reason, type=kind, count=count, seen_at=seen_at, first_seen=first_seen,
     )
