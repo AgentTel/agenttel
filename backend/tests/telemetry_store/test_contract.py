@@ -41,6 +41,7 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricQuery,
     K8sMetricValues,
     K8sPodQuery,
+    K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
     MetricPoint,
@@ -2912,6 +2913,8 @@ async def test_k8s_metric_values_give_each_series_total(store):
 _RS = "checkout-98d569fc7"
 _POD = "checkout-98d569fc7-bcgnq"
 _POD_B = "checkout-98d569fc7-dfhjk"
+_GONE_POD = "checkout-98d569fc7-zx2q4"  # seen only in events
+_NEW_RS = "checkout-7b5d4c8f9"
 _V2_RS = "checkout-v2-98d569fc7"
 _CHECKOUT = ("deployment", "checkout")
 
@@ -3068,6 +3071,139 @@ async def test_a_pod_whose_points_name_only_its_replicaset_gets_its_deployment_b
     assert (await store.k8s_pod_workloads(tenant, by_replicaset)).pods == []
 
 
+async def test_k8s_workload_events_read_a_deployments_replicaset_and_pod_events(store):
+    tenant, base = _tenant(), _base()
+    v2 = ("deployment", "checkout-v2")
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT),
+        _object_point("deployment", "checkout-v2", base),
+        _pod_point(f"{_V2_RS}-bcgnq", base, replicaset=_V2_RS, owner=v2),
+        _pod_point("cart-5c6d7-bcdfg", base, replicaset="cart-5c6d7", owner=("deployment", "cart")),
+        _object_point("statefulset", "db", base),
+        _pod_point("db-0", base, owner=("statefulset", "db")),
+    ])
+
+    def at(minutes: int) -> datetime:
+        return base + timedelta(minutes=minutes)
+
+    await store.write_k8s_events(tenant, [
+        _k8s_event("scaled", at(1), reason="ScalingReplicaSet", kind="Normal", object_kind="deployment",
+                   object_name="checkout"),
+        _k8s_event("created", at(2), reason="SuccessfulCreate", kind="Normal", object_kind="replicaset",
+                   object_name=_RS),
+        # A new ReplicaSet that made no pod: known only by its name and its event.
+        _k8s_event("failed-create", at(3), reason="FailedCreate", object_kind="replicaset", object_name=_NEW_RS),
+        _k8s_event("backoff", at(4), object_name=_POD),
+        # A pod that lived between two collections: no points, its ReplicaSet's by name.
+        _k8s_event("killing", at(5), reason="Killing", kind="Normal", object_name=_GONE_POD),
+        # None of these is checkout's.
+        _k8s_event("v2-scaled", at(6), object_kind="deployment", object_name="checkout-v2"),
+        _k8s_event("v2-created", at(6), object_kind="replicaset", object_name=_V2_RS),
+        _k8s_event("v2-backoff", at(6), object_name=f"{_V2_RS}-bcgnq"),
+        _k8s_event("v2-gone", at(6), object_name=f"{_V2_RS}-zx2q4"),
+        _k8s_event("cart", at(6), object_name="cart-5c6d7-bcdfg"),
+        _k8s_event("other-namespace", at(6), namespace="other", object_kind="deployment", object_name="checkout"),
+        _k8s_event("other-cluster", at(6), cluster="dev", object_kind="deployment", object_name="checkout"),
+        _k8s_event("node", at(6), reason="NodeNotReady", object_kind="node", object_name="checkout"),
+        _k8s_event("db-scaled", at(7), reason="SuccessfulCreate", kind="Normal", object_kind="statefulset",
+                   object_name="db"),
+        _k8s_event("db-backoff", at(7), object_name="db-0"),
+        _k8s_event("db-gone", at(7), object_name="db-1"),  # a StatefulSet's pods are read by their points only
+    ])
+
+    async def events(kind: str, name: str) -> list:
+        query = K8sWorkloadEventQuery(
+            start=base, end=base + HOUR, cluster="prod", namespace="shop", workload_kind=kind, workload_name=name,
+        )
+        return await store.k8s_workload_events(tenant, query)
+
+    found = await events("deployment", "checkout")
+    assert [(e.uid, e.object_kind, e.object_name, e.via, e.by_name) for e in found] == [
+        ("killing", "pod", _GONE_POD, "pod", True),
+        ("backoff", "pod", _POD, "pod", False),
+        ("failed-create", "replicaset", _NEW_RS, "replicaset", True),
+        ("created", "replicaset", _RS, "replicaset", False),
+        ("scaled", "deployment", "checkout", "workload", False),
+    ]
+    assert [(e.seen_at, e.reason, e.type, e.cluster, e.namespace) for e in found[:1]] == [
+        (at(5), "Killing", "Normal", "prod", "shop"),
+    ]
+    assert [(e.uid, e.via) for e in await events("deployment", "checkout-v2")] == [
+        ("v2-scaled", "workload"), ("v2-gone", "pod"), ("v2-created", "replicaset"), ("v2-backoff", "pod"),
+    ]
+    assert [(e.uid, e.via, e.by_name) for e in await events("statefulset", "db")] == [
+        ("db-scaled", "workload", False), ("db-backoff", "pod", False),
+    ]
+    assert await events("deployment", "nothing") == []
+
+
+async def test_k8s_workload_events_read_each_event_as_k8s_events_does(store):
+    tenant, base = _tenant(), _base()
+    v2_pod = f"{_V2_RS}-bcgnq"
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT),
+        _pod_point(v2_pod, base, replicaset=_V2_RS, owner=("deployment", "checkout-v2")),
+    ])
+    first = base - 10 * MINUTE
+    await store.write_k8s_events(tenant, [
+        # Two observations of one event: the newest, with the earliest first time.
+        _k8s_event("a", base, count=1, object_name=_POD).model_copy(update={"first_seen": first}),
+        _k8s_event("a", base + 2 * MINUTE, count=3, object_name=_POD),
+        _k8s_event("b", base + 2 * MINUTE, reason="Pulled", kind="Normal", object_name=_POD),
+        _k8s_event("c", base + MINUTE, reason="ScalingReplicaSet", kind="Normal", object_kind="deployment",
+                   object_name="checkout"),
+        # checkout-v2's pod's, newer, its name starting as checkout's pods' do: never take a place.
+        *(_k8s_event(f"v2-{i}", base + 3 * MINUTE, object_name=v2_pod) for i in range(5)),
+    ])
+
+    async def uids(**filters) -> list:
+        query = K8sWorkloadEventQuery(
+            start=base, end=base + HOUR, cluster="prod", namespace="shop", workload_kind="deployment",
+            workload_name="checkout", **filters,
+        )
+        return await store.k8s_workload_events(tenant, query)
+
+    found = await uids()
+    # Newest first; at one time, the higher uid first.
+    assert [(e.uid, e.count, e.seen_at, e.first_seen) for e in found] == [
+        ("b", 1, base + 2 * MINUTE, base + 2 * MINUTE), ("a", 3, base + 2 * MINUTE, first),
+        ("c", 1, base + MINUTE, base + MINUTE),
+    ]
+    assert await uids(limit=2) == found[:2]
+    assert [e.uid for e in await uids(limit=1)] == ["b"]
+    assert [e.uid for e in await uids(reasons=["BackOff"])] == ["a"]
+    assert [e.uid for e in await uids(reasons=["Pulled", "ScalingReplicaSet"])] == ["b", "c"]
+    assert [e.uid for e in await uids(warnings_only=True)] == ["a"]
+    # Each as k8s_events reads it.
+    plain = await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR, namespace="shop"))
+    assert [K8sEvent(**e.model_dump(exclude={"via", "by_name"})) for e in found] == [
+        e for e in plain if e.uid in {"a", "b", "c"}
+    ]
+
+
+async def test_k8s_workload_events_read_the_pods_with_no_points_of_a_replicaset_its_points_report(store):
+    """A ReplicaSet whose name isn't the Deployment's (one it adopted), owned by what its pods' points report: its pod
+    with no points is the Deployment's by name, through that ReplicaSet; a pod of a ReplicaSet no point names isn't."""
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base),
+        _pod_point("legacy-5c6d7-bcdfg", base, replicaset="legacy-5c6d7", owner=_CHECKOUT),
+    ])
+    await store.write_k8s_events(tenant, [
+        _k8s_event("seen", base + MINUTE, object_name="legacy-5c6d7-bcdfg"),
+        _k8s_event("pointless", base + 2 * MINUTE, reason="FailedScheduling", object_name="legacy-5c6d7-hjklm"),
+        _k8s_event("stranger", base + 3 * MINUTE, object_name="legacy-9f8b7-bcdfg"),
+    ])
+    query = K8sWorkloadEventQuery(
+        start=base, end=base + HOUR, cluster="prod", namespace="shop", workload_kind="deployment",
+        workload_name="checkout",
+    )
+    found = await store.k8s_workload_events(tenant, query)
+    assert [(e.uid, e.via, e.by_name) for e in found] == [("pointless", "pod", True), ("seen", "pod", False)]
+
+
 async def test_the_k8s_workload_reads_take_a_range_over_an_hour(store):
     """Data over 3 hours: a read from 3 hours back takes it all; one with no start, the last hour."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
@@ -3082,6 +3218,15 @@ async def test_the_k8s_workload_reads_take_a_range_over_an_hour(store):
     found = await store.k8s_pod_workloads(tenant, K8sPodQuery(**three_hours), now=now)
     assert [p.pod for p in found.pods] == pods
     assert [p.pod for p in (await store.k8s_pod_workloads(tenant, K8sPodQuery(), now=now)).pods] == pods[2:]
+    # k8s_workload_events
+    await store.write_k8s_events(tenant, [
+        _k8s_event(f"e{i}", when, object_kind="deployment", object_name="checkout") for i, when in enumerate(times)
+    ])
+    workload = {"cluster": "prod", "namespace": "shop", "workload_kind": "deployment", "workload_name": "checkout"}
+    events = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**three_hours, **workload), now=now)
+    assert [e.uid for e in events] == ["e2", "e1", "e0"]
+    recent = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**workload), now=now)
+    assert [e.uid for e in recent] == ["e2"]
 
 
 async def test_the_k8s_workload_reads_stay_with_their_tenant(store):
@@ -3096,6 +3241,13 @@ async def test_the_k8s_workload_reads_stay_with_their_tenant(store):
     # k8s_pod_workloads
     pods = await store.k8s_pod_workloads(tenant, K8sPodQuery(**window))
     assert [p.pod for p in pods.pods] == ["mine-placed", "mine-pod"]
+    # k8s_workload_events
+    for who, name, when in both:
+        await store.write_k8s_events(who, [_k8s_event(f"{name}-event", when, object_kind="deployment", object_name="checkout")])
+    query = K8sWorkloadEventQuery(
+        **window, cluster="prod", namespace="shop", workload_kind="deployment", workload_name="checkout",
+    )
+    assert [e.uid for e in await store.k8s_workload_events(tenant, query)] == ["mine-event"]
 
 
 async def test_k8s_workload_read_queries_over_the_limits_are_refused(store):
@@ -3118,11 +3270,24 @@ async def test_k8s_workload_read_queries_over_the_limits_are_refused(store):
     assert (await store.k8s_pod_workloads(tenant, most)).pods == []
     with pytest.raises(ValueError):
         K8sPodQuery(workload_name="checkout")
+    # k8s_workload_events
+    workload = {"namespace": "shop", "workload_kind": "deployment", "workload_name": "checkout"}
+    for query in (
+        K8sWorkloadEventQuery(**window, **workload, limit=0),
+        K8sWorkloadEventQuery(**window, **workload, limit=MAX_K8S_EVENTS + 1),
+        K8sWorkloadEventQuery(**window, **workload, reasons=[f"r{i}" for i in range(MAX_K8S_EVENT_REASONS + 1)]),
+        K8sWorkloadEventQuery(**week_and_more, **workload),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.k8s_workload_events(tenant, query)
+    with pytest.raises(ValueError):
+        K8sWorkloadEventQuery(namespace="shop", workload_kind="deployment")
 
 
 async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(store):
     """A pass keeping a day of raw telemetry and three of logs: the pods nothing from before the raw horizon, whether
-    or not it is deleted yet (Postgres reads by the horizon as production builds it)."""
+    or not it is deleted yet (Postgres reads by the horizon as production builds it); the events nothing from before
+    the log horizon."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
     old, between, fresh = now - timedelta(days=4), now - timedelta(days=2), now - HOUR
     window = {"start": now - timedelta(days=5), "end": now}
@@ -3132,6 +3297,10 @@ async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(st
         return _pod_point(f"{_RS}-{name}", when, replicaset=_RS, owner=_CHECKOUT)
 
     await store.write_k8s_metric_points(tenant, [pod(old, "bcdfg"), pod(between, "hjklm"), pod(fresh, "npqrs")])
+    await store.write_k8s_events(tenant, [
+        _k8s_event(name, when, object_kind="deployment", object_name="checkout")
+        for name, when in (("old", old), ("between", between), ("fresh", fresh))
+    ])
     await store.apply_retention(retention)
     if isinstance(store, PostgresTelemetryStore):
         store = PostgresTelemetryStore(store._storage, build_index=False, retention_days=retention.raw_days)
@@ -3141,6 +3310,11 @@ async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(st
     # k8s_pod_workloads
     pods = await store.k8s_pod_workloads(tenant, K8sPodQuery(**window), now=now)
     assert [p.pod for p in pods.pods] == [f"{_RS}-npqrs"]
+    # k8s_workload_events
+    query = K8sWorkloadEventQuery(
+        **window, cluster="prod", namespace="shop", workload_kind="deployment", workload_name="checkout",
+    )
+    assert [e.uid for e in await store.k8s_workload_events(tenant, query, now=now)] == ["fresh", "between"]
 
 
 async def test_the_k8s_workload_reads_take_long_lists(store):
@@ -3154,6 +3328,13 @@ async def test_the_k8s_workload_reads_take_long_lists(store):
     await store.write_k8s_metric_points(tenant, [_pod_point(named[-1], base, replicaset=_RS, owner=_CHECKOUT)])
     found = await store.k8s_pod_workloads(tenant, K8sPodQuery(**window, pods=named))
     assert [p.pod for p in found.pods] == [named[-1]]
+    # k8s_workload_events
+    tied = [f"{_RS}-{'c' * 200}{i:05d}" for i in range(1200)]  # each pod's points name checkout
+    await store.write_k8s_metric_points(tenant, [_pod_point(pod, base, replicaset=_RS, owner=_CHECKOUT) for pod in tied])
+    await store.write_k8s_events(tenant, [_k8s_event("last", base + MINUTE, object_name=tied[-1])])
+    workload = {"cluster": "prod", "namespace": "shop", "workload_kind": "deployment", "workload_name": "checkout"}
+    events = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**window, **workload))
+    assert [(e.uid, e.via, e.by_name) for e in events] == [("last", "pod", False)]
 
 
 # --- ops ----------------------------------------------------------------------------

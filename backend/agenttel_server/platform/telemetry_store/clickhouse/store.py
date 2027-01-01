@@ -51,6 +51,8 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricValues,
     K8sPodQuery,
     K8sPodWorkloads,
+    K8sWorkloadEvent,
+    K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -90,6 +92,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_event_query,
     check_k8s_metric_query,
     check_k8s_pod_query,
+    check_k8s_workload_event_query,
     check_keys,
     check_limit,
     lookup_since,
@@ -116,8 +119,11 @@ from agenttel_server.platform.telemetry_store.k8s import (
     OwnerFact,
     Owners,
     PodSeen,
+    WorkloadTies,
     assemble_pods,
+    assemble_workload_events,
     attributes_text,
+    deployment_prefix,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -1180,6 +1186,51 @@ class ClickHouseTelemetryStore(TelemetryStore):
         pods = await self._pods_seen(tenant_id, start, end, query.cluster, query.namespace, query.pods or ())
         owners = await self._owners(tenant_id, start, end, query.cluster, query.namespace)
         return assemble_pods(pods, owners, query)
+
+    async def k8s_workload_events(
+        self, tenant_id: str, query: K8sWorkloadEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sWorkloadEvent]:
+        check_k8s_workload_event_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        raw_start = self._raw_start(start, now, end)
+        start = _held(start, self._horizon(self._retention.log_days, now), end)
+        if start >= end:
+            return []
+        if raw_start < end:
+            pods = await self._pods_seen(tenant_id, raw_start, end, query.cluster, query.namespace)
+            owners = await self._owners(tenant_id, raw_start, end, query.cluster, query.namespace)
+        else:
+            pods, owners = [], Owners((), ())
+        place = {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end), "cluster": query.cluster,
+            "namespace": query.namespace,
+        }
+        replicasets = []
+        if query.workload_kind == "deployment":
+            # The ReplicaSets the namespace's events name, whatever the reasons asked for.
+            rows = await self._query(
+                queries.K8S_REPLICASET_EVENT_NAMES, {**place, "prefix": deployment_prefix(query.workload_name)},
+            )
+            replicasets = [name for (name,) in rows]
+        ties = WorkloadTies(query, pods, owners, replicasets)
+        found: dict[tuple[str, str], tuple] = {}
+        for run in _runs(ties.names):
+            for row in await self._query(queries.K8S_WORKLOAD_EVENTS, {
+                **place, "kinds": sorted({"pod", "replicaset", query.workload_kind}), "names": run,
+                "prefix": ties.prefix or "", "pod_bases": ties.pod_bases, "reasons": list(query.reasons or ()),
+                "warnings_only": query.warnings_only,
+            }):
+                found[(row[0], row[1])] = row  # each (cluster, uid) once: every run reads it whole
+        rows = list(found.values())
+        events = (
+            K8sEvent(
+                uid=uid, cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name,
+                reason=reason, type=kind, count=int(count), seen_at=to_utc(seen), first_seen=to_utc(first),
+            )
+            for cluster, uid, (namespace, object_kind, object_name, reason, kind, count), seen, first in rows
+        )
+        return assemble_workload_events(events, ties, query.limit)
 
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,

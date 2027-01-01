@@ -64,6 +64,8 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricValues,
     K8sPodQuery,
     K8sPodWorkloads,
+    K8sWorkloadEvent,
+    K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -221,6 +223,13 @@ def check_k8s_pod_query(query: K8sPodQuery) -> None:
     check_limit(query.limit, MAX_K8S_PODS)
     if query.pods is not None and len(query.pods) > MAX_K8S_PODS_NAMED:
         raise TelemetryRequestError(f"a query names at most {MAX_K8S_PODS_NAMED} pods")
+
+
+def check_k8s_workload_event_query(query: K8sWorkloadEventQuery) -> None:
+    """Reject a ``k8s_workload_events`` query over its limits."""
+    check_limit(query.limit, MAX_K8S_EVENTS)
+    if query.reasons is not None and len(query.reasons) > MAX_K8S_EVENT_REASONS:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_EVENT_REASONS} reasons")
 
 
 class TelemetryStore(ABC):
@@ -536,6 +545,21 @@ class TelemetryStore(ABC):
         filters apply after that: a Deployment's takes those pods too. Ordered by cluster, namespace and pod, each
         in byte order; at most ``limit``, ``capped`` when more matched. Never from before the raw retention
         horizon. Raises TelemetryRequestError over MAX_K8S_PODS pods or MAX_K8S_PODS_NAMED pods named."""
+
+    @abstractmethod
+    async def k8s_workload_events(
+        self, tenant_id: str, query: K8sWorkloadEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sWorkloadEvent]:
+        """The k8s events in the query's cluster and namespace observed in [start, end) (``lookup_window``) about
+        a workload: about the workload itself (``via`` "workload"), a ReplicaSet it owns ("replicaset": one a pod's
+        point in the range names with the workload or, for a Deployment, one it owns by name, k8s.Owners) or one
+        of its pods ("pod": one whose points in the range give it the workload, as ``k8s_pod_workloads`` decides,
+        or, for a Deployment, a pod with no points whose name is one of its ReplicaSets' pods' by the names
+        Kubernetes gives them, among the ReplicaSets the namespace's points and events name). ``by_name`` says
+        when names tied it. Each event is read as ``k8s_events`` reads it: the filters applied to each
+        observation, its newest observation, the earliest ``first_seen``, the same tie rule and order; at most
+        ``limit``, taken after the rule. Never from before the log retention horizon (the pods' points: the raw
+        horizon). Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
 
     @abstractmethod
     async def operation_activity(

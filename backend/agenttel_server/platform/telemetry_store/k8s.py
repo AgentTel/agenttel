@@ -75,6 +75,8 @@ from agenttel_server.models.telemetry_store import (
     K8sPodQuery,
     K8sPodWorkload,
     K8sPodWorkloads,
+    K8sWorkloadEvent,
+    K8sWorkloadEventQuery,
     ServiceWorkload,
 )
 from agenttel_server.platform.telemetry_store.attributes import read_back_all
@@ -611,3 +613,83 @@ def assemble_pods(pods: Iterable[PodSeen], owners: Owners, query: K8sPodQuery) -
         key=lambda pod: (pod.cluster, pod.namespace, pod.pod),  # str order is code point order, UTF-8's byte order
     )
     return K8sPodWorkloads(pods=found[: query.limit], capped=len(found) > query.limit)
+
+
+class WorkloadTies:
+    """How a workload's k8s events tie to it (``k8s_workload_events``), in the query's cluster and namespace.
+
+        object is the workload ──────────────────────────▶ via "workload"
+        a ReplicaSet a point reports it owns ────────────▶ via "replicaset"
+        (a Deployment's) a ReplicaSet it owns by name ───▶ via "replicaset", by name
+        a pod whose points give it the workload ─────────▶ via "pod" (by name when pod_workload decided so)
+        (a Deployment's) a pod with no points, the pod ──▶ via "pod", by name
+        of one of its ReplicaSets by name (among the
+        ReplicaSets the points and events name)
+
+    ``names``, ``prefix`` and ``pod_bases`` narrow the events a store reads: the workload's name and those its points
+    tie; for a Deployment the start every one of its ReplicaSets' and pods' names shares (deployment_prefix), which
+    takes those its name ties; and the start of the pods' names of a ReplicaSet of its named otherwise."""
+
+    def __init__(
+        self, query: K8sWorkloadEventQuery, pods: Iterable[PodSeen], owners: Owners, event_replicasets: Iterable[str],
+    ) -> None:
+        self.workload = (query.workload_kind, query.workload_name)
+        self._deployment = query.workload_kind == "deployment"
+        place = (query.cluster, query.namespace)
+        self._pods = {
+            pod.pod: pod_workload(pod, owners) for pod in pods if (pod.cluster, pod.namespace) == place
+        }
+        self._known = owners.replicasets(*place) | set(event_replicasets)
+        self._owned: dict[str, bool] = {}  # its ReplicaSets, and whether by name
+        for replicaset in self._known:
+            if self.workload in owners.reported(*place, replicaset):
+                self._owned[replicaset] = False
+            elif self._deployment and owners.deployment_by_name(*place, replicaset) == query.workload_name:
+                self._owned[replicaset] = True
+        # Tied by what points say: by name, a Deployment's ReplicaSets' and pods' names start with its prefix.
+        self.names = sorted({
+            query.workload_name, *(rs for rs, by_name in self._owned.items() if not by_name),
+            *(
+                name for name, pod in self._pods.items()
+                if (pod.workload_kind, pod.workload_name) == self.workload and not pod.workload_by_name
+            ),
+        })
+        self.prefix = deployment_prefix(query.workload_name) if self._deployment else None
+        # A Deployment's pods with no points, of a ReplicaSet of its whose name doesn't start with the prefix (one a
+        # point reports it owns, such as one it adopted): by that ReplicaSet's pods' cut base.
+        self.pod_bases = sorted({
+            (replicaset + "-")[:MAX_GENERATED_NAME_LENGTH] for replicaset in self._owned
+            if self.prefix is not None and not replicaset.startswith(self.prefix)
+        })
+
+    def tie(self, event: K8sEvent) -> tuple[str, bool] | None:
+        """(via, by name) of an event in the query's cluster and namespace; None when it isn't the workload's."""
+        if (event.object_kind, event.object_name) == self.workload:
+            return "workload", False
+        if event.object_kind == "replicaset" and event.object_name in self._owned:
+            return "replicaset", self._owned[event.object_name]
+        if event.object_kind != "pod":
+            return None
+        pod = self._pods.get(event.object_name)
+        if pod is not None:
+            return ("pod", pod.workload_by_name) if (pod.workload_kind, pod.workload_name) == self.workload else None
+        if self._deployment and replicaset_of_pod(event.object_name, self._known) in self._owned:
+            return "pod", True
+        return None
+
+
+def deployment_prefix(deployment: str) -> str:
+    """The start every name of a Deployment's ReplicaSets and pods shares: ``deployment-``, cut to 58 characters
+    (a pod's cut base; a ReplicaSet keeps at least 242 of the Deployment's)."""
+    return (deployment + "-")[:MAX_GENERATED_NAME_LENGTH]
+
+
+def assemble_workload_events(events: Iterable[K8sEvent], ties: WorkloadTies, limit: int) -> list[K8sWorkloadEvent]:
+    """``k8s_workload_events``' answer from events read as ``k8s_events`` reads them: those that tie, newest first,
+    then by uid and cluster descending, each in byte order; at most ``limit``, taken after the rule."""
+    found = [
+        K8sWorkloadEvent(**event.model_dump(), via=tied[0], by_name=tied[1])
+        for event in events if (tied := ties.tie(event)) is not None
+    ]
+    found.sort(key=lambda e: (e.seen_at, e.uid, e.cluster), reverse=True)
+    return found[:limit]

@@ -436,6 +436,37 @@ K8S_PODS = f"""
     )
     GROUP BY cluster, namespace, pod"""
 
+# The ReplicaSets a namespace's events in a range name, whose names start as a Deployment's do.
+K8S_REPLICASET_EVENT_NAMES = """
+    SELECT DISTINCT object_name
+    FROM k8s_events
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND cluster = {cluster:String} AND namespace = {namespace:String} AND object_kind = 'replicaset'
+      AND startsWith(object_name, {prefix:String})"""
+
+# The events that can be a workload's (k8s_workload_events), each read as K8S_EVENTS reads it, with no limit: the
+# rule runs on them first. Objects of the kinds named, by name or, for a Deployment's ReplicaSets and pods, by the
+# start of their names. A long list of names goes in runs (store._runs): an event is in one run only, or in each
+# that takes it by the start of its name, and the store keeps it once.
+K8S_WORKLOAD_EVENTS = """
+    SELECT cluster, uid,
+           argMax(tuple(namespace, object_kind, object_name, reason, type, count),
+                  (timestamp, count, type, reason, namespace, object_kind, object_name)),
+           max(timestamp) AS seen, min(first_seen)
+    FROM k8s_events
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND cluster = {cluster:String} AND namespace = {namespace:String}
+      AND object_kind IN {kinds:Array(String)}
+      AND (object_name IN {names:Array(String)}
+           OR ({prefix:String} != '' AND object_kind IN ('pod', 'replicaset')
+               AND startsWith(object_name, {prefix:String}))
+           OR (object_kind = 'pod' AND arrayExists(b -> startsWith(object_name, b), {pod_bases:Array(String)})))
+      AND (empty({reasons:Array(String)}) OR has({reasons:Array(String)}, reason))
+      AND (NOT {warnings_only:Bool} OR type = 'Warning')
+    GROUP BY cluster, uid"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -535,6 +566,8 @@ def all_templates() -> dict[str, str]:
         "K8S_OWNER_FACTS": K8S_OWNER_FACTS,
         "K8S_DEPLOYMENT_CLUSTERS": K8S_DEPLOYMENT_CLUSTERS,
         "K8S_PODS": K8S_PODS,
+        "K8S_REPLICASET_EVENT_NAMES": K8S_REPLICASET_EVENT_NAMES,
+        "K8S_WORKLOAD_EVENTS": K8S_WORKLOAD_EVENTS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

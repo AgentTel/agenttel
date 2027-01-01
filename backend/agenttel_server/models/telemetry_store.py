@@ -266,6 +266,30 @@ class K8sPodWorkloads(BaseModel):
     capped: bool  # more pods matched than the limit: narrow the query
 
 
+class K8sWorkloadEventQuery(BaseModel):
+    """Which workload's k8s events ``k8s_workload_events`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    cluster: str = ""
+    namespace: str
+    workload_kind: str  # k8s.K8S_WORKLOAD_KEYS' words: deployment, statefulset, ...
+    workload_name: str
+    reasons: list[str] | None = None  # None or empty: every reason; at most MAX_K8S_EVENT_REASONS
+    warnings_only: bool = False
+    limit: int = 100  # events, 1 to MAX_K8S_EVENTS
+
+
+class K8sWorkloadEvent(K8sEvent):
+    """A k8s event about a workload, read as ``k8s_events`` reads it, and how it was tied to the workload: its
+    object is the workload itself (``via`` "workload"), a ReplicaSet it owns ("replicaset") or one of its pods
+    ("pod"). ``by_name``: tied by the names Kubernetes gives a Deployment's ReplicaSets and pods
+    (telemetry_store/k8s.py), not by what the points named."""
+
+    via: str
+    by_name: bool
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 

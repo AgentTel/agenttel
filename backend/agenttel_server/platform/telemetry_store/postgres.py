@@ -44,6 +44,8 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricValues,
     K8sPodQuery,
     K8sPodWorkloads,
+    K8sWorkloadEvent,
+    K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -84,6 +86,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_event_query,
     check_k8s_metric_query,
     check_k8s_pod_query,
+    check_k8s_workload_event_query,
     check_keys,
     check_limit,
     lookup_since,
@@ -113,9 +116,12 @@ from agenttel_server.platform.telemetry_store.k8s import (
     OwnerFact,
     Owners,
     PodSeen,
+    WorkloadTies,
     assemble_pods,
+    assemble_workload_events,
     assemble_workloads,
     attributes_text,
+    deployment_prefix,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -263,6 +269,33 @@ _SPAN_COLUMNS = f"""id, trace_id, parent_span_id, service_name, operation_name, 
 # every row's text, and that text sorts as the times do. The ids in byte order, whatever the collation.
 _NEWEST_SQL = 'recorded_at DESC, trace_id COLLATE "C" DESC, id COLLATE "C" DESC'
 _SPAN_ORDERS = {SpanOrder.NEWEST: _NEWEST_SQL, SpanOrder.SLOWEST: f"duration_ms DESC, {_NEWEST_SQL}"}
+
+
+def _newest_events_sql(conditions: Sequence[str], limit: str | None = None) -> str:
+    """Each k8s event (cluster, uid) among the observations meeting ``conditions`` as k8s_events reads it: its newest
+    observation, the earliest first time; newest first, then uid and cluster descending; at most ``limit`` (a
+    placeholder), or all."""
+    return f"""WITH e AS (
+                   SELECT DISTINCT ON (cluster, uid) cluster, uid, namespace, object_kind, object_name,
+                          reason, type, count, recorded_at::timestamptz AS t,
+                          min(first_seen_at::timestamptz) OVER (PARTITION BY cluster, uid) AS first
+                   FROM k8s_events
+                   WHERE {' AND '.join(conditions)}
+                   ORDER BY cluster, uid, t DESC, count DESC, type COLLATE "C" DESC, reason COLLATE "C" DESC,
+                            namespace COLLATE "C" DESC, object_kind COLLATE "C" DESC,
+                            object_name COLLATE "C" DESC
+               )
+               SELECT * FROM e
+               ORDER BY t DESC, uid COLLATE "C" DESC, cluster COLLATE "C" DESC
+               {f'LIMIT {limit}' if limit else ''}"""  # noqa: S608 - fixed column names and placeholders only
+
+
+def _k8s_event(row: Any) -> K8sEvent:
+    return K8sEvent(
+        uid=row["uid"], cluster=row["cluster"], namespace=row["namespace"], object_kind=row["object_kind"],
+        object_name=row["object_name"], reason=row["reason"], type=row["type"],
+        count=int(row["count"]), seen_at=to_utc(row["t"]), first_seen=to_utc(row["first"]),
+    )
 
 
 class _Params:
@@ -1326,30 +1359,8 @@ class PostgresTelemetryStore(TelemetryStore):
             conditions.append("type = 'Warning'")
         limit = param(query.limit)
         async with self._lookup_conn() as conn:
-            rows = await conn.fetch(
-                f"""WITH e AS (
-                        SELECT DISTINCT ON (cluster, uid) cluster, uid, namespace, object_kind, object_name,
-                               reason, type, count, recorded_at::timestamptz AS t,
-                               min(first_seen_at::timestamptz) OVER (PARTITION BY cluster, uid) AS first
-                        FROM k8s_events
-                        WHERE {' AND '.join(conditions)}
-                        ORDER BY cluster, uid, t DESC, count DESC, type COLLATE "C" DESC, reason COLLATE "C" DESC,
-                                 namespace COLLATE "C" DESC, object_kind COLLATE "C" DESC,
-                                 object_name COLLATE "C" DESC
-                    )
-                    SELECT * FROM e
-                    ORDER BY t DESC, uid COLLATE "C" DESC, cluster COLLATE "C" DESC
-                    LIMIT {limit}""",  # noqa: S608 - fixed column names and placeholders only
-                *params,
-            )
-        return [
-            K8sEvent(
-                uid=row["uid"], cluster=row["cluster"], namespace=row["namespace"], object_kind=row["object_kind"],
-                object_name=row["object_name"], reason=row["reason"], type=row["type"],
-                count=int(row["count"]), seen_at=to_utc(row["t"]), first_seen=to_utc(row["first"]),
-            )
-            for row in rows
-        ]
+            rows = await conn.fetch(_newest_events_sql(conditions, limit), *params)
+        return [_k8s_event(row) for row in rows]
 
     async def service_workloads(
         self, tenant_id: str, since: datetime, *, now: datetime | None = None,
@@ -1469,6 +1480,57 @@ class PostgresTelemetryStore(TelemetryStore):
             )
             owners = await self._owners(conn, tenant_id, start, end, query.cluster, query.namespace)
         return assemble_pods(pods, owners, query)
+
+    async def k8s_workload_events(
+        self, tenant_id: str, query: K8sWorkloadEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sWorkloadEvent]:
+        check_k8s_workload_event_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        raw_start = self._raw_start(start, now)
+        deployment = query.workload_kind == "deployment"
+        async with self._lookup_conn() as conn:
+            if raw_start < end:
+                pods = await self._pods_seen(conn, tenant_id, raw_start, end, query.cluster, query.namespace)
+                owners = await self._owners(conn, tenant_id, raw_start, end, query.cluster, query.namespace)
+            else:
+                pods, owners = [], Owners((), ())
+            p = _Params(tenant_id)
+            place = [*_in_range(p, start, end), f"cluster = {p(query.cluster)}", f"namespace = {p(query.namespace)}"]
+            replicasets = []
+            if deployment:
+                # The ReplicaSets the namespace's events name, whatever the reasons asked for.
+                prefix = p(deployment_prefix(query.workload_name))
+                replicasets = [
+                    row["object_name"] for row in await conn.fetch(
+                        f"""SELECT DISTINCT object_name FROM k8s_events
+                            WHERE tenant_id = $1 AND {' AND '.join(place)} AND object_kind = 'replicaset'
+                              AND starts_with(object_name, {prefix})""",  # noqa: S608 - placeholders only
+                        *p.values,
+                    )
+                ]
+            ties = WorkloadTies(query, pods, owners, replicasets)
+            q = _Params(tenant_id)
+            conditions = [
+                "tenant_id = $1", *_in_range(q, start, end), f"cluster = {q(query.cluster)}",
+                f"namespace = {q(query.namespace)}",
+                f"object_kind = ANY({q(sorted({'pod', 'replicaset', query.workload_kind}))}::text[])",
+            ]
+            named = f"object_name = ANY({q(ties.names)}::text[])"
+            if ties.prefix is not None:
+                named = f"({named} OR (object_kind IN ('pod', 'replicaset') AND starts_with(object_name, {q(ties.prefix)})))"
+            if ties.pod_bases:
+                named = (
+                    f"({named} OR (object_kind = 'pod' AND EXISTS (SELECT 1 FROM unnest({q(ties.pod_bases)}::text[]) AS b"
+                    " WHERE starts_with(object_name, b))))"
+                )
+            conditions.append(named)
+            if query.reasons:
+                conditions.append(f"reason = ANY({q(list(query.reasons))}::text[])")
+            if query.warnings_only:
+                conditions.append("type = 'Warning'")
+            rows = await conn.fetch(_newest_events_sql(conditions), *q.values)
+        return assemble_workload_events((_k8s_event(row) for row in rows), ties, query.limit)
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
