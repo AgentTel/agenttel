@@ -23,6 +23,9 @@ Correction windows are removed by subtracting the buckets wholly inside them
 from the window's bucket (``without``), so what they cover counts neither as
 requests nor as bad requests, and nothing outside them is removed.
 
+A window needs MIN_REQUESTS requests (``enough_requests``) before its budget, SLI or status says
+anything: fewer is "No data", as none is, since a few requests can read as a full budget or a spent one.
+
 A row fires on enough bad requests (MIN_LONG_BAD, MIN_SHORT_BAD), since one bad request
 on a quiet service can burn at any rate, and when its long window is fully held. The fastest
 row has one exception, for a real outage in a window that's only partly held (``may_fire_early``).
@@ -52,6 +55,8 @@ class SliCounts(Protocol):
 # Bad requests a row's windows need before it can fire, however fast they burn.
 MIN_LONG_BAD = 5.0
 MIN_SHORT_BAD = 2.0
+# Requests a window needs before its budget, SLI or status says anything: the same number, never a second one.
+MIN_REQUESTS = MIN_LONG_BAD
 # The fastest row can fire before its long window is held, after this much of it at this volume.
 EARLY_FIRE_HELD = timedelta(minutes=15)
 EARLY_FIRE_REQUESTS = 100.0
@@ -84,6 +89,11 @@ def without(window: SliCounts, excluded: Iterable[SliCounts]) -> Counts:
     total = total if total > window.total * SUBTRACTION_RESIDUE else 0.0
     bad = bad if bad > window.bad * SUBTRACTION_RESIDUE else 0.0
     return Counts(total=total, bad=min(bad, total))
+
+
+def enough_requests(counts: SliCounts | None) -> bool:
+    """Whether a window holds enough requests (MIN_REQUESTS) to measure: fewer is "No data"."""
+    return counts is not None and counts.total >= MIN_REQUESTS
 
 
 def bad_ratio(counts: SliCounts) -> float | None:
@@ -196,6 +206,14 @@ def format_window(hours: float) -> str:
     """A burn window's length for "over the last …": "hour" for one hour, else "6 hours", "72 hours", as the
     SLO page's burn rows name them by their long window ("72 h / 6 h alert")."""
     return "hour" if hours == 1 else f"{hours:g} hours"
+
+
+def format_clock(at: datetime, now: datetime) -> str:
+    """A time for a sentence read elsewhere, with its zone: "14:52 UTC", or "1 Jan 02:30 UTC" on another day than
+    ``now``'s."""
+    at, now = at.astimezone(timezone.utc), now.astimezone(timezone.utc)
+    clock = f"{at:%H:%M} UTC"
+    return clock if at.date() == now.date() else f"{at.day} {at:%b} {clock}"
 
 
 def burn_words(rate: float | None, digits: int | None = None, *, served_none: bool = False) -> str:

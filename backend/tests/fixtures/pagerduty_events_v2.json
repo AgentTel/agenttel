@@ -1,0 +1,69 @@
+{
+  "read_from": [
+    "https://developer.pagerduty.com/docs/send-alert-event",
+    "https://developer.pagerduty.com/docs/events-api-v2-overview"
+  ],
+  "read_on": "2026-12-31",
+  "max_bytes": 524288,
+  "actions": {
+    "trigger": {
+      "type": "object",
+      "required": ["routing_key", "event_action", "payload"],
+      "properties": {
+        "routing_key": {"type": "string", "minLength": 32, "maxLength": 32},
+        "event_action": {"type": "string", "enum": ["trigger"]},
+        "dedup_key": {"type": "string", "minLength": 1, "maxLength": 255},
+        "payload": {
+          "type": "object",
+          "required": ["summary", "source", "severity"],
+          "properties": {
+            "summary": {"type": "string", "minLength": 1, "maxLength": 1024},
+            "source": {"type": "string", "minLength": 1},
+            "severity": {"type": "string", "enum": ["critical", "error", "warning", "info"]},
+            "timestamp": {"type": "string", "format": "date-time"},
+            "component": {"type": "string"},
+            "group": {"type": "string"},
+            "class": {"type": "string"},
+            "custom_details": {"type": "object"}
+          }
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["src"],
+            "properties": {"src": {"type": "string"}, "href": {"type": "string"}, "alt": {"type": "string"}}
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["href"],
+            "properties": {"href": {"type": "string"}, "text": {"type": "string"}}
+          }
+        },
+        "client": {"type": "string"},
+        "client_url": {"type": "string"}
+      }
+    },
+    "acknowledge": {
+      "type": "object",
+      "required": ["routing_key", "event_action", "dedup_key"],
+      "properties": {
+        "routing_key": {"type": "string", "minLength": 32, "maxLength": 32},
+        "event_action": {"type": "string", "enum": ["acknowledge"]},
+        "dedup_key": {"type": "string", "minLength": 1, "maxLength": 255}
+      }
+    },
+    "resolve": {
+      "type": "object",
+      "required": ["routing_key", "event_action", "dedup_key"],
+      "properties": {
+        "routing_key": {"type": "string", "minLength": 32, "maxLength": 32},
+        "event_action": {"type": "string", "enum": ["resolve"]},
+        "dedup_key": {"type": "string", "minLength": 1, "maxLength": 255}
+      }
+    }
+  }
+}

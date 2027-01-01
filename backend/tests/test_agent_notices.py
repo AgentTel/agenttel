@@ -67,6 +67,7 @@ from agenttel_server.platform.notifications import notification_service
 from agenttel_server.platform.policy import PolicyDecision, policy_engine
 from agenttel_server.platform.slo.reads import baseline_histories, sli_window
 from agenttel_server.platform.slo.windows import format_budget_left, format_burn
+from tests.alert_text import figures_of
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 FREEZE = "Deployment freeze recorded on checkout"
@@ -899,7 +900,7 @@ async def test_a_burn_alert_from_the_store_names_its_window(client, heuristic_sl
 
     # The store holds 5 days of history (seed_operation), so the budget says it's measured over them
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
-    assert (record.subject, record.body) == (
+    assert (record.subject, figures_of(record.body)) == (
         f"{ALERT} (99.9%)", "Burning at 20× over the last hour, with 0% of its budget left (measured over 5 of 30 days). Severity: critical.",
     )
     line = (
@@ -926,7 +927,7 @@ async def test_a_burn_alert_from_the_store_on_72_hours_with_a_last_hour_that_bur
 
     assert (action.params["burn_rate"], action.params["alert_window"]["long_window_hours"]) == (0.0, 72)
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
-    assert (record.subject, record.body) == (
+    assert (record.subject, figures_of(record.body)) == (
         f"{ALERT} (99.9%)", "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left (measured over 5 of 30 days). Severity: medium.",
     )
     line = (
@@ -959,11 +960,12 @@ def _firing(operation: str | None, slo_type: str, *, window: int = 1, long_burn:
 
 async def _alerted(agent, budgets: list[dict[str, object]]) -> tuple[str, str, str]:
     """The alert the SLO agent raises on these budgets, run as it runs: its notice's title and body, and its
-    audit row's description, its line in the activity."""
+    audit row's description, its line in the activity. The body without its ending, the same on every alert
+    (tests/test_alert_text.py)."""
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(budgets))
     [record] = await storage.list_notifications(limit=None)
     [line] = await _lines("burn_rate_alert")
-    return record.subject, record.body, line
+    return record.subject, figures_of(record.body), line
 
 
 @pytest.mark.parametrize(("budget", "body", "line"), [
@@ -1127,10 +1129,11 @@ async def test_slack_gets_the_inbox_words(heuristic_slo_agent, monkeypatch):
     records = await storage.list_notifications(limit=None)
     assert sorted((record.channel_type, record.status) for record in records) == [("in_app", "sent"), ("slack", "sent")]
     assert len({(record.subject, record.body) for record in records}) == 1
-    assert posted == [{
+    [post] = posted
+    assert {**post, "text": figures_of(post["text"])} == {
         "text": "*POST /pay on checkout is burning its availability budget*\n"
                 "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",
-    }]  # no "channel": the alert is for "ops-team", which is no Slack channel, so the webhook's own stands
+    }  # no "channel": the alert is for "ops-team", which is no Slack channel, so the webhook's own stands
 
 
 # --- the SLO agent's target recommendation and risk warning -----------------------------------------------

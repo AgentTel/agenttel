@@ -31,6 +31,11 @@ A Slack channel sends to ``webhook_url``. A ``url`` without one (what Settings
 saves) is read and saved as ``webhook_url``; a config with both is refused, and
 one saved before that rule sends to ``webhook_url`` and ignores ``url``.
 
+A PagerDuty channel saves a ``routing_key`` of 32 letters and digits (PagerDuty's
+integration key) and a ``region`` of ``us`` or ``eu``, or none (``us``). The key is
+where its alerts land and the region the host it goes to, so changing the region
+asks for the key again.
+
 An edit (``apply_config_edit``) can send a mask back exactly as it was shown,
 at the same place, to keep the stored secret: the form never had the real
 value. A mask is never restored anywhere else, never where the edit would show
@@ -48,7 +53,7 @@ import json
 import logging
 import re
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from email.utils import formataddr, parseaddr
 from typing import Any
 from urllib.parse import urlsplit
@@ -83,10 +88,13 @@ DISPATCHER_DESTINATIONS: dict[str, frozenset[str]] = {
     "webhook": frozenset({"url"}),
     "slack": frozenset({"webhook_url"}),
     "email": frozenset({"smtp_host", "smtp_port"}),
+    # The key is the service its alerts open on, and the region the host the key is sent to.
+    "pagerduty": frozenset({"routing_key", "region"}),
 }
-# Where a dispatcher sends when the key is missing, null or empty: email goes to localhost:587.
+# Where a dispatcher sends when the key is missing, null or empty: email goes to localhost:587, PagerDuty to its US host.
 DISPATCHER_DEFAULTS: dict[str, dict[str, Any]] = {
     "email": {"smtp_host": "localhost", "smtp_port": 587},
+    "pagerduty": {"region": "us"},
 }
 # The email dispatcher starts TLS unless ``use_tls`` is set to a false value
 # (``uses_tls``). Turning it off sends the SMTP login in clear: as much a new
@@ -104,6 +112,7 @@ DESTINATION_KEYS = frozenset({"url", "webhook_url", "endpoint", "host", "smtp_ho
 # is shown.
 SHARED_HOSTS = frozenset({
     "hooks.slack.com", "outlook.office.com", "discord.com", "api.pagerduty.com", "events.pagerduty.com",
+    "events.eu.pagerduty.com",
 })
 # Public suffixes of two labels: the registrable part is the last three labels.
 _TWO_LABEL_SUFFIXES = frozenset({
@@ -127,7 +136,7 @@ ROUTING_HEADERS = frozenset({
 _FRAMING_HEADERS = frozenset({"content-length", "transfer-encoding", "connection"})
 
 # Where a pasted space or line break would make another, broken destination: trimmed on save.
-_TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
+_TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host", "routing_key"})
 
 # Where an email channel keeps who it mails, in the order they are read. ``address`` is
 # what the Settings form saves; the other channel form saves ``to`` or ``recipients``.
@@ -143,6 +152,16 @@ _MAX_ADDRESS_LENGTH = 254  # RFC 5321
 _ADDRESS_SEPARATORS = re.compile(r"[,;]")
 SENDER_KEY = "from_address"
 WEBHOOK_SECRET_KEY = "secret"
+# A PagerDuty channel's integration key (a secret: masked) and its service region ("us" or "eu", in clear).
+PAGERDUTY_KEY = "routing_key"
+PAGERDUTY_REGION_KEY = "region"
+PAGERDUTY_REGIONS = ("us", "eu")
+# Set by the server each time an edit changes the key or region, so that one put back reads as new. Never shown or taken.
+PAGERDUTY_KEYED = "keyed"
+# PagerDuty checks only that a key has 32 characters. Not hex: a ruleset's key starts with R.
+_PAGERDUTY_KEY_SHAPE = re.compile(r"[A-Za-z0-9]{32}")
+PAGERDUTY_KEY_MESSAGE = f"{PAGERDUTY_KEY} must be a PagerDuty integration key: 32 letters and digits"
+PAGERDUTY_REGION_MESSAGE = f"{PAGERDUTY_REGION_KEY} must be us or eu"
 # What a sender's name or address can't hold once its quotes and comments are out: these start
 # another address or a group.
 _NOT_IN_A_SENDER = frozenset("<>,;:")
@@ -727,7 +746,7 @@ def slack_channel_key(config: dict[str, Any]) -> str | None:
 
 
 def _trimmed_destinations(config: dict[str, Any]) -> dict[str, Any]:
-    """``config`` with what is pasted into a form trimmed: ``url``, ``webhook_url`` and ``smtp_host``."""
+    """``config`` with what is pasted into a form trimmed: ``url``, ``webhook_url``, ``smtp_host`` and ``routing_key``."""
     return {
         key: trimmed(value) if key.lower() in _TRIMMED_KEYS else value
         for key, value in config.items()
@@ -959,6 +978,25 @@ def _checked_secret(config: dict[str, Any], channel_type: str | None) -> None:
         raise ChannelConfigError(WEBHOOK_SECRET_KEY, f"{WEBHOOK_SECRET_KEY} must be text")
 
 
+def check_pagerduty_config(
+    config: dict[str, Any], channel_type: str | None, keys: Collection[str] = (PAGERDUTY_KEY, PAGERDUTY_REGION_KEY),
+) -> None:
+    """A PagerDuty channel's ``keys`` as saved: a key of 32 letters and digits, and a region of us or eu, or none.
+
+    ``ChannelConfigError`` naming the field otherwise. Any other channel type passes.
+    """
+    if channel_type != "pagerduty":
+        return
+    if PAGERDUTY_KEY in keys:
+        key = config.get(PAGERDUTY_KEY)
+        if not isinstance(key, str) or _PAGERDUTY_KEY_SHAPE.fullmatch(key) is None:
+            raise ChannelConfigError(PAGERDUTY_KEY, PAGERDUTY_KEY_MESSAGE)
+    if PAGERDUTY_REGION_KEY in keys:
+        region = config.get(PAGERDUTY_REGION_KEY)
+        if region is not None and region != "" and region not in PAGERDUTY_REGIONS:
+            raise ChannelConfigError(PAGERDUTY_REGION_KEY, PAGERDUTY_REGION_MESSAGE)
+
+
 def normalize_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
     """``config`` as it is saved: only plain field names, every headers key as a map, Slack's ``url`` as ``webhook_url``, a pasted destination trimmed, an email channel's recipients split.
 
@@ -986,7 +1024,9 @@ def new_config(config: dict[str, Any], channel_type: str | None = None) -> dict[
     or holding one where config_display would mask it (``_is_mask_at``);
     ``InvalidHeadersError`` for headers that can't be read; and
     ``ChannelConfigError`` for a config too large, a key that isn't a plain
-    field name, or a Slack config with both ``url`` and ``webhook_url``.
+    field name, a Slack config with both ``url`` and ``webhook_url``, or a
+    PagerDuty config without a key of 32 letters and digits or with a region
+    other than us or eu (``check_pagerduty_config``).
     """
     check_config_size(config)
     config = normalize_config(config, channel_type)
@@ -995,6 +1035,7 @@ def new_config(config: dict[str, Any], channel_type: str | None = None) -> dict[
         if _is_mask_at(view, path, leaf):
             raise MaskedSecretError(_field(path), MaskedSecretError.NOT_SAVED)
     _unsendable_header_text(config, {})
+    check_pagerduty_config(config, channel_type)
     return config
 
 
@@ -1154,7 +1195,10 @@ def apply_config_edit(
     (``None``: every destination name counts); ``InvalidHeadersError`` for headers that can't be read or
     that pick where the request lands; ``ChannelConfigError`` for a config too
     large (what is sent, or the result), a key that isn't a plain field name,
-    or a Slack config with both ``url`` and ``webhook_url``.
+    or a Slack config with both ``url`` and ``webhook_url``, or a PagerDuty
+    ``routing_key`` or ``region`` the edit sends that ``check_pagerduty_config``
+    refuses (a key sent back as its mask keeps the stored one, unchecked; one
+    sent as null is no key).
 
     On a Slack channel, ``url`` is ``webhook_url`` when that isn't sent too, in
     the stored config and in ``update`` (``{"url": null}`` removes the webhook).
@@ -1180,6 +1224,7 @@ def apply_config_edit(
 
     _refuse_secrets_for_new_destination(current, shown, result, set(sent), restored_at, channel_type)
     _refuse_restored_secrets_shown(result, shown, restored_at, channel_type)
+    check_pagerduty_config(result, channel_type, {key for key in update if (key,) not in restored_at})
     check_config_size(result)
     return result
 

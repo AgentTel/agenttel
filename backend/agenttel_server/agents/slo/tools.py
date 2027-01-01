@@ -66,7 +66,7 @@ class SLOBudgetItem(MeasuredOver):
     budget_remaining: float = 0.0
     burn_rate: float | None = None  # None without requests in the last hour
     budget_minutes_remaining: float = 0.0
-    has_data: bool = True  # False: nothing served in the SLO window
+    has_data: bool = True  # False: no requests in the SLO window, or too few to measure
     unmeasurable_reason: str | None = None
     statement: str = ""
     firing_alert: dict[str, object] | None = None  # the most severe firing burn row
@@ -91,7 +91,7 @@ class SLOBudgetStatusOutput(BaseModel):
                 evidence.append(f"SLO: {b.slo_name} -- not measured: it covers a whole service and needs an operation")
                 continue
             if not b.has_data:
-                evidence.append(f"SLO: {b.slo_name} -- no data (nothing served in its window)")
+                evidence.append(f"SLO: {b.slo_name} -- no data (no requests in its window, or too few to measure)")
                 continue
             evidence.append(
                 f"SLO: {b.slo_name} -- {b.budget_remaining:.0%} remaining{measured_over(b.measured_over)}, "
@@ -491,7 +491,7 @@ async def _tool_get_slo_compliance(
     for slo in slos:
         b = all_budgets.get(slo.id)
         if not b or not b.has_data or b.warming_up:
-            continue  # not measured yet, nothing served, or too new to breach: neither meeting nor missing
+            continue  # not measured yet, too few requests to measure, or too new to breach: neither meeting nor missing
         total += 1
         # Budget left over its window, not burning it too fast in the last hour (a quiet hour has no burn).
         is_meeting = b.budget_remaining > 0 and (b.burn_rate is None or b.burn_rate <= 1.0)

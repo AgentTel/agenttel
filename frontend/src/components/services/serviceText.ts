@@ -2,7 +2,7 @@ import type { ServiceInfo, SloInfo } from '@/api/client'
 import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRequests, formatWhen } from '@/lib/format'
 import { STATUS_LABEL, STATUS_RANK } from '@/ui'
 import { statusOf } from '../slo/sloColumns'
-import { needsOperation, sloTitle, stoppedServing } from '../slo/sloText'
+import { needsOperation, sloTitle, stoppedServing, tooFewRequests } from '../slo/sloText'
 
 /**
  * The words on the service page: one sentence that answers "is it OK, and if
@@ -120,8 +120,9 @@ export function serviceVerdict(
       }
     case 'no_data':
       if (needsOperation(worst)) return `${title} needs an operation, so it isn't measured. ${traffic}`
-      return anyStoppedServing(slos)
-        ? `Its SLOs are on operations that served no requests in their windows, so they can't alert. ${traffic}`
+      if (anyStoppedServing(slos)) return `Its SLOs are on operations that served no requests in their windows, so they can't alert. ${traffic}`
+      return anyTooFew(slos)
+        ? `Its SLOs saw too few requests in their windows to measure, so they can't alert. ${traffic}`
         : `Its SLOs saw no requests in their windows, so they can't alert. ${traffic}`
   }
 }
@@ -131,9 +132,16 @@ function anyStoppedServing(slos: SloInfo[]): boolean {
   return slos.some(s => stoppedServing(s.budget_status_reason))
 }
 
-/** "1 saw no requests in its window": the words for SLOs that measured nothing, nothing served or not. */
-function sawNone(n: number): string {
-  return `${n} saw no requests in ${n === 1 ? 'its window' : 'their windows'}`
+/** One among them had requests, but too few to measure. */
+function anyTooFew(slos: SloInfo[]): boolean {
+  return slos.some(s => tooFewRequests(s.budget_status_reason))
+}
+
+/** "1 saw no requests in its window": the words for SLOs that measured nothing, nothing served or not; "saw too
+ * few requests" when one among them had some, but too few to measure. */
+function sawNone(n: number, tooFew = false): string {
+  const windows = n === 1 ? 'its window' : 'their windows'
+  return tooFew ? `${n} saw too few requests in ${windows} to measure` : `${n} saw no requests in ${windows}`
 }
 
 /**
@@ -144,7 +152,7 @@ function sawNone(n: number): string {
  */
 function noRequests(slos: SloInfo[]): string {
   const onOperations = slos.filter(s => !needsOperation(s))
-  if (!anyStoppedServing(onOperations)) return sawNone(slos.length)
+  if (!anyStoppedServing(onOperations)) return sawNone(slos.length, anyTooFew(slos))
   const one = onOperations.length === 1
   const served = `${onOperations.length} ${one ? 'is on an operation' : 'are on operations'} that served no requests in ${one ? 'its window' : 'their windows'}`
   const unmeasured = slos.length - onOperations.length

@@ -454,7 +454,8 @@ def _preview_of(slo: SloDefinition, status: SloStatus) -> SloPreview:
     "With `slo_id` it's an edit of that saved SLO, so its correction windows count and `window_days` "
     "left out keeps its own window (30 days for a new one), and a service, "
     "operation or type that isn't that SLO's is a 422 (an unknown id, 404). `budget_remaining` is "
-    "null when `has_data` is false: no requests in the window, no budget, never a full one. 503 when "
+    "null when `has_data` is false: no requests in the window, or fewer than 5 requests in the window, "
+    "no budget, never a full one. 503 when "
     "the telemetry store can't answer, 422 when it refuses the read as too costly.",
     responses={
         404: {"description": "No SLO with that `slo_id`"},
@@ -507,8 +508,8 @@ async def _missing(slo_id: str) -> JSONResponse:
     "at this objective (`can_fire` false). The fastest row alone can fire with "
     "`covered` false, on a real outage: 15 minutes held, 100 requests, its share of the budget "
     "already spent. Rates and `firing` have correction windows removed. "
-    "`budget` is null until measured, or with no requests in the window "
-    "(\"No data\"). A read touches no telemetry: these are the figures "
+    "`budget` is null until measured, or with no requests in the window, or fewer than 5 requests in "
+    "the window (\"No data\"); `status_reason` says why beside it. A read touches no telemetry: these are the figures "
     "saved by the last measurement, as of `computed_at`; `stale_since` is set while the last "
     "measurement failed, and a healthy or warming_up status then reads `stale`. `service_frozen` "
     "says the service has an active deployment freeze. A removed SLO answers 404 with `removed_at`, "
@@ -524,8 +525,10 @@ async def get_budget(slo_id: str) -> dict | JSONResponse:
     return {
         "data": {
             "slo": slo.model_dump(),
-            # None until measured, or while the window has no requests ("No data")
+            # None until measured, or while the window has fewer than 5 requests ("No data")
             "budget": budget.model_dump() if budget and budget.has_data else None,
+            # Why, also while the budget is null: the saved budget's
+            "status_reason": budget.status_reason if budget else None,
             "service_frozen": await storage.get_active_deploy_freeze(slo.service_name) is not None,
         },
         "error": None,

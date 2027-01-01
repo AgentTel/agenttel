@@ -4,15 +4,16 @@ Who gets what is decided here, and no agent names a channel type for an alert of
 
     send_alert ──▶ the bell, always ──▶ critical or high: every channel the tenant has on, each on its own
                                     └─▶ ``every_channel`` (a request for approval): the same, however bad it is
+               └─▶ a channel that pages (PagerDuty): only an SLO alert's ``page``, its trigger or resolve, never anything else
     send_later ──▶ one channel type, in the background (a custom agent's own list of types)
     send ────────▶ one channel type, waited for (a notice in the app, the digest)
 
 An alert some got and others didn't: each channel answers for itself. One that took the alert is never
 sent it again; one that failed, after the three tries a send makes, is owed it, and it's raised again for that one
-alone (``OwedAlert``): a burn alert by its agent for as long as it fires, a request for approval by a sweep for as
-long as it waits on a person. The bell is one more that can have it or be owed
-it. No answer counts as not sent: a receiver that took the alert and whose answer was lost can get a second,
-rather than nobody knowing whether it got one.
+alone (``OwedAlert``): a burn alert by its agent for as long as it fires, a budget warning by its agent while it
+still holds, for a day at most, a request for approval by a sweep for as long as it waits on
+a person. The bell is one more that can have it or be owed it. No answer counts as not sent: a receiver that
+took the alert and whose answer was lost can get a second, rather than nobody knowing whether it got one.
 """
 
 from __future__ import annotations
@@ -23,8 +24,8 @@ import contextvars
 import logging
 from collections import Counter, deque
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from time import monotonic
 from typing import Any, Protocol, TypeVar
@@ -39,10 +40,12 @@ from agenttel_server.models.notification import (
     NotificationChannel,
     NotificationRecord,
 )
+from agenttel_server.platform.alert_events import AlertEvent, pages, sent_dedup_key
 from agenttel_server.platform.channel_secrets import (
     ANOTHER_DOMAIN_MESSAGE,
     EMAIL_RECIPIENT_KEYS,
     MAX_CHANNEL_ADDRESSES,
+    PAGERDUTY_KEYED,
     SENDER_KEY,
     SLACK_CHANNEL_KEYS,
     clean_sender,
@@ -56,8 +59,10 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.destinations import NOT_ALLOWED_MESSAGE, UNDELIVERABLE_MESSAGE
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
+from agenttel_server.platform.dispatchers.pagerduty import OpenTestAlert, PagerDutyDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
+from agenttel_server.platform.stored_text import storable_text
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +76,17 @@ REPLY_TOO_LONG_MESSAGE = "The mail server's reply was far too long, so the conne
 BAD_SECRET_MESSAGE = "This channel's secret can't be used: type a new one and save"
 BAD_HEADER_VALUE_MESSAGE = "A header value on this channel can't be sent: type a new one in plain ASCII and save"
 NOT_TRIED_MESSAGE = "Every channel of this type had already stopped answering, so this wasn't tried"
+# PagerDuty's own words: its host is fixed, so they name PagerDuty and the key, never "this destination".
+PAGERDUTY = "PagerDuty"
+PAGERDUTY_NO_KEY_MESSAGE = "This channel has no integration key saved"
+PAGERDUTY_BAD_REGION_MESSAGE = "This channel's service region can't be used: choose US or EU and save"
+PAGERDUTY_REFUSED_MESSAGE = "PagerDuty refused the alert: check the integration key and the service region ({code})"
+PAGERDUTY_EVENTS_ONLY_MESSAGE = "PagerDuty gets burn alerts only, so this wasn't sent there"
+PAGERDUTY_TEST_DELIVERED_MESSAGE = "PagerDuty took a test alert and its resolve: the service shows one alert, already resolved"
+PAGERDUTY_TEST_LEFT_OPEN_MESSAGE = (
+    "PagerDuty took the test alert but not its resolve, so it's still open: resolve it in PagerDuty. {why}"
+)
+_PAGERDUTY_REFUSALS = frozenset({400, 401, 403, 404, 410})
 TOO_MANY_WAITING_MESSAGE = "Too many notifications were already waiting to go, so this one wasn't tried"
 SERVER_STOPPED_MESSAGE = "The server stopped before this finished sending"
 _TIMEOUTS_IN_A_ROW_TO_GIVE_UP = 2
@@ -119,17 +135,30 @@ _T = TypeVar("_T")
 
 @dataclass(frozen=True)
 class Alert:
-    """An alert as a person reads it."""
+    """An alert as a person reads it, and what a channel that pages gets of it.
+
+    ``page``: the alert events (platform/alert_events.py) a channel that opens and closes alerts (PagerDuty) is
+    sent in place of the words, one per outage: a trigger as a burn alert fires, a resolve as its outage ends. An alert
+    with none, a request for approval or any notice, doesn't go to such a channel at all.
+    """
 
     subject: str
     body: str
     severity: InboxSeverity
     link: str
+    page: tuple[AlertEvent, ...] = ()
+
+
+def channel_and_account(to: str) -> tuple[str, str]:
+    """A recipient's channel id, or ``IN_APP``, and the account of one that keeps an alert open, "" for any other
+    (``NotificationService.recipient``)."""
+    channel_id, _, account = to.partition("@")
+    return channel_id, account
 
 
 class OwedAlert(Protocol):
     """An agent's alert, or a request for approval, and who still has to get it. ``to`` is a channel's id, or
-    ``IN_APP`` for the bell.
+    ``IN_APP`` for the bell; for a channel that keeps an alert open, its id and account (``recipient``).
 
     Who has it is kept where it outlives a restart: where the agent keeps when it last alerted, or on the request.
     """
@@ -168,6 +197,7 @@ class _Message:
     event_type: InboxEventType
     severity: InboxSeverity
     link: str
+    page: tuple[AlertEvent, ...] = ()
 
 
 def due_again(raised_at: datetime, missed_at: datetime, now: datetime, longest: timedelta) -> bool:
@@ -278,6 +308,7 @@ class NotificationService:
       - slack: Slack incoming webhook
       - email: SMTP email
       - webhook: generic HTTP POST webhook
+      - pagerduty: PagerDuty Events API v2, an SLO alert's page events only (``takes_events``)
     """
 
     def __init__(self) -> None:
@@ -285,6 +316,7 @@ class NotificationService:
             "slack": SlackDispatcher(),
             "email": EmailDispatcher(),
             "webhook": WebhookDispatcher(),
+            "pagerduty": PagerDutyDispatcher(),
         }
         self._background = _BackgroundSends()
 
@@ -325,9 +357,9 @@ class NotificationService:
         In the app, the record is the delivery, so there it raises.
 
         ``event_type``, ``severity`` and ``link`` are what the inbox shows. Text Postgres
-        can't hold (half a surrogate pair, a NUL) doesn't stop the alert: it is replaced.
+        can't hold (half a surrogate pair, a NUL) doesn't stop the alert: storable_text replaces it.
         """
-        recipient, subject, body, link = _storable(recipient), _storable(subject), _storable(body), _storable(link)
+        recipient, subject, body, link = storable_text(recipient), storable_text(subject), storable_text(body), storable_text(link)
         channels = await storage.list_channels()
         matched = [
             ch for ch in channels
@@ -430,7 +462,9 @@ class NotificationService:
         self, alert: OwedAlert, *, recipient: str, event_type: InboxEventType, every_channel: bool = False,
     ) -> None:
         """An agent's alert, to everyone still owed it: the bell, and for a critical or high one, or any with
-        ``every_channel``, every channel the tenant has on, whatever its type.
+        ``every_channel``, every channel the tenant has on, whatever its type. A channel that pages (PagerDuty)
+        gets only an SLO alert's ``page``: nothing at all of an alert without one, or of a request for approval,
+        an agent that stopped or any other notice, ``every_channel`` or not (``_pages``).
 
         The bell first: it waits for nobody's server. Each channel then gets its own send in the
         background, in its own line, with its own limit and its own record, so one that's down or
@@ -441,10 +475,67 @@ class NotificationService:
         if in_app is not None:
             await self._hand_over(alert, IN_APP, partial(self._send, _message(IN_APP, recipient, event_type, in_app)))
         for channel in await self.channels_on():
-            owed = alert.owed(channel.id)
-            if owed is not None and (every_channel or goes_to_channels(owed.severity)):
-                message = _message(channel.channel_type, recipient, event_type, owed)
-                await self._hand_over(alert, channel.id, partial(self._queue_alert, channel.id, message, alert))
+            to = self.recipient(channel)
+            owed = alert.owed(to)
+            if owed is None or not (every_channel or goes_to_channels(owed.severity)):
+                continue
+            if self.takes_events(channel) and not _pages(event_type, owed):
+                continue
+            message = _message(channel.channel_type, recipient, event_type, owed)
+            await self._hand_over(alert, to, partial(self._queue_alert, channel.id, to, message, alert))
+
+    def takes_events(self, channel: NotificationChannel) -> bool:
+        """Whether a channel opens and closes alerts (PagerDuty): it gets an SLO alert's page events, and nothing else."""
+        dispatcher = self._dispatchers.get(channel.channel_type)
+        return dispatcher is not None and dispatcher.takes_events
+
+    def recipient(self, channel: NotificationChannel) -> str:
+        """Who an alert through this channel is put down as sent to: the channel's id, and for one that keeps an alert
+        open the account it's kept in too. With another key it's another recipient, who hasn't had the alert, and so
+        it is with an earlier key put back (``PAGERDUTY_KEYED``): its alert was resolved as that key went."""
+        account = self.account(channel)
+        return f"{channel.id}@{account}{channel.config.get(PAGERDUTY_KEYED) or ''}" if account else channel.id
+
+    def account(self, channel: NotificationChannel) -> str:
+        """The account a channel's alerts are kept open in, "" for a channel that keeps none."""
+        dispatcher = self._dispatchers.get(channel.channel_type)
+        return dispatcher.account(channel) if dispatcher is not None else ""
+
+    async def close_alerts(self, channel: NotificationChannel) -> None:
+        """Resolves the alerts a channel's account may hold open, as ``channel`` was before an edit gave it another
+        account or it was removed: nothing could resolve them there afterwards. In the background, after what already
+        waits for the channel. The burns go on, so a new account gets their alerts on the agent's next cycle."""
+        from agenttel_server.platform.slo.burn_events import outage_keys_maybe_open
+
+        if not self.takes_events(channel):
+            return
+        account = self.account(channel)
+        if any(self.account(other) == account for other in await self.channels_on()):
+            return  # another channel sends to the same account: its alerts are open for that one too, and it closes them
+        keys = await outage_keys_maybe_open(get_tenant_id(), datetime.now(timezone.utc))
+        if keys is None:
+            logger.warning("Channel %s changed its account or was removed, and its open alerts couldn't be read to resolve them", channel.id)
+            return
+        for key in sorted(keys):
+            event = AlertEvent(action="resolve", dedup_key=key, severity="info", summary="", source="")
+            missed = partial(self._not_closed, channel.id)
+            if not self._background.add(
+                f"channel:{channel.id}", partial(self._close_alert, channel, event), missed, at_once=_ALERTS_AT_ONCE_PER_CHANNEL,
+            ):
+                await missed()
+
+    async def _close_alert(self, channel: NotificationChannel, event: AlertEvent) -> None:
+        outcome = await self._send_event(channel, event)
+        if not outcome.delivered:
+            await self._not_closed(channel.id)
+
+    async def _not_closed(self, channel_id: str) -> None:
+        logger.warning("Channel %s changed its account or was removed, and an alert it left open couldn't be resolved", channel_id)
+
+    async def pages_on(self) -> set[str]:
+        """The tenant's channels that are on and page (``takes_events``), as recipients: who a resolve is owed to only
+        once an outage has ended."""
+        return {self.recipient(channel) for channel in await self.channels_on() if self.takes_events(channel)}
 
     async def channels_on(self) -> list[NotificationChannel]:
         """The tenant's channels an alert can go to: each one that's on, of a type this server sends to."""
@@ -462,46 +553,64 @@ class NotificationService:
             if not isinstance(exc, Exception):
                 raise
 
-    async def _queue_alert(self, channel_id: str, message: _Message, alert: OwedAlert) -> None:
+    async def _queue_alert(self, channel_id: str, to: str, message: _Message, alert: OwedAlert) -> None:
         if not self._background.add(
-            f"channel:{channel_id}", partial(self._send_alert_to, channel_id, message, alert),
-            partial(self._alert_not_sent, channel_id, message, alert, SERVER_STOPPED_MESSAGE),
+            f"channel:{channel_id}", partial(self._send_alert_to, channel_id, to, message, alert),
+            partial(self._alert_not_sent, to, message, alert, SERVER_STOPPED_MESSAGE),
             at_once=_ALERTS_AT_ONCE_PER_CHANNEL,
         ):
             logger.warning("Too many alerts are waiting for channel %s; not trying this one", channel_id)
-            await self._alert_not_sent(channel_id, message, alert, TOO_MANY_WAITING_MESSAGE)
+            await self._alert_not_sent(to, message, alert, TOO_MANY_WAITING_MESSAGE)
 
-    async def _send_alert_to(self, channel_id: str, message: _Message, alert: OwedAlert) -> None:
+    async def _send_alert_to(self, channel_id: str, to: str, message: _Message, alert: OwedAlert) -> None:
         """One alert through one channel, as it's set up by now. One turned off since gets nothing until it's on
-        again, and one whose later alert is also waiting gets that one alone."""
+        again, and one whose later alert is also waiting gets that one alone. One that keeps its alerts in another
+        account by now (``recipient``) is another recipient, who gets its own."""
         ends_at = monotonic() + _SEND_LIMIT_SECONDS
         try:
-            if not await alert.still_wanted(channel_id):  # a read, for some: one that fails, or is cut off, is a miss
+            if not await alert.still_wanted(to):  # a read, for some: one that fails, or is cut off, is a miss
                 return
             channel = await storage.get_channel(channel_id)
             if channel is None or not channel.enabled:
-                await _note(alert.not_sent, channel_id)
+                await _note(alert.not_sent, to)
                 return
-            # A person can answer a request between two tries of one send. A burn alert's tries go on.
-            check = {"still_wanted": partial(alert.still_wanted, channel_id)} if message.event_type == "approval" else {}
-            outcome = await self._dispatch_until(
-                ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(_with_link(message)), **check,
-            )
+            if self.recipient(channel) != to:
+                return
+            still_wanted = partial(alert.still_wanted, to)
+            # A person can answer a request between two tries of one send. A burn alert's tries go on, but not a page's:
+            # a trigger after its resolve would open an alert nothing closes, and a late resolve close a new one's.
+            check = {"still_wanted": still_wanted} if message.event_type == "approval" else {}
+            if self.takes_events(channel):
+                outcome = await self._page_until(ends_at, channel, message, partial(self._page_wanted, channel, to, message, alert))
+            else:
+                outcome = await self._dispatch_until(
+                    ends_at, channel, storable_text(message.recipient), storable_text(message.subject), storable_text(_with_link(message)), **check,
+                )
             if not outcome.delivered:
-                await _note(alert.not_sent, channel_id)
+                await _note(alert.not_sent, to)
         except asyncio.CancelledError:
-            await self._alert_not_sent(channel_id, message, alert, SERVER_STOPPED_MESSAGE)
+            await self._alert_not_sent(to, message, alert, SERVER_STOPPED_MESSAGE)
             raise
         except Exception as exc:  # only the type: a mail error can quote a login
             logger.error("An alert to channel %s failed: %s", channel_id, type(exc).__name__)
             outcome = DeliveryOutcome(delivered=False, problem="error")
             channel = NotificationChannel(id=channel_id, channel_type=message.channel_type)
-            await _note(alert.not_sent, channel_id)
+            await _note(alert.not_sent, to)
         error = None if outcome.delivered else describe_test(channel, outcome)
         await self._record(message, error, _delivery_note(error, outcome.left_out, outcome.refused_by_server))
 
-    async def _alert_not_sent(self, channel_id: str, message: _Message, alert: OwedAlert, reason: str) -> None:
-        await _note(alert.not_sent, channel_id)
+    async def _page_wanted(self, channel: NotificationChannel, to: str, message: _Message, alert: OwedAlert) -> bool:
+        """Between a page's tries. Its trigger isn't once the channel has another account or is gone: ``close_alerts`` has
+        had its turn or is next, and a resolve goes on, as it closes what the account before holds open."""
+        if not await alert.still_wanted(to):
+            return False
+        if all(event.action == "resolve" for event in message.page):
+            return True
+        now = await storage.get_channel(channel.id)
+        return now is not None and self.recipient(now) == to
+
+    async def _alert_not_sent(self, to: str, message: _Message, alert: OwedAlert, reason: str) -> None:
+        await _note(alert.not_sent, to)
         await self._record_not_sent(message, reason)
 
     async def stop_background_sends(self, *, grace_seconds: float = _STOPPING_GRACE_SECONDS) -> None:
@@ -530,14 +639,14 @@ class NotificationService:
         record = NotificationRecord(
             id=str(ULID()),
             channel_type=message.channel_type,
-            recipient=_storable(message.recipient),
-            subject=_storable(message.subject),
-            body=_storable(message.body),
+            recipient=storable_text(message.recipient),
+            subject=storable_text(message.subject),
+            body=storable_text(message.body),
             status="sent" if error is None else "failed",
             error=error,
             event_type=message.event_type,
             severity=message.severity,
-            link=_storable(message.link),
+            link=storable_text(message.link),
             note=note,
         )
         try:
@@ -565,10 +674,12 @@ class NotificationService:
             return ChannelTestResult(
                 delivered=False, message=f"AgentTel can't send to {channel.channel_type} channels",
             )
-        outcome = await dispatcher.deliver(
+        outcome = await dispatcher.deliver_test(
             channel, _test_recipient(channel), "AgentTel test notification",
             "This is a test notification from AgentTel. If you can read it, the channel works.",
         )
+        if channel.channel_type == "pagerduty":
+            return ChannelTestResult(delivered=outcome.delivered, message=_pagerduty_test_words(channel, outcome))
         return ChannelTestResult(delivered=outcome.delivered, message=describe_test(channel, outcome))
 
     async def _dispatch_until(
@@ -590,6 +701,37 @@ class NotificationService:
             return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body, **check), left)
         except asyncio.TimeoutError:
             return DeliveryOutcome(delivered=False, problem="timeout")
+
+    async def _page_until(
+        self, ends_at: float, channel: NotificationChannel, message: _Message, still_wanted: _StillWanted,
+    ) -> DeliveryOutcome:
+        """A message's page events through a channel that pages, one after another, each with the dispatcher's own
+        retries, cut off at ``ends_at``. Delivered once each one was: one that fails stops the rest and is the
+        outcome, and the whole page is sent again for this channel (a repeat trigger adds to its alert, a repeat
+        resolve changes nothing). With no page events, nothing is sent, and nothing counts as delivered."""
+        if not pages(message.event_type, message.page):
+            return DeliveryOutcome(delivered=False, problem="events_only")
+        outcome = DeliveryOutcome(delivered=False, problem="error")
+        for event in message.page:
+            left = ends_at - monotonic()
+            if left <= 0:
+                return DeliveryOutcome(delivered=False, problem="timeout")
+            try:
+                outcome = await asyncio.wait_for(self._send_event(channel, event, still_wanted), left)
+            except asyncio.TimeoutError:
+                return DeliveryOutcome(delivered=False, problem="timeout")
+            if not outcome.delivered:
+                return outcome
+        return outcome
+
+    async def _send_event(
+        self, channel: NotificationChannel, event: AlertEvent, still_wanted: _StillWanted | None = None,
+    ) -> DeliveryOutcome:
+        """One alert event through a channel that pages, with the dispatcher's own retries. The only way an event
+        reaches a dispatcher: it gets the key's hash alone (``sent_dedup_key``), so nothing of the tenant can leave
+        with it, and a trigger and the resolves that close it carry the same one."""
+        sent = replace(event, dedup_key=sent_dedup_key(event.dedup_key))
+        return await self._dispatchers[channel.channel_type].deliver_event_with_retry(channel, sent, still_wanted=still_wanted)
 
     async def _dispatch(
         self,
@@ -623,8 +765,14 @@ def goes_to_channels(severity: InboxSeverity) -> bool:
     return severity in ("critical", "high")
 
 
+def _pages(event_type: InboxEventType, alert: Alert) -> bool:
+    """Whether a channel that pages gets this alert (``alert_events.pages``): an SLO alert with page events. Never a
+    request for approval, a paused agent or any other notice, which carry none."""
+    return pages(event_type, alert.page)
+
+
 def _message(channel_type: str, recipient: str, event_type: InboxEventType, alert: Alert) -> _Message:
-    return _Message(channel_type, recipient, alert.subject, alert.body, event_type, alert.severity, alert.link)
+    return _Message(channel_type, recipient, alert.subject, alert.body, event_type, alert.severity, alert.link, alert.page)
 
 
 def _with_link(message: _Message) -> str:
@@ -634,11 +782,6 @@ def _with_link(message: _Message) -> str:
     if not message.link or not base.startswith(("http://", "https://")):
         return message.body
     return f"{message.body}\n\n{base}{message.link}"
-
-
-def _storable(text: str) -> str:
-    """``text`` as Postgres can hold it and a message can carry it."""
-    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
 def _delivery_note(error: str | None, left_out: int, refused_by_server: int) -> str | None:
@@ -706,6 +849,8 @@ def _target_name(channel: NotificationChannel) -> str:
         return _shown_recipient(channel) or _shown_host(config.get("webhook_url")) or "Slack"
     if channel.channel_type == "email":
         return _shown_recipient(channel) or "the mail server"
+    if channel.channel_type == "pagerduty":
+        return PAGERDUTY
     return _shown_host(config.get("url")) or "the webhook"
 
 
@@ -715,7 +860,11 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return NOT_ALLOWED_MESSAGE
     if outcome.problem == "another_domain":
         return ANOTHER_DOMAIN_MESSAGE
+    if outcome.problem == "events_only":
+        return PAGERDUTY_EVENTS_ONLY_MESSAGE
     if outcome.problem in ("refused_name", "unresolved_name", "lookup_timeout"):  # the same words: see destinations.py
+        if channel.channel_type == "pagerduty":  # its host is fixed, not typed: name PagerDuty, not "this destination"
+            return f"Couldn't reach {PAGERDUTY}"
         return UNDELIVERABLE_MESSAGE
     if outcome.problem == "no_mail_server":
         return NO_MAIL_SERVER_MESSAGE
@@ -744,18 +893,25 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return f"Delivered to {', '.join(outcome.sent_to)}{f' ({said})' if said else ''}"
 
     is_slack = channel.channel_type == "slack"
+    is_pagerduty = channel.channel_type == "pagerduty"
     who = "Slack" if is_slack else target
     code = outcome.status_code
     if outcome.problem == "no_target":
+        if is_pagerduty:
+            return PAGERDUTY_NO_KEY_MESSAGE
         what = "webhook URL" if channel.channel_type in ("slack", "webhook") else "address"
         return f"This channel has no {what} saved"
     if outcome.problem == "bad_config":
+        if is_pagerduty:
+            return PAGERDUTY_BAD_REGION_MESSAGE
         return "This channel's headers can't be read: type them again as header names and values, and save"
     if outcome.problem == "timeout":
         return f"{'The mail server' if channel.channel_type == 'email' else who} didn't answer in time"
     if outcome.problem == "unreachable":
         return f"Couldn't reach {who}"
     if outcome.problem == "http" and code is not None:
+        if is_pagerduty and code in _PAGERDUTY_REFUSALS:  # a bad key gets a 400; PagerDuty names no webhook
+            return PAGERDUTY_REFUSED_MESSAGE.format(code=code)
         if code in (404, 410):
             return f"{who} said the webhook is gone ({code})"
         if code in (401, 403):
@@ -768,6 +924,15 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
     if channel.channel_type == "email":
         return "The mail server didn't accept the message"
     return f"The test message didn't reach {target}"
+
+
+def _pagerduty_test_words(channel: NotificationChannel, outcome: DeliveryOutcome) -> str:
+    """What a PagerDuty Test says: that both went, that the test alert was left open, or why PagerDuty refused it."""
+    if outcome.delivered:
+        return PAGERDUTY_TEST_DELIVERED_MESSAGE
+    if isinstance(outcome, OpenTestAlert):
+        return PAGERDUTY_TEST_LEFT_OPEN_MESSAGE.format(why=describe_test(channel, outcome))
+    return describe_test(channel, outcome)
 
 
 _SEVERITY_ALIASES = {"warning": "medium", "warn": "medium", "error": "high", "page": "critical", "ticket": "medium"}

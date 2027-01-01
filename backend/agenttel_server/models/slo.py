@@ -253,8 +253,8 @@ class SloBudget(BaseModel):
     burn_rate: float | None = None
     budget_minutes_remaining: float = 0.0
     computed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    # False when the SLO window had no requests: then there is no budget to
-    # report (budget_remaining stays 1.0, burn_rate None) and nothing may alert.
+    # False when the SLO window had fewer than 5 requests, none included (windows.enough_requests):
+    # then there is no budget to report (budget_remaining stays 1.0, burn_rate None) and nothing may alert.
     has_data: bool = True
     # Set when the telemetry store holds less history than the SLO window
     # (shorter retention, or a store started inside the window): the budget
@@ -269,7 +269,7 @@ class SloBudget(BaseModel):
     warming_up_until: datetime | None = None
     # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
     # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
-    # low_traffic, warming_up, no_requests, stopped_serving, needs_operation, not_measured). status_since is when it last changed:
+    # low_traffic, warming_up, no_requests, too_few_requests, stopped_serving, needs_operation, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None
