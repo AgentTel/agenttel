@@ -261,3 +261,54 @@ def test_the_image_installs_the_runtime_lock_with_hashes():
     for command in installs:
         assert "--require-hashes" in command.split() and re.search(r"-r\s+requirements\.txt\b", command), command
         assert "requirements-dev" not in command, command
+
+
+# The OpenTelemetry API up to 1.45.1 parses a crafted traceparent in quadratic time
+# (GHSA-mf5v-w3w3-f6cg); 1.45.2 fixes it. Its SDK and exporters install the API of their own version.
+OTEL_API_FIXED = Version("1.45.2")
+OTEL_FAMILY = ("opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http")
+
+
+def _pyproject_requirements() -> list[Requirement]:
+    """pyproject.toml's dependencies and extras, one quoted entry a line, read without tomllib, which
+    Python 3.10 lacks."""
+    text = (BACKEND / "pyproject.toml").read_text()
+    project = text.split("[project]", 1)[1].split("[tool.", 1)[0]
+    return [Requirement(entry) for entry in re.findall(r'^\s+"([^"]+)",\s*$', project, re.M)]
+
+
+def test_no_opentelemetry_api_with_the_traceparent_advisory_can_be_installed():
+    """Both locks pin a fixed API, and every list that names the API, its SDK or an exporter keeps the
+    affected releases out, so neither a new lock nor an install from pyproject.toml can bring one back."""
+    for _, lock in LOCKS:
+        version = Version(_pinned_version(_lock(lock)["opentelemetry-api"][0]))
+        assert version >= OTEL_API_FIXED, f"{lock} pins opentelemetry-api {version}"
+    locked = _pinned_version(_lock("requirements.txt")["opentelemetry-api"][0])
+    lists = {
+        "requirements.in": _sources("requirements.in"),
+        "requirements-dev.in": _sources("requirements-dev.in"),
+        "pyproject.toml": _pyproject_requirements(),
+        "traffic-generator": [
+            Requirement(line) for line in (BACKEND.parent / "examples/traffic-generator/requirements.txt")
+            .read_text().splitlines() if line.strip() and not line.startswith("#")
+        ],
+    }
+    named: dict[str, set[str]] = {}
+    for source, requirements in lists.items():
+        for requirement in requirements:
+            name = canonicalize_name(requirement.name)
+            if name not in OTEL_FAMILY:
+                continue
+            named.setdefault(source, set()).add(name)
+            # Every release up to 1.45.1 is affected, so the range needs a floor at the fix, not only to
+            # leave 1.45.1 out.
+            floors = [
+                Version(clause.version) for clause in requirement.specifier
+                if clause.operator in (">=", ">", "==", "~=", "===") and "*" not in clause.version
+            ]
+            assert floors and max(floors) >= OTEL_API_FIXED, f"{source} allows {name} before {OTEL_API_FIXED}"
+            if name == "opentelemetry-api":
+                assert requirement.specifier.contains(locked), f"{source} leaves out the locked API {locked}"
+    assert "opentelemetry-api" in named["requirements.in"] and "opentelemetry-api" in named["pyproject.toml"]
+    assert {"opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http"} <= named["requirements-dev.in"]
+    assert {"opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http"} <= named["traffic-generator"]
