@@ -1,0 +1,49 @@
+# TYPE agenttel_agent_cycle_seconds histogram
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="0.1"} 0
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="0.25"} 2
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="0.5"} 4
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="1.0"} 4
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="2.5"} 4
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="5.0"} 4
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="10.0"} 5
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="30.0"} 5
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="60.0"} 5
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="120.0"} 5
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="300.0"} 5
+agenttel_agent_cycle_seconds_bucket{agent="slo-agent",le="+Inf"} 5
+agenttel_agent_cycle_seconds_count{agent="slo-agent"} 5
+agenttel_agent_cycle_seconds_sum{agent="slo-agent"} 10.0
+# TYPE agenttel_agent_cycles_total counter
+agenttel_agent_cycles_total{agent="slo-agent",outcome="ok"} 5
+# TYPE agenttel_background_pass_seconds histogram
+agenttel_background_pass_seconds_bucket{le="0.05",name="aggregate"} 0
+agenttel_background_pass_seconds_bucket{le="0.1",name="aggregate"} 10
+agenttel_background_pass_seconds_bucket{le="0.25",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="0.5",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="1.0",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="2.5",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="5.0",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="10.0",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="30.0",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="60.0",name="aggregate"} 20
+agenttel_background_pass_seconds_bucket{le="+Inf",name="aggregate"} 20
+agenttel_background_pass_seconds_count{name="aggregate"} 20
+agenttel_background_pass_seconds_sum{name="aggregate"} 1.0
+agenttel_background_pass_seconds_bucket{le="0.05",name="derive"} 0
+agenttel_background_pass_seconds_bucket{le="0.1",name="derive"} 10
+agenttel_background_pass_seconds_bucket{le="0.25",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="0.5",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="1.0",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="2.5",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="5.0",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="10.0",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="30.0",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="60.0",name="derive"} 20
+agenttel_background_pass_seconds_bucket{le="+Inf",name="derive"} 20
+agenttel_background_pass_seconds_count{name="derive"} 20
+agenttel_background_pass_seconds_sum{name="derive"} 1.0
+# TYPE agenttel_telemetry_store_write_seconds histogram
+agenttel_telemetry_store_write_seconds_bucket{le="0.01",signal="metric_points"} 50
+agenttel_telemetry_store_write_seconds_bucket{le="+Inf",signal="metric_points"} 50
+agenttel_telemetry_store_write_seconds_count{signal="metric_points"} 50
+agenttel_telemetry_store_write_seconds_sum{signal="metric_points"} 0.01

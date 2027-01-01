@@ -1,0 +1,55 @@
+# The load harness, over the root compose file:
+#
+#   docker compose -f docker-compose.yml -f scripts/loadtest/compose.yml --profile loadtest ...
+#
+# Compose reads every relative path here from the project directory (the root file's folder), so paths are written
+# from the repository root. run.sh uses it; see scripts/loadtest/README.md.
+services:
+  # One image for both, built once by run.sh, so every step of a matrix runs the same server.
+  backend:
+    image: ${LOADTEST_BACKEND_IMAGE:-agenttel-loadtest-backend:local}
+  ingest:
+    image: ${LOADTEST_BACKEND_IMAGE:-agenttel-loadtest-backend:local}
+
+  # The generator: `fleet send` with run.sh's flags. No shell in its image.
+  loadgen:
+    profiles: ["loadtest"]
+    image: ${LOADTEST_FLEET_IMAGE:-agenttel-loadtest-fleet:local}
+    build:
+      context: scripts/loadtest
+    depends_on:
+      ingest:
+        condition: service_healthy
+    volumes:
+      - agenttel-data:/data:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+
+  # An OpenTelemetry Collector between the generator and ingest (run.sh --gateway).
+  gateway:
+    profiles: ["gateway"]
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    command:
+      - --config=/etc/otelcol-contrib/gateway.yaml
+      # run.sh --gateway-sampling adds the sampler to the pipeline here; otherwise this changes nothing.
+      # Quoted: the default holds ": ", which YAML would read as a mapping
+      - "--config=${GATEWAY_PIPELINE:-yaml:service::telemetry::logs::level: info}"
+    environment:
+      - GATEWAY_SAMPLING_PERCENT=${GATEWAY_SAMPLING_PERCENT:-100}
+    depends_on:
+      ingest:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: scripts/loadtest/gateway.yaml
+        target: /etc/otelcol-contrib/gateway.yaml
+        read_only: true
+      - agenttel-data:/data:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G

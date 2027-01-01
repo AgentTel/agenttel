@@ -1,4 +1,4 @@
-// Package fleet sends OTLP/HTTP traces shaped like a fleet of services.
+// Package fleet sends OTLP/HTTP traces shaped like a fleet of services, and summarizes what a load step recorded.
 package fleet
 
 import (

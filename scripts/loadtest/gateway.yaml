@@ -1,0 +1,61 @@
+# An OpenTelemetry Collector gateway between the load generator and ingest (run.sh --gateway).
+#
+#   loadgen ──OTLP/HTTP──▶ gateway :4318 ──▶ memory_limiter ──▶ [probabilistic_sampler] ──▶ otlp_http ──▶ ingest:4318
+#                                                                                        (its queue batches)
+#
+# The sampler is in the pipeline only with run.sh --gateway-sampling <percent>, which adds it through a second
+# --config (see compose.yml). Its proportional mode writes the th threshold as the generator does, so the server's
+# weights stay right. Batching is the exporter's own (sending_queue's batch), not the batch processor, which is
+# deprecated. The ingest key comes from the file the server writes (the agenttel-data volume, read-only), through
+# bearertokenauth, which trims the file's closing newline; ${file:...} in a header would keep it, and Go refuses a
+# header value with a newline, so no export would ever leave.
+# The sending queue is in memory: a production gateway also wants a persistent one (file_storage), so a restart loses
+# nothing.
+extensions:
+  bearertokenauth:
+    header: X-AgentTel-API-Key
+    scheme: ""
+    filename: /data/quickstart-ingest-key
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 800
+    spike_limit_mib: 160
+  probabilistic_sampler:
+    mode: proportional
+    sampling_percentage: ${env:GATEWAY_SAMPLING_PERCENT:-100}
+
+exporters:
+  otlp_http:
+    endpoint: http://ingest:4318
+    compression: gzip
+    auth:
+      authenticator: bearertokenauth
+    retry_on_failure:
+      enabled: true
+    sending_queue:
+      enabled: true
+      sizer: items
+      queue_size: 200000
+      batch:
+        flush_timeout: 1s
+        min_size: 8192
+        max_size: 8192
+
+service:
+  extensions: [bearertokenauth]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [otlp_http]
+  telemetry:
+    logs:
+      level: info

@@ -1,0 +1,32 @@
+# HELP agenttel_ingest_request_seconds Ingest request duration
+# TYPE agenttel_ingest_request_seconds histogram
+agenttel_ingest_request_seconds_bucket{le="0.05",route="/v1/traces"} 10
+agenttel_ingest_request_seconds_bucket{le="0.1",route="/v1/traces"} 70
+agenttel_ingest_request_seconds_bucket{le="0.25",route="/v1/traces"} 120
+agenttel_ingest_request_seconds_bucket{le="0.5",route="/v1/traces"} 130
+agenttel_ingest_request_seconds_bucket{le="1.0",route="/v1/traces"} 130
+agenttel_ingest_request_seconds_bucket{le="2.5",route="/v1/traces"} 130
+agenttel_ingest_request_seconds_bucket{le="5.0",route="/v1/traces"} 130
+agenttel_ingest_request_seconds_bucket{le="10.0",route="/v1/traces"} 130
+agenttel_ingest_request_seconds_bucket{le="+Inf",route="/v1/traces"} 130
+agenttel_ingest_request_seconds_count{route="/v1/traces"} 130
+agenttel_ingest_request_seconds_sum{route="/v1/traces"} 9.0
+# TYPE agenttel_ingest_spans_total counter
+agenttel_ingest_spans_total{outcome="accepted"} 500
+agenttel_ingest_spans_total{outcome="rejected"} 0
+agenttel_ingest_shed_total{route="/v1/traces"} 7
+agenttel_ingest_requests_total{code="200",route="/v1/traces"} 130
+# TYPE agenttel_telemetry_store_write_seconds histogram
+agenttel_telemetry_store_write_seconds_bucket{le="0.01",signal="spans"} 20
+agenttel_telemetry_store_write_seconds_bucket{le="0.025",signal="spans"} 40
+agenttel_telemetry_store_write_seconds_bucket{le="0.05",signal="spans"} 60
+agenttel_telemetry_store_write_seconds_bucket{le="0.1",signal="spans"} 80
+agenttel_telemetry_store_write_seconds_bucket{le="0.25",signal="spans"} 100
+agenttel_telemetry_store_write_seconds_bucket{le="0.5",signal="spans"} 110
+agenttel_telemetry_store_write_seconds_bucket{le="1.0",signal="spans"} 110
+agenttel_telemetry_store_write_seconds_bucket{le="2.5",signal="spans"} 110
+agenttel_telemetry_store_write_seconds_bucket{le="5.0",signal="spans"} 110
+agenttel_telemetry_store_write_seconds_bucket{le="10.0",signal="spans"} 110
+agenttel_telemetry_store_write_seconds_bucket{le="+Inf",signal="spans"} 110
+agenttel_telemetry_store_write_seconds_count{signal="spans"} 110
+agenttel_telemetry_store_write_seconds_sum{signal="spans"} 1.0

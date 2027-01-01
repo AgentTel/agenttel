@@ -36,6 +36,12 @@ All notable changes to AgentTel are listed here. The format follows
   agent evals failing" issue.
 
 ### Added
+- **A load harness shaped like a fleet.** `scripts/loadtest/` sends OTLP/HTTP from a set number of services, each
+  with its own operations, request rate, errors, latency and calls to other services, with head sampling that writes
+  the `th` threshold, straight to ingest or through an OpenTelemetry Collector gateway. `run.sh` runs one step on
+  the compose stack and records ingest, store, agent and container figures; `fleet summarize` reads them.
+  `scripts/loadtest/README.md` says how to run it, how to read what it records and what a published result must
+  state.
 - **An alert history.** Each change of an alert (fired, updated or cleared) is one row in the new `alert_history`
   table (Alembic revision 029), with the agent that raised it as its `source`. Writing the same change of the same
   alert for the same channel again changes nothing, so a restart or a clear that runs twice leaves one row. The SLO

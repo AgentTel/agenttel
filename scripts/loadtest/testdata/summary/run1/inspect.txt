@@ -1,0 +1,6 @@
+50 lt-run1-backend-1 false 0
+50 lt-run1-ingest-1 false 0
+400 lt-run1-backend-1 false 0
+400 lt-run1-ingest-1 false 0
+600 lt-run1-backend-1 false 0
+600 lt-run1-ingest-1 false 1

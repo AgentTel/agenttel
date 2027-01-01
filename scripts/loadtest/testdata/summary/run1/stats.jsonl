@@ -1,0 +1,15 @@
+{"t":50,"stats":{"Name":"lt-run1-backend-1","CPUPerc":"900.00%","MemUsage":"300MiB / 1GiB"}}
+{"t":50,"stats":{"Name":"lt-run1-ingest-1","CPUPerc":"20.00%","MemUsage":"200MiB / 512MiB"}}
+{"t":50,"stats":{"Name":"lt-run1-loadgen-run-abc123","CPUPerc":"30.00%","MemUsage":"50MiB / 2GiB"}}
+{"t":200,"stats":{"Name":"lt-run1-backend-1","CPUPerc":"50.00%","MemUsage":"300MiB / 1GiB"}}
+{"t":200,"stats":{"Name":"lt-run1-ingest-1","CPUPerc":"20.00%","MemUsage":"200MiB / 512MiB"}}
+{"t":200,"stats":{"Name":"lt-run1-loadgen-run-abc123","CPUPerc":"30.00%","MemUsage":"50MiB / 2GiB"}}
+{"t":400,"stats":{"Name":"lt-run1-backend-1","CPUPerc":"150.00%","MemUsage":"300MiB / 1GiB"}}
+{"t":400,"stats":{"Name":"lt-run1-ingest-1","CPUPerc":"20.00%","MemUsage":"200MiB / 512MiB"}}
+{"t":400,"stats":{"Name":"lt-run1-loadgen-run-abc123","CPUPerc":"30.00%","MemUsage":"50MiB / 2GiB"}}
+{"t":600,"stats":{"Name":"lt-run1-backend-1","CPUPerc":"100.00%","MemUsage":"300MiB / 1GiB"}}
+{"t":600,"stats":{"Name":"lt-run1-ingest-1","CPUPerc":"20.00%","MemUsage":"200MiB / 512MiB"}}
+{"t":600,"stats":{"Name":"lt-run1-loadgen-run-abc123","CPUPerc":"30.00%","MemUsage":"50MiB / 2GiB"}}
+{"t":750,"stats":{"Name":"lt-run1-backend-1","CPUPerc":"900.00%","MemUsage":"300MiB / 1GiB"}}
+{"t":750,"stats":{"Name":"lt-run1-ingest-1","CPUPerc":"20.00%","MemUsage":"200MiB / 512MiB"}}
+{"t":750,"stats":{"Name":"lt-run1-loadgen-run-abc123","CPUPerc":"30.00%","MemUsage":"50MiB / 2GiB"}}
