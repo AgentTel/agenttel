@@ -73,12 +73,34 @@ export interface HomeAgentCardProps {
   healthScores: HealthScore[]
 }
 
-/** An extra tab on agent detail pages (shown on every agent that has tabs). */
+/** An extra tab on every agent's page. For a tab on one agent's page only, see `agentSections`. */
 export interface AgentDetailTab {
   id: string
   label: string
   icon: LucideIcon
   Component: ComponentType<{ agentId: string }>
+}
+
+/** What an agent-page section is handed: the agent, and whether its answer is the last one before it stopped. */
+export interface AgentSectionProps {
+  agent: AgentInfo
+  /** Set while the agent is stopped: what the page shows is from its last check. */
+  staleSince: string | null
+}
+
+/** A section of one agent's page: a tab, kept in the URL (?tab=<id>), shown only on that agent's page. */
+export interface AgentPageSection {
+  /** The agent whose page shows it: its registry id (`AgentMeta.id`), e.g. "slo-agent". */
+  agentId: string
+  /** Unique on that page. Never one of the shell's own (overview, decisions, activity, settings) or an `agentDetailTabs` id. */
+  id: string
+  label: string
+  /** The shell's section it follows; "overview" (the default) puts it first when the page has no Overview. */
+  after?: 'overview' | 'decisions' | 'activity'
+  /** Optional hook for a count after the label (e.g. alerts firing); 0 or undefined shows none. */
+  useCount?: () => number | undefined
+  /** Rendered inside the page's Suspense boundary, so it may be lazy. */
+  Component: ComponentType<AgentSectionProps>
 }
 
 /** An extra tab on the Settings page. */
@@ -151,6 +173,8 @@ export interface Extensions {
   agentMeta: AgentMeta[]
   agentPages: Record<string, ComponentType>
   agentDetailTabs: AgentDetailTab[]
+  /** Sections of one agent's page, in registry order; `agentDetailTabs` adds a tab to every agent's page. */
+  agentSections: AgentPageSection[]
   homeAgentCards: Record<string, ComponentType<HomeAgentCardProps>>
   settingsTabs: SettingsTab[]
   /** Command-palette search groups, after services and SLOs, in registry order. */

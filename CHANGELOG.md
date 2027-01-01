@@ -65,6 +65,10 @@ All notable changes to AgentTel are listed here. The format follows
   when it fired) and `burn_alert_clears` (when each one last cleared), both read from storage for a plugin that
   missed an event or restarted. A plugin agent's reactive action gets every one of them: unlike other reactive
   events, they aren't limited to one a service every 5 minutes, so the one that ends an outage is never held back.
+- **An agent plugin can add sections to its own agent page.** A frontend extension's `agentSections` names the
+  agent, the section's tab, where it goes (after Overview, Decisions or Activity) and an optional count. Only that
+  agent's page shows them, its own page or the generic one. A page may leave out Overview, and give the status line
+  its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
