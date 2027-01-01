@@ -117,6 +117,31 @@ describe('service verdict', () => {
     expect(serviceVerdict(service({ status: 'no_data' }), [idle], 0, 'Last 1 hour', NOW)).toMatch(/^Its SLOs saw no requests in their windows, so they can't alert\./)
   })
 
+  it('says an SLO with too few requests to measure saw too few, and the stopped-serving words still win', () => {
+    const few = slo({ id: 'f', operation_name: 'GET /exports', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'too_few_requests' })
+    const idle = slo({ id: 'i', operation_name: 'GET /never', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'no_requests' })
+    const stopped = slo({ id: 's', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'stopped_serving' })
+    expect(serviceVerdict(service({ status: 'no_data' }), [few], 0, 'Last 1 hour', NOW)).toMatch(
+      /^Its SLOs saw too few requests in their windows to measure, so they can't alert\. Over the last 1 hour it served/,
+    )
+    expect(serviceVerdict(service({ status: 'no_data' }), [idle, few], 0, 'Last 1 hour', NOW)).toMatch(
+      /^Its SLOs saw too few requests in their windows to measure, so they can't alert\./,
+    )
+    expect(serviceVerdict(service(), [slo({ id: 'h' }), few], 0, 'Last 1 hour', NOW)).toMatch(
+      /^1 of its 2 SLOs is on target; 1 saw too few requests in its window to measure\. Over the last 1 hour/,
+    )
+    expect(serviceVerdict(service(), [slo({ id: 'h' }), few, idle], 0, 'Last 1 hour', NOW)).toMatch(
+      /^1 of its 3 SLOs is on target; 2 saw too few requests in their windows to measure\. Over the last 1 hour/,
+    )
+    // An operation that stopped serving is said as before
+    expect(serviceVerdict(service({ status: 'no_data' }), [few, stopped], 0, 'Last 1 hour', NOW)).toMatch(
+      /^Its SLOs are on operations that served no requests in their windows, so they can't alert\./,
+    )
+    expect(serviceVerdict(service(), [slo({ id: 'h' }), stopped, few], 0, 'Last 1 hour', NOW)).toMatch(
+      /^1 of its 3 SLOs is on target; 2 are on operations that served no requests in their windows\. Over the last 1 hour/,
+    )
+  })
+
   it('leaves a whole-service latency SLO, which needs an operation, out of the SLOs on operations that served none', () => {
     const stopped = slo({ id: 's', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'stopped_serving' })
     const whole = slo({
