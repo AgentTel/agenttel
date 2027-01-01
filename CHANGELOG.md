@@ -13,6 +13,14 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **An alert history.** Each change of an alert (fired, updated or cleared) is one row in the new `alert_history`
+  table (Alembic revision 029), with the agent that raised it as its `source`. Writing the same change of the same
+  alert for the same channel again changes nothing, so a restart or a clear that runs twice leaves one row. The SLO
+  agent records each burn-rate alert's fire and clear, per SLO and severity. An agent plugin records its own with
+  `storage.record_alert_change` and reads them with `storage.list_alert_history`. Rows are kept for 90 days
+  (`RETENTION_ALERT_HISTORY_DAYS`; 0 keeps them forever). `ControlPlaneRetention` has a new required field,
+  `alert_history_days`: a plugin's tenant retention that copies the limits it's given keeps working, and one that
+  builds its own now gives it.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
   server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
   the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant

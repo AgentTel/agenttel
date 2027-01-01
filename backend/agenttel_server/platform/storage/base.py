@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any
 
 from agenttel_server.models.agent import AgentConfig
+from agenttel_server.models.alert_history import AlertHistoryEntry
 from agenttel_server.models.approval import (
     ApprovalCount,
     ApprovalRequest,
@@ -888,6 +889,29 @@ class StorageBackend(abc.ABC):
     @abc.abstractmethod
     def agent_memory_import_lock(self) -> AbstractAsyncContextManager[None]:
         """Held while importing the old memory files, so workers import once."""
+
+    # ------------------------------------------------------------------
+    # Alert history (current tenant; repositories/alert_history.py)
+    # ------------------------------------------------------------------
+
+    @abc.abstractmethod
+    async def record_alert_change(self, entry: AlertHistoryEntry) -> bool:
+        """One change of an alert, or a notice of it on one channel, written once per tenant, source, alert,
+        change and channel: True when this call wrote it, False when it was there already (nothing changes). The
+        row carries the running agent cycle's id; the entry's own ``id``, ``cycle_id`` and ``recorded_at`` are
+        ignored."""
+
+    @abc.abstractmethod
+    async def list_alert_history(
+        self,
+        *,
+        source: str | None = None,
+        alert_key: str | None = None,
+        service: str | None = None,
+        since: datetime | None = None,
+        limit: int = 200,
+    ) -> list[AlertHistoryEntry]:
+        """The tenant's alert history, newest change first; ``since`` on when each change happened."""
 
     # ------------------------------------------------------------------
     # Deploy freezes and SLO correction windows (current tenant)
