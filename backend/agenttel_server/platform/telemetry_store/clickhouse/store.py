@@ -1056,10 +1056,11 @@ class ClickHouseTelemetryStore(TelemetryStore):
                 metric_name=metric_name, attributes=json.loads(attributes) if attributes else {}, node=node,
                 workload_kind=workload_kind, workload_name=workload_name, resource_attributes=dict(resource),
                 count=int(count), first_value=float(first), last_value=float(last), min=float(low),
-                max=float(high), first_at=to_utc(first_at), last_at=to_utc(last_at),
+                max=float(high), sum=float(total), first_at=to_utc(first_at), last_at=to_utc(last_at),
             )
             for (cluster, namespace, object_kind, object_name, pod, metric_name, attributes, count, first, last,
-                 low, high, first_at, last_at, node, workload_kind, workload_name, resource) in rows[: query.limit]
+                 low, high, total, first_at, last_at, node, workload_kind, workload_name, resource)
+            in rows[: query.limit]
         ]
         return K8sMetricValues(values=values, capped=len(rows) > query.limit)
 

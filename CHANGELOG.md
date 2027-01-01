@@ -124,8 +124,9 @@ All notable changes to AgentTel are listed here. The format follows
   resource has a `service.name`, and any other when it has none. The metric name and attributes are as sent, and a
   cumulative counter is stored as its increase since the previous point. A `k8s.pod.*` metric is its pod's, even on a
   resource that also names one of its containers. A point keeps its resource's `service.name`, and that service's
-  metric series and latest values read it. `TelemetryStore.k8s_metric_values` reads each series over a range, on every
-  store (Alembic revision 030, ClickHouse migration 0006). Nothing in the UI reads them.
+  metric series and latest values read it. `TelemetryStore.k8s_metric_values` reads each series over a range, its
+  count, first, last, lowest, highest and total, on every store (Alembic revision 030, ClickHouse migration 0006).
+  Nothing in the UI reads them.
 - **Kubernetes events are kept as events too.** A log that carries a Kubernetes Event, from the Collector's k8sobjects
   or k8s_events receiver, is stored as a log and also as an event about its object: its reason, type and count, and
   when it first happened, not its message text. `TelemetryStore.k8s_events` reads each event's newest observation,

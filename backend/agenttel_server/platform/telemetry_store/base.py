@@ -474,8 +474,9 @@ class TelemetryStore(ABC):
         self, tenant_id: str, query: K8sMetricQuery, *, now: datetime | None = None,
     ) -> K8sMetricValues:
         """Per k8s series with points in [start, end) (``lookup_window`` as of ``now``: the last hour by
-        default, 7 days at most), its count, first, last, min and max values and times, and the node,
-        workload and resource of its last point. First is the lowest value among the oldest points, last
+        default, 7 days at most), its count, first, last, min and max values and times, the sum of its
+        values (``sum``: for a counter, stored as its increases, how much it grew in the range; for a gauge,
+        the sum of what was sent), and the node, workload and resource of its last point. First is the lowest value among the oldest points, last
         the highest among the newest, so every store picks the same one. Ordered by cluster, namespace,
         object_kind, object_name, pod, metric_name, then the attributes as stored text (k8s.attributes_text),
         each in byte order. Of two newest points with one value and a different node, workload or resource,

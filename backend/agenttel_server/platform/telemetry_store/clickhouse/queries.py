@@ -348,13 +348,13 @@ METRIC_SERIES = {
         GROUP BY b ORDER BY b""",
 }
 
-# Each k8s series in a range (k8s_metric_values): first is the lowest value among its oldest points, last the
-# highest among its newest, and the node, workload and resource are the last point's. Ordered by the series'
+# Each k8s series in a range (k8s_metric_values): its count, first, last, min, max and sum; first is the lowest
+# value among its oldest points, last the highest among its newest, and the node, workload and resource are the last point's. Ordered by the series'
 # columns, each in byte order; the store asks one series more than its limit, to say the read was capped.
 K8S_METRIC_VALUES = """
     SELECT cluster, namespace, object_kind, object_name, pod, metric_name, attributes,
            count(), argMin(value, (timestamp, value)), argMax(value, (timestamp, value)), min(value), max(value),
-           min(timestamp), max(timestamp),
+           sum(value), min(timestamp), max(timestamp),
            argMax(node, (timestamp, value)), argMax(workload_kind, (timestamp, value)),
            argMax(workload_name, (timestamp, value)), argMax(resource_attributes, (timestamp, value))
     FROM k8s_metric_points

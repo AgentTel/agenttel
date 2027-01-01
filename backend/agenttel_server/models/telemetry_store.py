@@ -135,6 +135,7 @@ class K8sMetricValue(BaseModel):
     last_value: float  # the highest of the newest points
     min: float
     max: float
+    sum: float  # of its points' values: for a counter, stored as its increases, how much it grew in the range
     first_at: datetime
     last_at: datetime
 

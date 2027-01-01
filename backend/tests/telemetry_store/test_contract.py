@@ -2884,6 +2884,26 @@ async def test_a_services_hourly_metric_series_counts_its_k8s_points(store):
     assert await store.metric_series(tenant, "svc", "op", "m", now - timedelta(days=10), now, HOUR, now=now) == []
 
 
+async def test_k8s_metric_values_give_each_series_total(store):
+    """Each series' sum is its points' sum in [start, end): a counter stored as its increases gives how much it grew
+    in the range. A point just before the start and one at the end are left out."""
+    tenant, base = _tenant(), _base()
+    end = base + timedelta(minutes=10)
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("app", base - timedelta(microseconds=1), 100.0),
+        _k8s_point("app", base, 1.5),
+        _k8s_point("app", base + timedelta(minutes=4), 2.0),
+        _k8s_point("app", base + timedelta(minutes=9), 0.5),
+        _k8s_point("app", end, 100.0),
+        _k8s_point("checkout-1", base + timedelta(minutes=1), 3.0, metric="k8s.pod.cpu.time", kind="pod"),
+        _k8s_point("checkout-1", base + timedelta(minutes=2), 3.0, metric="k8s.pod.cpu.time", kind="pod"),
+    ])
+    found = await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=end))
+    assert [(v.object_name, v.count, v.model_dump().get("sum")) for v in found.values] == [
+        ("app", 3, 4.0), ("checkout-1", 2, 6.0),
+    ]
+
+
 # --- ops ----------------------------------------------------------------------------
 
 

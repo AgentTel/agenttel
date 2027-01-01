@@ -1242,7 +1242,8 @@ class PostgresTelemetryStore(TelemetryStore):
                     SELECT {series}, count(*) AS n,
                            (array_agg(value ORDER BY t, value))[1] AS first_value,
                            (array_agg(value {last} AS last_value,
-                           min(value) AS lo, max(value) AS hi, min(t) AS first_at, max(t) AS last_at,
+                           min(value) AS lo, max(value) AS hi, sum(value) AS total, min(t) AS first_at,
+                           max(t) AS last_at,
                            (array_agg(node {last} AS last_node,
                            (array_agg(workload_kind {last} AS last_workload_kind,
                            (array_agg(workload_name {last} AS last_workload_name,
@@ -1261,7 +1262,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 workload_kind=row["last_workload_kind"], workload_name=row["last_workload_name"],
                 resource_attributes={k: str(v) for k, v in _loads(row["last_resource"], {}).items()},
                 count=int(row["n"]), first_value=float(row["first_value"]), last_value=float(row["last_value"]),
-                min=float(row["lo"]), max=float(row["hi"]),
+                min=float(row["lo"]), max=float(row["hi"]), sum=float(row["total"]),
                 first_at=to_utc(row["first_at"]), last_at=to_utc(row["last_at"]),
             )
             for row in rows[: query.limit]

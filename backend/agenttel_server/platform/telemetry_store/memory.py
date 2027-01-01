@@ -764,6 +764,7 @@ def _k8s_value(key: tuple[str, ...], points: list[K8sMetricPoint]) -> K8sMetricV
         workload_kind=last.workload_kind, workload_name=last.workload_name,
         resource_attributes=dict(last.resource_attributes), count=len(points), first_value=first.value,
         last_value=last.value, min=min(p.value for p in points), max=max(p.value for p in points),
+        sum=sum(p.value for p in points),
         first_at=to_utc(first.timestamp), last_at=to_utc(last.timestamp),
     )
 
