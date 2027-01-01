@@ -13,6 +13,11 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
+  server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
+  the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant
+  nothing of another's, and its budget maths read an SLO's objective, never its target. AGENTS.md says how to run
+  it on an installed plugin.
 - **A link can open Create SLO filled in.** `/slos?create=1&service=<s>&operation=<o>` opens Create SLO
   with that service and operation, for someone who may write. A value the lists don't offer is dropped.
   Closing it takes `create` and `operation` out of the address.
@@ -75,3 +80,8 @@ All notable changes to AgentTel are listed here. The format follows
   6.1.0. The unused PDF export (`src/lib/exportPdf.ts`) and html2pdf.js are removed, which takes jsPDF, html2canvas,
   DOMPurify and fflate out of the frontend's dependencies; the Report's Save as PDF still opens the browser's print
   dialog.
+- **The backend installs OpenTelemetry 1.45.3.** The OpenTelemetry API up to 1.45.1 takes quadratic time to parse
+  a crafted `traceparent` (GHSA-mf5v-w3w3-f6cg), and the locks pinned 1.45.1. The backend's code doesn't use it,
+  since its own middleware reads `traceparent`, but anthropic and fastapi install it. Both locks now pin the API
+  and `opentelemetry-proto` at 1.45.3, the dev lock's SDK and OTLP exporter move with them, and so does the demo
+  traffic generator. `requirements.in` and `pyproject.toml` require the API at 1.45.2 or later.
