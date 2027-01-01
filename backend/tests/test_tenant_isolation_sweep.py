@@ -4,15 +4,19 @@
     tenant B: GET every route in the OpenAPI spec, with A's ids in the path
         ──▶ A's marker must not appear in any response
 
-A new GET route is swept automatically. A route whose path parameter has no
-seeded value is skipped and listed in UNSEEDED_PARAMS, so a skip is a
-decision someone made, not an accident.
+A new GET route is swept automatically, a plugin's as the core's. A route whose
+path parameter has no seeded value is skipped and listed in UNSEEDED_PARAMS, so
+a skip is a decision someone made, not an accident. One that raises, or answers
+5xx (but 501, not built yet), is an error named by its path: it answered nothing,
+so nothing says what it would show.
 """
 
 from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -139,17 +143,48 @@ def _clear_rate_limits() -> None:
         obj = getattr(obj, "app", None)
 
 
-def _get_routes() -> list[str]:
+def get_routes() -> list[str]:
     return sorted(path for path, ops in app.openapi()["paths"].items() if "get" in ops)
 
 
-def _core_paths() -> set[str]:
-    """GET routes the core serves itself; installed plugins add the rest."""
-    return {
-        route.path_format for route in app.routes  # as OpenAPI names it: {name}, not {name:path}
-        if getattr(route, "endpoint", None) is not None
-        and route.endpoint.__module__.startswith("agenttel_server.")
-    }
+@dataclass
+class Sweep:
+    """What tenant B's requests found: tenant A's data, routes that raised or answered 5xx, and how many answered."""
+
+    leaks: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    swept: int = 0
+
+
+async def sweep(client, paths: Iterable[str], values: Mapping[str, str], mark: str, agent_ids: Iterable[str]) -> Sweep:
+    """GET each path as the client's tenant, with tenant A's ``values`` in it, looking for A's ``mark``."""
+    found = Sweep()
+    agent_ids = list(agent_ids)
+    for path in paths:
+        params = re.findall(r"{([^}]+)}", path)
+        if any(p in UNSEEDED_PARAMS for p in params):
+            continue
+        missing = [p for p in params if p not in values]
+        assert not missing, f"{path}: no seeded value for {missing}; seed one or add it to UNSEEDED_PARAMS"
+        # Agent routes run for every agent: each builds its own view of tenant data.
+        for agent_id in (agent_ids if "agent_id" in params else [values["agent_id"]]):
+            url = re.sub(r"{([^}]+)}", lambda m, aid=agent_id: aid if m.group(1) == "agent_id" else values[m.group(1)], path)
+            _clear_rate_limits()
+            try:
+                resp = await client.get(url)
+            except Exception as exc:
+                found.errors.append(f"GET {url}: {type(exc).__name__}")
+                continue
+            assert resp.status_code != 429, f"GET {url} was rate limited, so the sweep can't see its data"
+            if mark in resp.text:
+                found.leaks.append(f"{resp.status_code} GET {url}")
+            # One that failed without raising is no more an answer than one that raised. A 501 says the
+            # route isn't built yet, which is an answer.
+            if resp.status_code >= 500 and resp.status_code != 501:
+                found.errors.append(f"GET {url}: {resp.status_code}")
+            else:
+                found.swept += 1
+    return found
 
 
 async def test_no_get_route_shows_another_tenants_data(client, isolated_test_tenant, all_agents):
@@ -161,35 +196,12 @@ async def test_no_get_route_shows_another_tenants_data(client, isolated_test_ten
         agent_registry.get(agent_id)._emit_log("info", f"{mark} from tenant A's cycle")
     set_tenant_id(isolated_test_tenant)  # tenant B: the client's tenant
 
-    leaks, errors, swept = [], [], 0
-    core_paths = _core_paths()
-    for path in _get_routes():
-        params = re.findall(r"{([^}]+)}", path)
-        if any(p in UNSEEDED_PARAMS for p in params):
-            continue
-        missing = [p for p in params if p not in values]
-        assert not missing, f"{path}: no seeded value for {missing}; seed one or add it to UNSEEDED_PARAMS"
-        # Agent routes run for every agent: each builds its own view of tenant data.
-        for agent_id in (all_agents if "agent_id" in params else [values["agent_id"]]):
-            url = re.sub(r"{([^}]+)}", lambda m, aid=agent_id: aid if m.group(1) == "agent_id" else values[m.group(1)], path)
-            _clear_rate_limits()
-            try:
-                resp = await client.get(url)
-            except Exception as exc:
-                # A route that fails outright returns nothing to leak. A core route
-                # failing is a bug; a plugin route's failures belong to its own tests.
-                if path in core_paths:
-                    errors.append(f"GET {url}: {type(exc).__name__}")
-                continue
-            swept += 1
-            assert resp.status_code != 429, f"GET {url} was rate limited, so the sweep can't see its data"
-            if mark in resp.text:
-                leaks.append(f"{resp.status_code} GET {url}")
+    found = await sweep(client, get_routes(), values, mark, all_agents)
 
-    assert swept > 80  # the sweep really ran over the API (more with installed plugins)
+    assert found.swept > 80  # the sweep really ran over the API (more with installed plugins)
     assert {"slo-agent", "error-budget-agent"} <= set(all_agents)
-    assert leaks == [], "tenant A's data reached tenant B:\n" + "\n".join(leaks)
-    assert errors == []
+    assert found.leaks == [], "tenant A's data reached tenant B:\n" + "\n".join(found.leaks)
+    assert found.errors == [], "a route raised or answered 5xx:\n" + "\n".join(found.errors)
 
 
 @pytest.mark.parametrize(("method", "path", "body"), [

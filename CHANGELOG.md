@@ -13,6 +13,13 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
+  `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
+- **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
+  server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
+  the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant
+  nothing of another's, and its budget maths read an SLO's objective, never its target. AGENTS.md says how to run
+  it on an installed plugin.
 - **A link can open Create SLO filled in.** `/slos?create=1&service=<s>&operation=<o>` opens Create SLO
   with that service and operation, for someone who may write. A value the lists don't offer is dropped.
   Closing it takes `create` and `operation` out of the address.
@@ -65,6 +72,10 @@ All notable changes to AgentTel are listed here. The format follows
   when it fired) and `burn_alert_clears` (when each one last cleared), both read from storage for a plugin that
   missed an event or restarted. A plugin agent's reactive action gets every one of them: unlike other reactive
   events, they aren't limited to one a service every 5 minutes, so the one that ends an outage is never held back.
+- **An agent plugin can add sections to its own agent page.** A frontend extension's `agentSections` names the
+  agent, the section's tab, where it goes (after Overview, Decisions or Activity) and an optional count. Only that
+  agent's page shows them, its own page or the generic one. A page may leave out Overview, and give the status line
+  its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
@@ -84,3 +95,22 @@ All notable changes to AgentTel are listed here. The format follows
   supported. Tests that spied on `focus()` again while a spy was already on it now read that spy's calls, as `vi.spyOn`
   on a mock returns the same mock in Vitest 4. The `minimatch` 10 under `typescript-eslint` 8.56.1 has the same two
   `minimatch` bugs and stays until `typescript-eslint` moves to `minimatch` 11.
+- **The frontend's runtime libraries are on patched releases.** react-router-dom and react-router 7.18.5, and ECharts
+  6.1.0. The unused PDF export (`src/lib/exportPdf.ts`) and html2pdf.js are removed, which takes jsPDF, html2canvas,
+  DOMPurify and fflate out of the frontend's dependencies; the Report's Save as PDF still opens the browser's print
+  dialog.
+- **Login tokens are signed and checked with PyJWT, in place of python-jose.** python-jose has an open advisory
+  with no fixed release (GHSA-3qf3-8w2g-rqmx), and it brought in ecdsa, which has another (GHSA-wj6h-64fc-37mp);
+  neither package is installed now, nor rsa, which only python-jose needed. Tokens are the same bytes as before,
+  so a sign-in made before an upgrade keeps working, and one made after still works on a server rolled back. The
+  checks are the same: HS256 alone, whatever a token's header names (never `none`), `exp` and `nbf` with no
+  leeway, a future `iat` taken as before. `JWTError` from `agenttel_server.auth.jwt` is now PyJWT's error. PyJWT
+  2.15.1 or later is required: every release before 2.15 has a published advisory.
+- **A token signed with the server's key but naming no user is a 401, not a 500.** A login token with no `sub` was
+  refused with an internal error on any signed-in route, `/api/auth/ws-ticket` included. It now gets the same 401
+  as any other refused token.
+- **The backend installs OpenTelemetry 1.45.3.** The OpenTelemetry API up to 1.45.1 takes quadratic time to parse
+  a crafted `traceparent` (GHSA-mf5v-w3w3-f6cg), and the locks pinned 1.45.1. The backend's code doesn't use it,
+  since its own middleware reads `traceparent`, but anthropic and fastapi install it. Both locks now pin the API
+  and `opentelemetry-proto` at 1.45.3, the dev lock's SDK and OTLP exporter move with them, and so does the demo
+  traffic generator. `requirements.in` and `pyproject.toml` require the API at 1.45.2 or later.

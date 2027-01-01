@@ -263,10 +263,26 @@ def test_an_open_alert_has_its_outage_slo_service_operation_type_severity_and_ti
     }
     assert open_alert_list("t1", value, {}) == [
         {"dedup_key": "t1:checkout", "slo_id": "b", "slo_name": "", "service": "checkout", "operation": "",
-         "slo_type": "", "severity": "critical", "fired_at": EARLIER, "link": "/slos/b"},
+         "slo_type": "", "severity": "critical", "fired_at": EARLIER, "link": "/slos/b",
+         "quiet_seconds": None},
         {"dedup_key": "t1:checkout", "slo_id": "a", "slo_name": "pay", "service": "checkout", "operation": "POST /pay",
-         "slo_type": "availability", "severity": "high", "fired_at": FIRED_AT, "link": "/slos/a"},
+         "slo_type": "availability", "severity": "high", "fired_at": FIRED_AT, "link": "/slos/a",
+         "quiet_seconds": 60.0},
     ]
+
+
+@pytest.mark.parametrize("stored", ["60", None, True, [], float("nan"), float("inf")])
+def test_a_quiet_time_that_isnt_a_number_reads_as_none(stored: object) -> None:
+    [alert] = open_alert_list("t1", {"a": {"high": {"fired_at": FIRED_AT, QUIET_SECONDS: stored}}}, {}) or []
+    assert alert["quiet_seconds"] is None
+
+
+def test_the_quiet_time_reads_the_same_beside_an_alert_whose_clear_was_decided() -> None:
+    value = {"a": {"critical": {"fired_at": FIRED_AT, QUIET_SECONDS: 300.0},
+                   "high": {"fired_at": FIRED_AT, QUIET_SECONDS: 120.0}}}
+    stamps = {burn_cleared_stamp("a", "critical"): {"fired_at": FIRED_AT, "at": DECIDED_AT}}
+    alerts = open_alert_list("t1", value, stamps) or []
+    assert [(a["severity"], a["quiet_seconds"]) for a in alerts] == [("high", 120.0)]
 
 
 def test_the_open_alerts_are_those_whose_clear_wasnt_decided() -> None:
