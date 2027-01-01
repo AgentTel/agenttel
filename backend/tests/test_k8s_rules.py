@@ -19,7 +19,9 @@ from agenttel_server.platform.telemetry_store.k8s import (
     K8sObject,
     assemble_workloads,
     attributes_text,
+    event_log_body,
     k8s_event,
+    k8s_event_source,
     k8s_metric_object,
     k8s_object,
     k8s_workload,
@@ -405,3 +407,43 @@ def test_a_first_time_after_the_records_time_is_held_to_it():
     assert K8sEvent(uid="u", seen_at=AT, first_seen=AT + timedelta(seconds=1)).first_seen == AT
     assert K8sEvent(uid="u", seen_at=AT).first_seen == AT
     assert K8sEvent(uid="u", seen_at=AT, first_seen=BEFORE).first_seen == BEFORE
+
+
+# --- an Event's text in its log ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param({"type": "ADDED", "object": CORE_EVENT}, id="watched"),
+    pytest.param({"type": "DELETED", "object": CORE_EVENT}, id="deleted"),
+    pytest.param(CORE_EVENT, id="pulled"),
+    pytest.param({**EVENTS_V1, "metadata": {}}, id="no-uid-no-name"),
+])
+def test_a_k8sobjects_event_is_stored_without_its_text(body):
+    assert k8s_event_source(body, {}, CLUSTER) == "k8sobjects"
+    stored = event_log_body(body, "k8sobjects")
+    if "object" in body:  # watch mode: the watch event as sent, its object without the text
+        assert stored == {**body, "object": {k: v for k, v in body["object"].items() if k not in ("message", "note")}}
+    else:
+        assert stored == {k: v for k, v in body.items() if k not in ("message", "note")}
+    assert "Back-off restarting" not in json.dumps(stored) and "Scaled up" not in json.dumps(stored)
+
+
+def test_a_k8s_events_receiver_record_is_stored_with_no_body():
+    resource = {**CLUSTER, "k8s.object.kind": "Pod", "k8s.object.name": "web-1"}
+    for attributes in ({"k8s.event.uid": "e-3"}, {"k8s.event.reason": "BackOff"}):
+        assert k8s_event_source("0/3 nodes are available", attributes, resource) == "k8s_events"
+    assert event_log_body("0/3 nodes are available", "k8s_events") == ""
+
+
+@pytest.mark.parametrize(("body", "attributes", "resource"), [
+    pytest.param({"type": "MODIFIED", "object": {"kind": "Pod", "status": {"conditions": [{"message": "0/3"}]}}},
+                 {}, CLUSTER, id="a-pod"),
+    pytest.param({"message": "order placed", "note": "card", "kind": "Order"}, {}, CLUSTER, id="a-map-that-isnt-one"),
+    pytest.param({"type": "Warning", "object": {"note": None, "reason": "BackOff"}}, {}, CLUSTER, id="no-kind"),
+    pytest.param("Event BackOff: Back-off restarting failed container", {}, CLUSTER, id="a-string"),
+    pytest.param("message", {"k8s.event.uid": "e-3"}, CLUSTER, id="receiver-attributes-without-an-object"),
+    pytest.param("message", {}, {**CLUSTER, "k8s.object.kind": "Pod"}, id="an-object-without-event-attributes"),
+])
+def test_other_logs_carry_no_event(body, attributes, resource):
+    assert k8s_event_source(body, attributes, resource) is None
+    assert k8s_event(body, attributes, resource, "", 0, AT) is None

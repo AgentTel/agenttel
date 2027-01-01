@@ -29,8 +29,9 @@ k8s Events arrive as logs, in three shapes (k8s_event):
 
 An <Event> is core/v1 (involvedObject, message, count) or events.k8s.io/v1 (regarding, note,
 deprecatedCount, series.count). An event's message text (message, note, or the k8s_events receiver's body)
-is never kept as the event: it can hold anything a probe or a controller prints. An event's object kind is its k8s Kind, lower case ("pod",
-"horizontalpodautoscaler"), not always the word a metric's resource uses ("hpa").
+is kept in neither place, the event or its log (event_log_body): it can hold anything a probe or a controller
+prints. An event's object kind is its k8s Kind, lower case ("pod", "horizontalpodautoscaler"), not always the
+word a metric's resource uses ("hpa").
 
 An event keeps when it first happened, as Kubernetes reports it (k8s keeps an Event about an hour, so its
 observations only say when it was last seen), the first of these that is a time from 1970 on:
@@ -279,14 +280,44 @@ def _first_time(*candidates: object) -> datetime | None:
     return None
 
 
-def _event_object(body: object) -> Mapping[str, object] | None:
-    """The Event a k8sobjects body carries, in watch or pull mode; None for anything else, or for a watch
-    event saying k8s deleted it (it expired: nothing happened)."""
+# Where an Event's text is: core/v1's message, events.k8s.io/v1's note.
+EVENT_TEXT_KEYS = frozenset({"message", "note"})
+# How a log record carries a k8s Event (k8s_event_source).
+K8SOBJECTS = "k8sobjects"
+K8S_EVENTS_RECEIVER = "k8s_events"
+
+
+def _carried_event(body: object) -> Mapping[str, object] | None:
+    """The Event a k8sobjects body carries, in watch mode (any watch type) or pull mode; None for anything else."""
     body = _map(body)
     watched = _map(body.get("object"))
     if watched.get("kind") == "Event":
-        return None if body.get("type") == "DELETED" else watched
+        return watched
     return body if body.get("kind") == "Event" else None
+
+
+def k8s_event_source(body: object, attributes: Mapping[str, object], resource: Mapping[str, str]) -> str | None:
+    """How a log record carries a k8s Event: K8SOBJECTS (its body is one, or a watch event holding one, whatever
+    the watch type and whether or not it names a uid), K8S_EVENTS_RECEIVER (``k8s.event.uid`` or
+    ``k8s.event.reason`` among its attributes and ``k8s.object.kind`` on its resource: its body is the message),
+    or None. The one test of what is an Event: k8s_event reads only records this names, and log ingest keeps the
+    text of those out of the log (event_log_body). It reads no text."""
+    if _carried_event(body) is not None:
+        return K8SOBJECTS
+    if (attributes.get("k8s.event.uid") or attributes.get("k8s.event.reason")) and _value(resource, "k8s.object.kind"):
+        return K8S_EVENTS_RECEIVER
+    return None
+
+
+def event_log_body(body: object, source: str) -> object:
+    """The body a log record that carries a k8s Event (k8s_event_source) is stored with: a k8sobjects body
+    without the Event's message and note (the watch event's ``object``'s, in watch mode), the rest as sent; the
+    k8s_events receiver's, its message, as ""."""
+    if source != K8SOBJECTS or not isinstance(body, Mapping):
+        return ""
+    if _map(body.get("object")).get("kind") == "Event":
+        return {**body, "object": {k: v for k, v in _map(body["object"]).items() if k not in EVENT_TEXT_KEYS}}
+    return {k: v for k, v in body.items() if k not in EVENT_TEXT_KEYS}
 
 
 def k8s_event(
@@ -297,8 +328,11 @@ def k8s_event(
     k8sobjects receiver (a kvlist body) or the k8s_events receiver (attributes); None when it carries none, or
     when it names no uid and no name to know it by. Its message text is not read. Its first time is the one
     Kubernetes reports (see the module's docstring), else ``seen_at``."""
-    event = _event_object(body)
-    if event is not None:
+    source = k8s_event_source(body, attributes, resource)
+    if source == K8SOBJECTS:
+        if _map(body).get("type") == "DELETED" and _map(_map(body).get("object")).get("kind") == "Event":
+            return None  # k8s deleted it (it expired): nothing happened
+        event = _carried_event(body) or {}
         meta = _map(event.get("metadata"))
         involved = _map(event.get("involvedObject")) or _map(event.get("regarding"))
         uid, name, event_namespace = _text(meta.get("uid")), _text(meta.get("name")), _text(meta.get("namespace"))
@@ -308,7 +342,7 @@ def k8s_event(
         count = _count(event.get("count"), event.get("deprecatedCount"), _map(event.get("series")).get("count"))
         first = "firstTimestamp" if "involvedObject" in event else "deprecatedFirstTimestamp"
         first_seen = _first_time(event.get(first), event.get("eventTime"), meta.get("creationTimestamp"))
-    elif (attributes.get("k8s.event.uid") or attributes.get("k8s.event.reason")) and _value(resource, "k8s.object.kind"):
+    elif source == K8S_EVENTS_RECEIVER:
         uid, name = _text(attributes.get("k8s.event.uid")), _text(attributes.get("k8s.event.name"))
         # The receiver puts the involved object's namespace on the record, not on the resource.
         event_namespace = namespace = _text(attributes.get(NAMESPACE_KEY)) or _value(resource, NAMESPACE_KEY)

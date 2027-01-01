@@ -1,8 +1,8 @@
 """A k8s Event's message text is never kept as the event: only its object, reason, type and count are.
 
 An Event's message can hold anything a probe or a controller prints, image and secret names among them, so the k8s
-events tables have no column for it and no read returns it. The log record that carried the event is stored as any
-log is. Each case runs on every store (memory, Postgres, ClickHouse).
+events tables have no column for it and no read returns it. The log record that carried the event is stored too,
+without that text (test_k8s_event_log_text.py). Each case runs on every store (memory, Postgres, ClickHouse).
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ async def test_an_events_message_is_never_kept(each_store, isolated_test_tenant,
     ]
     for event in events:
         assert mark not in event.model_dump_json(), event.uid
-    assert len(await each_store.search_logs(isolated_test_tenant, LogQuery())) == 3  # each log stored as any log is
+    assert len(await each_store.search_logs(isolated_test_tenant, LogQuery())) == 3  # each log stored
 
 
 async def _pg_columns(conn, schema_name: str) -> set[str]:

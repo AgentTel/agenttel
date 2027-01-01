@@ -16,6 +16,10 @@ All notable changes to AgentTel are listed here. The format follows
   has a `service.name`, as the Collector's k8sattributes processor gives one to the pod and container metrics of its
   k8s_cluster and kubeletstats receivers. They used to be stored as metrics of that service. Points stored before stay
   where they are.
+- **A Kubernetes Event's message text is no longer stored in its log.** A log from the Collector's k8s_events
+  receiver, whose body is the Event's message, is stored with an empty body, and its reason, count and other
+  attributes are kept. A k8sobjects receiver's Event is stored without its `message` and `note`. That text can hold
+  anything a probe or a controller prints, image and secret names among it. Logs stored before keep theirs.
 
 ### Added
 - **An alert history.** Each change of an alert (fired, updated or cleared) is one row in the new `alert_history`
