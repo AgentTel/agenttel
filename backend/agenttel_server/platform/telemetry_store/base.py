@@ -447,8 +447,9 @@ class TelemetryStore(ABC):
         object_kind, object_name, pod, metric_name, then the attributes as stored text (k8s.attributes_text),
         each in byte order. Of two newest points with one value and a different node, workload or resource,
         which one's are returned is unspecified. At most ``limit`` series; ``capped`` when more matched.
-        Never from before the raw retention horizon. Sums are as sent (cumulative, from the k8s receivers): a caller takes
-        last - first for a change. Raises TelemetryRequestError over MAX_K8S_SERIES series or
+        Never from before the raw retention horizon. Points are as ingest stores them: a cumulative monotonic
+        sum's point is its increase since its stream's previous point (an interval's, not a running total);
+        gauges and other sums are as sent. Raises TelemetryRequestError over MAX_K8S_SERIES series or
         MAX_K8S_METRIC_NAMES names."""
 
     @abstractmethod

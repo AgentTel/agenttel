@@ -107,6 +107,12 @@ All notable changes to AgentTel are listed here. The format follows
   agent, the section's tab, where it goes (after Overview, Decisions or Activity) and an optional count. Only that
   agent's page shows them, its own page or the generic one. A page may leave out Overview, and give the status line
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
+- **Kubernetes metrics from the OpenTelemetry Collector are kept.** Data points on a resource that names a Kubernetes
+  object (a pod, container, node, workload or namespace) and has no `service.name`, as the Collector's k8s_cluster
+  and kubeletstats receivers send them, are stored as k8s metric points instead of dropped: the metric name and
+  attributes as sent, and a cumulative counter as its increase since the previous point. A resource with a
+  `service.name` is read as before. `TelemetryStore.k8s_metric_values` reads each series over a range, on every
+  store (Alembic revision 030, ClickHouse migration 0006). Nothing in the UI reads them.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it

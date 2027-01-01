@@ -6,14 +6,23 @@ route hands to the pipeline is captured and compared.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from google.protobuf.json_format import MessageToDict
 from httpx import AsyncClient
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
+from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, ArrayValue, KeyValue, KeyValueList
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord, ResourceLogs, ScopeLogs
+from opentelemetry.proto.metrics.v1.metrics_pb2 import (
+    Metric,
+    NumberDataPoint,
+    ResourceMetrics,
+    ScopeMetrics,
+    Sum,
+)
 from opentelemetry.proto.resource.v1.resource_pb2 import Resource
 
 from agenttel_server.api import ingest, ingest_logs, ingest_metrics
@@ -123,6 +132,43 @@ async def test_a_kvlist_log_body_and_structured_attributes_arrive_from_protobuf_
     [record] = batches[0]
     assert record["body"] == '{"count":3,"labels":{},"ports":[80],"reason":"BackOff"}'
     assert record["attributes"] == {"tags": ["a"], "raw": "AAE="}
+
+
+async def test_k8s_metrics_arrive_from_protobuf_as_from_json(client: AsyncClient, monkeypatch):
+    """A k8s resource with no service.name, its points' attributes and a NaN, from both encodings alike."""
+    batches: list[list] = []
+
+    async def capture(tenant_id, points, *, dedup_token=None):
+        batches.append([p.model_dump(exclude={"timestamp"}) for p in points])
+
+    monkeypatch.setattr(ingest_metrics.telemetry_store.backend, "write_k8s_metric_points", capture)
+    resource = Resource(attributes=[
+        KeyValue(key="k8s.namespace.name", value=AnyValue(string_value="shop")),
+        KeyValue(key="k8s.pod.name", value=AnyValue(string_value="checkout-1")),
+        KeyValue(key="k8s.container.name", value=AnyValue(string_value="app")),
+    ])
+    # A delta sum, stored as sent (a cumulative one's first point is only its stream's reference).
+    io = Metric(name="container.network.io", sum=Sum(is_monotonic=True, aggregation_temporality=1, data_points=[
+        NumberDataPoint(as_int=1200, attributes=[KeyValue(key="direction", value=AnyValue(string_value="receive"))]),
+        NumberDataPoint(as_double=math.nan),
+    ]))
+    message = ExportMetricsServiceRequest(resource_metrics=[
+        ResourceMetrics(resource=resource, scope_metrics=[ScopeMetrics(metrics=[io])]),
+    ])
+    auth = await _key(client)
+
+    pb = await client.post("/v1/metrics", content=message.SerializeToString(), headers={**PROTOBUF, **auth})
+    # OTLP/JSON sends enums as numbers (aggregationTemporality).
+    js = await client.post("/v1/metrics", json=MessageToDict(message, use_integers_for_enums=True), headers=auth)
+
+    assert pb.status_code == 200 and js.status_code == 200, js.text
+    assert len(batches) == 2 and batches[0] == batches[1]
+    [point] = batches[0]
+    assert (point["object_kind"], point["object_name"], point["pod"], point["metric_name"]) == (
+        "container", "app", "checkout-1", "container.network.io",
+    )
+    assert point["attributes"] == {"direction": "receive"} and point["value"] == 1200.0
+    assert js.json()["data"] == {"processed": 1, "dropped": 1, "rejected": 0}
 
 
 async def test_unsupported_content_type_is_415(client: AsyncClient):

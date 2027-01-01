@@ -15,18 +15,25 @@ a minute, p50, p99, mean and error rate. A cumulative point gives its interval's
 its stream has a previous point; the first is only the reference. A restart starts a new
 count. Gauges and non-monotonic sums are stored as they come. A monotonic sum or a histogram
 with no aggregation temporality is refused, reported as OTLP partial success.
+
+A resource with no ``service.name`` that names a k8s object (as the OTel Collector's
+k8s_cluster and kubeletstats receivers send them) has its gauge and sum points kept as
+k8s metric points (``platform/telemetry_store/k8s.py``), a cumulative monotonic sum as its
+increase since the stream's previous point, as above; any other is dropped.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 
 from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
+from agenttel_server.api.otlp_values import flat_attributes, resource_as_text
 from agenttel_server.config import settings
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
 from agenttel_server.models.otlp import (
@@ -37,7 +44,7 @@ from agenttel_server.models.otlp import (
     OtlpResourceMetrics,
 )
 from agenttel_server.models.service import capped_name
-from agenttel_server.models.telemetry_store import MetricPoint, kept_from
+from agenttel_server.models.telemetry_store import K8sMetricPoint, MetricPoint, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.metrics import STANDARD_METRICS, normalize_metric_name
@@ -49,6 +56,8 @@ from agenttel_server.platform.telemetry.cumulative import (
 )
 from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
 from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store.attributes import read_back_all
+from agenttel_server.platform.telemetry_store.k8s import K8sObject, k8s_object
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +89,11 @@ def _count_data_points(rm: OtlpResourceMetrics) -> int:
             if metric.histogram:
                 total += len(metric.histogram.data_points)
     return total
+
+
+def _count_histogram_points(rm: OtlpResourceMetrics) -> int:
+    """Count the histogram data points in a ResourceMetrics block."""
+    return sum(len(metric.histogram.data_points) for sm in rm.scope_metrics for metric in sm.metrics if metric.histogram)
 
 
 def _extract_service_name(resource: OtlpResource) -> str:
@@ -198,11 +212,20 @@ async def otlp_metrics(
     rows: list[tuple[str, str, str, float, str]] = []
     tenant_id = get_tenant_id()
     deltas = await _observe_cumulative(tenant_id, request)
+    k8s_rows: list[_K8sRow] = []
 
     for rm in request.resource_metrics:
         service_name = _extract_service_name(rm.resource)
         if not service_name:
-            dropped += _count_data_points(rm)
+            resource = resource_as_text(rm.resource.attributes)
+            target = k8s_object(resource)
+            if target is None:
+                dropped += _count_data_points(rm)
+                continue
+            # The k8s receivers send gauges and sums; a histogram here is dropped.
+            not_finite, no_temporality = _k8s_rows(rm, target, resource, deltas, k8s_rows)
+            dropped += _count_histogram_points(rm) + not_finite
+            refused += no_temporality
             continue
         for sm in rm.scope_metrics:
             for metric in sm.metrics:
@@ -332,10 +355,19 @@ async def otlp_metrics(
                     for (op, ts_val), rate in route_rates.items():
                         rows.append((service_name, op, RATE_METRIC, rate, ts_val))
 
-    points, rejected = _metric_points(rows, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    points, rejected = _metric_points(rows, now)
+    k8s_points, k8s_rejected = _k8s_points(k8s_rows, now)
+    rejected += k8s_rejected
+    # The k8s points first: a request that fails on the second write is resent, and they're stored once
+    # on every store, which the other points aren't on Postgres.
+    if k8s_points:
+        await telemetry_store.write_k8s_metric_points(
+            tenant_id, k8s_points, dedup_token=_dedup_token(tenant_id, k8s_points),
+        )
     if points:
         await telemetry_store.write_metric_points(tenant_id, points, dedup_token=_dedup_token(tenant_id, points))
-    processed = len(points)
+    processed = len(points) + len(k8s_points)
 
     await ingest_stats.record_metrics(count=processed, tenant_id=_key.tenant_id)
     if dropped > 0:
@@ -360,11 +392,13 @@ async def _observe_cumulative(tenant_id: str, request: ExportMetricsServiceReque
     """Every cumulative monotonic sum and histogram point of the request, by ``id()``: what it stores.
 
     All of them go to the streams' state in one call, in time order (a stream's points must be), so split
-    ingest processes share one state with one Redis round trip a request. Points of a resource with no
-    ``service.name`` are dropped before they get here, as everything of theirs is."""
+    ingest processes share one state with one Redis round trip a request. Of a resource with no
+    ``service.name``, only one that names a k8s object is taken, and only its sums: the k8s path drops its
+    histograms, and every point of any other such resource is dropped."""
     found: list[tuple[int, str, StreamPoint]] = []
     for rm in request.resource_metrics:
-        if not _extract_service_name(rm.resource):
+        k8s = not _extract_service_name(rm.resource)
+        if k8s and k8s_object(resource_as_text(rm.resource.attributes)) is None:
             continue
         for sm in rm.scope_metrics:
             for metric in sm.metrics:
@@ -374,9 +408,14 @@ async def _observe_cumulative(tenant_id: str, request: ExportMetricsServiceReque
                 ):
                     for dp in metric.sum.data_points:
                         value = dp.as_double if dp.as_double is not None else float(dp.as_int or 0)
+                        if k8s and not math.isfinite(value):
+                            continue  # dropped on the k8s path, so never a stream's reference
                         found.append((id(dp), stream_id(tenant_id, rm.resource, sm.scope, metric.name, metric.unit, "sum", dp.attributes),
                                       StreamPoint(start=dp.start_time_unix_nano, time=dp.time_unix_nano, value=value)))
-                if metric.histogram and metric.histogram.aggregation_temporality == AGGREGATION_TEMPORALITY_CUMULATIVE:
+                if (
+                    not k8s and metric.histogram
+                    and metric.histogram.aggregation_temporality == AGGREGATION_TEMPORALITY_CUMULATIVE
+                ):
                     for hp in metric.histogram.data_points:
                         found.append((id(hp), stream_id(tenant_id, rm.resource, sm.scope, metric.name, metric.unit, "histogram", hp.attributes),
                                       StreamPoint(
@@ -396,7 +435,7 @@ def _delta_point(point: OtlpHistogramDataPoint, interval: StreamPoint) -> OtlpHi
     })
 
 
-def _dedup_token(tenant_id: str, points: Sequence[MetricPoint]) -> str:
+def _dedup_token(tenant_id: str, points: Sequence[MetricPoint] | Sequence[K8sMetricPoint]) -> str:
     """The same for a batch resent as is (points carry no ids of their own)."""
     digest = hashlib.sha256(tenant_id.encode())
     for point in points:
@@ -420,5 +459,68 @@ def _metric_points(
         points.append(MetricPoint(
             service_name=capped_name(service_name), operation_name=capped_name(operation_name), metric_name=metric_name,
             timestamp=now if when > now + FUTURE_TOLERANCE else when, value=value,
+        ))
+    return points, rejected
+
+
+# A k8s data point before its time is checked: the object, its resource, the metric, the point's attributes,
+# its value, and its time (None when it was sent without one).
+_K8sRow = tuple[K8sObject, dict[str, str], str, dict, float, datetime | None]
+
+
+def _k8s_rows(
+    rm: OtlpResourceMetrics, target: K8sObject, resource: dict[str, str], deltas: dict[int, Delta],
+    rows: list[_K8sRow],
+) -> tuple[int, int]:
+    """Add a k8s resource's gauge and sum points to ``rows``, the metric name and attributes as sent. A
+    cumulative monotonic sum's point is its increase since the stream's previous point (``deltas``), and
+    nothing when it has none (a stream's reference, or a late or repeated point), as a service's is; any other
+    sum or gauge point is its value as sent. Returns how many were dropped for a value that isn't finite (NaN or
+    an infinity), and how many were refused: monotonic sum points with no aggregation temporality."""
+    dropped = refused = 0
+    for sm in rm.scope_metrics:
+        for metric in sm.metrics:
+            data_points = metric.gauge.data_points if metric.gauge else metric.sum.data_points if metric.sum else []
+            cumulative = False
+            if not metric.gauge and metric.sum and metric.sum.is_monotonic:
+                temporality = metric.sum.aggregation_temporality
+                if temporality == AGGREGATION_TEMPORALITY_UNSPECIFIED:
+                    refused += len(data_points)
+                    continue
+                cumulative = temporality == AGGREGATION_TEMPORALITY_CUMULATIVE
+            for dp in data_points:
+                value = dp.as_double if dp.as_double is not None else float(dp.as_int or 0)
+                if not math.isfinite(value):
+                    dropped += 1
+                    continue
+                if cumulative:  # its increase over the interval since the stream's previous point
+                    interval = deltas[id(dp)].interval
+                    if interval is None or interval.value is None:
+                        continue
+                    value = interval.value
+                if not math.isfinite(value):
+                    dropped += 1
+                    continue
+                when = datetime.fromtimestamp(dp.time_unix_nano / 1e9, tz=timezone.utc) if dp.time_unix_nano else None
+                rows.append((target, resource, metric.name, read_back_all(flat_attributes(dp.attributes)), value, when))
+    return dropped, refused
+
+
+def _k8s_points(rows: list[_K8sRow], now: datetime) -> tuple[list[K8sMetricPoint], int]:
+    """Rows as k8s metric points, and how many were older than the raw retention. A time past
+    FUTURE_TOLERANCE, or none, is now, as for the other points."""
+    oldest = kept_from(settings.retention_raw_days, now)  # None: kept forever
+    points: list[K8sMetricPoint] = []
+    rejected = 0
+    for target, resource, metric_name, attributes, value, when in rows:
+        if when is not None and oldest is not None and when < oldest:
+            rejected += 1
+            continue
+        points.append(K8sMetricPoint(
+            cluster=target.cluster, namespace=target.namespace, object_kind=target.kind, object_name=target.name,
+            pod=target.pod, node=target.node, workload_kind=target.workload_kind,
+            workload_name=target.workload_name, metric_name=metric_name, attributes=attributes,
+            resource_attributes=resource,
+            timestamp=now if when is None or when > now + FUTURE_TOLERANCE else when, value=value,
         ))
     return points, rejected
