@@ -6,6 +6,10 @@ All notable changes to AgentTel are listed here. The format follows
 ## [Unreleased]
 
 ### Changed
+- **A burn alert says when it will clear, and its resolve says when it did.** An alert ends with the time
+  it clears by if the burn stops now, worked out from every alert window its SLO is over. A resolve gives the time the
+  alert cleared, and whether another alert can follow. The bell and every channel show it.
+  The alert-text checklist (`tests/alert_text.md`) asks for a likely cause only when there is one.
 - **MCP tools have one name each, and say whether they change anything.** `tools/list` names each tool with
   its agent's namespace plus its own name, such as `slo_get_budget_status` and `error_budget_get_budget_status`
   (before, both were `get_budget_status`), or `ext_<server>_<tool>` for an external server's tools. Each tool

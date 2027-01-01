@@ -124,8 +124,8 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   `slo.target`, which is in milliseconds for a latency SLO (`tests/test_slo_definition_guard.py`).
 - **Alert text:** every alert an agent sends passes the checklist in `tests/alert_text.md`. It names its target,
   states the span its figures are measured over, gives the clear time with a zone, says what happens next and
-  has a cause slot. A test reads each message with `tests/alert_text.py`; a gap a message still has is a strict
-  xfail that names it (`tests/test_alert_text_checklist.py`).
+  gives its likely cause when it has one. A test reads each message with `tests/alert_text.py`; a gap a message
+  still has is a strict xfail that names it (`tests/test_alert_text_checklist.py`).
 - **Enough data:** a burn alert fires only on enough bad requests (`MIN_LONG_BAD`, `MIN_SHORT_BAD` in
   `platform/slo/windows.py`) and a target is proposed only on enough data (the `PROPOSAL_MIN_*` values in
   `platform/benchmarks.py`). Nothing new an agent decides from telemetry (an alert, a freeze, a target) rests on

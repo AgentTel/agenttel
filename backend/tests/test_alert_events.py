@@ -41,6 +41,7 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.notifications import Alert, notification_service
 from agenttel_server.platform.slo.burn_events import OPEN_BURN_ALERTS, outage_key
+from tests.alert_text import figures_of
 from tests.kit.pager import pager_fixture  # noqa: F401 - the kit's fixture, pager
 from tests.kit.receivers import (  # noqa: F401 - receivers is the kit's fixture
     Receivers,
@@ -125,9 +126,9 @@ async def test_a_burn_alert_opens_one_alert_and_the_clear_that_ends_the_outage_c
     [trigger] = pager.of("trigger")
     assert trigger.dedup_key == sent_dedup_key(outage_key(get_tenant_id(), "checkout"))  # the hash alone
     assert (trigger.severity, trigger.source, trigger.group, trigger.component) == ("critical", "checkout", "checkout", "POST /pay")
-    assert trigger.summary == (
+    assert figures_of(trigger.summary) == (
         "POST /pay on checkout is burning its availability budget (99.9%): "
-        "20× over the last hour, with 50.0% of its budget left"
+        "Burning at 20× over the last hour, with 50.0% of its budget left. Severity: critical."
     )
     assert (trigger.link, trigger.details["slo"]) == ("/slos/s1", "name-s1")
     assert receivers.copies() == {slack: 1}  # the others still get the words
@@ -136,7 +137,9 @@ async def test_a_burn_alert_opens_one_alert_and_the_clear_that_ends_the_outage_c
 
     [resolve] = pager.of("resolve")
     assert resolve.dedup_key == trigger.dedup_key and pager.open == {}
-    assert resolve.summary == "POST /pay on checkout has stopped burning its availability budget (99.9%)"
+    assert figures_of(resolve.summary).startswith(
+        "POST /pay on checkout has stopped burning its availability budget (99.9%): Its critical burn-rate alert cleared"
+    )
     assert receivers.copies() == {slack: 2} and len(pager.events) == 2
 
 
@@ -414,10 +417,9 @@ def test_the_key_that_leaves_is_a_hash_with_nothing_of_the_tenant():
     assert sent == sent_dedup_key(key) != sent_dedup_key(outage_key("tenant-43", "checkout"))
 
 
-def test_a_summary_is_the_title_then_the_figures_within_the_limit():
-    assert page_summary("Checkout has stopped burning") == "Checkout has stopped burning"
-    assert page_summary("Checkout is burning", "15× over the last hour") == "Checkout is burning: 15× over the last hour"
-    long = page_summary("x" * 2000)
+def test_a_summary_is_the_title_then_the_body_within_the_limit():
+    assert page_summary("Checkout is burning", "At 15×.") == "Checkout is burning: At 15×."
+    long = page_summary("Checkout is burning", "x" * 2000)
     assert len(long) == SUMMARY_LIMIT and long.endswith("…")
 
 
