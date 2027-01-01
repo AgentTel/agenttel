@@ -6,8 +6,8 @@
         pd.open                           # the alerts open by dedup_key, as PagerDuty would hold them
 
 It answers as the docs say PagerDuty does: 202 with ``{"status": "success", "message": "Event processed",
-"dedup_key": ...}`` for an event it takes, 400 for one that breaks the request rules (``REQUIRED``, the
-severities, the lengths), and whatever ``statuses`` lists in turn when a test wants a 429 or a 5xx. A routing key
+"dedup_key": ...}`` for an event it takes, 400 for one that breaks the request rules
+(tests/pagerduty_schema.py), and whatever ``statuses`` lists in turn when a test wants a 429 or a 5xx. A routing key
 not in ``keys`` gets a 400, as a bad key would. A trigger whose dedup_key is open adds to that alert (the
 severity it shows is the first one's: the docs don't say a repeat trigger changes it); after a resolve, a
 trigger with the key opens a new alert. Docs: https://developer.pagerduty.com/docs/send-alert-event
@@ -26,45 +26,9 @@ from unittest.mock import patch
 from agenttel_server.config import settings
 from agenttel_server.platform import destinations
 from agenttel_server.platform.dispatchers import pagerduty as pagerduty_module
+from tests.pagerduty_schema import broken_rules
 
 KEY = "R0utingKeyForTestsOnly0123456789"[:32]  # 32 letters and digits, as PagerDuty's are
-SEVERITIES = frozenset({"critical", "error", "warning", "info"})
-ACTIONS = frozenset({"trigger", "acknowledge", "resolve"})
-SUMMARY_LIMIT, DEDUP_LIMIT = 1024, 255
-
-
-def broken_rules(body: object) -> list[str]:
-    """What in ``body`` breaks the Events API v2 request rules, as plain words; empty when none does."""
-    if not isinstance(body, dict):
-        return ["the body isn't a JSON object"]
-    broken: list[str] = []
-    if not isinstance(body.get("routing_key"), str) or len(body["routing_key"]) != 32:
-        broken.append("routing_key must be 32 characters")
-    action = body.get("event_action")
-    if action not in ACTIONS:
-        broken.append("event_action must be trigger, acknowledge or resolve")
-    dedup = body.get("dedup_key")
-    if dedup is not None and (not isinstance(dedup, str) or not 0 < len(dedup) <= DEDUP_LIMIT):
-        broken.append("dedup_key must be 1 to 255 characters")
-    if action in ("acknowledge", "resolve") and not dedup:
-        broken.append(f"a {action} needs its dedup_key")
-    if action == "trigger":
-        payload = body.get("payload")
-        if not isinstance(payload, dict):
-            broken.append("a trigger needs a payload")
-        else:
-            for name in ("summary", "source", "severity"):
-                if not isinstance(payload.get(name), str) or not payload[name]:
-                    broken.append(f"payload.{name} is required")
-            if isinstance(payload.get("summary"), str) and len(payload["summary"]) > SUMMARY_LIMIT:
-                broken.append("payload.summary is over 1024 characters")
-            if payload.get("severity") not in SEVERITIES:
-                broken.append("payload.severity must be critical, error, warning or info")
-            if "custom_details" in payload and not isinstance(payload["custom_details"], (dict, str)):
-                broken.append("payload.custom_details must be an object or text")
-    if "links" in body and not all(isinstance(link, dict) and "href" in link for link in body["links"]):
-        broken.append("each link needs an href")
-    return broken
 
 
 @dataclass
