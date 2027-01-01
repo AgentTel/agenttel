@@ -463,6 +463,7 @@ def test_waiting_requests_are_read_only_through_the_one_read_path():
         for node in ast.walk(ast.parse(path.read_text()))
         if isinstance(node, ast.Attribute) and node.attr in (
             "list_approvals", "count_approvals", "count_approvals_by_action", "list_waiting_handovers",
+            "count_pending_approvals_by_agent",
         )
         and isinstance(node.value, ast.Name) and node.value.id == "storage"
     )

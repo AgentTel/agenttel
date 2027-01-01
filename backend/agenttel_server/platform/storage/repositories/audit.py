@@ -237,6 +237,14 @@ def _json_object(text: Any) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
 
+def _optional_column(row: Any, name: str) -> Any:
+    """A column a row read with an explicit column list may leave out: None then."""
+    try:
+        return row[name]
+    except (KeyError, IndexError):
+        return None
+
+
 class AuditRepository:
     """Audit entry CRUD operations."""
 
@@ -249,8 +257,8 @@ class AuditRepository:
             """INSERT INTO audit_entries
                  (id, tenant_id, agent_id, action_type, description, input_data,
                   output_data, status, duration_ms, timestamp,
-                  actor_kind, actor, service, operation, outcome, outcome_detail, approved_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                  actor_kind, actor, service, operation, outcome, outcome_detail, approved_by, cycle_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 entry.id,
                 tenant_id,
@@ -263,6 +271,7 @@ class AuditRepository:
                 entry.duration_ms,
                 _stored_time(entry.timestamp),
                 *(getattr(entry, column) for column in _FACT_COLUMNS),
+                entry.cycle_id,
             ),
         )
         await db.commit()
@@ -552,6 +561,7 @@ class AuditRepository:
             ("action_type", query.action_type),
             ("outcome", query.outcome),
             ("service", query.service),
+            ("cycle_id", query.cycle_id),
         ):
             if value:
                 where.append(f"{column} = ?")
@@ -598,6 +608,7 @@ class AuditRepository:
             duration_ms=r["duration_ms"],
             timestamp=datetime.fromisoformat(r["timestamp"]),
             **{column: r[column] for column in _FACT_COLUMNS},
+            cycle_id=_optional_column(r, "cycle_id"),
         )
         # Written before the facts existed, and not filled yet: derive them.
         return entry if entry.actor_kind is not None else self._with_facts(entry)

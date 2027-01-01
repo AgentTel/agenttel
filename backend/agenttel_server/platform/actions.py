@@ -47,6 +47,7 @@ from agenttel_server.models.capabilities import (
     ToolCallContext,
     ToolFailedError,
 )
+from agenttel_server.platform.agent_cycle import note_refused
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.gate_scope import (
     OUTSIDE_THE_GATE,
@@ -176,6 +177,7 @@ async def gate_action(
     if decision in (PolicyDecision.DENY, PolicyDecision.RATE_LIMITED):
         action.status = "denied"
         action.result = DENIED_RESULT
+        note_refused()  # the cycle's outcome is refused (platform/agent_cycle.py)
         with in_the_gate(agent.id):
             # Nobody is asked, so no request keeps the SLO its ask would name: the row names it, as a row only
             # recorded does (unasked_names)
@@ -202,6 +204,7 @@ async def gate_action(
                 params=action.params,
                 risk_level=risk_level,
                 asked=asked,
+                cycle_id=action.cycle_id,
                 worded_by=action.worded_by,
             )
             action.status = "pending_approval"
@@ -325,6 +328,7 @@ async def refused_outside_the_gate(action: AgentAction) -> AgentAction:
 
     action.status = "denied"
     action.result = OUTSIDE_THE_GATE
+    note_refused()
     await audit_logger.log_outside_the_gate(action.agent_id, action.action_type, action.description, action.params)
     return action
 
@@ -562,6 +566,7 @@ async def _refused_row(
     """The one audit row of an action the policy refused, denied or rate-limited: status denied, which reads
     "Tried to …", "Denied by policy", with no output, as the agents' own refusals have none. A row that can't be
     written is logged, and the refusal stands."""
+    note_refused()
     try:
         await _unasked_row(
             action_type, agent_id, params, description, service, "denied", {}, person=person, asked=asked,

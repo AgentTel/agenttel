@@ -90,6 +90,15 @@ stack; `examples/traffic-generator/` sends the demo traffic.
 - **Breaker:** an agent whose cycles fail `AGENT_BREAKER_FAILURES` times in a row for a tenant pauses for that
   tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
   (`agents/breaker.py`). Don't restart an agent to clear it.
+- **Cycles:** `run_cycle` gives each cycle a `cycle_id` (`platform/agent_cycle.py`) that the gate, the audit log,
+  approvals and LLM usage stamp on their rows (never pass it yourself), and one outcome (`CycleOutcome`: `ok`,
+  `llm_fallback`, `budget_exhausted`, `refused`, `error`) on Prometheus by agent. The LLM layer,
+  `parse_and_validate`, the budget check and the gate note theirs; code that drops the model's answer for its
+  own on another path calls `note_llm_fallback(reason)`. With `SELF_TELEMETRY_OTLP_ENDPOINT` set the cycle is an
+  `invoke_workflow` span with its steps, LLM calls and tool calls under it (`platform/self_telemetry.py`, the
+  OpenTelemetry GenAI conventions, on a tracer of its own): no prompt or reply text goes in a span, and its
+  `agenttel.*` keys are named there. An agent with no cycle work for `AGENT_DEADMAN_INTERVALS` of its intervals is
+  told to a person once (`agents/deadman.py`); `examples/prometheus/` alerts from outside when the server is down.
 - **MCP names:** over `POST /mcp` a tool is `mcp_tool_name(agent_id, tool)` (`models/capabilities.py`), its
   agent's namespace then its name, and inside the app it stays `(agent_id, name)`. Two tools with one MCP name
   stop the server at startup (`check_mcp_names`, `ToolNameClashError`); the `ext` namespace is external

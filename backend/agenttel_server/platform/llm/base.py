@@ -275,5 +275,8 @@ def get_provider_for_scope(scope: str) -> LLMProvider:
         # person starts, is no agent's and has no agent's budget.
         agent_id = get_current_agent()
         if agent_id != "unknown" and not check_budget(agent_id):
+            from agenttel_server.platform.agent_cycle import note_budget_exhausted
+
+            note_budget_exhausted()
             raise LLMBudgetSpentError(agent_id)
     return get_provider()

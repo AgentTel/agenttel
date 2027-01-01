@@ -41,6 +41,9 @@ class AuditEntry(BaseModel):
     outcome: AuditOutcome | None = None
     outcome_detail: str | None = None  # e.g. "Waiting for approval", "Rejected by sam"
     approved_by: str | None = None
+    # The agent cycle it belongs to (platform/agent_cycle.py), which that cycle's requests and LLM calls carry too.
+    # None: written outside a cycle, by a person, or before cycles had ids.
+    cycle_id: str | None = None
 
 
 class AuditQuery(BaseModel):
@@ -51,6 +54,7 @@ class AuditQuery(BaseModel):
     outcome: AuditOutcome | None = None
     service: str | None = None
     actor_kind: ActorKind | None = None
+    cycle_id: str | None = None  # one agent cycle's entries (platform/agent_cycle.py)
     slo_id: str | None = None  # entries that name this SLO in their input, or name none
     # With slo_id a service-wide SLO: also the burn-rate alerts, and their clears, naming an SLO on one of
     # its service's operations, but a person's decision on one (False: only the entries above)

@@ -1,0 +1,31 @@
+# Alerts on AgentTel's own agents, for a Prometheus that scrapes the backend's /metrics (port 8000).
+# AgentTel tells a person in the app when an agent stops finishing cycles (AGENT_DEADMAN_INTERVALS), but
+# it can't tell anyone when the whole server is down. These rules can, from outside. See README.md.
+groups:
+  - name: agenttel-agents
+    rules:
+      # No cycle of the agent has worked for 5 minutes, for any tenant: 3 of the default 30-second intervals,
+      # plus room for one slow cycle and the scrape. Raise it if your agents run less often (loop_interval_seconds).
+      # A value of 0 means no cycle has worked since the server started, so this fires then too.
+      - alert: AgentTelAgentNotFinishingCycles
+        expr: time() - max by (agent) (agenttel_agent_last_success_timestamp_seconds) > 300
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "AgentTel's {{ $labels.agent }} hasn't finished a cycle in over 5 minutes"
+          description: >-
+            No cycle of {{ $labels.agent }} has worked for any tenant for {{ $value | humanizeDuration }}.
+            Its page in AgentTel says whether its breaker paused it; the backend's log says why cycles fail.
+
+      # The agent metrics are gone: the backend is down, or Prometheus can't reach it. The rule above can't fire then.
+      - alert: AgentTelAgentMetricsMissing
+        expr: absent(agenttel_agent_last_success_timestamp_seconds)
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "AgentTel's agent metrics are missing"
+          description: >-
+            Prometheus has had no agenttel_agent_last_success_timestamp_seconds for 5 minutes. Check that the
+            backend is running and that Prometheus can reach its /metrics.

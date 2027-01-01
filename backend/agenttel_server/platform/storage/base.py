@@ -516,6 +516,10 @@ class StorageBackend(abc.ABC):
     async def count_approvals_by_action(self, start: datetime, end: datetime) -> list[ApprovalCount]:
         """Requests created in [start, end), counted by agent, action type and status now."""
 
+    @abc.abstractmethod
+    async def count_pending_approvals_by_agent(self) -> dict[str, int]:
+        """Requests waiting for a person, by the agent that asked: {agent id: count}, agents with none left out."""
+
     # ------------------------------------------------------------------
     # Audit
     # ------------------------------------------------------------------

@@ -668,6 +668,7 @@ class ApprovalResponse(BaseModel):
     closed_reason: str | None = Field(
         None, description="Why it closed without anyone deciding on it (status expired)", examples=["SLO removed"],
     )
+    cycle_id: str | None = Field(None, description="The agent cycle that asked: GET /api/audit?cycle= lists its rows")
     worded_by: WordedBy | None = Field(
         None, description="Who wrote its words: the agent's rules, or the LLM from what the rules decided; null when "
         "a person asked, or for requests from before this was kept",
@@ -727,6 +728,11 @@ class AuditEntryResponse(BaseModel):
     output_data: dict = Field(default_factory=dict, description="Output/result data")
     status: str = Field(..., description="Status as recorded", examples=["executed", "approved", "rejected", "failed"])
     duration_ms: float | None = Field(None, description="Action duration in milliseconds", examples=[150.0])
+    cycle_id: str | None = Field(
+        None, description="The agent cycle that wrote it, shared by that cycle's audit, approval and LLM usage rows; "
+        "null for a person's own action and rows from before cycles had ids",
+        examples=["01J5K3M7N8P9Q0R1S2T3U4V5W6"],
+    )
 
 
 class AuditPaginationMeta(PaginationMeta):

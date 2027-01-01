@@ -154,6 +154,11 @@ class CycleBreaker:
     def health(self, tenant_id: str) -> CycleHealth:
         return self._by_tenant.setdefault(tenant_id, CycleHealth())
 
+    def last_success(self, tenant_id: str) -> datetime | None:
+        """When a cycle last worked for this tenant in this process (None: none yet, or the tenant was forgotten)."""
+        health = self._by_tenant.get(tenant_id)
+        return health.last_success_at if health is not None else None
+
     @property
     def longest_wait(self) -> timedelta:
         return max(self.backoff)

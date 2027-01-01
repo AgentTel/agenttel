@@ -18,6 +18,8 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from agenttel_server.platform.agent_cycle import note_llm_fallback
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
@@ -135,7 +137,8 @@ def parse_and_validate(
     4. A top-level array is the value of the field the schema names in ``array_field``, if it
        names one; its other fields take their defaults. For any other schema it fails step 5.
     5. Validate the result with ``schema.model_validate()``.
-    6. On *any* failure (parse or validation), return *fallback* (default ``None``).
+    6. On *any* failure (parse or validation), return *fallback* (default ``None``), and count it as the cycle's
+       LLM fallback (platform/agent_cycle.py ``note_llm_fallback``, reason ``invalid_reply``).
 
     Parameters
     ----------
@@ -156,6 +159,7 @@ def parse_and_validate(
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         logger.warning("LLM response JSON parse failed: %s", exc)
+        note_llm_fallback("invalid_reply")
         return fallback
 
     if isinstance(data, list) and (field := _array_field(schema)) is not None:
@@ -169,4 +173,5 @@ def parse_and_validate(
             schema.__name__,
             exc,
         )
+        note_llm_fallback("invalid_reply")
         return fallback
