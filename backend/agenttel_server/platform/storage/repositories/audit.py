@@ -6,7 +6,9 @@ and pages continue after the last (timestamp, id) seen in that order (keyset
 pagination, stable when timestamps repeat).
 
 input_data and output_data are stored as JSON text that Postgres reads as jsonb, since the
-filters cast them: what it can't read is replaced on the way in (_stored_json).
+filters cast them: what it can't read is replaced on the way in (_stored_json). The text columns go
+in through storable_text, service and operation through storable_name (platform/stored_text.py), so
+what is read back is what was stored, and log_action's own return is the entry as built.
 """
 
 from __future__ import annotations
@@ -46,11 +48,15 @@ from agenttel_server.platform.audit_facts import (
     is_latency_wait,
     unfilled_row_status,
 )
-from agenttel_server.platform.stored_text import storable_text
+from agenttel_server.platform.stored_text import storable_name, storable_text
 
 logger = logging.getLogger(__name__)
 
 _FACT_COLUMNS = ("actor_kind", "actor", "service", "operation", "outcome", "outcome_detail", "approved_by")
+# Of the fact columns, service and operation are names, cut as ingest cuts them, and these three are text.
+# actor_kind and outcome are the app's own words.
+_NAME_FACTS = frozenset({"service", "operation"})
+_TEXT_FACTS = frozenset({"actor", "outcome_detail", "approved_by"})
 
 # audit_facts.is_decision and stands_in_for_run, in SQL (the parameter is NOT_RUNNING_SUFFIX).
 _DECISION = (
@@ -226,6 +232,25 @@ def _stored_json(data: dict[str, object]) -> str:
     return json.dumps(_jsonb_safe(data), default=lambda other: storable_text(str(other)), allow_nan=False)
 
 
+def _stored_text(text: str | None) -> str | None:
+    """A text column as the audit table stores it (storable_text); None stays None."""
+    return None if text is None else storable_text(text)
+
+
+def _stored_facts(facts: object) -> tuple[object, ...]:
+    """The fact columns of an entry, or of audit_facts' answer, in _FACT_COLUMNS' order as the table stores
+    them: service and operation through storable_name, the other text through storable_text, None as None."""
+    stored: list[object] = []
+    for column in _FACT_COLUMNS:
+        value = getattr(facts, column)
+        if value is not None and column in _NAME_FACTS:
+            value = storable_name(value)
+        elif column in _TEXT_FACTS:
+            value = _stored_text(value)
+        stored.append(value)
+    return tuple(stored)
+
+
 def _json_object(text: Any) -> dict[str, object]:
     try:
         value = json.loads(text) if isinstance(text, str) else text
@@ -259,15 +284,15 @@ class AuditRepository:
             (
                 entry.id,
                 tenant_id,
-                entry.agent_id,
-                entry.action_type,
-                entry.description,
+                storable_text(entry.agent_id),
+                storable_text(entry.action_type),
+                storable_text(entry.description),
                 _stored_json(entry.input_data),
                 _stored_json(entry.output_data),
-                entry.status,
+                storable_text(entry.status),
                 entry.duration_ms,
                 _stored_time(entry.timestamp),
-                *(getattr(entry, column) for column in _FACT_COLUMNS),
+                *_stored_facts(entry),
                 entry.cycle_id,
             ),
         )
@@ -532,7 +557,7 @@ class AuditRepository:
                     output_data=_json_object(r["output_data"]),
                     status=unfilled_row_status(r["status"] or ""),
                 )
-                updates.append((*(getattr(facts, c) for c in _FACT_COLUMNS), r["id"]))
+                updates.append((*_stored_facts(facts), r["id"]))
             await db.executemany(
                 f"""UPDATE audit_entries SET {', '.join(f'{c} = ?' for c in _FACT_COLUMNS)}
                     WHERE id = ? AND actor_kind IS NULL""",
@@ -557,7 +582,7 @@ class AuditRepository:
             ("agent_id", query.agent_id),
             ("action_type", query.action_type),
             ("outcome", query.outcome),
-            ("service", query.service),
+            ("service", query.service and storable_name(query.service)),  # as save_audit_entry stores it
             ("cycle_id", query.cycle_id),
         ):
             if value:
