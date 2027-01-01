@@ -621,6 +621,23 @@ CREATE TABLE IF NOT EXISTS k8s_metric_points (
 CREATE INDEX IF NOT EXISTS idx_k8s_metric_points_time ON k8s_metric_points(tenant_id, recorded_at);
 CREATE INDEX IF NOT EXISTS idx_k8s_metric_points_namespace ON k8s_metric_points(tenant_id, namespace, recorded_at);
 
+-- k8s events: one row an observation of a k8s Event, written by log ingest beside the log record it came
+-- from (the telemetry store's k8s.py). Ids as telemetry_events'; times as ISO text. Alembic 031.
+CREATE TABLE IF NOT EXISTS k8s_events (
+    id           TEXT PRIMARY KEY,
+    tenant_id    TEXT NOT NULL,
+    cluster      TEXT NOT NULL DEFAULT '',
+    namespace    TEXT NOT NULL DEFAULT '',
+    uid          TEXT NOT NULL,
+    object_kind  TEXT NOT NULL DEFAULT '',
+    object_name  TEXT NOT NULL DEFAULT '',
+    reason       TEXT NOT NULL DEFAULT '',
+    type         TEXT NOT NULL DEFAULT '',
+    count        INTEGER NOT NULL DEFAULT 1,
+    recorded_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_events_time ON k8s_events(tenant_id, recorded_at);
+
 CREATE TABLE IF NOT EXISTS llm_usage (
     id              TEXT PRIMARY KEY,
     tenant_id       TEXT NOT NULL DEFAULT 'default',

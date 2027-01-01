@@ -322,6 +322,27 @@ Index(
 )
 
 # ------------------------------------------------------------------
+# k8s_events (the telemetry store's; Alembic 031)
+# ------------------------------------------------------------------
+k8s_events = Table(
+    "k8s_events",
+    target_metadata,
+    Column("id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("cluster", Text, nullable=False, server_default=""),
+    Column("namespace", Text, nullable=False, server_default=""),
+    Column("uid", Text, nullable=False),
+    Column("object_kind", Text, nullable=False, server_default=""),
+    Column("object_name", Text, nullable=False, server_default=""),
+    Column("reason", Text, nullable=False, server_default=""),
+    Column("type", Text, nullable=False, server_default=""),
+    Column("count", Integer, nullable=False, server_default="1"),
+    Column("recorded_at", Text, nullable=False),
+)
+
+Index("idx_k8s_events_time", k8s_events.c.tenant_id, k8s_events.c.recorded_at)
+
+# ------------------------------------------------------------------
 # tasks
 # ------------------------------------------------------------------
 tasks = Table(

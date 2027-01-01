@@ -34,6 +34,9 @@ from agenttel_server.models.service import (
 )
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import (
+    MAX_K8S_EVENT_COUNT,
+    K8sEvent,
+    K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
     K8sMetricValues,
@@ -92,6 +95,8 @@ from agenttel_server.platform.telemetry_store.base import (
     DRILL_SPANS_SECONDS,
     MAX_BREAKDOWN_BUCKETS,
     MAX_BREAKDOWN_OPERATIONS,
+    MAX_K8S_EVENT_REASONS,
+    MAX_K8S_EVENTS,
     MAX_K8S_METRIC_NAMES,
     MAX_K8S_SERIES,
     MAX_KEYS_PER_CALL,
@@ -2482,6 +2487,192 @@ async def test_k8s_metric_queries_over_the_limits_are_refused(store):
     assert found.values == [] and not found.capped
 
 
+# --- k8s events ---------------------------------------------------------------------
+
+
+def _k8s_event(
+    uid: str, when: datetime, *, count: int = 1, reason: str = "BackOff", kind: str = "Warning",
+    namespace: str = "shop", object_kind: str = "pod", object_name: str = "checkout-1", cluster: str = "prod",
+) -> K8sEvent:
+    return K8sEvent(
+        uid=uid, cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name,
+        reason=reason, type=kind, count=count, seen_at=when,
+    )
+
+
+async def test_k8s_events_round_trip(store):
+    tenant, base = _tenant(), _base()
+    written = _k8s_event("u1", base + timedelta(seconds=1, microseconds=250), count=3)
+    await store.write_k8s_events(tenant, [written])
+    assert await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR)) == [written]
+
+
+async def test_k8s_event_counts_from_1_to_the_most_an_int32_holds_round_trip(store):
+    tenant, base = _tenant(), _base()
+    written = [_k8s_event("most", base, count=MAX_K8S_EVENT_COUNT), _k8s_event("least", base, count=1)]
+    await store.write_k8s_events(tenant, written)
+    found = await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR))
+    assert {e.uid: e.count for e in found} == {"most": 2**31 - 1, "least": 1}
+    for count in (0, 2**31):
+        with pytest.raises(ValueError):
+            _k8s_event("over", base, count=count)
+
+
+async def test_an_events_observations_read_as_its_newest(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_events(tenant, [
+        _k8s_event("u1", base, count=1, reason="first"),
+        _k8s_event("u1", base + MINUTE, count=4, reason="newest"),
+        _k8s_event("u1", base + timedelta(seconds=30), count=2, reason="between"),
+        _k8s_event("u2", base + MINUTE, count=2, reason="lower count"),
+        _k8s_event("u2", base + MINUTE, count=5, reason="higher count"),
+        _k8s_event("u1", base, count=1, cluster="dev", reason="another cluster's"),
+    ])
+    found = await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR))
+    # Newest first; at one time, the higher uid first.
+    assert [(e.cluster, e.uid, e.count, e.reason, e.seen_at) for e in found] == [
+        ("prod", "u2", 5, "higher count", base + MINUTE),
+        ("prod", "u1", 4, "newest", base + MINUTE),
+        ("dev", "u1", 1, "another cluster's", base),
+    ]
+
+
+@pytest.mark.parametrize("field, low, high", [
+    ("kind", "Normal", "Warning"), ("reason", "BackOff", "Unhealthy"), ("reason", "B", "a"),
+    ("namespace", "data", "shop"), ("object_kind", "deployment", "pod"), ("object_name", "Z", "z"),
+    ("reason", "a", "\u00e9"), ("reason", "\uffff", "\U0001f600"),  # byte order, not UTF-16's
+])
+async def test_of_two_k8s_event_observations_at_one_time_and_count_every_store_returns_one(store, field, low, high):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_events(tenant, [
+        _k8s_event("high-first", base, count=2, **{field: high}),
+        _k8s_event("high-first", base, count=2, **{field: low}),
+        _k8s_event("low-first", base, count=2, **{field: low}),
+        _k8s_event("low-first", base, count=2, **{field: high}),
+    ])
+    found = await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR))
+    attribute = "type" if field == "kind" else field
+    assert [(e.uid, getattr(e, attribute)) for e in found] == [("low-first", high), ("high-first", high)]
+
+
+async def test_k8s_events_come_newest_first_then_by_uid_in_byte_order(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_events(tenant, [
+        _k8s_event("a", base),
+        _k8s_event("B", base),  # upper case before lower in byte order, whatever a locale says
+        _k8s_event("b", base),
+        _k8s_event("c", base - MINUTE),
+        _k8s_event("z", base + MINUTE),
+    ])
+    found = await store.k8s_events(tenant, K8sEventQuery(start=base - HOUR, end=base + HOUR))
+    assert [e.uid for e in found] == ["z", "b", "a", "B", "c"]
+    two = await store.k8s_events(tenant, K8sEventQuery(start=base - HOUR, end=base + HOUR, limit=2))
+    assert two == found[:2]
+
+
+async def test_k8s_events_read_start_to_end_and_the_last_hour_by_default(store):
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    start, end = floor_to(now, MINUTE) - 2 * HOUR, floor_to(now, MINUTE) - HOUR
+    await store.write_k8s_events(tenant, [
+        _k8s_event("before", start - timedelta(microseconds=1)),
+        _k8s_event("at-start", start),
+        _k8s_event("before-end", end - timedelta(microseconds=1)),
+        _k8s_event("at-end", end),
+        _k8s_event("recent", now - timedelta(minutes=30)),
+    ])
+    window = await store.k8s_events(tenant, K8sEventQuery(start=start, end=end), now=now)
+    assert [e.uid for e in window] == ["before-end", "at-start"]
+    assert [e.uid for e in await store.k8s_events(tenant, K8sEventQuery(), now=now)] == ["recent"]
+    with pytest.raises(TelemetryRequestError):
+        await store.k8s_events(tenant, K8sEventQuery(start=now - timedelta(days=8), end=now), now=now)
+    with pytest.raises(TelemetryRequestError):
+        await store.k8s_events(tenant, K8sEventQuery(start=end, end=start), now=now)
+
+
+async def test_k8s_events_filter_each_observation(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_events(tenant, [
+        _k8s_event("backoff", base),
+        _k8s_event("pulled", base, reason="Pulled", kind="Normal"),
+        _k8s_event("scaled", base, reason="ScalingReplicaSet", kind="Normal", object_kind="deployment",
+                   object_name="checkout"),
+        _k8s_event("data", base, namespace="data", object_name="db-0"),
+        _k8s_event("node", base, reason="NodeNotReady", namespace="", object_kind="node", object_name="node-1"),
+        # An event that was a warning and is now normal: only its observations that match count.
+        _k8s_event("changed", base, reason="Unhealthy"),
+        _k8s_event("changed", base + MINUTE, reason="Unhealthy", kind="Normal", count=2),
+    ])
+
+    async def uids(**filters) -> list[str]:
+        found = await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR, **filters))
+        return sorted(e.uid for e in found)
+
+    assert len(await uids()) == 6
+    assert await uids(namespace="data") == ["data"]
+    assert await uids(namespace="") == ["node"]
+    assert await uids(object_kind="deployment") == ["scaled"]
+    assert await uids(object_kind="pod", object_name="db-0") == ["data"]
+    assert await uids(object_kind="node", object_name="checkout-1") == []
+    assert await uids(reasons=["Pulled", "NodeNotReady"]) == ["node", "pulled"]
+    assert len(await uids(reasons=[])) == 6  # an empty list names no filter
+    assert await uids(warnings_only=True) == ["backoff", "changed", "data", "node"]
+    [changed] = await store.k8s_events(
+        tenant, K8sEventQuery(start=base, end=base + HOUR, warnings_only=True, object_kind="pod", reasons=["Unhealthy"]),
+    )
+    assert (changed.type, changed.count, changed.seen_at) == ("Warning", 1, base)
+    with pytest.raises(ValueError):
+        K8sEventQuery(object_name="checkout-1")
+
+
+async def test_a_k8s_event_batch_resent_with_its_token_is_stored_once(store):
+    tenant, base = _tenant(), _base()
+    events = [_k8s_event(f"u{i}", base + timedelta(seconds=i)) for i in range(3)]
+    await store.write_k8s_events(tenant, events, dedup_token="events-1")
+    await store.write_k8s_events(tenant, events, dedup_token="events-1")
+    # Another batch is stored: the same event seen again, later, by its count.
+    await store.write_k8s_events(tenant, [_k8s_event("u0", base + MINUTE, count=2)], dedup_token="events-2")
+    found = await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR))
+    assert [(e.uid, e.count) for e in found] == [("u0", 2), ("u2", 1), ("u1", 1)]
+    # The same batch under another table's token is still stored: tokens are per signal.
+    other = _tenant()
+    await store.write_k8s_metric_points(other, [_k8s_point("app", base, 1.0)], dedup_token="shared")
+    await store.write_k8s_events(other, events[:1], dedup_token="shared")
+    assert len(await store.k8s_events(other, K8sEventQuery(start=base, end=base + HOUR))) == 1
+
+
+async def test_k8s_events_stay_with_their_tenant(store):
+    tenant, other, base = _tenant(), _tenant(), _base()
+    await store.write_k8s_events(tenant, [_k8s_event("u1", base)])
+    query = K8sEventQuery(start=base, end=base + HOUR)
+    assert len(await store.k8s_events(tenant, query)) == 1
+    assert await store.k8s_events(other, query) == []
+
+
+async def test_log_retention_removes_k8s_events(store):
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, fresh = now - timedelta(days=8), now - HOUR
+    await store.write_k8s_events(tenant, [_k8s_event("old", old), _k8s_event("fresh", fresh)])
+    await store.apply_retention(RetentionSettings(log_days=7))
+
+    week = await store.k8s_events(tenant, K8sEventQuery(start=now - timedelta(days=7), end=now), now=now)
+    assert [e.uid for e in week] == ["fresh"]
+    assert await store.k8s_events(tenant, K8sEventQuery(start=old - HOUR, end=old + HOUR), now=now) == []
+
+
+async def test_k8s_event_queries_over_the_limits_are_refused(store):
+    tenant, base = _tenant(), _base()
+    for query in (
+        K8sEventQuery(start=base, end=base + HOUR, limit=0),
+        K8sEventQuery(start=base, end=base + HOUR, limit=MAX_K8S_EVENTS + 1),
+        K8sEventQuery(start=base, end=base + HOUR, reasons=[f"r{i}" for i in range(MAX_K8S_EVENT_REASONS + 1)]),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.k8s_events(tenant, query)
+    reasons = [f"r{i}" for i in range(MAX_K8S_EVENT_REASONS)]
+    query = K8sEventQuery(start=base, end=base + HOUR, reasons=reasons, limit=MAX_K8S_EVENTS)
+    assert await store.k8s_events(tenant, query) == []
+
+
 # --- ops ----------------------------------------------------------------------------
 
 
@@ -2563,12 +2754,16 @@ async def test_delete_tenant_removes_only_that_tenant(store):
     await store.write_spans(tenant_b, [span_b])
     for tenant in (tenant_a, tenant_b):
         await store.write_k8s_metric_points(tenant, [_k8s_point("app", base, 1.0)])
+        await store.write_k8s_events(tenant, [_k8s_event("u1", base)])
     await store.delete_tenant(tenant_a)
     assert await store.get_trace(tenant_a, span_a.trace_id) == []
     assert len(await store.get_trace(tenant_b, span_b.trace_id)) == 1
     k8s = K8sMetricQuery(start=base, end=base + HOUR)
     assert (await store.k8s_metric_values(tenant_a, k8s)).values == []
     assert len((await store.k8s_metric_values(tenant_b, k8s)).values) == 1
+    events = K8sEventQuery(start=base, end=base + HOUR)
+    assert await store.k8s_events(tenant_a, events) == []
+    assert len(await store.k8s_events(tenant_b, events)) == 1
 
 
 async def test_health_reports_ok(store):
@@ -2599,6 +2794,10 @@ async def test_an_unavailable_store_raises_instead_of_answering_empty():
             await store.write_k8s_metric_points("t", [_k8s_point("app", base, 1.0)])
         with pytest.raises(TelemetryStoreUnavailableError):
             await store.k8s_metric_values("t", K8sMetricQuery(start=base, end=base + HOUR))
+        with pytest.raises(TelemetryStoreUnavailableError):
+            await store.write_k8s_events("t", [_k8s_event("u1", base)])
+        with pytest.raises(TelemetryStoreUnavailableError):
+            await store.k8s_events("t", K8sEventQuery(start=base, end=base + HOUR))
         assert not (await store.health()).ok
 
 

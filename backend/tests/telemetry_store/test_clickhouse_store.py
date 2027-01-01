@@ -239,25 +239,29 @@ async def test_the_ingest_user_inserts_and_never_reads(_clickhouse, _pg_storage,
         await writer.close()
 
 
-async def test_the_ingest_user_inserts_k8s_metric_points_and_the_reader_reads_them(
-    _clickhouse, _pg_storage, clickhouse_store,
+@pytest.mark.parametrize(("table", "columns", "values"), [
+    ("k8s_metric_points", ["metric_name", "value"], ["metric", 1.0]),
+    ("k8s_events", ["uid", "count"], ["u1", 1]),
+])
+async def test_the_ingest_user_inserts_k8s_rows_and_the_reader_reads_them(
+    _clickhouse, _pg_storage, clickhouse_store, table, columns, values,
 ):
     """The table is one of the raw tables: the store's writer inserts into it, and its reader reads it."""
-    assert "k8s_metric_points" in migrate.RAW_TABLES
+    assert table in migrate.RAW_TABLES
     writer = await _as_user(_clickhouse, _pg_storage, INGEST_USER)
     reader = await _as_user(_clickhouse, _pg_storage, READER_USER)
     tenant = _tenant()
     try:
         await writer.insert(
-            "k8s_metric_points", [[tenant, datetime.now(timezone.utc), "app", "metric", 1.0]],
-            column_names=["tenant_id", "timestamp", "object_name", "metric_name", "value"],
+            table, [[tenant, datetime.now(timezone.utc), "app", *values]],
+            column_names=["tenant_id", "timestamp", "object_name", *columns],
         )
         rows = (await reader.query(
-            "SELECT object_name FROM k8s_metric_points WHERE tenant_id = {tenant:String}", parameters={"tenant": tenant},
+            f"SELECT object_name FROM {table} WHERE tenant_id = {{tenant:String}}", parameters={"tenant": tenant},
         )).result_rows
         assert rows == [("app",)]
         with pytest.raises(clickhouse_connect.driver.exceptions.DatabaseError):
-            await writer.query("SELECT count() FROM k8s_metric_points")
+            await writer.query(f"SELECT count() FROM {table}")
     finally:
         await writer.close()
         await reader.close()
@@ -428,10 +432,11 @@ async def test_migrations_rerun_cleanly_and_concurrently(_clickhouse, _pg_storag
         assert sorted(first + second) == [
             "0001_init.sql", "0002_metric_points_dedup.sql", "0003_op_latest_without_capacity.sql",
             "0004_sli_entry_class.sql", "0005_span_drill_columns.sql", "0006_k8s_metric_points.sql",
+            "0007_k8s_events.sql",
         ]
         assert await run_migrations(admin, _pg_storage.pool, **kwargs) == []
         rows = (await admin.query(f"SELECT version FROM {database}.schema_migrations ORDER BY version")).result_rows
-        assert rows == [(1,), (2,), (3,), (4,), (5,), (6,)]
+        assert rows == [(1,), (2,), (3,), (4,), (5,), (6,), (7,)]
         materialized = (await admin.query(
             "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = 'spans' "
             "AND default_kind = 'MATERIALIZED' ORDER BY position", parameters={"db": database},

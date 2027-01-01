@@ -286,7 +286,14 @@ async def test_an_agents_log_lines_stay_with_their_tenant(client, isolated_test_
 async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_tenant):
     """Telemetry store reads that no route serves yet, so the sweep above can't reach them: tenant A's
     telemetry carries a marker, and tenant B's reads, unfiltered, never return it."""
-    from agenttel_server.models.telemetry_store import K8sMetricPoint, K8sMetricQuery
+    from pydantic_core import to_json
+
+    from agenttel_server.models.telemetry_store import (
+        K8sEvent,
+        K8sEventQuery,
+        K8sMetricPoint,
+        K8sMetricQuery,
+    )
     from agenttel_server.platform.telemetry_store import telemetry_store
 
     mine, other = isolated_test_tenant, f"test_{uuid.uuid4().hex[:8]}"
@@ -296,9 +303,15 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         metric_name="k8s.pod.phase", attributes={"note": mark}, resource_attributes={"k8s.namespace.name": mark},
         timestamp=now - timedelta(minutes=5), value=2.0,
     )])
+    await telemetry_store.write_k8s_events(mine, [K8sEvent(
+        uid=mark, cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", reason="BackOff",
+        type="Warning", seen_at=now - timedelta(minutes=5),
+    )])
     reads = {
         "k8s_metric_values": lambda tenant: telemetry_store.k8s_metric_values(tenant, K8sMetricQuery(), now=now),
+        "k8s_events": lambda tenant: telemetry_store.k8s_events(tenant, K8sEventQuery(), now=now),
     }
     for name, read in reads.items():
-        assert mark in (await read(mine)).model_dump_json(), name
-        assert mark not in (await read(other)).model_dump_json(), name
+        assert mark in to_json(await read(mine)).decode(), name
+        assert mark not in to_json(await read(other)).decode(), name
+

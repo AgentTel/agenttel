@@ -40,6 +40,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agenttel_server.models.telemetry_store import (
+    K8sEvent,
+    K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
     K8sMetricValue,
@@ -79,6 +81,7 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
+    check_k8s_event_query,
     check_k8s_metric_query,
     check_keys,
     check_limit,
@@ -603,6 +606,19 @@ class ClickHouseTelemetryStore(TelemetryStore):
         token = f"{tenant_id}/k8s_metric_points/{dedup_token}" if dedup_token else None
         await self._insert("k8s_metric_points", rows, queries.K8S_METRIC_POINT_COLUMNS, token)
 
+    async def write_k8s_events(
+        self, tenant_id: str, events: Sequence[K8sEvent], *, dedup_token: str | None = None,
+    ) -> None:
+        rows = [
+            [
+                tenant_id, to_utc(e.seen_at), e.cluster, e.namespace, e.uid, e.object_kind, e.object_name, e.reason,
+                e.type, int(e.count),
+            ]
+            for e in events
+        ]
+        token = f"{tenant_id}/k8s_events/{dedup_token}" if dedup_token else None
+        await self._insert("k8s_events", rows, queries.K8S_EVENT_COLUMNS, token)
+
     # -- SLIs ----------------------------------------------------------------------------
 
     async def sli_series(
@@ -1040,6 +1056,28 @@ class ClickHouseTelemetryStore(TelemetryStore):
                  low, high, first_at, last_at, node, workload_kind, workload_name, resource) in rows[: query.limit]
         ]
         return K8sMetricValues(values=values, capped=len(rows) > query.limit)
+
+    async def k8s_events(
+        self, tenant_id: str, query: K8sEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sEvent]:
+        check_k8s_event_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = _held(start, self._horizon(self._retention.log_days, now), end)
+        if start >= end:
+            return []
+        rows = await self._query(queries.K8S_EVENTS, {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end), "namespace": query.namespace,
+            "object_kind": query.object_kind, "object_name": query.object_name,
+            "reasons": list(query.reasons or ()), "warnings_only": query.warnings_only, "limit": query.limit,
+        })
+        return [
+            K8sEvent(
+                uid=uid, cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name,
+                reason=reason, type=kind, count=int(count), seen_at=to_utc(seen),
+            )
+            for cluster, uid, (namespace, object_kind, object_name, reason, kind, count), seen in rows
+        ]
 
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,

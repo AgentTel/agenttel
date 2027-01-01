@@ -15,6 +15,8 @@ from itertools import islice
 
 from agenttel_server.models.service import is_deciding_span, is_entry_span
 from agenttel_server.models.telemetry_store import (
+    K8sEvent,
+    K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
     K8sMetricValue,
@@ -53,6 +55,7 @@ from agenttel_server.platform.telemetry_store.base import (
     MAX_TRACES,
     TelemetryStore,
     TelemetryStoreUnavailableError,
+    check_k8s_event_query,
     check_k8s_metric_query,
     check_keys,
     check_limit,
@@ -110,6 +113,7 @@ class MemoryTelemetryStore(TelemetryStore):
         self._logs: dict[str, list[LogRecord]] = {}
         self._points: dict[str, list[MetricPoint]] = {}
         self._k8s_points: dict[str, list[K8sMetricPoint]] = {}
+        self._k8s_events: dict[str, list[K8sEvent]] = {}
         self._tokens: set[tuple[str, str, str]] = set()  # (tenant, signal, token)
         self._horizon: datetime | None = None  # oldest span time kept, once retention has run
         self._started_at: datetime | None = None  # set to play a store switched to recently
@@ -171,6 +175,14 @@ class MemoryTelemetryStore(TelemetryStore):
         if self._seen(tenant_id, "k8s_metric_points", dedup_token):
             return
         self._k8s_points.setdefault(tenant_id, []).extend(p.model_copy(deep=True) for p in points)
+
+    async def write_k8s_events(
+        self, tenant_id: str, events: Sequence[K8sEvent], *, dedup_token: str | None = None,
+    ) -> None:
+        self._check()
+        if self._seen(tenant_id, "k8s_events", dedup_token):
+            return
+        self._k8s_events.setdefault(tenant_id, []).extend(e.model_copy() for e in events)
 
     # -- reads ---------------------------------------------------------------------
 
@@ -574,6 +586,31 @@ class MemoryTelemetryStore(TelemetryStore):
             values=[_k8s_value(key, series[key]) for key in keys[: query.limit]], capped=len(keys) > query.limit,
         )
 
+    async def k8s_events(
+        self, tenant_id: str, query: K8sEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sEvent]:
+        self._check()
+        check_k8s_event_query(query)
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        reasons = set(query.reasons or ())
+        newest: dict[tuple[str, str], K8sEvent] = {}
+        for event in self._k8s_events.get(tenant_id, []):
+            if (
+                not start <= to_utc(event.seen_at) < end
+                or (query.namespace is not None and event.namespace != query.namespace)
+                or (query.object_kind is not None and event.object_kind != query.object_kind)
+                or (query.object_name is not None and event.object_name != query.object_name)
+                or (reasons and event.reason not in reasons)
+                or (query.warnings_only and event.type != "Warning")
+            ):
+                continue
+            key = (event.cluster, event.uid)
+            held = newest.get(key)
+            if held is None or _event_rank(event) > _event_rank(held):
+                newest[key] = event
+        found = sorted(newest.values(), key=lambda e: (to_utc(e.seen_at), e.uid, e.cluster), reverse=True)
+        return [e.model_copy(update={"seen_at": to_utc(e.seen_at)}) for e in found[: query.limit]]
+
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
     ) -> dict[OperationKey, OperationActivity]:
@@ -662,6 +699,8 @@ class MemoryTelemetryStore(TelemetryStore):
         if log_cutoff is not None:
             for tenant_id, logs in self._logs.items():
                 self._logs[tenant_id] = [r for r in logs if to_utc(r.timestamp) >= log_cutoff]
+            for tenant_id, events in self._k8s_events.items():
+                self._k8s_events[tenant_id] = [e for e in events if to_utc(e.seen_at) >= log_cutoff]
 
     async def delete_tenant(self, tenant_id: str) -> None:
         self._check()
@@ -669,6 +708,7 @@ class MemoryTelemetryStore(TelemetryStore):
         self._logs.pop(tenant_id, None)
         self._points.pop(tenant_id, None)
         self._k8s_points.pop(tenant_id, None)
+        self._k8s_events.pop(tenant_id, None)
         self._tokens = {t for t in self._tokens if t[0] != tenant_id}
 
 
@@ -690,4 +730,14 @@ def _k8s_value(key: tuple[str, ...], points: list[K8sMetricPoint]) -> K8sMetricV
         resource_attributes=dict(last.resource_attributes), count=len(points), first_value=first.value,
         last_value=last.value, min=min(p.value for p in points), max=max(p.value for p in points),
         first_at=to_utc(first.timestamp), last_at=to_utc(last.timestamp),
+    )
+
+
+def _event_rank(event: K8sEvent) -> tuple:
+    """Which of an event's observations k8s_events returns: the newest, the higher count, then the higher type,
+    reason, namespace, object kind and object name (str order is code point order, UTF-8's byte
+    order), as the other stores order them."""
+    return (
+        to_utc(event.seen_at), event.count, event.type, event.reason, event.namespace,
+        event.object_kind, event.object_name,
     )

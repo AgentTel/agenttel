@@ -57,6 +57,8 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.telemetry_store import (
+    K8sEvent,
+    K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
     K8sMetricValues,
@@ -104,6 +106,9 @@ MAX_LOGS = 500
 # k8s_metric_values: series a read returns, and metric names a query names.
 MAX_K8S_SERIES = 10_000
 MAX_K8S_METRIC_NAMES = 100
+# k8s_events: events a read returns (MAX_LOGS' size), and reasons a query names.
+MAX_K8S_EVENTS = 500
+MAX_K8S_EVENT_REASONS = 50
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
 
@@ -188,6 +193,13 @@ def check_k8s_metric_query(query: K8sMetricQuery) -> None:
         raise TelemetryRequestError(f"a query names at most {MAX_K8S_METRIC_NAMES} metrics")
 
 
+def check_k8s_event_query(query: K8sEventQuery) -> None:
+    """Reject a ``k8s_events`` query over its limits."""
+    check_limit(query.limit, MAX_K8S_EVENTS)
+    if query.reasons is not None and len(query.reasons) > MAX_K8S_EVENT_REASONS:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_EVENT_REASONS} reasons")
+
+
 class TelemetryStore(ABC):
     """Writes and reads telemetry for one tenant at a time."""
 
@@ -228,6 +240,13 @@ class TelemetryStore(ABC):
         self, tenant_id: str, points: Sequence[K8sMetricPoint], *, dedup_token: str | None = None,
     ) -> None:
         """Store k8s metric points (k8s.py); a batch resent with the same ``dedup_token`` is stored once."""
+
+    @abstractmethod
+    async def write_k8s_events(
+        self, tenant_id: str, events: Sequence[K8sEvent], *, dedup_token: str | None = None,
+    ) -> None:
+        """Store k8s event observations (k8s.k8s_event); a batch resent with the same ``dedup_token`` is
+        stored once."""
 
     # -- reads ---------------------------------------------------------------------
 
@@ -451,6 +470,17 @@ class TelemetryStore(ABC):
         sum's point is its increase since its stream's previous point (an interval's, not a running total);
         gauges and other sums are as sent. Raises TelemetryRequestError over MAX_K8S_SERIES series or
         MAX_K8S_METRIC_NAMES names."""
+
+    @abstractmethod
+    async def k8s_events(
+        self, tenant_id: str, query: K8sEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sEvent]:
+        """k8s events observed in [start, end) (``lookup_window`` as of ``now``: the last hour by default, 7
+        days at most), the filters applied to each observation, each event (cluster, uid) once as its newest
+        observation there (of two at one time, the higher count, then the higher type, reason,
+        namespace, object kind and object name, in that order, in byte order: every store picks the same one).
+        Newest first, then by uid and cluster descending, each in byte order; at most ``limit``. Never from before the log retention horizon.
+        Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
 
     @abstractmethod
     async def operation_activity(

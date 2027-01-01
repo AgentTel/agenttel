@@ -1,5 +1,5 @@
 """Postgres telemetry store over today's tables: ``spans``, ``telemetry_events``, ``metrics_timeseries``,
-and ``k8s_metric_points``.
+``k8s_metric_points`` and ``k8s_events``.
 
 The interface lands with this implementation first, so the agents can code
 against ``TelemetryStore`` before ClickHouse exists; it is also the no-go
@@ -36,6 +36,8 @@ from ulid import ULID
 
 from agenttel_server.models.service import ENTRY_ROOT_SPAN_KIND, NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.telemetry_store import (
+    K8sEvent,
+    K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
     K8sMetricValue,
@@ -76,6 +78,7 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
+    check_k8s_event_query,
     check_k8s_metric_query,
     check_keys,
     check_limit,
@@ -655,6 +658,27 @@ class PostgresTelemetryStore(TelemetryStore):
                 rows,
             )
 
+    async def write_k8s_events(
+        self, tenant_id: str, events: Sequence[K8sEvent], *, dedup_token: str | None = None,
+    ) -> None:
+        if not events:
+            return
+        rows = [
+            (
+                _batch_id(tenant_id, dedup_token, i), tenant_id, e.cluster, e.namespace, e.uid, e.object_kind,
+                e.object_name, e.reason, e.type, int(e.count), _iso(e.seen_at),
+            )
+            for i, e in enumerate(events)
+        ]
+        async with self._conn() as conn:
+            await conn.executemany(
+                """INSERT INTO k8s_events (id, tenant_id, cluster, namespace, uid, object_kind, object_name,
+                       reason, type, count, recorded_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                   ON CONFLICT (id) DO NOTHING""",
+                rows,
+            )
+
     # -- reads ---------------------------------------------------------------------
 
     async def sli_series(
@@ -1226,6 +1250,58 @@ class PostgresTelemetryStore(TelemetryStore):
         ]
         return K8sMetricValues(values=values, capped=len(rows) > query.limit)
 
+    async def k8s_events(
+        self, tenant_id: str, query: K8sEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sEvent]:
+        check_k8s_event_query(query)
+        start, end = lookup_window(query.start, query.end, now=present(now))
+        # The text range uses the index; the time range is the exact window.
+        params: list[Any] = [tenant_id, _iso(start - _TEXT_MARGIN), _iso(end + _TEXT_MARGIN), start, end]
+        conditions = [
+            "tenant_id = $1", "recorded_at >= $2", "recorded_at < $3",
+            "recorded_at::timestamptz >= $4", "recorded_at::timestamptz < $5",
+        ]
+
+        def param(value: Any) -> str:
+            params.append(value)
+            return f"${len(params)}"
+
+        if query.namespace is not None:
+            conditions.append(f"namespace = {param(query.namespace)}")
+        if query.object_kind is not None:
+            conditions.append(f"object_kind = {param(query.object_kind)}")
+        if query.object_name is not None:
+            conditions.append(f"object_name = {param(query.object_name)}")
+        if query.reasons:
+            conditions.append(f"reason = ANY({param(list(query.reasons))}::text[])")
+        if query.warnings_only:
+            conditions.append("type = 'Warning'")
+        limit = param(query.limit)
+        async with self._lookup_conn() as conn:
+            rows = await conn.fetch(
+                f"""WITH e AS (
+                        SELECT DISTINCT ON (cluster, uid) cluster, uid, namespace, object_kind, object_name,
+                               reason, type, count, recorded_at::timestamptz AS t
+                        FROM k8s_events
+                        WHERE {' AND '.join(conditions)}
+                        ORDER BY cluster, uid, t DESC, count DESC, type COLLATE "C" DESC, reason COLLATE "C" DESC,
+                                 namespace COLLATE "C" DESC, object_kind COLLATE "C" DESC,
+                                 object_name COLLATE "C" DESC
+                    )
+                    SELECT * FROM e
+                    ORDER BY t DESC, uid COLLATE "C" DESC, cluster COLLATE "C" DESC
+                    LIMIT {limit}""",  # noqa: S608 - fixed column names and placeholders only
+                *params,
+            )
+        return [
+            K8sEvent(
+                uid=row["uid"], cluster=row["cluster"], namespace=row["namespace"], object_kind=row["object_kind"],
+                object_name=row["object_name"], reason=row["reason"], type=row["type"],
+                count=int(row["count"]), seen_at=to_utc(row["t"]),
+            )
+            for row in rows
+        ]
+
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
     ) -> dict[OperationKey, OperationActivity]:
@@ -1340,6 +1416,7 @@ class PostgresTelemetryStore(TelemetryStore):
         for table, days in (
             ("spans", retention.raw_days), ("metrics_timeseries", retention.raw_days),
             ("telemetry_events", retention.log_days), ("k8s_metric_points", retention.raw_days),
+            ("k8s_events", retention.log_days),
         ):
             cutoff = kept_from(days, now)
             if cutoff is None:
@@ -1377,5 +1454,5 @@ class PostgresTelemetryStore(TelemetryStore):
 
     async def delete_tenant(self, tenant_id: str) -> None:
         async with self._conn() as conn:
-            for table in ("spans", "metrics_timeseries", "telemetry_events", "k8s_metric_points"):
+            for table in ("spans", "metrics_timeseries", "telemetry_events", "k8s_metric_points", "k8s_events"):
                 await conn.execute(f"DELETE FROM {table} WHERE tenant_id = $1", tenant_id)  # noqa: S608

@@ -25,7 +25,7 @@ from agenttel_server.platform.storage.postgres import _PG_SCHEMA
 
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 # table: the tail of its revision's file name
-TABLES = {"k8s_metric_points": "*_k8s_metric_points.py"}
+TABLES = {"k8s_metric_points": "*_k8s_metric_points.py", "k8s_events": "*_k8s_events.py"}
 
 
 def _revision(pattern: str) -> Path:
@@ -95,6 +95,14 @@ async def test_the_revision_makes_the_table_the_bootstrap_does_and_takes_it_away
         assert await _table(conn, name, table) == bootstrap
 
 
+def _default(column) -> str | None:
+    """A column's server default as information_schema shows it."""
+    if column.server_default is None:
+        return None
+    arg = column.server_default.arg
+    return arg if type(column.type).__name__ == "Integer" else f"'{arg}'::text"
+
+
 @pytest.mark.parametrize("table", sorted(TABLES))
 async def test_the_metadata_alembic_reads_has_the_table_as_the_bootstrap_makes_it(_pg_storage, table):
     async with _scratch_schema(_pg_storage) as (conn, name):
@@ -107,7 +115,7 @@ async def test_the_metadata_alembic_reads_has_the_table_as_the_bootstrap_makes_i
         column.name: (
             types[type(column.type).__name__],
             "YES" if column.nullable else "NO",
-            None if column.server_default is None else f"'{column.server_default.arg}'::text",
+            _default(column),
         )
         for column in metadata.columns
     }
@@ -127,3 +135,11 @@ def test_the_revisions_chain_on_and_leave_one_head():
         [revision] = [s for s in scripts.walk_revisions() if f'revision: str = "{s.revision}"' in text]
         assert revision.down_revision is not None
     assert len(scripts.get_heads()) == 1
+
+
+def test_the_revisions_are_030_on_029_and_031_on_030():
+    metric_points = _revision(TABLES["k8s_metric_points"]).read_text()
+    events = _revision(TABLES["k8s_events"]).read_text()
+    assert 'revision: str = "030"' in metric_points and 'down_revision: str | None = "029"' in metric_points
+    assert 'revision: str = "031"' in events and 'down_revision: str | None = "030"' in events
+    assert len(ScriptDirectory(str(VERSIONS.parent)).get_heads()) == 1

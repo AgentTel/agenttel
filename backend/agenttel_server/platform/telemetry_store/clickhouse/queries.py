@@ -29,6 +29,10 @@ K8S_METRIC_POINT_COLUMNS = (
     "tenant_id", "timestamp", "cluster", "namespace", "object_kind", "object_name", "pod", "node",
     "workload_kind", "workload_name", "metric_name", "attributes", "resource_attributes", "value",
 )
+K8S_EVENT_COLUMNS = (
+    "tenant_id", "timestamp", "cluster", "namespace", "uid", "object_kind", "object_name", "reason", "type",
+    "count",
+)
 
 _SPAN_SELECT = ", ".join(SPAN_COLUMNS[1:])
 _LOG_SELECT = ", ".join(LOG_COLUMNS[1:])
@@ -353,6 +357,26 @@ K8S_METRIC_VALUES = """
     ORDER BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes
     LIMIT {limit:UInt32}"""
 
+# Each k8s event (cluster, uid) observed in a range, as its newest observation there (of two at one time, the
+# higher count, then the higher of the other columns in the order TelemetryStore.k8s_events gives), the filters
+# applied to each observation. Newest first, then uid and cluster descending.
+K8S_EVENTS = """
+    SELECT cluster, uid,
+           argMax(tuple(namespace, object_kind, object_name, reason, type, count),
+                  (timestamp, count, type, reason, namespace, object_kind, object_name)),
+           max(timestamp) AS seen
+    FROM k8s_events
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND ({namespace:Nullable(String)} IS NULL OR namespace = {namespace:Nullable(String)})
+      AND ({object_kind:Nullable(String)} IS NULL OR object_kind = {object_kind:Nullable(String)})
+      AND ({object_name:Nullable(String)} IS NULL OR object_name = {object_name:Nullable(String)})
+      AND (empty({reasons:Array(String)}) OR has({reasons:Array(String)}, reason))
+      AND (NOT {warnings_only:Bool} OR type = 'Warning')
+    GROUP BY cluster, uid
+    ORDER BY seen DESC, uid DESC, cluster DESC
+    LIMIT {limit:UInt32}"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -376,7 +400,7 @@ LATEST_METRIC_VALUES = """
 # delete_tenant: a lightweight delete per table (admin only).
 TENANT_TABLES = (
     "spans", "logs", "metric_points", "sli_minute", "sli_hour", "sli_entry_ops", "op_latest", "metric_points_hour",
-    "k8s_metric_points",
+    "k8s_metric_points", "k8s_events",
 )
 DELETE_TENANT = {
     table: f"DELETE FROM {table} WHERE tenant_id = {{tenant_id:String}}" for table in TENANT_TABLES
@@ -439,6 +463,7 @@ def all_templates() -> dict[str, str]:
         "OPERATION_LATEST": OPERATION_LATEST,
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
         "K8S_METRIC_VALUES": K8S_METRIC_VALUES,
+        "K8S_EVENTS": K8S_EVENTS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

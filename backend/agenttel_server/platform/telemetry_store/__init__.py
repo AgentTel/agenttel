@@ -40,6 +40,7 @@ _WRITE_SIGNALS = {
     "write_logs": "logs",
     "write_metric_points": "metric_points",
     "write_k8s_metric_points": "k8s_metric_points",
+    "write_k8s_events": "k8s_events",
 }
 
 

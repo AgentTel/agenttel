@@ -142,6 +142,45 @@ class K8sMetricValues(BaseModel):
     capped: bool  # more series matched than the limit: narrow the query
 
 
+# The most an event's count can be: k8s keeps counts as int32, and Postgres in an INTEGER column.
+MAX_K8S_EVENT_COUNT = 2**31 - 1
+
+
+class K8sEvent(BaseModel):
+    """One observation of a k8s Event (as written), or an event's newest observation in a range (as read).
+    An event is (cluster, uid); k8s updates an Event in place, so one event is seen again as its count grows.
+    Its message text is not kept: it can hold anything a probe or a controller prints."""
+
+    uid: str
+    cluster: str = ""
+    namespace: str = ""
+    object_kind: str = ""  # the involved object's k8s Kind, lower case: pod, deployment, node, ...
+    object_name: str = ""
+    reason: str = ""
+    type: str = ""  # Normal, Warning
+    count: int = Field(1, ge=1, le=MAX_K8S_EVENT_COUNT)  # how many times k8s saw it, as of this observation
+    seen_at: datetime  # the log record's time
+
+
+class K8sEventQuery(BaseModel):
+    """Which k8s events ``k8s_events`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    namespace: str | None = None
+    object_kind: str | None = None
+    object_name: str | None = None  # only with object_kind
+    reasons: list[str] | None = None  # None or empty: every reason; at most MAX_K8S_EVENT_REASONS
+    warnings_only: bool = False
+    limit: int = 100  # events, 1 to MAX_K8S_EVENTS
+
+    @model_validator(mode="after")
+    def _an_object_name_has_a_kind(self) -> K8sEventQuery:
+        if self.object_name is not None and self.object_kind is None:
+            raise ValueError("object_name goes with object_kind")
+        return self
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 
