@@ -17,6 +17,14 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **An alert history.** Each change of an alert (fired, updated or cleared) is one row in the new `alert_history`
+  table (Alembic revision 029), with the agent that raised it as its `source`. Writing the same change of the same
+  alert for the same channel again changes nothing, so a restart or a clear that runs twice leaves one row. The SLO
+  agent records each burn-rate alert's fire and clear, per SLO and severity. An agent plugin records its own with
+  `storage.record_alert_change` and reads them with `storage.list_alert_history`. Rows are kept for 90 days
+  (`RETENTION_ALERT_HISTORY_DAYS`; 0 keeps them forever). `ControlPlaneRetention` has a new required field,
+  `alert_history_days`: a plugin's tenant retention that copies the limits it's given keeps working, and one that
+  builds its own now gives it.
 - **Alert events, for a channel type that keeps an alert open until it ends.** A dispatcher that sets
   `takes_events` is sent alert events (`platform/alert_events.py`) in place of the words: a trigger when a
   critical or high burn alert fires, one per service, so two SLOs burning on one service are one alert and high

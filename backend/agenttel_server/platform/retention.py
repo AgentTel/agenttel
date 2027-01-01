@@ -24,12 +24,16 @@ class ControlPlaneRetention(BaseModel):
     health_scores_days: int
     notification_history_days: int
     audit_entries_days: int
+    alert_history_days: int
 
 
 # A plugin's limits for one tenant: given the tenant id and the install's settings,
 # what to keep for that tenant (PluginContext.set_tenant_retention).
 TenantRetention = Callable[[str, ControlPlaneRetention], Awaitable[ControlPlaneRetention]]
 
+
+# Control-plane tables whose retention column is a TIMESTAMPTZ, not ISO text.
+_TIMESTAMPTZ_TABLES = frozenset({"alert_history"})
 
 # The first pass runs this long after start, then every interval: a stack
 # restarted daily used to never reach its first pass.
@@ -71,6 +75,7 @@ class RetentionPolicy:
             health_scores_days=self.health_scores_days,
             notification_history_days=self.notification_history_days,
             audit_entries_days=self.audit_entries_days,
+            alert_history_days=self.alert_history_days,
         )
         if tenant_id is not None and self._tenant_retention is not None:
             limits = await self._tenant_retention(tenant_id, limits)
@@ -94,6 +99,10 @@ class RetentionPolicy:
     @property
     def audit_entries_days(self) -> int:
         return settings.retention_audit_days
+
+    @property
+    def alert_history_days(self) -> int:
+        return settings.retention_alert_history_days
 
     @property
     def incident_events_days(self) -> int:
@@ -133,6 +142,7 @@ class RetentionPolicy:
             ("health_scores", "computed_at", limits.health_scores_days),
             ("audit_entries", "timestamp", limits.audit_entries_days),
             ("notification_history", "created_at", limits.notification_history_days),
+            ("alert_history", "changed_at", limits.alert_history_days),
         ]
 
         failed: list[str] = []
@@ -142,7 +152,8 @@ class RetentionPolicy:
                 results[table] = 0
                 continue
             try:
-                cutoff = kept.isoformat()
+                # The TEXT time columns take ISO text; asyncpg takes only a datetime for a TIMESTAMPTZ one.
+                cutoff = kept if table in _TIMESTAMPTZ_TABLES else kept.isoformat()
                 if tenant_id is not None:
                     cursor = await db.execute(
                         f"DELETE FROM {table} WHERE {column} < ? AND tenant_id = ?",
@@ -257,7 +268,7 @@ class RetentionPolicy:
         tables = [
             "metrics_timeseries", "metrics_rollups", "health_scores",
             "audit_entries", "incidents", "incident_events",
-            "notification_history", "slos", "services",
+            "notification_history", "alert_history", "slos", "services",
             "telemetry_events",
         ]
         sizes: dict[str, int] = {}

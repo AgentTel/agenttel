@@ -58,6 +58,11 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   `_PG_SCHEMA` in `platform/storage/postgres.py` (startup applies it), with `platform/storage/schema.py`
   kept matching. A ClickHouse change is a new numbered file in `platform/telemetry_store/clickhouse/migrations/`.
   A branch numbers its Alembic revision when it merges, after main's latest, so there is one head.
+- **Alert history:** each change of an alert, `fired`, `updated` or `cleared`, is one row in `alert_history`
+  (`storage.record_alert_change`), with the agent that raised it as its `source`; a notice of it on one channel can have
+  a row of its own. Writing the same tenant, alert, change and channel again changes nothing and returns False, so a
+  restart or a second run leaves one row. Rows go after `RETENTION_ALERT_HISTORY_DAYS` (90 by default). The SLO agent
+  writes its burn alerts' fires and clears.
 - **Actions:** every action an agent decides goes through one gate: `act()` calls `gate_action`
   (`platform/actions.py`), which checks the policy (`platform/policy.py`), waits for a person where it says so
   (`platform/approval.py`), runs the action and writes its one audit row (`platform/audit.py`); a tool call goes
@@ -91,7 +96,8 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   tenant, for a wait that grows, tells a person once and reads error on its page; one cycle that works ends it
   (`agents/breaker.py`). Don't restart an agent to clear it.
 - **Cycles:** `run_cycle` gives each cycle a `cycle_id` (`platform/agent_cycle.py`) that the gate, the audit log,
-  approvals and LLM usage stamp on their rows (never pass it yourself), and one outcome (`CycleOutcome`: `ok`,
+  approvals, LLM usage and the alert history stamp on their rows (never pass it yourself), and one outcome
+  (`CycleOutcome`: `ok`,
   `llm_fallback`, `budget_exhausted`, `refused`, `error`) on Prometheus by agent. The LLM layer,
   `parse_and_validate`, the budget check and the gate note theirs; code that drops the model's answer for its
   own on another path calls `note_llm_fallback(reason)`. With `SELF_TELEMETRY_OTLP_ENDPOINT` set the cycle is an
