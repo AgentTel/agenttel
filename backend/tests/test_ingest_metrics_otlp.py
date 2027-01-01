@@ -73,6 +73,7 @@ async def test_otlp_metrics_sum(client: AsyncClient):
                                     "sum": {
                                         "dataPoints": [{"asInt": 42}],
                                         "isMonotonic": True,
+                                        "aggregationTemporality": 1,
                                     },
                                 },
                             ],
@@ -107,6 +108,7 @@ async def test_otlp_metrics_histogram(client: AsyncClient):
                                 {
                                     "name": "latency",
                                     "histogram": {
+                                        "aggregationTemporality": 1,
                                         "dataPoints": [
                                             {
                                                 "count": 100,
