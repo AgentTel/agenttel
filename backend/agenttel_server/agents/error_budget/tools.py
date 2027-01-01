@@ -76,7 +76,7 @@ class ErrorBudgetStatusOutput(BaseModel):
                 evidence.append(f"Error budget for {b.slo_name}: not measured, it covers a whole service and needs an operation")
                 continue
             if not b.has_data or b.budget_remaining is None:
-                evidence.append(f"Error budget for {b.slo_name}: no requests in its window, so no budget")
+                evidence.append(f"Error budget for {b.slo_name}: no requests in its window, or too few to measure, so no budget")
                 continue
             zone_label = zone_labels.get(b.zone, b.zone) or "not setting a zone"
             evidence.append(

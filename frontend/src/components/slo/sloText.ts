@@ -47,10 +47,16 @@ export function stoppedServing(reason: SloStatusReason | null | undefined): bool
   return reason === 'stopped_serving'
 }
 
+/** The window held requests, but too few to measure: "No data" all the same. */
+export function tooFewRequests(reason: SloStatusReason | null | undefined): boolean {
+  return reason === 'too_few_requests'
+}
+
 /** The budget cell's words for a row with no budget, when they aren't "no requests in the window". */
 export function noDataText(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budget_status_reason'>): string | undefined {
   if (needsOperation(slo)) return 'needs an operation'
-  return stoppedServing(slo.budget_status_reason) ? 'no requests served in the window' : undefined
+  if (stoppedServing(slo.budget_status_reason)) return 'no requests served in the window'
+  return tooFewRequests(slo.budget_status_reason) ? 'too few requests to measure' : undefined
 }
 
 /** "1 h", "30 min": an alert window's length. */
@@ -103,6 +109,8 @@ export function statusDetail(
   status: SloStatusCode,
   budget: Budget | null | undefined,
   now: Date,
+  /** Why: the budget's own, or GET budget's beside a null budget. */
+  reason: SloStatusReason | null | undefined = budget?.status_reason,
 ): string {
   const windowDays = slo.window_days
   switch (status) {
@@ -121,7 +129,8 @@ export function statusDetail(
     }
     case 'no_data':
       if (needsOperation(slo)) return 'Needs an operation'
-      return stoppedServing(budget?.status_reason) ? `No requests served in ${windowDays} days` : `No requests in ${windowDays} days`
+      if (stoppedServing(reason)) return `No requests served in ${windowDays} days`
+      return tooFewRequests(reason) ? `Too few requests in ${windowDays} days to measure` : `No requests in ${windowDays} days`
   }
 }
 
@@ -149,8 +158,10 @@ export function statusSentence(
   status: SloStatusCode,
   budget: Budget | null | undefined,
   now: Date,
+  /** Why: the budget's own, or GET budget's beside a null budget. */
+  reason: SloStatusReason | null | undefined = budget?.status_reason,
 ): string {
-  const sentence = statusReasonSentence(slo, status, budget, now)
+  const sentence = statusReasonSentence(slo, status, budget, now, reason)
   const notes: string[] = []
   if (budget?.stale_since && status !== 'stale') {
     notes.push(`The last measurement failed, so these figures are ${budget.computed_at ? `from ${formatWhen(budget.computed_at, now)}` : 'older ones'}.`)
@@ -172,17 +183,21 @@ function statusReasonSentence(
   status: SloStatusCode,
   budget: Budget | null | undefined,
   now: Date,
+  reason: SloStatusReason | null | undefined,
 ): string {
   const latency = sloKind(slo) === 'latency'
   const target = latency ? formatObjective(slo.objective) : formatSloTarget('availability', slo.target)
   const op = slo.operation_name || slo.service_name
   if (status === 'no_data') {
     if (needsOperation(slo)) return `No data: this SLO covers all of ${slo.service_name}, so it isn't measured.`
-    if (stoppedServing(budget?.status_reason)) {
+    if (stoppedServing(reason)) {
       return (
         `No data: ${op} served no requests in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert. ` +
         "The charts still show its outgoing calls, which aren't counted for an operation that serves requests."
       )
+    }
+    if (tooFewRequests(reason)) {
+      return `No data: ${op} had too few requests in the last ${slo.window_days} days to measure, so nothing can alert yet.`
     }
     return `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
   }

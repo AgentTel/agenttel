@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS slo_budgets (
     FOREIGN KEY (slo_id) REFERENCES slos(id)
 );
 
--- No requests in the SLO window: no budget to report.
+-- Fewer than 5 requests in the SLO window (none, or too few to measure): no budget to report.
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS has_data BOOLEAN NOT NULL DEFAULT TRUE;
 -- Dependency calls measured from traces by the derive pass, beside the SDK's
 -- declared avg_latency_ms and error_rate, so neither writer overwrites the other.
