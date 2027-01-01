@@ -51,6 +51,11 @@ stack; `examples/traffic-generator/` sends the demo traffic.
 - **API:** a successful response is the envelope `{"data": ..., "error": null}` (`ApiResponse` in `api/schemas.py`;
   middleware adds `meta`). The user, roles and time ranges reach a route through FastAPI's `Depends()`.
 - **Tenants:** every query is scoped to its tenant (`platform/context.py`), checked by `tests/test_tenant_isolation_sweep.py`.
+- **Stored text:** text from telemetry, an agent or a person goes into Postgres through `storable_text`
+  (`platform/stored_text.py`): a NUL is dropped and half a surrogate pair becomes U+FFFD, so a write never fails on what
+  a name holds. A service or operation name goes through `storable_name`, which also cuts it as ingest does. The audit
+  log and notification history write this way; never write a cleaner of your own (`tests/test_stored_text_guard.py`
+  fails on one, in a plugin too).
 - **Imports:** `lint-imports` (`backend/.importlinter`; no baseline, so fix the import rather than add an `ignore_imports`
   entry) enforces layering, `api` > `agents` > `platform` > `models`; agent packages never import each other (they talk
   through `agents/coordinator.py` and the bus); only the ClickHouse telemetry store imports the ClickHouse client.

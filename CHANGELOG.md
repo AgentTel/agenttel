@@ -95,6 +95,11 @@ All notable changes to AgentTel are listed here. The format follows
   events, they aren't limited to one a service every 5 minutes, so the one that ends an outage is never held back.
 
 ### Fixed
+- **One cleaner for text written to Postgres.** `storable_text` in `platform/stored_text.py` drops a NUL, makes half a
+  surrogate pair U+FFFD and joins a whole pair held as two code points into its character; `storable_name` also cuts a
+  service or operation name to 256 characters, as ingest does. Notification history and the audit log's JSON use it in
+  place of their own copies, so half a pair in a notification is now U+FFFD, not `?`. An agent plugin that writes text
+  to Postgres uses it too.
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
 
