@@ -281,3 +281,24 @@ async def test_an_agents_log_lines_stay_with_their_tenant(client, isolated_test_
     set_tenant_id(other)
     assert agent.log_count() == agent._max_log_buffer
     set_tenant_id(mine)
+
+
+async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_tenant):
+    """Telemetry store reads that no route serves yet, so the sweep above can't reach them: tenant A's
+    telemetry carries a marker, and tenant B's reads, unfiltered, never return it."""
+    from agenttel_server.models.telemetry_store import K8sMetricPoint, K8sMetricQuery
+    from agenttel_server.platform.telemetry_store import telemetry_store
+
+    mine, other = isolated_test_tenant, f"test_{uuid.uuid4().hex[:8]}"
+    mark, now = f"mark{uuid.uuid4().hex[:10]}", datetime.now(timezone.utc)
+    await telemetry_store.write_k8s_metric_points(mine, [K8sMetricPoint(
+        cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", pod=f"{mark}-pod",
+        metric_name="k8s.pod.phase", attributes={"note": mark}, resource_attributes={"k8s.namespace.name": mark},
+        timestamp=now - timedelta(minutes=5), value=2.0,
+    )])
+    reads = {
+        "k8s_metric_values": lambda tenant: telemetry_store.k8s_metric_values(tenant, K8sMetricQuery(), now=now),
+    }
+    for name, read in reads.items():
+        assert mark in (await read(mine)).model_dump_json(), name
+        assert mark not in (await read(other)).model_dump_json(), name

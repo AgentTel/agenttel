@@ -598,6 +598,29 @@ ALTER TABLE spans ADD COLUMN IF NOT EXISTS resource_attributes TEXT NOT NULL DEF
 ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS severity_number INTEGER;
 ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS resource_attributes TEXT NOT NULL DEFAULT '{}';
 
+-- k8s metric points: data points whose resource names a k8s object and no service.name (the telemetry
+-- store's k8s.py), as the OTel Collector's k8s_cluster and kubeletstats receivers send them. Ids as
+-- telemetry_events' (with a dedup token, a resent batch gets the same ids); times as ISO text. Alembic 030.
+CREATE TABLE IF NOT EXISTS k8s_metric_points (
+    id                  TEXT PRIMARY KEY,
+    tenant_id           TEXT NOT NULL,
+    cluster             TEXT NOT NULL DEFAULT '',
+    namespace           TEXT NOT NULL DEFAULT '',
+    object_kind         TEXT NOT NULL,
+    object_name         TEXT NOT NULL,
+    pod                 TEXT NOT NULL DEFAULT '',
+    node                TEXT NOT NULL DEFAULT '',
+    workload_kind       TEXT NOT NULL DEFAULT '',
+    workload_name       TEXT NOT NULL DEFAULT '',
+    metric_name         TEXT NOT NULL,
+    attributes          TEXT NOT NULL DEFAULT '{}',
+    resource_attributes TEXT NOT NULL DEFAULT '{}',
+    value               DOUBLE PRECISION NOT NULL,
+    recorded_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_metric_points_time ON k8s_metric_points(tenant_id, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_k8s_metric_points_namespace ON k8s_metric_points(tenant_id, namespace, recorded_at);
+
 CREATE TABLE IF NOT EXISTS llm_usage (
     id              TEXT PRIMARY KEY,
     tenant_id       TEXT NOT NULL DEFAULT 'default',

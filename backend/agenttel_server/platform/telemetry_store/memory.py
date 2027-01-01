@@ -8,12 +8,17 @@ seed it with spans instead of mocking the store.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 
 from agenttel_server.models.service import is_deciding_span, is_entry_span
 from agenttel_server.models.telemetry_store import (
+    K8sMetricPoint,
+    K8sMetricQuery,
+    K8sMetricValue,
+    K8sMetricValues,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -48,6 +53,7 @@ from agenttel_server.platform.telemetry_store.base import (
     MAX_TRACES,
     TelemetryStore,
     TelemetryStoreUnavailableError,
+    check_k8s_metric_query,
     check_keys,
     check_limit,
     lookup_window,
@@ -61,6 +67,7 @@ from agenttel_server.platform.telemetry_store.edges import (
     assemble_edges,
     edge_window,
 )
+from agenttel_server.platform.telemetry_store.k8s import attributes_text
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     MINUTE,
@@ -102,6 +109,7 @@ class MemoryTelemetryStore(TelemetryStore):
         self._spans: dict[str, list[SpanRecord]] = {}
         self._logs: dict[str, list[LogRecord]] = {}
         self._points: dict[str, list[MetricPoint]] = {}
+        self._k8s_points: dict[str, list[K8sMetricPoint]] = {}
         self._tokens: set[tuple[str, str, str]] = set()  # (tenant, signal, token)
         self._horizon: datetime | None = None  # oldest span time kept, once retention has run
         self._started_at: datetime | None = None  # set to play a store switched to recently
@@ -155,6 +163,14 @@ class MemoryTelemetryStore(TelemetryStore):
         if self._seen(tenant_id, "metric_points", dedup_token):
             return
         self._points.setdefault(tenant_id, []).extend(p.model_copy() for p in points)
+
+    async def write_k8s_metric_points(
+        self, tenant_id: str, points: Sequence[K8sMetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        self._check()
+        if self._seen(tenant_id, "k8s_metric_points", dedup_token):
+            return
+        self._k8s_points.setdefault(tenant_id, []).extend(p.model_copy(deep=True) for p in points)
 
     # -- reads ---------------------------------------------------------------------
 
@@ -528,6 +544,36 @@ class MemoryTelemetryStore(TelemetryStore):
             for b, v in sorted(values.items())
         ]
 
+    async def k8s_metric_values(
+        self, tenant_id: str, query: K8sMetricQuery, *, now: datetime | None = None,
+    ) -> K8sMetricValues:
+        self._check()
+        check_k8s_metric_query(query)
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        if self._horizon is not None:  # where its last retention pass cut raw telemetry
+            start = max(start, self._horizon)
+        names = set(query.metric_names or ())
+        series: dict[tuple[str, ...], list[K8sMetricPoint]] = {}
+        for point in self._k8s_points.get(tenant_id, []):
+            if (
+                not start <= to_utc(point.timestamp) < end
+                or (query.namespace is not None and point.namespace != query.namespace)
+                or (query.object_kind is not None and point.object_kind != query.object_kind)
+                or (query.workload_kind is not None and (point.workload_kind, point.workload_name)
+                    != (query.workload_kind, query.workload_name))
+                or (names and point.metric_name not in names)
+            ):
+                continue
+            key = (
+                point.cluster, point.namespace, point.object_kind, point.object_name, point.pod, point.metric_name,
+                attributes_text(point.attributes),
+            )
+            series.setdefault(key, []).append(point)
+        keys = sorted(series)  # str order is code point order, which is UTF-8's byte order
+        return K8sMetricValues(
+            values=[_k8s_value(key, series[key]) for key in keys[: query.limit]], capped=len(keys) > query.limit,
+        )
+
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
     ) -> dict[OperationKey, OperationActivity]:
@@ -610,6 +656,8 @@ class MemoryTelemetryStore(TelemetryStore):
                 self._spans[tenant_id] = [s for s in spans if to_utc(s.end_time) >= raw_cutoff]
             for tenant_id, points in self._points.items():
                 self._points[tenant_id] = [p for p in points if to_utc(p.timestamp) >= raw_cutoff]
+            for tenant_id, k8s_points in self._k8s_points.items():
+                self._k8s_points[tenant_id] = [p for p in k8s_points if to_utc(p.timestamp) >= raw_cutoff]
         log_cutoff = kept_from(retention.log_days, now)
         if log_cutoff is not None:
             for tenant_id, logs in self._logs.items():
@@ -620,9 +668,26 @@ class MemoryTelemetryStore(TelemetryStore):
         self._spans.pop(tenant_id, None)
         self._logs.pop(tenant_id, None)
         self._points.pop(tenant_id, None)
+        self._k8s_points.pop(tenant_id, None)
         self._tokens = {t for t in self._tokens if t[0] != tenant_id}
 
 
 def _as_returned(span: SpanRecord) -> SpanRecord:
     """A span as stores return it: attribute values per the read-back rule."""
     return span.model_copy(update={"attributes": read_back_all(span.attributes)}, deep=True)
+
+
+def _k8s_value(key: tuple[str, ...], points: list[K8sMetricPoint]) -> K8sMetricValue:
+    """One series' points as k8s_metric_values returns them: first the lowest of the oldest, last the highest
+    of the newest, and the last one's context."""
+    cluster, namespace, object_kind, object_name, pod, metric_name, attributes = key
+    first = min(points, key=lambda p: (to_utc(p.timestamp), p.value))
+    last = max(points, key=lambda p: (to_utc(p.timestamp), p.value))
+    return K8sMetricValue(
+        cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name, pod=pod,
+        metric_name=metric_name, attributes=json.loads(attributes), node=last.node,
+        workload_kind=last.workload_kind, workload_name=last.workload_name,
+        resource_attributes=dict(last.resource_attributes), count=len(points), first_value=first.value,
+        last_value=last.value, min=min(p.value for p in points), max=max(p.value for p in points),
+        first_at=to_utc(first.timestamp), last_at=to_utc(last.timestamp),
+    )

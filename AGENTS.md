@@ -122,7 +122,7 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   an installed one, install it into `backend/`'s environment and run `pytest tests/telemetry_store/conformance/`;
   a path parameter of its own needs a value seeded for the tenant sweep (`tests/test_tenant_isolation_sweep.py`).
   The suite's `__init__.py` says what it checks.
-- **Telemetry** (spans, logs, metric points, SLI series) goes only through the `TelemetryStore` interface, never
+- **Telemetry** (spans, logs, metric points, SLI series, k8s metric points and events) goes only through the `TelemetryStore` interface, never
   into tables. A new store method gets a test in `tests/telemetry_store/test_contract.py`, run on all three stores.
   Only SERVER, CONSUMER and unknown-kind spans decide that a key has entry spans. A service page's numbers
   (headline, charts, drill-downs) count by that rule, as its SLOs do; only a read that wants every span of

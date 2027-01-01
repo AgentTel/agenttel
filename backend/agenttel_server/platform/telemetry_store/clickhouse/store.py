@@ -40,6 +40,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agenttel_server.models.telemetry_store import (
+    K8sMetricPoint,
+    K8sMetricQuery,
+    K8sMetricValue,
+    K8sMetricValues,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -75,6 +79,7 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
+    check_k8s_metric_query,
     check_keys,
     check_limit,
     lookup_window,
@@ -96,6 +101,7 @@ from agenttel_server.platform.telemetry_store.edges import (
     assemble_edges,
     edge_window,
 )
+from agenttel_server.platform.telemetry_store.k8s import attributes_text
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     DAY,
@@ -583,6 +589,20 @@ class ClickHouseTelemetryStore(TelemetryStore):
         token = f"{tenant_id}/metric_points/{dedup_token}" if dedup_token else None
         await self._insert("metric_points", rows, queries.METRIC_POINT_COLUMNS, token)
 
+    async def write_k8s_metric_points(
+        self, tenant_id: str, points: Sequence[K8sMetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        rows = [
+            [
+                tenant_id, to_utc(p.timestamp), p.cluster, p.namespace, p.object_kind, p.object_name, p.pod, p.node,
+                p.workload_kind, p.workload_name, p.metric_name, attributes_text(p.attributes),
+                {str(k): str(v) for k, v in p.resource_attributes.items()}, float(p.value),
+            ]
+            for p in points
+        ]
+        token = f"{tenant_id}/k8s_metric_points/{dedup_token}" if dedup_token else None
+        await self._insert("k8s_metric_points", rows, queries.K8S_METRIC_POINT_COLUMNS, token)
+
     # -- SLIs ----------------------------------------------------------------------------
 
     async def sli_series(
@@ -992,6 +1012,34 @@ class ClickHouseTelemetryStore(TelemetryStore):
             MetricBucket(start=to_utc(b), count=int(count), sum=float(total), min=float(low), max=float(high))
             for b, count, total, low, high in rows
         ]
+
+    async def k8s_metric_values(
+        self, tenant_id: str, query: K8sMetricQuery, *, now: datetime | None = None,
+    ) -> K8sMetricValues:
+        check_k8s_metric_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = _held(start, self._horizon(self._retention.raw_days, now), end)
+        if start >= end:
+            return K8sMetricValues(values=[], capped=False)
+        rows = await self._query(queries.K8S_METRIC_VALUES, {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end), "namespace": query.namespace,
+            "object_kind": query.object_kind, "workload_kind": query.workload_kind,
+            "workload_name": query.workload_name, "metrics": list(query.metric_names or ()),
+            "limit": query.limit + 1,
+        })
+        values = [
+            K8sMetricValue(
+                cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name, pod=pod,
+                metric_name=metric_name, attributes=json.loads(attributes) if attributes else {}, node=node,
+                workload_kind=workload_kind, workload_name=workload_name, resource_attributes=dict(resource),
+                count=int(count), first_value=float(first), last_value=float(last), min=float(low),
+                max=float(high), first_at=to_utc(first_at), last_at=to_utc(last_at),
+            )
+            for (cluster, namespace, object_kind, object_name, pod, metric_name, attributes, count, first, last,
+                 low, high, first_at, last_at, node, workload_kind, workload_name, resource) in rows[: query.limit]
+        ]
+        return K8sMetricValues(values=values, capped=len(rows) > query.limit)
 
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,

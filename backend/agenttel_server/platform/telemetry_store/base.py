@@ -57,6 +57,9 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.telemetry_store import (
+    K8sMetricPoint,
+    K8sMetricQuery,
+    K8sMetricValues,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -98,6 +101,9 @@ SPAN_COUNT_SECONDS = 3
 # lookups pass no budget and keep the store's own limit.
 DRILL_SPANS_SECONDS = 5
 MAX_LOGS = 500
+# k8s_metric_values: series a read returns, and metric names a query names.
+MAX_K8S_SERIES = 10_000
+MAX_K8S_METRIC_NAMES = 100
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
 
@@ -175,6 +181,13 @@ def lookup_window(
     return start, end
 
 
+def check_k8s_metric_query(query: K8sMetricQuery) -> None:
+    """Reject a ``k8s_metric_values`` query over its limits."""
+    check_limit(query.limit, MAX_K8S_SERIES)
+    if query.metric_names is not None and len(query.metric_names) > MAX_K8S_METRIC_NAMES:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_METRIC_NAMES} metrics")
+
+
 class TelemetryStore(ABC):
     """Writes and reads telemetry for one tenant at a time."""
 
@@ -209,6 +222,12 @@ class TelemetryStore(ABC):
         self, tenant_id: str, points: Sequence[MetricPoint], *, dedup_token: str | None = None,
     ) -> None:
         """Store metric data points; a batch resent with the same ``dedup_token`` is stored once."""
+
+    @abstractmethod
+    async def write_k8s_metric_points(
+        self, tenant_id: str, points: Sequence[K8sMetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        """Store k8s metric points (k8s.py); a batch resent with the same ``dedup_token`` is stored once."""
 
     # -- reads ---------------------------------------------------------------------
 
@@ -416,6 +435,21 @@ class TelemetryStore(ABC):
         now: datetime | None = None,
     ) -> list[MetricBucket]:
         """Metric points bucketed by step, only buckets that have points, oldest first."""
+
+    @abstractmethod
+    async def k8s_metric_values(
+        self, tenant_id: str, query: K8sMetricQuery, *, now: datetime | None = None,
+    ) -> K8sMetricValues:
+        """Per k8s series with points in [start, end) (``lookup_window`` as of ``now``: the last hour by
+        default, 7 days at most), its count, first, last, min and max values and times, and the node,
+        workload and resource of its last point. First is the lowest value among the oldest points, last
+        the highest among the newest, so every store picks the same one. Ordered by cluster, namespace,
+        object_kind, object_name, pod, metric_name, then the attributes as stored text (k8s.attributes_text),
+        each in byte order. Of two newest points with one value and a different node, workload or resource,
+        which one's are returned is unspecified. At most ``limit`` series; ``capped`` when more matched.
+        Never from before the raw retention horizon. Sums are as sent (cumulative, from the k8s receivers): a caller takes
+        last - first for a change. Raises TelemetryRequestError over MAX_K8S_SERIES series or
+        MAX_K8S_METRIC_NAMES names."""
 
     @abstractmethod
     async def operation_activity(

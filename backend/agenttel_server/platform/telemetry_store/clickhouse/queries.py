@@ -25,6 +25,10 @@ LOG_COLUMNS = (
     "resource_attributes",
 )
 METRIC_POINT_COLUMNS = ("tenant_id", "service_name", "operation_name", "metric_name", "timestamp", "value")
+K8S_METRIC_POINT_COLUMNS = (
+    "tenant_id", "timestamp", "cluster", "namespace", "object_kind", "object_name", "pod", "node",
+    "workload_kind", "workload_name", "metric_name", "attributes", "resource_attributes", "value",
+)
 
 _SPAN_SELECT = ", ".join(SPAN_COLUMNS[1:])
 _LOG_SELECT = ", ".join(LOG_COLUMNS[1:])
@@ -328,6 +332,27 @@ METRIC_SERIES = {
         GROUP BY b ORDER BY b""",
 }
 
+# Each k8s series in a range (k8s_metric_values): first is the lowest value among its oldest points, last the
+# highest among its newest, and the node, workload and resource are the last point's. Ordered by the series'
+# columns, each in byte order; the store asks one series more than its limit, to say the read was capped.
+K8S_METRIC_VALUES = """
+    SELECT cluster, namespace, object_kind, object_name, pod, metric_name, attributes,
+           count(), argMin(value, (timestamp, value)), argMax(value, (timestamp, value)), min(value), max(value),
+           min(timestamp), max(timestamp),
+           argMax(node, (timestamp, value)), argMax(workload_kind, (timestamp, value)),
+           argMax(workload_name, (timestamp, value)), argMax(resource_attributes, (timestamp, value))
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND ({namespace:Nullable(String)} IS NULL OR namespace = {namespace:Nullable(String)})
+      AND ({object_kind:Nullable(String)} IS NULL OR object_kind = {object_kind:Nullable(String)})
+      AND ({workload_kind:Nullable(String)} IS NULL
+           OR (workload_kind = {workload_kind:Nullable(String)} AND workload_name = {workload_name:Nullable(String)}))
+      AND (empty({metrics:Array(String)}) OR has({metrics:Array(String)}, metric_name))
+    GROUP BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes
+    ORDER BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes
+    LIMIT {limit:UInt32}"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -351,6 +376,7 @@ LATEST_METRIC_VALUES = """
 # delete_tenant: a lightweight delete per table (admin only).
 TENANT_TABLES = (
     "spans", "logs", "metric_points", "sli_minute", "sli_hour", "sli_entry_ops", "op_latest", "metric_points_hour",
+    "k8s_metric_points",
 )
 DELETE_TENANT = {
     table: f"DELETE FROM {table} WHERE tenant_id = {{tenant_id:String}}" for table in TENANT_TABLES
@@ -412,6 +438,7 @@ def all_templates() -> dict[str, str]:
         "OPERATION_TOTALS": OPERATION_TOTALS,
         "OPERATION_LATEST": OPERATION_LATEST,
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
+        "K8S_METRIC_VALUES": K8S_METRIC_VALUES,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

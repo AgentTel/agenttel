@@ -1,0 +1,129 @@
+"""The k8s telemetry tables on Postgres: the Alembic revisions both ways, the storage bootstrap, and the
+metadata Alembic reads (platform/storage/schema.py), all the same table.
+
+Each test runs in a schema of its own on a raw connection, in a transaction that is rolled back: nothing
+shared is touched. The revisions are rendered to SQL offline (Alembic's as_sql mode) and run there. They're
+found by the tail of their file name, so a renumbered file needs no change here.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
+
+from agenttel_server.platform.storage import schema
+from agenttel_server.platform.storage.postgres import _PG_SCHEMA
+
+VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+# table: the tail of its revision's file name
+TABLES = {"k8s_metric_points": "*_k8s_metric_points.py"}
+
+
+def _revision(pattern: str) -> Path:
+    (path,) = VERSIONS.glob(pattern)
+    return path
+
+
+def _sql(path: Path, step: str) -> list[str]:
+    """The statements a migration's upgrade or downgrade runs, rendered for PostgreSQL."""
+    spec = importlib.util.spec_from_file_location(f"revision_{uuid.uuid4().hex}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    out = io.StringIO()
+    context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": out})
+    with Operations.context(context):
+        getattr(module, step)()
+    return [s.strip() for s in out.getvalue().split(";\n") if s.strip()]
+
+
+@contextlib.asynccontextmanager
+async def _scratch_schema(pg) -> AsyncIterator:
+    async with pg._pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            name = f"scratch_{uuid.uuid4().hex[:10]}"
+            await conn.execute(f'CREATE SCHEMA "{name}"')
+            await conn.execute(f'SET LOCAL search_path TO "{name}"')
+            yield conn, name
+        finally:
+            await transaction.rollback()
+
+
+async def _table(conn, schema_name: str, table: str) -> tuple[dict[str, tuple], dict[str, str]]:
+    """(columns: name -> (type, nullable, default), indexes: name -> definition) of one table."""
+    columns = await conn.fetch(
+        """SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+           WHERE table_schema = $1 AND table_name = $2""",
+        schema_name, table,
+    )
+    indexes = await conn.fetch(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2", schema_name, table,
+    )
+    return (
+        {r["column_name"]: (r["data_type"], r["is_nullable"], r["column_default"]) for r in columns},
+        {r["indexname"]: r["indexdef"].replace(f'"{schema_name}".', "").replace(f"{schema_name}.", "")
+         for r in indexes},
+    )
+
+
+@pytest.mark.parametrize("table", sorted(TABLES))
+async def test_the_revision_makes_the_table_the_bootstrap_does_and_takes_it_away(_pg_storage, table):
+    revision = _revision(TABLES[table])
+    async with _scratch_schema(_pg_storage) as (conn, name):
+        await conn.execute(_PG_SCHEMA)
+        bootstrap = await _table(conn, name, table)
+        assert bootstrap[0] and len(bootstrap[1]) >= 2  # the key, and the time index at least
+
+        for statement in _sql(revision, "downgrade"):
+            await conn.execute(statement)
+        assert await _table(conn, name, table) == ({}, {})
+        for statement in _sql(revision, "upgrade"):
+            await conn.execute(statement)
+        assert await _table(conn, name, table) == bootstrap
+        for statement in _sql(revision, "upgrade"):  # IF NOT EXISTS: reruns on a database that has it
+            await conn.execute(statement)
+        assert await _table(conn, name, table) == bootstrap
+
+
+@pytest.mark.parametrize("table", sorted(TABLES))
+async def test_the_metadata_alembic_reads_has_the_table_as_the_bootstrap_makes_it(_pg_storage, table):
+    async with _scratch_schema(_pg_storage) as (conn, name):
+        await conn.execute(_PG_SCHEMA)
+        columns, indexes = await _table(conn, name, table)
+
+    metadata = schema.target_metadata.tables[table]
+    types = {"Text": "text", "Float": "double precision", "Integer": "integer"}
+    described = {
+        column.name: (
+            types[type(column.type).__name__],
+            "YES" if column.nullable else "NO",
+            None if column.server_default is None else f"'{column.server_default.arg}'::text",
+        )
+        for column in metadata.columns
+    }
+    assert described == columns
+    assert {index.name for index in metadata.indexes} | {f"{table}_pkey"} == set(indexes)
+    for index in metadata.indexes:
+        listed = ", ".join(column.name for column in index.columns)
+        assert indexes[index.name].endswith(f"USING btree ({listed})"), index.name
+    assert [column.name for column in metadata.primary_key.columns] == ["id"]
+
+
+def test_the_revisions_chain_on_and_leave_one_head():
+    """Each revision follows another, so `alembic upgrade head` has one head to go to."""
+    scripts = ScriptDirectory(str(VERSIONS.parent))
+    for pattern in TABLES.values():
+        text = _revision(pattern).read_text()
+        [revision] = [s for s in scripts.walk_revisions() if f'revision: str = "{s.revision}"' in text]
+        assert revision.down_revision is not None
+    assert len(scripts.get_heads()) == 1

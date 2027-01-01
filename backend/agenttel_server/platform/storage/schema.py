@@ -291,6 +291,37 @@ metrics_rollups = Table(
 )
 
 # ------------------------------------------------------------------
+# k8s_metric_points (the telemetry store's; Alembic 030)
+# ------------------------------------------------------------------
+k8s_metric_points = Table(
+    "k8s_metric_points",
+    target_metadata,
+    Column("id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("cluster", Text, nullable=False, server_default=""),
+    Column("namespace", Text, nullable=False, server_default=""),
+    Column("object_kind", Text, nullable=False),
+    Column("object_name", Text, nullable=False),
+    Column("pod", Text, nullable=False, server_default=""),
+    Column("node", Text, nullable=False, server_default=""),
+    Column("workload_kind", Text, nullable=False, server_default=""),
+    Column("workload_name", Text, nullable=False, server_default=""),
+    Column("metric_name", Text, nullable=False),
+    Column("attributes", Text, nullable=False, server_default="{}"),
+    Column("resource_attributes", Text, nullable=False, server_default="{}"),
+    Column("value", Float, nullable=False),
+    Column("recorded_at", Text, nullable=False),
+)
+
+Index("idx_k8s_metric_points_time", k8s_metric_points.c.tenant_id, k8s_metric_points.c.recorded_at)
+Index(
+    "idx_k8s_metric_points_namespace",
+    k8s_metric_points.c.tenant_id,
+    k8s_metric_points.c.namespace,
+    k8s_metric_points.c.recorded_at,
+)
+
+# ------------------------------------------------------------------
 # tasks
 # ------------------------------------------------------------------
 tasks = Table(

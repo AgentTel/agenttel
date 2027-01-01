@@ -72,6 +72,76 @@ class MetricPoint(BaseModel):
     value: float
 
 
+class K8sMetricPoint(BaseModel):
+    """One data point whose resource names a k8s object and no service (telemetry_store/k8s.py), as the OTel
+    Collector's k8s_cluster and kubeletstats receivers send them. A series is (cluster, namespace, object_kind,
+    object_name, pod, metric_name, attributes); the node, workload and resource go with each point."""
+
+    cluster: str = ""
+    namespace: str = ""
+    object_kind: str  # k8s.K8S_OBJECT_KEYS' words: container, volume, pod, deployment, node, ...
+    object_name: str
+    pod: str = ""  # the pod of a container, volume or pod; "" otherwise
+    node: str = ""
+    workload_kind: str = ""  # k8s.K8S_WORKLOAD_KEYS' words, "" when the resource names none
+    workload_name: str = ""
+    metric_name: str  # as sent
+    attributes: dict[str, AttributeValue] = Field(default_factory=dict)  # the point's own: part of its series
+    resource_attributes: dict[str, str] = Field(default_factory=dict)  # the whole resource, as text
+    timestamp: datetime
+    value: float
+
+
+class K8sMetricQuery(BaseModel):
+    """Which k8s series ``k8s_metric_values`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    namespace: str | None = None
+    object_kind: str | None = None
+    workload_kind: str | None = None  # with workload_name, and only with it
+    workload_name: str | None = None
+    metric_names: list[str] | None = None  # None or empty: every metric; at most MAX_K8S_METRIC_NAMES
+    limit: int = 1000  # series, 1 to MAX_K8S_SERIES
+
+    @model_validator(mode="after")
+    def _a_workload_has_a_kind_and_a_name(self) -> K8sMetricQuery:
+        if (self.workload_kind is None) != (self.workload_name is None):
+            raise ValueError("workload_kind and workload_name go together")
+        return self
+
+
+class K8sMetricValue(BaseModel):
+    """One k8s series' points in a range: who it is, then what its points did. The node, workload and
+    resource are its last point's (a container's id changes when it restarts; its series doesn't)."""
+
+    cluster: str
+    namespace: str
+    object_kind: str
+    object_name: str
+    pod: str
+    metric_name: str
+    attributes: dict[str, AttributeValue]
+    node: str
+    workload_kind: str
+    workload_name: str
+    resource_attributes: dict[str, str]
+    count: int
+    first_value: float  # the lowest of the oldest points
+    last_value: float  # the highest of the newest points
+    min: float
+    max: float
+    first_at: datetime
+    last_at: datetime
+
+
+class K8sMetricValues(BaseModel):
+    """What ``k8s_metric_values`` found: at most the query's limit of series."""
+
+    values: list[K8sMetricValue]
+    capped: bool  # more series matched than the limit: narrow the query
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 

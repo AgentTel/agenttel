@@ -34,6 +34,9 @@ from agenttel_server.models.service import (
 )
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import (
+    K8sMetricPoint,
+    K8sMetricQuery,
+    K8sMetricValues,
     LogQuery,
     LogRecord,
     MetricPoint,
@@ -89,9 +92,12 @@ from agenttel_server.platform.telemetry_store.base import (
     DRILL_SPANS_SECONDS,
     MAX_BREAKDOWN_BUCKETS,
     MAX_BREAKDOWN_OPERATIONS,
+    MAX_K8S_METRIC_NAMES,
+    MAX_K8S_SERIES,
     MAX_KEYS_PER_CALL,
     MAX_SPAN_COUNT,
     TelemetryQueryLimitError,
+    TelemetryRequestError,
     TelemetryStoreUnavailableError,
 )
 from agenttel_server.platform.telemetry_store.clickhouse import queries as clickhouse_queries
@@ -2269,6 +2275,213 @@ async def test_latest_metric_values_take_the_newest_point_per_metric(store):
     assert await store.latest_metric_values(_tenant(), base) == {}
 
 
+# --- k8s metric points ------------------------------------------------------------
+
+
+def _k8s_point(
+    name: str, when: datetime, value: float, *, metric: str = "k8s.container.restarts", kind: str = "container",
+    namespace: str = "shop", pod: str = "checkout-1", attributes: dict | None = None, resource: dict | None = None,
+    node: str = "node-1", workload: tuple[str, str] = ("deployment", "checkout"), cluster: str = "prod",
+) -> K8sMetricPoint:
+    return K8sMetricPoint(
+        cluster=cluster, namespace=namespace, object_kind=kind, object_name=name, pod=pod, node=node,
+        workload_kind=workload[0], workload_name=workload[1], metric_name=metric, attributes=attributes or {},
+        resource_attributes=resource or {"k8s.namespace.name": namespace}, timestamp=when, value=value,
+    )
+
+
+def _k8s_series(values: K8sMetricValues) -> list[tuple]:
+    return [(v.object_name, v.metric_name, v.attributes) for v in values.values]
+
+
+async def test_k8s_metric_values_sum_up_each_series_in_a_range(store):
+    tenant, base = _tenant(), _base()
+    restarts = [(0, 2.0), (5, 3.0), (10, 3.0), (2, 2.0)]  # minutes after base, written out of order
+    await store.write_k8s_metric_points(tenant, [
+        *[_k8s_point("app", base + timedelta(minutes=m), v, resource={"container.id": f"c{m}"}) for m, v in restarts],
+        _k8s_point("checkout-1", base + timedelta(minutes=1), 2.0, metric="k8s.pod.phase", kind="pod",
+                   node="node-2", workload=("replicaset", "checkout-7d9f"), resource={"k8s.pod.uid": "u1"}),
+    ])
+    found = await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR))
+
+    assert not found.capped
+    app, pod = found.values
+    assert (app.cluster, app.namespace, app.object_kind, app.object_name, app.pod, app.metric_name) == (
+        "prod", "shop", "container", "app", "checkout-1", "k8s.container.restarts",
+    )
+    assert app.attributes == {}
+    # A container.id that changed on a restart doesn't make a new series: the resource is the last point's.
+    assert (app.count, app.first_value, app.last_value, app.min, app.max) == (4, 2.0, 3.0, 2.0, 3.0)
+    assert (app.first_at, app.last_at) == (base, base + timedelta(minutes=10))
+    assert (app.node, app.workload_kind, app.workload_name, app.resource_attributes) == (
+        "node-1", "deployment", "checkout", {"container.id": "c10"},
+    )
+    assert (pod.object_kind, pod.metric_name, pod.count, pod.first_value, pod.last_value) == (
+        "pod", "k8s.pod.phase", 1, 2.0, 2.0,
+    )
+    assert (pod.node, pod.workload_kind, pod.workload_name, pod.resource_attributes) == (
+        "node-2", "replicaset", "checkout-7d9f", {"k8s.pod.uid": "u1"},
+    )
+    assert pod.first_at == pod.last_at == base + timedelta(minutes=1)
+
+
+async def test_a_points_own_attributes_split_its_series(store):
+    tenant, base = _tenant(), _base()
+    io = "k8s.pod.network.io"
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("checkout-1", base, 10.0, metric=io, kind="pod", attributes={"interface": "eth0", "direction": "receive"}),
+        _k8s_point("checkout-1", base + MINUTE, 20.0, metric=io, kind="pod",
+                   attributes={"direction": "receive", "interface": "eth0"}),
+        _k8s_point("checkout-1", base, 5.0, metric=io, kind="pod", attributes={"interface": "eth0", "direction": "transmit"}),
+        _k8s_point("checkout-1", base, 1.0, metric=io, kind="pod", attributes={"interface": "eth0", "flags": 2.0}),
+    ])
+    found = await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR))
+    # Ordered by the attributes' stored text: compact JSON with sorted keys.
+    assert [(v.attributes, v.count, v.last_value) for v in found.values] == [
+        ({"direction": "receive", "interface": "eth0"}, 2, 20.0),
+        ({"direction": "transmit", "interface": "eth0"}, 1, 5.0),
+        ({"flags": 2, "interface": "eth0"}, 1, 1.0),
+    ]
+
+
+async def test_k8s_metric_values_read_start_to_end_and_the_last_hour_by_default(store):
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    start, end = floor_to(now, MINUTE) - 2 * HOUR, floor_to(now, MINUTE) - HOUR
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("before", start - timedelta(microseconds=1), 1.0),
+        _k8s_point("at-start", start, 1.0),
+        _k8s_point("before-end", end - timedelta(microseconds=1), 1.0),
+        _k8s_point("at-end", end, 1.0),
+        _k8s_point("recent", now - timedelta(minutes=30), 1.0),
+    ])
+    window = await store.k8s_metric_values(tenant, K8sMetricQuery(start=start, end=end), now=now)
+    assert [v.object_name for v in window.values] == ["at-start", "before-end"]
+    recent = await store.k8s_metric_values(tenant, K8sMetricQuery(), now=now)
+    assert [v.object_name for v in recent.values] == ["recent"]
+    with pytest.raises(TelemetryRequestError):
+        await store.k8s_metric_values(tenant, K8sMetricQuery(start=now - timedelta(days=8), end=now), now=now)
+    with pytest.raises(TelemetryRequestError):
+        await store.k8s_metric_values(tenant, K8sMetricQuery(start=end, end=start), now=now)
+
+
+async def test_k8s_metric_values_filter_on_namespace_kind_workload_and_metric(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("app", base, 1.0),
+        _k8s_point("app", base, 1.0, metric="k8s.container.ready"),
+        _k8s_point("checkout-1", base, 2.0, metric="k8s.pod.phase", kind="pod"),
+        _k8s_point("db", base, 1.0, namespace="data", workload=("statefulset", "db")),
+        _k8s_point("worker", base, 1.0, workload=("deployment", "worker")),
+        _k8s_point("node-1", base, 1.0, metric="k8s.node.condition", kind="node", namespace="", pod="", workload=("", "")),
+    ])
+
+    async def names(**filters) -> list[tuple[str, str]]:
+        found = await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR, **filters))
+        return [(v.object_name, v.metric_name) for v in found.values]
+
+    assert len(await names()) == 6
+    assert await names(namespace="data") == [("db", "k8s.container.restarts")]
+    assert await names(namespace="") == [("node-1", "k8s.node.condition")]
+    assert await names(object_kind="pod") == [("checkout-1", "k8s.pod.phase")]
+    assert await names(workload_kind="deployment", workload_name="worker") == [("worker", "k8s.container.restarts")]
+    assert await names(workload_kind="deployment", workload_name="checkout", object_kind="container") == [
+        ("app", "k8s.container.ready"), ("app", "k8s.container.restarts"),
+    ]
+    assert await names(metric_names=["k8s.pod.phase", "k8s.container.ready"]) == [
+        ("app", "k8s.container.ready"), ("checkout-1", "k8s.pod.phase"),
+    ]
+    assert len(await names(metric_names=[])) == 6  # an empty list names no filter
+    assert await names(namespace="shop", object_kind="node") == []
+    with pytest.raises(ValueError):
+        K8sMetricQuery(workload_kind="deployment")
+
+
+async def test_points_at_one_time_give_the_lowest_first_and_the_highest_last(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("app", base, 5.0, node="n-a"),
+        _k8s_point("app", base, 1.0, node="n-b"),
+        _k8s_point("app", base + MINUTE, 4.0, node="n-c"),
+        _k8s_point("app", base + MINUTE, 9.0, node="n-d"),
+        _k8s_point("app", base + MINUTE, 7.0, node="n-e"),
+    ])
+    [app] = (await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR))).values
+    assert (app.first_value, app.last_value, app.min, app.max, app.count) == (1.0, 9.0, 1.0, 9.0, 5)
+    assert app.node == "n-d"  # the last point's
+
+
+async def test_k8s_series_come_in_byte_order_up_to_the_limit(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("b", base, 1.0),
+        _k8s_point("a", base, 1.0, metric="m2"),
+        _k8s_point("a", base, 1.0, metric="m1"),
+        _k8s_point("B", base, 1.0),  # upper case before lower in byte order, whatever a locale says
+        _k8s_point("a", base, 1.0, namespace="data"),
+        _k8s_point("z", base, 1.0, cluster="dev"),
+    ])
+    query = {"start": base, "end": base + HOUR}
+    whole = await store.k8s_metric_values(tenant, K8sMetricQuery(**query))
+    assert [(v.cluster, v.namespace, v.object_name, v.metric_name) for v in whole.values] == [
+        ("dev", "shop", "z", "k8s.container.restarts"),
+        ("prod", "data", "a", "k8s.container.restarts"),
+        ("prod", "shop", "B", "k8s.container.restarts"),
+        ("prod", "shop", "a", "m1"),
+        ("prod", "shop", "a", "m2"),
+        ("prod", "shop", "b", "k8s.container.restarts"),
+    ]
+    assert not whole.capped
+    two = await store.k8s_metric_values(tenant, K8sMetricQuery(**query, limit=2))
+    assert two.capped and two.values == whole.values[:2]
+    six = await store.k8s_metric_values(tenant, K8sMetricQuery(**query, limit=6))
+    assert not six.capped and six.values == whole.values
+
+
+async def test_a_k8s_batch_resent_with_its_token_is_stored_once(store):
+    tenant, base = _tenant(), _base()
+    points = [_k8s_point("app", base + timedelta(seconds=i), float(i)) for i in range(3)]
+    await store.write_k8s_metric_points(tenant, points, dedup_token="k8s-1")
+    await store.write_k8s_metric_points(tenant, points, dedup_token="k8s-1")
+    await store.write_k8s_metric_points(tenant, points[:1], dedup_token="k8s-2")  # another batch: stored
+    [app] = (await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR))).values
+    assert app.count == 4
+
+
+async def test_k8s_metric_points_stay_with_their_tenant(store):
+    tenant, other, base = _tenant(), _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [_k8s_point("app", base, 1.0)])
+    query = K8sMetricQuery(start=base, end=base + HOUR)
+    assert len((await store.k8s_metric_values(tenant, query)).values) == 1
+    assert (await store.k8s_metric_values(other, query)).values == []
+
+
+async def test_raw_retention_removes_k8s_metric_points(store):
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, fresh = now - timedelta(days=8), now - HOUR
+    await store.write_k8s_metric_points(tenant, [_k8s_point("old", old, 1.0), _k8s_point("fresh", fresh, 1.0)])
+    await store.apply_retention(RetentionSettings(raw_days=7))
+
+    week = await store.k8s_metric_values(tenant, K8sMetricQuery(start=now - timedelta(days=7), end=now), now=now)
+    assert [v.object_name for v in week.values] == ["fresh"]
+    around_old = K8sMetricQuery(start=old - HOUR, end=old + HOUR)
+    assert (await store.k8s_metric_values(tenant, around_old, now=now)).values == []
+
+
+async def test_k8s_metric_queries_over_the_limits_are_refused(store):
+    tenant, base = _tenant(), _base()
+    for query in (
+        K8sMetricQuery(start=base, end=base + HOUR, limit=0),
+        K8sMetricQuery(start=base, end=base + HOUR, limit=MAX_K8S_SERIES + 1),
+        K8sMetricQuery(start=base, end=base + HOUR, metric_names=[f"m{i}" for i in range(MAX_K8S_METRIC_NAMES + 1)]),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.k8s_metric_values(tenant, query)
+    names = [f"m{i}" for i in range(MAX_K8S_METRIC_NAMES)]
+    found = await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR, metric_names=names,
+                                                                 limit=MAX_K8S_SERIES))
+    assert found.values == [] and not found.capped
+
+
 # --- ops ----------------------------------------------------------------------------
 
 
@@ -2348,9 +2561,14 @@ async def test_delete_tenant_removes_only_that_tenant(store):
     span_a, span_b = _span("svc", "op", base), _span("svc", "op", base)
     await store.write_spans(tenant_a, [span_a])
     await store.write_spans(tenant_b, [span_b])
+    for tenant in (tenant_a, tenant_b):
+        await store.write_k8s_metric_points(tenant, [_k8s_point("app", base, 1.0)])
     await store.delete_tenant(tenant_a)
     assert await store.get_trace(tenant_a, span_a.trace_id) == []
     assert len(await store.get_trace(tenant_b, span_b.trace_id)) == 1
+    k8s = K8sMetricQuery(start=base, end=base + HOUR)
+    assert (await store.k8s_metric_values(tenant_a, k8s)).values == []
+    assert len((await store.k8s_metric_values(tenant_b, k8s)).values) == 1
 
 
 async def test_health_reports_ok(store):
@@ -2377,6 +2595,10 @@ async def test_an_unavailable_store_raises_instead_of_answering_empty():
             await store.write_spans("t", [_span("svc", "op", base)])
         with pytest.raises(TelemetryStoreUnavailableError):
             await store.history_start("t")
+        with pytest.raises(TelemetryStoreUnavailableError):
+            await store.write_k8s_metric_points("t", [_k8s_point("app", base, 1.0)])
+        with pytest.raises(TelemetryStoreUnavailableError):
+            await store.k8s_metric_values("t", K8sMetricQuery(start=base, end=base + HOUR))
         assert not (await store.health()).ok
 
 
