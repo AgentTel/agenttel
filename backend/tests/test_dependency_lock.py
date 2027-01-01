@@ -198,7 +198,7 @@ def _imports(path: Path) -> set[str]:
 
 
 def _providers() -> dict[str, set[str]]:
-    """Module path ("google/genai", "jose") -> the installed distributions whose files hold it."""
+    """Module path ("google/genai", "jwt") -> the installed distributions whose files hold it."""
     providers: dict[str, set[str]] = {}
     for dist in distributions():
         name = canonicalize_name(dist.metadata["Name"])

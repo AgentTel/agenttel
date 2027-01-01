@@ -4751,9 +4751,10 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
         '(b) Try again pressed by %s: its placeholder holds focus, then the chart a read brings in takes it, the ring as it was',
         async (_, by, press) => {
           const user = userEvent.setup()
-          const { ring } = await failsStraight(by)
+          const { ring, focus } = await failsStraight(by)
           retryReads()
-          const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+          // focus()'s calls from the press on
+          focus.mockClear()
           await press(user)
           const held = standIn() as HTMLElement
           expect(held).toHaveFocus()
@@ -4772,11 +4773,12 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       it.each(presses)('(b) Try again pressed by %s, the read failing again: Try again takes focus back from the placeholder, the ring as it was', async (_, by, press) => {
         const user = userEvent.setup()
-        const { ring } = await failsStraight(by)
+        const { ring, focus } = await failsStraight(by)
         retryReads()
         await press(user)
         expect(standIn()).toHaveFocus()
-        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        // focus()'s calls from the read failing again on
+        focus.mockClear()
         act(() => {
           seriesWire.failing = true
           seriesAgain()
@@ -4789,13 +4791,14 @@ describe('the drill-down and the chat, one panel on the right at a time', () => 
 
       it('(b) Try again pressed, then focus moved to the sidebar’s Services before the chart is in: nothing moves', async () => {
         const user = userEvent.setup()
-        await failsStraight('a key')
+        const { focus } = await failsStraight('a key')
         retryReads()
         await user.keyboard('{Enter}')
         expect(standIn()).toHaveFocus()
         const services = screen.getByRole('link', { name: 'Services' })
         act(() => services.focus())
-        const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+        // focus()'s calls from the chart's read on
+        focus.mockClear()
         act(() => letSeriesIn())
         await moment(250)
         expect(errorsChart()).toBeInTheDocument()

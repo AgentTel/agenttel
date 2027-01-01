@@ -427,6 +427,7 @@ async def test_the_open_alerts_read_back_the_same_after_a_restart_and_clear_as_b
         "dedup_key": f"{tenant}:{SERVICE}", "slo_id": "pay", "slo_name": "pay", "service": SERVICE,
         "operation": "POST /pay", "slo_type": "availability", "severity": "critical",
         "fired_at": raised.executed_at.isoformat(), "link": "/slos/pay",
+        "quiet_seconds": None,
     }]
 
     stopped = _stopped(fresh, "pay", "critical")
