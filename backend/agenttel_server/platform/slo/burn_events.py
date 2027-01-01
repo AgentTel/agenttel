@@ -88,6 +88,10 @@ def outage_key(tenant_id: str, service: str) -> str:
     return f"{tenant_id}:{service}"
 
 
+# What kind of alert a burn's page is, for a channel that groups alerts by class.
+BURN_EVENT_CLASS = "slo_burn_rate"
+
+
 def slo_link(slo_id: str) -> str:
     return f"/slos/{slo_id}"
 

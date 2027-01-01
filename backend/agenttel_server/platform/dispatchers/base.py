@@ -7,9 +7,11 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
+from functools import partial
+from typing import ClassVar, Literal
 
 from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.platform.alert_events import AlertEvent
 from agenttel_server.platform.destinations import DestinationRefusedError
 
 logger = logging.getLogger(__name__)
@@ -17,7 +19,7 @@ logger = logging.getLogger(__name__)
 DeliveryProblem = Literal[
     "no_target", "no_mail_server", "bad_address", "too_many_addresses", "bad_sender", "bad_message", "not_allowed", "another_domain", "refused_name",
     "unresolved_name", "lookup_timeout", "bad_config", "bad_header_value", "bad_secret", "http", "timeout", "unreachable", "reply_too_long",
-    "error",
+    "events_only", "error",
 ]
 
 # These stay as they are on the next try: nothing was sent, and trying again sends nothing.
@@ -26,7 +28,7 @@ DeliveryProblem = Literal[
 # checks it again and connects to nothing refused.
 _NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({
     "no_target", "no_mail_server", "bad_address", "too_many_addresses", "bad_sender", "bad_message", "bad_config", "bad_header_value", "bad_secret",
-    "not_allowed", "another_domain",
+    "not_allowed", "another_domain", "events_only",
 })
 
 
@@ -54,7 +56,15 @@ def one_line(subject: str) -> str:
 
 
 class BaseDispatcher(ABC):
-    """Base class for notification dispatchers."""
+    """Base class for notification dispatchers.
+
+    A message dispatcher sends a notice (``deliver``). One whose channels keep an alert open until told it ended
+    (``takes_events``) sends alert events instead (``deliver_event``): a trigger, then a resolve with the same
+    dedup key, and no message at all.
+    """
+
+    # Whether this dispatcher's channels take alert events (platform/alert_events.py) and nothing else.
+    takes_events: ClassVar[bool] = False
 
     async def refusal(self, channel: NotificationChannel) -> DeliveryOutcome | None:
         """What would stop a delivery before anything is sent, or None. Sends nothing, and may ask DNS."""
@@ -80,6 +90,11 @@ class BaseDispatcher(ABC):
         """One attempt, saying what happened. HTTP dispatchers report the status they got."""
         if await self.dispatch(channel, recipient, subject, body):
             return DeliveryOutcome(delivered=True)
+        return DeliveryOutcome(delivered=False, problem="error")
+
+    async def deliver_event(self, channel: NotificationChannel, event: AlertEvent) -> DeliveryOutcome:
+        """One attempt at an alert event. A message dispatcher can't take one: nothing is sent."""
+        logger.warning("Channel %s can't take alert events", channel.id)
         return DeliveryOutcome(delivered=False, problem="error")
 
     async def dispatch_with_retry(
@@ -109,10 +124,25 @@ class BaseDispatcher(ABC):
         send to, no mail server, a message that can't be built): another try would
         end the same way. ``still_wanted`` is asked before each try after the first: once it says no, there is none.
         """
+        return await self._with_retry(channel, partial(self.deliver, channel, recipient, subject, body), max_retries, still_wanted)
+
+    async def deliver_event_with_retry(
+        self, channel: NotificationChannel, event: AlertEvent, max_retries: int = 3,
+    ) -> DeliveryOutcome:
+        """``deliver_event``, tried again as ``deliver_with_retry`` tries a message."""
+        return await self._with_retry(channel, partial(self.deliver_event, channel, event), max_retries)
+
+    async def _with_retry(
+        self,
+        channel: NotificationChannel,
+        attempt_once: Callable[[], Awaitable[DeliveryOutcome]],
+        max_retries: int,
+        still_wanted: Callable[[], Awaitable[bool]] | None = None,
+    ) -> DeliveryOutcome:
         outcome = DeliveryOutcome(delivered=False, problem="error")
         for attempt in range(1, max_retries + 1):
             try:
-                outcome = await self.deliver(channel, recipient, subject, body)
+                outcome = await attempt_once()
                 if outcome.delivered:
                     return outcome
                 if outcome.problem in _NOT_RETRIED:

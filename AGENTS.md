@@ -77,7 +77,10 @@ stack; `examples/traffic-generator/` sends the demo traffic.
 - **Alerts:** an agent tells a person through `send_alert` (`platform/notifications.py`) with an `OwedAlert`: the
   bell first, then, for critical and high, every channel the tenant has on, each with its own record that outlives
   a restart. It never picks channel types or calls `send()` itself, and its tests send through the real
-  `send_alert` with a channel on, as `tests/test_alerts_reach_every_channel.py` does.
+  `send_alert` with a channel on, as `tests/test_alerts_reach_every_channel.py` does. A channel whose dispatcher
+  sets `takes_events` keeps an alert open until it's told it ended: it gets only a burn alert's alert events
+  (`platform/alert_events.py`), which the SLO agent alone builds, and never a notice or a request for approval
+  (`tests/test_alert_events.py`; the conformance suite checks every plugin).
 - **One outage, one alert:** the SLO agent alerts once per service per run, naming every SLO burning there
   (`burn_alert_notice` in `agents/slo/handlers.py`). An agent that reacts to a burn the SLO agent has alerted on
   links to that alert and sends no second one.
