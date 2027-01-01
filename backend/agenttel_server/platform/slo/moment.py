@@ -1,6 +1,6 @@
-"""An SLO's error budget as it stood at a moment.
+"""An SLO's error budget as it stood at a moment, and the peak hour's burn over a span.
 
-It is measured by the rules the budget uses now: what's bad from ``definition.sli_counts``, correction
+Both are measured by the rules the budget uses now: what's bad from ``definition.sli_counts``, correction
 windows removed, every count through the ``reads`` functions and the caller's ``now`` given to each.
 
     budget_at(tenant, slo, at, now)
@@ -11,12 +11,18 @@ windows removed, every count through the ``reads`` functions and the caller's ``
            keeps them, and a figure to the end of that hour would count what came after `at`)
         each part less what its correction windows cover (those added by ``corrections_as_of``, if given)
         ──▶ measure.window_budget on a reading of the window: GET /budget's one rule for No data
+
+    peak_burn(tenant, slo, start, end, now)
+        reads.slo_series over [start − 1 h, end) at the finest of PEAK_STEPS giving ≤ PEAK_MAX_ENDS hour ends
+        ──▶ a rolling hour ending at each step boundary in (start, end], by prefix sums (RunningCounts),
+            corrections removed; an hour with fewer than MIN_LONG_BAD bad requests is never the peak
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
 from agenttel_server.platform.context import get_tenant_id
@@ -27,6 +33,7 @@ from agenttel_server.platform.slo.reads import (
     SloReading,
     _covered_from,
     correction_parts,
+    counted_start,
     first_requests,
     own_start,
     sli_window,
@@ -35,7 +42,13 @@ from agenttel_server.platform.slo.reads import (
     slo_window,
     without_corrections,
 )
-from agenttel_server.platform.slo.windows import Counts, allowed_bad, without
+from agenttel_server.platform.slo.windows import (
+    MIN_LONG_BAD,
+    Counts,
+    allowed_bad,
+    burn_rate,
+    without,
+)
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.series import (
     HOUR,
@@ -46,6 +59,10 @@ from agenttel_server.platform.telemetry_store.series import (
     present,
     to_utc,
 )
+
+# The steps a peak's rolling hours end on, finest first, and the most hour ends a span is read with.
+PEAK_STEPS = (MINUTE, 5 * MINUTE, 15 * MINUTE, HOUR)
+PEAK_MAX_ENDS = 2000
 
 
 @dataclass(frozen=True)
@@ -155,3 +172,77 @@ async def budget_at(
         corrections_removed=reading.corrections_removed,
     )
 
+
+@dataclass(frozen=True)
+class PeakBurn:
+    """The highest burn rate over one hour ending in (start, end]."""
+
+    burn_rate: float  # rounded to 4 places, as burn_series gives it
+    at: datetime  # that hour's end, the earliest on a tie
+    total: float
+    bad: float
+
+
+def _peak_step(start: datetime, end: datetime) -> timedelta:
+    """The finest of PEAK_STEPS with at most PEAK_MAX_ENDS hour ends in the span; an hour when none has."""
+    return next((step for step in PEAK_STEPS if math.ceil((end - start) / step) <= PEAK_MAX_ENDS), HOUR)
+
+
+def _hour_ends(start: datetime, end: datetime, step: timedelta) -> list[datetime]:
+    """Every step boundary after ``start`` and before ``end``, then ``end`` when it's on one or the step is a
+    minute: a coarser bucket holding ``end`` runs past it."""
+    ends = []
+    boundary = floor_to(start, step) + step
+    while boundary < end:
+        ends.append(boundary)
+        boundary += step
+    if step == MINUTE or floor_to(end, step) == end:
+        ends.append(end)
+    return ends
+
+
+async def peak_burn(
+    tenant_id: str, slo: SloDefinition, start: datetime, end: datetime, *,
+    now: datetime | None = None, corrections_as_of: datetime | None = None,
+) -> PeakBurn | None:
+    """The highest burn rate over any rolling hour ending in (start, end], with its counts: one hour ending
+    at each step boundary, the step the finest of PEAK_STEPS giving at most PEAK_MAX_ENDS of them (the store
+    may round it up, and its own is used). Corrections are removed as ``budget_at`` removes them.
+
+    An hour with fewer than MIN_LONG_BAD bad requests is never the peak: it couldn't fire a burn row
+    (``windows.enough_bad``). A span whose read starts over 7 days before ``now`` comes back in whole hours,
+    so its hours are clock hours.
+
+    None when no hour qualifies, or the span holds no requests. Raises ``ValueError`` before any read when
+    ``end`` isn't after ``start``, ``end`` is after ``now``, or ``tenant_id`` isn't the request's.
+    """
+    now, start, end = present(now), to_utc(start), to_utc(end)
+    if corrections_as_of is not None:
+        corrections_as_of = to_utc(corrections_as_of)
+    _own_tenant(tenant_id)
+    if end <= start:
+        raise ValueError("end is not after start")
+    if end > now:
+        raise ValueError("end is after now")
+    read_from = start - HOUR
+    found = (await slo_series(
+        tenant_id, [slo], read_from, end, _peak_step(start, end), now=now, with_p99=False,
+    )).get(slo.id)
+    if found is None or not found.buckets:
+        return None
+    corrections = await _corrections(slo, read_from, corrections_as_of)
+    parts = await correction_parts(tenant_id, slo, corrections, await counted_start(read_from, end, now), end, now=now)
+    running = RunningCounts(slo, found.buckets)
+    peak: PeakBurn | None = None
+    for hi in _hour_ends(start, end, found.step):
+        lo = hi - HOUR
+        counts = without(running.over(lo, hi), [part.over(lo, hi) for part in parts])
+        if counts.bad < MIN_LONG_BAD:
+            continue
+        rate = burn_rate(counts, slo.objective)
+        if rate is None:
+            continue
+        rate = round(rate, 4)  # as it's given: a later hour equal to it in 4 places isn't higher
+        if peak is None or rate > peak.burn_rate:
+            peak = PeakBurn(burn_rate=rate, at=hi, total=round(counts.total, 3), bad=round(counts.bad, 3))
+    return peak

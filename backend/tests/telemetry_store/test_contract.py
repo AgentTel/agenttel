@@ -67,7 +67,7 @@ from agenttel_server.platform.service_summary import services_traffic
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.definition import bad_spans, sli_counts
 from agenttel_server.platform.slo.measure import WARMUP, measure_slos
-from agenttel_server.platform.slo.moment import budget_at
+from agenttel_server.platform.slo.moment import budget_at, peak_burn
 from agenttel_server.platform.slo.reads import (
     baseline_counts,
     baseline_histories,
@@ -767,7 +767,7 @@ async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store
         assert not moved, f"with the store's clock {clock}, these reads answered (moved, at the caller's): {moved}"
 
 
-# --- an SLO's budget at a moment ---------------------------------------------------------------------
+# --- an SLO's budget at a moment, and the peak hour ---------------------------------------------------
 
 
 def _moment_slo(service: str, window_days: int = 30, *, created: datetime | None = None) -> SloDefinition:
@@ -991,6 +991,67 @@ async def test_the_error_budget_agents_hourly_history_is_the_budget_at_each_hour
         end = datetime.fromisoformat(str(point["timestamp"])) + HOUR
         at = await budget_at(get_tenant_id(), slo, min(end, now), now=now)
         assert point["budget_remaining"] == at.budget_remaining, point["timestamp"]
+
+
+async def test_the_peak_hour_leaves_out_hours_with_too_few_bad_requests(measured_on, late_store_clock):
+    """A burn of 300 from 3 bad requests couldn't fire a burn row: the peak is the hour burning at 10."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    start = floor_to(now, HOUR) - 7 * HOUR
+    minute = start + 90 * MINUTE
+    quiet_hour = floor_to(minute + 3 * HOUR, HOUR)
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", minute + 30 * timedelta(seconds=1), weight=990.0),
+        _span(service, "op", minute + 30 * timedelta(seconds=1), error=True, weight=10.0),
+        _span(service, "op", quiet_hour + 20 * MINUTE, weight=7.0),
+        _span(service, "op", quiet_hour + 20 * MINUTE, error=True, weight=3.0),
+    ])
+    slo = _moment_slo(service, 30)
+
+    peak = await peak_burn(get_tenant_id(), slo, start, start + 6 * HOUR, now=now)
+
+    assert (peak.burn_rate, peak.at, peak.total, peak.bad) == (10.0, minute + MINUTE, 1_000.0, 10.0)
+
+
+async def test_no_peak_when_no_hour_has_enough_bad_requests(measured_on, late_store_clock):
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    start = floor_to(now, HOUR) - 7 * HOUR
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", start + 30 * MINUTE, weight=200.0),
+        _span(service, "op", start + 40 * MINUTE, error=True, weight=4.0),
+        _span(service, "op", start + 3 * HOUR, error=True, weight=4.0),
+        _span(service, "op", start + 3 * HOUR, weight=200.0),
+    ])
+    slo = _moment_slo(service, 30)
+
+    assert await peak_burn(get_tenant_id(), slo, start, start + 6 * HOUR, now=now) is None
+    assert await peak_burn(get_tenant_id(), _moment_slo(f"svc-{uuid.uuid4().hex[:8]}"), start, start + 6 * HOUR, now=now) is None
+
+
+async def test_the_peak_is_a_rolling_hour_and_keeps_out_corrections(measured_on, late_store_clock):
+    """6 failures at minute 50 and 6 at minute 10 of the next hour: no clock hour holds 12, a rolling one
+    does. A correction over the second 6 moves the peak to the earliest hour holding the first 6."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    hour = floor_to(now, HOUR) - 4 * HOUR
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", hour + 30 * MINUTE, weight=500.0),
+        _span(service, "op", hour + 50 * MINUTE, error=True, weight=6.0),
+        _span(service, "op", hour + HOUR + 10 * MINUTE, error=True, weight=6.0),
+        _span(service, "op", hour + HOUR + 30 * MINUTE, weight=500.0),
+    ])
+    slo = _moment_slo(service, 30)
+    await storage.save_slo(slo)
+
+    peak = await peak_burn(get_tenant_id(), slo, hour - HOUR, hour + 3 * HOUR, now=now)
+
+    assert (peak.at, peak.total, peak.bad) == (hour + HOUR + 11 * MINUTE, 512.0, 12.0)
+    assert peak.at != floor_to(peak.at, HOUR)
+
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=hour + HOUR + 10 * MINUTE, end=hour + HOUR + 11 * MINUTE, reason="planned",
+    ))
+    corrected = await peak_burn(get_tenant_id(), slo, hour - HOUR, hour + 3 * HOUR, now=now)
+
+    assert (corrected.at, corrected.total, corrected.bad) == (hour + 51 * MINUTE, 506.0, 6.0)
 
 
 async def test_a_tenant_with_no_spans_has_no_history(store):

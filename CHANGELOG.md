@@ -19,8 +19,9 @@ All notable changes to AgentTel are listed here. The format follows
   window ending at a given time, measured as GET /budget measures it: the window's whole hours, then the minutes of
   the hour the moment falls in, so nothing after the moment counts, with correction windows removed (or only those
   added by then). A window with no requests is No data, never a full budget, and a moment inside an hour whose
-  minutes the store no longer keeps has no figure. It reads every telemetry store the same way, and an agent plugin
-  can use it; no built-in agent needs it yet.
+  minutes the store no longer keeps has no figure. `peak_burn` gives the highest burn over any hour of a span,
+  leaving out hours with fewer than 5 bad requests, as a burn alert does. Both read every telemetry store the same
+  way, and an agent plugin can use them; no built-in agent needs them yet.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
   server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
   the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant
