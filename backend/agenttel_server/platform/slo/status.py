@@ -2,7 +2,7 @@
 
     healthy ── at_risk ── breached      plus warming_up and no_data (and a service's no_slo)
 
-An SLO now:   no_data     no requests in the window
+An SLO now:   no_data     fewer than 5 requests in the window (none, or too few to measure)
               warming_up  under 24 h of history, unless a burn alert is firing
               breached    the budget is spent, by enough bad requests to act on
               at_risk     a burn alert is firing, its budget left is at or under the Error Budget

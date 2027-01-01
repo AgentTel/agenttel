@@ -43,6 +43,7 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.slo.windows import coverage_span
+from tests.alert_text import figures_of
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 DAY_AND_A_BIT = timedelta(hours=26.4)  # "1.1 of 30 days"
@@ -124,7 +125,7 @@ async def test_a_burn_alert_says_what_its_budget_covers(span, measured, heuristi
     subject, body, lines, result = await _alerted(heuristic_slo_agent, [_firing(span=span)])
 
     assert subject == "POST /pay on checkout is burning its availability budget"
-    assert body == f"Burning at 15× over the last hour, with 62.0% of its budget left{measured}. Severity: critical."
+    assert figures_of(body) == f"Burning at 15× over the last hour, with 62.0% of its budget left{measured}. Severity: critical."
     assert lines == [
         f"POST /pay availability is burning at 15× over the last hour, with 62.0% of its budget left{measured}. Severity: critical.",
     ]
@@ -159,7 +160,7 @@ async def test_a_burn_alert_from_the_store_says_the_span_its_budget_was_measured
     assert span is not None
     assert action.params["budget_span"] == span
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
-    assert record.body == f"Burning at 20× over the last hour, with 0% of its budget left (measured over {span}). Severity: critical."
+    assert figures_of(record.body) == f"Burning at 20× over the last hour, with 0% of its budget left (measured over {span}). Severity: critical."
 
 
 # --- the SLO agent's incident impact --------------------------------------------------------------------

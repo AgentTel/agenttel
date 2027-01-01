@@ -27,6 +27,7 @@ from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.gate_scope import in_the_gate
 from agenttel_server.platform.slo.definition import with_definition
+from tests.alert_text import figures_of
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 FIGURES = "urning at 15× over the last hour, with 62.0% of its budget left. Severity: critical."
@@ -52,7 +53,8 @@ def _entry(target: str | None, operation: str | None = "GET /cart", slo_type: st
     (_entry("99%", None), "checkout is burning its availability budget (99%)", "checkout availability (99%)"),
 ], ids=["99%", "95.5%", "latency", "whole service"])
 def test_the_title_and_the_line_name_the_target(entry, title, name):
-    assert burn_alert_notice([entry], "critical") == (title, f"B{FIGURES}")
+    named, body = burn_alert_notice([entry], "critical")
+    assert (named, figures_of(body)) == (title, f"B{FIGURES}")
     assert burn_alert_line([entry], "critical") == f"{name} is b{FIGURES}"
 
 
@@ -70,13 +72,14 @@ def test_the_others_burning_are_named_with_theirs():
 
     title, body = burn_alert_notice(entries[:2], "critical")
     assert title == "GET /cart on checkout is burning its availability budget (99%)"
-    assert body == f"B{FIGURES} Also burning: GET /cart latency (99% under 250 ms)."
+    assert figures_of(body) == f"B{FIGURES} Also burning: GET /cart latency (99% under 250 ms)."
 
     named = (
         f"GET /cart availability (99%) is b{FIGURES} "
         "Also burning: GET /cart latency (99% under 250 ms), checkout availability (99.9%)."
     )
-    assert burn_alert_notice(entries, "critical") == ("3 SLOs on checkout are burning their budgets", named)
+    title, body = burn_alert_notice(entries, "critical")
+    assert (title, figures_of(body)) == ("3 SLOs on checkout are burning their budgets", named)
     assert burn_alert_line(entries, "critical") == named
 
 
@@ -146,4 +149,4 @@ async def test_two_slos_on_one_operation_read_apart(heuristic_slo_agent, memory_
     assert {entry.get("statement_short") for entry in action.params["slos"]} == {"99%", "95.5%"}
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
     assert record.subject == f"{OPERATION} on {SERVICE} is burning its availability budget (99%)"
-    assert record.body.endswith(f" Also burning: {OPERATION} availability (95.5%).")
+    assert figures_of(record.body).endswith(f" Also burning: {OPERATION} availability (95.5%).")

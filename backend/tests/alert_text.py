@@ -5,8 +5,8 @@
 
 The page beside this file (tests/alert_text.md) says what each item asks and why. The caller states what the
 message is about (``target``), whether it fires or resolves (``state``), the span its budget figure covers when
-that's less than its SLO's window (``span``, as ``coverage_span`` words it) and the budget left it reports
-(``budget_left``); the helper reads only the words.
+that's less than its SLO's window (``span``, as ``coverage_span`` words it), the budget left it reports
+(``budget_left``) and the cause the agent found, if any (``cause``); the helper reads only the words.
 
     assert_alert_text(
         ("POST /pay on checkout is burning its availability budget (99.9%)", body),
@@ -37,7 +37,7 @@ class Gap(str, Enum):
     SPAN = "states the measured span"
     CLEAR_TIME = "gives the clear time with a zone"
     NEXT = "says what happens next"
-    CAUSE = "has a cause slot"
+    CAUSE = "gives its cause, or no cause line without one"
     STATE = "reads as its state"
     RUN_OUT = "never gives a spent budget a run-out time"
 
@@ -83,9 +83,9 @@ _NEXT = re.compile(
     r"|will (?:be|send|check|page|clear|lift|hold|ask|try|retry|stop|resume|freeze|recheck|re-check))\b",
     re.I,
 )
-# A place for the likely cause, even one not known yet: "Likely cause: a deploy of v1.2.3", "Cause: not known yet".
-# "because" is not one.
-_CAUSE = re.compile(r"\bcause\b", re.I)
+# The line that gives the likely cause: "Likely cause: a deploy of v1.2.3", "Cause: a deploy of v1.2.3". "because" is
+# not one.
+_CAUSE = re.compile(r"\bcause: *", re.I)
 # Words that say a budget is still burning, which a message about something resolved never says: "was burning at
 # 15×", a recap, is past.
 _STILL_BURNING = re.compile(
@@ -162,6 +162,13 @@ def _said(pattern: re.Pattern[str], text: str, names: Sequence[str]) -> bool:
     )
 
 
+def _gives_cause(text: str, cause: str | None, names: Sequence[str]) -> bool:
+    """With a cause, a cause line that gives it; without one, no cause line: an empty one tells the reader nothing."""
+    if cause is None:
+        return not _said(_CAUSE, text, names)
+    return any(text.startswith(cause, line.end()) for line in _CAUSE.finditer(text))
+
+
 def alert_text_gaps(
     message: str | tuple[str, str],
     *,
@@ -169,6 +176,7 @@ def alert_text_gaps(
     state: State,
     span: str | None,
     budget_left: float | None = None,
+    cause: str | None = None,
 ) -> list[Gap]:
     """The checklist items ``message`` misses, in Gap order; [] when it passes.
 
@@ -177,7 +185,8 @@ def alert_text_gaps(
     warning that starts or holds, "resolved" for one that clears or lifts. ``span``: what its budget figure covers
     when that's less than the SLO's window ("1.1 of 30 days"), None over the whole window or with no budget figure.
     ``budget_left``: the budget left it reports, 0 to 1; None if it reports none, when a budget is spent only if
-    the words say so ("0% left")."""
+    the words say so ("0% left"). ``cause``: the likely cause the agent found, as the message words it ("a deploy of
+    v1.2.3"), None when it has none."""
     text = _text(message)
     spent = _SPENT.search(text) is not None if budget_left is None else budget_left <= 0
     checks = {
@@ -185,7 +194,7 @@ def alert_text_gaps(
         Gap.SPAN: _states_span(text, span),
         Gap.CLEAR_TIME: _CLEAR_TIME.search(text) is not None,
         Gap.NEXT: _said(_NEXT, text, target),
-        Gap.CAUSE: _said(_CAUSE, text, target),
+        Gap.CAUSE: _gives_cause(text, cause, target),
         Gap.STATE: _reads_as(text, state),
         Gap.RUN_OUT: not (spent and _RUN_OUT.search(text)),
     }
@@ -199,7 +208,25 @@ def assert_alert_text(
     state: State,
     span: str | None,
     budget_left: float | None = None,
+    cause: str | None = None,
 ) -> None:
     """Fails naming each checklist item ``message`` misses (alert_text_gaps)."""
-    gaps = alert_text_gaps(message, target=target, state=state, span=span, budget_left=budget_left)
+    gaps = alert_text_gaps(message, target=target, state=state, span=span, budget_left=budget_left, cause=cause)
     assert not gaps, f"{_text(message)!r} misses: " + "; ".join(gap.value for gap in gaps)
+
+
+# How every burn alert and resolve message ends, with the time it gives left out.
+_ENDINGS = re.compile(
+    r" (?:If the burn stops now, it will clear by about (?:\d{1,2} [A-Z][a-z]{2} )?\d\d:\d\d UTC\."
+    r"|Another alert will be sent if (?:it burns|one of them burns) again\.|No more alerts will be sent for (?:it|them)\.)$"
+)
+_CLEARED = re.compile(r"(?<= cleared) at (?:\d{1,2} [A-Z][a-z]{2} )?\d\d:\d\d UTC\b")
+
+
+def figures_of(body: str) -> str:
+    """A burn alert's or resolve message's body without what the clock decides: its ending (what happens next) and
+    the time it cleared. Fails on one that doesn't end so. The times have their own tests
+    (tests/test_alert_text.py)."""
+    figures, ended = _ENDINGS.subn("", body)
+    assert ended == 1, f"{body!r} doesn't say what happens next"
+    return _CLEARED.sub("", figures)

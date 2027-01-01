@@ -1040,8 +1040,8 @@ export interface SloInfo {
 /** healthy; at_risk: a burn alert firing, or 25% or less of the budget left (the Error Budget agent's yellow line, a service's own where it has one: the budget's `at_risk_line`); breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
 export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
-  | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'stopped_serving'
-  | 'needs_operation' | 'not_measured'
+  | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'too_few_requests'
+  | 'stopped_serving' | 'needs_operation' | 'not_measured'
 
 export interface FiringBurnAlert {
   severity: string
@@ -1105,6 +1105,8 @@ export interface SloListParams {
 
 export interface SloBudgetInfo {
   slo: SloInfo
+  /** Why the SLO has its status, also while `budget` is null; null until measured. */
+  status_reason?: SloStatusReason | null
   /** True while the SLO's service has an active deployment freeze. */
   service_frozen?: boolean
   budget: {

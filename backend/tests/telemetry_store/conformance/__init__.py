@@ -11,6 +11,7 @@
     test_rate_limits.py     an action past its cap never runs
     test_routes.py          its routes answer, and show a tenant nothing of another's, whose cycles ran first
     test_restart.py         an alert a channel missed reaches it after a restart
+    test_pages.py           a channel that keeps an alert open gets burn alerts' events alone
     test_slo_maths.py       its budget maths read an SLO's objective, never its target: in a run on a latency
                             SLO, and in its code
 
