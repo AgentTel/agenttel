@@ -1220,7 +1220,7 @@ class SloAgent(BaseAgent):
             budget = status.budget
             await storage.save_slo_budget(budget)
             if not budget.has_data:
-                continue  # nothing served in the window: nothing to decide on
+                continue  # no requests in the window, or too few to measure: nothing to decide on
             span = spans.get(slo.id)
             observations["budgets"].append({  # type: ignore[union-attr]
                 "slo_id": slo.id,

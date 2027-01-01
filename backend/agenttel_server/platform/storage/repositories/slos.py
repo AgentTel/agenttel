@@ -349,7 +349,7 @@ class SloRepository:
         """Return SLOs with their current budget data via LEFT JOIN slo_budgets.
 
         Single query — replaces N+1 pattern of list_slos + per-SLO get_slo_budget.
-        An SLO with no budget yet, or whose window had no requests, has null
+        An SLO with no budget yet, or whose window had no requests or too few to measure, has null
         budget columns and ``budget_has_data`` False ("No data"); it
         sorts after measured SLOs whichever way the budget column is sorted.
 
