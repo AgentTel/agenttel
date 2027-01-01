@@ -287,8 +287,8 @@ async def get_agent_insights(agent_id: str) -> dict:
 
 
 def _coverage_slo(slo_id: str, statement_short: str, budget: SloBudget | None) -> dict:
-    """An operation's SLO on the coverage rows. Not measured, or nothing served in its window, is
-    "No data": no budget, never a full one."""
+    """An operation's SLO on the coverage rows. Not measured, or too few requests in its window to
+    measure, is "No data": no budget, never a full one."""
     has_data = bool(budget and budget.has_data)
     return {
         "slo_id": slo_id,
@@ -410,7 +410,7 @@ async def _slo_agent_insights(agent: object) -> dict:
             "threshold_ms": slo.threshold_ms,
             "statement": slo.statement,
             "statement_short": slo.statement_short,
-            # No saved budget yet, or nothing served in the window: "No data", not a full budget.
+            # No saved budget yet, or too few requests in the window to measure: "No data", not a full budget.
             "budget_remaining": budget.budget_remaining if budget and budget.has_data else None,
             "burn_rate": budget.burn_rate if budget else None,
             "budget_minutes_remaining": budget.budget_minutes_remaining if budget else 0.0,

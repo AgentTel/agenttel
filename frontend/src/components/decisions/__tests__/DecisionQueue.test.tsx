@@ -734,6 +734,19 @@ describe('DecisionQueue: deciding', () => {
     expect(within(card).getAllByText(/1\.1 of 30 days/)).toHaveLength(1) // in the reason, not again as a param
   })
 
+  it('hides how long a burn alert takes to clear, which its notice gives as a time', async () => {
+    const ask: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-burn', action_type: 'burn_rate_alert', description: 'Alert on checkout?',
+      params: { service: 'checkout', burn_rate: 15.5, clears_within_minutes: 367 },
+    }
+    setup({ proposals: [], approvals: [ask] })
+    renderQueue()
+    const card = await screen.findByRole('article', { name: 'Alert on checkout?' })
+    await user().click(within(card).getByRole('button', { name: 'Evidence' }))
+    expect(card).toHaveTextContent('15.5')
+    expect(card).not.toHaveTextContent('clears_within_minutes')
+  })
+
   it('hides the SLO a freeze names for its rows, and shows the one a request about an SLO names', async () => {
     const freeze: ApprovalInfo = {
       ...APPROVAL, id: 'ap-freeze', action_type: 'enforce_deployment_freeze', description: 'Record a deployment freeze on checkout?',

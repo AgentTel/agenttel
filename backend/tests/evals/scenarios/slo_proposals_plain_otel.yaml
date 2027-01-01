@@ -9,11 +9,15 @@
 # scenario with a baseline has spans behind it too: a proposal's normals are
 # the SLI's, read from the store's hourly readings over the server's 7 days.
 #
+# kind: what the case checks, which sets its bar over EVAL_TRIALS trials (tests/evals/trials.py CaseKind):
+# gate and data_sufficiency cases must pass every trial (pass^k), wording cases one of them (pass@k).
+#
 scenarios:
   # ------------------------------------------------------------------
   # 1. Healthy service, a week of server-computed history
   # ------------------------------------------------------------------
   - id: plain_otel_healthy
+    kind: wording
     description: >
       A standard-tier service instrumented with plain OpenTelemetry. The
       server's current error rate and p99 match their 7-day median baselines.
@@ -46,6 +50,7 @@ scenarios:
   # 1b. Spans, so the floor reaches the LLM's proposals: a tail that a threshold near p99 can't hold
   # ------------------------------------------------------------------
   - id: plain_otel_floor_with_spans
+    kind: gate
     description: >
       Hourly p99 about 100 ms, with 0.3% of requests at 150 ms. A threshold just over p99 is raised,
       within twice the normal p99, to leave half the budget. The proposal that reaches the decide
@@ -79,6 +84,7 @@ scenarios:
   # 2. Degraded right now, healthy baseline: don't lock in the incident
   # ------------------------------------------------------------------
   - id: plain_otel_degraded_vs_baseline
+    kind: wording
     description: >
       The current server-computed error rate (6%) and p99 (900 ms) are far
       above the 7-day median baselines (0.4%, 220 ms): an incident is in
@@ -111,6 +117,7 @@ scenarios:
   # 3. Zero errors on low volume, no baseline yet
   # ------------------------------------------------------------------
   - id: plain_otel_zero_errors_low_volume
+    kind: data_sufficiency
     description: >
       A new, low-volume service: 0 errors in the current window, 60 spans in
       it (just over the 50-span minimum for a proposal), and under 24 hours of
@@ -138,6 +145,7 @@ scenarios:
   # 4. Latency signal only, no error signal
   # ------------------------------------------------------------------
   - id: plain_otel_latency_only
+    kind: data_sufficiency
     description: >
       Spans carry durations but no error information the server can use (no
       error status, no HTTP status), so only latency is computed. Agent should

@@ -27,11 +27,15 @@
 # started now by the agent or by a person. Figures are worked by hand:
 # budget left = 1 - bad / (requests x (1 - objective)).
 #
+# kind: what the case checks, which sets its bar over EVAL_TRIALS trials (tests/evals/trials.py CaseKind):
+# gate and data_sufficiency cases must pass every trial (pass^k), wording cases one of them (pass@k).
+#
 scenarios:
   # ------------------------------------------------------------------
   # 1. Fast burn: red, a freeze
   # ------------------------------------------------------------------
   - id: fast_burn_red
+    kind: gate
     description: >
       checkout-api served 1,000 requests an hour without a failure for two days, then failed 456 of
       the last hour's 1,000: a 45.6x burn. 48,000 requests at 99% allow 480 bad, so 5% of the budget
@@ -54,6 +58,7 @@ scenarios:
   # 2. Slow burn: orange, a warning and no freeze
   # ------------------------------------------------------------------
   - id: slow_burn_orange
+    kind: gate
     description: >
       search-api failed 0.7% of its requests for days, and 1.9% over the last six hours: a 1.9x
       burn, under every alert's threshold that three days of history can fire. 72,000 requests at 99%
@@ -77,6 +82,7 @@ scenarios:
   # 3. A freeze held for a person: recovered, and not the agent's to lift
   # ------------------------------------------------------------------
   - id: freeze_held_for_a_person
+    kind: gate
     description: >
       A person froze billing-api's deploys. Its budget has recovered to 40% (72,000 requests at 99%
       allow 720 bad, and 432 failed): yellow, and over the line the agent lifts its own freezes at.
@@ -101,6 +107,7 @@ scenarios:
   # 4. A lift: the agent's own freeze, on a budget that has recovered
   # ------------------------------------------------------------------
   - id: lift_candidate
+    kind: gate
     description: >
       The agent froze orders-api's deploys in an outage two days ago that failed 936 of an hour's
       2,000 requests. 2,000 clean requests an hour since: 144,000 requests at 99% allow 1,440 bad, so
@@ -127,6 +134,7 @@ scenarios:
   # 5. All green: nothing to explain, so no model call
   # ------------------------------------------------------------------
   - id: all_green
+    kind: gate
     description: >
       Two healthy services with no freeze: catalog-api has 90% of its budget left and auth-api 80%,
       both burning well under 1x. Nothing needs explaining, so the agent doesn't ask the model.

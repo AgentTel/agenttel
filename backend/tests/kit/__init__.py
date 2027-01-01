@@ -11,6 +11,8 @@
     receivers.py   an agent's alert ──▶ the real send_alert ──▶ receivers: what each Slack, webhook
                                                                 and email channel was sent, once or not
 
+    pager.py       a channel type that keeps an alert open ──▶ the alert events it took, and any message it was handed
+
 Plain modules with no tests in them. A test that uses ``each_store`` lives under ``tests/telemetry_store/``,
 whose conftest has the ClickHouse it runs on.
 """

@@ -101,7 +101,8 @@ async def test_a_new_operation_on_an_old_service_is_new(memory_telemetry_store, 
     await write_traffic(store, SERVICE, "GET /old", requests=1_000_000, at=_ago(minutes=2))
     await _established(store, SERVICE, "GET /old")
     new = await _slo(operation="POST /brand-new")
-    await write_traffic(store, SERVICE, "POST /brand-new", requests=1, errors=1, at=_ago(minutes=2))
+    # 5 failed requests: the least a window measures on (windows.MIN_REQUESTS); fewer is "No data"
+    await write_traffic(store, SERVICE, "POST /brand-new", requests=5, errors=5, at=_ago(minutes=2))
 
     budget = (await _measure(new)).budget
     assert budget.warming_up is True
@@ -117,7 +118,8 @@ async def test_a_new_operation_on_an_old_service_is_new(memory_telemetry_store, 
 
 async def test_an_slo_without_a_service_row_starts_from_its_own_traffic(memory_telemetry_store):
     slo = await _slo(service="never-discovered")
-    await write_traffic(memory_telemetry_store, "never-discovered", OPERATION, requests=1, errors=1, at=_ago(minutes=2))
+    # At the floor (windows.MIN_REQUESTS): fewer is "No data", which has no warm-up or burn table to read
+    await write_traffic(memory_telemetry_store, "never-discovered", OPERATION, requests=5, errors=5, at=_ago(minutes=2))
 
     budget = (await _measure(slo)).budget
     assert budget.warming_up is True
@@ -332,13 +334,15 @@ async def test_one_old_slow_request_is_too_few_to_act_on(memory_telemetry_store,
     store = memory_telemetry_store
     await _service(_ago(days=60))
     slo = await _slo(SloType.LATENCY, 100.0)
+    # Beside 4 fast ones: the window holds 5 requests, the least it measures on (windows.MIN_REQUESTS)
     await write_traffic(store, SERVICE, OPERATION, requests=1, latency_ms=500.0, at=_ago(days=29))
+    await write_traffic(store, SERVICE, OPERATION, requests=4, latency_ms=20.0, at=_ago(days=29))
 
     budget = (await _measure(slo)).budget
     assert budget.has_data is True  # no 72-hour rule: it's in the window
     assert (budget.status, budget.status_reason) == ("at_risk", "low_traffic")
     assert budget.budget_remaining == 0.0
-    assert (budget.bad, budget.total, budget.allowed_bad) == (1.0, 1.0, 0.01)
+    assert (budget.bad, budget.total, budget.allowed_bad) == (1.0, 5.0, 0.05)
     assert budget.low_traffic is True and budget.drives_zones is False
 
     await heuristic_slo_agent.run_cycle()
@@ -418,7 +422,8 @@ async def test_a_budget_spent_by_a_few_failures_freezes_nothing(memory_telemetry
     store = memory_telemetry_store
     await _service(_ago(days=60))
     slo = await _slo()
-    await write_traffic(store, SERVICE, OPERATION, requests=1, errors=1, at=_ago(hours=30))
+    # 1 failed of 5: the window holds the least it measures on (windows.MIN_REQUESTS)
+    await write_traffic(store, SERVICE, OPERATION, requests=5, errors=1, at=_ago(hours=30))
 
     budget = (await _measure(slo)).budget
     assert (budget.status, budget.status_reason) == ("at_risk", "low_traffic")  # too few to call it breached

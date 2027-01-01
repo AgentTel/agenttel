@@ -53,6 +53,7 @@ from agenttel_server.platform.audit_labels import (
     routine_action_types,
 )
 from agenttel_server.platform.audit_summary import summarize_activity
+from agenttel_server.platform.stored_text import storable_name
 from agenttel_server.platform.time_range import (
     CLOCK_SKEW,
     MAX_RANGE,
@@ -129,7 +130,7 @@ async def list_audit(
         agent_id=agent or None,
         action_type=action or None,
         outcome=outcome,
-        service=service or None,
+        service=storable_name(service) if service else None,
         slo_id=slo or None,
         operation_alerts=operation_alerts,
         actor_kind=actor,
