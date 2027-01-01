@@ -12,11 +12,11 @@ All notable changes to AgentTel are listed here. The format follows
   carries `readOnlyHint` and `destructiveHint` from its side effects. `tools/call` takes that name or
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 - **A service's Kubernetes and container metrics are stored as Kubernetes data, and still read as its metrics.** A
-  gauge or sum named `k8s.*` or `container.*` on a resource that names a Kubernetes object is stored as a k8s metric
+  gauge or sum named `k8s.*` or `container.*` on a resource that names a Kubernetes object is stored as a Kubernetes metric
   point even when the resource has a `service.name`, as the Collector's k8sattributes processor gives one to the pod
   and container metrics of its k8s_cluster and kubeletstats receivers. They used to be stored only as metrics of that
-  service. A histogram so named is still the service's: k8s metric points keep none. The service's metric series
-  (`GET /api/metrics/{service}/timeseries`) and its latest metric values read them from the k8s metric points, beside
+  service. A histogram so named is still the service's: Kubernetes metric points keep none. The service's metric series
+  (`GET /api/metrics/{service}/timeseries`) and its latest metric values read them from the Kubernetes metric points, beside
   the service's own points. Points stored before stay where they are.
 - **A Kubernetes Event's message text is no longer stored in its log.** A log from the Collector's k8s_events
   receiver, whose body is the Event's message, is stored with an empty body, and its reason, count and other
@@ -120,7 +120,7 @@ All notable changes to AgentTel are listed here. The format follows
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 - **Kubernetes metrics from the OpenTelemetry Collector are kept.** Gauge and sum points on a resource that names a
   Kubernetes object (a pod, container, node, workload or namespace), as the Collector's k8s_cluster and kubeletstats
-  receivers send them, are stored as k8s metric points: those named `k8s.*` or `container.*` whether or not the
+  receivers send them, are stored as Kubernetes metric points: those named `k8s.*` or `container.*` whether or not the
   resource has a `service.name`, and any other when it has none. The metric name and attributes are as sent, and a
   cumulative counter is stored as its increase since the previous point. A `k8s.pod.*` metric is its pod's, even on a
   resource that also names one of its containers. A point keeps its resource's `service.name`, and that service's
