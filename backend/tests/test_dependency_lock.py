@@ -269,12 +269,85 @@ OTEL_API_FIXED = Version("1.45.2")
 OTEL_FAMILY = ("opentelemetry-api", "opentelemetry-sdk", "opentelemetry-exporter-otlp-proto-http")
 
 
-def _pyproject_requirements() -> list[Requirement]:
-    """pyproject.toml's dependencies and extras, one quoted entry a line, read without tomllib, which
-    Python 3.10 lacks."""
+def _pyproject_lists() -> dict[str, list[Requirement]]:
+    """pyproject.toml's lists of requirements: "dependencies", and each extra by its name. One quoted entry a
+    line, read without tomllib, which Python 3.10 lacks."""
     text = (BACKEND / "pyproject.toml").read_text()
     project = text.split("[project]", 1)[1].split("[tool.", 1)[0]
-    return [Requirement(entry) for entry in re.findall(r'^\s+"([^"]+)",\s*$', project, re.M)]
+    entry = r'^\s+"([^"]+)",\s*$'
+    lists = {
+        name: [Requirement(e) for e in re.findall(entry, body, re.M)]
+        for name, body in re.findall(r"^([\w-]+) = \[\n(.*?)^\]", project, re.M | re.S)
+    }
+    # An entry outside these lists would be read as in none of them.
+    assert sum(map(len, lists.values())) == len(re.findall(entry, project, re.M)), lists.keys()
+    assert "dependencies" in lists, "pyproject.toml has no dependencies list"
+    return lists
+
+
+def _pyproject_requirements() -> list[Requirement]:
+    """pyproject.toml's dependencies and extras."""
+    return [requirement for requirements in _pyproject_lists().values() for requirement in requirements]
+
+
+def _installs(requirements: list[Requirement]) -> set[str]:
+    """The distributions installing these brings, followed through the requirements of what's installed here."""
+    found: set[str] = set()
+    seen: set[tuple[str, frozenset[str]]] = set()
+    todo = [(canonicalize_name(r.name), frozenset(r.extras)) for r in requirements if _applies(r.marker)]
+    while todo:
+        name, extras = todo.pop()
+        if (name, extras) in seen:
+            continue
+        seen.add((name, extras))
+        found.add(name)
+        try:
+            installed = distribution(name)
+        except PackageNotFoundError:
+            continue
+        for text in installed.requires or ():
+            requirement = Requirement(text)
+            if _applies(requirement.marker, extras):
+                todo.append((canonicalize_name(requirement.name), frozenset(requirement.extras)))
+    return found
+
+
+def test_pyproject_and_requirements_in_agree_on_each_package_both_name():
+    """`pip install -e .` takes pyproject.toml's dependencies, the image requirements.in's (through its lock).
+    A package requirements.in names is a runtime dependency in pyproject.toml too, not only an extra's, at the
+    same range and extras, and pyproject.toml installs nothing requirements.in leaves out."""
+    lists = _pyproject_lists()
+    runtime = {canonicalize_name(r.name): r for r in lists["dependencies"]}
+    image = {canonicalize_name(r.name): r for r in _sources("requirements.in")}
+    only_in_an_extra = sorted(
+        f"{canonicalize_name(r.name)} [{extra}]" for extra, requirements in lists.items() if extra != "dependencies"
+        for r in requirements if canonicalize_name(r.name) in image.keys() - runtime.keys()
+    )
+    assert only_in_an_extra == [], "runtime packages in requirements.in that pyproject.toml has only in an extra"
+    def terms(r: Requirement) -> tuple:
+        return r.specifier, r.extras, r.marker
+
+    differ = {
+        name: (str(r), str(image[name])) for name, r in runtime.items() if name in image and terms(r) != terms(image[name])
+    }
+    assert differ == {}, "pyproject.toml and requirements.in differ: (pyproject.toml, requirements.in)"
+    assert sorted(runtime.keys() - image.keys()) == [], "pyproject.toml installs packages requirements.in doesn't"
+
+
+def test_an_install_from_pyproject_has_every_package_the_server_imports():
+    """The OpenTelemetry SDK once sat under pyproject.toml's dev extra only: installed without it, the server
+    traced nothing. What the package's code imports has to come from pyproject.toml's dependencies."""
+    installs = _installs(_pyproject_lists()["dependencies"])
+    providers = _providers()
+    outside: dict[str, list[str]] = {}
+    for path in sorted((BACKEND / "agenttel_server").rglob("*.py")):
+        for module in _imports(path):
+            top = module.split(".")[0]
+            if top in sys.stdlib_module_names or top == "agenttel_server":
+                continue
+            if not _provided_by(module, providers) & installs:
+                outside.setdefault(module, []).append(str(path.relative_to(BACKEND)))
+    assert outside == {}, f"imported by agenttel_server but not installed by pyproject.toml's dependencies: {outside}"
 
 
 def test_no_opentelemetry_api_with_the_traceparent_advisory_can_be_installed():
