@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from agenttel_server.api.otlp_values import any_value, flat_attributes, resource_as_text
+from agenttel_server.api.otlp_values import (
+    any_value,
+    flat_attributes,
+    resource_as_text,
+    scalar_attributes,
+)
 from agenttel_server.models.otlp import OtlpAnyValue, OtlpKeyValue
 
 
@@ -58,3 +63,16 @@ def test_a_resource_is_text_with_structures_as_json_and_without_service_name():
         "enabled": "True",
         "replicas": "3",
     }
+
+
+def test_scalar_attributes_keep_only_strings_bools_and_numbers():
+    assert scalar_attributes(_kvs({
+        "s": {"stringValue": ""},
+        "off": {"boolValue": False},
+        "zero": {"intValue": "0"},
+        "d": {"doubleValue": 1.5},
+        "raw": {"bytesValue": "OS45"},
+        "tags": {"arrayValue": {"values": [{"stringValue": "a"}]}},
+        "labels": {"kvlistValue": {"values": [{"key": "app", "value": {"stringValue": "web"}}]}},
+        "unset": {},
+    })) == {"s": "", "off": False, "zero": 0, "d": 1.5}
