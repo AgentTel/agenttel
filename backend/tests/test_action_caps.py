@@ -6,6 +6,8 @@ every path treats as denied. A refused action doesn't count; one that runs or as
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 from ulid import ULID
 
@@ -107,6 +109,19 @@ def test_a_type_with_no_cap_is_never_rate_limited_by_them():
     assert all(
         engine.evaluate(_action("budget_warning"), "auto-approve") == PolicyDecision.AUTO_APPROVE for _ in range(100)
     )
+
+
+def test_one_that_only_finishes_an_earlier_action_isnt_counted_again():
+    """An alert sent again for a channel that missed it: a channel that stays down uses up no cap, and a full cap
+    doesn't keep the alert from it."""
+    engine = _engine({"budget_warning": 1})
+    again = _action("budget_warning")
+    again.finishes["checkout"] = datetime.now(timezone.utc)
+
+    assert [engine.evaluate(again, "auto-approve") for _ in range(3)] == [PolicyDecision.AUTO_APPROVE] * 3
+    assert engine.evaluate(_action("budget_warning"), "auto-approve") == PolicyDecision.AUTO_APPROVE
+    assert engine.evaluate(_action("budget_warning"), "auto-approve") == PolicyDecision.RATE_LIMITED
+    assert engine.evaluate(again, "auto-approve") == PolicyDecision.AUTO_APPROVE
 
 
 @pytest.fixture

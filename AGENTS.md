@@ -82,7 +82,10 @@ stack; `examples/traffic-generator/` sends the demo traffic.
 - **Alerts:** an agent tells a person through `send_alert` (`platform/notifications.py`) with an `OwedAlert`: the
   bell first, then, for critical and high, every channel the tenant has on, each with its own record that outlives
   a restart. It never picks channel types or calls `send()` itself, and its tests send through the real
-  `send_alert` with a channel on, as `tests/test_alerts_reach_every_channel.py` does.
+  `send_alert` with a channel on, as `tests/test_alerts_reach_every_channel.py` does. A channel whose dispatcher
+  sets `takes_events` keeps an alert open until it's told it ended: it gets only a burn alert's alert events
+  (`platform/alert_events.py`), which the SLO agent alone builds, and never a notice or a request for approval
+  (`tests/test_alert_events.py`; the conformance suite checks every plugin).
 - **One outage, one alert:** the SLO agent alerts once per service per run, naming every SLO burning there
   (`burn_alert_notice` in `agents/slo/handlers.py`). An agent that reacts to a burn the SLO agent has alerted on
   links to that alert and sends no second one.
@@ -128,16 +131,19 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   (headline, charts, drill-downs) count by that rule, as its SLOs do; only a read that wants every span of
   a key passes `all_spans=True` (`platform/telemetry_store/series.py`). A key has requests only if its SLI read
   says so (`is_deciding_span` in `models/service.py`): a read with `all_spans=True` never decides that something
-  gets requests or has stopped getting them.
+  gets requests or has stopped getting them. OTLP sums and histograms are stored as what happened in each point's
+  interval: ingest turns cumulative points into deltas (`platform/telemetry/cumulative.py`), and a stream's first
+  point is only its reference.
 - **SLO maths** (budgets, burn rates, multiwindow alerts, charts) lives in `platform/slo/`, shared by both
-  agents and the SLO API; burn and baseline history never live in agent memory. A window with no requests
-  is "No data" (`has_data` False on its budget): never treat it as a full budget or alert on it. What counts
-  as bad is decided once, in `definition.sli_counts`; after that the maths reads `slo.objective`, never
-  `slo.target`, which is in milliseconds for a latency SLO (`tests/test_slo_definition_guard.py`).
+  agents and the SLO API; burn and baseline history never live in agent memory. A window with fewer than 5
+  requests (`windows.enough_requests`) is "No data" (`has_data` False on its budget): never treat it as a full
+  budget or alert on it. What counts as bad is decided once, in `definition.sli_counts`; after that the maths
+  reads `slo.objective`, never `slo.target`, which is in milliseconds for a latency SLO
+  (`tests/test_slo_definition_guard.py`).
 - **Alert text:** every alert an agent sends passes the checklist in `tests/alert_text.md`. It names its target,
   states the span its figures are measured over, gives the clear time with a zone, says what happens next and
-  has a cause slot. A test reads each message with `tests/alert_text.py`; a gap a message still has is a strict
-  xfail that names it (`tests/test_alert_text_checklist.py`).
+  gives its likely cause when it has one. A test reads each message with `tests/alert_text.py`; a gap a message
+  still has is a strict xfail that names it (`tests/test_alert_text_checklist.py`).
 - **Enough data:** a burn alert fires only on enough bad requests (`MIN_LONG_BAD`, `MIN_SHORT_BAD` in
   `platform/slo/windows.py`) and a target is proposed only on enough data (the `PROPOSAL_MIN_*` values in
   `platform/benchmarks.py`). Nothing new an agent decides from telemetry (an alert, a freeze, a target) rests on
