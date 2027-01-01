@@ -17,6 +17,7 @@ from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.slo.alert_delivery import BurnAlertDelivery, BurnClearDelivery, Entry
 from agenttel_server.agents.slo.baselines import SHIFT_DAYS
 from agenttel_server.agents.slo.formatting import format_error_rate, format_p99, format_slo_target
+from agenttel_server.agents.slo.history import AlertChange, record_burn_change
 from agenttel_server.agents.slo.recheck import apply_update, still_waiting
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
@@ -972,6 +973,7 @@ async def _record_burn_alert(
     targets = {str(entry.get("slo_id")): _statement(entry, stored) for entry in entries}
     await _remember_open_burns(memory, [{**data, "statement_short": targets.get(data["slo_id"], "")} for data in fired])
     for data in opened_now:
+        await record_burn_change(agent_id, AlertChange.FIRED, data)
         await _publish_burn_event(agent_id, EventType.SLO_BURN_ALERT_FIRED, data)
 
 
@@ -1305,6 +1307,7 @@ async def execute_burn_rate_alert_cleared(
     for service, i in last.items():
         events[i]["ends_outage"] = left_open is not None and service not in left_open
     for data in events:
+        await record_burn_change(agent_id, AlertChange.CLEARED, data)
         await _publish_burn_event(agent_id, EventType.SLO_BURN_CLEARED, data)
     await _mark_clears_ran(memory, cleared, cleared_at)
     await _forget_open_burns(memory, cleared)
