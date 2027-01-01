@@ -78,8 +78,8 @@ class ApprovalRepository:
             """INSERT INTO approvals
                  (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
                   risk_level, status, created_at, resolved_at, resolved_by, params, ask_slo_id, ask_freeze_id,
-                  asked_by, handed, worded_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?)
+                  asked_by, handed, cycle_id, worded_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
@@ -102,6 +102,7 @@ class ApprovalRepository:
                 approval.ask_freeze_id,
                 asked_by,
                 None if handed is None else json.dumps(handed),
+                approval.cycle_id,
                 approval.worded_by.value if approval.worded_by is not None else None,
             ),
         )
@@ -412,6 +413,16 @@ class ApprovalRepository:
             row = await cur.fetchone()
         return row[0] if row else 0
 
+    async def count_pending_by_agent(self, db: Any, tenant_id: str) -> dict[str, int]:
+        """Requests waiting for a person, by the agent that asked."""
+        async with db.execute(
+            "SELECT agent_id, COUNT(*) AS waiting FROM approvals WHERE tenant_id = ? AND status = 'pending' "
+            "GROUP BY agent_id",
+            (tenant_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return {r["agent_id"]: int(r["waiting"]) for r in rows}
+
     async def count_by_action(
         self, db: Any, tenant_id: str, start: datetime, end: datetime,
     ) -> list[ApprovalCount]:
@@ -454,5 +465,6 @@ class ApprovalRepository:
             closed_reason=r["closed_reason"],
             ask_slo_id=r["ask_slo_id"],
             ask_freeze_id=r["ask_freeze_id"],
+            cycle_id=_optional_column(r, "cycle_id"),
             worded_by=_worded_by(_optional_column(r, "worded_by")),
         )

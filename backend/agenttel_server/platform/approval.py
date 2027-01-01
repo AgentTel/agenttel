@@ -58,6 +58,7 @@ from agenttel_server.models.approval import (
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.explanation import WordedBy
 from agenttel_server.platform.actions import ActionRefusedError, missing_params
+from agenttel_server.platform.agent_cycle import current_cycle_id, rows_of_cycle
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.audit_labels import label_for_actor
@@ -183,6 +184,7 @@ class ApprovalWorkflow:
         *,
         person: str | None = None,
         asked: AskedAbout | None = None,
+        cycle_id: str | None = None,
         worded_by: WordedBy | None = None,
     ) -> ApprovalRequest:
         """Save a request for a person to decide on, and tell the approvers, in the app and on every channel
@@ -213,6 +215,7 @@ class ApprovalWorkflow:
             params=params,
             ask_slo_id=asked.slo_id,
             ask_freeze_id=asked.freeze_id,
+            cycle_id=cycle_id or current_cycle_id(),
             worded_by=worded_by,
         )
         await storage.save_approval(request, asked_by=person, handed={})  # {}: nobody has it yet, and everyone is owed it
@@ -265,6 +268,12 @@ class ApprovalWorkflow:
             raise ApprovalAlreadyResolvedError(existing)
 
         logger.info("Approval %s %s by %s", request_id, request.status.value, decision.decided_by)
+        with rows_of_cycle(request.cycle_id):  # the decision's row and the run's join the cycle that asked
+            return await self._decided(request, decision)
+
+    async def _decided(self, request: ApprovalRequest, decision: ApprovalDecision) -> ApprovalRequest:
+        """A request a person just decided on: run it if approved, and write the person's row."""
+        request_id = request.id
         output: dict[str, object] = {"approval_id": request.id, "comment": decision.comment}
         named = _ask_named(request)
         if decision.approved:
@@ -335,6 +344,7 @@ class ApprovalWorkflow:
             tenant_id=get_tenant_id(),
             approved_by=request.resolved_by,
             ask_freeze_id=request.ask_freeze_id,
+            cycle_id=request.cycle_id,
             worded_by=request.worded_by,
         )
         if executor is None:
@@ -400,6 +410,13 @@ async def count_requests_by_action(start: datetime, end: datetime) -> list[Appro
     is closed first, so the audit summary never counts it as waiting."""
     await close_external_calls()
     return await storage.count_approvals_by_action(start, end)
+
+
+async def pending_by_agent() -> dict[str, int]:
+    """The current tenant's requests waiting for a person, by agent (storage.count_pending_approvals_by_agent),
+    counted as list_requests reads them: an expired call to an external tool is closed first."""
+    await close_external_calls()
+    return await storage.count_pending_approvals_by_agent()
 
 
 async def waiting_handovers() -> list[WaitingHandover]:

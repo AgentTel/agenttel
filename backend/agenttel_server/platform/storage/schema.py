@@ -200,6 +200,7 @@ approvals = Table(
     Column("resolved_by", Text, nullable=True),
     Column("asked_by", Text, nullable=True),
     Column("handed", JSONB, nullable=True),
+    Column("cycle_id", Text, nullable=True),
     Column("worded_by", Text, nullable=True),
 )
 
@@ -218,6 +219,7 @@ audit_entries = Table(
     Column("status", Text, nullable=False),
     Column("duration_ms", Float, nullable=True),
     Column("timestamp", Text, nullable=False),
+    Column("cycle_id", Text, nullable=True),
 )
 
 # ------------------------------------------------------------------
@@ -400,3 +402,34 @@ Index(
     alert_rules.c.metric_name,
     unique=True,
 )
+
+# ------------------------------------------------------------------
+# alert_history: each change of an alert (Alembic 029)
+# ------------------------------------------------------------------
+alert_history = Table(
+    "alert_history",
+    target_metadata,
+    Column("id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("source", Text, nullable=False),
+    Column("alert_key", Text, nullable=False),
+    Column("change", Text, nullable=False),
+    Column("channel", Text, nullable=False, server_default=""),
+    Column("service", Text, nullable=False, server_default=""),
+    Column("severity", Text, nullable=False, server_default=""),
+    Column("details", JSONB, nullable=False, server_default=text("'{}'")),
+    Column("cycle_id", Text, nullable=True),
+    Column("changed_at", DateTime(timezone=True), nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
+)
+
+Index(
+    "uq_alert_history_change",
+    alert_history.c.tenant_id,
+    alert_history.c.source,
+    alert_history.c.alert_key,
+    alert_history.c.change,
+    alert_history.c.channel,
+    unique=True,
+)
+Index("idx_alert_history_tenant_time", alert_history.c.tenant_id, alert_history.c.changed_at.desc())

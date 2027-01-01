@@ -16,8 +16,8 @@ class LLMUsageRepository:
             """INSERT INTO llm_usage
                  (id, tenant_id, agent_id, action_type, model, provider,
                   input_tokens, output_tokens, total_tokens, cost_usd,
-                  latency_ms, success, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                  latency_ms, success, created_at, cycle_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 record["id"],
                 tenant_id,
@@ -32,6 +32,7 @@ class LLMUsageRepository:
                 float(record.get("latency_ms", 0.0)),
                 1 if record.get("success", True) else 0,
                 record["created_at"],
+                record.get("cycle_id"),
             ),
         )
         await db.commit()

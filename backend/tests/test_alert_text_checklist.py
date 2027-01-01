@@ -10,10 +10,13 @@ that reads "runs out in 1 min".
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from agenttel_server.agents.error_budget.handlers import freeze_notice, lift_notice, warning_notice
-from agenttel_server.agents.slo.handlers import burn_alert_notice
+from agenttel_server.agents.slo.handlers import burn_alert_notice, burn_cleared_notice
+from agenttel_server.platform.alert_events import page_summary
 from agenttel_server.platform.slo.windows import measured_over, measured_over_inside
 from tests.alert_text import Gap, alert_text_gaps, assert_alert_text, measured_span_words
 
@@ -24,13 +27,18 @@ TARGET = ("POST /pay", "checkout", "99.9%")
 FIRING = (
     "POST /pay on checkout is burning its availability budget (99.9%)",
     "Burning at 15× over the last hour, with 62.0% of its budget left (measured over 1.1 of 30 days). "
-    "Likely cause: not known yet. If the burn stops, it clears by 15:30 UTC. Next check: 14:10 UTC.",
+    "If the burn stops, it clears by 15:30 UTC. Next check: 14:10 UTC.",
 )
 RESOLVED = (
     "Resolved: POST /pay on checkout availability (99.9%)",
     "The alert cleared at 14:52 UTC with 58.0% of its budget left (measured over 1.1 of 30 days). "
     "Likely cause: a deploy of v1.2.3. Nothing more will be sent unless it fires again.",
 )
+
+
+CAUSE = "a deploy of v1.2.3"
+# What RESOLVED is about
+CLEARED = {"state": "resolved", "budget_left": 0.58, "cause": CAUSE}
 
 
 def _gaps(message, **over) -> list[Gap]:
@@ -46,7 +54,7 @@ def _swap(message: tuple[str, str], old: str, new: str) -> tuple[str, str]:
 
 def test_a_message_with_every_item_passes():
     assert _gaps(FIRING) == []
-    assert _gaps(RESOLVED, state="resolved", budget_left=0.58) == []
+    assert _gaps(RESOLVED, **CLEARED) == []
     assert_alert_text(FIRING, target=TARGET, state="firing", span=SPAN, budget_left=0.62)
 
 
@@ -57,11 +65,8 @@ def test_a_message_with_every_item_passes():
     ("15:30 UTC", "15:30", Gap.CLEAR_TIME),
     ("by 15:30 UTC", "in about 2 hours", Gap.CLEAR_TIME),
     (" Next check: 14:10 UTC.", "", Gap.NEXT),
-    ("Likely cause: not known yet.", "", Gap.CAUSE),
-    ("Likely cause: not known yet.", "It fired because errors rose.", Gap.CAUSE),
 ], ids=[
     "no target", "no span", "a burn with no window", "a bare clock time", "a relative time", "nothing next",
-    "no cause slot", "because is no cause slot",
 ])
 def test_each_item_fails_without_its_words(old, new, gap):
     assert _gaps(_swap(FIRING, old, new)) == [gap]
@@ -84,17 +89,34 @@ def test_a_name_at_the_end_of_a_sentence_is_named():
 
 
 def test_the_targets_own_names_say_nothing_next_or_of_a_cause():
-    """A service or operation named "approve", "review" or "cause" doesn't fill those items."""
-    message = _swap(FIRING, " Next check: 14:10 UTC.", "")
-    message = _swap(_swap(message, "Likely cause: not known yet.", ""), "POST /pay", "POST /review/approve")
+    """A service or operation named "approve", "review" or "cause" is no next step and no cause line."""
+    message = _swap(_swap(FIRING, " Next check: 14:10 UTC.", ""), "POST /pay", "POST /review/approve")
     message = _swap(message, "on checkout", "on cause-api")
+    target = ("POST /review/approve", "cause-api", "99.9%")
 
-    assert _gaps(message, target=("POST /review/approve", "cause-api", "99.9%")) == [Gap.NEXT, Gap.CAUSE]
+    assert _gaps(message, target=target) == [Gap.NEXT]
+    assert _gaps(message, target=target, cause=CAUSE) == [Gap.NEXT, Gap.CAUSE]
+
+
+@pytest.mark.parametrize(("words", "cause", "gaps"), [
+    ("", None, []),
+    ("Likely cause: a deploy of v1.2.3. ", CAUSE, []),
+    ("", CAUSE, [Gap.CAUSE]),
+    ("It fired because errors rose. ", CAUSE, [Gap.CAUSE]),
+    ("Likely cause: not known yet. ", CAUSE, [Gap.CAUSE]),
+    ("Likely cause: not known yet. ", None, [Gap.CAUSE]),
+    ("Likely cause: a deploy of v1.2.3. ", None, [Gap.CAUSE]),
+], ids=[
+    "none, and no line", "one, and its line", "one, and no line", "because is no line", "one it says it doesn't know",
+    "none, and an empty line", "none, and a line that gives one",
+])
+def test_a_message_gives_its_cause_only_when_there_is_one(words, cause, gaps):
+    assert _gaps(_swap(FIRING, "If the burn stops", f"{words}If the burn stops"), cause=cause) == gaps
 
 
 def test_a_next_step_holding_a_targets_name_still_counts():
     """On a service named "deploy", "safe to deploy" is still the next step; a target "x" leaves "Next" alone."""
-    message = ("Deployment freeze lifted on deploy (99.9%)", "Lifted at 14:05 UTC. Likely cause: not known yet. Safe to deploy.")
+    message = ("Deployment freeze lifted on deploy (99.9%)", "Lifted at 14:05 UTC. Safe to deploy.")
     assert _gaps(message, target=("deploy", "99.9%"), state="resolved", span=None, budget_left=0.9) == []
     assert Gap.NEXT not in _gaps("Next check: 14:10 UTC.", target=("x",))
 
@@ -167,7 +189,7 @@ def test_resolved_but_burning_budget_fast_fails():
         assert_alert_text(message, target=("Checkout",), state="resolved", span=None)
     # Every other item in place, it is the one gap
     burning = _swap(RESOLVED, "availability (99.9%)", "availability (99.9%) is burning budget fast")
-    assert _gaps(burning, state="resolved", budget_left=0.58) == [Gap.STATE]
+    assert _gaps(burning, **CLEARED) == [Gap.STATE]
 
 
 @pytest.mark.parametrize("recap", [
@@ -176,7 +198,7 @@ def test_resolved_but_burning_budget_fast_fails():
 ])
 def test_a_resolved_message_may_recap_the_burn_in_the_past(recap):
     message = _swap(RESOLVED, "The alert cleared", f"{recap} The alert cleared")
-    assert _gaps(message, state="resolved", budget_left=0.58) == []
+    assert _gaps(message, **CLEARED) == []
 
 
 def test_a_firing_message_never_says_resolved():
@@ -219,9 +241,19 @@ def _slo_entry(operation: str | None = "POST /pay", statement: str = "99.9%") ->
         "slo_id": "slo-1", "slo_name": "n", "service": "checkout", "operation": operation,
         "slo_type": "availability", "statement_short": statement, "burn_rate": 14.4, "budget_remaining": 0.62,
         "budget_span": SPAN, "severity": "critical", "alert_window": {"long_window_hours": 1, "long_avg_burn_rate": 15.0},
+        "clears_within_minutes": 12.0,
     }
 
 
+def _cleared_entry(operation: str | None = "POST /pay", statement: str = "99.9%", **over) -> dict:
+    return {
+        "slo_id": "slo-1", "slo_name": "n", "service": "checkout", "operation": operation, "slo_type": "availability",
+        "statement_short": statement, "budget_remaining": 0.58, "budget_span": SPAN, "reason": "stopped_firing",
+        "severities": [{"severity": "critical", "fired_at": "2030-01-01T00:00:00+00:00"}], **over,
+    }
+
+
+_REMOVED = _cleared_entry(reason="slo_removed", budget_remaining=None, budget_span=None)
 _BUDGET = {"service": "checkout", "budget_span": SPAN}
 
 # Each alert: its words, what it's about, its state, and the budget left it reports. The Error Budget notices give
@@ -237,6 +269,25 @@ TODAYS = {
         burn_alert_notice([_slo_entry(), _slo_entry("GET /cart", "99%"), _slo_entry(None, "95%")], "critical"),
         TARGET, "firing", 0.62,
     ),
+    "burn alert on a spent budget": (
+        # It carries when the budget would run out, which its words never give
+        burn_alert_notice([{**_slo_entry(), "budget_remaining": 0.0, "projected_exhaustion_hours": 1 / 60}], "critical"),
+        TARGET, "firing", 0.0,
+    ),
+    "burn alert, as a channel that keeps alerts open shows it": (
+        page_summary(*burn_alert_notice([_slo_entry()], "critical")), TARGET, "firing", 0.62,
+    ),
+    "resolve on an operation": (burn_cleared_notice([_cleared_entry()]), TARGET, "resolved", 0.58),
+    "resolve on a whole service": (
+        burn_cleared_notice([_cleared_entry(None)]), ("checkout", "99.9%"), "resolved", 0.58,
+    ),
+    "resolve counting 3 SLOs": (
+        burn_cleared_notice([_cleared_entry(), _cleared_entry("GET /cart", "99%"), _cleared_entry(None, "95%")]),
+        TARGET, "resolved", 0.58,
+    ),
+    "resolve, as a channel that keeps alerts open shows it": (
+        page_summary(*burn_cleared_notice([_cleared_entry()])), TARGET, "resolved", 0.58,
+    ),
     "freeze on a spent budget": (
         freeze_notice({**_BUDGET, "budget_remaining": 0.0, "burn_rate": 3.1}, "", "15%"),
         ("checkout", "99.9%"), "firing", 0.0,
@@ -248,33 +299,36 @@ TODAYS = {
         warning_notice({**_BUDGET, "zone": "orange", "budget_remaining": 0.12}, frozen=False),
         ("checkout", "99.9%"), "firing", 0.12,
     ),
+    "warning about a deploy": (
+        warning_notice({
+            **_BUDGET, "zone": "orange", "budget_remaining": 0.12, "deploy_correlation": {"deploy_version": "1.2.3"},
+            "recommendation": "Consider rolling back checkout v1.2.3",
+        }, frozen=False),
+        ("checkout", "99.9%"), "firing", 0.12,
+    ),
 }
+# The cause the agent found, for the alerts that have one.
+CAUSES = {"warning about a deploy": "a deploy of v1.2.3"}
 
-_BURN_GAPS = {
-    Gap.CLEAR_TIME: "says nothing of when it clears or is next checked",
-    Gap.NEXT: "ends at 'Severity: ...': nothing on what the agent does next or what to do",
-    Gap.CAUSE: "no cause slot",
-}
 _BUDGET_TARGET = "names the service, not the SLO or the target whose budget it gives"
 # The gaps each of today's alerts has, and what each is. Fix the words and its xfail fails: take it off here.
 GAPS: dict[str, dict[Gap, str]] = {
-    "burn alert on an operation": _BURN_GAPS,
-    "burn alert on a whole service": _BURN_GAPS,
-    "burn alert counting 3 SLOs": _BURN_GAPS,
     "freeze on a spent budget": {
         Gap.TARGET: _BUDGET_TARGET,
         Gap.CLEAR_TIME: "'No deploys until it's back above 15%' gives a level, not a time with a zone",
-        Gap.CAUSE: "no cause slot",
     },
     "lift": {
         Gap.TARGET: _BUDGET_TARGET,
         Gap.CLEAR_TIME: "no time it lifted, with a zone",
-        Gap.CAUSE: "no cause slot: nothing on what spent the budget",
     },
     "warning": {
         Gap.TARGET: _BUDGET_TARGET,
         Gap.CLEAR_TIME: "no time it clears, or when it's next checked",
-        Gap.CAUSE: "no cause slot",
+    },
+    "warning about a deploy": {
+        Gap.TARGET: _BUDGET_TARGET,
+        Gap.CLEAR_TIME: "no time it clears, or when it's next checked",
+        Gap.CAUSE: "'Consider rolling back checkout v1.2.3' names the deploy, with no line that says it's the likely cause",
     },
 }
 
@@ -285,7 +339,7 @@ def _cases() -> list:
         pytest.param(
             name, gap, id=f"{name}: {gap.value}",
             marks=[pytest.mark.xfail(strict=True, reason=f"{name}: {gap.value}: {GAPS[name][gap]}")]
-            if gap in GAPS[name] else [],
+            if gap in GAPS.get(name, {}) else [],
         )
         for name in TODAYS for gap in Gap
     ]
@@ -294,16 +348,23 @@ def _cases() -> list:
 @pytest.mark.parametrize(("name", "gap"), _cases())
 def test_todays_alert(name, gap):
     message, target, state, left = TODAYS[name]
-    assert gap not in alert_text_gaps(message, target=target, state=state, span=SPAN, budget_left=left)
+    assert gap not in alert_text_gaps(
+        message, target=target, state=state, span=SPAN, budget_left=left, cause=CAUSES.get(name),
+    )
+
+
+def test_the_resolve_of_a_removed_slo_passes():
+    """It reports no budget, so there is no span to state."""
+    assert_alert_text(burn_cleared_notice([_REMOVED]), target=TARGET, state="resolved", span=None)
 
 
 def test_todays_alerts_are_the_words_the_agents_send():
     """Guard: the matrix reads the real words, with the span and the targets in them."""
-    title, body = TODAYS["burn alert on an operation"][0]
+    title, body = burn_alert_notice([_slo_entry()], "critical", now=datetime(2030, 1, 1, 14, 5, tzinfo=timezone.utc))
     assert title == "POST /pay on checkout is burning its availability budget (99.9%)"
     assert body == (
         "Burning at 15× over the last hour, with 62.0% of its budget left (measured over 1.1 of 30 days). "
-        "Severity: critical."
+        "Severity: critical. If the burn stops now, it will clear by about 14:20 UTC."
     )
     assert TODAYS["freeze on a spent budget"][0] == (
         "Deployment freeze recorded on checkout",

@@ -624,9 +624,10 @@ class PolicyEngine:
                 conditions_evaluated=conditions_evaluated,
             )
 
-        # 2. The caps per tenant
+        # 2. The caps per tenant. One that only finishes earlier actions (an alert again, for a channel that missed
+        # it) was counted with them, so a channel that stays down uses up nothing.
         tenant_id = action.tenant_id
-        caps = self._tenant_caps
+        caps = None if action.finishes else self._tenant_caps
         if caps is not None and action.action_type in caps.caps:
             conditions_evaluated.append(f"tenant_cap:{action.action_type}")
             if caps.full(tenant_id, action.agent_id, action.action_type):

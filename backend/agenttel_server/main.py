@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from agenttel_server.agents.coordinator import coordinator
 from agenttel_server.agents.custom import custom_agent_registry
+from agenttel_server.agents.deadman import deadman_check
 from agenttel_server.agents.event_bridge import event_bridge
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.scheduler import agent_scheduler
@@ -70,7 +71,7 @@ from agenttel_server.middleware.rate_limit_tenant import TenantRateLimitMiddlewa
 from agenttel_server.middleware.read_only_demo import ReadOnlyDemo
 from agenttel_server.middleware.response_meta import ResponseMetaMiddleware
 from agenttel_server.middleware.tenant import TenantContextMiddleware
-from agenttel_server.platform import approval_delivery, prometheus
+from agenttel_server.platform import approval_delivery, prometheus, self_telemetry
 from agenttel_server.platform.bus import create_bus
 from agenttel_server.platform.destinations import warn_about_unusable_allowlist
 from agenttel_server.platform.ingest_keys import ensure_quickstart_ingest_key, reveal_sweep_loop
@@ -135,6 +136,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _start_time = time.monotonic()
 
     warn_about_unusable_allowlist()
+    # AgentTel's own traces, when SELF_TELEMETRY_OTLP_ENDPOINT names where they go (platform/self_telemetry.py)
+    self_telemetry.configure()
 
     # Startup — initialize Redis (optional for "all", required for split roles)
     redis_answered = await redis_client.initialize(settings.redis_url)
@@ -206,6 +209,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "once per cycle. Use 1 worker until agent runs are queued.", workers,
             )
         scheduler_task = asyncio.create_task(agent_scheduler.run())
+        # Its own task: a scheduler stuck in a cycle doesn't stop it (agents/deadman.py)
+        background.append(asyncio.create_task(deadman_check.run()))
         # Start event bridge for durable event delivery (when reactive events enabled)
         if settings.reactive_events_enabled:
             await event_bridge.start()
@@ -299,6 +304,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if plan.sketch_flush:
         await ingest_stats.flush_usage()
     await notification_service.stop_background_sends()
+    self_telemetry.shutdown()
     await telemetry_store.close()
     await storage.close()
     await redis_client.close()

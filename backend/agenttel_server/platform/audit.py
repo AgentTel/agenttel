@@ -22,6 +22,7 @@ from ulid import ULID
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import without_held
 from agenttel_server.models.audit import RECORDED_ONLY_OUTCOME, AuditEntry, AuditPage, AuditQuery
+from agenttel_server.platform.agent_cycle import current_cycle_id
 from agenttel_server.platform.audit_facts import audit_facts
 from agenttel_server.platform.gate_scope import (
     OUTSIDE_GATE_FLAG,
@@ -74,9 +75,11 @@ class AuditLogger:
         operation: str | None = None,
         outcome_detail: str | None = None,
         approved_by: str | None = None,
+        cycle_id: str | None = None,
     ) -> AuditEntry:
         """The entry ``log_action`` records, not saved: for a change that saves its
-        entry in the same transaction as itself (an SLO proposal's accept)."""
+        entry in the same transaction as itself (an SLO proposal's accept). ``cycle_id``: the agent cycle it
+        belongs to, by default the one running (platform/agent_cycle.py)."""
         # What a request holds only to run with (an external tool's sealed arguments) is on no row: every row of
         # its ask, its decision and its run is written from its params, and here is where they all pass.
         input_data = without_held(input_data or {})
@@ -104,6 +107,7 @@ class AuditLogger:
             status=status,
             duration_ms=duration_ms,
             timestamp=datetime.now(timezone.utc),
+            cycle_id=cycle_id or current_cycle_id(),
             **facts.as_dict(),
         )
 
@@ -122,6 +126,7 @@ class AuditLogger:
         operation: str | None = None,
         outcome_detail: str | None = None,
         approved_by: str | None = None,
+        cycle_id: str | None = None,
     ) -> AuditEntry:
         """Record one action.
 
@@ -139,7 +144,7 @@ class AuditLogger:
         entry = await self._save(self.entry(
             agent_id, action_type, description, input_data, output_data, status, duration_ms,
             person=person, service=service, operation=operation,
-            outcome_detail=outcome_detail, approved_by=approved_by,
+            outcome_detail=outcome_detail, approved_by=approved_by, cycle_id=cycle_id,
         ))
         if outside:
             refuse_outside("Writing the audit row", agent_id, action_type)

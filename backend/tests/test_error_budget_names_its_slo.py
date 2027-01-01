@@ -527,8 +527,9 @@ LIFT_TOOL_PARAMS = {"service": SERVICE, "reason": "Release train", "note": "Rele
 
 
 def _whole(row: AuditEntry) -> dict[str, object]:
-    """A row as it's kept, but for what every row has of its own: its id and when it was written."""
-    return row.model_dump(exclude={"id", "timestamp", "duration_ms"})
+    """A row as it's kept, but for what every row has of its own: its id, when it was written and the cycle it joins
+    (tests/test_agent_cycle_rows.py checks that join)."""
+    return row.model_dump(exclude={"id", "timestamp", "duration_ms", "cycle_id"})
 
 
 def _lifted(freeze) -> dict[str, object]:

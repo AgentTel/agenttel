@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass
 
 from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason
+from agenttel_server.platform import self_telemetry
+from agenttel_server.platform.agent_cycle import note_llm_fallback
 from agenttel_server.platform.llm.base import (
     LLMProvider,
     LLMRefusalError,
@@ -258,7 +260,25 @@ class ResilientLLMProvider(LLMProvider):
 
         ks = get_killswitch()
         if ks.is_disabled:
+            note_llm_fallback("error")  # the provider failed before: this cycle's rules answer
             raise LLMDisabledError(ks.reason, reason_code=ks.reason_code)
+
+        # One span for the call, its retries and its fallback provider (platform/self_telemetry.py): no prompt or
+        # reply on it. A call that fails says which way: error.type is its reason code.
+        with self_telemetry.inference_span(self._provider_name(self._primary), _model_name(self._primary) or None) as span:
+            try:
+                return await self._attempts(call_fn, ks, span)
+            except LLMRefusalError:
+                span.failed("refused")
+                note_llm_fallback("error")
+                raise
+            except Exception as exc:
+                span.failed(classify_llm_error(exc)[0])
+                note_llm_fallback("error")
+                raise
+
+    async def _attempts(self, call_fn, ks, span) -> LLMResponse:  # noqa: ANN001 -- see _execute_with_resilience
+        """The primary provider with its retries, then the fallback provider; the killswitch tripped when both fail."""
 
         # If the killswitch just cleared (cooldown probe), also reset the
         # circuit breaker so the probe call actually reaches the provider.
@@ -293,6 +313,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
                 _note_success(ks)
                 self._record_usage(self._primary, elapsed_ms, response)
+                self_telemetry.answered(span, self._provider_name(self._primary), response.model, response.usage)
                 return response
 
             except LLMRefusalError:
@@ -366,6 +387,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
                 _note_success(ks)
                 self._record_usage(self._fallback, elapsed_ms, response)
+                self_telemetry.answered(span, self._provider_name(self._fallback), response.model, response.usage)
                 return response
             except Exception as fallback_exc:
                 scrub_llm_error(fallback_exc)

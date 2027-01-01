@@ -64,6 +64,11 @@ from agenttel_server.agents.error_budget.service_budgets import (
     set_change,
     summarize,
 )
+from agenttel_server.agents.error_budget.warning_delivery import (
+    channels_now,
+    kept_services,
+    warnings_owed,
+)
 from agenttel_server.agents.llm_helpers import parse_and_validate
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.reactive import ReactiveEventHandler
@@ -1062,7 +1067,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         closing += await self._lift_requests_to_close(service_zones if isinstance(service_zones, dict) else {})
 
         if not assessments:
-            return [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones, active_freezes)]
+            only = [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones, active_freezes)]
+            return [*only, *await self._warnings_to_send_again(service_zones, only)]
 
         actions: list[AgentAction] = closing
         # Read now, as an SLO can be removed while the run is on its way here, and once: a lift is about the freeze
@@ -1265,6 +1271,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         await self.memory.set(key, None)
 
         actions.extend(await self._deploy_warnings(deploy_correlations, assessments, service_zones, active_freezes))
+        actions.extend(await self._warnings_to_send_again(service_zones, actions))
 
         # --- Budget report: at most once an hour, or at once when a zone, the set
         # of SLOs or a breach changed (agents/report_cadence.py) ---
@@ -1367,6 +1374,34 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 tenant_id=get_tenant_id(),
             ))
             await self.stamp_decided(actions[-1], self.cadence_key(stamp))
+        return actions
+
+    async def _warnings_to_send_again(self, service_zones: object, decided: list[AgentAction]) -> list[AgentAction]:
+        """A budget warning somebody missed (a channel that was down), decided again for them while it still goes in
+        its service's zone (``goes_again_in``), in an action that only ``finishes`` the first: see ``warning_delivery``. Not one
+        this run already warns about anew, and none under record-only or in a dry run, where nothing goes out; under
+        record-only one that's over is still forgotten."""
+        if in_dry_run() or not isinstance(service_zones, dict):
+            return []
+        if not kept_services(self.memory):  # the channels are read only for a warning that can still be owed
+            return []
+        channels = await channels_now()
+        zones = {str(svc): str(info["zone"]) for svc, info in service_zones.items() if isinstance(info, dict) and info.get("zone")}
+        warned_anew = {str(a.params.get("service", "")) for a in decided if a.action_type == "budget_warning"}
+        actions: list[AgentAction] = []
+        for warning in await warnings_owed(self.memory, zones, channels, datetime.now(timezone.utc)):
+            if self.records_only_for_tenant or warning.service in warned_anew:
+                continue
+            action = AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="budget_warning",
+                description=warning.alert.body,
+                params={"service": warning.service, "zone": warning.zone, "severity": warning.alert.severity},
+                tenant_id=get_tenant_id(),
+            )
+            action.finishes[warning.service] = warning.raised_at
+            actions.append(action)
         return actions
 
     def _freeze_lift_threshold(self) -> float:
@@ -1980,7 +2015,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     @gate_only
     async def _execute_budget_warning(self, action: AgentAction) -> AgentAction:
         """Issue a budget warning notification."""
-        return await execute_budget_warning(self.id, action)
+        return await execute_budget_warning(self.id, self.memory, action)
 
     @gate_only
     async def _execute_reallocation(self, action: AgentAction) -> AgentAction:
