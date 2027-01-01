@@ -16,13 +16,15 @@ from __future__ import annotations
 import ast
 import asyncio
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import agenttel_server
+from agenttel_server.agents.error_budget import warning_delivery
+from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.slo import alert_delivery
 from agenttel_server.agents.slo import handlers as slo_handlers
 from agenttel_server.agents.slo.agent import SloAgent
@@ -371,6 +373,37 @@ async def test_an_slo_notice_without_page_events_does_not_go_there(pager):
     await _settled()
 
     assert pager.tries == 0 and pager.channel_id not in notice.took
+
+
+async def test_a_budget_warning_is_not_owed_to_a_channel_that_never_gets_one(pager, receivers: Receivers, monkeypatch):  # noqa: F811
+    """It carries no page events, so it's never handed to one: were that channel owed it, it would be sent again every
+    cycle. A message channel that was down when it went out is owed it, until it has it."""
+    monkeypatch.setattr(warning_delivery, "_LONGEST_WAIT", timedelta(0))
+    slack, webhook = await add_channel("slack"), await add_channel("webhook")
+    receivers.down.add(webhook)
+    agent = ErrorBudgetAgent()
+    agent.status = AgentStatus.RUNNING
+    agent.config = AgentConfig(policy="auto-approve")
+    warning = warning_delivery.KeptWarning(
+        "checkout", "orange", datetime.now(timezone.utc), Alert("t", "b", "high", "/agents/error-budget-agent"),
+    )
+
+    async def send(*, first: bool) -> None:
+        delivery = warning_delivery.WarningDelivery(agent.memory, warning, await warning_delivery.channels_now())
+        if first:
+            await delivery.keep()
+        await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")
+        await _settled()
+
+    await send(first=True)
+    assert receivers.copies() == {slack: 1} and pager.tries == 0
+    zones = {"checkout": {"zone": "orange"}}
+    assert [action.params["service"] for action in await agent._warnings_to_send_again(zones, [])] == ["checkout"]
+
+    receivers.down.clear()
+    await send(first=False)  # as the agent's resend does
+    assert receivers.copies() == {slack: 1, webhook: 1} and pager.tries == 0
+    assert await agent._warnings_to_send_again(zones, []) == []
 
 
 def test_the_key_that_leaves_is_a_hash_with_nothing_of_the_tenant():

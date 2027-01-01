@@ -171,7 +171,8 @@ async def channels_now() -> list[NotificationChannel]:
     """The tenant's channels that are on, or an empty list when they can't be read: the bell still gets the warning,
     and they get it at a later cycle."""
     try:
-        return await notification_service.channels_on()
+        # One that keeps an alert open gets burn alerts alone, so it's never handed a warning, nor owed one.
+        return [channel for channel in await notification_service.channels_on() if not notification_service.takes_events(channel)]
     except Exception as exc:
         logger.warning("Couldn't read the channels a budget warning goes to: %s", type(exc).__name__)
         return []
