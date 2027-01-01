@@ -344,7 +344,7 @@ class Settings(BaseSettings):
     agent_breaker_backoff_minutes: str = "1,5,15,60"
     # The dead-man check (agents/deadman.py): an agent that runs for a tenant and has had no cycle work for this
     # many of its cycle intervals is said to a person once, in the app and on every channel that's on, as a pause
-    # is. A tenant its breaker paused is told by that. 0: no check.
+    # is. A tenant its breaker paused is told by that. 0: no notice, but the Prometheus gauges are still set.
     agent_deadman_intervals: int = Field(3, ge=0)
 
     # AgentTel's own traces (platform/self_telemetry.py): an OTLP/HTTP traces URL, such as

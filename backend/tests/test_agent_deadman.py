@@ -235,6 +235,28 @@ async def test_zero_intervals_turns_it_off(agent, clock, sent):
     assert sent.alerts == []
 
 
+async def test_with_the_check_off_prometheus_still_has_the_requests_waiting(clock, sent, monkeypatch):
+    """0 turns off the silence notice only: the requests waiting are still counted, and nothing is silent."""
+    from agenttel_server.agents import deadman
+
+    agent = _Agent(clock, "deadman-off-agent")
+
+    async def waiting():
+        return {agent.id: 3}
+
+    monkeypatch.setattr(deadman, "_pending_by_agent", waiting)
+    # What an earlier pass, or a process with the check on, left there
+    prometheus.AGENT_APPROVALS_PENDING.labels(agent.id).set(9)
+    prometheus.AGENT_TENANTS_SILENT.labels(agent.id).set(5)
+    check = _check(agent, clock, intervals=0)
+    await check.check(["tenant-a", "tenant-b"])
+    clock.advance(ALLOWED * 10)
+    assert await check.check(["tenant-a", "tenant-b"]) == []
+    assert prometheus.AGENT_APPROVALS_PENDING.labels(agent.id)._value.get() == 6
+    assert prometheus.AGENT_TENANTS_SILENT.labels(agent.id)._value.get() == 0
+    assert sent.alerts == [] and sent.bell == []
+
+
 async def test_the_setting_defaults_to_three_intervals_and_refuses_a_negative(monkeypatch):
     from pydantic import ValidationError
 

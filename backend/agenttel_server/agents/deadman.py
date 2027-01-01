@@ -7,7 +7,8 @@
           ├─ yes, and its breaker paused it ──▶ nothing more: the pause told a person
           ├─ yes ──▶ silent: a notice, once until a cycle works there, on the bell and every channel that's on
           └─ no, after a notice ──▶ the bell says it works again
-      Prometheus, per agent: the tenants it's silent for, and its requests waiting for a person (both across tenants)
+      Prometheus, per agent: the tenants it's silent for, and its requests waiting for a person (both across tenants),
+      set with AGENT_DEADMAN_INTERVALS=0 too, which turns off only the notice
 
 What a breaker can't see, this does: an agent the scheduler never starts or never reaches, a cycle that never ends,
 a scheduler that stopped. A whole process that stops (or an event loop held) stops this too: alert on
@@ -105,11 +106,11 @@ class DeadManCheck:
         self._running = False
 
     async def check(self, tenant_ids: list[str] | None = None) -> list[tuple[str, str]]:
-        """One pass. Returns the (agent, tenant) pairs that are silent now (told or not)."""
-        if self.intervals <= 0:
-            return []
+        """One pass. Returns the (agent, tenant) pairs that are silent now (told or not). With no intervals (0) none
+        is, and no one is told, but Prometheus still has each agent's requests waiting, and 0 silent tenants."""
         from agenttel_server.platform.context import set_tenant_id
 
+        watching = self.intervals > 0
         if tenant_ids is None:
             tenant_ids = await _tenant_ids()
         now = self.clock()
@@ -121,6 +122,8 @@ class DeadManCheck:
             for agent_id, count in (await _pending_by_agent()).items():
                 if agent_id in waiting:
                     waiting[agent_id] += count
+            if not watching:
+                continue
             for agent in agents:
                 if await self._check_one(agent, tenant_id, now):
                     silent.append((agent.id, tenant_id))
