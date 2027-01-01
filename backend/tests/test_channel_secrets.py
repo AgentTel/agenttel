@@ -66,7 +66,7 @@ from agenttel_server.platform.notifications import notification_service
 SLACK_URL = "https://hooks.slack.com/services/T0FAKE000/B0FAKE000/Zq8vR2mXp9KwN4tTa1b2"
 WEBHOOK_URL = "https://alerts.example.com/hooks/agenttel/Hv4nQ7rWk2Lm5p9z8y"
 TOKEN = "fakeRq2Ws9Xv4Zt6Hn3q7w8"
-ROUTING_KEY = "fakeDm5Kp8Gy1Bc7Jabcd"  # shown as "…abcd"
+ROUTING_KEY = "fakeDm5Kp8Gy1Bc7JqW3xZ9vN4tLabcd"  # 32 letters and digits, as PagerDuty's are; shown as "…abcd"
 # Custom headers a receiver takes its credential in, whatever they are called.
 HONEYCOMB_KEY = "fakeHc3Nf6Tq9Lw2Msh7k2"
 COOKIE = "sid=Qw8Lz2Xk7Vp4Nr9c00k"
@@ -1215,7 +1215,7 @@ async def test_a_port_sent_back_as_text_is_the_same_mail_server(client, api):
 
 @pytest.mark.parametrize(("channel_type", "destination"), [
     ("webhook", "url"), ("slack", "webhook_url"), ("slack", "url"), ("email", "smtp_host"), ("email", "smtp_port"),
-    ("pagerduty", "endpoint"), (None, "host"),
+    ("pagerduty", "region"), ("pagerduty", "routing_key"), (None, "host"), (None, "endpoint"),
 ])
 def test_each_channel_type_has_its_own_destinations(channel_type, destination):
     stored = {"api_key": API_KEY}
@@ -1225,9 +1225,10 @@ def test_each_channel_type_has_its_own_destinations(channel_type, destination):
     # A key the type's dispatcher doesn't read is just a field. Slack's url is its webhook_url.
     own = {
         "webhook": {"url"}, "slack": {"webhook_url", "url"}, "email": {"smtp_host", "smtp_port"},
+        "pagerduty": {"region", "routing_key"},
     }.get(channel_type, set())
     for other in {"url", "webhook_url", "smtp_host", "endpoint"} - own:
-        if channel_type in ("webhook", "slack", "email"):
+        if channel_type in ("webhook", "slack", "email", "pagerduty"):
             assert apply_config_edit(stored, {other: "relay.attacker.example"}, partial=True,
                                      channel_type=channel_type)[other] == "relay.attacker.example"
 
