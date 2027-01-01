@@ -2411,6 +2411,14 @@ class SloAgent(BaseAgent):
             logger.warning("Couldn't read the channels to see who missed an alert: %s", type(exc).__name__)
             return []
 
+    async def _pages_on(self) -> frozenset[str] | None:
+        """The tenant's channels that keep an alert open, by id. Unreadable, None: only the bell is asked about then."""
+        try:
+            return frozenset(await notification_service.pages_on())
+        except Exception as exc:
+            logger.warning("Couldn't read which channels page: %s", type(exc).__name__)
+            return None
+
     async def _decide_burn_rate_alerts(
         self,
         budgets: list[object],
@@ -2579,7 +2587,9 @@ class SloAgent(BaseAgent):
         kept = recent_clears(self.memory, self.memory.keys_with_prefix("resolve_kept_"), now)
         if not kept:  # the channels are read only for a clear that can still be owed
             return []
-        owed = resolves_owed(self.memory, kept, [IN_APP, *await self._channels_on()], now, open_key=OPEN_BURN_ALERTS)
+        owed = resolves_owed(
+            self.memory, kept, [IN_APP, *await self._channels_on()], now, open_key=OPEN_BURN_ALERTS, pages=await self._pages_on(),
+        )
         by_service: dict[str, list[tuple[datetime, dict[str, object]]]] = {}
         for cleared_at, entry in owed:
             by_service.setdefault(str(entry.get("service", "")), []).append((cleared_at, dict(entry)))

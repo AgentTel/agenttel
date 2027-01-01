@@ -14,7 +14,12 @@ from ulid import ULID
 from agenttel_server.agents.base import WOULD_HAVE_PREFIX
 from agenttel_server.agents.coordinator import coordinator
 from agenttel_server.agents.memory import AgentMemory
-from agenttel_server.agents.slo.alert_delivery import BurnAlertDelivery, BurnClearDelivery, Entry
+from agenttel_server.agents.slo.alert_delivery import (
+    ENDS_OUTAGE,
+    BurnAlertDelivery,
+    BurnClearDelivery,
+    Entry,
+)
 from agenttel_server.agents.slo.baselines import SHIFT_DAYS
 from agenttel_server.agents.slo.formatting import format_error_rate, format_p99, format_slo_target
 from agenttel_server.agents.slo.recheck import apply_update, still_waiting
@@ -32,10 +37,12 @@ from agenttel_server.models.slo import (
     format_objective,
     slo_subject,
 )
+from agenttel_server.platform.alert_events import AlertEvent, page_summary
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.gate_scope import gate_only
-from agenttel_server.platform.notifications import Alert, inbox_severity
+from agenttel_server.platform.notifications import Alert, goes_to_channels, inbox_severity
 from agenttel_server.platform.slo.burn_events import (
+    BURN_EVENT_CLASS,
     LAST_QUIET_AT,
     OPEN_BURN_ALERTS,
     QUIET_SECONDS,
@@ -47,6 +54,7 @@ from agenttel_server.platform.slo.burn_events import (
     burn_cleared_stamp,
     clear_decided,
     open_alerts,
+    outage_key,
     still_open_since,
 )
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS
@@ -632,11 +640,66 @@ def suggestion_line(params: Mapping[str, object], *, tighter: bool) -> str:
     return NONE_SUGGESTED_LINE.format(name=name) if new is None else SUGGESTED_LINE.format(new=new, old=old, name=name)
 
 
+# A burn alert's page: the one-SLO title (``page_summary``), then these figures. Its severity is a field of its own.
+PAGE_MEASURED = "{burn} over the last {window}, with {left} of its budget left{measured}"
+
+
 def _burn_alert(entries: list[Entry], stored: Mapping[str, SloDefinition]) -> Alert:
-    """A burn alert's notice about these SLOs, as bad as the worst of them, leading to its page."""
+    """A burn alert's notice about these SLOs, as bad as the worst of them, leading to its page; and for a channel
+    that keeps an alert open, the trigger that opens or updates its outage's (``_page_triggers``)."""
     severity = str(entries[0].get("severity", "medium"))
     title, body = burn_alert_notice(entries, severity, stored)
-    return Alert(subject=title, body=body, severity=inbox_severity(severity), link=_slo_page(entries[0].get("slo_id")))
+    return Alert(
+        subject=title, body=body, severity=inbox_severity(severity), link=_slo_page(entries[0].get("slo_id")),
+        page=_page_triggers(entries, stored),
+    )
+
+
+def _page_triggers(entries: Sequence[Entry], stored: Mapping[str, SloDefinition]) -> tuple[AlertEvent, ...]:
+    """One trigger per outage (``outage_key``) a critical or high SLO in the alert belongs to, from the worst of them:
+    the same alert on the channel for every SLO burning on the service and as it goes from high to critical, and a new
+    one after a resolve. Its summary names the SLO, the burn over the window that fired and the budget left; nothing
+    of the tenant."""
+    tenant_id = get_tenant_id()
+    worst: dict[str, Entry] = {}
+    for entry in sorted(entries, key=lambda e: _severity_rank(e.get("severity"))):
+        if entry.get("slo_id") and goes_to_channels(inbox_severity(entry.get("severity", "medium"))):
+            worst.setdefault(outage_key(tenant_id, str(entry.get("service") or "")), entry)
+    events: list[AlertEvent] = []
+    for key, entry in worst.items():
+        severity, slo_id = str(entry.get("severity")), str(entry.get("slo_id"))
+        title, _ = burn_alert_notice([entry], severity, stored)
+        figures = _figures(entry, severity)
+        service, operation = str(entry.get("service") or ""), str(entry.get("operation") or "")
+        events.append(AlertEvent(
+            action="trigger", dedup_key=key, severity=severity,
+            summary=page_summary(title, PAGE_MEASURED.format(**figures)), source=service, component=operation,
+            group=service, event_class=BURN_EVENT_CLASS, link=_slo_page(slo_id),
+            details={
+                "slo": str(entry.get("slo_name") or slo_id), "service": service, "operation": operation,
+                "slo_type": _stored_type(entry, stored), "severity": severity,
+                "burn": figures["burn"], "over_the_last": figures["window"], "budget_left": figures["left"],
+                **({"measured_over": figures["measured"].strip(" ()")} if figures["measured"] else {}),
+            },
+        ))
+    return tuple(events)
+
+
+def _page_resolves(entries: Sequence[Entry], stored: Mapping[str, SloDefinition]) -> tuple[AlertEvent, ...]:
+    """One resolve per outage these clears end (``ENDS_OUTAGE``). A clear that leaves a burn alert open on the
+    service, critical gone and high still burning or another SLO's, resolves nothing: the channel's alert stays."""
+    tenant_id = get_tenant_id()
+    events: dict[str, AlertEvent] = {}
+    for entry in entries:
+        service = str(entry.get("service") or "")
+        if entry.get(ENDS_OUTAGE) is not True or outage_key(tenant_id, service) in events:
+            continue
+        title, _ = burn_cleared_notice([dict(entry)], stored)
+        events[outage_key(tenant_id, service)] = AlertEvent(
+            action="resolve", dedup_key=outage_key(tenant_id, service), severity=cleared_severity(entry),
+            summary=page_summary(title), source=service,
+        )
+    return tuple(events.values())
 
 
 # The open burn-rate alerts (OPEN_BURN_ALERTS, platform/slo/burn_events.py) under record-only: the agent's own
@@ -1306,25 +1369,53 @@ async def execute_burn_rate_alert_cleared(
         events[i]["ends_outage"] = left_open is not None and service not in left_open
     for data in events:
         await _publish_burn_event(agent_id, EventType.SLO_BURN_CLEARED, data)
-    await _mark_clears_ran(memory, cleared, cleared_at)
-    await _forget_open_burns(memory, cleared)
-    # Each SLO's alerts this leaves open, and whose clear wasn't decided, keep their stamps: a severity can still
-    # be waiting out its own wait.
+    # The stamps first: a server that stops after any of these steps must not leave a burn that comes back held back by
+    # an alert whose resolve still goes. Each SLO's alerts this leaves open, and whose clear wasn't decided, keep
+    # theirs: a severity can still be waiting out its own wait.
     slo_ids = {slo_id for slo_id, _, _ in cleared}
     opened = open_burn_alerts(memory)
-    keep = {slo_id: _undecided(opened, slo_id, lambda key: memory.get(key)) for slo_id in slo_ids}
+    keep = {
+        slo_id: {
+            severity for severity in _undecided(opened, slo_id, lambda key: memory.get(key))
+            if (slo_id, severity, str(opened[slo_id][severity].get("fired_at") or "")) not in cleared
+        }
+        for slo_id in slo_ids
+    }
     await _give_back_alert_stamps(memory, slo_ids, keep=keep)
-
-    delivery = BurnClearDelivery(memory, action, entries, lambda owed: _resolve_alert(owed, stored), open_key=OPEN_BURN_ALERTS)
+    # Kept before the alerts are forgotten: a server that stops in between still owes the resolve, or a channel that
+    # keeps an alert open would keep it for good. Each clear's entry says whether its outage is over, so a resolve sent
+    # again closes that alert, or leaves it, as the first would have.
+    kept = [
+        {**entry, ENDS_OUTAGE: left_open is not None and str(entry.get("service") or "") not in left_open} for entry in entries
+    ]
+    delivery = BurnClearDelivery(
+        memory, action, kept, lambda owed: _resolve_alert(owed, stored), open_key=OPEN_BURN_ALERTS, pages=await _pages_on(),
+    )
     await delivery.keep()
+    await _mark_clears_ran(memory, cleared, cleared_at)
+    await _forget_open_burns(memory, cleared)
     await _send_resolve(action, delivery)
     return action
 
 
 def _resolve_alert(entries: list[Entry], stored: Mapping[str, SloDefinition]) -> Alert:
-    """A clear's resolve message about these SLOs, shown in the bell as info, leading to the first one's page."""
+    """A clear's resolve message about these SLOs, shown in the bell as info, leading to the first one's page; and
+    for a channel that keeps an alert open, a resolve where the outage is over (``_page_resolves``)."""
     title, body = burn_cleared_notice(entries, stored)  # type: ignore[arg-type]
-    return Alert(subject=title, body=body, severity="info", link=_slo_page(entries[0].get("slo_id")))
+    return Alert(
+        subject=title, body=body, severity="info", link=_slo_page(entries[0].get("slo_id")),
+        page=_page_resolves(entries, stored),
+    )
+
+
+async def _pages_on() -> frozenset[str] | None:
+    """The channels that keep an alert open, by id. None when they can't be read: the resolve then goes to the bell
+    alone, as the send reads the channels again and couldn't tell one that keeps an alert open from the others."""
+    try:
+        return frozenset(await notification_service.pages_on())
+    except Exception as exc:
+        logger.warning("Couldn't read which channels page: %s", type(exc).__name__)
+        return None
 
 
 async def _send_resolve(action: AgentAction, delivery: BurnClearDelivery) -> None:
@@ -1349,7 +1440,9 @@ async def _resend_resolve(memory: AgentMemory, action: AgentAction) -> AgentActi
     action.status = "executed"
     action.executed_at = datetime.now(timezone.utc)
     action.result = "Sent the resolve message again to whoever missed it"
-    delivery = BurnClearDelivery(memory, action, entries, lambda owed: _resolve_alert(owed, stored), open_key=OPEN_BURN_ALERTS)
+    delivery = BurnClearDelivery(
+        memory, action, entries, lambda owed: _resolve_alert(owed, stored), open_key=OPEN_BURN_ALERTS, pages=await _pages_on(),
+    )
     await _send_resolve(action, delivery)
     return action
 

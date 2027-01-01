@@ -4,6 +4,7 @@ Who gets what is decided here, and no agent names a channel type for an alert of
 
     send_alert ──▶ the bell, always ──▶ critical or high: every channel the tenant has on, each on its own
                                     └─▶ ``every_channel`` (a request for approval): the same, however bad it is
+               └─▶ a channel that keeps an alert open: only an SLO alert's ``page``, its trigger or resolve, never anything else
     send_later ──▶ one channel type, in the background (a custom agent's own list of types)
     send ────────▶ one channel type, waited for (a notice in the app, the digest)
 
@@ -23,7 +24,7 @@ import contextvars
 import logging
 from collections import Counter, deque
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
 from time import monotonic
@@ -39,6 +40,7 @@ from agenttel_server.models.notification import (
     NotificationChannel,
     NotificationRecord,
 )
+from agenttel_server.platform.alert_events import AlertEvent, pages, sent_dedup_key
 from agenttel_server.platform.channel_secrets import (
     ANOTHER_DOMAIN_MESSAGE,
     EMAIL_RECIPIENT_KEYS,
@@ -119,12 +121,18 @@ _T = TypeVar("_T")
 
 @dataclass(frozen=True)
 class Alert:
-    """An alert as a person reads it."""
+    """An alert as a person reads it, and what a channel that keeps an alert open gets of it.
+
+    ``page``: the alert events (platform/alert_events.py) such a channel is sent in place of the words, one per
+    outage: a trigger as a burn alert fires, a resolve as its outage ends. An alert with none, a request for
+    approval or any notice, doesn't go to such a channel at all.
+    """
 
     subject: str
     body: str
     severity: InboxSeverity
     link: str
+    page: tuple[AlertEvent, ...] = ()
 
 
 class OwedAlert(Protocol):
@@ -168,6 +176,7 @@ class _Message:
     event_type: InboxEventType
     severity: InboxSeverity
     link: str
+    page: tuple[AlertEvent, ...] = ()
 
 
 def due_again(raised_at: datetime, missed_at: datetime, now: datetime, longest: timedelta) -> bool:
@@ -430,7 +439,9 @@ class NotificationService:
         self, alert: OwedAlert, *, recipient: str, event_type: InboxEventType, every_channel: bool = False,
     ) -> None:
         """An agent's alert, to everyone still owed it: the bell, and for a critical or high one, or any with
-        ``every_channel``, every channel the tenant has on, whatever its type.
+        ``every_channel``, every channel the tenant has on, whatever its type. A channel that keeps an alert open
+        gets only an SLO alert's ``page``: nothing at all of an alert without one, or of a request for approval,
+        an agent that stopped or any other notice, ``every_channel`` or not (``_pages``).
 
         The bell first: it waits for nobody's server. Each channel then gets its own send in the
         background, in its own line, with its own limit and its own record, so one that's down or
@@ -442,9 +453,22 @@ class NotificationService:
             await self._hand_over(alert, IN_APP, partial(self._send, _message(IN_APP, recipient, event_type, in_app)))
         for channel in await self.channels_on():
             owed = alert.owed(channel.id)
-            if owed is not None and (every_channel or goes_to_channels(owed.severity)):
-                message = _message(channel.channel_type, recipient, event_type, owed)
-                await self._hand_over(alert, channel.id, partial(self._queue_alert, channel.id, message, alert))
+            if owed is None or not (every_channel or goes_to_channels(owed.severity)):
+                continue
+            if self.takes_events(channel) and not _pages(event_type, owed):
+                continue
+            message = _message(channel.channel_type, recipient, event_type, owed)
+            await self._hand_over(alert, channel.id, partial(self._queue_alert, channel.id, message, alert))
+
+    def takes_events(self, channel: NotificationChannel) -> bool:
+        """Whether a channel keeps an alert open until told it ended: it gets an SLO alert's page events, and nothing else."""
+        dispatcher = self._dispatchers.get(channel.channel_type)
+        return dispatcher is not None and dispatcher.takes_events
+
+    async def pages_on(self) -> set[str]:
+        """The ids of the tenant's channels that are on and keep an alert open (``takes_events``): who a
+        resolve is owed to only once an outage has ended."""
+        return {channel.id for channel in await self.channels_on() if self.takes_events(channel)}
 
     async def channels_on(self) -> list[NotificationChannel]:
         """The tenant's channels an alert can go to: each one that's on, of a type this server sends to."""
@@ -484,9 +508,12 @@ class NotificationService:
                 return
             # A person can answer a request between two tries of one send. A burn alert's tries go on.
             check = {"still_wanted": partial(alert.still_wanted, channel_id)} if message.event_type == "approval" else {}
-            outcome = await self._dispatch_until(
-                ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(_with_link(message)), **check,
-            )
+            if self.takes_events(channel):
+                outcome = await self._page_until(ends_at, channel, message)
+            else:
+                outcome = await self._dispatch_until(
+                    ends_at, channel, _storable(message.recipient), _storable(message.subject), _storable(_with_link(message)), **check,
+                )
             if not outcome.delivered:
                 await _note(alert.not_sent, channel_id)
         except asyncio.CancelledError:
@@ -591,6 +618,29 @@ class NotificationService:
         except asyncio.TimeoutError:
             return DeliveryOutcome(delivered=False, problem="timeout")
 
+    async def _page_until(self, ends_at: float, channel: NotificationChannel, message: _Message) -> DeliveryOutcome:
+        """A message's page events through a channel that pages, one after another, each with the dispatcher's own
+        retries, cut off at ``ends_at``. Delivered once each one was: one that fails stops the rest and is the
+        outcome, and the whole page is sent again for this channel (a repeat trigger adds to its alert, a repeat
+        resolve changes nothing). With no page events, nothing is sent, and nothing counts as delivered."""
+        dispatcher = self._dispatchers[channel.channel_type]
+        if not pages(message.event_type, message.page):
+            return DeliveryOutcome(delivered=False, problem="events_only")
+        outcome = DeliveryOutcome(delivered=False, problem="error")
+        for event in message.page:
+            left = ends_at - monotonic()
+            if left <= 0:
+                return DeliveryOutcome(delivered=False, problem="timeout")
+            try:
+                # The dispatcher gets the key's hash alone, so nothing of the tenant can leave with it.
+                sent = replace(event, dedup_key=sent_dedup_key(event.dedup_key))
+                outcome = await asyncio.wait_for(dispatcher.deliver_event_with_retry(channel, sent), left)
+            except asyncio.TimeoutError:
+                return DeliveryOutcome(delivered=False, problem="timeout")
+            if not outcome.delivered:
+                return outcome
+        return outcome
+
     async def _dispatch(
         self,
         channel: NotificationChannel,
@@ -623,8 +673,14 @@ def goes_to_channels(severity: InboxSeverity) -> bool:
     return severity in ("critical", "high")
 
 
+def _pages(event_type: InboxEventType, alert: Alert) -> bool:
+    """Whether a channel that pages gets this alert (``alert_events.pages``): an SLO alert with page events. Never a
+    request for approval, a paused agent or any other notice, which carry none."""
+    return pages(event_type, alert.page)
+
+
 def _message(channel_type: str, recipient: str, event_type: InboxEventType, alert: Alert) -> _Message:
-    return _Message(channel_type, recipient, alert.subject, alert.body, event_type, alert.severity, alert.link)
+    return _Message(channel_type, recipient, alert.subject, alert.body, event_type, alert.severity, alert.link, alert.page)
 
 
 def _with_link(message: _Message) -> str:

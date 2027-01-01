@@ -13,6 +13,12 @@ All notable changes to AgentTel are listed here. The format follows
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
 
 ### Added
+- **Alert events, for a channel type that keeps an alert open until it ends.** A dispatcher that sets
+  `takes_events` is sent alert events (`platform/alert_events.py`) in place of the words: a trigger when a
+  critical or high burn alert fires, one per service, so two SLOs burning on one service are one alert and high
+  turning critical updates it, and a resolve when the last burn alert on that service clears. The key it gets is a
+  SHA-256, with nothing of the tenant in it. It gets nothing else: no request for approval and no notice, from a
+  built-in agent or an agent plugin. No channel type of this kind ships yet.
 - **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
   `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
