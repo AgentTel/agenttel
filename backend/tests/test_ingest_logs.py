@@ -8,8 +8,10 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from agenttel_server.models.events import EventType
 from agenttel_server.models.telemetry_store import LogQuery
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.telemetry.ingest_events import ingest_events
 from agenttel_server.platform.telemetry_store import telemetry_store
 
 
@@ -316,3 +318,31 @@ async def test_structured_resource_attributes_are_json_text_as_span_ingest_keeps
         "host.ips": '["10.0.0.1", "10.0.0.2"]',
         "service.version": "1.2.0",
     }
+
+
+async def test_only_a_string_body_routes_agenttel_events(client: AsyncClient, monkeypatch):
+    """A marker inside a map or list's JSON text, such as a k8s object's annotations, routes nothing."""
+    got = []
+
+    async def sink(event):
+        got.append(event)
+
+    monkeypatch.setattr(ingest_events, "_sink", sink)
+    key = await _create_key(client)
+    service = f"route-{uuid.uuid4().hex[:8]}"
+    for body in (
+        _kvlist(annotations=_kvlist(note=_s("agenttel.anomaly.detected"))),
+        _array(_s("agenttel.slo.budget_alert")),
+    ):
+        resp = await client.post(
+            "/v1/logs", json=_record_payload(service, {"body": body}), headers={"X-AgentTel-API-Key": key},
+        )
+        assert resp.status_code == 200
+    assert got == []
+
+    resp = await client.post(
+        "/v1/logs", json=_record_payload(service, {"body": _s("agenttel.slo.budget_alert: burning fast")}),
+        headers={"X-AgentTel-API-Key": key},
+    )
+    assert resp.status_code == 200
+    assert [e.event_type for e in got] == [EventType.BUDGET_ZONE_CHANGED]

@@ -126,15 +126,19 @@ def _version(fields: dict, resource: Mapping[str, object]) -> str | None:
     return None
 
 
-def _deploy_log(body_text: str, attrs: dict, resource: Mapping[str, object]) -> tuple[str, str | None] | None:
+def _deploy_log(
+    body_text: str, attrs: dict, resource: Mapping[str, object], *, text_body: bool,
+) -> tuple[str, str | None] | None:
     """(version, environment) when the record is an AgentTel deploy log that names a version.
 
     The SDK's ``agenttel.deployment.info`` event names itself in the ``event.name``
     attribute and carries a JSON body (``{"version": "2.3.1", ...}``); other senders
-    put ``agenttel.deploy`` in the body and the version in attributes. A log that
-    merely mentions a deploy is not one.
+    put ``agenttel.deploy`` in a string body and the version in attributes. A log
+    that merely mentions a deploy is not one, nor is a structured body (``text_body``
+    False) whose JSON text happens to hold the marker.
     """
-    if not (str(attrs.get("event.name") or "").startswith("agenttel.deploy") or "agenttel.deploy" in body_text):
+    marked = str(attrs.get("event.name") or "").startswith("agenttel.deploy")
+    if not (marked or (text_body and "agenttel.deploy" in body_text)):
         return None
     fields = attrs
     try:
@@ -188,6 +192,8 @@ async def otlp_logs(
         for sl in rl.scope_logs:
             for log_record in sl.log_records:
                 body_text = log_body_text(log_record.body)
+                # Markers are matched in a string body only, never in a map or list's JSON text.
+                text_body = log_record.body is not None and log_record.body.string_value is not None
                 severity = log_record.severity_text or "INFO"
                 attrs = flat_attributes(log_record.attributes)
                 if log_record.time_unix_nano:
@@ -211,10 +217,12 @@ async def otlp_logs(
                     resource_attributes=resource,
                 ))
                 # AgentTel-specific events and deploys, routed once stored
-                if body_text and "agenttel." in body_text:
+                if text_body and "agenttel." in body_text:
                     events.append((body_text, service_name, attrs, when.isoformat()))
                 deploy = (
-                    _deploy_log(body_text, scalar_attributes(log_record.attributes), deploy_resource)
+                    _deploy_log(
+                        body_text, scalar_attributes(log_record.attributes), deploy_resource, text_body=text_body,
+                    )
                     if service_name else None
                 )
                 if deploy is not None:

@@ -696,6 +696,21 @@ async def test_a_structured_or_bytes_resource_value_names_no_deploy_version_or_e
     assert (deploy.version, deploy.environment) == ("4.0", None)
 
 
+async def test_a_structured_body_that_mentions_the_marker_is_no_deploy_log(client, clock, deploy_events):
+    """Only event.name or a string body marks a deploy log, not text inside a map's JSON."""
+    await client.post("/v1/logs", json=_deploy_log('{"version": "3.9"}'))
+    clock.advance()
+    payload = _deploy_log("", event_name=None, **{"service.version": "4.1"})
+    payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"] = {"kvlistValue": {"values": [
+        {"key": "note", "value": {"stringValue": "set agenttel.deployment.version in the chart"}},
+        {"key": "version", "value": {"stringValue": "4.0"}},
+    ]}}
+    assert (await client.post("/v1/logs", json=payload)).status_code == 200
+
+    assert await _list() == []
+    assert deploy_events == []
+
+
 async def test_a_log_that_mentions_a_deploy_is_not_one(client, deploy_events):
     await client.post("/v1/logs", json=_deploy_log("deploy freeze checked", event_name=None))
     await client.post("/v1/logs", json=_deploy_log("deployed the cache", event_name=None, **{"service.version": "1"}))
