@@ -67,6 +67,7 @@ from agenttel_server.platform.service_summary import services_traffic
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.definition import bad_spans, sli_counts
 from agenttel_server.platform.slo.measure import WARMUP, measure_slos
+from agenttel_server.platform.slo.moment import budget_at
 from agenttel_server.platform.slo.reads import (
     baseline_counts,
     baseline_histories,
@@ -79,6 +80,7 @@ from agenttel_server.platform.slo.reads import (
     sli_points,
     supposing,
 )
+from agenttel_server.platform.slo.reads import sli_window as reads_sli_window
 from agenttel_server.platform.slo.windows import Counts, WindowWalk, budget_remaining
 from agenttel_server.platform.telemetry_store import base as base_module
 from agenttel_server.platform.telemetry_store import histogram, telemetry_store
@@ -763,6 +765,232 @@ async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store
     for clock in ("ahead", "behind"):
         moved = {read: (answer, same[read]) for read, answer in answers[clock].items() if answer != same[read]}
         assert not moved, f"with the store's clock {clock}, these reads answered (moved, at the caller's): {moved}"
+
+
+# --- an SLO's budget at a moment ---------------------------------------------------------------------
+
+
+def _moment_slo(service: str, window_days: int = 30, *, created: datetime | None = None) -> SloDefinition:
+    return SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="op",
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=window_days,
+        **({"created_at": created} if created is not None else {}),
+    )
+
+
+def _good_days(service: str, before: datetime, days: int, weight: float) -> list[SpanRecord]:
+    """Good requests, one span a day over ``days`` days before ``before``, the first ``days`` days back."""
+    return [_span(service, "op", before - timedelta(days=days - d, hours=1), weight=weight) for d in range(days)]
+
+
+async def test_a_30_day_budget_at_minute_37_is_what_get_budget_said_then(measured_on, store_clock):
+    """GET /budget at minute 37 counted what had come by then. Read back later, the window [t − 30 d, t) in
+    whole hours would take in the rest of that hour: the 40 failures at minute 50. The budget at t doesn't."""
+    now = _off_the_hour()
+    t = floor_to(now, HOUR) - 3 * HOUR + 37 * MINUTE
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    slo = _moment_slo(service, 30, created=t - timedelta(days=25))
+    await storage.save_slo(slo)
+    store_clock.run_from(t)
+    await measured_on.write_spans(get_tenant_id(), [
+        *_good_days(service, t, 20, 500.0),
+        _span(service, "op", floor_to(t, HOUR) + 30 * MINUTE, error=True, weight=20.0),
+    ])
+    then = (await measure_slos(get_tenant_id(), [slo], t))[slo.id].budget
+
+    store_clock.run_from(now)
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", floor_to(t, HOUR) + 50 * MINUTE, error=True, weight=40.0),
+        _span(service, "op", t + HOUR, error=True, weight=30.0),
+    ])
+    at = await budget_at(get_tenant_id(), slo, t, now=now)
+
+    assert (then.total, then.bad) == (10_020.0, 20.0)
+    assert (at.total, at.bad, at.budget_remaining, at.covered_from) == (
+        then.total, then.bad, then.budget_remaining, then.covered_from,
+    )
+    assert (at.has_data, at.at) == (True, t)
+
+
+async def test_a_7_day_budget_at_a_past_moment_starts_at_the_hour_its_window_starts_in(measured_on, late_store_clock):
+    """[t − 7 d, t) starts over 7 days back, so it reads whole hours from the hour it starts in: 50 failures
+    2 minutes before it count. Its end is exact: 30 failures 10 minutes after t don't."""
+    now = late_store_clock
+    t = floor_to(now, HOUR) - 2 * HOUR + 37 * MINUTE
+    service = f"svc-{uuid.uuid4().hex[:8]}"
+    slo = _moment_slo(service, 7)
+    await storage.save_slo(slo)
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", t - timedelta(days=7, minutes=2), error=True, weight=50.0),
+        _span(service, "op", t - timedelta(days=3), weight=200.0),
+        _span(service, "op", t + 10 * MINUTE, error=True, weight=30.0),
+    ])
+
+    at = await budget_at(get_tenant_id(), slo, t, now=now)
+
+    assert floor_to(t - timedelta(days=7, minutes=2), HOUR) == floor_to(t - timedelta(days=7), HOUR)
+    assert (at.total, at.bad, at.has_data) == (250.0, 50.0, True)
+
+
+@pytest.mark.parametrize("window_days", [7, 30])
+async def test_the_budget_at_now_is_get_budgets(measured_on, late_store_clock, window_days):
+    """The data of the 7-day budget case above: at now, budget_at says what GET /budget says."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    edge = now - timedelta(days=7)
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", edge - timedelta(minutes=2), error=True, weight=2_000.0),
+        _span(service, "op", edge + timedelta(minutes=2), error=True, weight=30.0),
+        _span(service, "op", edge + timedelta(minutes=2), weight=99_970.0),
+        _span(service, "op", now - timedelta(hours=1), error=True, weight=20.0),
+    ])
+    slo = _moment_slo(service, window_days)
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
+    at = await budget_at(get_tenant_id(), slo, now, now=now)
+
+    assert (at.total, at.bad, at.budget_remaining, at.sli, at.allowed_bad, at.covered_from, at.has_data) == (
+        budget.total, budget.bad, budget.budget_remaining, budget.sli, budget.allowed_bad, budget.covered_from,
+        budget.has_data,
+    )
+    if window_days == 7:
+        assert at.bad == 50.0  # not the 2,000 failures 2 minutes outside the window
+
+
+async def test_budget_at_and_get_budget_agree_on_three_requests(measured_on, late_store_clock):
+    """Whatever the rule for No data, budget_at has GET /budget's, and a budget only with data."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", now - timedelta(days=2)),
+        _span(service, "op", now - timedelta(days=1)),
+        _span(service, "op", now - timedelta(hours=1), error=True),
+    ])
+    slo = _moment_slo(service, 30)
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
+    at = await budget_at(get_tenant_id(), slo, now, now=now)
+
+    assert at.has_data == budget.has_data
+    assert (at.budget_remaining is None) == (not at.has_data)
+    assert (at.sli is None) == (not at.has_data)
+
+
+async def test_no_requests_at_a_moment_is_no_data_never_a_full_budget(measured_on, late_store_clock):
+    now = late_store_clock
+    t = floor_to(now, HOUR) - 5 * HOUR + 37 * MINUTE
+    later, earlier = f"svc-{uuid.uuid4().hex[:8]}", f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(later, "op", now - HOUR, weight=150.0),  # all after t
+        _span(earlier, "op", t - timedelta(days=8), weight=150.0),  # all before t − 7 d
+    ])
+    slos = [_moment_slo(later, 7), _moment_slo(earlier, 7)]
+    for slo in slos:
+        await storage.save_slo(slo)
+
+    for slo in slos:
+        at = await budget_at(get_tenant_id(), slo, t, now=now)
+        assert (at.has_data, at.budget_remaining, at.sli, at.total, at.bad, at.allowed_bad) == (
+            False, None, None, 0.0, 0.0, 0.0,
+        )
+
+
+async def test_a_moment_whose_minutes_are_gone_has_no_figure(measured_on, late_store_clock):
+    """10 days back the store reads whole hours: at minute 37 there is no figure that stops at the moment.
+    At that hour's start the window is whole hours, and the figure is sli_window's over it."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    hour = floor_to(now - timedelta(days=10), HOUR)
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", hour - timedelta(days=2), weight=1_000.0),
+        _span(service, "op", hour - 2 * HOUR, error=True, weight=10.0),
+        _span(service, "op", hour + 10 * MINUTE, error=True, weight=40.0),
+        _span(service, "op", hour + 50 * MINUTE, weight=500.0),
+    ])
+    slo = _moment_slo(service, 30)
+    await storage.save_slo(slo)
+
+    assert await budget_at(get_tenant_id(), slo, hour + 37 * MINUTE, now=now) is None
+    at = await budget_at(get_tenant_id(), slo, hour, now=now)
+    key = OperationKey(service, "op")
+    counts = sli_counts(slo, (await reads_sli_window(get_tenant_id(), [key], hour - timedelta(days=30), hour, now=now))[key])
+
+    assert (at.total, at.bad, at.has_data) == (counts.total, counts.bad, True) == (1_010.0, 10.0, True)
+
+
+async def test_a_correction_added_after_the_moment_counts_only_when_asked(measured_on, late_store_clock):
+    """A correction added after t over 60 failures: removed from the budget at t as it reads now, kept as it
+    stood at t. One added before t is removed both ways."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    t = floor_to(now, HOUR) - 2 * HOUR + 37 * MINUTE
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", t - timedelta(days=2), weight=1_000.0),
+        _span(service, "op", t - timedelta(days=1), error=True, weight=15.0),
+        _span(service, "op", t - timedelta(hours=4, minutes=30), error=True, weight=60.0),
+        _span(service, "op", t - timedelta(hours=2, minutes=15), error=True, weight=20.0),
+    ])
+    slo = _moment_slo(service, 7)
+    await storage.save_slo(slo)
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=t - 5 * HOUR, end=t - 4 * HOUR, reason="added after",
+        created_at=t + HOUR,
+    ))
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=t - timedelta(hours=2, minutes=30), end=t - 2 * HOUR,
+        reason="added before", created_at=t - HOUR,
+    ))
+
+    as_now = await budget_at(get_tenant_id(), slo, t, now=now)
+    as_then = await budget_at(get_tenant_id(), slo, t, now=now, corrections_as_of=t)
+
+    assert (as_now.total, as_now.bad, as_now.corrections_removed) == (1_015.0, 15.0, 2)
+    assert (as_then.total, as_then.bad, as_then.corrections_removed) == (1_075.0, 75.0, 1)
+
+
+async def test_a_budget_at_a_moment_stays_in_its_tenant(measured_on, late_store_clock, monkeypatch):
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    t = floor_to(now, HOUR) - 2 * HOUR + 37 * MINUTE
+    other = _tenant()
+    await measured_on.write_spans(get_tenant_id(), [_span(service, "op", t - timedelta(days=2), weight=1_000.0)])
+    await measured_on.write_spans(other, [
+        _span(service, "op", t - HOUR, error=True, weight=5_000.0),  # in the window's whole hours
+        _span(service, "op", floor_to(t, HOUR) + 10 * MINUTE, error=True, weight=5_000.0),  # in its minutes
+    ])
+    slo = _moment_slo(service, 7)
+    await storage.save_slo(slo)
+
+    at = await budget_at(get_tenant_id(), slo, t, now=now)
+    assert (at.total, at.bad) == (1_000.0, 0.0)
+
+    reads: list[str] = []
+    for name in ("sli_window", "sli_series", "sli_inside", "sli_first_request", "sli_window_start"):
+        monkeypatch.setattr(measured_on, name, lambda *a, _name=name, **k: reads.append(_name))
+    with pytest.raises(ValueError):
+        await budget_at(other, slo, t, now=now)
+    assert reads == []
+
+
+async def test_the_error_budget_agents_hourly_history_is_the_budget_at_each_hour(measured_on, late_store_clock):
+    """Every finished hour of the Error Budget agent's history is the budget at that hour's end, and the
+    running hour's is the budget at now, a correction over one hour's failures removed from both."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    spans = [_span(service, "op", now - timedelta(days=3), weight=500.0)]
+    spans += [_span(service, "op", floor_to(now, HOUR) - h * HOUR + 5 * MINUTE, weight=100.0) for h in range(30)]
+    spans += [_span(service, "op", floor_to(now, HOUR) - h * HOUR + 20 * MINUTE, error=True, weight=3.0) for h in (1, 3, 7, 12)]
+    await measured_on.write_spans(get_tenant_id(), spans)
+    slo = _moment_slo(service, 30)
+    await storage.save_slo(slo)
+    corrected = floor_to(now, HOUR) - 7 * HOUR + 20 * MINUTE
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=corrected, end=corrected + MINUTE, reason="planned",
+    ))
+
+    points = (await budget_series(get_tenant_id(), [slo], now))[slo.id]
+
+    assert len(points) == 24
+    for point in points:
+        end = datetime.fromisoformat(str(point["timestamp"])) + HOUR
+        at = await budget_at(get_tenant_id(), slo, min(end, now), now=now)
+        assert point["budget_remaining"] == at.budget_remaining, point["timestamp"]
 
 
 async def test_a_tenant_with_no_spans_has_no_history(store):
