@@ -12,7 +12,8 @@
                   requests, in-flight, store write latency, ingest-key lookups
     worker ...... derive and aggregate pass duration and last success (lag = now − that); per
                   agent, its last cycle that worked, most failures in a row and tenants paused
-    any role .... telemetry store errors (unavailable, over a limit)
+    any role .... telemetry store errors (unavailable, over a limit); channel sends by channel type and
+                  outcome, and each type's last delivered send (platform/delivery_telemetry.py)
 """
 
 from __future__ import annotations
@@ -73,6 +74,18 @@ PASS_SECONDS = Histogram(
 PASS_LAST_SUCCESS = Gauge(
     "agenttel_background_pass_last_success_timestamp_seconds",
     "When each worker background pass last ran to the end (Unix time)", ["name"], multiprocess_mode="max",
+)
+
+# Channel sends, per channel type and how each send ended after its retries (platform/delivery_telemetry.py):
+# delivered, or the problem that stopped it (DeliveryProblem, a fixed set).
+CHANNEL_SENDS = Counter(
+    "agenttel_channel_sends_total",
+    "Sends to notification channels, after their retries: delivered, or the problem that stopped them",
+    ["channel_type", "outcome"],
+)
+CHANNEL_LAST_SUCCESS = Gauge(
+    "agenttel_channel_last_success_timestamp_seconds",
+    "When a send to each channel type was last delivered (Unix time)", ["channel_type"], multiprocess_mode="max",
 )
 
 # Per agent, across tenants (agents/breaker.py)

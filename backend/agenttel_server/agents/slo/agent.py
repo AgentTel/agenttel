@@ -156,6 +156,7 @@ from agenttel_server.platform.slo.burn_events import (
     LAST_QUIET_AT,
     OPEN_BURN_ALERTS,
     QUIET_SECONDS,
+    RESOLVE_KEPT_PREFIX,
     burn_cleared_stamp,
 )
 from agenttel_server.platform.slo.measure import (
@@ -2417,15 +2418,15 @@ class SloAgent(BaseAgent):
         )
 
     async def _channels_on(self) -> list[str]:
-        """The tenant's channels an alert goes to, by id. Unreadable, nobody is tried again this run: new alerts still go."""
+        """The tenant's channels an alert goes to, as recipients. Unreadable, nobody is tried again this run: new alerts still go."""
         try:
-            return [channel.id for channel in await notification_service.channels_on()]
+            return [notification_service.recipient(channel) for channel in await notification_service.channels_on()]
         except Exception as exc:
             logger.warning("Couldn't read the channels to see who missed an alert: %s", type(exc).__name__)
             return []
 
     async def _pages_on(self) -> frozenset[str] | None:
-        """The tenant's channels that keep an alert open, by id. Unreadable, None: only the bell is asked about then."""
+        """The tenant's channels that keep an alert open, as recipients. Unreadable, None: only the bell is asked about then."""
         try:
             return frozenset(await notification_service.pages_on())
         except Exception as exc:
@@ -2599,7 +2600,7 @@ class SloAgent(BaseAgent):
         if self.records_only_for_tenant:
             return []
         now = datetime.now(timezone.utc)
-        kept = recent_clears(self.memory, self.memory.keys_with_prefix("resolve_kept_"), now)
+        kept = recent_clears(self.memory, self.memory.keys_with_prefix(RESOLVE_KEPT_PREFIX), now)
         if not kept:  # the channels are read only for a clear that can still be owed
             return []
         owed = resolves_owed(

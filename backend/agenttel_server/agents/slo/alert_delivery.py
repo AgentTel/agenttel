@@ -6,7 +6,8 @@
 
     a cycle, the alert firing and held back ──▶ raised again for whoever it missed, or who was never handed it
 
-A recipient is a channel's id, or the bell. The alert's own stamp says nothing about who got it, and a failure
+A recipient is a channel's id, or the bell. For a channel that keeps an alert open it's the account too, on the record:
+with another key than the alert was handed to, the channel hasn't had it (``NotificationService.recipient``). The alert's own stamp says nothing about who got it, and a failure
 never touches it: raising the alert again for one channel starts no new window for the others, who hear of the
 SLO next when they would have. A recipient's record is written whole, so nothing that stops half-way leaves one
 saying both. A channel added, or turned back on, while the alert fires was never handed it, so it gets it too.
@@ -43,11 +44,17 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.platform.notifications import (
     IN_APP,
     Alert,
+    channel_and_account,
     due_again,
     goes_to_channels,
     inbox_severity,
 )
-from agenttel_server.platform.slo.burn_events import burn_cleared_stamp, open_alerts
+from agenttel_server.platform.slo.burn_events import (
+    RESOLVE_KEPT_FOR,
+    RESOLVE_KEPT_PREFIX,
+    burn_cleared_stamp,
+    open_alerts,
+)
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS
 
 logger = logging.getLogger(__name__)
@@ -56,8 +63,6 @@ logger = logging.getLogger(__name__)
 _SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 # A channel that stays down is tried at the next cycle, then less and less often, and at least this often.
 _LONGEST_WAIT = timedelta(minutes=2)
-# How long a resolve message that missed someone is tried again for them.
-RESOLVE_KEPT_FOR = timedelta(hours=24)
 # A clear kept whose resolve the bell wasn't handed yet: its first send may still be under way, unless it's this old.
 _FIRST_SEND_WAIT = _LONGEST_WAIT
 
@@ -74,15 +79,20 @@ def fired_stamp(slo_id: str, severity: str) -> str:
 
 
 def _handed(slo_id: str, to: str) -> str:
-    return f"alert_handed_{slo_id}_to_{to}"
+    return f"alert_handed_{slo_id}_to_{channel_and_account(to)[0]}"
 
 
 def resolve_kept(slo_id: str) -> str:
-    return f"resolve_kept_{slo_id}"
+    return f"{RESOLVE_KEPT_PREFIX}{slo_id}"
 
 
 def _resolve_handed(slo_id: str, to: str) -> str:
-    return f"resolve_handed_{slo_id}_to_{to}"
+    return f"resolve_handed_{slo_id}_to_{channel_and_account(to)[0]}"
+
+
+def _handed_record(to: str, raised_at: datetime, missed_at: str | None) -> dict[str, str | None]:
+    account = channel_and_account(to)[1]
+    return {"raised_at": raised_at.isoformat(), "missed_at": missed_at, **({"account": account} if account else {})}
 
 
 def _read(memory: AgentMemory, key: str) -> object:
@@ -108,6 +118,11 @@ def raised_within(stamp: Callable[[str], object], severity: str, hours: float, n
     return max((at for at in times if now - at < timedelta(hours=hours)), default=None)
 
 
+def _theirs(record: object, to: str) -> object:
+    """The record of what was last handed to ``to``'s channel, None when that went to another account than it has now."""
+    return record if isinstance(record, dict) and str(record.get("account") or "") == channel_and_account(to)[1] else None
+
+
 def _is_handed(record: object, raised_at: datetime) -> bool:
     return isinstance(record, dict) and record.get("raised_at") == raised_at.isoformat()
 
@@ -127,7 +142,7 @@ def owed_again(memory: AgentMemory, slo_id: str, raised_at: datetime, recipients
     """Whether the alert raised then should be raised again for one of these. Not before the bell was handed it,
     the first that is: until then it waits for a person's approval, or was refused."""
     return _is_handed(memory.get(_handed(slo_id, IN_APP)), raised_at) and any(
-        _owed_now(memory.get(_handed(slo_id, to)), raised_at, now) for to in recipients
+        _owed_now(_theirs(memory.get(_handed(slo_id, to)), to), raised_at, now) for to in recipients
     )
 
 
@@ -184,7 +199,7 @@ class BurnAlertDelivery:
             return [] if to in self._taken else self.entries
         return [
             entry for entry in self.entries if _slo(entry) in self._raised_at
-            and _owed_now(self._memory.get(_handed(_slo(entry), to)), self._raised_at[_slo(entry)], self._now)
+            and _owed_now(_theirs(self._memory.get(_handed(_slo(entry), to)), to), self._raised_at[_slo(entry)], self._now)
         ]
 
     def owed(self, to: str) -> Alert | None:
@@ -212,12 +227,12 @@ class BurnAlertDelivery:
     def _is_latest(self, entry: Entry, to: str) -> bool:
         """Whether ``to`` has been handed no later alert about this SLO: that one's record isn't this one's to change."""
         raised_at = self._raised_at.get(_slo(entry))
-        return raised_at is not None and _is_handed(self._memory.get(_handed(_slo(entry), to)), raised_at)
+        return raised_at is not None and _is_handed(_theirs(self._memory.get(_handed(_slo(entry), to)), to), raised_at)
 
     async def _write(self, entries: list[Entry], to: str, *, missed_at: str | None) -> None:
         """All in this process first, before anything else can run: another cycle may be asking who is owed what."""
         records = {
-            _handed(_slo(entry), to): {"raised_at": self._raised_at[_slo(entry)].isoformat(), "missed_at": missed_at}
+            _handed(_slo(entry), to): _handed_record(to, self._raised_at[_slo(entry)], missed_at)
             for entry in entries if _slo(entry) in self._raised_at
         }
         for key, record in records.items():
@@ -339,7 +354,7 @@ class BurnClearDelivery:
         return [
             entry for entry in self.entries
             if _resolve_wanted(self._memory, self._open_key, entry, to, self._cleared_at[_slo(entry)], self._pages)
-            and _owed_now(_read(self._memory, _resolve_handed(_slo(entry), to)), self._cleared_at[_slo(entry)], self._now)
+            and _owed_now(_theirs(_read(self._memory, _resolve_handed(_slo(entry), to)), to), self._cleared_at[_slo(entry)], self._now)
         ]
 
     def owed(self, to: str) -> Alert | None:
@@ -363,11 +378,11 @@ class BurnClearDelivery:
         await self._write(missed, to, missed_at=datetime.now(timezone.utc).isoformat())
 
     def _is_latest(self, entry: Entry, to: str) -> bool:
-        return _is_handed(_read(self._memory, _resolve_handed(_slo(entry), to)), self._cleared_at[_slo(entry)])
+        return _is_handed(_theirs(_read(self._memory, _resolve_handed(_slo(entry), to)), to), self._cleared_at[_slo(entry)])
 
     async def _write(self, entries: list[Entry], to: str, *, missed_at: str | None) -> None:
         records = {
-            _resolve_handed(_slo(entry), to): {"raised_at": self._cleared_at[_slo(entry)].isoformat(), "missed_at": missed_at}
+            _resolve_handed(_slo(entry), to): _handed_record(to, self._cleared_at[_slo(entry)], missed_at)
             for entry in entries
         }
         try:
@@ -416,7 +431,8 @@ def resolves_owed(
         if not _is_handed(_read(memory, _resolve_handed(slo_id, IN_APP)), cleared_at) and now - cleared_at < _FIRST_SEND_WAIT:
             continue
         if any(
-            _resolve_wanted(memory, open_key, entry, to, cleared_at, pages) and _owed_now(_read(memory, _resolve_handed(slo_id, to)), cleared_at, now)
+            _resolve_wanted(memory, open_key, entry, to, cleared_at, pages)
+            and _owed_now(_theirs(_read(memory, _resolve_handed(slo_id, to)), to), cleared_at, now)
             for to in recipients
         ):
             owed.append((cleared_at, entry))

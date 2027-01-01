@@ -11,6 +11,7 @@ from functools import partial
 from typing import ClassVar, Literal
 
 from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.platform import delivery_telemetry
 from agenttel_server.platform.alert_events import AlertEvent
 from agenttel_server.platform.destinations import DestinationRefusedError
 
@@ -59,12 +60,17 @@ class BaseDispatcher(ABC):
     """Base class for notification dispatchers.
 
     A message dispatcher sends a notice (``deliver``). One whose channels keep an alert open until told it ended
-    (``takes_events``) sends alert events instead (``deliver_event``): a trigger, then a resolve with the same
-    dedup key, and no message at all.
+    (``takes_events``: PagerDuty) sends alert events instead (``deliver_event``): a trigger, then a resolve with
+    the same dedup key, and no message at all.
     """
 
     # Whether this dispatcher's channels take alert events (platform/alert_events.py) and nothing else.
     takes_events: ClassVar[bool] = False
+
+    def account(self, channel: NotificationChannel) -> str:
+        """For a channel that keeps an alert open: what tells the account its alerts are kept in from another, never
+        the secret itself. "" for any other."""
+        return ""
 
     async def refusal(self, channel: NotificationChannel) -> DeliveryOutcome | None:
         """What would stop a delivery before anything is sent, or None. Sends nothing, and may ask DNS."""
@@ -97,6 +103,19 @@ class BaseDispatcher(ABC):
         logger.warning("Channel %s can't take alert events", channel.id)
         return DeliveryOutcome(delivered=False, problem="error")
 
+    async def deliver_test(self, channel: NotificationChannel, recipient: str, subject: str, body: str) -> DeliveryOutcome:
+        """A channel's Test: one attempt at the test message, unless the dispatcher tests some other way."""
+        return await self.deliver(channel, recipient, subject, body)
+
+    def retry_wait(self, outcome: DeliveryOutcome, attempt: int) -> float | None:
+        """How long to wait before trying again after ``attempt`` (from 1) ended in ``outcome``; None to stop.
+
+        1 s, 2 s, 4 s, ...; what isn't a failure to deliver stops at once (``_NOT_RETRIED``).
+        """
+        if outcome.problem in _NOT_RETRIED:
+            return None
+        return float(2 ** (attempt - 1))
+
     async def dispatch_with_retry(
         self,
         channel: NotificationChannel,
@@ -119,7 +138,7 @@ class BaseDispatcher(ABC):
     ) -> DeliveryOutcome:
         """Deliver with exponential backoff retry, and say what the last attempt did.
 
-        Makes up to *max_retries* attempts with delays of 1s, 2s, 4s, ...
+        Makes up to *max_retries* attempts, waiting as ``retry_wait`` says between them (1s, 2s, 4s, ...).
         What isn't a failure to deliver stops at once (an address this install doesn't
         send to, no mail server, a message that can't be built): another try would
         end the same way. ``still_wanted`` is asked before each try after the first: once it says no, there is none.
@@ -128,24 +147,39 @@ class BaseDispatcher(ABC):
 
     async def deliver_event_with_retry(
         self, channel: NotificationChannel, event: AlertEvent, max_retries: int = 3,
+        still_wanted: Callable[[], Awaitable[bool]] | None = None,
     ) -> DeliveryOutcome:
         """``deliver_event``, tried again as ``deliver_with_retry`` tries a message."""
-        return await self._with_retry(channel, partial(self.deliver_event, channel, event), max_retries)
+        return await self._with_retry(channel, partial(self.deliver_event, channel, event), max_retries, still_wanted)
 
     async def _with_retry(
         self,
         channel: NotificationChannel,
         attempt_once: Callable[[], Awaitable[DeliveryOutcome]],
         max_retries: int,
-        still_wanted: Callable[[], Awaitable[bool]] | None = None,
+        still_wanted: Callable[[], Awaitable[bool]] | None,
+    ) -> DeliveryOutcome:
+        """The tries of one send, counted once as it ends (``delivery_telemetry.count_send``)."""
+        outcome = await self._tries(channel, attempt_once, max_retries, still_wanted)
+        delivery_telemetry.count_send(channel.channel_type, outcome)
+        return outcome
+
+    async def _tries(
+        self,
+        channel: NotificationChannel,
+        attempt_once: Callable[[], Awaitable[DeliveryOutcome]],
+        max_retries: int,
+        still_wanted: Callable[[], Awaitable[bool]] | None,
     ) -> DeliveryOutcome:
         outcome = DeliveryOutcome(delivered=False, problem="error")
         for attempt in range(1, max_retries + 1):
             try:
-                outcome = await attempt_once()
+                with delivery_telemetry.resend(attempt - 1):  # a retry's requests say which retry they are
+                    outcome = await attempt_once()
                 if outcome.delivered:
                     return outcome
-                if outcome.problem in _NOT_RETRIED:
+                wait = self.retry_wait(outcome, attempt)
+                if wait is None:
                     return outcome
                 logger.warning(
                     "Dispatch attempt %d/%d returned failure for channel %s",
@@ -155,6 +189,7 @@ class BaseDispatcher(ABC):
                 )
             except Exception as e:
                 outcome = DeliveryOutcome(delivered=False, problem="error")
+                wait = self.retry_wait(outcome, attempt)
                 # Only the type, and no trace: an HTTP or mail error can quote a header or a login.
                 logger.error(
                     "Dispatch attempt %d/%d raised for channel %s: %s",
@@ -163,11 +198,12 @@ class BaseDispatcher(ABC):
                     channel.id,
                     type(e).__name__,
                 )
+                if wait is None:
+                    return outcome
 
             if attempt < max_retries:
-                delay = 2 ** (attempt - 1)  # 1, 2, 4, ...
-                logger.info("Retrying in %ds ...", delay)
-                await asyncio.sleep(delay)
+                logger.info("Retrying in %ss ...", wait)
+                await asyncio.sleep(wait)
                 if still_wanted is not None and not await still_wanted():
                     return outcome
 

@@ -423,17 +423,81 @@ def test_a_summary_is_the_title_then_the_body_within_the_limit():
     assert len(long) == SUMMARY_LIMIT and long.endswith("…")
 
 
-# The one module that says something opened or ended: the SLO agent's burn alert and its clear.
-_BUILDS_EVENTS = {"agents/slo/handlers.py"}
+# The modules that say something opened or ended: the SLO agent's burn alert and its clear, and PagerDuty's own Test.
+_BUILDS_EVENTS = {"agents/slo/handlers.py", "platform/dispatchers/pagerduty.py"}
+# And the one that only ends them: a channel's alerts are resolved as its account changes or it's removed.
+_ONLY_RESOLVES = "platform/notifications.py"
+# A second way to send an alert, past ``send_alert`` and who it goes to: none may come back.
+_ANOTHER_WAY = frozenset({"burn_delivery", "SEVERITY_ROUTES", "send_routed"})
 
 
 def test_only_the_burn_alert_path_builds_page_events():
     """Whatever else could wake whoever is on call would have to build one, and this fails when it does."""
     root = Path(agenttel_server.__file__).parent
-    builders = {
-        path.relative_to(root).as_posix()
+    built = [
+        (path.relative_to(root).as_posix(), node)
         for path in root.rglob("*.py")
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.Call) and "AlertEvent" in (getattr(node.func, "id", ""), getattr(node.func, "attr", ""))
+    ]
+    assert {module for module, _ in built} == {*_BUILDS_EVENTS, _ONLY_RESOLVES}
+    for module, call in built:
+        if module == _ONLY_RESOLVES:
+            [action] = [keyword.value for keyword in call.keywords if keyword.arg == "action"]
+            assert isinstance(action, ast.Constant) and action.value == "resolve"
+
+
+def _names(node: ast.AST) -> set[str]:
+    """The names a node defines, imports, assigns or reads."""
+    if isinstance(node, ast.alias):
+        return {*node.name.split("."), node.asname or ""}
+    if isinstance(node, ast.ImportFrom):
+        return set((node.module or "").split("."))
+    return {str(getattr(node, field)) for field in ("name", "id", "attr") if isinstance(getattr(node, field, None), str)}
+
+
+def test_alerts_have_one_way_out():
+    """``send_alert`` alone decides who an alert goes to: nothing defines, imports or uses another way."""
+    root = Path(agenttel_server.__file__).parent
+    found = {
+        (path.relative_to(root).as_posix(), name)
+        for path in root.rglob("*.py")
+        for name in _ANOTHER_WAY & {path.stem, *(n for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) for n in _names(node))}
     }
-    assert builders == _BUILDS_EVENTS
+    assert found == set()
+
+
+
+# The one method that hands a dispatcher an event, with the key hashed (``sent_dedup_key``). The dispatchers' own
+# code, the Test among it, is under ``platform/dispatchers/``.
+_HANDS_OVER_EVENTS = ("platform/notifications.py", "_send_event")
+_SENDS_EVENTS = frozenset({"deliver_event", "deliver_event_with_retry"})
+
+
+def _event_sends(tree: ast.AST, function: str = "") -> set[str]:
+    """The functions in ``tree`` (by name; "" outside any) that call or take ``deliver_event`` or
+    ``deliver_event_with_retry``."""
+    found: set[str] = set()
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found |= _event_sends(node, node.name)
+            continue
+        # A call, or the method taken to call later (``partial(dispatcher.deliver_event_with_retry, ...)``).
+        name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
+        if name in _SENDS_EVENTS:
+            found.add(function)
+        found |= _event_sends(node, function)
+    return found
+
+
+def test_only_the_notification_service_hands_a_dispatcher_an_event():
+    """Every way an event reaches a dispatcher (a page, its resends, the resolves as a key changes or a channel goes)
+    passes the one step that hashes its key: a call from anywhere else could send the tenant's own key."""
+    root = Path(agenttel_server.__file__).parent
+    calls = {
+        (module, function)
+        for path in root.rglob("*.py")
+        if not (module := path.relative_to(root).as_posix()).startswith("platform/dispatchers/")
+        for function in _event_sends(ast.parse(path.read_text(encoding="utf-8")))
+    }
+    assert calls == {_HANDS_OVER_EVENTS}

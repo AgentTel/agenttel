@@ -1461,7 +1461,7 @@ def _resolve_alert(
 
 
 async def _pages_on() -> frozenset[str] | None:
-    """The channels that keep an alert open, by id. None when they can't be read: the resolve then goes to the bell
+    """The channels that keep an alert open, as recipients. None when they can't be read: the resolve then goes to the bell
     alone, as the send reads the channels again and couldn't tell one that keeps an alert open from the others."""
     try:
         return frozenset(await notification_service.pages_on())

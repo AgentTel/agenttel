@@ -22,7 +22,22 @@ All notable changes to AgentTel are listed here. The format follows
   critical or high burn alert fires, one per service, so two SLOs burning on one service are one alert and high
   turning critical updates it, and a resolve when the last burn alert on that service clears. The key it gets is a
   SHA-256, with nothing of the tenant in it. It gets nothing else: no request for approval and no notice, from a
-  built-in agent or an agent plugin. No channel type of this kind ships yet.
+  built-in agent or an agent plugin. PagerDuty is the first channel type of this kind.
+- **PagerDuty, for burn-rate alerts.** A PagerDuty channel takes an Events API v2 integration key and the
+  service's region, US or EU. It gets burn-rate alerts and nothing else: a critical or high alert triggers a
+  PagerDuty alert, and the clear that leaves no burn alert open on the service resolves it. One outage is one
+  PagerDuty alert, whatever SLOs burn on the service: a high alert that turns critical goes to the same one, and a
+  burn that comes back after its clear opens a new one. A medium alert isn't sent. Approval requests, freezes and
+  every other message never go to PagerDuty. Give each AgentTel install a PagerDuty integration of its own: two that
+  share a key would close each other's alerts for a service they both watch. A new key or region, or removing the
+  channel, resolves what the old key has open.
+  The alert's key there is a hash, so no tenant name reaches PagerDuty, and the integration key is kept like
+  the other channel secrets, shown only as its last four. A miss is sent again as on the other channels, and a 429
+  is tried again after 30 s and 60 s. Test sends a test alert and then its resolve, so the service shows one alert,
+  already resolved. Depending on the service's urgency rules, it can notify whoever is on call. Each request to
+  PagerDuty is a CLIENT span (its event action, status, retry and `error.type`, never the key or the tenant), and
+  `agenttel_channel_sends_total{channel_type, outcome}` and `agenttel_channel_last_success_timestamp_seconds` count
+  every channel's sends, Tests left out.
 - **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
   `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
