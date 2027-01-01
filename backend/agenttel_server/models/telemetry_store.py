@@ -181,6 +181,18 @@ class K8sEventQuery(BaseModel):
         return self
 
 
+class ServiceWorkload(BaseModel):
+    """Where a service's spans came from: the k8s namespace and workload their resource named (the
+    k8sattributes processor's attributes; telemetry_store/k8s.py)."""
+
+    service_name: str
+    cluster: str = ""
+    namespace: str = ""
+    workload_kind: str = ""  # k8s.K8S_WORKLOAD_KEYS' words, "" when the spans named a namespace and no workload
+    workload_name: str = ""
+    last_seen: datetime  # the newest of those spans' ends
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 

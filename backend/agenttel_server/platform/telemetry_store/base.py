@@ -70,6 +70,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    ServiceWorkload,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -184,6 +185,16 @@ def lookup_window(
     if end - start > MAX_LOOKUP_RANGE:
         raise TelemetryRequestError("a lookup covers at most 7 days")
     return start, end
+
+
+def lookup_since(since: datetime, *, now: datetime) -> datetime:
+    """``since`` in UTC, for a read of everything since then: at most 7 days before ``now``."""
+    from agenttel_server.platform.telemetry_store.series import to_utc
+
+    since = to_utc(since)
+    if since < to_utc(now) - MAX_LOOKUP_RANGE:
+        raise TelemetryRequestError("a lookup covers at most 7 days")
+    return since
 
 
 def check_k8s_metric_query(query: K8sMetricQuery) -> None:
@@ -481,6 +492,16 @@ class TelemetryStore(ABC):
         namespace, object kind and object name, in that order, in byte order: every store picks the same one).
         Newest first, then by uid and cluster descending, each in byte order; at most ``limit``. Never from before the log retention horizon.
         Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
+
+    @abstractmethod
+    async def service_workloads(
+        self, tenant_id: str, since: datetime, *, now: datetime | None = None,
+    ) -> list[ServiceWorkload]:
+        """Per (service, cluster, namespace, workload) its spans named since ``since`` (k8s.span_workload:
+        spans naming no namespace and no workload count for none), with the newest of those spans' ends.
+        Ordered by service, cluster, namespace, workload kind and name, each in byte order. ``since`` at most 7
+        days before ``now`` (``lookup_since``; TelemetryRequestError further back), and never from before the
+        raw retention horizon."""
 
     @abstractmethod
     async def operation_activity(

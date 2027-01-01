@@ -117,6 +117,9 @@ All notable changes to AgentTel are listed here. The format follows
   or k8s_events receiver, is stored as a log as before and also as an event about its object: its reason, type and
   count, not its message text. `TelemetryStore.k8s_events` reads each event's newest observation (Alembic revision
   031, ClickHouse migration 0007).
+- **The telemetry store reads which Kubernetes workloads each service's spans came from**, by the namespace and owner
+  workload the k8sattributes processor puts on a span's resource (`TelemetryStore.service_workloads`; ClickHouse keeps
+  it in a table a materialized view fills as spans arrive, migration 0008).
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it

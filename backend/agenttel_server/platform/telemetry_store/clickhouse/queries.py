@@ -377,6 +377,16 @@ K8S_EVENTS = """
     ORDER BY seen DESC, uid DESC, cluster DESC
     LIMIT {limit:UInt32}"""
 
+# Each (service, cluster, namespace, workload) the spans named since a time, from the service_workloads view
+# (migration 0008), with the newest of those spans' ends. Rows before ``since`` can't hold a newer time, so
+# they're left out before grouping.
+SERVICE_WORKLOADS = """
+    SELECT service_name, cluster, namespace, workload_kind, workload_name, max(last_seen) AS seen
+    FROM service_workloads
+    WHERE tenant_id = {tenant_id:String} AND last_seen >= {since:DateTime64(6, 'UTC')}
+    GROUP BY service_name, cluster, namespace, workload_kind, workload_name
+    ORDER BY service_name, cluster, namespace, workload_kind, workload_name"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -400,7 +410,7 @@ LATEST_METRIC_VALUES = """
 # delete_tenant: a lightweight delete per table (admin only).
 TENANT_TABLES = (
     "spans", "logs", "metric_points", "sli_minute", "sli_hour", "sli_entry_ops", "op_latest", "metric_points_hour",
-    "k8s_metric_points", "k8s_events",
+    "k8s_metric_points", "k8s_events", "service_workloads",
 )
 DELETE_TENANT = {
     table: f"DELETE FROM {table} WHERE tenant_id = {{tenant_id:String}}" for table in TENANT_TABLES
@@ -464,6 +474,7 @@ def all_templates() -> dict[str, str]:
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
         "K8S_METRIC_VALUES": K8S_METRIC_VALUES,
         "K8S_EVENTS": K8S_EVENTS,
+        "SERVICE_WORKLOADS": SERVICE_WORKLOADS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

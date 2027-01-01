@@ -50,6 +50,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    ServiceWorkload,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -82,6 +83,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_metric_query,
     check_keys,
     check_limit,
+    lookup_since,
     lookup_window,
 )
 from agenttel_server.platform.telemetry_store.edges import (
@@ -99,7 +101,13 @@ from agenttel_server.platform.telemetry_store.histogram import (
     ZERO_THRESHOLD_MS,
     bucket_upper,
 )
-from agenttel_server.platform.telemetry_store.k8s import attributes_text
+from agenttel_server.platform.telemetry_store.k8s import (
+    CLUSTER_KEY,
+    K8S_WORKLOAD_KEYS,
+    NAMESPACE_KEY,
+    assemble_workloads,
+    attributes_text,
+)
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     DAY,
@@ -1301,6 +1309,36 @@ class PostgresTelemetryStore(TelemetryStore):
             )
             for row in rows
         ]
+
+    async def service_workloads(
+        self, tenant_id: str, since: datetime, *, now: datetime | None = None,
+    ) -> list[ServiceWorkload]:
+        now = present(now)
+        since = lookup_since(since, now=now)
+        horizon = self._horizon(now)
+        if horizon is not None:  # spans past it may not be deleted yet
+            since = max(since, horizon)
+        # Spans grouped by the resource keys the rule reads, not by pod; then the rule itself in Python
+        # (k8s.assemble_workloads), as the memory store applies it.
+        keys = [CLUSTER_KEY, NAMESPACE_KEY, *(key for key, _ in K8S_WORKLOAD_KEYS)]
+        async with self._lookup_conn() as conn:
+            rows = await conn.fetch(
+                """WITH s AS (
+                       SELECT service_name, recorded_at::timestamptz AS t,
+                              (SELECT jsonb_object_agg(key, value)
+                               FROM jsonb_each_text(resource_attributes::jsonb)
+                               WHERE key = ANY($4::text[])) AS k
+                       FROM spans
+                       WHERE tenant_id = $1 AND recorded_at >= $2 AND recorded_at::timestamptz >= $3
+                         AND strpos(resource_attributes, '"k8s.') > 0
+                   )
+                   SELECT service_name, k::text AS place, max(t) AS last_seen
+                   FROM s WHERE k IS NOT NULL GROUP BY service_name, k""",
+                tenant_id, _iso(since - _TEXT_MARGIN), since, keys,
+            )
+        return assemble_workloads(
+            (row["service_name"], _loads(row["place"], {}), to_utc(row["last_seen"])) for row in rows
+        )
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

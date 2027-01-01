@@ -45,7 +45,7 @@ CLICKHOUSE_ALLOWED = ("agenttel_server/platform/telemetry_store/clickhouse/",)
 RANGE_READS = frozenset({
     "sli_series", "sli_breakdown", "sli_window", "sli_window_start", "sli_inside", "sli_first_request",
     "sli_last_bucket", "sli_retention_horizon", "sli_held_from", "span_retention_horizon", "metric_series",
-    "find_spans", "count_spans", "k8s_metric_values", "k8s_events",
+    "find_spans", "count_spans", "k8s_metric_values", "k8s_events", "service_workloads",
 })
 STORES = ("agenttel_server/platform/telemetry_store/",)
 

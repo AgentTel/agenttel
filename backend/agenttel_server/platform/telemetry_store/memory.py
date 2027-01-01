@@ -29,6 +29,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    ServiceWorkload,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -59,6 +60,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_metric_query,
     check_keys,
     check_limit,
+    lookup_since,
     lookup_window,
 )
 from agenttel_server.platform.telemetry_store.edges import (
@@ -70,7 +72,7 @@ from agenttel_server.platform.telemetry_store.edges import (
     assemble_edges,
     edge_window,
 )
-from agenttel_server.platform.telemetry_store.k8s import attributes_text
+from agenttel_server.platform.telemetry_store.k8s import assemble_workloads, attributes_text
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     MINUTE,
@@ -610,6 +612,18 @@ class MemoryTelemetryStore(TelemetryStore):
                 newest[key] = event
         found = sorted(newest.values(), key=lambda e: (to_utc(e.seen_at), e.uid, e.cluster), reverse=True)
         return [e.model_copy(update={"seen_at": to_utc(e.seen_at)}) for e in found[: query.limit]]
+
+    async def service_workloads(
+        self, tenant_id: str, since: datetime, *, now: datetime | None = None,
+    ) -> list[ServiceWorkload]:
+        self._check()
+        since = lookup_since(since, now=self._present(now))
+        if self._horizon is not None:  # where its last retention pass cut raw telemetry
+            since = max(since, self._horizon)
+        return assemble_workloads(
+            (span.service_name, span.resource_attributes, to_utc(span.end_time))
+            for span in self._spans.get(tenant_id, []) if to_utc(span.end_time) >= since
+        )
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

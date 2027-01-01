@@ -2673,6 +2673,116 @@ async def test_k8s_event_queries_over_the_limits_are_refused(store):
     assert await store.k8s_events(tenant, query) == []
 
 
+# --- service workloads --------------------------------------------------------------
+
+
+def _pod(namespace: str = "shop", cluster: str = "prod", **names: str) -> dict:
+    """A span's resource as the k8sattributes processor sets it: k8s.<kind>.name for each of ``names``."""
+    resource = {"k8s.cluster.name": cluster, "k8s.namespace.name": namespace}
+    resource["k8s.pod.name"] = f"pod-{uuid.uuid4().hex[:6]}"
+    resource.update({f"k8s.{kind}.name": name for kind, name in names.items()})
+    return resource
+
+
+def _workloads(found) -> list[tuple]:
+    return [(w.service_name, w.cluster, w.namespace, w.workload_kind, w.workload_name) for w in found]
+
+
+async def test_service_workloads_name_where_each_services_spans_came_from(store):
+    tenant, base = _tenant(), _base()
+    await store.write_spans(tenant, [
+        # The owner is the workload: a Deployment's pods name their ReplicaSet too; a CronJob's its Job.
+        _span("checkout", "GET /cart", base, resource=_pod(deployment="checkout", replicaset="checkout-7d9f")),
+        _span("checkout", "GET /cart", base + MINUTE, resource=_pod(deployment="checkout", replicaset="checkout-5c2a")),
+        _span("report", "run", base, resource=_pod(namespace="jobs", job="report-2911", cronjob="report")),
+        # Two services in one workload.
+        _span("api", "GET /", base, resource=_pod(deployment="api")),
+        _span("api-admin", "GET /admin", base, resource=_pod(deployment="api")),
+        # A namespace and no workload; a workload whose owner's name is empty.
+        _span("cache", "get", base, resource=_pod()),
+        _span("legacy", "get", base, resource=_pod(deployment="", replicaset="legacy-1")),
+        # A service in two places is two rows.
+        _span("search", "q", base, resource=_pod(statefulset="search")),
+        _span("search", "q", base, resource=_pod(namespace="search-next", daemonset="search")),
+        # No namespace and no workload: none.
+        _span("plain", "op", base),
+        _span("bare", "op", base, resource={"k8s.pod.name": "bare-1", "k8s.cluster.name": "prod"}),
+        _span("empty", "op", base, resource={"k8s.namespace.name": "", "k8s.deployment.name": ""}),
+    ])
+    found = await store.service_workloads(tenant, base - HOUR)
+
+    assert _workloads(found) == [
+        ("api", "prod", "shop", "deployment", "api"),
+        ("api-admin", "prod", "shop", "deployment", "api"),
+        ("cache", "prod", "shop", "", ""),
+        ("checkout", "prod", "shop", "deployment", "checkout"),
+        ("legacy", "prod", "shop", "replicaset", "legacy-1"),
+        ("report", "prod", "jobs", "cronjob", "report"),
+        ("search", "prod", "search-next", "daemonset", "search"),
+        ("search", "prod", "shop", "statefulset", "search"),
+    ]
+    assert {w.service_name: w.last_seen for w in found}["checkout"] == base + MINUTE
+
+
+async def test_service_workloads_read_from_since(store):
+    tenant, base = _tenant(), _base()
+    await store.write_spans(tenant, [
+        _span("checkout", "op", base, resource=_pod(deployment="checkout")),
+        _span("checkout", "op", base + 10 * MINUTE, resource=_pod(deployment="checkout")),
+        _span("checkout", "op", base + 2 * MINUTE, resource=_pod(deployment="checkout-old")),
+    ])
+    since = base + 10 * MINUTE
+    found = await store.service_workloads(tenant, since)
+    assert _workloads(found) == [("checkout", "prod", "shop", "deployment", "checkout")]
+    assert found[0].last_seen == since  # since is in, and the newest span's end is the one returned
+    assert await store.service_workloads(tenant, since + timedelta(microseconds=1)) == []
+    earlier = await store.service_workloads(tenant, base)
+    assert [(w.workload_name, w.last_seen) for w in earlier] == [
+        ("checkout", base + 10 * MINUTE), ("checkout-old", base + 2 * MINUTE),
+    ]
+
+
+async def test_service_workloads_reach_back_7_days_at_most(store):
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    assert await store.service_workloads(tenant, now - timedelta(days=7), now=now) == []
+    with pytest.raises(TelemetryRequestError):
+        await store.service_workloads(tenant, now - timedelta(days=7, seconds=1), now=now)
+
+
+async def test_service_workloads_stay_with_their_tenant(store):
+    tenant, other, base = _tenant(), _tenant(), _base()
+    await store.write_spans(tenant, [_span("checkout", "op", base, resource=_pod(deployment="checkout"))])
+    assert len(await store.service_workloads(tenant, base - HOUR)) == 1
+    assert await store.service_workloads(other, base - HOUR) == []
+
+
+async def test_raw_retention_removes_service_workloads(store):
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    await store.write_spans(tenant, [
+        _span("checkout", "op", now - timedelta(days=2), resource=_pod(deployment="checkout-old")),
+        _span("checkout", "op", now - HOUR, resource=_pod(deployment="checkout")),
+    ])
+    await store.apply_retention(RetentionSettings(raw_days=1))
+    found = await store.service_workloads(tenant, now - timedelta(days=3), now=now)
+    assert [w.workload_name for w in found] == ["checkout"]
+
+
+async def test_service_workloads_never_read_past_the_raw_retention_horizon(store):
+    """Memory and ClickHouse after a pass keeping 1 day; Postgres built with ``retention_days=1``, as production
+    builds it, with nothing deleted yet."""
+    if isinstance(store, PostgresTelemetryStore):
+        store = PostgresTelemetryStore(store._storage, build_index=False, retention_days=1)
+    else:
+        await store.apply_retention(RetentionSettings(raw_days=1))
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    await store.write_spans(tenant, [
+        _span("checkout", "op", now - timedelta(days=2), resource=_pod(deployment="checkout-old")),
+        _span("checkout", "op", now - HOUR, resource=_pod(deployment="checkout")),
+    ])
+    found = await store.service_workloads(tenant, now - timedelta(days=3), now=now)
+    assert [w.workload_name for w in found] == ["checkout"]
+
+
 # --- ops ----------------------------------------------------------------------------
 
 
@@ -2749,7 +2859,7 @@ async def test_a_store_keeping_everything_reads_the_last_hour_in_minutes(store, 
 
 async def test_delete_tenant_removes_only_that_tenant(store):
     tenant_a, tenant_b, base = _tenant(), _tenant(), _base()
-    span_a, span_b = _span("svc", "op", base), _span("svc", "op", base)
+    span_a, span_b = (_span("svc", "op", base, resource=_pod(deployment="svc")) for _ in range(2))
     await store.write_spans(tenant_a, [span_a])
     await store.write_spans(tenant_b, [span_b])
     for tenant in (tenant_a, tenant_b):
@@ -2764,6 +2874,8 @@ async def test_delete_tenant_removes_only_that_tenant(store):
     events = K8sEventQuery(start=base, end=base + HOUR)
     assert await store.k8s_events(tenant_a, events) == []
     assert len(await store.k8s_events(tenant_b, events)) == 1
+    assert await store.service_workloads(tenant_a, base - HOUR) == []
+    assert len(await store.service_workloads(tenant_b, base - HOUR)) == 1
 
 
 async def test_health_reports_ok(store):
@@ -2798,6 +2910,8 @@ async def test_an_unavailable_store_raises_instead_of_answering_empty():
             await store.write_k8s_events("t", [_k8s_event("u1", base)])
         with pytest.raises(TelemetryStoreUnavailableError):
             await store.k8s_events("t", K8sEventQuery(start=base, end=base + HOUR))
+        with pytest.raises(TelemetryStoreUnavailableError):
+            await store.service_workloads("t", base)
         assert not (await store.health()).ok
 
 

@@ -1,5 +1,5 @@
-"""Which k8s object a resource describes, its workload, and the k8s Event a log carries
-(platform/telemetry_store/k8s.py). No database.
+"""Which k8s object a resource describes, its workload, where a span's service runs, and the k8s Event a log
+carries (platform/telemetry_store/k8s.py). No database.
 
 The resources are shaped as the OTel Collector's k8s_cluster and kubeletstats receivers send them, and the
 events as its k8sobjects and k8s_events receivers do.
@@ -8,7 +8,7 @@ events as its k8sobjects and k8s_events receivers do.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -16,10 +16,12 @@ from agenttel_server.models.telemetry_store import K8sEvent
 from agenttel_server.platform.telemetry_store.k8s import (
     K8S_WORKLOAD_KEYS,
     K8sObject,
+    assemble_workloads,
     attributes_text,
     k8s_event,
     k8s_object,
     k8s_workload,
+    span_workload,
 )
 
 POD = {
@@ -123,6 +125,33 @@ def test_every_workload_kind_is_an_object_kind_too():
     ]
     for key, kind in K8S_WORKLOAD_KEYS:
         assert k8s_object({key: "x"}).kind == kind
+
+
+def test_a_span_names_where_its_service_runs_by_namespace_or_workload():
+    assert span_workload({**POD, "k8s.replicaset.name": "checkout-7d9f", "k8s.deployment.name": "checkout"}) == (
+        "prod-eu", "shop", "deployment", "checkout",
+    )
+    assert span_workload(POD) == ("prod-eu", "shop", "", "")
+    assert span_workload({"k8s.statefulset.name": "db"}) == ("", "", "statefulset", "db")
+    for nowhere in ({}, {"service.name": "checkout"}, {"k8s.cluster.name": "prod-eu", "k8s.pod.name": "p"},
+                    {"k8s.namespace.name": "", "k8s.deployment.name": ""}):
+        assert span_workload(nowhere) is None, nowhere
+
+
+def test_workloads_keep_each_places_newest_time_in_byte_order():
+    t0 = datetime(2026, 1, 5, tzinfo=timezone.utc)
+    shop = {"k8s.namespace.name": "shop", "k8s.deployment.name": "checkout"}
+    found = assemble_workloads([
+        ("checkout", {**shop, "k8s.pod.name": "a"}, t0 + timedelta(minutes=2)),
+        ("checkout", {**shop, "k8s.pod.name": "b", "k8s.replicaset.name": "checkout-1"}, t0 + timedelta(minutes=5)),
+        ("checkout", shop, t0),
+        ("api", {"k8s.namespace.name": "shop"}, t0),
+        ("Zed", shop, t0),
+        ("plain", {}, t0),
+    ])
+    assert [(w.service_name, w.workload_name, w.last_seen) for w in found] == [
+        ("Zed", "checkout", t0), ("api", "", t0), ("checkout", "checkout", t0 + timedelta(minutes=5)),
+    ]
 
 
 def test_attributes_text_is_the_same_for_the_same_attributes():

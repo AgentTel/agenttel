@@ -16,7 +16,8 @@ and names a k8s object by its attributes (OTel's semantic conventions), the most
 The *workload* is the owner, which can differ: a pod's resource from the k8sattributes processor can name
 both its ReplicaSet and its Deployment (the Deployment is the workload), and a Job's pod its Job and its
 CronJob (the CronJob is). Kinds are the words in the attribute keys, lower case. An empty value counts
-as absent.
+as absent. Spans carry the same attributes when the k8sattributes processor adds them: their resource
+names the namespace and workload a service runs in (span_workload).
 
 k8s Events arrive as logs, in three shapes (k8s_event):
 
@@ -34,11 +35,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import NamedTuple
 
-from agenttel_server.models.telemetry_store import MAX_K8S_EVENT_COUNT, K8sEvent
+from agenttel_server.models.telemetry_store import MAX_K8S_EVENT_COUNT, K8sEvent, ServiceWorkload
 from agenttel_server.platform.telemetry_store.attributes import read_back_all
 
 CLUSTER_KEY = "k8s.cluster.name"
@@ -120,6 +121,36 @@ def k8s_workload(resource: Mapping[str, str]) -> tuple[str, str]:
         if name := _value(resource, key):
             return kind, name
     return "", ""
+
+
+def span_workload(resource: Mapping[str, str]) -> tuple[str, str, str, str] | None:
+    """(cluster, namespace, workload kind, workload name) a span's resource names, as the k8sattributes
+    processor adds them; None when it names no namespace and no workload. ClickHouse's service_workloads
+    view (migration 0008) is this rule in SQL."""
+    namespace = _value(resource, NAMESPACE_KEY)
+    workload_kind, workload_name = k8s_workload(resource)
+    if not namespace and not workload_kind:
+        return None
+    return _value(resource, CLUSTER_KEY), namespace, workload_kind, workload_name
+
+
+def assemble_workloads(seen: Iterable[tuple[str, Mapping[str, str], datetime]]) -> list[ServiceWorkload]:
+    """Per (service, cluster, namespace, workload) the newest time among ``seen`` (service, span resource,
+    time) whose resource names it (span_workload), ordered by service, cluster, namespace, workload kind and
+    name, each in byte order."""
+    newest: dict[tuple[str, str, str, str, str], datetime] = {}
+    for service, resource, when in seen:
+        place = span_workload(resource)
+        if place is not None:
+            key = (service, *place)
+            newest[key] = max(newest.get(key, when), when)
+    return [
+        ServiceWorkload(
+            service_name=service, cluster=cluster, namespace=namespace, workload_kind=kind, workload_name=name,
+            last_seen=when,
+        )
+        for (service, cluster, namespace, kind, name), when in sorted(newest.items())
+    ]
 
 
 def k8s_object(resource: Mapping[str, str]) -> K8sObject | None:

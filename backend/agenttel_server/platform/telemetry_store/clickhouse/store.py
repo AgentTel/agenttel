@@ -1,7 +1,7 @@
 """The ClickHouse telemetry store.
 
     write_* ──▶ agenttel_ingest: async insert, wait for the part, dedup token per batch
-                  └─▶ views fill sli_minute, sli_hour, op_latest, metric_points_hour
+                  └─▶ views fill sli_minute, sli_hour, op_latest, metric_points_hour, service_workloads
     reads ────▶ agenttel_reader (readonly, limits it can't raise): rollups for SLIs,
                 raw tables for traces, logs and points; percentiles from the shared histogram
                 SLIs read sli_entry_ops first, for which keys count only their entry spans
@@ -17,7 +17,7 @@ that ends before its setting's cutoff, whenever its data was written: those tabl
 no TTL, as a part keeps the TTL it was written under. A partition is a UTC day (a month for
 the hourly rollups), so the one the cutoff falls in stays on disk until a run after it ends.
 Reads filter by the exact horizon: data past retention is never returned, whichever
-store answers. op_latest, not partitioned and one row per key, keeps a TTL.
+store answers. op_latest and service_workloads, not partitioned and one row per key, each keep a TTL.
 
 Coverage: an install that switches to ClickHouse starts with no history,
 so an ``sli_window`` never starts before the store's first migration ran: a 30-day
@@ -54,6 +54,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    ServiceWorkload,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -85,6 +86,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_metric_query,
     check_keys,
     check_limit,
+    lookup_since,
     lookup_window,
 )
 from agenttel_server.platform.telemetry_store.clickhouse import queries
@@ -185,6 +187,7 @@ _UNAVAILABLE_CODES = {
 # rows forever (0 or less, say) removes the TTL (_ttl_days).
 _TTLS = {
     "op_latest": ("toDateTime(last_seen) + INTERVAL {days} DAY", "raw_days"),
+    "service_workloads": ("toDateTime(last_seen) + INTERVAL {days} DAY", "raw_days"),
 }
 # The oldest time a read of a table kept forever starts from.
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -1079,6 +1082,23 @@ class ClickHouseTelemetryStore(TelemetryStore):
             for cluster, uid, (namespace, object_kind, object_name, reason, kind, count), seen in rows
         ]
 
+    async def service_workloads(
+        self, tenant_id: str, since: datetime, *, now: datetime | None = None,
+    ) -> list[ServiceWorkload]:
+        now = present(now)
+        since = lookup_since(since, now=now)
+        horizon = self._horizon(self._retention.raw_days, now)
+        if horizon is not None:
+            since = max(since, horizon)
+        rows = await self._query(queries.SERVICE_WORKLOADS, {"tenant_id": tenant_id, "since": _ts(since)})
+        return [
+            ServiceWorkload(
+                service_name=service, cluster=cluster, namespace=namespace, workload_kind=kind, workload_name=name,
+                last_seen=to_utc(seen),
+            )
+            for service, cluster, namespace, kind, name, seen in rows
+        ]
+
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,
     ) -> dict[OperationKey, dict[str, float]]:
@@ -1144,9 +1164,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
 
     async def apply_retention(self, retention: RetentionSettings) -> None:
         """Reads follow the new retention at once. On the worker, the run drops every partition
-        that ends before its table's cutoff, and op_latest's TTL follows raw_days; a setting of 0 or
-        less keeps its tables forever (kept_from). Every drop and the TTL are tried whatever another
-        did; each failure is logged with its table and partition, and one TelemetryRetentionError
+        that ends before its table's cutoff, and op_latest's and service_workloads' TTLs follow raw_days; a
+        setting of 0 or less keeps its tables forever (kept_from). Every drop and each TTL are tried whatever
+        another did; each failure is logged with its table and partition, and one TelemetryRetentionError
         names them all at the end."""
         self._retention = retention
         if not self._migrate:

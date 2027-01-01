@@ -293,6 +293,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         K8sEventQuery,
         K8sMetricPoint,
         K8sMetricQuery,
+        SpanRecord,
     )
     from agenttel_server.platform.telemetry_store import telemetry_store
 
@@ -307,9 +308,16 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         uid=mark, cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", reason="BackOff",
         type="Warning", seen_at=now - timedelta(minutes=5),
     )])
+    when = now - timedelta(minutes=5)
+    await telemetry_store.write_spans(mine, [SpanRecord(
+        trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name=mark, operation_name="op",
+        start_time=when - timedelta(milliseconds=10), end_time=when, duration_ms=10.0,
+        resource_attributes={"k8s.cluster.name": mark, "k8s.namespace.name": mark, "k8s.deployment.name": mark},
+    )])
     reads = {
         "k8s_metric_values": lambda tenant: telemetry_store.k8s_metric_values(tenant, K8sMetricQuery(), now=now),
         "k8s_events": lambda tenant: telemetry_store.k8s_events(tenant, K8sEventQuery(), now=now),
+        "service_workloads": lambda tenant: telemetry_store.service_workloads(tenant, now - timedelta(hours=1), now=now),
     }
     for name, read in reads.items():
         assert mark in to_json(await read(mine)).decode(), name
