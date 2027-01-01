@@ -9,8 +9,8 @@
                                                     the task queue, migrations (exactly one)
     all      everything                             everything; works without Redis
 
-Split roles share sketches, ingest counters, agent events and rate limits
-through Redis, so they refuse to start without it.
+Split roles share sketches, ingest counters, cumulative metric streams, agent
+events and rate limits through Redis, so they refuse to start without it.
 """
 
 from __future__ import annotations

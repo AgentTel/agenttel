@@ -128,7 +128,9 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   (headline, charts, drill-downs) count by that rule, as its SLOs do; only a read that wants every span of
   a key passes `all_spans=True` (`platform/telemetry_store/series.py`). A key has requests only if its SLI read
   says so (`is_deciding_span` in `models/service.py`): a read with `all_spans=True` never decides that something
-  gets requests or has stopped getting them.
+  gets requests or has stopped getting them. OTLP sums and histograms are stored as what happened in each point's
+  interval: ingest turns cumulative points into deltas (`platform/telemetry/cumulative.py`), and a stream's first
+  point is only its reference.
 - **SLO maths** (budgets, burn rates, multiwindow alerts, charts) lives in `platform/slo/`, shared by both
   agents and the SLO API; burn and baseline history never live in agent memory. A window with no requests
   is "No data" (`has_data` False on its budget): never treat it as a full budget or alert on it. What counts

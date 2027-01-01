@@ -111,6 +111,13 @@ All notable changes to AgentTel are listed here. The format follows
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
   finished, so a key changed during the write wasn't stored. The next save now writes it.
+- **Cumulative OTLP counters and histograms read as what happened in each interval.** The OpenTelemetry SDKs send
+  cumulative points by default. A cumulative counter used to be stored as the app's running total, and a cumulative
+  request-duration histogram gave no request rate, latency or error rate. Each point is now the difference from the
+  stream's previous one, a restart starts a new count, and delta points are stored as before. A stream's first point,
+  and its first after an hour without one, is only a reference. Split ingest processes share this through Redis.
+  Points stored before keep the meaning they were stored with. A sum or histogram with no aggregation temporality is
+  now refused, reported as OTLP partial success.
 
 ### Security
 - **The frontend's build and test tools are on their patched releases.** Vite goes to 6.4.6 and PostCSS to 8.5.35, which
