@@ -143,7 +143,11 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   Live updates come over `/ws/events` (`hooks/useWebSocket.ts`), which refreshes TanStack Query caches.
 - **Tests:** every change comes with tests for what it changes. Tests marked `eval` call a real LLM and cost money,
   so `pytest` leaves them out by default: don't run them unless asked. Their offline replays
-  (`tests/evals/*replay*`) run with the normal suite.
+  (`tests/evals/*replay*`) run with the normal suite. An eval case runs `EVAL_TRIALS` times (3 by default) and
+  reports pass@k and pass^k (`tests/evals/trials.py`). Give each scenario a `kind`: `gate`, `delivery`,
+  `data_sufficiency`, `tenant` and `leak` cases must pass every trial, `wording` cases one, and a case with no
+  kind is `gate`. Judges grade one `Dimension` per call and may answer unknown, which is never a pass
+  (`tests/evals/judges.py`). A run stops at `EVAL_RUN_CAP_USD`.
 
 ## Check a change
 
