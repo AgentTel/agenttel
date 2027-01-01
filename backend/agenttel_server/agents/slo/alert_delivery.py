@@ -65,6 +65,8 @@ Entry = Mapping[str, object]
 # On a clear's entry: whether the clear leaves its service with no burn alert open, as its cleared event's
 # ``ends_outage`` says (platform/slo/burn_events.py).
 ENDS_OUTAGE = "ends_outage"
+# On an alert, and its entry: the minutes until it clears once nothing burns, by its SLO's rows (measure.clears_within).
+CLEARS_WITHIN = "clears_within_minutes"
 
 
 def fired_stamp(slo_id: str, severity: str) -> str:

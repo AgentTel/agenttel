@@ -63,10 +63,10 @@ def pages(event_type: str, page: tuple[AlertEvent, ...]) -> bool:
     return event_type in PAGED_EVENT_TYPES and bool(page)
 
 
-def page_summary(title: str, measured: str = "") -> str:
-    """An alert event's summary: its title, then what was measured when there is any ("<title>: <measured>"),
-    within the limit. The title is the alert's own, as the other channels show it."""
-    return cut_summary(f"{title}: {measured}" if measured else title)
+def page_summary(title: str, body: str) -> str:
+    """An alert event's summary: the alert's title, then its body ("<title>: <body>"), as the other channels show
+    them, within the limit."""
+    return cut_summary(f"{title}: {body}")
 
 
 def cut_summary(text: str, limit: int = SUMMARY_LIMIT) -> str:
