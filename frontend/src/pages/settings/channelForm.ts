@@ -6,19 +6,21 @@
  *   config_display ──▶ form (masks shown as they are)
  *   form ──▶ create: the full config · edit: a JSON Merge Patch (null removes a key)
  *   destination changed ──▶ every masked field is cleared and must be typed again
+ *   PagerDuty's region changed ──▶ its masked key is cleared: the key would go to a new host
  *   422 {code, field} ──▶ the input that field names, or the top of the form
  */
-import type { NotificationChannel } from '@/api/client'
+import type { ChannelType, NotificationChannel } from '@/api/client'
 import { formatWhen } from '@/lib/format'
 
-export type ChannelKind = 'slack' | 'webhook' | 'email'
+/** The channel types the form adds and edits. */
+export type ChannelKind = Extract<ChannelType, 'slack' | 'webhook' | 'email' | 'pagerduty'>
 
 export interface KindInfo {
   label: string
   /** One line on the add card. */
   blurb: string
   /** The config key the dispatcher sends to; changing it needs the secrets again. */
-  destination: 'webhook_url' | 'url' | 'address'
+  destination: 'webhook_url' | 'url' | 'address' | 'routing_key'
   destinationLabel: string
   destinationPlaceholder: string
   /** A line under the destination when nothing more pressing is there. */
@@ -26,6 +28,8 @@ export interface KindInfo {
   namePlaceholder: string
   /** Headers and a signing secret: webhooks only. */
   extras: boolean
+  /** A service region (US or EU), saved as `region`: PagerDuty only. */
+  region?: boolean
 }
 
 export const KINDS: Record<ChannelKind, KindInfo> = {
@@ -58,12 +62,31 @@ export const KINDS: Record<ChannelKind, KindInfo> = {
     namePlaceholder: 'On-call',
     extras: false,
   },
+  pagerduty: {
+    label: 'PagerDuty',
+    blurb: 'Pages for burn-rate alerts, and resolves them when they clear.',
+    destination: 'routing_key',
+    destinationLabel: 'Integration key',
+    destinationPlaceholder: 'From the service’s Events API v2 integration',
+    namePlaceholder: 'Checkout on-call',
+    extras: false,
+    region: true,
+  },
 }
+
+/** PagerDuty's service regions, as `region` saves them. Missing, null or "" is the US. */
+export const PAGERDUTY_REGIONS = [
+  { value: 'us', label: 'US' },
+  { value: 'eu', label: 'EU' },
+] as const
+
+/** The host a PagerDuty region's events go to (never the key, which is where they land). */
+const PAGERDUTY_HOSTS: Record<string, string> = { us: 'events.pagerduty.com', eu: 'events.eu.pagerduty.com' }
 
 export const TYPE_LABEL: Record<string, string> = { slack: 'Slack', webhook: 'Webhook', email: 'Email', pagerduty: 'PagerDuty' }
 
 export function isKind(type: string): type is ChannelKind {
-  return type === 'slack' || type === 'webhook' || type === 'email'
+  return type === 'slack' || type === 'webhook' || type === 'email' || type === 'pagerduty'
 }
 
 /**
@@ -97,6 +120,8 @@ export interface ChannelFormState {
   destination: string
   secret: string
   headers: HeaderRow[]
+  /** PagerDuty's service region ("us", "eu", or an older row's value as saved); absent for other kinds. */
+  region?: string
 }
 
 let rowSeq = 0
@@ -115,9 +140,13 @@ export function channelName(ch: Pick<NotificationChannel, 'channel_type' | 'conf
   return text(cfg.name) || text(cfg.channel) || TYPE_LABEL[ch.channel_type] || ch.channel_type
 }
 
-/** Where a channel sends, as the server shows it (masked): "hooks.slack.com/…a1b2". */
+/**
+ * Where a channel sends, as the server shows it (masked): "hooks.slack.com/…a1b2". PagerDuty
+ * shows the host its region sends to, not its key; a region it can't use, or no key saved, shows nothing.
+ */
 export function sendsTo(ch: Pick<NotificationChannel, 'channel_type' | 'config_display' | 'config'>): string {
   const cfg = ch.config_display ?? ch.config ?? {}
+  if (ch.channel_type === 'pagerduty') return text(cfg.routing_key) ? PAGERDUTY_HOSTS[text(cfg.region) || 'us'] ?? '' : ''
   const value = ch.channel_type === 'email'
     ? cfg.address ?? cfg.to ?? cfg.recipients
     : isKind(ch.channel_type) ? cfg[KINDS[ch.channel_type].destination] : cfg.url
@@ -138,12 +167,30 @@ export function formFromChannel(ch: NotificationChannel, kind: ChannelKind): Cha
       initialValue: text(value),
     }))
     : []
-  return {
+  const form: ChannelFormState = {
     name: text(cfg.name),
     destination: text(cfg[KINDS[kind].destination]),
     secret: text(cfg.secret),
     headers,
   }
+  if (KINDS[kind].region) form.region = text(cfg.region) || 'us'
+  return form
+}
+
+/** The region differs from the saved one: a kept key would go to a new host. */
+export function regionChanged(form: ChannelFormState, initial: ChannelFormState | null): boolean {
+  return initial != null && (form.region ?? '') !== (initial.region ?? '')
+}
+
+/**
+ * The form after the region is chosen. Moving away from the saved region clears a
+ * masked key (the server won't send a kept key to a new host); moving back restores it.
+ */
+export function withRegion(form: ChannelFormState, region: string, initial: ChannelFormState | null): ChannelFormState {
+  const next = { ...form, region }
+  if (!initial || !looksLikeMask(initial.destination)) return next
+  if (regionChanged(next, initial)) return looksLikeMask(form.destination) ? { ...next, destination: '' } : next
+  return form.destination ? next : { ...next, destination: initial.destination }
 }
 
 /** The destination differs from the saved one: kept secrets would go somewhere new. */
@@ -181,15 +228,25 @@ export function withHeaderName(row: HeaderRow, name: string): HeaderRow {
   return { ...row, name }
 }
 
-/** Fields that were masked and are now empty because the destination or the name changed. */
-export function mustRetype(form: ChannelFormState, initial: ChannelFormState | null): { secret: boolean; headers: Set<string> } {
+/**
+ * Fields that were masked and are now empty because the destination or the name changed,
+ * and a masked destination (PagerDuty's key) emptied because the region changed.
+ */
+export function mustRetype(
+  form: ChannelFormState,
+  initial: ChannelFormState | null,
+): { secret: boolean; headers: Set<string>; destination: boolean } {
   const headers = new Set<string>()
-  if (!initial) return { secret: false, headers }
+  if (!initial) return { secret: false, headers, destination: false }
   const moved = destinationChanged(form, initial)
   for (const h of form.headers) {
     if (!h.value && looksLikeMask(h.initialValue) && (moved || h.name !== h.initialName)) headers.add(h.id)
   }
-  return { secret: moved && looksLikeMask(initial.secret) && !form.secret, headers }
+  return {
+    secret: moved && looksLikeMask(initial.secret) && !form.secret,
+    headers,
+    destination: regionChanged(form, initial) && looksLikeMask(initial.destination) && !form.destination.trim(),
+  }
 }
 
 /** What stops Save, in words; null when the form can be sent. */
@@ -216,6 +273,7 @@ export function createConfig(kind: ChannelKind, form: ChannelFormState): Record<
     if (Object.keys(headers).length) config.headers = headers
     if (form.secret) config.secret = form.secret
   }
+  if (KINDS[kind].region) config.region = form.region || 'us'
   return config
 }
 
@@ -233,17 +291,25 @@ export function editPatch(kind: ChannelKind, form: ChannelFormState, initial: Ch
     patch.headers = Object.keys(headers).length ? headers : initial.headers.length ? null : undefined
     patch.secret = form.secret || (initial.secret ? null : undefined)
   }
+  if (KINDS[kind].region) patch.region = form.region || 'us'
   return Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined))
 }
 
 /** Where a 422's field path belongs in the form; null puts the message at the top. */
-export type FieldSlot = { kind: 'name' } | { kind: 'destination' } | { kind: 'secret' } | { kind: 'headers' } | { kind: 'header'; id: string }
+export type FieldSlot =
+  | { kind: 'name' }
+  | { kind: 'destination' }
+  | { kind: 'secret' }
+  | { kind: 'headers' }
+  | { kind: 'header'; id: string }
+  | { kind: 'region' }
 
 export function slotOf(field: string | null, kind: ChannelKind, form: ChannelFormState): FieldSlot | null {
   if (!field) return null
   if (field === 'name') return { kind: 'name' }
   if (field === KINDS[kind].destination) return { kind: 'destination' }
   if (field === 'secret') return { kind: 'secret' }
+  if (field === 'region' && KINDS[kind].region) return { kind: 'region' }
   if (field === 'headers') return { kind: 'headers' }
   const index = /^headers\[(\d+)\]/.exec(field)
   if (index) {
@@ -296,6 +362,19 @@ export function settledTests(
   return next
 }
 
+/** The Last test cell: ``text`` is all it says; with a time, that is ``${said} · ${when}``. */
+export interface LastTest {
+  text: string
+  failed: boolean
+  said?: string
+  when?: string
+}
+
+function saidAt(said: string, at: string, failed: boolean): LastTest {
+  const when = formatWhen(at)
+  return { text: `${said} · ${when}`, failed, said, when }
+}
+
 /**
  * What the Last test cell says: this visit's result in the server's words, else
  * "still trying" until the stored status catches up, else the stored status ("Delivered · 2 h ago · 09:15"), else "Not tested yet". A failure
@@ -304,13 +383,13 @@ export function settledTests(
 export function lastTest(
   ch: Pick<NotificationChannel, 'last_test_status' | 'last_test_at'>,
   session: SessionTest | undefined,
-): { text: string; failed: boolean } {
+): LastTest {
   const answered = session?.stillTrying && (ch.last_test_at ?? null) !== (session.previousAt ?? null)
   if (session?.stillTrying && !answered) return { text: session.message, failed: false }
-  if (session && !session.stillTrying) return { text: `${session.message} · ${formatWhen(session.at)}`, failed: !session.delivered }
+  if (session && !session.stillTrying) return saidAt(session.message, session.at, !session.delivered)
   if (ch.last_test_status && ch.last_test_at) {
     const failed = ch.last_test_status === 'failed'
-    return { text: `${failed ? 'Failed' : 'Delivered'} · ${formatWhen(ch.last_test_at)}`, failed }
+    return saidAt(failed ? 'Failed' : 'Delivered', ch.last_test_at, failed)
   }
   return { text: 'Not tested yet', failed: false }
 }

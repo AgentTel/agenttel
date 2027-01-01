@@ -498,8 +498,11 @@ export const api = {
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
   /** email_available: the server's own mail can be used here. False doesn't stop a channel with its own smtp_host. */
   getNotificationCapabilities: () => request<{ email_available: boolean }>('/notifications/capabilities'),
-  /** `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values. */
-  createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, unknown> }) =>
+  /**
+   * `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values.
+   * A pagerduty channel takes `routing_key` (32 letters and digits) and `region` ("us", the default, or "eu").
+   */
+  createChannel: (body: { channel_type: ChannelType; enabled: boolean; config: Record<string, unknown> }) =>
     request<NotificationChannel>('/notifications/channels', { method: 'POST', body: JSON.stringify(body) }),
   getChannel: (id: string) => request<NotificationChannel>(`/notifications/channels/${id}`),
   /**
@@ -1604,8 +1607,15 @@ export interface NotificationRecord {
   note?: string | null
 }
 
+/** The channel types a new channel can have. */
+export type ChannelType = 'slack' | 'webhook' | 'email' | 'pagerduty'
+
 export interface NotificationChannel {
   id: string
+  /**
+   * One of ChannelType for a channel added here; kept a string because the server also lists
+   * its own in_app channel and any older type a row was saved with.
+   */
   channel_type: string
   enabled: boolean
   /** Deprecated: the same masked map as config_display. */
@@ -1622,7 +1632,9 @@ export interface NotificationChannel {
    * means the dispatcher's default (localhost:587), so removing one that isn't
    * the default is a destination change, and so is turning use_tls or verify_ssl
    * off: the password has to be typed again. A Slack channel's url is shown and
-   * saved as webhook_url.
+   * saved as webhook_url. A PagerDuty channel shows its routing_key as "…a1b2" and its
+   * region ("us" or "eu"; missing or null is "us") in clear; changing the region with
+   * the key kept is a destination change, so the key has to be typed again.
    */
   config_display?: Record<string, unknown>
   /** How the last Test went; null before the first Test (absent from an older server). */

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createColumnHelper } from '@tanstack/react-table'
 import { AccessError, FieldError, ResponseError, api, type NotificationChannel } from '@/api/client'
@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { Button, Card, DataTable, EmptyState, Pill, toastDone, toastFailed, toastRefused } from '@/ui'
 import {
   KINDS,
+  PAGERDUTY_REGIONS,
   STILL_TRYING_LIMIT_MS,
   TYPE_LABEL,
   canEdit,
@@ -26,6 +27,7 @@ import {
   slotOf,
   withDestination,
   withHeaderName,
+  withRegion,
   type ChannelFormState,
   type ChannelKind,
   type FieldSlot,
@@ -36,6 +38,162 @@ const INPUT = 'h-control w-full rounded-lg border border-line-strong bg-surface 
 const QUERY_KEY = ['notifications', 'channels']
 /** While a test runs on past the proxy, the stored result is read this often. */
 const STILL_TRYING_POLL_MS = 15_000
+
+/** Where focus goes once the form closes: the saved row's Send test, or back to what opened the form. */
+type FocusTo = { test: string } | { edit: string } | { add: ChannelKind }
+
+/** What a PagerDuty row says before its Test goes: the test alert can page someone, whatever its severity. */
+export const PAGERDUTY_TEST_NOTE = 'This sends PagerDuty a test alert and resolves it at once. It can page whoever is on call.'
+
+/** Focuses a button as it mounts: one function, so a later render doesn't take the focus back. */
+const focusOnMount = (el: HTMLButtonElement | null) => el?.focus()
+
+/** A callback ref that keeps each mounted element in ``map`` under ``key``. */
+function keep<K>(map: Map<K, HTMLButtonElement>, key: K) {
+  return (el: HTMLButtonElement | null) => {
+    if (el) map.set(key, el)
+    else map.delete(key)
+  }
+}
+
+/** What a row's cells read that the row itself doesn't carry: kept in context so the columns never change. */
+interface RowState {
+  tests: Record<string, SessionTest>
+  confirming: string | null
+  setConfirming: (id: string | null) => void
+  /** The PagerDuty channel whose Test is waiting for a yes, if any. */
+  askingTest: string | null
+  setAskingTest: (id: string | null) => void
+  /** Puts focus back on a row's Send test. */
+  focusTest: (id: string) => void
+  /** The channel whose test is being sent, if any. */
+  sending: string | null
+  removing: boolean
+  onTest: (ch: NotificationChannel) => void
+  onRemove: (ch: NotificationChannel) => void
+  onEdit: (ch: NotificationChannel) => void
+  testButtons: Map<string, HTMLButtonElement>
+  editButtons: Map<string, HTMLButtonElement>
+}
+
+const Rows = createContext<RowState | null>(null)
+
+function useRows(): RowState {
+  const rows = useContext(Rows)
+  if (!rows) throw new Error()
+  return rows
+}
+
+function LastTestCell({ ch }: { ch: NotificationChannel }) {
+  const t = lastTest(ch, useRows().tests[ch.id])
+  return (
+    <span className={cn('block whitespace-normal py-1 text-xs leading-snug', t.failed ? 'font-medium text-text' : 'text-text-2')}>
+      {/* The time stays on one line, held to the word before it: "just now" never splits, and no line starts with its dot */}
+      {t.when ? <>{t.said}<span className="whitespace-nowrap">{'\u00a0'}· {t.when}</span></> : t.text}
+    </span>
+  )
+}
+
+function RowActions({ ch }: { ch: NotificationChannel }) {
+  const {
+    confirming, setConfirming, askingTest, setAskingTest, focusTest, sending, removing, onTest, onRemove, onEdit,
+    testButtons, editButtons,
+  } = useRows()
+  if (askingTest === ch.id) {
+    const done = (send: boolean) => {
+      setAskingTest(null)
+      if (send) onTest(ch)
+      focusTest(ch.id)
+    }
+    // Its own key: React would otherwise reuse these buttons as Edit and Remove, and the focus would stay on one
+    return (
+      <span key="asking-test" className="inline-flex flex-wrap items-center gap-1.5">
+        <span id={`${ch.id}-test-note`} className="whitespace-normal text-xs text-text-2">{PAGERDUTY_TEST_NOTE}</span>
+        <Button ref={focusOnMount} size="sm" write="admin" aria-describedby={`${ch.id}-test-note`} onClick={() => done(true)}>
+          Send test alert
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => done(false)}>Cancel</Button>
+      </span>
+    )
+  }
+  if (confirming === ch.id) {
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <Button size="sm" variant="danger" write="admin" disabled={removing} onClick={() => onRemove(ch)}>
+          Remove {channelName(ch)}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button>
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {/* aria-disabled, not disabled, while it sends: a disabled button would drop keyboard focus */}
+      <Button
+        ref={keep(testButtons, ch.id)}
+        size="sm"
+        write="admin"
+        aria-disabled={sending === ch.id || undefined}
+        onClick={() => {
+          if (sending === ch.id) return
+          if (ch.channel_type === 'pagerduty') setAskingTest(ch.id)
+          else onTest(ch)
+        }}
+      >
+        {sending === ch.id ? 'Sending…' : 'Send test'}
+      </Button>
+      {canEdit(ch) && (
+        <Button ref={keep(editButtons, ch.id)} size="sm" variant="ghost" write="admin" onClick={() => onEdit(ch)}>
+          Edit
+        </Button>
+      )}
+      <Button size="sm" variant="ghost" write="admin" onClick={() => setConfirming(ch.id)}>Remove</Button>
+    </span>
+  )
+}
+
+// Built once: a cell function that changed each render would remount its cell, and drop the focus in it.
+// Every column but Last test fits its content, and Last test takes the rest of the row: what a test said wraps
+// there, and no column moves for it
+const col = createColumnHelper<NotificationChannel>()
+const COLUMNS = [
+  col.display({
+    id: 'channel',
+    header: 'Channel',
+    meta: { primary: true, width: '1%' },
+    cell: ({ row }) => (
+      <span>
+        <span className="font-medium">{channelName(row.original)}</span>
+        <span className="text-text-3"> · {TYPE_LABEL[row.original.channel_type] ?? row.original.channel_type}</span>
+        {!row.original.enabled && <Pill tone="nodata" dot="none" className="ml-1.5">Off</Pill>}
+      </span>
+    ),
+  }),
+  col.display({
+    id: 'to',
+    header: 'Sends to',
+    meta: { label: 'Sends to', wide: true, width: '1%' },
+    cell: ({ row }) => {
+      const to = sendsTo(row.original)
+      // Cut at a width, whole in its title: a long list of addresses never squeezes Last test
+      return to
+        ? <span title={to} className="block max-w-[14rem] truncate font-mono text-xs text-text-2">{to}</span>
+        : <span className="text-text-3">—</span>
+    },
+  }),
+  col.display({
+    id: 'test',
+    header: 'Last test',
+    meta: { label: 'Last test', wide: true },
+    cell: ({ row }) => <LastTestCell ch={row.original} />,
+  }),
+  col.display({
+    id: 'actions',
+    header: () => <span className="sr-only">Actions</span>,
+    meta: { align: 'right', label: '', fullRow: true, width: '1%' },
+    cell: ({ row }) => <RowActions ch={row.original} />,
+  }),
+]
 
 function refused(err: unknown, what: string) {
   if (err instanceof AccessError) toastRefused(err.code, err.message)
@@ -53,6 +211,11 @@ export function NotificationsSection() {
   const [form, setForm] = useState<{ kind: ChannelKind; channel?: NotificationChannel } | null>(null)
   const [tests, setTests] = useState<Record<string, SessionTest>>({})
   const [confirming, setConfirming] = useState<string | null>(null)
+  const [askingTest, setAskingTest] = useState<string | null>(null)
+  const [focusTo, setFocusTo] = useState<FocusTo | null>(null)
+  const [testButtons] = useState(() => new Map<string, HTMLButtonElement>())
+  const [editButtons] = useState(() => new Map<string, HTMLButtonElement>())
+  const [addCards] = useState(() => new Map<ChannelKind, HTMLButtonElement>())
   const channels = useQuery({
     queryKey: QUERY_KEY,
     queryFn: api.listChannels,
@@ -75,6 +238,30 @@ export function NotificationsSection() {
     const timer = setTimeout(() => setTests(t => settledTests(t, channels.data ?? [], Date.now())), Math.max(Math.min(...ends) - Date.now(), 0))
     return () => clearTimeout(timer)
   }, [tests, channels.data])
+
+  // The form closed: focus the saved row's Send test, else what opened the form. A row the list doesn't have yet is
+  // waited for while the list loads, and given up once it settles without it
+  useEffect(() => {
+    if (!focusTo) return
+    let target: HTMLButtonElement | undefined
+    if ('test' in focusTo) {
+      if (!(channels.data ?? []).some(ch => ch.id === focusTo.test)) {
+        if (!channels.isFetching) setFocusTo(null)
+        return
+      }
+      target = testButtons.get(focusTo.test)
+    } else if ('edit' in focusTo) target = editButtons.get(focusTo.edit)
+    else target = addCards.get(focusTo.add)
+    // Only from the page body, where closing the form left it: focus put anywhere since stays there
+    if (!document.activeElement || document.activeElement === document.body) target?.focus()
+    setFocusTo(null)
+  }, [focusTo, channels.data, channels.isFetching, testButtons, editButtons, addCards])
+
+  // Opening a form ends any wait to focus a row
+  const openForm = (next: { kind: ChannelKind; channel?: NotificationChannel }) => {
+    setFocusTo(null)
+    setForm(next)
+  }
 
   const test = useMutation({
     mutationFn: (ch: NotificationChannel) => api.testNotificationChannel(ch.id),
@@ -117,75 +304,21 @@ export function NotificationsSection() {
 
   // In-app is the bell, not a channel
   const list = (channels.data ?? []).filter(ch => ch.channel_type !== 'in_app')
-  const col = createColumnHelper<NotificationChannel>()
-  const columns = [
-    col.display({
-      id: 'channel',
-      header: 'Channel',
-      meta: { primary: true },
-      cell: ({ row }) => (
-        <span>
-          <span className="font-medium">{channelName(row.original)}</span>
-          <span className="text-text-3"> · {TYPE_LABEL[row.original.channel_type] ?? row.original.channel_type}</span>
-          {!row.original.enabled && <Pill tone="nodata" dot="none" className="ml-1.5">Off</Pill>}
-        </span>
-      ),
-    }),
-    col.display({
-      id: 'to',
-      header: 'Sends to',
-      meta: { label: 'Sends to', wide: true },
-      cell: ({ row }) => {
-        const to = sendsTo(row.original)
-        return to ? <span className="font-mono text-xs text-text-2">{to}</span> : <span className="text-text-3">—</span>
-      },
-    }),
-    col.display({
-      id: 'test',
-      header: 'Last test',
-      meta: { label: 'Last test', wide: true },
-      cell: ({ row }) => {
-        const t = lastTest(row.original, tests[row.original.id])
-        return (
-          <span className={cn('block whitespace-normal py-1 text-xs leading-snug', t.failed ? 'font-medium text-text' : 'text-text-2')}>
-            {t.text}
-          </span>
-        )
-      },
-    }),
-    col.display({
-      id: 'actions',
-      header: () => <span className="sr-only">Actions</span>,
-      meta: { align: 'right', label: '', fullRow: true },
-      cell: ({ row }) => {
-        const ch = row.original
-        if (confirming === ch.id) {
-          return (
-            <span className="inline-flex items-center gap-1.5">
-              <Button size="sm" variant="danger" write="admin" disabled={remove.isPending} onClick={() => remove.mutate(ch)}>
-                Remove {channelName(ch)}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button>
-            </span>
-          )
-        }
-        return (
-          <span className="inline-flex items-center gap-1.5">
-            <Button size="sm" write="admin" disabled={test.isPending && test.variables?.id === ch.id} onClick={() => test.mutate(ch)}>
-              {test.isPending && test.variables?.id === ch.id ? 'Sending…' : 'Send test'}
-            </Button>
-            {canEdit(ch) && (
-              <Button size="sm" variant="ghost" write="admin" onClick={() => setForm({ kind: ch.channel_type as ChannelKind, channel: ch })}>
-                Edit
-              </Button>
-            )}
-            <Button size="sm" variant="ghost" write="admin" onClick={() => setConfirming(ch.id)}>Remove</Button>
-          </span>
-        )
-      },
-    }),
-  ]
-
+  const rows: RowState = {
+    tests,
+    confirming,
+    setConfirming,
+    askingTest,
+    setAskingTest,
+    focusTest: id => setFocusTo({ test: id }),
+    sending: test.isPending ? test.variables?.id ?? null : null,
+    removing: remove.isPending,
+    onTest: ch => test.mutate(ch),
+    onRemove: ch => remove.mutate(ch),
+    onEdit: ch => openForm({ kind: ch.channel_type as ChannelKind, channel: ch }),
+    testButtons,
+    editButtons,
+  }
   return (
     <div className="space-y-4">
       <p className="text-[13px] text-text-2">
@@ -197,7 +330,9 @@ export function NotificationsSection() {
       ) : channels.isError ? (
         <EmptyState title="The channels didn’t load" action={<Button onClick={() => void channels.refetch()}>Try again</Button>} />
       ) : list.length ? (
-        <DataTable data={list} columns={columns} getRowId={ch => ch.id} label="Notification channels" />
+        <Rows.Provider value={rows}>
+          <DataTable data={list} columns={COLUMNS} getRowId={ch => ch.id} label="Notification channels" />
+        </Rows.Provider>
       ) : (
         <EmptyState title="No channels yet">Agents only reach you inside AgentTel until you add one.</EmptyState>
       )}
@@ -208,7 +343,14 @@ export function NotificationsSection() {
           kind={form.kind}
           channel={form.channel}
           onDone={saved => {
+            // The saved channel goes into the loaded list now, so its row, and the focus on it, come as the form closes
+            if (saved && queryClient.getQueryState(QUERY_KEY)?.status === 'success') {
+              queryClient.setQueryData<NotificationChannel[]>(QUERY_KEY, old => old && (
+                old.some(ch => ch.id === saved.id) ? old.map(ch => (ch.id === saved.id ? saved : ch)) : [...old, saved]
+              ))
+            }
             setForm(null)
+            setFocusTo(saved ? { test: saved.id } : form.channel ? { edit: form.channel.id } : { add: form.kind })
             void queryClient.invalidateQueries({ queryKey: QUERY_KEY })
             if (saved) toastDone(form.channel ? `Saved ${channelName(saved)}` : `Added ${channelName(saved)}. Send a test to check it.`)
           }}
@@ -216,12 +358,13 @@ export function NotificationsSection() {
       ) : (
         <section className="grid gap-2">
           <h2 className="text-[15px] font-semibold text-text">Add a channel</h2>
-          <div className="grid gap-2.5 sm:grid-cols-3">
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {(Object.keys(KINDS) as ChannelKind[]).filter(kind => kind !== 'email' || emailAvailable).map(kind => (
               <Button
                 key={kind}
+                ref={keep(addCards, kind)}
                 write="admin"
-                onClick={() => setForm({ kind })}
+                onClick={() => openForm({ kind })}
                 className="!h-auto !flex-col !items-start !justify-start gap-1 !whitespace-normal rounded-token !px-3.5 py-3 text-left"
               >
                 <b className="font-semibold">{KINDS[kind].label}</b>
@@ -254,9 +397,15 @@ function ChannelForm({ kind, channel, onDone }: {
   const [errors, setErrors] = useState<{ slot: FieldSlot | null; message: string }[]>([])
   const [tried, setTried] = useState(false)
   const base = useId()
+  const nameInput = useRef<HTMLInputElement>(null)
+  // The form takes the focus as it opens, on its first field: an add card that opened it is gone, and Edit is
+  // above it in the list
+  useEffect(() => nameInput.current?.focus(), [])
   const retype = mustRetype(form, initial)
   const moved = destinationChanged(form, initial)
   const problem = formProblem(kind, form, initial)
+  // An empty destination is said on its own field: beside Save go only the problems no field shows
+  const footerProblem = form.destination.trim() ? problem : null
 
   const save = useMutation({
     mutationFn: () => channel
@@ -264,7 +413,13 @@ function ChannelForm({ kind, channel, onDone }: {
       : api.createChannel({ channel_type: kind, enabled: true, config: createConfig(kind, form) }),
     onSuccess: saved => onDone(saved),
     onError: err => {
-      if (err instanceof FieldError) setErrors([{ slot: slotOf(err.field, kind, form), message: err.message }])
+      if (err instanceof FieldError) {
+        // A kept key the server won't send to the new place: clear it, so it's typed again
+        if (err.code === 'destination_changed' && err.field === info.destination && looksLikeMask(form.destination)) {
+          setForm(f => ({ ...f, destination: '' }))
+        }
+        setErrors([{ slot: slotOf(err.field, kind, form), message: err.message }])
+      }
       else if (err instanceof AccessError) toastRefused(err.code, err.message)
       else setErrors([{ slot: null, message: err instanceof Error ? err.message : 'The channel wasn’t saved.' }])
     },
@@ -283,6 +438,23 @@ function ChannelForm({ kind, channel, onDone }: {
 
   const maskedHint = 'Saved, shown by its last characters. Leave it to keep it, or type a new one.'
   const retypeHint = 'The destination changed: enter it again, so it isn’t sent somewhere new.'
+  // A key is a secret all through: its mask has no host to show
+  const destinationMaskHint = info.destination === 'routing_key'
+    ? maskedHint
+    : 'Saved, shown by its host and last characters. Leave it to keep it, or paste a new one.'
+  const nameError = errorFor(s => s.kind === 'name')
+  const toError = errorFor(s => s.kind === 'destination') ?? (tried && !form.destination.trim() ? `Enter the ${info.destinationLabel.toLowerCase()}.` : undefined)
+  const toHint = looksLikeMask(form.destination)
+    ? destinationMaskHint
+    : retype.destination
+      ? retypeHint
+      : retype.secret || retype.headers.size ? 'A new destination: the secrets below have to be entered again.' : info.destinationHint
+  const toInvalid = retype.destination || !!toError
+  const regionError = errorFor(s => s.kind === 'region')
+  const secretError = errorFor(s => s.kind === 'secret')
+  const secretInvalid = retype.secret || !!secretError
+  // An older row's region the form can't offer: listed as saved, so the form doesn't change it unasked
+  const oddRegion = initial?.region && !PAGERDUTY_REGIONS.some(r => r.value === initial.region) ? initial.region : null
 
   return (
     <Card padding="none">
@@ -293,34 +465,61 @@ function ChannelForm({ kind, channel, onDone }: {
         <div className="grid max-w-[600px] gap-3.5 px-4 py-3.5">
           {topError && <p role="alert" className="rounded-lg border border-line bg-surface-2 px-3 py-2 text-[13px] font-medium text-text">{topError}</p>}
 
-          <Field id={`${base}-name`} label="Name" error={errorFor(s => s.kind === 'name')}>
+          <Field id={`${base}-name`} label="Name" error={nameError}>
             <input
+              ref={nameInput}
               id={`${base}-name`}
-              aria-describedby={`${base}-name-note`}
+              aria-describedby={noteOf(`${base}-name`, nameError)}
+              aria-invalid={nameError ? true : undefined}
               value={form.name}
               placeholder={info.namePlaceholder}
               onChange={e => { clearErrors(); setForm(f => ({ ...f, name: e.target.value })) }}
-              className={INPUT}
+              className={cn(INPUT, nameError && 'border-text')}
             />
           </Field>
 
           <Field
             id={`${base}-to`}
             label={info.destinationLabel}
-            error={errorFor(s => s.kind === 'destination') ?? (tried && !form.destination.trim() ? `Enter the ${info.destinationLabel.toLowerCase()}.` : undefined)}
-            hint={looksLikeMask(form.destination) ? 'Saved, shown by its host and last characters. Leave it to keep it, or paste a new one.' : retype.secret || retype.headers.size ? 'A new destination: the secrets below have to be entered again.' : info.destinationHint}
+            error={toError}
+            hint={toHint}
+            emphasise={retype.destination}
+            // Choosing another region empties the key from another field: its note says so as it changes
+            live={info.region}
           >
             <input
               id={`${base}-to`}
-              aria-describedby={`${base}-to-note`}
+              aria-describedby={noteOf(`${base}-to`, toError ?? toHint)}
+              aria-invalid={toInvalid || undefined}
               value={form.destination}
               placeholder={info.destinationPlaceholder}
               autoComplete="off"
               spellCheck={false}
               onChange={e => { clearErrors(); setForm(f => withDestination(f, e.target.value, initial)) }}
-              className={cn(INPUT, 'font-mono text-[12.5px]')}
+              className={cn(INPUT, 'font-mono text-[12.5px]', toInvalid && 'border-text')}
             />
           </Field>
+
+          {info.region && (
+            <Field
+              id={`${base}-region`}
+              label="Service region"
+              error={regionError}
+              hint="EU accounts sign in at a .eu.pagerduty.com address."
+            >
+              <select
+                id={`${base}-region`}
+                aria-describedby={`${base}-region-note`}
+                aria-invalid={regionError ? true : undefined}
+                value={form.region ?? 'us'}
+                onChange={e => { clearErrors(); setForm(f => withRegion(f, e.target.value, initial)) }}
+                className={cn(INPUT, regionError && 'border-text')}
+              >
+                {PAGERDUTY_REGIONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                {oddRegion && <option value={oddRegion}>{oddRegion}</option>}
+              </select>
+            </Field>
+          )}
 
           {info.extras && (
             <>
@@ -369,19 +568,19 @@ function ChannelForm({ kind, channel, onDone }: {
               <Field
                 id={`${base}-secret`}
                 label="Signing secret"
-                error={errorFor(s => s.kind === 'secret')}
+                error={secretError}
                 hint={retype.secret ? retypeHint : looksLikeMask(form.secret) ? maskedHint : 'Optional. Each request then carries X-AgentTel-Signature, an HMAC-SHA256 of its body.'}
                 emphasise={retype.secret}
               >
                 <input
                   id={`${base}-secret`}
                   aria-describedby={`${base}-secret-note`}
-                  aria-invalid={retype.secret || undefined}
+                  aria-invalid={secretInvalid || undefined}
                   value={form.secret}
                   autoComplete="off"
                   spellCheck={false}
                   onChange={e => { clearErrors(); setForm(f => ({ ...f, secret: e.target.value })) }}
-                  className={cn(INPUT, 'font-mono text-[12.5px]', retype.secret && 'border-text')}
+                  className={cn(INPUT, 'font-mono text-[12.5px]', secretInvalid && 'border-text')}
                 />
               </Field>
             </>
@@ -392,19 +591,26 @@ function ChannelForm({ kind, channel, onDone }: {
             {save.isPending ? 'Saving…' : channel ? 'Save' : `Add ${info.label} channel`}
           </Button>
           <Button variant="ghost" onClick={() => onDone()}>Cancel</Button>
-          {tried && problem && <span role="alert" className="text-xs font-medium text-text">{problem}</span>}
+          {tried && footerProblem && <span role="alert" className="text-xs font-medium text-text">{footerProblem}</span>}
         </div>
       </form>
     </Card>
   )
 }
 
-function Field({ id, label, hint, error, emphasise, children }: {
+/** A field's note id, for aria-describedby, only when the note renders (Field renders it for an error or a hint). */
+function noteOf(id: string, note: string | undefined): string | undefined {
+  return note ? `${id}-note` : undefined
+}
+
+function Field({ id, label, hint, error, emphasise, live, children }: {
   id: string
   label: string
   hint?: string
   error?: string
   emphasise?: boolean
+  /** The hint is read out when it changes. */
+  live?: boolean
   children: ReactNode
 }) {
   return (
@@ -414,7 +620,7 @@ function Field({ id, label, hint, error, emphasise, children }: {
       {error ? (
         <p id={`${id}-note`} role="alert" className="mt-1 text-xs font-medium text-text">{error}</p>
       ) : hint ? (
-        <p id={`${id}-note`} className={cn('mt-1 text-xs', emphasise ? 'font-medium text-text' : 'text-text-3')}>{hint}</p>
+        <p id={`${id}-note`} aria-live={live ? 'polite' : undefined} className={cn('mt-1 text-xs', emphasise ? 'font-medium text-text' : 'text-text-3')}>{hint}</p>
       ) : null}
     </div>
   )

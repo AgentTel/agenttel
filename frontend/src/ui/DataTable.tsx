@@ -36,6 +36,11 @@ declare module '@tanstack/react-table' {
     fullRow?: boolean
     /** In a card, a value that can wrap: label and value take a row of their own, and it wraps there. */
     wide?: boolean
+    /**
+     * The column's width in the table, as CSS: '1%' fits a column that doesn't wrap to its content, so the
+     * columns without one take the rest. Cards ignore it.
+     */
+    width?: string
   }
 }
 
@@ -404,10 +409,12 @@ function HeaderCell<T>({ header }: { header: Header<T, unknown> }) {
   const canSort = column.getCanSort() && !header.isPlaceholder
   const sorted = column.getIsSorted()
   const content = header.isPlaceholder ? null : flexRender(column.columnDef.header, header.getContext())
+  const width = column.columnDef.meta?.width
   return (
     <th
       scope="col"
       colSpan={header.colSpan > 1 ? header.colSpan : undefined}
+      style={width ? { width } : undefined}
       aria-sort={canSort ? ARIA_SORT[sorted || 'none'] : undefined}
       className={cn(
         'sticky top-0 z-[1] whitespace-nowrap border-b border-line bg-surface-2 px-3 py-2 text-left text-xs font-medium text-text-3',
