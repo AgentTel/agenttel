@@ -44,6 +44,20 @@ observations only say when it was last seen), the first of these that is a time 
 
 in RFC 3339 or Go's form, with or without a fraction. With none, or one after the record's time, it is the
 record's time.
+
+A Deployment's ReplicaSets and pods are named after it. The Deployment controller names each ReplicaSet it makes
+after the Deployment and the hash of its pod template (kubernetes pkg/controller/deployment/sync.go
+generateReplicaSetName, pkg/controller/controller_utils.go ComputeHash), and the ReplicaSet controller has the API
+server name each pod after the ReplicaSet (controller_utils.go getPodsPrefix: generateName "<replicaset>-";
+k8s.io/apiserver pkg/storage/names: a base cut to 58 characters, then 5 random ones):
+
+    Deployment d ──▶ ReplicaSet d[:253 - 1 - len(hash)] + "-" + hash   (hash: SafeEncodeString of the decimal
+                                                                       text of a 32-bit FNV-1a sum)
+    ReplicaSet rs ─▶ pod (rs + "-")[:58] + 5 of GENERATED_NAME_CHARS
+
+SafeEncodeString (k8s.io/apimachinery pkg/util/rand) maps each character c to GENERATED_NAME_CHARS[ord(c) % 27],
+which makes the ten digits "4 5 6 7 8 9 b c d f": a pod-template-hash is 1 to 10 of those (POD_TEMPLATE_HASH_CHARS).
+A last segment with any other character ("api-v2", "redis-master", "web-xyz", all digits) is no hash.
 """
 
 from __future__ import annotations
@@ -364,3 +378,54 @@ def k8s_event(
         uid=uid, cluster=_value(resource, CLUSTER_KEY), namespace=namespace, object_kind=object_kind.lower(),
         object_name=object_name, reason=reason, type=kind, count=count, seen_at=seen_at, first_seen=first_seen,
     )
+
+
+POD_TEMPLATE_HASH_CHARS = "456789bcdf"  # SafeEncodeString of the ten digits
+MAX_POD_TEMPLATE_HASH = 10  # a 32-bit sum's decimal text: 1 to 10 digits
+GENERATED_NAME_CHARS = "bcdfghjklmnpqrstvwxz2456789"  # apimachinery's alphanums
+DNS1123_SUBDOMAIN_MAX_LENGTH = 253
+MAX_GENERATED_NAME_LENGTH = 58  # the API server's: 63 less the 5 it adds
+GENERATED_SUFFIX_LENGTH = 5
+
+
+def pod_template_hash(replicaset: str) -> str | None:
+    """The last ``-`` segment of a ReplicaSet's name when it is a pod-template-hash (1 to 10 of
+    POD_TEMPLATE_HASH_CHARS), None otherwise (no ``-``, an empty segment, any other character)."""
+    _, dash, tail = replicaset.rpartition("-")
+    if not dash or not 1 <= len(tail) <= MAX_POD_TEMPLATE_HASH or not all(c in POD_TEMPLATE_HASH_CHARS for c in tail):
+        return None
+    return tail
+
+
+def owns_replicaset(deployment: str, replicaset: str) -> bool:
+    """Whether the Deployment controller names Deployment ``deployment``'s ReplicaSets so: its name, cut to leave
+    room in 253 characters, ``-`` and a pod-template-hash."""
+    found = pod_template_hash(replicaset)
+    if found is None or not deployment:
+        return False
+    return replicaset == deployment[: DNS1123_SUBDOMAIN_MAX_LENGTH - 1 - len(found)] + "-" + found
+
+
+def owns_pod(replicaset: str, pod: str) -> bool:
+    """Whether the API server names ReplicaSet ``replicaset``'s pods so: ``replicaset-`` cut to 58 characters, and
+    5 of GENERATED_NAME_CHARS."""
+    base = (replicaset + "-")[:MAX_GENERATED_NAME_LENGTH]
+    suffix = pod[len(base):]
+    return (
+        bool(replicaset) and pod.startswith(base) and len(suffix) == GENERATED_SUFFIX_LENGTH
+        and all(c in GENERATED_NAME_CHARS for c in suffix)
+    )
+
+
+def deployment_of_replicaset(replicaset: str, deployments: Iterable[str]) -> str | None:
+    """The one among the known ``deployments`` that owns ``replicaset`` by name; None for none, and for two (names
+    longer than the cut at 253 that agree up to it)."""
+    found = {d for d in deployments if owns_replicaset(d, replicaset)}
+    return found.pop() if len(found) == 1 else None
+
+
+def replicaset_of_pod(pod: str, replicasets: Iterable[str]) -> str | None:
+    """The one among the known ``replicasets`` that owns ``pod`` by name; None for none, and for two (ReplicaSet
+    names of 57 characters or more whose first 58 agree share one cut base)."""
+    found = {rs for rs in replicasets if owns_pod(rs, pod)}
+    return found.pop() if len(found) == 1 else None
