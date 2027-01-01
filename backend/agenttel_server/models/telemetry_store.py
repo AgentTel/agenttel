@@ -351,6 +351,28 @@ class K8sMetricSeries(BaseModel):
     held_from: datetime | None
 
 
+class ServiceClusterQuery(BaseModel):
+    """Which services' spans ``service_clusters`` places, and over what range."""
+
+    services: list[str]  # 1 to MAX_SERVICE_CLUSTER_SERVICES
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+
+
+class ServiceCluster(BaseModel):
+    """The cluster a service's spans that named none ran in, and how it was found: ``matched_by`` "cluster_uid"
+    (the spans' ``k8s.cluster.uid`` is on that cluster's k8s points), "pod_uid" (their ``k8s.pod.uid`` is) or ""
+    (neither: ``cluster`` is "")."""
+
+    service_name: str
+    namespace: str
+    workload_kind: str
+    workload_name: str
+    cluster: str
+    matched_by: str
+    last_seen: datetime  # the newest of those spans' ends
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 

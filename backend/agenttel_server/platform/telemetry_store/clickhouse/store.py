@@ -63,6 +63,8 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    ServiceCluster,
+    ServiceClusterQuery,
     ServiceEdge,
     ServiceWorkload,
     SliBreakdown,
@@ -99,6 +101,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_workload_event_query,
     check_keys,
     check_limit,
+    check_service_cluster_query,
     lookup_since,
     lookup_window,
 )
@@ -120,17 +123,20 @@ from agenttel_server.platform.telemetry_store.edges import (
     edge_window,
 )
 from agenttel_server.platform.telemetry_store.k8s import (
+    SPAN_PLACE_KEYS,
     OwnerFact,
     Owners,
     PodSeen,
     SeriesSeen,
     WorkloadTies,
+    assemble_clusters,
     assemble_k8s_series,
     assemble_pods,
     assemble_workload_events,
     attributes_text,
     choose_series,
     deployment_prefix,
+    span_places,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -1269,6 +1275,39 @@ class ClickHouseTelemetryStore(TelemetryStore):
                     last=float(last),
                 ))
         return assemble_k8s_series(chosen, buckets, capped=capped, held_from=held_from)
+
+    async def service_clusters(
+        self, tenant_id: str, query: ServiceClusterQuery, *, now: datetime | None = None,
+    ) -> list[ServiceCluster]:
+        check_service_cluster_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = self._raw_start(start, now, end)
+        if start >= end:
+            return []
+        window = {"tenant_id": tenant_id, "start": _ts(start), "end": _ts(end)}
+        rows = await self._query(queries.SPAN_PLACES, {
+            **window, "services": list(query.services), "keys": list(SPAN_PLACE_KEYS),
+        })
+        places = span_places(
+            (service, dict(zip(SPAN_PLACE_KEYS, place, strict=True)), to_utc(seen)) for service, place, seen in rows
+        )
+        if not places:
+            return []
+        namespaces = sorted({p.namespace for p in places})
+        cluster_uids, pod_uids = sorted({p.cluster_uid for p in places} - {""}), sorted({p.pod_uid for p in places} - {""})
+        found = [
+            row
+            for uids in (
+                *({"cluster_uids": run, "pod_uids": []} for run in _runs(cluster_uids)),
+                *({"cluster_uids": [], "pod_uids": run} for run in _runs(pod_uids)),
+            )
+            for row in await self._query(queries.UID_CLUSTERS, {**window, "namespaces": namespaces, **uids})
+        ]
+        by_uid: dict[str, dict[str, str]] = {"cluster": {}, "pod": {}}
+        for key, uid, cluster in found:
+            by_uid[key][uid] = str(cluster)
+        return assemble_clusters(places, by_uid["cluster"], by_uid["pod"])
 
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,

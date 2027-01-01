@@ -26,6 +26,7 @@ from agenttel_server.models.telemetry_store import (
     K8sPodQuery,
     K8sSeriesQuery,
     K8sWorkloadEventQuery,
+    ServiceClusterQuery,
 )
 from agenttel_server.platform import metrics as metrics_module
 from agenttel_server.platform.telemetry_store import memory as memory_module
@@ -266,3 +267,48 @@ async def test_the_same_workload_in_another_cluster_or_namespace_is_its_own(
         assert {(p.cluster, p.namespace) for p in pods} <= {(cluster, namespace)}
         assert {(e.cluster, e.namespace) for e in events} <= {(cluster, namespace)}
         assert {(s.cluster, s.namespace) for s in series} <= {(cluster, namespace)}
+
+
+def _spans(resource: dict[str, object], at: datetime, count: int) -> dict:
+    """``count`` server spans of one resource, ending at ``at``, as OTLP JSON for ``/v1/traces``."""
+    end = int(at.timestamp() * 1_000_000_000)
+    return {"resourceSpans": [{
+        "resource": {"attributes": [{"key": k, "value": {"stringValue": str(v)}} for k, v in resource.items()]},
+        "scopeSpans": [{"spans": [
+            {
+                "name": "GET /cart", "kind": 2, "traceId": f"{n + 1:032x}", "spanId": f"{n + 1:016x}",
+                "startTimeUnixNano": str(end - 20_000_000), "endTimeUnixNano": str(end), "status": {},
+            }
+            for n in range(count)
+        ]}],
+    }]}
+
+
+async def test_spans_through_a_collector_with_no_cluster_name_find_their_cluster(
+    each_store, now, isolated_test_tenant, client,  # noqa: F811
+):
+    """A service's own Collector with the k8sattributes processor's default metadata sends spans with the pod's uid
+    and no cluster name or uid; the cluster's Collector sends its pods' metrics with the cluster's name. The spans
+    find their cluster by the pod's uid; the workloads they name keep the names as sent."""
+    start, end, times = _window(now)
+    pod = NEW_PODS[0]
+    placed = _pod(pod, NEW_RS) | {"k8s.cluster.name": "shop-prod"}
+    for at in times[:3]:
+        await _post(client, "/v1/metrics", export(placed, gauge("k8s.pod.phase", 2.0, at=at)))
+    default_metadata = {
+        "service.name": "checkout", "k8s.namespace.name": "shop", "k8s.pod.name": pod, "k8s.pod.uid": f"uid-{pod}",
+        "k8s.pod.start_time": "2026-12-20T15:00:00Z", "k8s.deployment.name": "checkout", "k8s.node.name": "node-1",
+    }
+    await _post(client, "/v1/traces", _spans(default_metadata, times[2], 3))
+
+    found = await telemetry_store.service_clusters(
+        isolated_test_tenant, ServiceClusterQuery(services=["checkout"], start=start, end=end), now=now,
+    )
+    assert [(c.service_name, c.namespace, c.workload_kind, c.workload_name, c.cluster, c.matched_by) for c in found] == [
+        ("checkout", "shop", "deployment", "checkout", "shop-prod", "pod_uid"),
+    ]
+    assert found[0].last_seen == times[2]
+    workloads = await telemetry_store.service_workloads(isolated_test_tenant, start, now=now)
+    assert [(w.service_name, w.cluster, w.namespace, w.workload_name) for w in workloads] == [
+        ("checkout", "", "shop", "checkout"),
+    ]

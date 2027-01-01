@@ -81,6 +81,7 @@ from agenttel_server.models.telemetry_store import (
     K8sSeriesQuery,
     K8sWorkloadEvent,
     K8sWorkloadEventQuery,
+    ServiceCluster,
     ServiceWorkload,
 )
 from agenttel_server.platform.telemetry_store.attributes import read_back_all
@@ -449,6 +450,7 @@ def replicaset_of_pod(pod: str, replicasets: Iterable[str]) -> str | None:
 
 REPLICASET_KEY = "k8s.replicaset.name"
 POD_UID_KEY = "k8s.pod.uid"
+CLUSTER_UID_KEY = "k8s.cluster.uid"
 
 
 class OwnerFact(NamedTuple):
@@ -780,3 +782,62 @@ def assemble_k8s_series(
         ],
         capped=capped, held_from=held_from,
     )
+
+
+# --- which cluster a span that names none ran in ------------------------------------------------------------------
+
+# The resource keys a span's place is read from: its cluster's name, namespace and workload (span_workload), and the
+# uids that can match it to a cluster's own k8s points.
+SPAN_PLACE_KEYS: tuple[str, ...] = (
+    CLUSTER_KEY, NAMESPACE_KEY, *(key for key, _ in K8S_WORKLOAD_KEYS), CLUSTER_UID_KEY, POD_UID_KEY,
+)
+
+
+class SpanPlace(NamedTuple):
+    """A service's spans that name a namespace or workload and no cluster, by their uids, with their newest end."""
+
+    service_name: str
+    namespace: str
+    workload_kind: str
+    workload_name: str
+    cluster_uid: str
+    pod_uid: str
+    last_seen: datetime
+
+
+def span_places(seen: Iterable[tuple[str, Mapping[str, str], datetime]]) -> list[SpanPlace]:
+    """Per (service, namespace, workload, cluster uid, pod uid) the newest time among ``seen`` (service, span
+    resource, time) whose resource names a namespace or workload (span_workload) and no cluster."""
+    newest: dict[tuple[str, ...], datetime] = {}
+    for service, resource, when in seen:
+        place = span_workload(resource)
+        if place is None or place[0]:
+            continue
+        key = (service, *place[1:], _value(resource, CLUSTER_UID_KEY), _value(resource, POD_UID_KEY))
+        newest[key] = max(newest.get(key, when), when)
+    return [SpanPlace(*key, last_seen=when) for key, when in newest.items()]
+
+
+def assemble_clusters(
+    places: Iterable[SpanPlace], by_cluster_uid: Mapping[str, str], by_pod_uid: Mapping[str, str],
+) -> list[ServiceCluster]:
+    """``service_clusters``' answer: each place's cluster by its cluster uid, else its pod uid, as the clusters' own
+    points carry them (``by_*``: a uid's cluster, its newest point's; "" is none), else none; one row per service,
+    namespace, workload, cluster and how it matched, with the newest time, in byte order."""
+    newest: dict[tuple[str, ...], datetime] = {}
+    for place in places:
+        if place.cluster_uid and by_cluster_uid.get(place.cluster_uid):
+            cluster, matched_by = by_cluster_uid[place.cluster_uid], "cluster_uid"
+        elif place.pod_uid and by_pod_uid.get(place.pod_uid):
+            cluster, matched_by = by_pod_uid[place.pod_uid], "pod_uid"
+        else:
+            cluster, matched_by = "", ""
+        key = (place.service_name, place.namespace, place.workload_kind, place.workload_name, cluster, matched_by)
+        newest[key] = max(newest.get(key, place.last_seen), place.last_seen)
+    return [
+        ServiceCluster(
+            service_name=service, namespace=namespace, workload_kind=kind, workload_name=name, cluster=cluster,
+            matched_by=matched_by, last_seen=when,
+        )
+        for (service, namespace, kind, name, cluster, matched_by), when in sorted(newest.items())
+    ]

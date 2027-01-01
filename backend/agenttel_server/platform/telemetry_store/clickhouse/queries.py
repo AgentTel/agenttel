@@ -495,6 +495,33 @@ K8S_SERIES_BUCKETS = f"""
            attributes) IN {{keys:Array(Tuple(String, String, String, String, String, String, String))}}
     GROUP BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes, at"""
 
+# The services' spans in a range that name no cluster, by the resource keys their place is read from (k8s.SPAN_PLACE_KEYS),
+# with the newest end: the primary key's tenant and service narrow the read.
+SPAN_PLACES = """
+    SELECT service_name, arrayMap(k -> resource_attributes[k], {keys:Array(String)}) AS place, max(timestamp)
+    FROM spans
+    WHERE tenant_id = {tenant_id:String} AND service_name IN {services:Array(String)}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND resource_attributes['k8s.cluster.name'] = ''
+    GROUP BY service_name, place"""
+
+# Each cluster uid's and pod uid's cluster: its newest k8s point's in the namespaces (of two at one time, the greatest
+# name).
+UID_CLUSTERS = """
+    SELECT 'cluster' AS key, resource_attributes['k8s.cluster.uid'] AS uid, argMax(cluster, (timestamp, cluster))
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String} AND namespace IN {namespaces:Array(String)}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND resource_attributes['k8s.cluster.uid'] IN {cluster_uids:Array(String)}
+    GROUP BY uid
+    UNION ALL
+    SELECT 'pod' AS key, resource_attributes['k8s.pod.uid'] AS uid, argMax(cluster, (timestamp, cluster))
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String} AND namespace IN {namespaces:Array(String)}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND resource_attributes['k8s.pod.uid'] IN {pod_uids:Array(String)}
+    GROUP BY uid"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -598,6 +625,8 @@ def all_templates() -> dict[str, str]:
         "K8S_WORKLOAD_EVENTS": K8S_WORKLOAD_EVENTS,
         "K8S_SERIES_KEYS": K8S_SERIES_KEYS,
         "K8S_SERIES_BUCKETS": K8S_SERIES_BUCKETS,
+        "SPAN_PLACES": SPAN_PLACES,
+        "UID_CLUSTERS": UID_CLUSTERS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

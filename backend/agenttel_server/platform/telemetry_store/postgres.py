@@ -56,6 +56,8 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    ServiceCluster,
+    ServiceClusterQuery,
     ServiceEdge,
     ServiceWorkload,
     SliBreakdown,
@@ -93,6 +95,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_workload_event_query,
     check_keys,
     check_limit,
+    check_service_cluster_query,
     lookup_since,
     lookup_window,
 )
@@ -113,15 +116,18 @@ from agenttel_server.platform.telemetry_store.histogram import (
 )
 from agenttel_server.platform.telemetry_store.k8s import (
     CLUSTER_KEY,
+    CLUSTER_UID_KEY,
     K8S_WORKLOAD_KEYS,
     NAMESPACE_KEY,
     POD_UID_KEY,
     REPLICASET_KEY,
+    SPAN_PLACE_KEYS,
     OwnerFact,
     Owners,
     PodSeen,
     SeriesSeen,
     WorkloadTies,
+    assemble_clusters,
     assemble_k8s_series,
     assemble_pods,
     assemble_workload_events,
@@ -129,6 +135,7 @@ from agenttel_server.platform.telemetry_store.k8s import (
     attributes_text,
     choose_series,
     deployment_prefix,
+    span_places,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -1595,6 +1602,63 @@ class PostgresTelemetryStore(TelemetryStore):
                         sum=float(row["total"]), min=float(row["lo"]), max=float(row["hi"]), last=float(row["last"]),
                     ))
         return assemble_k8s_series(chosen, buckets, capped=capped, held_from=held_from)
+
+    async def service_clusters(
+        self, tenant_id: str, query: ServiceClusterQuery, *, now: datetime | None = None,
+    ) -> list[ServiceCluster]:
+        check_service_cluster_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = self._raw_start(start, now)
+        if start >= end:
+            return []
+        p = _Params(tenant_id, list(query.services), list(SPAN_PLACE_KEYS))
+        async with self._lookup_conn() as conn:
+            # Spans grouped by the resource keys their place is read from; then the rule in Python (k8s.span_places).
+            rows = await conn.fetch(
+                f"""WITH s AS (
+                        SELECT service_name, recorded_at::timestamptz AS t,
+                               (SELECT jsonb_object_agg(key, value)
+                                FROM jsonb_each_text(resource_attributes::jsonb)
+                                WHERE key = ANY($3::text[])) AS k
+                        FROM spans
+                        WHERE tenant_id = $1 AND service_name = ANY($2::text[]) AND {' AND '.join(_in_range(p, start, end))}
+                          AND strpos(resource_attributes, '"k8s.') > 0
+                    )
+                    SELECT service_name, k::text AS place, max(t) AS last_seen
+                    FROM s WHERE k IS NOT NULL GROUP BY service_name, k""",  # noqa: S608 - placeholders only
+                *p.values,
+            )
+            places = span_places(
+                (row["service_name"], _loads(row["place"], {}), to_utc(row["last_seen"])) for row in rows
+            )
+            if not places:
+                return []
+            q = _Params(
+                tenant_id, sorted({place.namespace for place in places}),
+                sorted({place.cluster_uid for place in places} - {""}), sorted({place.pod_uid for place in places} - {""}),
+            )
+            # Each uid's cluster: its newest point's in the spans' namespaces, of several at one time the greatest.
+            found = await conn.fetch(
+                f"""WITH p AS (
+                        SELECT cluster, resource_attributes::jsonb AS r, recorded_at::timestamptz AS t
+                        FROM k8s_metric_points
+                        WHERE tenant_id = $1 AND namespace = ANY($2::text[]) AND {' AND '.join(_in_range(q, start, end))}
+                    ), u AS (
+                        SELECT 'cluster' AS key, r ->> '{CLUSTER_UID_KEY}' AS uid, cluster, t FROM p
+                        WHERE r ->> '{CLUSTER_UID_KEY}' = ANY($3::text[])
+                        UNION ALL
+                        SELECT 'pod' AS key, r ->> '{POD_UID_KEY}' AS uid, cluster, t FROM p
+                        WHERE r ->> '{POD_UID_KEY}' = ANY($4::text[])
+                    )
+                    SELECT DISTINCT ON (key, uid) key, uid, cluster FROM u
+                    ORDER BY key, uid, t DESC, cluster COLLATE "C" DESC""",  # noqa: S608 - placeholders only
+                *q.values,
+            )
+        by_uid: dict[str, dict[str, str]] = {"cluster": {}, "pod": {}}
+        for row in found:
+            by_uid[row["key"]][row["uid"]] = row["cluster"]
+        return assemble_clusters(places, by_uid["cluster"], by_uid["pod"])
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

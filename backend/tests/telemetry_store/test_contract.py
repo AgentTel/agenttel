@@ -49,6 +49,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     OperationSeries,
     RetentionSettings,
+    ServiceClusterQuery,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -3355,6 +3356,78 @@ async def test_k8s_metric_series_start_where_the_store_still_holds_whole_buckets
     assert before.series == [] and before.held_from == held_from
 
 
+def _unplaced(pod_uid: str = "", cluster_uid: str = "", **names: str) -> dict:
+    """A span's resource from a Collector that names no cluster: the k8sattributes processor's namespace and
+    Deployment, and the uids asked for."""
+    resource = {"k8s.namespace.name": "shop", "k8s.deployment.name": "checkout", **names}
+    if pod_uid:
+        resource["k8s.pod.uid"] = pod_uid
+    if cluster_uid:
+        resource["k8s.cluster.uid"] = cluster_uid
+    return resource
+
+
+def _clusters(found) -> list[tuple]:
+    return [
+        (c.service_name, c.namespace, c.workload_kind, c.workload_name, c.cluster, c.matched_by, c.last_seen)
+        for c in found
+    ]
+
+
+async def test_service_clusters_match_spans_with_no_cluster_by_uid(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT, uid="u1", cluster="shop-prod", cluster_uid="c-prod"),
+        _pod_point(_POD_B, base, replicaset=_RS, owner=_CHECKOUT, uid="u2", cluster="shop-eu", cluster_uid="c-eu"),
+    ])
+
+    def at(minutes: int) -> datetime:
+        return base + timedelta(minutes=minutes)
+
+    await store.write_spans(tenant, [
+        _span("checkout", "GET /cart", at(1), resource=_unplaced("u1")),
+        _span("checkout", "GET /cart", at(2), resource=_unplaced("u1")),
+        _span("checkout", "GET /cart", at(3), resource=_unplaced("u2")),
+        _span("checkout", "GET /cart", at(4), resource=_unplaced(cluster_uid="c-eu")),
+        # The cluster's uid says one cluster and the pod's another: the cluster's uid wins.
+        _span("checkout", "GET /cart", at(5), resource=_unplaced("u2", "c-prod")),
+        _span("checkout", "GET /cart", at(6), resource=_unplaced("u9", "c-9")),  # known to no cluster's points
+        # A span that names its cluster is service_workloads'; another service's isn't asked for.
+        _span("checkout", "GET /cart", at(7), resource=_unplaced("u1", **{"k8s.cluster.name": "shop-prod"})),
+        _span("cart", "GET /", at(7), resource=_unplaced("u1")),
+    ])
+    found = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], start=base, end=base + HOUR))
+
+    placed = ("checkout", "shop", "deployment", "checkout")
+    assert _clusters(found) == [
+        (*placed, "", "", at(6)),
+        (*placed, "shop-eu", "cluster_uid", at(4)),
+        (*placed, "shop-eu", "pod_uid", at(3)),
+        (*placed, "shop-prod", "cluster_uid", at(5)),
+        (*placed, "shop-prod", "pod_uid", at(2)),
+    ]
+    both = await store.service_clusters(tenant, ServiceClusterQuery(services=["cart", "checkout"], start=base, end=base + HOUR))
+    assert _clusters(both)[0] == ("cart", "shop", "deployment", "checkout", "shop-prod", "pod_uid", at(7))
+    assert _clusters(both)[1:] == _clusters(found)
+    # The names stored stay as sent.
+    assert [(w.service_name, w.cluster) for w in await store.service_workloads(tenant, base)] == [
+        ("cart", ""), ("checkout", ""), ("checkout", "shop-prod"),
+    ]
+
+
+async def test_service_clusters_never_match_by_a_workloads_name(store):
+    """A cluster that sends spans and no cluster data of its own would be matched to another that runs a workload of
+    that name: spans with no uid stay unplaced, whatever the points name."""
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT, cluster="shop-prod", cluster_uid="c-prod"),
+        _object_point("deployment", "checkout", base, cluster="shop-prod"),
+    ])
+    await store.write_spans(tenant, [_span("checkout", "GET /cart", base + MINUTE, resource=_unplaced())])
+    found = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], start=base, end=base + HOUR))
+    assert _clusters(found) == [("checkout", "shop", "deployment", "checkout", "", "", base + MINUTE)]
+
+
 async def test_the_k8s_workload_reads_take_a_range_over_an_hour(store):
     """Data over 3 hours: a read from 3 hours back takes it all; one with no start, the last hour."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
@@ -3385,6 +3458,17 @@ async def test_the_k8s_workload_reads_take_a_range_over_an_hour(store):
     ]
     recent_series = await store.k8s_metric_series(tenant, K8sSeriesQuery(object_kind="pod"), now=now)
     assert [s.object_name for s in recent_series.series] == pods[2:]
+    # service_clusters
+    await store.write_spans(tenant, [
+        _span("checkout", "op", when, resource=_unplaced(f"uid-{pod}", **{"k8s.deployment.name": f"w{i}"}))
+        for i, (pod, when) in enumerate(zip(pods, times, strict=True))
+    ])
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **three_hours), now=now)
+    assert [(c.workload_name, c.cluster, c.matched_by) for c in clusters] == [
+        ("w0", "prod", "pod_uid"), ("w1", "prod", "pod_uid"), ("w2", "prod", "pod_uid"),
+    ]
+    recent_clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"]), now=now)
+    assert [c.workload_name for c in recent_clusters] == ["w2"]
 
 
 async def test_the_k8s_workload_reads_stay_with_their_tenant(store):
@@ -3409,6 +3493,11 @@ async def test_the_k8s_workload_reads_stay_with_their_tenant(store):
     # k8s_metric_series
     series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window))
     assert [s.object_name for s in series.series] == ["mine-placed", "mine-pod"]
+    # service_clusters
+    for who, _, when in both:
+        await store.write_spans(who, [_span("checkout", "op", when, resource=_unplaced("u1"))])
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **window))
+    assert [(c.cluster, c.matched_by) for c in clusters] == [("mine", "pod_uid")]
 
 
 async def test_k8s_workload_read_queries_over_the_limits_are_refused(store):
@@ -3465,12 +3554,22 @@ async def test_k8s_workload_read_queries_over_the_limits_are_refused(store):
         assert found.series == [] and not found.capped
     with pytest.raises(ValueError):
         K8sSeriesQuery(workload_kind="deployment")
+    # service_clusters
+    for query in (
+        ServiceClusterQuery(services=[], **window),
+        ServiceClusterQuery(services=[f"s{i}" for i in range(base_module.MAX_SERVICE_CLUSTER_SERVICES + 1)], **window),
+        ServiceClusterQuery(services=["checkout"], **week_and_more),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.service_clusters(tenant, query)
+    most_services = [f"s{i}" for i in range(base_module.MAX_SERVICE_CLUSTER_SERVICES)]
+    assert await store.service_clusters(tenant, ServiceClusterQuery(services=most_services, **window)) == []
 
 
 async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(store):
-    """A pass keeping a day of raw telemetry and three of logs: the pods and series nothing from before the raw
-    horizon, whether or not it is deleted yet (Postgres reads by the horizon as production builds it); the events nothing
-    from before the log horizon."""
+    """A pass keeping a day of raw telemetry and three of logs: the pods, series and clusters nothing from before the
+    raw horizon, whether or not it is deleted yet (Postgres reads by the horizon as production builds it); the events
+    nothing from before the log horizon."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
     old, between, fresh = now - timedelta(days=4), now - timedelta(days=2), now - HOUR
     window = {"start": now - timedelta(days=5), "end": now}
@@ -3479,7 +3578,11 @@ async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(st
     def pod(when: datetime, name: str) -> K8sMetricPoint:
         return _pod_point(f"{_RS}-{name}", when, replicaset=_RS, owner=_CHECKOUT)
 
+    def span(when: datetime, name: str) -> SpanRecord:
+        return _span("checkout", "op", when, resource=_unplaced(f"uid-{_RS}-{name}", **{"k8s.deployment.name": name}))
+
     await store.write_k8s_metric_points(tenant, [pod(old, "bcdfg"), pod(between, "hjklm"), pod(fresh, "npqrs")])
+    await store.write_spans(tenant, [span(old, "bcdfg"), span(between, "hjklm"), span(fresh, "npqrs")])
     await store.write_k8s_events(tenant, [
         _k8s_event(name, when, object_kind="deployment", object_name="checkout")
         for name, when in (("old", old), ("between", between), ("fresh", fresh))
@@ -3489,6 +3592,7 @@ async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(st
         store = PostgresTelemetryStore(store._storage, build_index=False, retention_days=retention.raw_days)
     # Written after the pass, past the raw horizon: not deleted, and never read.
     await store.write_k8s_metric_points(tenant, [pod(between, "xzvwt")])
+    await store.write_spans(tenant, [span(between, "xzvwt")])
 
     # k8s_pod_workloads
     pods = await store.k8s_pod_workloads(tenant, K8sPodQuery(**window), now=now)
@@ -3501,6 +3605,9 @@ async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(st
     # k8s_metric_series
     series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window, step=HOUR), now=now)
     assert [s.object_name for s in series.series] == [f"{_RS}-npqrs"]
+    # service_clusters
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **window), now=now)
+    assert [(c.workload_name, c.cluster) for c in clusters] == [("npqrs", "prod")]
 
 
 async def test_the_k8s_workload_reads_take_long_lists(store):
@@ -3525,6 +3632,12 @@ async def test_the_k8s_workload_reads_take_long_lists(store):
     series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window, limit=len(tied) + 1, step=HOUR))
     assert sorted(s.pod for s in series.series) == sorted([named[-1], *tied]) and not series.capped
     assert all(len(s.buckets) == 1 for s in series.series)
+    # service_clusters: spans of each of those pods, by its uid (uid-<its name>)
+    await store.write_spans(tenant, [
+        _span("checkout", "op", base + MINUTE, resource=_unplaced(f"uid-{pod}")) for pod in tied
+    ])
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **window))
+    assert [(c.cluster, c.matched_by) for c in clusters] == [("prod", "pod_uid")]
 
 
 # --- ops ----------------------------------------------------------------------------

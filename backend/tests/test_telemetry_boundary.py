@@ -46,7 +46,7 @@ RANGE_READS = frozenset({
     "sli_series", "sli_breakdown", "sli_window", "sli_window_start", "sli_inside", "sli_first_request",
     "sli_last_bucket", "sli_retention_horizon", "sli_held_from", "span_retention_horizon", "metric_series",
     "find_spans", "count_spans", "k8s_metric_values", "k8s_events", "service_workloads", "k8s_pod_workloads",
-    "k8s_workload_events", "k8s_metric_series",
+    "k8s_workload_events", "k8s_metric_series", "service_clusters",
 })
 STORES = ("agenttel_server/platform/telemetry_store/",)
 

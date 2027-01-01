@@ -35,6 +35,8 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    ServiceCluster,
+    ServiceClusterQuery,
     ServiceEdge,
     ServiceWorkload,
     SliBreakdown,
@@ -70,6 +72,7 @@ from agenttel_server.platform.telemetry_store.base import (
     check_k8s_workload_event_query,
     check_keys,
     check_limit,
+    check_service_cluster_query,
     lookup_since,
     lookup_window,
 )
@@ -83,9 +86,12 @@ from agenttel_server.platform.telemetry_store.edges import (
     edge_window,
 )
 from agenttel_server.platform.telemetry_store.k8s import (
+    CLUSTER_UID_KEY,
+    POD_UID_KEY,
     Owners,
     SeriesSeen,
     WorkloadTies,
+    assemble_clusters,
     assemble_k8s_series,
     assemble_pods,
     assemble_workload_events,
@@ -96,6 +102,7 @@ from agenttel_server.platform.telemetry_store.k8s import (
     names_deployments,
     owner_fact,
     pods_seen,
+    span_places,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -778,6 +785,34 @@ class MemoryTelemetryStore(TelemetryStore):
             for key, by_bucket in cells.items()
         }
         return assemble_k8s_series(chosen, buckets, capped=capped, held_from=held_from)
+
+    async def service_clusters(
+        self, tenant_id: str, query: ServiceClusterQuery, *, now: datetime | None = None,
+    ) -> list[ServiceCluster]:
+        self._check()
+        check_service_cluster_query(query)
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        start = self._raw_start(start)
+        services = set(query.services)
+        places = span_places(
+            (s.service_name, s.resource_attributes, to_utc(s.end_time))
+            for s in self._spans.get(tenant_id, [])
+            if s.service_name in services and start <= to_utc(s.end_time) < end
+        )
+        namespaces = {p.namespace for p in places}
+        uids = {CLUSTER_UID_KEY: {p.cluster_uid for p in places} - {""}, POD_UID_KEY: {p.pod_uid for p in places} - {""}}
+        newest: dict[str, dict[str, tuple[datetime, str]]] = {CLUSTER_UID_KEY: {}, POD_UID_KEY: {}}
+        for p in self._k8s_points_in(tenant_id, start, end):
+            if p.namespace not in namespaces:
+                continue
+            for key, wanted in uids.items():
+                uid = p.resource_attributes.get(key, "")
+                if uid in wanted:
+                    rank = (to_utc(p.timestamp), p.cluster)
+                    newest[key][uid] = max(newest[key].get(uid, rank), rank)
+        return assemble_clusters(
+            places, *({uid: rank[1] for uid, rank in newest[key].items()} for key in (CLUSTER_UID_KEY, POD_UID_KEY)),
+        )
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

@@ -75,6 +75,8 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    ServiceCluster,
+    ServiceClusterQuery,
     ServiceEdge,
     ServiceWorkload,
     SliBreakdown,
@@ -124,6 +126,8 @@ MAX_K8S_PODS_NAMED = 1000
 MAX_K8S_SERIES_CELLS = 200_000
 MIN_K8S_SERIES_STEP = timedelta(minutes=1)
 MAX_K8S_SERIES_STEP = timedelta(days=1)
+# service_clusters: services a query names.
+MAX_SERVICE_CLUSTER_SERVICES = 50
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
 
@@ -254,6 +258,12 @@ def check_k8s_series_query(query: K8sSeriesQuery, start: datetime, end: datetime
             f"{query.limit} series of {buckets} buckets is over {MAX_K8S_SERIES_CELLS}: a longer step, a shorter "
             "range or a lower limit",
         )
+
+
+def check_service_cluster_query(query: ServiceClusterQuery) -> None:
+    """Reject a ``service_clusters`` query naming no service, or over MAX_SERVICE_CLUSTER_SERVICES."""
+    if not 1 <= len(query.services) <= MAX_SERVICE_CLUSTER_SERVICES:
+        raise TelemetryRequestError(f"a query names 1 to {MAX_SERVICE_CLUSTER_SERVICES} services")
 
 
 class TelemetryStore(ABC):
@@ -601,6 +611,20 @@ class TelemetryStore(ABC):
         before it. Series in ``k8s_metric_values``' order, at most ``limit``, ``capped`` when more matched. Raises
         TelemetryRequestError over MAX_K8S_SERIES series, MAX_K8S_METRIC_NAMES names or MAX_K8S_SERIES_CELLS
         buckets in all, or for a step that isn't whole minutes from a minute to a day."""
+
+    @abstractmethod
+    async def service_clusters(
+        self, tenant_id: str, query: ServiceClusterQuery, *, now: datetime | None = None,
+    ) -> list[ServiceCluster]:
+        """For the services' spans in [start, end) (``lookup_window``) whose resource names a namespace or a
+        workload (k8s.span_workload) and no ``k8s.cluster.name``: the cluster they ran in, by the span resource's
+        ``k8s.cluster.uid`` on that cluster's k8s points in the spans' namespaces (``matched_by`` "cluster_uid"),
+        else its ``k8s.pod.uid`` on them ("pod_uid"); each uid's cluster is its newest such point's (of several at
+        one time, the greatest name in byte order). Never by a namespace's or a workload's name. Spans matching
+        neither give cluster "" and ``matched_by`` "". One row per service, namespace, workload, cluster and
+        ``matched_by``, with the newest of those spans' ends, ordered by those fields in byte order. Spans that name
+        a cluster are ``service_workloads``'. Never from before the raw retention horizon. Raises
+        TelemetryRequestError for no service or over MAX_SERVICE_CLUSTER_SERVICES."""
 
     @abstractmethod
     async def operation_activity(

@@ -140,8 +140,9 @@ All notable changes to AgentTel are listed here. The format follows
   say so, the Deployment's own data is there and no data sent says otherwise. `TelemetryStore.k8s_workload_events`
   reads the events about a workload, its ReplicaSets and its pods, each event as `k8s_events` reads it.
   `TelemetryStore.k8s_metric_series` reads each k8s series in buckets over a range, with each bucket's count, total,
-  lowest, highest and last value, from the first bucket the store still holds whole. Nothing in the UI reads them, and
-  no table changes.
+  lowest, highest and last value, from the first bucket the store still holds whole. `TelemetryStore.service_clusters`
+  gives the cluster of a service's spans that name none, by the pod's or the cluster's uid on the cluster's own
+  metrics. Nothing in the UI reads them, and no table changes.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it

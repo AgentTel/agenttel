@@ -297,6 +297,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         K8sSeriesQuery,
         K8sWorkloadEventQuery,
         OperationKey,
+        ServiceClusterQuery,
         SpanRecord,
     )
     from agenttel_server.platform.telemetry_store import telemetry_store
@@ -320,6 +321,10 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name=mark, operation_name="op",
         start_time=when - timedelta(milliseconds=10), end_time=when, duration_ms=10.0,
         resource_attributes={"k8s.cluster.name": mark, "k8s.namespace.name": mark, "k8s.deployment.name": mark},
+    ), SpanRecord(  # from a Collector that names no cluster
+        trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name=mark, operation_name="op",
+        start_time=when - timedelta(milliseconds=10), end_time=when, duration_ms=10.0,
+        resource_attributes={"k8s.namespace.name": mark, "k8s.deployment.name": mark},
     )])
     reads = {
         "k8s_metric_values": lambda tenant: telemetry_store.k8s_metric_values(tenant, K8sMetricQuery(), now=now),
@@ -330,6 +335,9 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
             cluster=mark, namespace=mark, workload_kind="deployment", workload_name=mark,
         ), now=now),
         "k8s_metric_series": lambda tenant: telemetry_store.k8s_metric_series(tenant, K8sSeriesQuery(), now=now),
+        "service_clusters": lambda tenant: telemetry_store.service_clusters(
+            tenant, ServiceClusterQuery(services=[mark]), now=now,
+        ),
     }
     for name, read in reads.items():
         assert mark in to_json(await read(mine)).decode(), name
