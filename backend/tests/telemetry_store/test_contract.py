@@ -2159,7 +2159,7 @@ async def test_search_logs_filters_and_orders_newest_first(store):
 async def test_logs_round_trip_structured_attributes_and_a_json_body(store):
     """A log's lists and maps come back as JSON text, as a span's do, and its body as written."""
     tenant = _tenant()
-    body = '{"count":3,"object":{"kind":"Pod","ports":[80,443]},"type":"Warning"}'
+    body = '{"count":3,"msg":"café 错误","object":{"kind":"Pod","ports":[80,443]},"type":"Warning"}'
     resource = {"k8s.pod.labels": '{"app": "web"}', "service.version": "1"}
     await store.write_logs(tenant, [LogRecord(
         timestamp=datetime.now(timezone.utc) - timedelta(minutes=1), service_name="svc", body=body,
@@ -2179,6 +2179,8 @@ async def test_logs_round_trip_structured_attributes_and_a_json_body(store):
     assert log.attributes["ok"] is False
     assert log.resource_attributes == resource
     assert [r.body for r in await store.search_logs(tenant, LogQuery(text="pod"))] == [body]
+    assert [r.body for r in await store.search_logs(tenant, LogQuery(text="café"))] == [body]
+    assert [r.body for r in await store.search_logs(tenant, LogQuery(text="错误"))] == [body]
 
 
 async def test_metric_series_buckets_points(store):

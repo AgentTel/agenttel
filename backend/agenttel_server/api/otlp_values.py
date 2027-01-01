@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 
 from agenttel_server.models.otlp import OtlpAnyValue, OtlpKeyValue
-from agenttel_server.platform.telemetry_store.attributes import read_back
 
 
 def any_value(v: OtlpAnyValue) -> object:
@@ -75,9 +74,10 @@ def log_body_text(body: OtlpAnyValue | None) -> str:
     """A log body as text a reader can parse back.
 
     A string or bytes body as sent (bytes as base64 text); an array or kvlist as
-    JSON text, written as the stores write attribute values (compact, keys
-    sorted); a number or bool as its JSON text. No body, or one with nothing
-    set, is "".
+    compact JSON text with sorted keys, as the stores write attribute values, but
+    with non-ASCII characters as sent rather than \\u escapes, so a text search
+    finds them as it does in a string body; a number or bool as its JSON text.
+    No body, or one with nothing set, is "".
     """
     value = any_value(body) if body is not None else None
     if value is None:
@@ -85,5 +85,5 @@ def log_body_text(body: OtlpAnyValue | None) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, (list, dict)):
-        return str(read_back(value))
+        return json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=False, default=str)
     return json.dumps(value)

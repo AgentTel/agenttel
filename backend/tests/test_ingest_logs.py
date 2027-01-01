@@ -247,6 +247,22 @@ async def test_every_body_type_is_stored_as_text_a_reader_can_parse(client: Asyn
         assert json.dumps(json.loads(stored), separators=(",", ":"), sort_keys=True) == stored
 
 
+async def test_a_structured_body_keeps_non_ascii_text_a_search_finds(client: AsyncClient):
+    """JSON's default \\u escapes hid every non-ASCII word of a kvlist body from a text search."""
+    service = f"utf8-{uuid.uuid4().hex[:8]}"
+    key = await _create_key(client)
+    record = {"body": _kvlist(msg=_s("café 错误"), tags=_array(_s("naïve")))}
+
+    resp = await client.post("/v1/logs", json=_record_payload(service, record), headers={"X-AgentTel-API-Key": key})
+
+    assert resp.status_code == 200
+    [log] = await _logs(service)
+    assert log["body"] == '{"msg":"café 错误","tags":["naïve"]}'
+    for word in ("café", "错误", "naïve"):
+        found = await telemetry_store.search_logs(get_tenant_id(), LogQuery(service_name=service, text=word))
+        assert [r.body for r in found] == [log["body"]], word
+
+
 async def test_structured_attributes_are_kept_and_read_back_as_json(client: AsyncClient):
     """Array, kvlist and bytes attributes were dropped; they come back as spans' do."""
     service = f"attrs-{uuid.uuid4().hex[:8]}"
