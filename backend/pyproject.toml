@@ -90,6 +90,7 @@ addopts = "-m 'not eval and not golden'"
 markers = [
     "eval: agent evaluation tests that make real LLM calls (run with '-m eval')",
     "golden: regression tests against human-labeled production snapshots (run with '-m golden')",
+    "eval_kind(kind): what an eval case checks, which sets its bar over k trials (tests/evals/trials.py CaseKind)",
 ]
 
 [tool.mypy]

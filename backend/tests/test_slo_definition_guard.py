@@ -29,7 +29,7 @@ PACKAGE = Path(__file__).resolve().parents[1] / "agenttel_server"
 # No .target at all, and no kind branch.
 MEASURING = [
     "platform/slo/windows.py", "platform/slo/reads.py", "platform/slo/measure.py", "platform/slo/charts.py",
-    "platform/slo/status.py", "platform/slo/drill.py",
+    "platform/slo/status.py", "platform/slo/drill.py", "platform/slo/moment.py",
 ]
 # These read the target to show it, but neither do its maths nor branch on the kind.
 SHOWING = ["platform/report.py", "platform/service_summary.py", "agents/slo/budget.py"]

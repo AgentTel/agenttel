@@ -65,9 +65,10 @@ class SlackChannelConfig(BaseModel):
 
 
 class PagerDutyChannelConfig(BaseModel):
-    integration_key: str
-    service_name: str
-    severity_mapping: dict = Field(default_factory=dict)
+    """A PagerDuty channel's config: an Events API v2 integration key, and the region of the account's service."""
+
+    routing_key: str
+    region: Literal["us", "eu"] = "us"
 
 
 class EmailChannelConfig(BaseModel):
