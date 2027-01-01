@@ -17,12 +17,14 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from agenttel_server.agents.error_budget import warning_delivery
+from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.slo import alert_delivery
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.data.storage import storage
@@ -34,10 +36,15 @@ from agenttel_server.platform import approval_delivery
 from agenttel_server.platform.alert_events import sent_dedup_key
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.dispatchers import base as dispatchers_base
-from agenttel_server.platform.notifications import notification_service
+from agenttel_server.platform.notifications import Alert, notification_service
 from agenttel_server.platform.slo.burn_events import OPEN_BURN_ALERTS, outage_key
 from tests.alert_text import figures_of
 from tests.fake_pagerduty import KEY, FakePagerDuty, fake_pagerduty
+from tests.kit.receivers import (  # noqa: F401 - receivers is the kit's fixture
+    Receivers,
+    add_channel,
+    receivers,
+)
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 from tests.test_alert_events import _budget, _restarted, _settled
 from tests.test_slo_burn_lifecycle import _cycle as _full_cycle
@@ -687,3 +694,36 @@ async def test_a_trigger_links_back_to_the_slo_when_the_app_has_an_address(agent
     [trigger] = pd.of("trigger")
     assert trigger["client_url"] == "https://app.example.com/slos/s1"
     assert trigger["links"] == [{"href": "https://app.example.com/slos/s1", "text": "Open in AgentTel"}]
+
+
+
+async def test_a_budget_warning_is_never_sent_to_pagerduty_nor_owed(pd, receivers: Receivers, monkeypatch):  # noqa: F811
+    """A budget warning carries no page events, so PagerDuty never gets one. Were the channel owed it, the warning
+    would be sent again every cycle for good; a webhook that was down is owed it until it has it."""
+    monkeypatch.setattr(warning_delivery, "_LONGEST_WAIT", timedelta(0))
+    await _pagerduty_channel()
+    webhook = await add_channel("webhook")
+    receivers.down.add(webhook)
+    agent = ErrorBudgetAgent()
+    agent.status = AgentStatus.RUNNING
+    agent.config = AgentConfig(policy="auto-approve")
+    warning = warning_delivery.KeptWarning(
+        "checkout", "orange", datetime.now(timezone.utc), Alert("t", "b", "high", "/agents/error-budget-agent"),
+    )
+
+    async def send(*, first: bool) -> None:
+        delivery = warning_delivery.WarningDelivery(agent.memory, warning, await warning_delivery.channels_now())
+        if first:
+            await delivery.keep()
+        await notification_service.send_alert(delivery, recipient="ops-team", event_type="slo_alert")
+        await _settled()
+
+    zones = {"checkout": {"zone": "orange"}}
+    await send(first=True)
+    assert receivers.copies() == {} and pd.events == []
+    assert [action.params["service"] for action in await agent._warnings_to_send_again(zones, [])] == ["checkout"]
+
+    receivers.down.clear()
+    await send(first=False)  # as the agent's resend does
+    assert receivers.copies() == {webhook: 1} and pd.events == []
+    assert await agent._warnings_to_send_again(zones, []) == []
