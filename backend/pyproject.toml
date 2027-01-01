@@ -32,6 +32,8 @@ dependencies = [
     "bcrypt>=4.0.0",
     "ddsketch[serialization]>=2.0",
     "opentelemetry-proto>=1.45,<2",
+    # anthropic and fastapi install it; before 1.45.2 a crafted traceparent parses in quadratic time.
+    "opentelemetry-api>=1.45.2,<2",
 ]
 
 [project.optional-dependencies]
@@ -46,8 +48,8 @@ dev = [
     "mypy>=1.14.0",
     "pyyaml>=6.0.0",
     # The plain-OpenTelemetry end-to-end test drives a real OTel SDK app.
-    "opentelemetry-sdk>=1.45,<2",
-    "opentelemetry-exporter-otlp-proto-http>=1.45,<2",
+    "opentelemetry-sdk>=1.45.2,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
 ]
 
 [tool.setuptools.packages.find]
