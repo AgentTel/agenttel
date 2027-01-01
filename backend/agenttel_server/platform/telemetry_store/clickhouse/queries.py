@@ -400,6 +400,42 @@ SERVICE_WORKLOADS = """
     GROUP BY service_name, cluster, namespace, workload_kind, workload_name
     ORDER BY service_name, cluster, namespace, workload_kind, workload_name"""
 
+# The k8s points in a range, in a cluster and namespace when they're given: the rows a k8s read groups.
+_K8S_POINTS_IN = """tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND ({cluster:Nullable(String)} IS NULL OR cluster = {cluster:Nullable(String)})
+      AND ({namespace:Nullable(String)} IS NULL OR namespace = {namespace:Nullable(String)})"""
+
+# What the k8s points in a range say about owners (k8s.OwnerFact), one row per distinct value.
+K8S_OWNER_FACTS = f"""
+    SELECT DISTINCT cluster, namespace, resource_attributes['k8s.replicaset.name'] AS replicaset, workload_kind,
+           workload_name, pod != '' AS in_pod, if(object_kind = 'deployment', object_name, '') AS deployment
+    FROM k8s_metric_points
+    WHERE {_K8S_POINTS_IN}"""
+
+# The clusters whose pods' points name a Deployment in a range: where the Collector names pods' Deployments.
+K8S_DEPLOYMENT_CLUSTERS = """
+    SELECT DISTINCT cluster
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND pod != '' AND workload_kind = 'deployment'"""
+
+# Each pod the k8s points in a range name (k8s.PodSeen): its newest point's workload, ReplicaSet, uid and node (of
+# several at one time, the greatest of those, in that order), its oldest and newest times.
+K8S_PODS = f"""
+    SELECT cluster, namespace, pod,
+           argMax(tuple(wk, wn, rs, uid, nd), tuple(timestamp, wk, wn, rs, uid, nd)), min(timestamp), max(timestamp)
+    FROM (
+        SELECT cluster, namespace, pod, toString(workload_kind) AS wk, toString(workload_name) AS wn,
+               resource_attributes['k8s.replicaset.name'] AS rs, resource_attributes['k8s.pod.uid'] AS uid,
+               toString(node) AS nd, timestamp
+        FROM k8s_metric_points
+        WHERE {_K8S_POINTS_IN} AND pod != ''
+          AND (empty({{pods:Array(String)}}) OR pod IN {{pods:Array(String)}})
+    )
+    GROUP BY cluster, namespace, pod"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -496,6 +532,9 @@ def all_templates() -> dict[str, str]:
         "K8S_METRIC_VALUES": K8S_METRIC_VALUES,
         "K8S_EVENTS": K8S_EVENTS,
         "SERVICE_WORKLOADS": SERVICE_WORKLOADS,
+        "K8S_OWNER_FACTS": K8S_OWNER_FACTS,
+        "K8S_DEPLOYMENT_CLUSTERS": K8S_DEPLOYMENT_CLUSTERS,
+        "K8S_PODS": K8S_PODS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

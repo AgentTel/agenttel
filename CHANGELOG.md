@@ -134,6 +134,11 @@ All notable changes to AgentTel are listed here. The format follows
 - **The telemetry store reads which Kubernetes workloads each service's spans came from**, by the namespace and owner
   workload the k8sattributes processor puts on a span's resource (`TelemetryStore.service_workloads`; ClickHouse keeps
   it in a table a materialized view fills as spans arrive, migration 0008).
+- **The telemetry store reads a Kubernetes workload's pods, events and series over time.**
+  `TelemetryStore.k8s_pod_workloads` gives each pod its workload, ReplicaSet and uid, from its metric points; a pod
+  whose points name only its ReplicaSet belongs to that ReplicaSet's Deployment when the names Kubernetes gives them
+  say so, the Deployment's own data is there and no data sent says otherwise. Nothing in the UI reads them, and no
+  table changes.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it

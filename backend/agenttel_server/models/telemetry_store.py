@@ -217,6 +217,55 @@ class ServiceWorkload(BaseModel):
     last_seen: datetime  # the newest of those spans' ends
 
 
+def _workload_pair(kind: str | None, name: str | None) -> None:
+    if (kind is None) != (name is None):
+        raise ValueError("workload_kind and workload_name go together")
+
+
+class K8sPodQuery(BaseModel):
+    """Which k8s pods ``k8s_pod_workloads`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    cluster: str | None = None
+    namespace: str | None = None
+    workload_kind: str | None = None  # with workload_name, and only with it
+    workload_name: str | None = None
+    pods: list[str] | None = None  # None or empty: every pod; at most MAX_K8S_PODS_NAMED
+    limit: int = 1000  # pods, 1 to MAX_K8S_PODS
+
+    @model_validator(mode="after")
+    def _a_workload_has_a_kind_and_a_name(self) -> K8sPodQuery:
+        _workload_pair(self.workload_kind, self.workload_name)
+        return self
+
+
+class K8sPodWorkload(BaseModel):
+    """One k8s pod as its points in a range name it: its uid, node and ReplicaSet (its resource's
+    ``k8s.pod.uid`` and ``k8s.replicaset.name``, "" when none) and its workload, from its newest point.
+    ``workload_by_name``: the workload is the Deployment its ReplicaSet's name says (telemetry_store/k8s.py), not
+    one its points named."""
+
+    cluster: str
+    namespace: str
+    pod: str
+    uid: str
+    node: str
+    replicaset: str
+    workload_kind: str
+    workload_name: str
+    workload_by_name: bool
+    first_at: datetime  # its oldest point's time in the range
+    last_at: datetime  # its newest
+
+
+class K8sPodWorkloads(BaseModel):
+    """What ``k8s_pod_workloads`` found: at most the query's limit of pods."""
+
+    pods: list[K8sPodWorkload]
+    capped: bool  # more pods matched than the limit: narrow the query
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 

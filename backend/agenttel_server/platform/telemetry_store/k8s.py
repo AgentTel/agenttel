@@ -68,7 +68,15 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
-from agenttel_server.models.telemetry_store import MAX_K8S_EVENT_COUNT, K8sEvent, ServiceWorkload
+from agenttel_server.models.telemetry_store import (
+    MAX_K8S_EVENT_COUNT,
+    K8sEvent,
+    K8sMetricPoint,
+    K8sPodQuery,
+    K8sPodWorkload,
+    K8sPodWorkloads,
+    ServiceWorkload,
+)
 from agenttel_server.platform.telemetry_store.attributes import read_back_all
 
 CLUSTER_KEY = "k8s.cluster.name"
@@ -429,3 +437,177 @@ def replicaset_of_pod(pod: str, replicasets: Iterable[str]) -> str | None:
     names of 57 characters or more whose first 58 agree share one cut base)."""
     found = {rs for rs in replicasets if owns_pod(rs, pod)}
     return found.pop() if len(found) == 1 else None
+
+
+# --- who owns a ReplicaSet and a pod: what the points say, then the names ------------------------------------------
+
+REPLICASET_KEY = "k8s.replicaset.name"
+POD_UID_KEY = "k8s.pod.uid"
+
+
+class OwnerFact(NamedTuple):
+    """What k8s points in a range say about owners, one row per distinct value (stores group their points so):
+    where, the ReplicaSet their resource names (``k8s.replicaset.name``, "" for none), their workload, whether they
+    are a pod's (a container's, volume's or pod's point), and the Deployment a Deployment's own point is about
+    ("" for any other object)."""
+
+    cluster: str
+    namespace: str
+    replicaset: str
+    workload_kind: str
+    workload_name: str
+    in_pod: bool
+    deployment: str
+
+
+def owner_fact(point: K8sMetricPoint) -> OwnerFact:
+    """The owner fact one k8s point gives."""
+    return OwnerFact(
+        cluster=point.cluster, namespace=point.namespace, replicaset=_value(point.resource_attributes, REPLICASET_KEY),
+        workload_kind=point.workload_kind, workload_name=point.workload_name, in_pod=bool(point.pod),
+        deployment=point.object_name if point.object_kind == "deployment" else "",
+    )
+
+
+def names_deployments(point: K8sMetricPoint) -> bool:
+    """Whether a point is a pod's that names a Deployment workload: in its cluster the Collector names pods'
+    Deployments (Owners' third guard)."""
+    return bool(point.pod) and point.workload_kind == "deployment"
+
+
+class Owners:
+    """Who owns a ReplicaSet, from the owner facts of a range and the clusters whose pods' points name a Deployment
+    there (``deployment_clusters``).
+
+    A ReplicaSet's owner is what a point reports: a point whose resource names both the ReplicaSet and a workload
+    other than it (the k8sattributes processor resolves a pod's Deployment from the API, or from its pod's
+    ``pod-template-hash`` label). Else, for a Deployment, its name (deployment_of_replicaset), with three guards,
+    each on the facts of the range:
+
+        another owner reported ──────────▶ not by name (a point names the ReplicaSet with another workload)
+        a pod's point naming it and no ──▶ not by name, in a cluster whose pods' points name Deployments: the
+        workload                           processor leaves the Deployment out for a pod without a
+                                           pod-template-hash label matching its ReplicaSet
+        no point of the Deployment's ────▶ not by name: a point whose object or workload is the Deployment, in
+                                           the same cluster and namespace, must be there
+    """
+
+    def __init__(self, facts: Iterable[OwnerFact], deployment_clusters: Iterable[str]) -> None:
+        self._deployments: dict[tuple[str, str], set[str]] = {}
+        self._replicasets: dict[tuple[str, str], set[str]] = {}
+        self._reported: dict[tuple[str, str, str], set[tuple[str, str]]] = {}
+        self._unowned_in_pods: set[tuple[str, str, str]] = set()
+        self._deployment_clusters = set(deployment_clusters)
+        for fact in facts:
+            place = (fact.cluster, fact.namespace)
+            if fact.deployment:
+                self._deployments.setdefault(place, set()).add(fact.deployment)
+            if fact.workload_kind == "deployment" and fact.workload_name:
+                self._deployments.setdefault(place, set()).add(fact.workload_name)
+            if not fact.replicaset:
+                continue
+            self._replicasets.setdefault(place, set()).add(fact.replicaset)
+            key = (*place, fact.replicaset)
+            if fact.workload_kind and fact.workload_kind != "replicaset":
+                self._reported.setdefault(key, set()).add((fact.workload_kind, fact.workload_name))
+            elif fact.in_pod and fact.workload_kind == "replicaset":
+                self._unowned_in_pods.add(key)
+
+    def replicasets(self, cluster: str, namespace: str) -> set[str]:
+        """The ReplicaSets the points in a cluster and namespace name."""
+        return set(self._replicasets.get((cluster, namespace), ()))
+
+    def reported(self, cluster: str, namespace: str, replicaset: str) -> set[tuple[str, str]]:
+        """The workloads points name with the ReplicaSet (kind, name), other than the ReplicaSet itself."""
+        return set(self._reported.get((cluster, namespace, replicaset), ()))
+
+    def deployment_by_name(self, cluster: str, namespace: str, replicaset: str) -> str | None:
+        """The Deployment that owns the ReplicaSet by name, when none of the three guards is against it."""
+        deployment = deployment_of_replicaset(replicaset, self._deployments.get((cluster, namespace), ()))
+        if deployment is None:
+            return None
+        if self.reported(cluster, namespace, replicaset) - {("deployment", deployment)}:
+            return None
+        if (cluster, namespace, replicaset) in self._unowned_in_pods and cluster in self._deployment_clusters:
+            return None
+        return deployment
+
+    def replicaset_owner(self, cluster: str, namespace: str, replicaset: str) -> tuple[str, str, bool] | None:
+        """(kind, name, by name) of the workload that owns a ReplicaSet: the one points report, else the Deployment
+        its name says (deployment_by_name); None for none, and when points report two."""
+        reported = self.reported(cluster, namespace, replicaset)
+        if reported:
+            return (*reported.pop(), False) if len(reported) == 1 else None
+        deployment = self.deployment_by_name(cluster, namespace, replicaset)
+        return ("deployment", deployment, True) if deployment is not None else None
+
+
+class PodSeen(NamedTuple):
+    """One pod as its k8s points in a range name it: its uid, node, ReplicaSet and workload from its newest point
+    (of several at that time, the greatest by (workload kind, workload name, ReplicaSet, uid, node))."""
+
+    cluster: str
+    namespace: str
+    pod: str
+    uid: str
+    node: str
+    replicaset: str
+    workload_kind: str
+    workload_name: str
+    first_at: datetime
+    last_at: datetime
+
+
+def pods_seen(points: Iterable[K8sMetricPoint]) -> list[PodSeen]:
+    """Each pod among ``points`` (those whose pod is set), as PodSeen."""
+    found: dict[tuple[str, str, str], tuple[tuple, datetime]] = {}
+    for p in points:
+        if not p.pod:
+            continue
+        when = (p.timestamp if p.timestamp.tzinfo else p.timestamp.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        resource = p.resource_attributes
+        newest = (
+            when, p.workload_kind, p.workload_name, _value(resource, REPLICASET_KEY), _value(resource, POD_UID_KEY),
+            p.node,
+        )
+        key = (p.cluster, p.namespace, p.pod)
+        held = found.get(key)
+        found[key] = (max(held[0], newest), min(held[1], when)) if held else (newest, when)
+    return [
+        PodSeen(
+            cluster=cluster, namespace=namespace, pod=pod, uid=uid, node=node, replicaset=replicaset,
+            workload_kind=kind, workload_name=name, first_at=first, last_at=last,
+        )
+        for (cluster, namespace, pod), ((last, kind, name, replicaset, uid, node), first) in found.items()
+    ]
+
+
+def pod_workload(pod: PodSeen, owners: Owners) -> K8sPodWorkload:
+    """A pod with its workload: its newest point's, or, when that is its ReplicaSet, the Deployment that owns the
+    ReplicaSet by name (Owners.deployment_by_name)."""
+    kind, name, by_name = pod.workload_kind, pod.workload_name, False
+    if kind == "replicaset" and (deployment := owners.deployment_by_name(pod.cluster, pod.namespace, name)):
+        kind, name, by_name = "deployment", deployment, True
+    return K8sPodWorkload(
+        cluster=pod.cluster, namespace=pod.namespace, pod=pod.pod, uid=pod.uid, node=pod.node,
+        replicaset=pod.replicaset, workload_kind=kind, workload_name=name, workload_by_name=by_name,
+        first_at=pod.first_at, last_at=pod.last_at,
+    )
+
+
+def assemble_pods(pods: Iterable[PodSeen], owners: Owners, query: K8sPodQuery) -> K8sPodWorkloads:
+    """``k8s_pod_workloads``' answer: each pod with its workload, the query's filters applied after, in byte order,
+    at most its limit."""
+    named = set(query.pods or ())
+    found = sorted(
+        (
+            pod for pod in map(lambda p: pod_workload(p, owners), pods)
+            if (query.cluster is None or pod.cluster == query.cluster)
+            and (query.namespace is None or pod.namespace == query.namespace)
+            and (not named or pod.pod in named)
+            and (query.workload_kind is None
+                 or (pod.workload_kind, pod.workload_name) == (query.workload_kind, query.workload_name))
+        ),
+        key=lambda pod: (pod.cluster, pod.namespace, pod.pod),  # str order is code point order, UTF-8's byte order
+    )
+    return K8sPodWorkloads(pods=found[: query.limit], capped=len(found) > query.limit)

@@ -21,6 +21,8 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricQuery,
     K8sMetricValue,
     K8sMetricValues,
+    K8sPodQuery,
+    K8sPodWorkloads,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -58,6 +60,7 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryStoreUnavailableError,
     check_k8s_event_query,
     check_k8s_metric_query,
+    check_k8s_pod_query,
     check_keys,
     check_limit,
     lookup_since,
@@ -72,7 +75,15 @@ from agenttel_server.platform.telemetry_store.edges import (
     assemble_edges,
     edge_window,
 )
-from agenttel_server.platform.telemetry_store.k8s import assemble_workloads, attributes_text
+from agenttel_server.platform.telemetry_store.k8s import (
+    Owners,
+    assemble_pods,
+    assemble_workloads,
+    attributes_text,
+    names_deployments,
+    owner_fact,
+    pods_seen,
+)
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     MINUTE,
@@ -641,6 +652,40 @@ class MemoryTelemetryStore(TelemetryStore):
             (span.service_name, span.resource_attributes, to_utc(span.end_time))
             for span in self._spans.get(tenant_id, []) if to_utc(span.end_time) >= since
         )
+
+    def _k8s_points_in(self, tenant_id: str, start: datetime, end: datetime) -> list[K8sMetricPoint]:
+        return [p for p in self._k8s_points.get(tenant_id, []) if start <= to_utc(p.timestamp) < end]
+
+    def _raw_start(self, start: datetime) -> datetime:
+        """Where a read of raw points starts: no earlier than where its last retention pass cut."""
+        return max(start, self._horizon) if self._horizon is not None else start
+
+    @staticmethod
+    def _owners(points: list[K8sMetricPoint], cluster: str | None, namespace: str | None) -> Owners:
+        """The owners the points in a range say, in a cluster and namespace (None: any), with the clusters whose
+        pods' points name a Deployment anywhere in the range."""
+        return Owners(
+            (
+                owner_fact(p) for p in points
+                if (cluster is None or p.cluster == cluster) and (namespace is None or p.namespace == namespace)
+            ),
+            {p.cluster for p in points if names_deployments(p)},
+        )
+
+    async def k8s_pod_workloads(
+        self, tenant_id: str, query: K8sPodQuery, *, now: datetime | None = None,
+    ) -> K8sPodWorkloads:
+        self._check()
+        check_k8s_pod_query(query)
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        points = self._k8s_points_in(tenant_id, self._raw_start(start), end)
+        named = set(query.pods or ())
+        pods = pods_seen(
+            p for p in points
+            if (query.cluster is None or p.cluster == query.cluster)
+            and (query.namespace is None or p.namespace == query.namespace) and (not named or p.pod in named)
+        )
+        return assemble_pods(pods, self._owners(points, query.cluster, query.namespace), query)
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

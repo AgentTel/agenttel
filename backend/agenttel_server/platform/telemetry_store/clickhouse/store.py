@@ -49,6 +49,8 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricQuery,
     K8sMetricValue,
     K8sMetricValues,
+    K8sPodQuery,
+    K8sPodWorkloads,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -87,6 +89,7 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryStoreUnavailableError,
     check_k8s_event_query,
     check_k8s_metric_query,
+    check_k8s_pod_query,
     check_keys,
     check_limit,
     lookup_since,
@@ -109,7 +112,13 @@ from agenttel_server.platform.telemetry_store.edges import (
     assemble_edges,
     edge_window,
 )
-from agenttel_server.platform.telemetry_store.k8s import attributes_text
+from agenttel_server.platform.telemetry_store.k8s import (
+    OwnerFact,
+    Owners,
+    PodSeen,
+    assemble_pods,
+    attributes_text,
+)
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     DAY,
@@ -230,6 +239,25 @@ def _ttl_days(days: int, now: datetime) -> int | None:
     except OverflowError:
         return None
     return days if expires < _DATETIME_END else None
+
+
+# The text a list parameter sends in one query: the HTTP interface takes each parameter as a form field, and the
+# server refuses a field over http_max_field_value_size (128 KiB by default). A longer list goes in runs (_runs).
+_LIST_FIELD_TEXT = 32_000
+
+
+def _runs(items: Sequence[Any], budget: int = _LIST_FIELD_TEXT) -> list[list[Any]]:
+    """``items`` in order, in runs whose text stays under ``budget``; one empty run for none."""
+    runs: list[list[Any]] = [[]]
+    size = 0
+    for item in items:
+        text = len(str(item)) + 4  # its quotes and comma, and some escapes
+        if runs[-1] and size + text > budget:
+            runs.append([])
+            size = 0
+        runs[-1].append(item)
+        size += text
+    return runs
 
 
 def _held(start: datetime, held_from: datetime | None, end: datetime) -> datetime:
@@ -1102,6 +1130,56 @@ class ClickHouseTelemetryStore(TelemetryStore):
             )
             for service, cluster, namespace, kind, name, seen in rows
         ]
+
+    def _raw_start(self, start: datetime, now: datetime, end: datetime) -> datetime:
+        return _held(start, self._horizon(self._retention.raw_days, now), end)
+
+    async def _owners(
+        self, tenant_id: str, start: datetime, end: datetime, cluster: str | None, namespace: str | None,
+    ) -> Owners:
+        """The owners the k8s points in [start, end) say, in a cluster and namespace (None: any), and the clusters
+        whose pods' points name a Deployment anywhere in the range (k8s.Owners)."""
+        window = {"tenant_id": tenant_id, "start": _ts(start), "end": _ts(end)}
+        facts = await self._query(queries.K8S_OWNER_FACTS, {**window, "cluster": cluster, "namespace": namespace})
+        clusters = await self._query(queries.K8S_DEPLOYMENT_CLUSTERS, window)
+        return Owners(
+            (
+                OwnerFact(str(c), str(ns), rs, str(kind), str(name), bool(in_pod), deployment)
+                for c, ns, rs, kind, name, in_pod, deployment in facts
+            ),
+            (str(cluster) for (cluster,) in clusters),
+        )
+
+    async def _pods_seen(
+        self, tenant_id: str, start: datetime, end: datetime, cluster: str | None, namespace: str | None,
+        pods: Sequence[str] = (),
+    ) -> list[PodSeen]:
+        rows = [
+            row for run in _runs(pods) for row in await self._query(queries.K8S_PODS, {
+                "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end), "cluster": cluster,
+                "namespace": namespace, "pods": run,
+            })
+        ]
+        return [
+            PodSeen(
+                cluster=c, namespace=ns, pod=pod, uid=uid, node=node, replicaset=rs, workload_kind=kind,
+                workload_name=name, first_at=to_utc(first), last_at=to_utc(last),
+            )
+            for c, ns, pod, (kind, name, rs, uid, node), first, last in rows
+        ]
+
+    async def k8s_pod_workloads(
+        self, tenant_id: str, query: K8sPodQuery, *, now: datetime | None = None,
+    ) -> K8sPodWorkloads:
+        check_k8s_pod_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = self._raw_start(start, now, end)
+        if start >= end:
+            return K8sPodWorkloads(pods=[], capped=False)
+        pods = await self._pods_seen(tenant_id, start, end, query.cluster, query.namespace, query.pods or ())
+        owners = await self._owners(tenant_id, start, end, query.cluster, query.namespace)
+        return assemble_pods(pods, owners, query)
 
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,

@@ -42,6 +42,8 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricQuery,
     K8sMetricValue,
     K8sMetricValues,
+    K8sPodQuery,
+    K8sPodWorkloads,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -81,6 +83,7 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryStoreUnavailableError,
     check_k8s_event_query,
     check_k8s_metric_query,
+    check_k8s_pod_query,
     check_keys,
     check_limit,
     lookup_since,
@@ -105,6 +108,12 @@ from agenttel_server.platform.telemetry_store.k8s import (
     CLUSTER_KEY,
     K8S_WORKLOAD_KEYS,
     NAMESPACE_KEY,
+    POD_UID_KEY,
+    REPLICASET_KEY,
+    OwnerFact,
+    Owners,
+    PodSeen,
+    assemble_pods,
     assemble_workloads,
     attributes_text,
 )
@@ -254,6 +263,26 @@ _SPAN_COLUMNS = f"""id, trace_id, parent_span_id, service_name, operation_name, 
 # every row's text, and that text sorts as the times do. The ids in byte order, whatever the collation.
 _NEWEST_SQL = 'recorded_at DESC, trace_id COLLATE "C" DESC, id COLLATE "C" DESC'
 _SPAN_ORDERS = {SpanOrder.NEWEST: _NEWEST_SQL, SpanOrder.SLOWEST: f"duration_ms DESC, {_NEWEST_SQL}"}
+
+
+class _Params:
+    """A query's parameters: calling it with a value adds it and gives its placeholder."""
+
+    def __init__(self, *values: Any) -> None:
+        self.values = list(values)
+
+    def __call__(self, value: Any) -> str:
+        self.values.append(value)
+        return f"${len(self.values)}"
+
+
+def _in_range(p: _Params, start: datetime, end: datetime, prefix: str = "") -> list[str]:
+    """Conditions on a text time column for [start, end): the text range uses the index, the time range is exact."""
+    column = f"{prefix}recorded_at"
+    return [
+        f"{column} >= {p(_iso(start - _TEXT_MARGIN))}", f"{column} < {p(_iso(end + _TEXT_MARGIN))}",
+        f"{column}::timestamptz >= {p(start)}", f"{column}::timestamptz < {p(end)}",
+    ]
 
 
 def _iso(value: datetime) -> str:
@@ -1351,6 +1380,95 @@ class PostgresTelemetryStore(TelemetryStore):
         return assemble_workloads(
             (row["service_name"], _loads(row["place"], {}), to_utc(row["last_seen"])) for row in rows
         )
+
+    def _raw_start(self, start: datetime, now: datetime) -> datetime:
+        horizon = self._horizon(now)
+        return max(start, horizon) if horizon is not None else start
+
+    async def _owners(
+        self, conn: Any, tenant_id: str, start: datetime, end: datetime, cluster: str | None, namespace: str | None,
+    ) -> Owners:
+        """The owners the k8s points in [start, end) say, in a cluster and namespace (None: any), and the clusters
+        whose pods' points name a Deployment anywhere in the range (k8s.Owners)."""
+        p = _Params(tenant_id)
+        conditions = ["tenant_id = $1", *_in_range(p, start, end)]
+        if cluster is not None:
+            conditions.append(f"cluster = {p(cluster)}")
+        if namespace is not None:
+            conditions.append(f"namespace = {p(namespace)}")
+        facts = await conn.fetch(
+            f"""SELECT DISTINCT cluster, namespace,
+                       COALESCE(resource_attributes::jsonb ->> '{REPLICASET_KEY}', '') AS replicaset,
+                       workload_kind, workload_name, pod <> '' AS in_pod,
+                       CASE WHEN object_kind = 'deployment' THEN object_name ELSE '' END AS deployment
+                FROM k8s_metric_points
+                WHERE {' AND '.join(conditions)}""",  # noqa: S608 - fixed column names and placeholders only
+            *p.values,
+        )
+        q = _Params(tenant_id)
+        clusters = await conn.fetch(
+            f"""SELECT DISTINCT cluster FROM k8s_metric_points
+                WHERE tenant_id = $1 AND {' AND '.join(_in_range(q, start, end))}
+                  AND pod <> '' AND workload_kind = 'deployment'""",  # noqa: S608 - placeholders only
+            *q.values,
+        )
+        return Owners((OwnerFact(*row) for row in facts), (row["cluster"] for row in clusters))
+
+    async def _pods_seen(
+        self, conn: Any, tenant_id: str, start: datetime, end: datetime, cluster: str | None, namespace: str | None,
+        pods: Sequence[str] = (),
+    ) -> list[PodSeen]:
+        """Each pod the k8s points in [start, end) name, in a cluster and namespace (None: any), as k8s.PodSeen."""
+        p = _Params(tenant_id)
+        conditions = ["tenant_id = $1", *_in_range(p, start, end), "pod <> ''"]
+        if cluster is not None:
+            conditions.append(f"cluster = {p(cluster)}")
+        if namespace is not None:
+            conditions.append(f"namespace = {p(namespace)}")
+        if pods:
+            conditions.append(f"pod = ANY({p(list(pods))}::text[])")
+        rows = await conn.fetch(
+            f"""WITH p AS (
+                    SELECT cluster, namespace, pod, node, workload_kind, workload_name,
+                           COALESCE(resource_attributes::jsonb ->> '{REPLICASET_KEY}', '') AS replicaset,
+                           COALESCE(resource_attributes::jsonb ->> '{POD_UID_KEY}', '') AS uid,
+                           recorded_at::timestamptz AS t
+                    FROM k8s_metric_points
+                    WHERE {' AND '.join(conditions)}
+                )
+                SELECT DISTINCT ON (cluster, namespace, pod) cluster, namespace, pod, uid, node, replicaset,
+                       workload_kind, workload_name, min(t) OVER w AS first_at, max(t) OVER w AS last_at
+                FROM p
+                WINDOW w AS (PARTITION BY cluster, namespace, pod)
+                ORDER BY cluster, namespace, pod, t DESC, workload_kind COLLATE "C" DESC,
+                         workload_name COLLATE "C" DESC, replicaset COLLATE "C" DESC, uid COLLATE "C" DESC,
+                         node COLLATE "C" DESC""",  # noqa: S608 - fixed column names and placeholders only
+            *p.values,
+        )
+        return [
+            PodSeen(
+                cluster=r["cluster"], namespace=r["namespace"], pod=r["pod"], uid=r["uid"], node=r["node"],
+                replicaset=r["replicaset"], workload_kind=r["workload_kind"], workload_name=r["workload_name"],
+                first_at=to_utc(r["first_at"]), last_at=to_utc(r["last_at"]),
+            )
+            for r in rows
+        ]
+
+    async def k8s_pod_workloads(
+        self, tenant_id: str, query: K8sPodQuery, *, now: datetime | None = None,
+    ) -> K8sPodWorkloads:
+        check_k8s_pod_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = self._raw_start(start, now)
+        if start >= end:
+            return K8sPodWorkloads(pods=[], capped=False)
+        async with self._lookup_conn() as conn:
+            pods = await self._pods_seen(
+                conn, tenant_id, start, end, query.cluster, query.namespace, query.pods or (),
+            )
+            owners = await self._owners(conn, tenant_id, start, end, query.cluster, query.namespace)
+        return assemble_pods(pods, owners, query)
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,

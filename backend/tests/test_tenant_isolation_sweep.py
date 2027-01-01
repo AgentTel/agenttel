@@ -293,6 +293,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         K8sEventQuery,
         K8sMetricPoint,
         K8sMetricQuery,
+        K8sPodQuery,
         OperationKey,
         SpanRecord,
     )
@@ -319,6 +320,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         "k8s_metric_values": lambda tenant: telemetry_store.k8s_metric_values(tenant, K8sMetricQuery(), now=now),
         "k8s_events": lambda tenant: telemetry_store.k8s_events(tenant, K8sEventQuery(), now=now),
         "service_workloads": lambda tenant: telemetry_store.service_workloads(tenant, now - timedelta(hours=1), now=now),
+        "k8s_pod_workloads": lambda tenant: telemetry_store.k8s_pod_workloads(tenant, K8sPodQuery(), now=now),
     }
     for name, read in reads.items():
         assert mark in to_json(await read(mine)).decode(), name
