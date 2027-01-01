@@ -12,17 +12,23 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 
 from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
+from agenttel_server.api.otlp_values import (
+    flat_attributes,
+    log_body_text,
+    resource_as_text,
+    scalar_attributes,
+)
 from agenttel_server.config import settings
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
 from agenttel_server.models.deployment import DeploymentSource
 from agenttel_server.models.events import AgentEvent, EventType
-from agenttel_server.models.otlp import ExportLogsServiceRequest, OtlpKeyValue, OtlpResource
+from agenttel_server.models.otlp import ExportLogsServiceRequest, OtlpResource
 from agenttel_server.models.service import capped_name
 from agenttel_server.models.telemetry import old_attribute_used
 from agenttel_server.models.telemetry_store import LogRecord, kept_from
@@ -46,24 +52,6 @@ def _extract_service_name(resource: OtlpResource) -> str:
             v = kv.value
             return capped_name(v.string_value or str(v.int_value or ""))
     return ""
-
-
-def _kv_to_dict(attributes: list[OtlpKeyValue]) -> dict[str, object]:
-    """Convert OTLP key-value list to a flat dict."""
-    result: dict[str, object] = {}
-    for kv in attributes:
-        v = kv.value
-        if v.string_value is not None:
-            result[kv.key] = v.string_value
-        elif v.int_value is not None:
-            result[kv.key] = v.int_value
-        elif v.double_value is not None:
-            result[kv.key] = v.double_value
-        elif v.bool_value is not None:
-            result[kv.key] = v.bool_value
-        else:
-            result[kv.key] = None
-    return result
 
 
 async def _route_agenttel_event(body_text: str, service_name: str, attrs: dict, recorded_at: str) -> None:
@@ -107,37 +95,50 @@ _OLD_DEPLOY_KEYS = {
 _NO_VERSION = ("", "unknown")
 
 
+def _named(value: object) -> bool:
+    """A value that can name a version or an environment: not missing, empty, a list or a map.
+
+    Attributes and the resource reach the deploy check through ``scalar_attributes``, so an
+    array, kvlist or bytes value never gets here; a JSON body can still hold lists and maps.
+    """
+    return value not in (None, "") and not isinstance(value, (list, dict))
+
+
 def _first(fields: dict, keys: tuple[str, ...]) -> str | None:
     for key in keys:
         value = fields.get(key)
-        if value not in (None, ""):
+        if _named(value):
             if key in _OLD_DEPLOY_KEYS:
                 old_attribute_used(key, _OLD_DEPLOY_KEYS[key])
             return str(value)
     return None
 
 
-def _version(fields: dict, resource: dict[str, str]) -> str | None:
+def _version(fields: dict, resource: Mapping[str, object]) -> str | None:
     """The version a deploy log names, else its resource's service.version."""
     named = {**fields, "service.version": resource.get("service.version")}
     for key in (*_DEPLOY_VERSION_KEYS, "service.version"):
         value = named.get(key)
-        if value is not None and str(value).strip().lower() not in _NO_VERSION:
+        if _named(value) and str(value).strip().lower() not in _NO_VERSION:
             if key in _OLD_DEPLOY_KEYS:
                 old_attribute_used(key, _OLD_DEPLOY_KEYS[key])
             return str(value)
     return None
 
 
-def _deploy_log(body_text: str, attrs: dict, resource: dict[str, str]) -> tuple[str, str | None] | None:
+def _deploy_log(
+    body_text: str, attrs: dict, resource: Mapping[str, object], *, text_body: bool,
+) -> tuple[str, str | None] | None:
     """(version, environment) when the record is an AgentTel deploy log that names a version.
 
     The SDK's ``agenttel.deployment.info`` event names itself in the ``event.name``
     attribute and carries a JSON body (``{"version": "2.3.1", ...}``); other senders
-    put ``agenttel.deploy`` in the body and the version in attributes. A log that
-    merely mentions a deploy is not one.
+    put ``agenttel.deploy`` in a string body and the version in attributes. A log
+    that merely mentions a deploy is not one, nor is a structured body (``text_body``
+    False) whose JSON text happens to hold the marker.
     """
-    if not (str(attrs.get("event.name") or "").startswith("agenttel.deploy") or "agenttel.deploy" in body_text):
+    marked = str(attrs.get("event.name") or "").startswith("agenttel.deploy")
+    if not (marked or (text_body and "agenttel.deploy" in body_text)):
         return None
     fields = attrs
     try:
@@ -186,15 +187,15 @@ async def otlp_logs(
 
     for rl in request.resource_logs:
         service_name = _extract_service_name(rl.resource)
-        resource = {
-            k: str(v) for k, v in _kv_to_dict(rl.resource.attributes).items()
-            if k != "service.name" and v is not None
-        }
+        resource = resource_as_text(rl.resource.attributes)
+        deploy_resource = scalar_attributes(rl.resource.attributes)
         for sl in rl.scope_logs:
             for log_record in sl.log_records:
-                body_text = log_record.body.string_value or "" if log_record.body else ""
+                body_text = log_body_text(log_record.body)
+                # Markers are matched in a string body only, never in a map or list's JSON text.
+                text_body = log_record.body is not None and log_record.body.string_value is not None
                 severity = log_record.severity_text or "INFO"
-                attrs = _kv_to_dict(log_record.attributes)
+                attrs = flat_attributes(log_record.attributes)
                 if log_record.time_unix_nano:
                     when = datetime.fromtimestamp(log_record.time_unix_nano / 1e9, tz=timezone.utc)
                 else:
@@ -216,9 +217,14 @@ async def otlp_logs(
                     resource_attributes=resource,
                 ))
                 # AgentTel-specific events and deploys, routed once stored
-                if body_text and "agenttel." in body_text:
+                if text_body and "agenttel." in body_text:
                     events.append((body_text, service_name, attrs, when.isoformat()))
-                deploy = _deploy_log(body_text, attrs, resource) if service_name else None
+                deploy = (
+                    _deploy_log(
+                        body_text, scalar_attributes(log_record.attributes), deploy_resource, text_body=text_body,
+                    )
+                    if service_name else None
+                )
                 if deploy is not None:
                     deploys.append((service_name, *deploy, when))
 

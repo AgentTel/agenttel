@@ -8,8 +8,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from google.protobuf.json_format import MessageToDict
 from httpx import AsyncClient
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
+from opentelemetry.proto.common.v1.common_pb2 import AnyValue, ArrayValue, KeyValue, KeyValueList
+from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord, ResourceLogs, ScopeLogs
+from opentelemetry.proto.resource.v1.resource_pb2 import Resource
 
 from agenttel_server.api import ingest, ingest_logs, ingest_metrics
 from agenttel_server.platform.telemetry.ingestion import IngestOutcome
@@ -82,6 +87,42 @@ async def test_logs_protobuf_stores_like_json(client: AsyncClient, monkeypatch):
     assert len(batches) == 2 and batches[0]
     assert batches[0] == batches[1]
     assert batches[0][0]["trace_id"] == "5b8efff798038103d269b633813fc60c"
+
+
+async def test_a_kvlist_log_body_and_structured_attributes_arrive_from_protobuf_as_from_json(
+    client: AsyncClient, monkeypatch,
+):
+    """MessageToDict hands the route kvlist, array and bytes values; they're stored as JSON's twin is."""
+    batches: list[list] = []
+
+    async def capture(tenant_id, records, *, dedup_token=None):
+        batches.append([r.model_dump(exclude={"timestamp"}) for r in records])
+
+    monkeypatch.setattr(ingest_logs.telemetry_store.backend, "write_logs", capture)
+    body = AnyValue(kvlist_value=KeyValueList(values=[
+        KeyValue(key="reason", value=AnyValue(string_value="BackOff")),
+        KeyValue(key="count", value=AnyValue(int_value=3)),
+        KeyValue(key="ports", value=AnyValue(array_value=ArrayValue(values=[AnyValue(int_value=80)]))),
+        KeyValue(key="labels", value=AnyValue(kvlist_value=KeyValueList())),
+    ]))
+    attributes = [
+        KeyValue(key="tags", value=AnyValue(array_value=ArrayValue(values=[AnyValue(string_value="a")]))),
+        KeyValue(key="raw", value=AnyValue(bytes_value=b"\x00\x01")),
+    ]
+    resource = Resource(attributes=[KeyValue(key="service.name", value=AnyValue(string_value="pb-svc"))])
+    message = ExportLogsServiceRequest(resource_logs=[ResourceLogs(resource=resource, scope_logs=[
+        ScopeLogs(log_records=[LogRecord(severity_text="WARN", body=body, attributes=attributes)]),
+    ])])
+    auth = await _key(client)
+
+    pb = await client.post("/v1/logs", content=message.SerializeToString(), headers={**PROTOBUF, **auth})
+    js = await client.post("/v1/logs", json=MessageToDict(message), headers=auth)
+
+    assert pb.status_code == 200 and js.status_code == 200
+    assert len(batches) == 2 and batches[0] == batches[1]
+    [record] = batches[0]
+    assert record["body"] == '{"count":3,"labels":{},"ports":[80],"reason":"BackOff"}'
+    assert record["attributes"] == {"tags": ["a"], "raw": "AAE="}
 
 
 async def test_unsupported_content_type_is_415(client: AsyncClient):

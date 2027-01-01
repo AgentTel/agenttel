@@ -178,6 +178,11 @@ All notable changes to AgentTel are listed here. The format follows
   and its first after an hour without one, is only a reference. Split ingest processes share this through Redis.
   Points stored before keep the meaning they were stored with. A sum or histogram with no aggregation temporality is
   now refused, reported as OTLP partial success.
+- **A log's structured body is kept.** A log whose body is a map, a list, a number, a bool or bytes, such as each
+  object the OpenTelemetry Collector's k8sobjects receiver sends, was stored with an empty body. It's now stored as
+  JSON text, with its characters as sent and bytes as base64. A log's list, map and bytes attributes are kept, as a
+  span's are. AgentTel's event and deploy markers are read only from a string body, so a marker inside a map or list
+  starts nothing.
 
 ### Security
 - **The frontend's lint tools are on `minimatch` 11.** `typescript-eslint` goes to 8.73.0, the first release whose

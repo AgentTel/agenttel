@@ -641,6 +641,76 @@ async def test_a_deploy_log_whose_version_is_unknown_names_none(client, clock):
     assert (deploy.version, deploy.previous_version) == ("3.1", "3.0")
 
 
+async def test_a_deploy_log_with_a_kvlist_body_is_recorded(client, clock):
+    """A kvlist body was stored as "", so the version it named was never seen."""
+    await client.post("/v1/logs", json=_deploy_log('{"version": "3.9"}'))  # the first version is the baseline
+    clock.advance()
+    payload = _deploy_log("")
+    payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"] = {"kvlistValue": {"values": [
+        {"key": "version", "value": {"stringValue": "4.0"}},
+        {"key": "deployment.environment", "value": {"stringValue": "production"}},
+        {"key": "commit", "value": {"kvlistValue": {"values": [{"key": "sha", "value": {"stringValue": "abc"}}]}}},
+    ]}}
+    assert (await client.post("/v1/logs", json=payload)).status_code == 200
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.previous_version, deploy.environment) == ("4.0", "3.9", "production")
+
+
+async def test_a_list_or_map_names_no_deploy_version_or_environment(client, clock):
+    """Structured attributes now reach the deploy check: they name nothing, the body still does."""
+    await client.post("/v1/logs", json=_deploy_log('{"version": "3.9"}'))
+    clock.advance()
+    payload = _deploy_log('{"version": "4.0", "environment": "staging"}')
+    payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"] += [
+        {"key": "agenttel.deployment.version", "value": {"arrayValue": {"values": [{"stringValue": "9.9"}]}}},
+        {"key": "deployment.environment", "value": {"kvlistValue": {"values": [
+            {"key": "name", "value": {"stringValue": "production"}},
+        ]}}},
+    ]
+    assert (await client.post("/v1/logs", json=payload)).status_code == 200
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.environment) == ("4.0", "staging")
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param({"arrayValue": {"values": [{"stringValue": "9.9"}]}}, id="array"),
+    pytest.param({"kvlistValue": {"values": [{"key": "v", "value": {"stringValue": "9.9"}}]}}, id="kvlist"),
+    pytest.param({"bytesValue": "OS45"}, id="bytes"),
+])
+async def test_a_structured_or_bytes_resource_value_names_no_deploy_version_or_environment(client, clock, value):
+    """The resource is kept as text, but its JSON or base64 text is no version or environment."""
+    await client.post("/v1/logs", json=_deploy_log('{"version": "3.9"}'))
+    clock.advance()
+    payload = _deploy_log("{}")
+    payload["resourceLogs"][0]["resource"]["attributes"].append({"key": "service.version", "value": value})
+    assert (await client.post("/v1/logs", json=payload)).status_code == 200
+    assert await _list() == []
+
+    payload = _deploy_log('{"version": "4.0"}')
+    payload["resourceLogs"][0]["resource"]["attributes"].append({"key": "deployment.environment", "value": value})
+    assert (await client.post("/v1/logs", json=payload)).status_code == 200
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.environment) == ("4.0", None)
+
+
+async def test_a_structured_body_that_mentions_the_marker_is_no_deploy_log(client, clock, deploy_events):
+    """Only event.name or a string body marks a deploy log, not text inside a map's JSON."""
+    await client.post("/v1/logs", json=_deploy_log('{"version": "3.9"}'))
+    clock.advance()
+    payload = _deploy_log("", event_name=None, **{"service.version": "4.1"})
+    payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["body"] = {"kvlistValue": {"values": [
+        {"key": "note", "value": {"stringValue": "set agenttel.deployment.version in the chart"}},
+        {"key": "version", "value": {"stringValue": "4.0"}},
+    ]}}
+    assert (await client.post("/v1/logs", json=payload)).status_code == 200
+
+    assert await _list() == []
+    assert deploy_events == []
+
+
 async def test_a_log_that_mentions_a_deploy_is_not_one(client, deploy_events):
     await client.post("/v1/logs", json=_deploy_log("deploy freeze checked", event_name=None))
     await client.post("/v1/logs", json=_deploy_log("deployed the cache", event_name=None, **{"service.version": "1"}))
