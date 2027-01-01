@@ -32,7 +32,7 @@ from tests.kit.otlp_k8s_collector import (
     watched,
 )
 from tests.kit.stores import each_store  # noqa: F401 - a fixture
-from tests.test_k8s_telemetry_schema import TABLES, _revision, _scratch_schema, _sql
+from tests.test_k8s_telemetry_schema import _revisions, _scratch_schema, _sql
 
 
 def _times() -> tuple[datetime, datetime, datetime]:
@@ -191,9 +191,11 @@ async def test_the_events_tables_keep_a_first_time(each_store, request):  # noqa
         async with _scratch_schema(pg) as (conn, name):
             await conn.execute(_PG_SCHEMA)
             bootstrap = await _pg_columns(conn, name)
+        revisions = _revisions("k8s_events")  # 031, then 032's detail codes
         async with _scratch_schema(pg) as (conn, name):
-            for statement in _sql(_revision(TABLES["k8s_events"]), "upgrade"):
-                await conn.execute(statement)
+            for revision in revisions:
+                for statement in _sql(revision, "upgrade"):
+                    await conn.execute(statement)
             upgraded = await _pg_columns(conn, name)
         assert "first_seen_at" in bootstrap
         assert bootstrap == upgraded

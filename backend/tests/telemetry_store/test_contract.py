@@ -3971,6 +3971,65 @@ async def test_the_k8s_workload_reads_take_long_lists(store):
     assert [(c.cluster, c.matched_by) for c in clusters] == [("prod", "pod_uid")]
 
 
+# --- a k8s event's detail codes -----------------------------------------------------------------------------------
+
+
+def _coded(event: K8sEvent, codes: list[str]) -> K8sEvent:
+    """The event, with the codes of the fixed phrases its message held."""
+    return K8sEvent(**{**event.model_dump(), "detail_codes": codes})
+
+
+def _codes(events: list) -> list[tuple]:
+    return [(e.uid, e.model_dump().get("detail_codes")) for e in events]
+
+
+async def _both_reads(store, tenant: str, start: datetime) -> tuple[list, list]:
+    """k8s_events, and k8s_workload_events of the checkout Deployment (its pod's events)."""
+    window = {"start": start, "end": start + HOUR}
+    plain = await store.k8s_events(tenant, K8sEventQuery(**window))
+    workload = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(
+        **window, cluster="prod", namespace="shop", workload_kind="deployment", workload_name="checkout",
+    ))
+    return plain, workload
+
+
+async def test_k8s_events_keep_each_events_detail_codes(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [_pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT)])
+    await store.write_k8s_events(tenant, [
+        _coded(_k8s_event("two", base + MINUTE, reason="FailedScheduling", object_name=_POD),
+               ["insufficient_memory", "insufficient_cpu"]),
+        _coded(_k8s_event("none", base, object_name=_POD), []),
+    ])
+    plain, workload = await _both_reads(store, tenant, base)
+    expected = [("two", ["insufficient_cpu", "insufficient_memory"]), ("none", [])]
+    assert _codes(plain) == expected
+    assert _codes(workload) == expected
+
+
+async def test_k8s_event_detail_codes_are_the_newest_observations(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [_pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT)])
+    one = {"reason": "FailedScheduling", "object_name": _POD, "count": 2}
+    await store.write_k8s_events(tenant, [
+        _coded(_k8s_event("moved", base, **one), ["insufficient_cpu"]),
+        _coded(_k8s_event("moved", base + MINUTE, **one), ["insufficient_memory"]),
+        # A tie at one time, count, type, reason, namespace, kind and name: the greater codes joined by ",".
+        _coded(_k8s_event("fewer-first", base + 2 * MINUTE, **one), ["exceeded_quota"]),
+        _coded(_k8s_event("fewer-first", base + 2 * MINUTE, **one), ["exceeded_quota", "insufficient_cpu"]),
+        _coded(_k8s_event("more-first", base + 2 * MINUTE, **one), ["exceeded_quota", "insufficient_cpu"]),
+        _coded(_k8s_event("more-first", base + 2 * MINUTE, **one), ["exceeded_quota"]),
+    ])
+    plain, workload = await _both_reads(store, tenant, base)
+    expected = [
+        ("more-first", ["exceeded_quota", "insufficient_cpu"]),
+        ("fewer-first", ["exceeded_quota", "insufficient_cpu"]),
+        ("moved", ["insufficient_memory"]),
+    ]
+    assert _codes(plain) == expected
+    assert _codes(workload) == expected
+
+
 # --- ops ----------------------------------------------------------------------------
 
 

@@ -549,8 +549,9 @@ class TelemetryStore(ABC):
         """k8s events observed in [start, end) (``lookup_window`` as of ``now``: the last hour by default, 7
         days at most), the filters applied to each observation, each event (cluster, uid) once as its newest
         observation there (of two at one time, the higher count, then the higher type, reason,
-        namespace, object kind and object name, in that order, in byte order: every store picks the same one),
-        its ``first_seen`` the earliest among the observations the read takes. Newest first, then by uid and
+        namespace, object kind, object name and detail codes joined by ",", in that order, in byte order: every
+        store picks the same one), with that observation's ``detail_codes``, its ``first_seen`` the earliest
+        among the observations the read takes. Newest first, then by uid and
         cluster descending, each in byte order; at most ``limit``. Never from before the log retention horizon.
         Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
 
@@ -592,7 +593,8 @@ class TelemetryStore(ABC):
         or, for a Deployment, a pod with no points whose name is one of its ReplicaSets' pods' by the names
         Kubernetes gives them, among the ReplicaSets the namespace's points and events name). ``by_name`` says
         when names tied it. Each event is read as ``k8s_events`` reads it: the filters applied to each
-        observation, its newest observation, the earliest ``first_seen``, the same tie rule and order; at most
+        observation, its newest observation with that observation's ``detail_codes``, the earliest ``first_seen``,
+        the same tie rule and order; at most
         ``limit``, taken after the rule. Never from before the log retention horizon (the pods' points: the raw
         horizon). Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
 

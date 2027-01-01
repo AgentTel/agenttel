@@ -309,10 +309,11 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         metric_name="k8s.pod.phase", attributes={"note": mark}, resource_attributes={"k8s.namespace.name": mark},
         timestamp=now - timedelta(minutes=5), value=2.0, service_name=mark,
     )])
-    await telemetry_store.write_k8s_events(mine, [K8sEvent(
-        uid=mark, cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", reason="BackOff",
-        type="Warning", seen_at=now - timedelta(minutes=5),
-    ), K8sEvent(
+    await telemetry_store.write_k8s_events(mine, [K8sEvent(**{
+        "uid": mark, "cluster": mark, "namespace": mark, "object_kind": "pod", "object_name": f"{mark}-pod",
+        "reason": "BackOff", "type": "Warning", "seen_at": now - timedelta(minutes=5),
+        "detail_codes": ["insufficient_cpu"],
+    }), K8sEvent(
         uid=f"{mark}-scaled", cluster=mark, namespace=mark, object_kind="deployment", object_name=mark,
         reason="ScalingReplicaSet", type="Normal", seen_at=now - timedelta(minutes=5),
     )])
@@ -342,6 +343,14 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
     for name, read in reads.items():
         assert mark in to_json(await read(mine)).decode(), name
         assert mark not in to_json(await read(other)).decode(), name
+    # The events' detail codes: the owner's two event reads give each event's as written, the other tenant's no event.
+    written = {mark: ["insufficient_cpu"], f"{mark}-scaled": []}
+    found = {e.uid: e.model_dump().get("detail_codes") for e in await reads["k8s_events"](mine)}
+    assert found == written
+    found = {e.uid: e.model_dump().get("detail_codes") for e in await reads["k8s_workload_events"](mine)}
+    assert found and found == {uid: written[uid] for uid in found}
+    for name in ("k8s_events", "k8s_workload_events"):
+        assert await reads[name](other) == [], name
     # The service's own reads of its k8s point carry no marker text: checked directly.
     for tenant, found in ((mine, True), (other, False)):
         series = await telemetry_store.metric_series(

@@ -135,6 +135,7 @@ from agenttel_server.platform.telemetry_store.k8s import (
     attributes_text,
     choose_series,
     deployment_prefix,
+    detail_codes_text,
     span_places,
 )
 from agenttel_server.platform.telemetry_store.series import (
@@ -292,13 +293,13 @@ def _newest_events_sql(conditions: Sequence[str], limit: str | None = None) -> s
     placeholder), or all."""
     return f"""WITH e AS (
                    SELECT DISTINCT ON (cluster, uid) cluster, uid, namespace, object_kind, object_name,
-                          reason, type, count, recorded_at::timestamptz AS t,
+                          reason, type, count, detail_codes, recorded_at::timestamptz AS t,
                           min(first_seen_at::timestamptz) OVER (PARTITION BY cluster, uid) AS first
                    FROM k8s_events
                    WHERE {' AND '.join(conditions)}
                    ORDER BY cluster, uid, t DESC, count DESC, type COLLATE "C" DESC, reason COLLATE "C" DESC,
                             namespace COLLATE "C" DESC, object_kind COLLATE "C" DESC,
-                            object_name COLLATE "C" DESC
+                            object_name COLLATE "C" DESC, detail_codes COLLATE "C" DESC
                )
                SELECT * FROM e
                ORDER BY t DESC, uid COLLATE "C" DESC, cluster COLLATE "C" DESC
@@ -310,6 +311,7 @@ def _k8s_event(row: Any) -> K8sEvent:
         uid=row["uid"], cluster=row["cluster"], namespace=row["namespace"], object_kind=row["object_kind"],
         object_name=row["object_name"], reason=row["reason"], type=row["type"],
         count=int(row["count"]), seen_at=to_utc(row["t"]), first_seen=to_utc(row["first"]),
+        detail_codes=row["detail_codes"].split(","),  # "" splits to [""], which is no code
     )
 
 
@@ -753,14 +755,15 @@ class PostgresTelemetryStore(TelemetryStore):
             (
                 _batch_id(tenant_id, dedup_token, i), tenant_id, e.cluster, e.namespace, e.uid, e.object_kind,
                 e.object_name, e.reason, e.type, int(e.count), _iso(e.seen_at), _iso(e.first_seen),
+                detail_codes_text(e.detail_codes),
             )
             for i, e in enumerate(events)
         ]
         async with self._conn() as conn:
             await conn.executemany(
                 """INSERT INTO k8s_events (id, tenant_id, cluster, namespace, uid, object_kind, object_name,
-                       reason, type, count, recorded_at, first_seen_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                       reason, type, count, recorded_at, first_seen_at, detail_codes)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                    ON CONFLICT (id) DO NOTHING""",
                 rows,
             )

@@ -438,11 +438,11 @@ async def test_migrations_rerun_cleanly_and_concurrently(_clickhouse, _pg_storag
         assert sorted(first + second) == [
             "0001_init.sql", "0002_metric_points_dedup.sql", "0003_op_latest_without_capacity.sql",
             "0004_sli_entry_class.sql", "0005_span_drill_columns.sql", "0006_k8s_metric_points.sql",
-            "0007_k8s_events.sql", "0008_service_workloads.sql",
+            "0007_k8s_events.sql", "0008_service_workloads.sql", "0009_k8s_event_detail_codes.sql",
         ]
         assert await run_migrations(admin, _pg_storage.pool, **kwargs) == []
         rows = (await admin.query(f"SELECT version FROM {database}.schema_migrations ORDER BY version")).result_rows
-        assert rows == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)]
+        assert rows == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,)]
         materialized = (await admin.query(
             "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = 'spans' "
             "AND default_kind = 'MATERIALIZED' ORDER BY position", parameters={"db": database},

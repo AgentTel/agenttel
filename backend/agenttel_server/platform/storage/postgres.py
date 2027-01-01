@@ -646,6 +646,9 @@ CREATE TABLE IF NOT EXISTS k8s_events (
     first_seen_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_k8s_events_time ON k8s_events(tenant_id, recorded_at);
+-- The codes of the fixed phrases Kubernetes wrote in each event's message (the telemetry store's k8s.py), sorted
+-- and joined by ","; '' for none. No text of the message. Alembic 032.
+ALTER TABLE k8s_events ADD COLUMN IF NOT EXISTS detail_codes TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS llm_usage (
     id              TEXT PRIMARY KEY,

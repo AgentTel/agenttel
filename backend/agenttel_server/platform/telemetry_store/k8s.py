@@ -34,6 +34,18 @@ is kept in neither place, the event or its log (event_log_body): it can hold any
 prints. An event's object kind is its k8s Kind, lower case ("pod", "horizontalpodautoscaler"), not always the
 word a metric's resource uses ("hpa").
 
+The text is read once, at ingest, for a closed list of phrases (event_detail_codes), and only their codes are
+kept, as the event's detail_codes:
+
+    core/v1 Event (involvedObject) ───▶ its message
+    events.k8s.io/v1 Event ───────────▶ its note
+    k8s_events receiver ──────────────▶ the record's body, when it is a string
+
+The list (K8S_EVENT_DETAIL_PHRASES) holds Kubernetes' own fixed phrases, each under the reason Kubernetes writes
+it with, matched exactly as Kubernetes writes it: the reason and the phrase, case and all. Nothing else of the
+text is kept. Each code is what Kubernetes wrote, not a judgement of it: insufficient_cpu says the scheduler's
+message held "Insufficient cpu", not that CPU was the problem.
+
 An event keeps when it first happened, as Kubernetes reports it (k8s keeps an Event about an hour, so its
 observations only say when it was last seen), the first of these that is a time from 1970 on:
 
@@ -72,6 +84,7 @@ from agenttel_server.models.telemetry_store import (
     MAX_K8S_EVENT_COUNT,
     K8sBucket,
     K8sEvent,
+    K8sEventDetailCode,
     K8sMetricPoint,
     K8sMetricSeries,
     K8sPodQuery,
@@ -350,14 +363,173 @@ def event_log_body(body: object, source: str) -> object:
     return {k: v for k, v in body.items() if k not in EVENT_TEXT_KEYS}
 
 
+# Kubernetes' own fixed phrases in an Event's message, each under the reason Kubernetes writes it with, and the
+# code kept for each (event_detail_codes). A phrase is matched case-sensitively, as Kubernetes writes it (the
+# format strings of kubernetes/kubernetes, master and v1.36; a name is one or more characters that aren't '"').
+# "starts" phrases may follow one "(combined from similar events): ", client-go's event aggregator's prefix
+# (staging/src/k8s.io/client-go/tools/record/events_cache.go). Any other reason has no phrase.
+_NAME = r'[^"]+'
+_AGGREGATED = re.escape("(combined from similar events): ")
+
+
+def _has(phrase: str) -> str:
+    """The phrase anywhere in the text: its words as written, "<name>" a quoted name."""
+    return re.escape(phrase).replace(re.escape("<name>"), _NAME)
+
+
+def _starts(phrase: str) -> str:
+    """The text starts with the phrase, after one aggregator prefix or none."""
+    return rf"\A(?:{_AGGREGATED})?{re.escape(phrase)}"
+
+
+def _word(word: str) -> str:
+    """The word with no letter, digit or "_" either side."""
+    return rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])"
+
+
+def _resource(phrase: str) -> str:
+    """The scheduler's "Insufficient <resource>", followed by ",", by "." and a space or the end, or by the end:
+    an extended resource whose name starts the same (cpu.example.com/x) is another resource."""
+    return rf"{re.escape(phrase)}(?=,|\.(?:\s|\Z)|\Z)"
+
+
+_C = K8sEventDetailCode
+_SCHEDULING = "FailedScheduling"  # pkg/scheduler/schedule_one.go
+K8S_EVENT_DETAIL_PHRASES: tuple[tuple[str, K8sEventDetailCode, str], ...] = (
+    # (reason, code, pattern)
+    # pkg/controller/deployment/sync.go getNewReplicaSet: "Scaled up replica set %s from 0 to %d"
+    ("ScalingReplicaSet", _C.scaled_up_from_zero, r"Scaled up replica set [^ ]+ from 0 to [1-9][0-9]*(?![0-9])"),
+    # The scheduler's plugins, under pkg/scheduler/framework/plugins/ (the message: "0/%v nodes are available" and
+    # each plugin's reasons, pkg/scheduler/framework/types.go). helper/resource_fit.go (noderesources/fit.go in
+    # v1.36): "Insufficient cpu", "Insufficient memory", "Insufficient ephemeral-storage", "Too many pods"
+    (_SCHEDULING, _C.insufficient_cpu, _resource("Insufficient cpu")),
+    (_SCHEDULING, _C.insufficient_memory, _resource("Insufficient memory")),
+    (_SCHEDULING, _C.insufficient_ephemeral_storage, _resource("Insufficient ephemeral-storage")),
+    (_SCHEDULING, _C.too_many_pods, _has("Too many pods")),
+    # nodeunschedulable/node_unschedulable.go ErrReasonUnschedulable
+    (_SCHEDULING, _C.nodes_unschedulable, _has("node(s) were unschedulable")),
+    # nodeaffinity/node_affinity.go ErrReasonPod, errReasonEnforced, errReasonConflict
+    (_SCHEDULING, _C.node_affinity_not_matched, _has("node(s) didn't match Pod's node affinity/selector")),
+    (_SCHEDULING, _C.scheduler_node_affinity_not_matched, _has(
+        "node(s) didn't match scheduler-enforced node affinity",
+    )),
+    (_SCHEDULING, _C.pod_affinity_terms_conflict, _has("pod affinity terms conflict")),
+    # interpodaffinity/filtering.go ErrReasonAffinityRulesNotMatch, ErrReasonAntiAffinityRulesNotMatch,
+    # ErrReasonExistingAntiAffinityRulesNotMatch
+    (_SCHEDULING, _C.pod_affinity_not_matched, _has("node(s) didn't match pod affinity rules")),
+    (_SCHEDULING, _C.pod_anti_affinity_not_matched, _has("node(s) didn't match pod anti-affinity rules")),
+    (_SCHEDULING, _C.pod_anti_affinity_not_matched, _has("node(s) didn't satisfy existing pods anti-affinity rules")),
+    # nodeports/node_ports.go ErrReason
+    (_SCHEDULING, _C.no_free_ports, _has("node(s) didn't have free ports for the requested pod ports")),
+    # volumebinding/binder.go ErrReasonNodeConflict, ErrReasonBindConflict
+    (_SCHEDULING, _C.volume_node_affinity_not_matched, _has("node(s) didn't match PersistentVolume's node affinity")),
+    (_SCHEDULING, _C.no_persistent_volumes_to_bind, _has("node(s) didn't find available persistent volumes to bind")),
+    # volumerestrictions/volume_restrictions.go ErrReasonReadWriteOncePodConflict
+    (_SCHEDULING, _C.read_write_once_pod_claim_in_use, _has(
+        "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by "
+        "another pod",
+    )),
+    # volumebinding/volume_binding.go: PreFilter's "pod has unbound immediate PersistentVolumeClaims"; podHasPVCs:
+    # the claim lister's not-found (apimachinery errors.NewNotFound "%s %q not found" with "persistentvolumeclaim",
+    # staging/src/k8s.io/client-go/listers/core/v1/persistentvolumeclaim.go), "persistentvolumeclaim %q is being
+    # deleted", "persistentvolumeclaim %q bound to non-existent persistentvolume %q", "waiting for ephemeral volume
+    # controller to create the persistentvolumeclaim %q"
+    (_SCHEDULING, _C.unbound_persistent_volume_claims, _has("pod has unbound immediate PersistentVolumeClaims")),
+    (_SCHEDULING, _C.persistent_volume_claim_not_found, _has('persistentvolumeclaim "<name>" not found')),
+    (_SCHEDULING, _C.persistent_volume_claim_being_deleted, _has('persistentvolumeclaim "<name>" is being deleted')),
+    (_SCHEDULING, _C.persistent_volume_claim_bound_to_non_existent_volume, _has(
+        'persistentvolumeclaim "<name>" bound to non-existent persistentvolume "<name>"',
+    )),
+    (_SCHEDULING, _C.waiting_for_ephemeral_volume_claim, _has(
+        'waiting for ephemeral volume controller to create the persistentvolumeclaim "<name>"',
+    )),
+    # pkg/kubelet/eviction/helpers.go Reason "Evicted", nodeLowMessageFmt "The node was low on resource: %v. "
+    ("Evicted", _C.node_low_on_memory, _has("The node was low on resource: memory.")),
+    ("Evicted", _C.node_low_on_ephemeral_storage, _has("The node was low on resource: ephemeral-storage.")),
+    # pkg/controller/controller_utils.go FailedCreatePodReason, "Error creating: %v"; quota admission,
+    # staging/src/k8s.io/apiserver/pkg/admission/plugin/resourcequota/controller.go:
+    # "exceeded quota: %s, requested: %s, used: %s, limited: %s"
+    ("FailedCreate", _C.exceeded_quota, _has("exceeded quota: ")),
+    # pkg/kubelet/images/image_manager.go: "Back-off pulling image %q" (events.BackOffPullImage);
+    # pkg/kubelet/kuberuntime/kuberuntime_manager.go: "Back-off restarting failed container %s in pod %s"
+    # (events.BackOffStartContainer); reasons in pkg/kubelet/events/event.go
+    ("BackOff", _C.back_off_pulling_image, _has("Back-off pulling image ")),
+    ("BackOff", _C.back_off_restarting_failed_container, _has("Back-off restarting failed container ")),
+    # pkg/kubelet/images/image_manager.go: "Failed to pull image %q: %v" (events.FailedToPullImage); the kubelet's
+    # "Error: %v" (events.FailedToCreateContainer, pkg/kubelet/kuberuntime/kuberuntime_container.go) with its errors:
+    # ErrImagePull, ErrImageNeverPull (pkg/kubelet/images/types.go), ImagePullBackOff
+    # (pkg/kubelet/container/sync_result.go), CreateContainerConfigError (kuberuntime_container.go); the ConfigMap
+    # and Secret errors of pkg/kubelet/kubelet_pods.go ("couldn't find key %v in ConfigMap %v/%v", "... in Secret
+    # %v/%v") and of its watch-based managers (errors.NewNotFound with "configmap", "secret":
+    # pkg/kubelet/configmap/configmap_manager.go, pkg/kubelet/secret/secret_manager.go)
+    ("Failed", _C.failed_to_pull_image, _has("Failed to pull image ")),
+    ("Failed", _C.err_image_pull, _word("ErrImagePull")),
+    ("Failed", _C.image_pull_back_off, _word("ImagePullBackOff")),
+    ("Failed", _C.err_image_never_pull, _word("ErrImageNeverPull")),
+    ("Failed", _C.create_container_config_error, _word("CreateContainerConfigError")),
+    ("Failed", _C.key_not_found, _has("couldn't find key ")),
+    ("Failed", _C.configmap_not_found, _has('configmap "<name>" not found')),
+    ("Failed", _C.secret_not_found, _has('secret "<name>" not found')),
+    # pkg/kubelet/images/image_manager.go: "Container image %q is not present with pull policy of Never"
+    # (events.ErrImageNeverPullPolicy, "ErrImageNeverPull")
+    ("ErrImageNeverPull", _C.err_image_never_pull, _has("is not present with pull policy of Never")),
+    ("ErrImageNeverPull", _C.err_image_never_pull, _word("ErrImageNeverPull")),
+    # pkg/kubelet/prober/prober.go: "%s probe failed: %s", "%s probe errored and resulted in %s state: %s"
+    # (events.ContainerUnhealthy), the probe type as pkg/kubelet/container/probe_lifecycle.go writes it; Go's text
+    # for ECONNREFUSED (src/syscall/zerrors_linux_amd64.go), which pkg/probe/http/http.go and pkg/probe/tcp/tcp.go
+    # pass on in their output
+    ("Unhealthy", _C.readiness_probe_failed, _starts("Readiness probe failed: ")),
+    ("Unhealthy", _C.readiness_probe_errored, _starts("Readiness probe errored")),
+    ("Unhealthy", _C.liveness_probe_failed, _starts("Liveness probe failed: ")),
+    ("Unhealthy", _C.liveness_probe_errored, _starts("Liveness probe errored")),
+    ("Unhealthy", _C.startup_probe_failed, _starts("Startup probe failed: ")),
+    ("Unhealthy", _C.startup_probe_errored, _starts("Startup probe errored")),
+    ("Unhealthy", _C.connection_refused, _has("connection refused")),
+    # pkg/kubelet/kuberuntime/kuberuntime_container.go: "Stopping container %s" (events.KillingContainer);
+    # pkg/kubelet/kuberuntime/kuberuntime_manager.go: "Container %s failed liveness probe", "Container %s failed
+    # startup probe", then "%s, will be restarted"
+    ("Killing", _C.stopping_container, _starts("Stopping container ")),
+    ("Killing", _C.liveness_probe_failed, _has(" failed liveness probe")),
+    ("Killing", _C.startup_probe_failed, _has(" failed startup probe")),
+)
+
+
+def _by_reason() -> dict[str, tuple[tuple[K8sEventDetailCode, re.Pattern[str]], ...]]:
+    found: dict[str, list[tuple[K8sEventDetailCode, re.Pattern[str]]]] = {}
+    for reason, code, pattern in K8S_EVENT_DETAIL_PHRASES:
+        found.setdefault(reason, []).append((code, re.compile(pattern)))
+    return {reason: tuple(phrases) for reason, phrases in found.items()}
+
+
+# Compiled once: each reason's (code, pattern), in the table's order.
+_DETAIL_PHRASES = _by_reason()
+
+
+def event_detail_codes(reason: str, text: str) -> list[K8sEventDetailCode]:
+    """The codes of the listed phrases (K8S_EVENT_DETAIL_PHRASES) an Event of ``reason`` has in its ``text``:
+    sorted by value, each once; [] for none, for a reason with no phrase, and for a text that isn't a string.
+    Codes only, never any part of the text. The one reader of an Event's text (k8s_event calls it)."""
+    if not isinstance(reason, str) or not isinstance(text, str):
+        return []
+    found = {code for code, pattern in _DETAIL_PHRASES.get(reason, ()) if pattern.search(text)}
+    return sorted(found, key=lambda code: code.value)
+
+
+def detail_codes_text(codes: Iterable[K8sEventDetailCode]) -> str:
+    """An event's detail codes as one text, as Postgres stores them and the tie rule compares them: their values,
+    in the event's order (sorted), joined by "," ("" for none; a code is [a-z_]+)."""
+    return ",".join(code.value for code in codes)
+
+
 def k8s_event(
     body: object, attributes: Mapping[str, object], resource: Mapping[str, str], severity_text: str,
     severity_number: int, seen_at: datetime,
 ) -> K8sEvent | None:
     """The k8s Event a log record carries, observed at ``seen_at`` (the record's time as stored), from the
     k8sobjects receiver (a kvlist body) or the k8s_events receiver (attributes); None when it carries none, or
-    when it names no uid and no name to know it by. Its message text is not read. Its first time is the one
-    Kubernetes reports (see the module's docstring), else ``seen_at``."""
+    when it names no uid and no name to know it by. Its message text is read only for the fixed phrases of the
+    list (event_detail_codes), and only their codes are kept. Its first time is the one Kubernetes reports (see
+    the module's docstring), else ``seen_at``."""
     source = k8s_event_source(body, attributes, resource)
     if source == K8SOBJECTS:
         if _map(body).get("type") == "DELETED" and _map(_map(body).get("object")).get("kind") == "Event":
@@ -370,8 +542,10 @@ def k8s_event(
         object_kind, object_name = _text(involved.get("kind")), _text(involved.get("name"))
         reason, kind = _text(event.get("reason")), _text(event.get("type"))
         count = _count(event.get("count"), event.get("deprecatedCount"), _map(event.get("series")).get("count"))
-        first = "firstTimestamp" if "involvedObject" in event else "deprecatedFirstTimestamp"
+        core = "involvedObject" in event  # core/v1; else events.k8s.io/v1
+        first = "firstTimestamp" if core else "deprecatedFirstTimestamp"
         first_seen = _first_time(event.get(first), event.get("eventTime"), meta.get("creationTimestamp"))
+        text = event.get("message" if core else "note")
     elif source == K8S_EVENTS_RECEIVER:
         uid, name = _text(attributes.get("k8s.event.uid")), _text(attributes.get("k8s.event.name"))
         # The receiver puts the involved object's namespace on the record, not on the resource.
@@ -383,6 +557,7 @@ def k8s_event(
             kind = "Warning"
         count = _count(attributes.get("k8s.event.count"))
         first_seen = _first_time(attributes.get("k8s.event.start_time"))
+        text = body  # the message
     else:
         return None
     if not uid:
@@ -392,6 +567,7 @@ def k8s_event(
     return K8sEvent(
         uid=uid, cluster=_value(resource, CLUSTER_KEY), namespace=namespace, object_kind=object_kind.lower(),
         object_name=object_name, reason=reason, type=kind, count=count, seen_at=seen_at, first_seen=first_seen,
+        detail_codes=event_detail_codes(reason, text),
     )
 
 
