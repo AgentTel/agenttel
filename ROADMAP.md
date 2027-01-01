@@ -26,6 +26,7 @@ and removes what's older than these settings:
 | `RETENTION_ROLLUP_DAYS` | 90 days | Per-minute rollups and health scores |
 | `RETENTION_EVENT_DAYS` | 30 days | Logs and notification history |
 | `RETENTION_AUDIT_DAYS` | 365 days | The audit log |
+| `RETENTION_ALERT_HISTORY_DAYS` | 90 days | The alert history |
 
 A setting of 0 keeps what it covers forever, telemetry included. Two things have their
 own period: hourly rollups are kept for 395 days, and database dumps in `./backups` are deleted after

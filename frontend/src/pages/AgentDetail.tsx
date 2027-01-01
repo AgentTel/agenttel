@@ -7,7 +7,8 @@ import { useDecisionCount } from '../components/decisions/useDecisionQueue'
 /**
  * The page for an agent that doesn't register its own (`extensions.agentPages`):
  * the same shell as every agent page, with the one answer every agent has,
- * whether it's working and what waits for you.
+ * whether it's working and what waits for you, and the sections the agent's
+ * extension declares (`extensions.agentSections`).
  */
 export function AgentDetail() {
   const { agentId = '' } = useParams<{ agentId: string }>()

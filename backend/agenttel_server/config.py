@@ -314,13 +314,15 @@ class Settings(BaseSettings):
     drill_raw_reads_per_process: int = Field(4, ge=1)
 
     # Retention, in days. These also set how long the Postgres control-plane tables keep rows:
-    # rollup for health scores, event for notification history, audit for the audit log.
+    # rollup for health scores, event for notification history, audit for the audit log,
+    # and its own for the alert history.
     # 0 or less (or a value reaching back before 1970) keeps what a setting covers forever,
     # telemetry and those tables alike (models.telemetry_store.kept_from).
     retention_raw_days: int = 30  # raw spans and metric points
     retention_rollup_days: int = 90
     retention_event_days: int = 30
     retention_audit_days: int = 365
+    retention_alert_history_days: int = 90
     retention_interval_hours: int = 24
 
     # Shutdown
@@ -429,7 +431,7 @@ class Settings(BaseSettings):
     # Where to write an ingest key for the demo traffic generator (docker-compose.yml
     # sets /app/data/quickstart-ingest-key). Blank = no quickstart key.
     quickstart_ingest_key_file: str = ""
-    frontend_url: str = ""  # For CORS in production, and the link in channel messages (e.g. "https://app.example.com")
+    frontend_url: str = ""  # For CORS in production, and the link in channel messages and PagerDuty alerts (e.g. "https://app.example.com")
 
     @model_validator(mode="after")
     def _resolve_aws_secrets(self) -> Settings:

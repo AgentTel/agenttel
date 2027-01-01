@@ -254,6 +254,37 @@ describe('SLO page', () => {
     expect(screen.getByText(/^Nothing called POST \/checkout on checkout in the SLO window/)).toBeInTheDocument()
   })
 
+  it("says too few requests to measure when GET budget gives no budget and that reason beside it", () => {
+    // The API's real shape: budget null while has_data is false, and why at the top of the answer
+    budgetResult = { data: { slo: checkout, budget: null, status_reason: 'too_few_requests' }, isLoading: false, isError: false, refetch: vi.fn() }
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    // The Status metric's detail, and the card under it heads with the same words
+    expect(within(answer).getByText('Too few requests in 30 days to measure')).toBeInTheDocument()
+    expect(screen.getAllByText('Too few requests in 30 days to measure')).toHaveLength(2)
+    expect(
+      within(answer).getByText('No data: POST /checkout had too few requests in the last 30 days to measure, so nothing can alert yet.'),
+    ).toBeInTheDocument()
+    // The SLI metric, and the last hour's burn: some of those few requests may be in it
+    expect(within(answer).getByText('Too few requests')).toBeInTheDocument()
+    expect(within(answer).getByText('Too few requests to measure')).toBeInTheDocument()
+    expect(within(answer).queryByText('No requests in the last hour')).not.toBeInTheDocument()
+    expect(
+      screen.getByText('POST /checkout on checkout had too few requests in the SLO window to measure, so nothing alerts yet.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/If the route was renamed/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Nothing called/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/No requests in 30 days/)).not.toBeInTheDocument()
+    expect(within(answer).queryByText(/100(\.0)?%/)).not.toBeInTheDocument()
+  })
+
+  it("shows its stopped-serving words from the reason beside a null budget, as GET budget gives it", () => {
+    budgetResult = { data: { slo: checkout, budget: null, status_reason: 'stopped_serving' }, isLoading: false, isError: false, refetch: vi.fn() }
+    renderPage()
+    expect(screen.getAllByText('No requests served in 30 days')).toHaveLength(2)
+    expect(screen.queryByText(/^Nothing called/)).not.toBeInTheDocument()
+  })
+
   it('says an operation that stopped serving served no requests, and that its outgoing calls are not counted', () => {
     // The charts still show its outgoing calls, so "nothing called it" would read wrong beside them
     withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'stopped_serving' })

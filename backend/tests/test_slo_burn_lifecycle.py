@@ -56,6 +56,7 @@ from agenttel_server.platform.slo.burn_events import (
 )
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS, SloStatus, clear_wait
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+from tests.alert_text import figures_of
 from tests.sli_traffic import OPERATION, SERVICE, restarted, save_slo, seed_operation, write_traffic
 
 
@@ -398,7 +399,7 @@ async def test_a_burn_that_stops_clears_once(heuristic_slo_agent, memory_telemet
     assert (notice.subject, notice.channel_type, notice.event_type, notice.severity, notice.link) == (
         "POST /pay on checkout has stopped burning its availability budget (99.9%)", "in_app", "slo_alert", "info", f"/slos/{slo.id}",
     )
-    assert notice.body == "Its critical burn-rate alert has cleared, with 40.0% of its budget left (measured over 5 of 30 days)."
+    assert figures_of(notice.body) == "Its critical burn-rate alert cleared, with 40.0% of its budget left (measured over 5 of 30 days)."
 
 
 async def test_the_resolve_message_goes_to_the_bell_and_every_channel_as_its_alert_did(heuristic_slo_agent, memory_telemetry_store, published, monkeypatch):
@@ -499,9 +500,9 @@ async def test_a_removed_slo_clears_with_its_reason(client, heuristic_slo_agent,
     assert agent.memory.get(OPEN_BURN_ALERTS) == {}
     [notice] = [n for n in await storage.list_notifications(limit=None) if "stopped burning" in n.subject]
     # Named with the target its alert named, though the SLO is gone
-    assert (notice.subject, notice.body) == (
+    assert (notice.subject, figures_of(notice.body)) == (
         "POST /pay on checkout has stopped burning its availability budget (99.9%)",
-        "POST /pay availability (99.9%) was removed, so its critical burn-rate alert is closed.",
+        "POST /pay availability (99.9%) was removed, so its critical burn-rate alert cleared.",
     )
     assert notice.link == f"/slos/{slo.id}"
 
@@ -1056,7 +1057,7 @@ async def test_one_slo_with_two_open_severities_clears_both(heuristic_slo_agent,
     assert agent.memory.get(OPEN_BURN_ALERTS) == {}
     notices = [n for n in await storage.list_notifications(limit=None) if "has stopped burning its availability budget" in n.subject]
     assert sorted((n.channel_type, n.severity) for n in notices) == [("in_app", "info"), ("slack", "info")]
-    assert all(n.body.startswith("Its high burn-rate alert has cleared") for n in notices)
+    assert all(n.body.startswith("Its high burn-rate alert cleared at ") for n in notices)
 
 
 async def test_record_only_records_an_alert_its_clear_and_its_return(heuristic_slo_agent, memory_telemetry_store, published, monkeypatch):

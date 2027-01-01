@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.agent import AgentConfig
+from agenttel_server.models.alert_history import AlertHistoryEntry
 from agenttel_server.models.approval import (
     ApprovalCount,
     ApprovalRequest,
@@ -45,12 +46,14 @@ from agenttel_server.models.slo import (
     SloRemoval,
 )
 from agenttel_server.models.telemetry_store import ServiceEdge
+from agenttel_server.platform.agent_cycle import current_cycle_id
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.storage.base import UNCHANGED, StorageBackend, Unchanged
 from agenttel_server.platform.storage.connection import AsyncpgPoolWrapper
 from agenttel_server.platform.storage.repositories import (
     AgentMemoryRepository,
     AgentSettingsRepository,
+    AlertHistoryRepository,
     AlertRuleRepository,
     ApprovalRepository,
     AuditRepository,
@@ -176,7 +179,7 @@ CREATE TABLE IF NOT EXISTS slo_budgets (
     FOREIGN KEY (slo_id) REFERENCES slos(id)
 );
 
--- No requests in the SLO window: no budget to report.
+-- Fewer than 5 requests in the SLO window (none, or too few to measure): no budget to report.
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS has_data BOOLEAN NOT NULL DEFAULT TRUE;
 -- Dependency calls measured from traces by the derive pass, beside the SDK's
 -- declared avg_latency_ms and error_rate, so neither writer overwrites the other.
@@ -843,6 +846,25 @@ ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS observed_share_days INTEGER;
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS agent_target DOUBLE PRECISION;
 -- Who wrote its reasoning: 'rules' or 'model' (models/explanation.py; Alembic 024).
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS worded_by TEXT;
+-- Each change of an alert, one row per tenant, source, alert, change and channel (Alembic 029;
+-- repositories/alert_history.py). channel '' is the change itself.
+CREATE TABLE IF NOT EXISTS alert_history (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    alert_key TEXT NOT NULL,
+    change TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT '',
+    service TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT '',
+    details JSONB NOT NULL DEFAULT '{}',
+    cycle_id TEXT,
+    changed_at TIMESTAMPTZ NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_history_change
+    ON alert_history (tenant_id, source, alert_key, change, channel);
+CREATE INDEX IF NOT EXISTS idx_alert_history_tenant_time ON alert_history (tenant_id, changed_at DESC);
 """ + USERS_EMAIL_INDEX
 
 
@@ -902,6 +924,7 @@ class PostgresStorage(StorageBackend):
         self._deploy_freezes = DeployFreezeRepository()
         self._deployments = DeploymentRepository()
         self._correction_windows = CorrectionWindowRepository()
+        self._alert_history = AlertHistoryRepository()
 
     @property
     def db(self) -> AsyncpgPoolWrapper:
@@ -1862,6 +1885,27 @@ class PostgresStorage(StorageBackend):
         self, tenant_id: str, agent_id: str, config: AgentConfig, updated_by: str | None,
     ) -> None:
         return await self._agent_settings.save_settings(self.db, tenant_id, agent_id, config, updated_by)
+
+    # ------------------------------------------------------------------
+    # Alert history
+    # ------------------------------------------------------------------
+
+    async def record_alert_change(self, entry: AlertHistoryEntry) -> bool:
+        # No service layer above: the callers are agents, so the running cycle is stamped here, as the audit log does.
+        return await self._alert_history.record(self.db, get_tenant_id(), entry, current_cycle_id())
+
+    async def list_alert_history(
+        self,
+        *,
+        source: str | None = None,
+        alert_key: str | None = None,
+        service: str | None = None,
+        since: datetime | None = None,
+        limit: int = 200,
+    ) -> list[AlertHistoryEntry]:
+        return await self._alert_history.list(
+            self.db, get_tenant_id(), source=source, alert_key=alert_key, service=service, since=since, limit=limit,
+        )
 
     # ------------------------------------------------------------------
     # Agent memory

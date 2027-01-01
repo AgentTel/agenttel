@@ -1,10 +1,10 @@
 """The burn-rate alert's resolve message and its line in the activity, and which open alerts a run clears.
 
     one SLO ───────────▶ POST /pay on checkout has stopped burning its availability budget
-                         Its critical burn-rate alert has cleared, with 62.0% of its budget left.
+                         Its critical burn-rate alert cleared at 14:52 UTC, with 62.0% of its budget left. ...
     three on a service ▶ 3 SLOs on checkout have stopped burning their budgets
-                         POST /pay availability has stopped burning, with ... Also stopped burning: ...
-    a removed SLO ─────▶ POST /pay availability was removed, so its high burn-rate alert is closed.
+                         The critical burn-rate alert on POST /pay availability cleared at ... Also stopped burning: ...
+    a removed SLO ─────▶ POST /pay availability was removed, so its high burn-rate alert cleared at 14:52 UTC. ...
 
 Plain tests: no database.
 """
@@ -24,6 +24,7 @@ from agenttel_server.agents.slo.handlers import (
 from agenttel_server.models.slo import BurnWindow
 from agenttel_server.platform.slo.burn_events import QUIET_SECONDS
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS
+from tests.alert_text import figures_of
 
 FIRED_AT = "2030-01-01T00:00:00+00:00"
 NOW = datetime(2030, 1, 1, 6, tzinfo=timezone.utc)
@@ -40,10 +41,16 @@ def _cleared(operation: str | None = "POST /pay", slo_type: str = "availability"
     }
 
 
+def _notice(entries: list[dict]) -> tuple[str, str]:
+    """The resolve message without its time and ending (tests/test_alert_text.py has those)."""
+    title, body = burn_cleared_notice(entries)
+    return title, figures_of(body)
+
+
 def test_one_slo():
-    assert burn_cleared_notice([_cleared()]) == (
+    assert _notice([_cleared()]) == (
         "POST /pay on checkout has stopped burning its availability budget",
-        "Its critical burn-rate alert has cleared, with 62.0% of its budget left.",
+        "Its critical burn-rate alert cleared, with 62.0% of its budget left.",
     )
     assert burn_cleared_line([_cleared()]) == "POST /pay availability has stopped burning, with 62.0% of its budget left."
 
@@ -61,9 +68,9 @@ def test_it_names_its_slos_target_as_the_alert_does():
 
 
 def test_a_whole_service_slo():
-    assert burn_cleared_notice([_cleared(operation="", slo_type="latency")]) == (
+    assert _notice([_cleared(operation="", slo_type="latency")]) == (
         "checkout has stopped burning its latency budget",
-        "Its critical burn-rate alert has cleared, with 62.0% of its budget left.",
+        "Its critical burn-rate alert cleared, with 62.0% of its budget left.",
     )
     assert burn_cleared_line([_cleared(operation=None)]) == (
         "checkout availability has stopped burning, with 62.0% of its budget left."
@@ -73,44 +80,47 @@ def test_a_whole_service_slo():
 def test_its_most_urgent_severity_is_the_one_named():
     both = _cleared(severities=[{"severity": "high", "fired_at": FIRED_AT}, {"severity": "critical", "fired_at": FIRED_AT}])
     assert cleared_severity(both) == "critical"
-    assert burn_cleared_notice([both])[1] == "Its critical burn-rate alert has cleared, with 62.0% of its budget left."
+    assert _notice([both])[1] == "Its critical burn-rate alert cleared, with 62.0% of its budget left."
 
 
 def test_two_slos_name_the_second():
-    title, body = burn_cleared_notice([_cleared(), _cleared("GET /cart", "latency")])
+    title, body = _notice([_cleared(), _cleared("GET /cart", "latency")])
     assert title == "POST /pay on checkout has stopped burning its availability budget"
-    assert body == "Its critical burn-rate alert has cleared, with 62.0% of its budget left. Also stopped burning: GET /cart latency."
+    assert body == "Its critical burn-rate alert cleared, with 62.0% of its budget left. Also stopped burning: GET /cart latency."
 
 
 def test_three_on_a_service_are_counted():
     entries = [_cleared(), _cleared("GET /cart", "latency"), _cleared("", "availability")]
-    assert burn_cleared_notice(entries) == (
+    assert _notice(entries) == (
         "3 SLOs on checkout have stopped burning their budgets",
-        "POST /pay availability has stopped burning, with 62.0% of its budget left. "
+        "The critical burn-rate alert on POST /pay availability cleared, with 62.0% of its budget left. "
         "Also stopped burning: GET /cart latency, checkout availability.",
     )
-    assert burn_cleared_line(entries) == burn_cleared_notice(entries)[1]
+    assert burn_cleared_line(entries) == (
+        "POST /pay availability has stopped burning, with 62.0% of its budget left. "
+        "Also stopped burning: GET /cart latency, checkout availability."
+    )
 
 
 def test_past_the_cap_the_rest_are_counted():
     entries = [_cleared(f"GET /{i}") for i in range(12)]
-    body = burn_cleared_notice(entries)[1]
+    body = _notice(entries)[1]
     assert body.endswith("GET /9 availability and 2 more.")
 
 
 def test_a_removed_slo():
     removed = _cleared(reason="slo_removed", budget_remaining=None, severities=[{"severity": "high", "fired_at": FIRED_AT}])
-    assert burn_cleared_notice([removed]) == (
+    assert _notice([removed]) == (
         "POST /pay on checkout has stopped burning its availability budget",
-        "POST /pay availability was removed, so its high burn-rate alert is closed.",
+        "POST /pay availability was removed, so its high burn-rate alert cleared.",
     )
     assert burn_cleared_line([removed]) == "POST /pay availability was removed, so its high burn-rate alert is closed."
 
 
 def test_a_budget_measured_over_less_than_its_window_says_so():
     entry = _cleared(budget_span="1.1 of 30 days")
-    assert burn_cleared_notice([entry])[1] == (
-        "Its critical burn-rate alert has cleared, with 62.0% of its budget left (measured over 1.1 of 30 days)."
+    assert _notice([entry])[1] == (
+        "Its critical burn-rate alert cleared, with 62.0% of its budget left (measured over 1.1 of 30 days)."
     )
     assert burn_cleared_line([entry]) == (
         "POST /pay availability has stopped burning, with 62.0% of its budget left (measured over 1.1 of 30 days)."

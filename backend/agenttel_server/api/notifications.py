@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -30,6 +31,7 @@ from agenttel_server.models.pagination import (
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_labels import ACTION_LABELS
 from agenttel_server.platform.channel_secrets import (
+    PAGERDUTY_KEYED,
     ChannelConfigError,
     apply_config_edit,
     changed_config_keys,
@@ -60,7 +62,7 @@ _NO_NUL = r"^[^\x00]*$"
 
 
 class CreateChannelBody(BaseModel):
-    channel_type: str  # "slack", "email", "webhook", "in_app"
+    channel_type: str  # "slack", "email", "webhook", "pagerduty", "in_app"
     enabled: bool = True
     config: dict = Field(default_factory=dict)
 
@@ -78,13 +80,18 @@ class UpdateChannelBody(BaseModel):
     config: dict | None = None
 
 
+def _without_keyed(config: dict, channel_type: str) -> dict:
+    """A PagerDuty channel's config without what the server keeps in it for itself (``PAGERDUTY_KEYED``)."""
+    return {key: value for key, value in config.items() if channel_type != "pagerduty" or key != PAGERDUTY_KEYED}
+
+
 def channel_view(channel: NotificationChannel, user: UserResponse) -> dict:
     """A channel as the API returns it: secrets masked, never the stored values.
 
     Only an admin sees who an email goes to. A read-only demo shows no config at all (hide_channel_config).
     """
     data = channel.model_dump(exclude={"config"})
-    masked = mask_config(channel.config, channel.channel_type)
+    masked = mask_config(_without_keyed(channel.config, channel.channel_type), channel.channel_type)
     if user.role != Role.ADMIN:
         masked = hide_recipients(masked)
     data["config_display"] = masked
@@ -212,11 +219,14 @@ async def list_channels(
     "/channels",
     response_model=NotificationChannelEnvelope,
     summary="Create a notification channel",
-    description="Configure a new notification channel (slack, email, webhook, or in_app). Admins only.",
+    description="Configure a new notification channel (slack, email, webhook, pagerduty, or in_app). "
+    "A pagerduty channel needs a routing_key of 32 letters and digits, the service's Events API v2 integration "
+    "key, and takes a region of us (the default) or eu; anything else is a 422 invalid_config naming routing_key "
+    "or region. The routing_key is a secret: never shown back, only as …a1b2. Admins only.",
 )
 async def create_channel(body: CreateChannelBody, user: UserResponse = Depends(channel_admin)) -> dict:
     try:
-        config = new_channel_config(body.config, body.channel_type)
+        config = new_channel_config(_without_keyed(body.config, body.channel_type), body.channel_type)
     except ChannelConfigError as exc:
         return channel_config_error(exc)
     channel = NotificationChannel(
@@ -242,6 +252,19 @@ async def get_channel(channel_id: str, user: UserResponse = Depends(get_current_
     return {"data": channel_view(await _stored_channel(channel_id), user)}
 
 
+async def _close_alerts_left_behind(before: NotificationChannel, now: NotificationChannel | None) -> None:
+    """An edit that gives a PagerDuty channel another key or region resolves what the old one has open, and so does
+    removing the channel (``now`` None). It's saved by then, so a failure here is logged and doesn't fail it."""
+    from agenttel_server.platform.notifications import notification_service
+
+    if now is not None and notification_service.account(before) == notification_service.account(now):
+        return
+    try:
+        await notification_service.close_alerts(before)
+    except Exception as exc:
+        logger.warning("Couldn't resolve the alerts channel %s left open: %s", before.id, type(exc).__name__)
+
+
 @router.patch(
     "/channels/{channel_id}",
     response_model=NotificationChannelEnvelope,
@@ -254,8 +277,10 @@ async def get_channel(channel_id: str, user: UserResponse = Depends(get_current_
     "``https://`` or ``Bearer `` where the value is shown masked) is a 422 ``masked_secret``, "
     "and keeping a stored secret while changing where the channel's dispatcher sends (a "
     "webhook's url, Slack's webhook_url, email's smtp_host or smtp_port, where a missing or "
-    "null one means localhost:587, or turning email's use_tls or verify_ssl off) is a 422 "
-    "``destination_changed``: send the full values. A destination that is a private or internal "
+    "null one means localhost:587, or turning email's use_tls or verify_ssl off, PagerDuty's "
+    "region, where a missing or null one means us) is a 422 "
+    "``destination_changed``: send the full values. A PagerDuty routing_key the edit sends must be "
+    "32 letters and digits and a region us or eu, else a 422 ``invalid_config`` naming it. A destination that is a private or internal "
     "address or a local name is a 422 ``destination_not_allowed``; a name is checked only at send. A Host or other routing header, or a header "
     "name that isn't an RFC 7230 token, is a 422 ``invalid_headers``; a key that isn't a plain "
     "field name, a config over 64 KB, 1000 values or 16 levels, or a Slack config with both "
@@ -266,6 +291,8 @@ async def get_channel(channel_id: str, user: UserResponse = Depends(get_current_
 async def update_channel(
     channel_id: str, body: UpdateChannelBody, user: UserResponse = Depends(channel_admin),
 ) -> dict:
+    from agenttel_server.platform.notifications import notification_service
+
     channel = await _stored_channel(channel_id)
     changes: dict = {}
     changed: list[str] = []
@@ -275,15 +302,21 @@ async def update_channel(
             changed.append("enabled")
     if body.config is not None:
         try:
+            stored = _without_keyed(channel.config, channel.channel_type)
             changes["config"] = edited_channel_config(
-                channel.config, body.config, channel_type=channel.channel_type,
+                stored, _without_keyed(body.config, channel.channel_type), channel_type=channel.channel_type,
             )
         except ChannelConfigError as exc:
             return channel_config_error(exc)
-        changed += changed_config_keys(channel.config, changes["config"], channel.channel_type)
+        changed += changed_config_keys(stored, changes["config"], channel.channel_type)
     if changes:
-        channel = channel.model_copy(update=changes)
+        before, channel = channel, channel.model_copy(update=changes)
+        if notification_service.account(before) != notification_service.account(channel):
+            channel.config = {**channel.config, PAGERDUTY_KEYED: uuid4().hex[:8]}
+        elif channel.channel_type == "pagerduty" and PAGERDUTY_KEYED in before.config:
+            channel.config = {**channel.config, PAGERDUTY_KEYED: before.config[PAGERDUTY_KEYED]}
         await storage.save_channel(channel)
+        await _close_alerts_left_behind(before, channel)
     if changed:
         await audit_channel_action(
             user, action_type="change_notification_channel", channel_id=channel_id,
@@ -302,6 +335,7 @@ async def delete_channel(channel_id: str, user: UserResponse = Depends(channel_a
     channel = await _stored_channel(channel_id)
     if not await storage.delete_channel(channel_id):
         raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
+    await _close_alerts_left_behind(channel, None)
     await audit_channel_action(
         user, action_type="remove_notification_channel", channel_id=channel_id, channel_type=channel.channel_type,
     )
@@ -319,6 +353,9 @@ async def delete_channel(channel_id: str, user: UserResponse = Depends(channel_a
     description="Send one test message through the channel. Answers "
     "``{delivered, message}``: whether it arrived and, in plain words, what happened "
     "(\"Delivered to #reliability\", \"Slack said the webhook is gone (404)\"). "
+    "A PagerDuty channel's Test sends a test alert and then its resolve, so the service shows one alert, "
+    "already resolved; delivered says PagerDuty took both. A PagerDuty channel gets burn alerts only: a "
+    "trigger when one fires and a resolve when it clears, never a request for approval or any other message. "
     "Never the receiver's response body or the channel's URL. A destination that is a private or "
     "internal address or a local name gets \"This destination isn't allowed\", a name refused for "
     "what it resolves to or that doesn't resolve \"Couldn't deliver to this destination\", an email "

@@ -2,6 +2,7 @@
 
 from agenttel_server.platform.storage.repositories.agent_memory import AgentMemoryRepository
 from agenttel_server.platform.storage.repositories.agent_settings import AgentSettingsRepository
+from agenttel_server.platform.storage.repositories.alert_history import AlertHistoryRepository
 from agenttel_server.platform.storage.repositories.alert_rules import AlertRuleRepository
 from agenttel_server.platform.storage.repositories.approvals import ApprovalRepository
 from agenttel_server.platform.storage.repositories.audit import AuditRepository
@@ -22,6 +23,7 @@ from agenttel_server.platform.storage.repositories.slos import SloRepository
 __all__ = [
     "AgentMemoryRepository",
     "AgentSettingsRepository",
+    "AlertHistoryRepository",
     "AlertRuleRepository",
     "ApprovalRepository",
     "AuditRepository",

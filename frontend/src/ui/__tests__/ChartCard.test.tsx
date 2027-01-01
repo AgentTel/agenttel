@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -8,6 +8,11 @@ import { modelFocusVisible } from '@/test/focusVisible'
 import { ChartCard, useChartRead } from '../ChartCard'
 
 const chart = <div data-testid="chart" />
+
+// A test's spy on focus() is put back after it, so the next test's spy starts with no calls of its own
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('ChartCard', () => {
   it('titles the chart as a section of the page, with its line under the title', () => {
