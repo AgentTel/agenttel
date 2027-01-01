@@ -62,6 +62,18 @@ describe('DataTable', () => {
     expect(screen.getByRole('columnheader', { name: 'p99 (ms)' })).toHaveClass('text-right')
   })
 
+  it('gives a column the width its meta names, on its header, and leaves the others to the table', () => {
+    const columns: ColumnDef<Svc, any>[] = [
+      { accessorKey: 'name', header: 'Service', meta: { primary: true, width: '1%' } },
+      { accessorKey: 'p99', header: 'p99 (ms)', meta: { align: 'right', width: '8rem' } },
+      { accessorKey: 'owner', header: 'Owner' },
+    ]
+    renderTable({ columns })
+    expect(screen.getByRole('columnheader', { name: 'Service' }).style.width).toBe('1%')
+    expect(screen.getByRole('columnheader', { name: 'p99 (ms)' }).style.width).toBe('8rem')
+    expect(screen.getByRole('columnheader', { name: 'Owner' })).not.toHaveAttribute('style')
+  })
+
   it('sorts on a header click: ascending first, then flips', async () => {
     const user = userEvent.setup()
     renderTable()
@@ -243,6 +255,17 @@ describe('DataTable', () => {
       expect(cell).toHaveClass('col-span-full')
       expect(cell).not.toHaveClass('whitespace-nowrap')
       expect(within(cell).getByText(/has to wrap/)).toBeInTheDocument()
+    })
+
+    it('leaves a column\'s width out of its cards', () => {
+      stubWidth(400)
+      const columns: ColumnDef<Svc, any>[] = [
+        { accessorKey: 'name', header: 'Service', meta: { primary: true, width: '1%' } },
+        { accessorKey: 'owner', header: 'Owner', meta: { wide: true, width: '8rem' } },
+      ]
+      const { container } = renderTable({ columns })
+      expect(screen.getByRole('list', { name: 'Services' })).toBeInTheDocument()
+      expect(container.querySelector('[style*="width"]')).toBeNull()
     })
 
     it('cards open on click and on Enter, and j/k move between them', async () => {

@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { NotificationChannel } from '../../api/client';
 import {
-  channelName, createConfig, editPatch, formFromChannel, formProblem, lastTest, looksLikeMask, mustRetype, newRow,
-  STILL_TRYING_LIMIT_MS, sendsTo, settledTests, slotOf, withDestination, withHeaderName,
+  canEdit, channelName, createConfig, editPatch, emptyForm, formFromChannel, formProblem, isKind, lastTest, looksLikeMask,
+  mustRetype, newRow, regionChanged, STILL_TRYING_LIMIT_MS, sendsTo, settledTests, slotOf, withDestination, withHeaderName,
+  withRegion,
 } from '../settings/channelForm';
 
 // The channel form against the server's secret rules.
@@ -20,6 +21,12 @@ const SLACK: NotificationChannel = {
   id: 's1', channel_type: 'slack', enabled: true, config: {},
   config_display: { name: '#reliability', webhook_url: 'hooks.slack.com/…x7Qa' },
 };
+const PAGERDUTY: NotificationChannel = {
+  id: 'p1', channel_type: 'pagerduty', enabled: true, config: {},
+  config_display: { name: 'Checkout on-call', routing_key: '…abcd', region: 'eu' },
+};
+// A made-up key of PagerDuty's length (32 letters and digits), never a real one
+const NEW_KEY = 'fake'.repeat(7) + 'wxyz';
 
 describe('channel form', () => {
   it('tells a mask from a real value', () => {
@@ -97,6 +104,77 @@ describe('channel form', () => {
     expect(slotOf(null, 'webhook', form)).toBeNull();
   });
 
+  describe('PagerDuty', () => {
+    it('is a kind the form adds and edits', () => {
+      expect(isKind('pagerduty')).toBe(true);
+      expect(canEdit(PAGERDUTY)).toBe(true);
+      expect(channelName(PAGERDUTY)).toBe('Checkout on-call');
+      expect(channelName({ channel_type: 'pagerduty', config: {}, config_display: { routing_key: '…abcd' } })).toBe('PagerDuty');
+    });
+
+    it('says where it sends by the host its region sends to, never the key', () => {
+      expect(sendsTo(PAGERDUTY)).toBe('events.eu.pagerduty.com');
+      for (const region of [undefined, null, '', 'us']) {
+        expect(sendsTo({ channel_type: 'pagerduty', config: {}, config_display: { routing_key: '…abcd', region } })).toBe('events.pagerduty.com');
+      }
+      // An older row's region that can't be used sends nowhere
+      expect(sendsTo({ channel_type: 'pagerduty', config: {}, config_display: { routing_key: '…abcd', region: 'ap' } })).toBe('');
+      // So does an older row with no key saved: its Test and its alerts go nowhere
+      expect(sendsTo({ channel_type: 'pagerduty', config: {}, config_display: { region: 'eu' } })).toBe('');
+      expect(sendsTo({ channel_type: 'pagerduty', config: {}, config_display: { key: 'abc' } })).toBe('');
+    });
+
+    it('creates with routing_key and the region, US unless EU is chosen', () => {
+      const form = { ...emptyForm(), name: ' Checkout on-call ', destination: ` ${NEW_KEY} ` };
+      expect(createConfig('pagerduty', form)).toEqual({ routing_key: NEW_KEY, name: 'Checkout on-call', region: 'us' });
+      expect(createConfig('pagerduty', { ...form, region: 'eu' })).toEqual({ routing_key: NEW_KEY, name: 'Checkout on-call', region: 'eu' });
+      // Other kinds never send a region
+      expect(createConfig('slack', { ...form, destination: 'https://hooks.slack.com/services/T/B/x', region: 'eu' })).not.toHaveProperty('region');
+    });
+
+    it('edits as a merge patch: the mask sent back unchanged keeps the key', () => {
+      const initial = formFromChannel(PAGERDUTY, 'pagerduty');
+      expect(initial.region).toBe('eu');
+      expect(editPatch('pagerduty', initial, initial)).toEqual({ name: 'Checkout on-call', routing_key: '…abcd', region: 'eu' });
+      // A row saved with no region is the US, and says so
+      const noRegion = formFromChannel({ ...PAGERDUTY, config_display: { routing_key: '…abcd' } }, 'pagerduty');
+      expect(noRegion.region).toBe('us');
+      expect(editPatch('pagerduty', noRegion, noRegion)).toEqual({ routing_key: '…abcd', region: 'us' });
+      expect(formProblem('pagerduty', initial, initial)).toBeNull();
+    });
+
+    it('clears a kept key when the region changes, and puts it back if the region changes back', () => {
+      const initial = formFromChannel(PAGERDUTY, 'pagerduty');
+      const moved = withRegion(initial, 'us', initial);
+      expect(regionChanged(moved, initial)).toBe(true);
+      expect(moved.destination).toBe('');
+      expect(mustRetype(moved, initial).destination).toBe(true);
+      expect(formProblem('pagerduty', moved, initial)).toBe('Enter the integration key.');
+
+      const back = withRegion(moved, 'eu', initial);
+      expect(back.destination).toBe('…abcd');
+      expect(mustRetype(back, initial).destination).toBe(false);
+      expect(formProblem('pagerduty', back, initial)).toBeNull();
+
+      // A key typed after the move goes to the new region, and moving back keeps it
+      const typed = withDestination(moved, NEW_KEY, initial);
+      expect(mustRetype(typed, initial).destination).toBe(false);
+      expect(editPatch('pagerduty', typed, initial)).toEqual({ name: 'Checkout on-call', routing_key: NEW_KEY, region: 'us' });
+      expect(withRegion(typed, 'eu', initial).destination).toBe(NEW_KEY);
+      // A new key typed first isn't cleared by a region change
+      expect(withRegion(withDestination(initial, NEW_KEY, initial), 'us', initial).destination).toBe(NEW_KEY);
+      // Adding a channel has nothing kept to clear
+      expect(withRegion({ ...emptyForm(), destination: NEW_KEY }, 'eu', null)).toEqual({ ...emptyForm(), destination: NEW_KEY, region: 'eu' });
+    });
+
+    it('puts a 422 on the key or the region', () => {
+      const form = formFromChannel(PAGERDUTY, 'pagerduty');
+      expect(slotOf('routing_key', 'pagerduty', form)).toEqual({ kind: 'destination' });
+      expect(slotOf('region', 'pagerduty', form)).toEqual({ kind: 'region' });
+      expect(slotOf('region', 'webhook', form)).toBeNull();
+    });
+  });
+
   describe('last test', () => {
     afterEach(() => vi.useRealTimers());
 
@@ -105,10 +183,10 @@ describe('channel form', () => {
       vi.setSystemTime(new Date('2026-10-29T14:30:00Z'));
       const twoHoursAgo = '2026-10-29T12:30:00Z';
       expect(lastTest({ last_test_status: 'delivered', last_test_at: twoHoursAgo }, undefined))
-        .toEqual({ text: expect.stringMatching(/^Delivered · 2 h ago · \d\d:\d\d$/), failed: false });
+        .toEqual({ text: expect.stringMatching(/^Delivered · 2 h ago · \d\d:\d\d$/), failed: false, said: 'Delivered', when: expect.stringMatching(/^2 h ago · \d\d:\d\d$/) });
       expect(lastTest({ last_test_status: 'failed', last_test_at: twoHoursAgo }, undefined).failed).toBe(true);
       expect(lastTest({ last_test_status: 'failed', last_test_at: twoHoursAgo }, { delivered: true, message: 'Delivered to #ops', at: '2026-10-29T14:29:30Z' }))
-        .toEqual({ text: expect.stringMatching(/^Delivered to #ops · just now · /), failed: false });
+        .toEqual({ text: expect.stringMatching(/^Delivered to #ops · just now · /), failed: false, said: 'Delivered to #ops', when: expect.stringMatching(/^just now · /) });
       expect(lastTest({ last_test_status: null, last_test_at: null }, undefined)).toEqual({ text: 'Not tested yet', failed: false });
       expect(lastTest({}, undefined).text).toBe('Not tested yet');
     });
