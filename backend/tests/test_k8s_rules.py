@@ -14,11 +14,13 @@ import pytest
 
 from agenttel_server.models.telemetry_store import K8sEvent
 from agenttel_server.platform.telemetry_store.k8s import (
+    K8S_OBJECT_KEYS,
     K8S_WORKLOAD_KEYS,
     K8sObject,
     assemble_workloads,
     attributes_text,
     k8s_event,
+    k8s_metric_object,
     k8s_object,
     k8s_workload,
     span_workload,
@@ -152,6 +154,49 @@ def test_workloads_keep_each_places_newest_time_in_byte_order():
     assert [(w.service_name, w.workload_name, w.last_seen) for w in found] == [
         ("Zed", "checkout", t0), ("api", "", t0), ("checkout", "checkout", t0 + timedelta(minutes=5)),
     ]
+
+
+# Every object kind named at once, as no real resource is: each k8s.<kind>.* metric finds its own.
+EVERY_KIND = {**POD, **{key: f"{kind}-1" for key, kind in K8S_OBJECT_KEYS if key not in POD}}
+
+
+@pytest.mark.parametrize(("key", "kind"), K8S_OBJECT_KEYS)
+def test_a_k8s_metric_describes_the_object_its_name_says(key, kind):
+    found = k8s_metric_object(EVERY_KIND, f"k8s.{kind}.something")
+    assert (found.kind, found.name) == (kind, EVERY_KIND[key])
+    assert found.pod == (POD["k8s.pod.name"] if kind in ("container", "volume", "pod") else "")
+    assert (found.cluster, found.namespace, found.node) == ("prod-eu", "shop", "node-1")
+    assert (found.workload_kind, found.workload_name) == ("deployment", "deployment-1")
+
+
+def test_a_pod_metric_on_its_containers_resource_is_the_pods():
+    """The k8s_cluster receiver sends a pod's phase on its container's resource."""
+    container = {**POD, "k8s.container.name": "app", "k8s.deployment.name": "checkout"}
+    assert k8s_metric_object(container, "k8s.pod.phase") == K8sObject(
+        "prod-eu", "shop", "pod", "checkout-7d9f-abcde", "checkout-7d9f-abcde", "node-1", "deployment", "checkout",
+    )
+    assert k8s_metric_object(container, "k8s.container.ready") == k8s_object(container)
+    assert k8s_metric_object(container, "k8s.node.cpu.time").kind == "node"
+
+
+@pytest.mark.parametrize("metric", [
+    pytest.param("k8s.job.active_pods", id="a-kind-the-resource-doesnt-name"),
+    pytest.param("k8s.replication_controller.available", id="not-a-kind"),
+    pytest.param("container.cpu.time", id="container-name"),
+    pytest.param("queue.depth", id="an-apps-own"),
+    pytest.param("k8s.pod", id="no-dot-after-the-kind"),
+])
+def test_any_other_metric_describes_the_most_specific_object(metric):
+    container = {**POD, "k8s.container.name": "app"}
+    assert k8s_metric_object(container, metric) == k8s_object(container)
+
+
+def test_a_resource_quota_metric_falls_back_to_the_quota():
+    """k8s.resource_quota.* is the receiver's word; the resource's key is k8s.resourcequota.name."""
+    quota = {"k8s.cluster.name": "prod-eu", "k8s.namespace.name": "shop", "k8s.resourcequota.name": "compute"}
+    found = k8s_metric_object(quota, "k8s.resource_quota.hard_limit")
+    assert (found.kind, found.name) == ("resourcequota", "compute")
+    assert k8s_metric_object({"k8s.cluster.name": "prod-eu"}, "k8s.pod.phase") is None
 
 
 def test_attributes_text_is_the_same_for_the_same_attributes():

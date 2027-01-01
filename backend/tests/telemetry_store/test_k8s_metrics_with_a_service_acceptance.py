@@ -151,6 +151,31 @@ async def test_container_metrics_with_a_service_name_are_k8s_points(
         assert await _services(each_store, isolated_test_tenant, now, start, end, name) == [], name
 
 
+async def test_a_pod_metric_names_its_pod_when_its_resource_also_names_a_container(
+    each_store, now, isolated_test_tenant, cumulative_state, client,  # noqa: F811
+):
+    """The k8s_cluster receiver sends a pod's phase on the resource of its container: with a ``service.name``
+    and without one, it is the pod's series, and the container's readiness on that resource is the
+    container's."""
+    start, end = _window(now, 4)
+    at = start + timedelta(minutes=1)
+    for service, pod in ((True, "checkout-a"), (False, "checkout-b")):
+        await _send(client, export(
+            container_resource(service=service, pod=pod),
+            gauge("k8s.pod.phase", 2.0, at=at), gauge("k8s.container.ready", 1.0, at=at),
+        ))
+
+    found = await each_store.k8s_metric_values(isolated_test_tenant, K8sMetricQuery(start=start, end=end), now=now)
+    assert sorted((s.metric_name, s.object_kind, s.object_name, s.pod, s.last_value) for s in found.values) == [
+        ("k8s.container.ready", "container", "app", "checkout-a", 1.0),
+        ("k8s.container.ready", "container", "app", "checkout-b", 1.0),
+        ("k8s.pod.phase", "pod", "checkout-a", "checkout-a", 2.0),
+        ("k8s.pod.phase", "pod", "checkout-b", "checkout-b", 2.0),
+    ]
+    for series in found.values:
+        assert (series.workload_kind, series.workload_name, series.node) == ("deployment", "checkout", "node-1")
+
+
 # --- guards ----------------------------------------------------------------------------------------------------
 
 

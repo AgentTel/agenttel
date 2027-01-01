@@ -79,6 +79,7 @@ K8S_WORKLOAD_KEYS: tuple[tuple[str, str], ...] = (
 POD_KINDS = frozenset({"container", "volume", "pod"})
 
 _OTHER_NAME_KEY = re.compile(r"^k8s\.([a-z0-9_]+)\.name$")
+_METRIC_KIND = re.compile(r"^k8s\.([a-z0-9_]+)\.")  # k8s.pod.phase: "pod"
 _KNOWN_KEYS = frozenset({key for key, _ in K8S_OBJECT_KEYS} | {CLUSTER_KEY})
 
 
@@ -172,6 +173,23 @@ def k8s_object(resource: Mapping[str, str]) -> K8sObject | None:
         workload_kind=workload_kind,
         workload_name=workload_name,
     )
+
+
+def k8s_metric_object(resource: Mapping[str, str], metric_name: str) -> K8sObject | None:
+    """The k8s object a metric's points describe: a metric named ``k8s.<kind>.…``, where <kind> is one of
+    K8S_OBJECT_KEYS' kinds and the resource names that kind's object, describes that object (a ``k8s.pod.*``
+    metric its pod, though the k8s_cluster receiver sends a pod's phase on its container's resource; a
+    ``k8s.node.*`` metric its node). Any other describes the resource's most specific object (k8s_object).
+    The cluster, namespace, node and workload are the resource's either way; None when it names no object."""
+    target = k8s_object(resource)
+    match = _METRIC_KIND.match(metric_name)
+    if target is None or match is None or match.group(1) == target.kind:
+        return target
+    kind = match.group(1)
+    for key, known in K8S_OBJECT_KEYS:
+        if known == kind and (name := _value(resource, key)):
+            return target._replace(kind=kind, name=name, pod=_value(resource, POD_KEY) if kind in POD_KINDS else "")
+    return target
 
 
 def attributes_text(attributes: Mapping[str, object]) -> str:

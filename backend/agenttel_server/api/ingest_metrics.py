@@ -63,7 +63,7 @@ from agenttel_server.platform.telemetry.cumulative import (
 from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.attributes import read_back_all
-from agenttel_server.platform.telemetry_store.k8s import K8sObject, k8s_object
+from agenttel_server.platform.telemetry_store.k8s import K8sObject, k8s_metric_object, k8s_object
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +246,7 @@ async def otlp_metrics(
             dropped += _count_data_points(rm)
             continue
         if target is not None:
-            not_kept, no_temporality = _k8s_rows(rm, service_name, target, resource, deltas, k8s_rows)
+            not_kept, no_temporality = _k8s_rows(rm, service_name, resource, deltas, k8s_rows)
             dropped += not_kept
             refused += no_temporality
             if not service_name:
@@ -498,19 +498,22 @@ _K8sRow = tuple[K8sObject, dict[str, str], str, dict, float, datetime | None]
 
 
 def _k8s_rows(
-    rm: OtlpResourceMetrics, service_name: str, target: K8sObject, resource: dict[str, str],
-    deltas: dict[int, Delta], rows: list[_K8sRow],
+    rm: OtlpResourceMetrics, service_name: str, resource: dict[str, str], deltas: dict[int, Delta],
+    rows: list[_K8sRow],
 ) -> tuple[int, int]:
     """Add the gauge and sum points of a resource's k8s metrics (``_on_k8s_path``) to ``rows``, the metric name
-    and attributes as sent. A cumulative monotonic sum's point is its increase since the stream's previous point
-    (``deltas``), and nothing when it has none (a stream's reference, or a late or repeated point), as a
-    service's is; any other sum or gauge point is its value as sent. Returns how many were dropped: histogram
+    and attributes as sent, each of the object its metric describes (``k8s_metric_object``: a ``k8s.pod.*``
+    metric its pod, though the resource names a container too). A cumulative monotonic sum's point is its
+    increase since the stream's previous point (``deltas``), and nothing when it has none (a stream's
+    reference, or a late or repeated point), as a service's is; any other sum or gauge point is its value as
+    sent. Returns how many were dropped: histogram
     points (the k8s receivers send none) and values that aren't finite (NaN or an infinity); and how many were
     refused: monotonic sum points with no aggregation temporality."""
     dropped = refused = 0
     for sm in rm.scope_metrics:
         for metric in sm.metrics:
-            if not _on_k8s_path(metric.name, service_name):
+            target = k8s_metric_object(resource, metric.name) if _on_k8s_path(metric.name, service_name) else None
+            if target is None:
                 continue
             if metric.histogram:
                 dropped += len(metric.histogram.data_points)
