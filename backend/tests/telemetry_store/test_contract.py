@@ -32,7 +32,7 @@ from agenttel_server.models.service import (
     is_deciding_span,
     is_entry_span,
 )
-from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
+from agenttel_server.models.slo import CorrectionWindow, SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import (
     LogQuery,
     LogRecord,
@@ -469,6 +469,16 @@ def _off_the_hour() -> datetime:
     return now
 
 
+def _next_at(minute: int, second: float) -> datetime:
+    """The first moment at this minute and second of an hour at least a minute from now, for a case pinned to
+    a second of a minute. Worked out when the case runs: a moment gone by the time it got there would be in the
+    past. Never before now: ClickHouse's retention run drops a table's day once all of it is past the
+    retention by its own clock, so a now in the past would see data at its 7-day edge go."""
+    soon = datetime.now(timezone.utc) + MINUTE
+    at = floor_to(soon, HOUR) + timedelta(minutes=minute, seconds=second)
+    return at if at >= soon else at + HOUR
+
+
 @pytest.fixture
 def late_store_clock(store_clock) -> datetime:
     """The test's now, off the hour, with every store's clock running from LATE after it. A store reading its
@@ -599,14 +609,12 @@ async def test_a_7_day_budget_counts_what_its_window_holds(measured_on, late_sto
     assert budget.budget_remaining == history.points[-1].budget_remaining == round(1 - 50 / 100.02, 4)
 
 
-@pytest.mark.parametrize("kept_days", [None, 7], ids=["kept", "kept-7-days"])
-async def test_a_7_day_forecast_walks_the_window_its_budget_counts(measured_on, late_store_clock, kept_days):
-    """The hours a firing 7-day budget is walked forward by add up to the budget, the first holding just
-    the part of an hour the window starts in. Read from the start of that hour, 5,000 failures before the
-    window left the walk's first hour, though they were never in it: 49% left ran out in 145 hours, not 4,
-    and what-if, which summed those hours, said it was spent. On a store keeping 7 days, the hours began
-    at the next whole hour: the 50 failures in the window's first part-hour never left it."""
-    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+async def _a_firing_7_day_budget(
+    store, now: datetime, kept_days: int | None = None,
+) -> tuple[SloDefinition, SloBudget, list[Counts]]:
+    """A 7-day SLO burning at 30 on its 1-hour row, with 5,000 failures just before its window and 50 in
+    its first part-hour: the SLO, its budget and its hours, as of ``now``."""
+    service = f"svc-{uuid.uuid4().hex[:8]}"
     edge = now - timedelta(days=7)
     await storage.save_service(Service(name=service, first_seen=now - timedelta(days=60), last_seen=now))
     spans = [_span(service, "op", now - timedelta(hours=h, minutes=10), weight=1_000.0) for h in range(1, 167)]
@@ -615,9 +623,9 @@ async def test_a_7_day_forecast_walks_the_window_its_budget_counts(measured_on, 
         spans += [_span(service, "op", at, weight=97.0), _span(service, "op", at, error=True, weight=3.0)]
     spans.append(_span(service, "op", floor_to(edge, HOUR), error=True, weight=5_000.0))  # before the window
     spans.append(_span(service, "op", edge + 2 * MINUTE, error=True, weight=50.0))  # in its first part-hour
-    await measured_on.write_spans(get_tenant_id(), spans)
+    await store.write_spans(get_tenant_id(), spans)
     if kept_days:
-        await measured_on.apply_retention(RetentionSettings(
+        await store.apply_retention(RetentionSettings(
             raw_days=kept_days, log_days=30, minute_rollup_days=kept_days, hourly_rollup_days=kept_days,
         ))
     slo = SloDefinition(
@@ -625,9 +633,26 @@ async def test_a_7_day_forecast_walks_the_window_its_budget_counts(measured_on, 
         slo_type=SloType.AVAILABILITY, target=0.999, window_days=7, created_at=now - timedelta(days=30),
     )
     await storage.save_slo(slo)
-
     budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
     hours = (await hourly_counts(get_tenant_id(), [slo], now))[slo.id]
+    return slo, budget, hours
+
+
+def _last_hours_volume(now: datetime) -> float:
+    """The last hour's 1,200 requests as requests an hour, over the time the 1-hour row's window holds."""
+    return 1_200.0 / ((now - floor_to(now - HOUR, MINUTE)) / HOUR)
+
+
+@pytest.mark.parametrize("kept_days", [None, 7], ids=["kept", "kept-7-days"])
+async def test_a_7_day_forecast_walks_the_window_its_budget_counts(measured_on, late_store_clock, kept_days):
+    """The hours a firing 7-day budget is walked forward by add up to the budget, the first holding just
+    the part of an hour the window starts in. Read from the start of that hour, 5,000 failures before the
+    window left the walk's first hour, though they were never in it: 49% left ran out in 145 hours, not 4,
+    and what-if, which summed those hours, said it was spent. On a store keeping 7 days, the hours began
+    at the next whole hour: the 50 failures in the window's first part-hour never left it."""
+    now = late_store_clock
+    edge = now - timedelta(days=7)
+    slo, budget, hours = await _a_firing_7_day_budget(measured_on, now, kept_days)
     what_if = (await supposing(get_tenant_id(), slo, now))(30.0)
     window_start = await measured_on.sli_window_start(edge, now, now=now)
 
@@ -637,9 +662,26 @@ async def test_a_7_day_forecast_walks_the_window_its_budget_counts(measured_on, 
     assert hours[0].held == pytest.approx((ceil_to(edge, HOUR) - window_start) / HOUR)
     walk = WindowWalk(Counts(budget.total, budget.bad), hours, slo.objective)
     assert budget.firing_alert is not None
-    assert budget.exhaustion_hours == pytest.approx(walk.hours_left(30.0, 1_200.0), abs=0.1)
+    # The 1-hour row's window starts at the whole minute, as every window read in minutes does: its hour holds the seconds before it too.
+    assert budget.exhaustion_hours == pytest.approx(walk.hours_left(30.0, _last_hours_volume(now)), abs=0.1)
     assert budget.exhaustion_hours < 5
     assert what_if == walk.hours_left(30.0, recent_volume(hours)) > 0
+
+
+@pytest.mark.parametrize("moment", [(7, 0.5), (7, 59.5)], ids=["early-in-a-minute", "late-in-a-minute"])
+async def test_a_forecast_reads_a_rows_volume_over_the_minutes_its_window_holds(measured_on, store_clock, moment):
+    """Late in a minute, a flat hour's 1,200 reads the forecast 0.1 h short. The 1-hour row's window starts
+    at the whole minute before its hour, so the row's volume is its requests over the time that window
+    holds, up to a minute more than an hour."""
+    now = _next_at(*moment)
+    store_clock.run_from(now + LATE)
+    slo, budget, hours = await _a_firing_7_day_budget(measured_on, now)
+    walk = WindowWalk(Counts(budget.total, budget.bad), hours, slo.objective)
+
+    assert await measured_on.sli_window_start(now - HOUR, now, now=now) == floor_to(now - HOUR, MINUTE)
+    assert budget.firing_alert is not None
+    # Exact only at a pinned moment: the figure is rounded as the forecast rounds it, far from a 0.05 edge here.
+    assert budget.exhaustion_hours == max(round(walk.hours_left(30.0, _last_hours_volume(now)), 1), 0.1)
 
 
 async def test_a_7_day_report_counts_the_range_and_its_window_from_the_same_now(measured_on, late_store_clock):
