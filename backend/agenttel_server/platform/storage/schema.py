@@ -333,7 +333,7 @@ Index(
 )
 
 # ------------------------------------------------------------------
-# k8s_events (the telemetry store's; Alembic 031)
+# k8s_events (the telemetry store's; Alembic 031, detail_codes 032)
 # ------------------------------------------------------------------
 k8s_events = Table(
     "k8s_events",
@@ -350,6 +350,9 @@ k8s_events = Table(
     Column("count", Integer, nullable=False, server_default="1"),
     Column("recorded_at", Text, nullable=False),  # the observation's time
     Column("first_seen_at", Text, nullable=False),  # when the event first happened, as k8s reports it
+    # The codes of the fixed phrases Kubernetes wrote in its message (the telemetry store's k8s.py), sorted and
+    # joined by ","; '' for none. No text of the message.
+    Column("detail_codes", Text, nullable=False, server_default=""),
 )
 
 Index("idx_k8s_events_time", k8s_events.c.tenant_id, k8s_events.c.recorded_at)

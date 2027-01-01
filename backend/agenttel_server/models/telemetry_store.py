@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Literal, NamedTuple
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # An attribute value as it comes back from a store: strings and
 # bools as sent, numbers as int when integral else float, arrays and kvlists
@@ -151,10 +151,71 @@ class K8sMetricValues(BaseModel):
 MAX_K8S_EVENT_COUNT = 2**31 - 1
 
 
+class K8sEventDetailCode(str, Enum):
+    """One of the fixed phrases Kubernetes writes in an Event's message, under the reason it writes it with
+    (telemetry_store/k8s.py, K8S_EVENT_DETAIL_PHRASES). A code says what Kubernetes wrote, not a judgement of it:
+    ``insufficient_cpu`` says the scheduler's message held "Insufficient cpu"."""
+
+    scaled_up_from_zero = "scaled_up_from_zero"
+    insufficient_cpu = "insufficient_cpu"
+    insufficient_memory = "insufficient_memory"
+    insufficient_ephemeral_storage = "insufficient_ephemeral_storage"
+    too_many_pods = "too_many_pods"
+    nodes_unschedulable = "nodes_unschedulable"
+    node_affinity_not_matched = "node_affinity_not_matched"
+    scheduler_node_affinity_not_matched = "scheduler_node_affinity_not_matched"
+    pod_affinity_terms_conflict = "pod_affinity_terms_conflict"
+    pod_affinity_not_matched = "pod_affinity_not_matched"
+    pod_anti_affinity_not_matched = "pod_anti_affinity_not_matched"
+    no_free_ports = "no_free_ports"
+    volume_node_affinity_not_matched = "volume_node_affinity_not_matched"
+    no_persistent_volumes_to_bind = "no_persistent_volumes_to_bind"
+    read_write_once_pod_claim_in_use = "read_write_once_pod_claim_in_use"
+    unbound_persistent_volume_claims = "unbound_persistent_volume_claims"
+    persistent_volume_claim_not_found = "persistent_volume_claim_not_found"
+    persistent_volume_claim_being_deleted = "persistent_volume_claim_being_deleted"
+    persistent_volume_claim_bound_to_non_existent_volume = "persistent_volume_claim_bound_to_non_existent_volume"
+    waiting_for_ephemeral_volume_claim = "waiting_for_ephemeral_volume_claim"
+    node_low_on_memory = "node_low_on_memory"
+    node_low_on_ephemeral_storage = "node_low_on_ephemeral_storage"
+    exceeded_quota = "exceeded_quota"
+    back_off_pulling_image = "back_off_pulling_image"
+    back_off_restarting_failed_container = "back_off_restarting_failed_container"
+    failed_to_pull_image = "failed_to_pull_image"
+    err_image_pull = "err_image_pull"
+    image_pull_back_off = "image_pull_back_off"
+    err_image_never_pull = "err_image_never_pull"
+    create_container_config_error = "create_container_config_error"
+    key_not_found = "key_not_found"
+    configmap_not_found = "configmap_not_found"
+    secret_not_found = "secret_not_found"
+    readiness_probe_failed = "readiness_probe_failed"
+    readiness_probe_errored = "readiness_probe_errored"
+    liveness_probe_failed = "liveness_probe_failed"
+    liveness_probe_errored = "liveness_probe_errored"
+    startup_probe_failed = "startup_probe_failed"
+    startup_probe_errored = "startup_probe_errored"
+    connection_refused = "connection_refused"
+    stopping_container = "stopping_container"
+
+
+_K8S_EVENT_DETAIL_CODES = {code.value: code for code in K8sEventDetailCode}
+
+
+def k8s_event_detail_codes(values: object) -> list[K8sEventDetailCode]:
+    """The codes among ``values`` (codes or their text), sorted by value, each once; anything else is dropped."""
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return []
+    found = {_K8S_EVENT_DETAIL_CODES.get(v) for v in values if isinstance(v, str)}
+    return sorted((code for code in found if code is not None), key=lambda code: code.value)
+
+
 class K8sEvent(BaseModel):
     """One observation of a k8s Event (as written), or an event's newest observation in a range (as read).
     An event is (cluster, uid); k8s updates an Event in place, so one event is seen again as its count grows.
-    Its message text is not kept: it can hold anything a probe or a controller prints.
+    Its message text is not kept: it can hold anything a probe or a controller prints. ``detail_codes`` are the
+    codes of the fixed phrases Kubernetes wrote in it (telemetry_store/k8s.py's list), read at ingest: not the
+    text, and not a judgement of it. An event stored before they were read has none.
 
     ``first_seen`` is when the event first happened, as Kubernetes reports it (telemetry_store/k8s.py): k8s
     keeps an Event about an hour, so its observations alone can't say whether it began before or after
@@ -171,6 +232,13 @@ class K8sEvent(BaseModel):
     count: int = Field(1, ge=1, le=MAX_K8S_EVENT_COUNT)  # how many times k8s saw it, as of this observation
     seen_at: datetime  # the log record's time
     first_seen: datetime  # when it first happened; seen_at when not given, and never after it
+    # The fixed phrases Kubernetes wrote in its message, as codes: sorted by value, each once, [] for none.
+    detail_codes: list[K8sEventDetailCode] = Field(default_factory=list)
+
+    @field_validator("detail_codes", mode="before")
+    @classmethod
+    def _only_listed_codes(cls, value: Any) -> list[K8sEventDetailCode]:
+        return k8s_event_detail_codes(value)
 
     @model_validator(mode="before")
     @classmethod

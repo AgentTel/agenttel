@@ -31,7 +31,7 @@ K8S_METRIC_POINT_COLUMNS = (
 )
 K8S_EVENT_COLUMNS = (
     "tenant_id", "timestamp", "cluster", "namespace", "uid", "object_kind", "object_name", "reason", "type",
-    "count", "first_seen",
+    "count", "first_seen", "detail_codes",
 )
 
 _SPAN_SELECT = ", ".join(SPAN_COLUMNS[1:])
@@ -370,13 +370,14 @@ K8S_METRIC_VALUES = """
     LIMIT {limit:UInt32}"""
 
 # Each k8s event (cluster, uid) observed in a range, as its newest observation there (of two at one time, the
-# higher count, then the higher of the other columns in the order TelemetryStore.k8s_events gives), with the
-# earliest first time among those observations, the filters applied to each observation. Newest first, then uid
-# and cluster descending.
+# higher count, then the higher of the other columns in the order TelemetryStore.k8s_events gives, the detail codes
+# joined by "," last) with its detail codes, and the earliest first time among those observations, the filters
+# applied to each observation. Newest first, then uid and cluster descending.
 K8S_EVENTS = """
     SELECT cluster, uid,
-           argMax(tuple(namespace, object_kind, object_name, reason, type, count),
-                  (timestamp, count, type, reason, namespace, object_kind, object_name)),
+           argMax(tuple(namespace, object_kind, object_name, reason, type, count, detail_codes),
+                  (timestamp, count, type, reason, namespace, object_kind, object_name,
+                   arrayStringConcat(detail_codes, ','))),
            max(timestamp) AS seen, min(first_seen)
     FROM k8s_events
     WHERE tenant_id = {tenant_id:String}
@@ -451,8 +452,9 @@ K8S_REPLICASET_EVENT_NAMES = """
 # that takes it by the start of its name, and the store keeps it once.
 K8S_WORKLOAD_EVENTS = """
     SELECT cluster, uid,
-           argMax(tuple(namespace, object_kind, object_name, reason, type, count),
-                  (timestamp, count, type, reason, namespace, object_kind, object_name)),
+           argMax(tuple(namespace, object_kind, object_name, reason, type, count, detail_codes),
+                  (timestamp, count, type, reason, namespace, object_kind, object_name,
+                   arrayStringConcat(detail_codes, ','))),
            max(timestamp) AS seen, min(first_seen)
     FROM k8s_events
     WHERE tenant_id = {tenant_id:String}

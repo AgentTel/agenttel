@@ -99,6 +99,7 @@ from agenttel_server.platform.telemetry_store.k8s import (
     attributes_text,
     choose_series,
     deployment_prefix,
+    detail_codes_text,
     names_deployments,
     owner_fact,
     pods_seen,
@@ -215,7 +216,7 @@ class MemoryTelemetryStore(TelemetryStore):
         self._check()
         if self._seen(tenant_id, "k8s_events", dedup_token):
             return
-        self._k8s_events.setdefault(tenant_id, []).extend(e.model_copy() for e in events)
+        self._k8s_events.setdefault(tenant_id, []).extend(e.model_copy(deep=True) for e in events)
 
     # -- reads ---------------------------------------------------------------------
 
@@ -953,14 +954,17 @@ def _newest_events(observations: Iterable[K8sEvent]) -> list[K8sEvent]:
             newest[key] = event
         first[key] = min(first.get(key, to_utc(event.first_seen)), to_utc(event.first_seen))
     found = sorted(newest.values(), key=lambda e: (to_utc(e.seen_at), e.uid, e.cluster), reverse=True)
-    return [e.model_copy(update={"seen_at": to_utc(e.seen_at), "first_seen": first[(e.cluster, e.uid)]}) for e in found]
+    return [
+        e.model_copy(update={"seen_at": to_utc(e.seen_at), "first_seen": first[(e.cluster, e.uid)]}, deep=True)
+        for e in found
+    ]
 
 
 def _event_rank(event: K8sEvent) -> tuple:
     """Which of an event's observations k8s_events returns: the newest, the higher count, then the higher type,
-    reason, namespace, object kind and object name (str order is code point order, UTF-8's byte
-    order), as the other stores order them."""
+    reason, namespace, object kind, object name and detail codes joined by "," (str order is code point order,
+    UTF-8's byte order), as the other stores order them."""
     return (
         to_utc(event.seen_at), event.count, event.type, event.reason, event.namespace,
-        event.object_kind, event.object_name,
+        event.object_kind, event.object_name, detail_codes_text(event.detail_codes),
     )

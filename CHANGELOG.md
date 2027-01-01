@@ -143,6 +143,14 @@ All notable changes to AgentTel are listed here. The format follows
   lowest, highest and last value, from the first bucket the store still holds whole. `TelemetryStore.service_clusters`
   gives the cluster of a service's spans that name none, by the pod's or the cluster's uid on the cluster's own
   metrics. Nothing in the UI reads them, and no table changes.
+- **Kubernetes events keep which of Kubernetes' own fixed phrases their message held.** An Event's message text is
+  still not stored. Before it is dropped, ingest looks in it for a closed list of phrases that Kubernetes' scheduler,
+  kubelet, controllers and quota admission write, each under the reason they are written with (such as `Insufficient
+  cpu` in a `FailedScheduling` event, `exceeded quota` in `FailedCreate` and `Back-off restarting failed container` in
+  `BackOff`), and keeps a code for each one found (`detail_codes`, such as `insufficient_cpu`). Nothing else from the
+  text is kept, and an event whose text holds none of them has none. `TelemetryStore.k8s_events` and
+  `k8s_workload_events` return the codes of each event's newest observation (Alembic revision 032, ClickHouse
+  migration 0009). Events stored before have none.
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
