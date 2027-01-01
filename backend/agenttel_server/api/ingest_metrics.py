@@ -5,11 +5,16 @@ points from gauge, sum, and histogram metrics, and writes them through the
 telemetry store. The worker's derive pass puts each metric's latest value in
 the ``metrics`` snapshot; ingest writes no control-plane state.
 
-An operation's figures from a histogram (requests a minute, p50, p99, mean, error
-rate) come only from a DELTA point, of its own interval (``holds_own_interval``). A
-CUMULATIVE point's count, the app's running total, is no rate, and was once stored
-as one: the Operations page read it, and the figure grew for as long as the app ran.
-Its percentiles and failed share are the app's whole life's, so they're left out too.
+Every sum and histogram point stored says what happened in its own interval, whatever
+temporality the app sent. A DELTA point already does. A CUMULATIVE one (the OpenTelemetry
+SDKs' default) holds everything since its stream's start, so a monotonic sum or a histogram
+sent so is turned into the difference from the stream's previous point
+(``platform/telemetry/cumulative.py``): a counter is stored as its increase, and a histogram
+goes through the DELTA path as a point of that interval, so it gives the interval's requests
+a minute, p50, p99, mean and error rate. A cumulative point gives its interval's figures once
+its stream has a previous point; the first is only the reference. A restart starts a new
+count. Gauges and non-monotonic sums are stored as they come. A monotonic sum or a histogram
+with no aggregation temporality is refused, reported as OTLP partial success.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from agenttel_server.config import settings
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
 from agenttel_server.models.otlp import (
     ExportMetricsServiceRequest,
+    OtlpHistogramDataPoint,
     OtlpKeyValue,
     OtlpResource,
     OtlpResourceMetrics,
@@ -35,6 +41,12 @@ from agenttel_server.models.telemetry_store import MetricPoint, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.metrics import STANDARD_METRICS, normalize_metric_name
+from agenttel_server.platform.telemetry.cumulative import (
+    Delta,
+    StreamPoint,
+    cumulative_streams,
+    stream_id,
+)
 from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
 from agenttel_server.platform.telemetry_store import telemetry_store
 
@@ -48,8 +60,10 @@ _ROUTE_KEYS = ("http.route", "url.path", "http.target")
 _STATUS_KEY = "http.response.status_code"
 _METHOD_KEY = "http.request.method"
 
-# OTLP AggregationTemporality (opentelemetry/proto/metrics/v1/metrics.proto)
+# OTLP AggregationTemporality (opentelemetry/proto/metrics/v1/metrics.proto). UNSPECIFIED "MUST not be used".
+AGGREGATION_TEMPORALITY_UNSPECIFIED = 0
 AGGREGATION_TEMPORALITY_DELTA = 1
+AGGREGATION_TEMPORALITY_CUMULATIVE = 2
 # The standard name a request duration histogram's count is stored under: requests a minute.
 RATE_METRIC = "throughput_rpm"
 
@@ -108,11 +122,11 @@ def holds_own_interval(temporality: int, start_unix_nano: int, time_unix_nano: i
     """Whether a histogram point describes its own interval, [start, time), and only that.
 
     A DELTA point does: its count, buckets and sum are those of its interval's requests. A CUMULATIVE
-    point (the OpenTelemetry SDKs' default) holds everything since its start, the app's whole life,
-    so no figure of the period comes from it alone: per the OpenTelemetry data model the period's
-    are the difference between two points of the same series, which one point at ingest doesn't have.
-    Nor does a point with no interval, or with no temporality given. The operation's figures shown
-    are its spans' own (server_values: the ``computed_*`` values first)."""
+    point (the OpenTelemetry SDKs' default) holds everything since its start, so it reaches here only
+    as the DELTA point of the interval since its stream's previous point (``_observe_cumulative``):
+    the OpenTelemetry data model's difference between two points of one stream. A point with no
+    interval has none. Where spans come too, the operation's figures shown are the spans' own
+    (server_values: the ``computed_*`` values first)."""
     return temporality == AGGREGATION_TEMPORALITY_DELTA and bool(start_unix_nano) and time_unix_nano > start_unix_nano
 
 
@@ -180,7 +194,10 @@ async def otlp_metrics(
     Points older than the raw retention are reported as OTLP partial success.
     """
     dropped = 0
+    refused = 0  # monotonic sum and histogram points with no aggregation temporality
     rows: list[tuple[str, str, str, float, str]] = []
+    tenant_id = get_tenant_id()
+    deltas = await _observe_cumulative(tenant_id, request)
 
     for rm in request.resource_metrics:
         service_name = _extract_service_name(rm.resource)
@@ -190,16 +207,28 @@ async def otlp_metrics(
         for sm in rm.scope_metrics:
             for metric in sm.metrics:
                 data_points = []
+                cumulative = False
                 if metric.gauge:
                     data_points = metric.gauge.data_points
                 elif metric.sum:
                     data_points = metric.sum.data_points
+                    if metric.sum.is_monotonic:
+                        temporality = metric.sum.aggregation_temporality
+                        if temporality == AGGREGATION_TEMPORALITY_UNSPECIFIED:
+                            refused += len(data_points)
+                            data_points = []
+                        cumulative = temporality == AGGREGATION_TEMPORALITY_CUMULATIVE
 
                 # Check if unit is seconds and target metric normalizes to _ms
                 is_seconds = metric.unit == "s"
 
                 for dp in data_points:
                     value = dp.as_double if dp.as_double is not None else float(dp.as_int or 0)
+                    if cumulative:  # its increase over the interval since the stream's previous point
+                        interval = deltas[id(dp)].interval
+                        if interval is None or interval.value is None:
+                            continue
+                        value = interval.value
                     ts = (
                         datetime.fromtimestamp(
                             dp.time_unix_nano / 1e9, tz=timezone.utc,
@@ -218,13 +247,24 @@ async def otlp_metrics(
                 if metric.histogram:
                     is_seconds = metric.unit == "s"
                     temporality = metric.histogram.aggregation_temporality
+                    histogram_points = metric.histogram.data_points
+                    if temporality == AGGREGATION_TEMPORALITY_UNSPECIFIED:
+                        refused += len(histogram_points)
+                        histogram_points = []
+                    elif temporality == AGGREGATION_TEMPORALITY_CUMULATIVE:
+                        # Each as the DELTA point of its interval: the same path, so the interval's figures
+                        histogram_points = [
+                            _delta_point(hp, interval) for hp in histogram_points
+                            if (interval := deltas[id(hp)].interval) is not None
+                        ]
+                        temporality = AGGREGATION_TEMPORALITY_DELTA
                     # Accumulate per-route counts for error_rate derivation
                     # key: (op_name, ts) → {total: int, errors: int}
                     route_counts: dict[tuple[str, str], dict[str, int]] = {}
                     # Requests a minute per route, from every status code's point (request_rate)
                     route_rates: dict[tuple[str, str], float] = {}
 
-                    for hp in metric.histogram.data_points:
+                    for hp in histogram_points:
                         ts = (
                             datetime.fromtimestamp(
                                 hp.time_unix_nano / 1e9, tz=timezone.utc,
@@ -294,7 +334,6 @@ async def otlp_metrics(
 
     points, rejected = _metric_points(rows, datetime.now(timezone.utc))
     if points:
-        tenant_id = get_tenant_id()
         await telemetry_store.write_metric_points(tenant_id, points, dedup_token=_dedup_token(tenant_id, points))
     processed = len(points)
 
@@ -305,13 +344,56 @@ async def otlp_metrics(
             dropped,
         )
     logger.info("OTLP /v1/metrics: processed %d data points", processed)
+    reasons = [text for count, text in ((rejected, _TOO_OLD), (refused, _NO_TEMPORALITY)) if count]
+    rejected += refused
     body: dict = {"data": {"processed": processed, "dropped": dropped, "rejected": rejected}, "error": None}
     if rejected:
-        body["partialSuccess"] = {
-            "rejectedDataPoints": rejected,
-            "errorMessage": "data points older than the raw retention were dropped",
-        }
+        body["partialSuccess"] = {"rejectedDataPoints": rejected, "errorMessage": "; ".join(reasons)}
     return body
+
+
+_TOO_OLD = "data points older than the raw retention were dropped"
+_NO_TEMPORALITY = "sum and histogram points with no aggregation temporality were dropped"
+
+
+async def _observe_cumulative(tenant_id: str, request: ExportMetricsServiceRequest) -> dict[int, Delta]:
+    """Every cumulative monotonic sum and histogram point of the request, by ``id()``: what it stores.
+
+    All of them go to the streams' state in one call, in time order (a stream's points must be), so split
+    ingest processes share one state with one Redis round trip a request. Points of a resource with no
+    ``service.name`` are dropped before they get here, as everything of theirs is."""
+    found: list[tuple[int, str, StreamPoint]] = []
+    for rm in request.resource_metrics:
+        if not _extract_service_name(rm.resource):
+            continue
+        for sm in rm.scope_metrics:
+            for metric in sm.metrics:
+                if (
+                    not metric.gauge and metric.sum and metric.sum.is_monotonic
+                    and metric.sum.aggregation_temporality == AGGREGATION_TEMPORALITY_CUMULATIVE
+                ):
+                    for dp in metric.sum.data_points:
+                        value = dp.as_double if dp.as_double is not None else float(dp.as_int or 0)
+                        found.append((id(dp), stream_id(tenant_id, rm.resource, sm.scope, metric.name, metric.unit, "sum", dp.attributes),
+                                      StreamPoint(start=dp.start_time_unix_nano, time=dp.time_unix_nano, value=value)))
+                if metric.histogram and metric.histogram.aggregation_temporality == AGGREGATION_TEMPORALITY_CUMULATIVE:
+                    for hp in metric.histogram.data_points:
+                        found.append((id(hp), stream_id(tenant_id, rm.resource, sm.scope, metric.name, metric.unit, "histogram", hp.attributes),
+                                      StreamPoint(
+                                          start=hp.start_time_unix_nano, time=hp.time_unix_nano, count=hp.count, sum=hp.sum,
+                                          bucket_counts=tuple(hp.bucket_counts), explicit_bounds=tuple(hp.explicit_bounds),
+                                      )))
+    found.sort(key=lambda item: item[2].time)  # stable: a stream's points keep their order at one time
+    observed = await cumulative_streams.observe(tenant_id, [(sid, point) for _, sid, point in found])
+    return {key: delta for (key, _, _), delta in zip(found, observed, strict=True)}
+
+
+def _delta_point(point: OtlpHistogramDataPoint, interval: StreamPoint) -> OtlpHistogramDataPoint:
+    """A cumulative histogram point as the DELTA point of its interval: its attributes, the interval's values."""
+    return point.model_copy(update={
+        "start_time_unix_nano": interval.start, "time_unix_nano": interval.time, "count": interval.count or 0,
+        "sum": interval.sum, "bucket_counts": list(interval.bucket_counts),
+    })
 
 
 def _dedup_token(tenant_id: str, points: Sequence[MetricPoint]) -> str:
