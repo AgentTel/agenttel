@@ -1,10 +1,12 @@
-"""The stand-in receivers see what the app sends: a critical burn alert, through the real ``send_alert``."""
+"""The stand-in receivers see what the app sends through the real ``send_alert``: a critical burn alert, and a
+request for approval."""
 
 from __future__ import annotations
 
 import asyncio
 
 from agenttel_server.agents.slo.agent import SloAgent
+from agenttel_server.platform.approval import approval_workflow
 from tests.kit.receivers import Receivers, add_channel, receivers  # noqa: F401 - receivers is a fixture
 from tests.test_alerts_reach_every_channel import _budget, agent  # noqa: F401 - agent is a fixture
 
@@ -54,3 +56,15 @@ async def test_a_held_channel_doesnt_hold_the_others(agent, receivers):  # noqa:
     receivers.held[slack].set()
     await receivers.settled()
     assert receivers.copies() == {email: 1, slack: 1, webhook: 1}
+
+
+async def test_a_request_for_approval_reaches_every_channel_once(isolated_test_tenant, receivers):  # noqa: F811
+    channels = [await add_channel(channel_type) for channel_type in ("slack", "webhook", "email")]
+
+    await approval_workflow.create_request(
+        agent_id="error-budget-agent", action_id="a1", action_type="enforce_deployment_freeze",
+        description="Record a deployment freeze on checkout?", reasoning="Its budget is down to 4.2% left.", risk_level="high",
+    )
+    await receivers.settled()
+
+    assert receivers.copies() == dict.fromkeys(sorted(channels), 1)

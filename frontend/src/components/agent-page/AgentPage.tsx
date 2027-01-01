@@ -1,6 +1,7 @@
 import { Suspense, type ReactNode } from 'react'
 import { extensions } from '@extensions'
 import type { AgentInfo } from '../../api/client'
+import type { AgentPageSection, AgentSectionProps } from '../../extensions/types'
 import { useAgents } from '../../hooks/useAgents'
 import { formatWhen } from '../../lib/format'
 import { cn } from '@/lib/utils'
@@ -14,11 +15,7 @@ import { useDecisionCount } from '../decisions/useDecisionQueue'
 import { AgentActivity } from './AgentActivity'
 import { AgentSettings, type HowItDecides } from './AgentSettings'
 
-export interface AgentOverviewContext {
-  agent: AgentInfo
-  /** Set while the agent is stopped: its answer is the last one it gave. */
-  staleSince: string | null
-}
+export type AgentOverviewContext = AgentSectionProps
 
 export interface AgentPageProps {
   agentId: string
@@ -29,8 +26,13 @@ export interface AgentPageProps {
    * when there's nothing to say: an element that renders nothing would still get its separator.
    */
   scope?: ReactNode
-  /** The verdict and its evidence. */
-  overview: (ctx: AgentOverviewContext) => ReactNode
+  /** The verdict and its evidence. Left out, the page has no Overview tab. */
+  overview?: (ctx: AgentOverviewContext) => ReactNode
+  /**
+   * When the agent last checked, for the status line and the stale note; the agent's `last_run` when left out.
+   * Null when it hasn't checked yet: the status line then says nothing about a last check.
+   */
+  lastCheck?: string | null
   /** What it asks about, for the empty Decisions tab: "The agent asks here before it records a freeze." */
   asksAbout?: string
   /** The agent's own rules for Settings, after how often it checks and whether it asks first. */
@@ -42,12 +44,23 @@ export interface AgentPageProps {
 /**
  * One page per agent: the answer first, one status line, and four tabs:
  * Overview, Decisions (its slice of the one queue), Activity (what changed) and
- * Settings. Tabs another build registers (`agentDetailTabs`) go before Settings.
+ * Settings. The sections the agent's extension declares (`agentSections`) go in among
+ * them: first, or after Decisions or Activity, as each says. Tabs another build
+ * registers for every agent (`agentDetailTabs`) go before Settings. A page with no
+ * `overview` has no Overview tab, and opens on its first tab.
  */
-export function AgentPage({ agentId, description, scope, overview, asksAbout, howItDecides, stopNote }: AgentPageProps) {
+export function AgentPage(props: AgentPageProps) {
+  // The router reuses one element for every agent's page. A new agent gets a new body, because the number of count
+  // hooks it runs depends on the agent
+  return <AgentPageBody key={props.agentId} {...props} />
+}
+
+function AgentPageBody({ agentId, description, scope, overview, lastCheck, asksAbout, howItDecides, stopNote }: AgentPageProps) {
   const agents = useAgents()
   const agent = agents.data?.find(a => a.id === agentId)
   const waiting = useDecisionCount({ agentId })
+  const sections = extensions.agentSections.filter(s => s.agentId === agentId)
+  const counts = useSectionCounts(sections)
 
   if (agents.isLoading) return <AgentPageSkeleton />
   if (!agent) {
@@ -58,13 +71,19 @@ export function AgentPage({ agentId, description, scope, overview, asksAbout, ho
     )
   }
 
+  const checked = lastCheck === undefined ? agent.last_run : lastCheck
   const stopped = agent.status === 'stopped'
-  const staleSince = stopped ? `Stopped. This is the answer from its last check${agent.last_run ? `, ${formatWhen(agent.last_run)}` : ''}.` : null
+  const staleSince = stopped ? `Stopped. This is the answer from its last check${checked ? `, ${formatWhen(checked)}` : ''}.` : null
 
+  const sectionsAfter = (tab: NonNullable<AgentPageSection['after']>): TabItem[] =>
+    sections.flatMap((s, i) => ((s.after ?? 'overview') === tab ? [{ id: s.id, label: s.label, count: counts[i] || undefined }] : []))
   const tabs: TabItem[] = [
-    { id: 'overview', label: 'Overview' },
+    ...(overview ? [{ id: 'overview', label: 'Overview' }] : []),
+    ...sectionsAfter('overview'),
     { id: 'decisions', label: 'Decisions', count: waiting || undefined },
+    ...sectionsAfter('decisions'),
     { id: 'activity', label: 'Activity' },
+    ...sectionsAfter('activity'),
     ...extensions.agentDetailTabs.map(t => ({ id: t.id, label: t.label })),
     { id: 'settings', label: 'Settings' },
   ]
@@ -85,11 +104,11 @@ export function AgentPage({ agentId, description, scope, overview, asksAbout, ho
         </div>
       </header>
 
-      <StatusLine agent={agent} scope={scope} />
+      <StatusLine agent={agent} lastCheck={checked} scope={scope} />
 
       <Tabs label={`${agent.name} sections`} tabs={tabs}>
         {tab => {
-          if (tab === 'overview') return <div className="grid gap-4">{overview({ agent, staleSince })}</div>
+          if (tab === 'overview' && overview) return <div className="grid gap-4">{overview({ agent, staleSince })}</div>
           if (tab === 'decisions') {
             return (
               <DecisionQueue
@@ -107,6 +126,14 @@ export function AgentPage({ agentId, description, scope, overview, asksAbout, ho
             const rules = typeof howItDecides === 'function' ? howItDecides(agent) : howItDecides
             return <AgentSettings agent={agent} howItDecides={rules} stopNote={stopNote} />
           }
+          const Section = sections.find(s => s.id === tab)?.Component
+          if (Section) {
+            return (
+              <Suspense fallback={null}>
+                <Section agent={agent} staleSince={staleSince} />
+              </Suspense>
+            )
+          }
           const Extra = extensions.agentDetailTabs.find(t => t.id === tab)?.Component
           return Extra ? (
             <Suspense fallback={null}>
@@ -117,6 +144,14 @@ export function AgentPage({ agentId, description, scope, overview, asksAbout, ho
       </Tabs>
     </div>
   )
+}
+
+/**
+ * Each section's count, in list order. Calling the hooks in a loop is safe: one page's list never changes while it is
+ * mounted, because the registry is fixed at build time and the page's body is keyed by agent.
+ */
+function useSectionCounts(sections: AgentPageSection[]): (number | undefined)[] {
+  return sections.map(s => s.useCount?.())
 }
 
 function abbr(agent: AgentInfo) {
@@ -131,12 +166,12 @@ function abbr(agent: AgentInfo) {
 }
 
 /** "Running · last check 12 s ago · 15:40 · watching 2 SLOs on 1 service": the last real check, not a timer. */
-function StatusLine({ agent, scope }: { agent: AgentInfo; scope?: ReactNode }) {
+function StatusLine({ agent, lastCheck, scope }: { agent: AgentInfo; lastCheck: string | null; scope?: ReactNode }) {
   const running = agent.status === 'running'
   const parts: ReactNode[] = [
     running ? 'Running' : agent.status === 'stopped' ? 'Stopped' : agent.status.charAt(0).toUpperCase() + agent.status.slice(1),
   ]
-  if (agent.last_run) parts.push(`last check ${formatWhen(agent.last_run)}`)
+  if (lastCheck) parts.push(`last check ${formatWhen(lastCheck)}`)
   if (running && scope) parts.push(scope)
   if (!running) parts.push(agent.status === 'stopped' ? 'not checking anything' : 'not checking right now')
   return (

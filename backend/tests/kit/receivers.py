@@ -41,7 +41,8 @@ class Receivers:
         self.down: set[str] = set()
         self.held: dict[str, asyncio.Event] = {}
 
-    async def __call__(self, channel, recipient, subject, body, max_retries=3) -> DeliveryOutcome:
+    async def __call__(self, channel, recipient, subject, body, max_retries=3, still_wanted=None) -> DeliveryOutcome:
+        """A dispatcher's ``deliver_with_retry``, with one try: ``still_wanted`` is only asked before a second."""
         self.tried.append(channel.id)
         if channel.id in self.held:
             await self.held[channel.id].wait()

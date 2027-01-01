@@ -254,6 +254,47 @@ def clear_wait(severity: str) -> timedelta:
     return shortest.get(severity, max(shortest.values()))
 
 
+def clears_within(severity: str, rows: Iterable[BurnWindow] | None = None, held: timedelta | None = None) -> timedelta:
+    """The longest a burn alert of ``severity`` stays open once nothing burns any more, while requests keep
+    coming at the same rate: until no row of its SLO fires and its own rows are quiet (``cleared_burn_alerts``), then its wait (``clear_wait``).
+    A row fires until the failed requests have left its short window. ``rows`` are the SLO's ``burn_windows``:
+
+        a row of the severity, or one that fires ──▶ its short window counts
+        one over its threshold in both windows,  ──▶ its short window counts if its long one is all held, given the
+        its long one not all held yet                history ``held``, while the failures are still in the short one
+                                                     and the alert is still open
+        any other ─────────────────────────────────▶ doesn't: with nothing burning at a steady rate of requests, it won't start
+
+    Without ``rows``, every row counts."""
+    wait = clear_wait(severity)
+    if rows is None:
+        return max(row.short for row in ALERT_WINDOWS) + wait
+    quiet_in = max(
+        [row.short for row in ALERT_WINDOWS if row.severity == severity] or [row.short for row in ALERT_WINDOWS]
+    )
+    later: list[tuple[timedelta, timedelta]] = []  # when a row starts to fire, and its short window
+    for row in rows:
+        short = timedelta(minutes=row.short_window_minutes)
+        if row.firing:
+            quiet_in = max(quiet_in, short)
+        elif not row.covered and row.enough_traffic and _over_threshold(row):
+            starts_in = timedelta(hours=row.long_window_hours) - held if held is not None else timedelta(0)
+            if starts_in <= short:
+                later.append((starts_in, short))
+    for starts_in, short in sorted(later):
+        if starts_in <= quiet_in + wait:
+            quiet_in = max(quiet_in, short)
+    return quiet_in + wait
+
+
+def _over_threshold(row: BurnWindow) -> bool:
+    """Whether both of a row's windows were measured at its threshold or over."""
+    return (
+        row.long_burn_rate is not None and row.short_burn_rate is not None
+        and min(row.long_burn_rate, row.short_burn_rate) >= row.threshold
+    )
+
+
 def burn_quiet(rows: Iterable[BurnWindow] | None, severities: Collection[str]) -> bool | None:
     """Whether the rows of ``severities`` in ``budget.burn_windows`` read quiet: True when every one was measured
     in both its windows and burns under its threshold in at least one of them, or over it in both on too few bad

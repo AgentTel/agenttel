@@ -761,7 +761,7 @@ class NotificationChannelResponse(BaseModel):
     """A configured notification channel."""
 
     id: str = Field(..., description="Channel ID", examples=["01J5K3M7N8P9Q0R1S2T3U4V5W6"])
-    channel_type: str = Field(..., description="Channel type", examples=["slack", "email", "webhook", "in_app"])
+    channel_type: str = Field(..., description="Channel type", examples=["slack", "email", "webhook", "pagerduty", "in_app"])
     enabled: bool = Field(True, description="Whether channel is active")
     config_display: dict = Field(
         default_factory=dict,
@@ -774,7 +774,8 @@ class NotificationChannelResponse(BaseModel):
         "unchanged to keep the stored secret. For email, a missing or null smtp_host or "
         "smtp_port means the dispatcher's default, localhost:587, so removing one that isn't "
         "the default is a destination change, as is turning use_tls or verify_ssl off, and needs "
-        "the secrets typed again. A Slack channel's url is shown and saved as webhook_url.",
+        "the secrets typed again. A Slack channel's url is shown and saved as webhook_url. A PagerDuty "
+        "channel shows its routing_key as …a1b2 and its region (us or eu) in clear.",
     )
     config: dict = Field(
         default_factory=dict,

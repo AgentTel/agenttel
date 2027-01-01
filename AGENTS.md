@@ -35,12 +35,13 @@ unless they start with `backend/`.
 | `core/`, `data/`, `llm/` | Backward-compatible shims over `platform/`: new code imports from `platform/` |
 
 Elsewhere: `backend/alembic/versions/` holds the Postgres migrations; `backend/tests/` the backend tests (test
-paths below are relative to `backend/`), with the store contract suite in `tests/telemetry_store/` and agent evals
-in `tests/evals/`. `frontend/src/` is React 18, TypeScript and Vite: `pages/` has a component per screen, routed
-in `App.tsx` and `routes.tsx`; `components/` and `ui/` hold shared pieces (`ui/` has a gallery at `/dev/ui`,
-screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `hooks/` the TanStack Query hooks;
-`agents/slo/` and `agents/error-budget/` each agent's screens, registered in `extensions/index.ts`.
-`docker-compose.yml` runs the stack; `examples/traffic-generator/` sends the demo traffic.
+paths below are relative to `backend/`), with the store contract suite in `tests/telemetry_store/`, the plugin
+conformance suite in `tests/telemetry_store/conformance/` and agent evals in `tests/evals/`. `frontend/src/` is
+React 18, TypeScript and Vite: `pages/` has a component per screen, routed in `App.tsx` and `routes.tsx`;
+`components/` and `ui/` hold shared pieces (`ui/` has a gallery at `/dev/ui`, screenshot-tested from
+`frontend/e2e/`); `api/client.ts` is the fetch wrapper; `hooks/` the TanStack Query hooks; `agents/slo/` and
+`agents/error-budget/` each agent's screens, registered in `extensions/index.ts`. `docker-compose.yml` runs the
+stack; `examples/traffic-generator/` sends the demo traffic.
 
 ## Rules the code keeps
 
@@ -76,7 +77,10 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **Alerts:** an agent tells a person through `send_alert` (`platform/notifications.py`) with an `OwedAlert`: the
   bell first, then, for critical and high, every channel the tenant has on, each with its own record that outlives
   a restart. It never picks channel types or calls `send()` itself, and its tests send through the real
-  `send_alert` with a channel on, as `tests/test_alerts_reach_every_channel.py` does.
+  `send_alert` with a channel on, as `tests/test_alerts_reach_every_channel.py` does. A channel whose dispatcher
+  sets `takes_events` keeps an alert open until it's told it ended: it gets only a burn alert's alert events
+  (`platform/alert_events.py`), which the SLO agent alone builds, and never a notice or a request for approval
+  (`tests/test_alert_events.py`; the conformance suite checks every plugin).
 - **One outage, one alert:** the SLO agent alerts once per service per run, naming every SLO burning there
   (`burn_alert_notice` in `agents/slo/handlers.py`). An agent that reacts to a burn the SLO agent has alerted on
   links to that alert and sends no second one.
@@ -101,7 +105,11 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
 - **LLM output:** prompts live beside their agent, in `agents/<name>/prompts.py`. The built-in agents check
   each LLM reply with `parse_and_validate` (`agents/llm_helpers.py`) against a schema in `agents/schemas.py`.
 - **New agents** are plugins: a `plugin.py` with `register(ctx)` and `AGENT_API_VERSION`, listed in
-  `BUILTIN_PLUGINS`. The plugin API is experimental (`plugins.py`).
+  `BUILTIN_PLUGINS`. The plugin API is experimental (`plugins.py`). The conformance suite in
+  `tests/telemetry_store/conformance/` runs on every plugin the server loads, so on the built-in ones in CI. For
+  an installed one, install it into `backend/`'s environment and run `pytest tests/telemetry_store/conformance/`;
+  a path parameter of its own needs a value seeded for the tenant sweep (`tests/test_tenant_isolation_sweep.py`).
+  The suite's `__init__.py` says what it checks.
 - **Telemetry** (spans, logs, metric points, SLI series) goes only through the `TelemetryStore` interface, never
   into tables. A new store method gets a test in `tests/telemetry_store/test_contract.py`, run on all three stores.
   Only SERVER, CONSUMER and unknown-kind spans decide that a key has entry spans. A service page's numbers
@@ -117,8 +125,8 @@ screenshot-tested from `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `
   (`tests/test_slo_definition_guard.py`).
 - **Alert text:** every alert an agent sends passes the checklist in `tests/alert_text.md`. It names its target,
   states the span its figures are measured over, gives the clear time with a zone, says what happens next and
-  has a cause slot. A test reads each message with `tests/alert_text.py`; a gap a message still has is a strict
-  xfail that names it (`tests/test_alert_text_checklist.py`).
+  gives its likely cause when it has one. A test reads each message with `tests/alert_text.py`; a gap a message
+  still has is a strict xfail that names it (`tests/test_alert_text_checklist.py`).
 - **Enough data:** a burn alert fires only on enough bad requests (`MIN_LONG_BAD`, `MIN_SHORT_BAD` in
   `platform/slo/windows.py`) and a target is proposed only on enough data (the `PROPOSAL_MIN_*` values in
   `platform/benchmarks.py`). Nothing new an agent decides from telemetry (an alert, a freeze, a target) rests on

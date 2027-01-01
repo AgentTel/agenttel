@@ -20,6 +20,7 @@ from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import SloDecideResponse, SloReasonResponse
 from agenttel_server.agents.schemas import SloProposal as SloProposalSchema
 from agenttel_server.agents.slo.alert_delivery import (
+    CLEARS_WITHIN,
     fired_stamp,
     owed_again,
     raised_within,
@@ -128,6 +129,7 @@ from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import (
     DEFAULT_LATENCY_OBJECTIVE,
+    SloBudget,
     SloDefinition,
     SloProposal,
     SloType,
@@ -154,12 +156,14 @@ from agenttel_server.platform.slo.burn_events import (
     LAST_QUIET_AT,
     OPEN_BURN_ALERTS,
     QUIET_SECONDS,
+    RESOLVE_KEPT_PREFIX,
     burn_cleared_stamp,
 )
 from agenttel_server.platform.slo.measure import (
     ALERT_WINDOWS,
     burn_quiet,
     clear_wait,
+    clears_within,
     measure_slos,
 )
 from agenttel_server.platform.slo.proposals import (
@@ -944,6 +948,15 @@ def burn_quiet_marks(
     return marks
 
 
+def _clears_within(budget: SloBudget, severity: str, now: datetime, looks_every: timedelta) -> float:
+    """Minutes until an alert of ``severity`` on this SLO clears once nothing burns (``clears_within``). The agent
+    sees it up to two looks late, as the wait starts at the first quiet one and ends at another, and requests are
+    read by whole minutes."""
+    held = now - to_utc(budget.covered_from) if budget.covered_from is not None else None
+    late = 2 * looks_every + timedelta(minutes=1)
+    return (clears_within(severity, budget.burn_windows or (), held) + late).total_seconds() / 60
+
+
 def _short_spans(slos: Iterable[SloDefinition], statuses: Mapping[str, object]) -> dict[str, str]:
     """``coverage_span`` of each SLO measured this run with data, by its id, where it's less than its window."""
     spans: dict[str, str] = {}
@@ -1202,6 +1215,7 @@ class SloAgent(BaseAgent):
             store_answered = False
         run.statuses = statuses
         spans = _short_spans(existing_slos, statuses)
+        looks_every = timedelta(seconds=self.config.loop_interval_seconds)
         # The burn alerts to clear: their SLO stopped burning, or was removed. Before anything below that writes to
         # the database: whatever fails after this, the run counts for their waits as it measured them. A clear lost
         # with the rest of a failed run is found again on the next quiet one: its wait has passed.
@@ -1235,7 +1249,7 @@ class SloAgent(BaseAgent):
                 "budget_remaining": budget.budget_remaining,
                 "burn_rate": budget.burn_rate,
                 "budget_minutes_remaining": budget.budget_minutes_remaining,
-                "burn_alerts": status.alerts,
+                "burn_alerts": [{**alert, CLEARS_WITHIN: _clears_within(budget, str(alert["severity"]), now, looks_every)} for alert in status.alerts],
                 "warming_up": budget.warming_up,
                 **({"covered_from": status.covered_from.isoformat()} if status.covered_from else {}),
                 # How much of its window the budget covers, when it's less: an alert quoting it says so
@@ -2404,12 +2418,20 @@ class SloAgent(BaseAgent):
         )
 
     async def _channels_on(self) -> list[str]:
-        """The tenant's channels an alert goes to, by id. Unreadable, nobody is tried again this run: new alerts still go."""
+        """The tenant's channels an alert goes to, as recipients. Unreadable, nobody is tried again this run: new alerts still go."""
         try:
-            return [channel.id for channel in await notification_service.channels_on()]
+            return [notification_service.recipient(channel) for channel in await notification_service.channels_on()]
         except Exception as exc:
             logger.warning("Couldn't read the channels to see who missed an alert: %s", type(exc).__name__)
             return []
+
+    async def _pages_on(self) -> frozenset[str] | None:
+        """The tenant's channels that keep an alert open, as recipients. Unreadable, None: only the bell is asked about then."""
+        try:
+            return frozenset(await notification_service.pages_on())
+        except Exception as exc:
+            logger.warning("Couldn't read which channels page: %s", type(exc).__name__)
+            return None
 
     async def _decide_burn_rate_alerts(
         self,
@@ -2475,6 +2497,8 @@ class SloAgent(BaseAgent):
                     "short_avg_burn_rate": round(float(alert["short_burn_rate"]), 4),
                 },
                 "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
+                # When it clears if the burn stops, for its words
+                **({CLEARS_WITHIN: alert[CLEARS_WITHIN]} if CLEARS_WITHIN in alert else {}),
                 "warming_up": bool(budget.get("warming_up", False)),
             })
             if raised_at is None:
@@ -2576,10 +2600,12 @@ class SloAgent(BaseAgent):
         if self.records_only_for_tenant:
             return []
         now = datetime.now(timezone.utc)
-        kept = recent_clears(self.memory, self.memory.keys_with_prefix("resolve_kept_"), now)
+        kept = recent_clears(self.memory, self.memory.keys_with_prefix(RESOLVE_KEPT_PREFIX), now)
         if not kept:  # the channels are read only for a clear that can still be owed
             return []
-        owed = resolves_owed(self.memory, kept, [IN_APP, *await self._channels_on()], now, open_key=OPEN_BURN_ALERTS)
+        owed = resolves_owed(
+            self.memory, kept, [IN_APP, *await self._channels_on()], now, open_key=OPEN_BURN_ALERTS, pages=await self._pages_on(),
+        )
         by_service: dict[str, list[tuple[datetime, dict[str, object]]]] = {}
         for cleared_at, entry in owed:
             by_service.setdefault(str(entry.get("service", "")), []).append((cleared_at, dict(entry)))

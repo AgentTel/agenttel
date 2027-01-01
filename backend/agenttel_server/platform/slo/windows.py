@@ -208,6 +208,14 @@ def format_window(hours: float) -> str:
     return "hour" if hours == 1 else f"{hours:g} hours"
 
 
+def format_clock(at: datetime, now: datetime) -> str:
+    """A time for a sentence read elsewhere, with its zone: "14:52 UTC", or "1 Jan 02:30 UTC" on another day than
+    ``now``'s."""
+    at, now = at.astimezone(timezone.utc), now.astimezone(timezone.utc)
+    clock = f"{at:%H:%M} UTC"
+    return clock if at.date() == now.date() else f"{at.day} {at:%b} {clock}"
+
+
 def burn_words(rate: float | None, digits: int | None = None, *, served_none: bool = False) -> str:
     """A burn rate for a sentence: a quiet hour is said in words, never "0.0x" or "Nonex".
     ``served_none``: an SLO's hour that served nothing while spans its rule leaves out went on

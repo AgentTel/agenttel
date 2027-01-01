@@ -42,7 +42,8 @@ backups as sensitive. To keep the secret outside the database, set
 `JWT_SECRET_KEY` yourself in `.env` (for example `openssl rand -hex 32`).
 Set it before the first start.
 Notification channel secrets are stored unencrypted: Slack webhook URLs,
-webhook headers and signing secrets, and an email channel's SMTP password.
+webhook headers and signing secrets, an email channel's SMTP password, and a
+PagerDuty channel's integration key.
 
 **AWS Secrets Manager.** `JWT_SECRET_KEY` and `LLM_API_KEY` can be a Secrets
 Manager ARN (`arn:aws:secretsmanager:…`), and so can `DATABASE_URL`,
