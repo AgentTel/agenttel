@@ -26,7 +26,7 @@ from agenttel_server.models.agent import (
     CycleOutcome,
 )
 from agenttel_server.platform import self_telemetry
-from agenttel_server.platform.agent_cycle import current_cycle_id, cycle_scope
+from agenttel_server.platform.agent_cycle import current_cycle_id, cycle_phase, cycle_scope
 from agenttel_server.platform.context import in_dry_run
 from agenttel_server.platform.gate_scope import (
     agent_code,
@@ -581,7 +581,7 @@ class BaseAgent(ABC):
                 failed = True  # until it's through: a cancelled cycle didn't work either
                 try:
                     self._emit_log("info", "Cycle started: observing", action_type="observe")
-                    with self_telemetry.phase_span("observe", self.id):
+                    with cycle_phase("observe", self.id):
                         observations = await self.observe()
                     if not observations:
                         # Advance last_run on the idle-cycle path so an agent that ticks
@@ -616,21 +616,21 @@ class BaseAgent(ABC):
                         self._emit_log("info", "Reusing cached analysis (fingerprint match)", action_type="reason")
                     else:
                         self._emit_log("info", "Reasoning over observations", action_type="reason")
-                        with self_telemetry.phase_span("reason", self.id):
+                        with cycle_phase("reason", self.id):
                             analysis = await self.reason(observations)
                         self._last_fingerprint_by_tenant[tid] = fingerprint
                         self._last_analysis_by_tenant[tid] = analysis
                         self._emit_log("info", "Analysis complete", action_type="reason")
 
                     self._emit_log("info", "Deciding on actions", action_type="decide")
-                    with self_telemetry.phase_span("decide", self.id):
+                    with cycle_phase("decide", self.id):
                         actions = await self.decide(analysis)
                     self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
 
-                    with self_telemetry.phase_span("act", self.id) as acting:
+                    with cycle_phase("act", self.id) as acting:
                         executed = await self.act_on_decided(actions)
                         acting.set(self_telemetry.ACTIONS_DECIDED, len(actions))
-                    with self_telemetry.phase_span("learn", self.id):
+                    with cycle_phase("learn", self.id):
                         await self.learn(executed)
 
                     # Only a whole cycle, learn() too, is one that worked
@@ -663,7 +663,23 @@ class BaseAgent(ABC):
                     return []
                 finally:
                     reset_agent_records_only(records_only_token)
-                    self._cycle_ended(cycle.outcome(failed=failed), _time.monotonic() - cycle_start, span)
+                    seconds = _time.monotonic() - cycle_start
+                    self._cycle_ended(cycle.outcome(failed=failed), seconds, span)
+                    self._over_interval(tenant_id, seconds)
+
+    def _over_interval(self, tenant_id: str, seconds: float) -> None:
+        """A scheduled cycle longer than its interval, failed or not (its time was spent): counted, and one warning
+        that names the agent, the tenant, its duration and its interval. The scheduler's next cycles wait for it."""
+        interval = self.config.loop_interval_seconds
+        if seconds <= interval:
+            return
+        from agenttel_server.platform import prometheus
+
+        prometheus.AGENT_CYCLES_OVER_INTERVAL.labels(self.id).inc()
+        logger.warning(
+            "Agent %s cycle for tenant %s took %.1f s, longer than its %d s interval",
+            self.id, tenant_id, seconds, interval,
+        )
 
     def _cycle_ended(self, outcome: CycleOutcome, seconds: float, span: object) -> None:
         """A cycle's outcome, where it's read: its span, Prometheus, and the agent's log when it isn't ok."""
@@ -806,21 +822,21 @@ class BaseAgent(ABC):
             ) as span:
                 failed = True  # until it's through: an exception leaves the span with its type
                 try:
-                    with self_telemetry.phase_span("observe", self.id):
+                    with cycle_phase("observe", self.id):
                         observations = await self.observe()
                     if not observations:
                         failed = False
                         return []
-                    with self_telemetry.phase_span("reason", self.id):
+                    with cycle_phase("reason", self.id):
                         analysis = await self.reason(observations)
                     if not analysis:
                         failed = False
                         return []
-                    with self_telemetry.phase_span("decide", self.id):
+                    with cycle_phase("decide", self.id):
                         decided = await self.decide(analysis)
-                    with self_telemetry.phase_span("act", self.id):
+                    with cycle_phase("act", self.id):
                         executed = await self.act_on_decided(decided)
-                    with self_telemetry.phase_span("learn", self.id):
+                    with cycle_phase("learn", self.id):
                         await self.learn(executed)
                     failed = False
                 finally:

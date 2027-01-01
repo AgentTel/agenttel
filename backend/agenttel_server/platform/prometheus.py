@@ -12,8 +12,9 @@
                   requests, in-flight, store write latency, ingest-key lookups
     worker ...... derive and aggregate pass duration and last success (lag = now − that); per
                   agent, its last cycle that worked, most failures in a row and tenants paused,
-                  its cycles by outcome and their duration, its LLM fallbacks by reason, its
-                  requests waiting for a person and the tenants it has been silent for
+                  its cycles by outcome and their duration, each phase's duration, how late its
+                  scheduled cycles start and how many overran their interval, its LLM fallbacks by
+                  reason, its requests waiting for a person and the tenants it has been silent for
                   (agents/deadman.py)
     any role .... telemetry store errors (unavailable, over a limit); channel sends by channel type and
                   outcome, and each type's last delivered send (platform/delivery_telemetry.py)
@@ -113,6 +114,18 @@ AGENT_CYCLES = Counter(
 AGENT_CYCLE_SECONDS = Histogram(
     "agenttel_agent_cycle_seconds", "Agent cycle duration, over every tenant's cycles", ["agent"],
     buckets=(0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0),
+)
+AGENT_PHASE_SECONDS = Histogram(
+    "agenttel_agent_phase_seconds", "Agent cycle phase duration, over every tenant's cycles", ["agent", "phase"],
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0),
+)
+# The scheduler's (agents/scheduler.py): one task runs every agent for every tenant in turn
+AGENT_CYCLE_LAG_SECONDS = Histogram(
+    "agenttel_agent_cycle_lag_seconds", "How long after its interval was up a scheduled cycle started", ["agent"],
+    buckets=(0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0),
+)
+AGENT_CYCLES_OVER_INTERVAL = Counter(
+    "agenttel_agent_cycles_over_interval_total", "Scheduled cycles that took longer than their interval", ["agent"],
 )
 AGENT_LLM_FALLBACKS = Counter(
     "agenttel_agent_llm_fallbacks_total",

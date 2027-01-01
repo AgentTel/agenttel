@@ -1,6 +1,7 @@
 """One agent cycle, as the platform sees it: its id, and what happened in it that decides how it ended.
 
     BaseAgent.run_cycle / run_reactive_cycle ──▶ cycle_scope(agent, tenant) ──▶ current_cycle() below it
+        each phase ........... cycle_phase(): its span, and its seconds on Prometheus, also when it raised
         the LLM layer ........ note_llm_fallback(): a call failed or its reply didn't fit, so the rules answered
                                note_budget_exhausted(): the agent's token budget was spent, so no call was made
         the action gate ...... note_refused(): an action it decided was denied by policy or over a cap
@@ -17,6 +18,7 @@ The id is a ULID: it sorts by time, and it is the cycle's span attribute ``agent
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -25,6 +27,7 @@ from dataclasses import dataclass, field
 from ulid import ULID
 
 from agenttel_server.models.agent import CycleOutcome
+from agenttel_server.platform import self_telemetry
 
 
 @dataclass
@@ -81,6 +84,20 @@ def cycle_scope(agent_id: str, tenant_id: str, *, reactive: bool = False) -> Ite
         yield cycle
     finally:
         _cycle.reset(token)
+
+
+@contextmanager
+def cycle_phase(phase: str, agent_id: str) -> Iterator[object]:
+    """One phase of a cycle (observe, reason, decide, act or learn): its span, which it yields, and its seconds on
+    Prometheus per agent and phase. A phase that raised is timed too: its time was spent."""
+    from agenttel_server.platform import prometheus
+
+    started = time.perf_counter()
+    try:
+        with self_telemetry.phase_span(phase, agent_id) as span:
+            yield span
+    finally:
+        prometheus.AGENT_PHASE_SECONDS.labels(agent_id, phase).observe(time.perf_counter() - started)
 
 
 @contextmanager
