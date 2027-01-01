@@ -241,6 +241,8 @@ class OtlpLogRecord(BaseModel):
     """OTLP LogRecord — a single log entry."""
 
     time_unix_nano: int = Field(0, alias="timeUnixNano")
+    # When the collector saw it: the only time the k8sobjects receiver sets.
+    observed_time_unix_nano: int = Field(0, alias="observedTimeUnixNano")
     severity_number: int = Field(0, alias="severityNumber")
     severity_text: str = Field("", alias="severityText")
     body: OtlpAnyValue | None = None

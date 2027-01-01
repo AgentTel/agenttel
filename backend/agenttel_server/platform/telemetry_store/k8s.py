@@ -17,6 +17,17 @@ The *workload* is the owner, which can differ: a pod's resource from the k8sattr
 both its ReplicaSet and its Deployment (the Deployment is the workload), and a Job's pod its Job and its
 CronJob (the CronJob is). Kinds are the words in the attribute keys, lower case. An empty value counts
 as absent.
+
+k8s Events arrive as logs, in three shapes (k8s_event):
+
+    k8sobjects receiver, watch mode ──▶ body {"type": "ADDED"|"MODIFIED"|"DELETED", "object": <Event>}
+    k8sobjects receiver, pull mode ───▶ body <Event>
+    k8s_events receiver ──────────────▶ body the message; k8s.event.* log attributes, k8s.object.* resource
+
+An <Event> is core/v1 (involvedObject, message, count) or events.k8s.io/v1 (regarding, note,
+deprecatedCount, series.count). An event's message text (message, note, or the k8s_events receiver's body)
+is never kept as the event: it can hold anything a probe or a controller prints. An event's object kind is its k8s Kind, lower case ("pod",
+"horizontalpodautoscaler"), not always the word a metric's resource uses ("hpa").
 """
 
 from __future__ import annotations
@@ -24,8 +35,10 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from datetime import datetime
 from typing import NamedTuple
 
+from agenttel_server.models.telemetry_store import MAX_K8S_EVENT_COUNT, K8sEvent
 from agenttel_server.platform.telemetry_store.attributes import read_back_all
 
 CLUSTER_KEY = "k8s.cluster.name"
@@ -133,3 +146,76 @@ def attributes_text(attributes: Mapping[str, object]) -> str:
     JSON with sorted keys and ASCII escapes, so the same attributes are the same text, and text sorts the same
     in every store. "{}" for none."""
     return json.dumps(read_back_all(attributes), separators=(",", ":"), sort_keys=True)
+
+
+# k8s Event types; a k8s_events record says its type in the severity text, or a warning by its number.
+_EVENT_TYPES = {"normal": "Normal", "warning": "Warning"}
+_WARN_SEVERITY = 13
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _map(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _count(*candidates: object) -> int:
+    """The first whole number among the candidates, held to 1..2^31-1; 1 when there is none."""
+    for value in candidates:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if isinstance(value, int):
+            return min(max(value, 1), MAX_K8S_EVENT_COUNT)
+    return 1
+
+
+def _event_object(body: object) -> Mapping[str, object] | None:
+    """The Event a k8sobjects body carries, in watch or pull mode; None for anything else, or for a watch
+    event saying k8s deleted it (it expired: nothing happened)."""
+    body = _map(body)
+    watched = _map(body.get("object"))
+    if watched.get("kind") == "Event":
+        return None if body.get("type") == "DELETED" else watched
+    return body if body.get("kind") == "Event" else None
+
+
+def k8s_event(
+    body: object, attributes: Mapping[str, object], resource: Mapping[str, str], severity_text: str,
+    severity_number: int, seen_at: datetime,
+) -> K8sEvent | None:
+    """The k8s Event a log record carries, observed at ``seen_at`` (the record's time as stored), from the
+    k8sobjects receiver (a kvlist body) or the k8s_events receiver (attributes); None when it carries none, or
+    when it names no uid and no name to know it by. Its message text is not read."""
+    event = _event_object(body)
+    if event is not None:
+        meta = _map(event.get("metadata"))
+        involved = _map(event.get("involvedObject")) or _map(event.get("regarding"))
+        uid, name, event_namespace = _text(meta.get("uid")), _text(meta.get("name")), _text(meta.get("namespace"))
+        namespace = _text(involved.get("namespace")) or event_namespace or _value(resource, NAMESPACE_KEY)
+        object_kind, object_name = _text(involved.get("kind")), _text(involved.get("name"))
+        reason, kind = _text(event.get("reason")), _text(event.get("type"))
+        count = _count(event.get("count"), event.get("deprecatedCount"), _map(event.get("series")).get("count"))
+    elif (attributes.get("k8s.event.uid") or attributes.get("k8s.event.reason")) and _value(resource, "k8s.object.kind"):
+        uid, name = _text(attributes.get("k8s.event.uid")), _text(attributes.get("k8s.event.name"))
+        # The receiver puts the involved object's namespace on the record, not on the resource.
+        event_namespace = namespace = _text(attributes.get(NAMESPACE_KEY)) or _value(resource, NAMESPACE_KEY)
+        object_kind, object_name = _value(resource, "k8s.object.kind"), _value(resource, "k8s.object.name")
+        reason = _text(attributes.get("k8s.event.reason"))
+        kind = _EVENT_TYPES.get(severity_text.strip().lower(), "")
+        if not kind and severity_number >= _WARN_SEVERITY:
+            kind = "Warning"
+        count = _count(attributes.get("k8s.event.count"))
+    else:
+        return None
+    if not uid:
+        if not name:
+            return None
+        uid = f"{event_namespace}/{name}"
+    return K8sEvent(
+        uid=uid, cluster=_value(resource, CLUSTER_KEY), namespace=namespace, object_kind=object_kind.lower(),
+        object_name=object_name, reason=reason, type=kind, count=count, seen_at=seen_at,
+    )

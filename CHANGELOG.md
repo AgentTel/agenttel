@@ -113,6 +113,10 @@ All notable changes to AgentTel are listed here. The format follows
   attributes as sent, and a cumulative counter as its increase since the previous point. A resource with a
   `service.name` is read as before. `TelemetryStore.k8s_metric_values` reads each series over a range, on every
   store (Alembic revision 030, ClickHouse migration 0006). Nothing in the UI reads them.
+- **Kubernetes events are kept as events too.** A log that carries a Kubernetes Event, from the Collector's k8sobjects
+  or k8s_events receiver, is stored as a log as before and also as an event about its object: its reason, type and
+  count, not its message text. `TelemetryStore.k8s_events` reads each event's newest observation (Alembic revision
+  031, ClickHouse migration 0007).
 
 ### Fixed
 - **A key an agent marks while its memory is being saved is no longer lost.** The save used to clear every mark once it
@@ -129,6 +133,8 @@ All notable changes to AgentTel are listed here. The format follows
   JSON text, with its characters as sent and bytes as base64. A log's list, map and bytes attributes are kept, as a
   span's are. AgentTel's event and deploy markers are read only from a string body, so a marker inside a map or list
   starts nothing.
+- **A log record with no time takes its observed time.** It used to take the time of ingest, so a batch resent by an
+  exporter that sets only `observedTimeUnixNano` was stored twice.
 
 ### Security
 - **The frontend's build and test tools are on their patched releases.** Vite goes to 6.4.6 and PostCSS to 8.5.35, which

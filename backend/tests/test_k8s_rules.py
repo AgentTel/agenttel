@@ -1,18 +1,23 @@
-"""Which k8s object a resource describes, and its workload (platform/telemetry_store/k8s.py). No database.
+"""Which k8s object a resource describes, its workload, and the k8s Event a log carries
+(platform/telemetry_store/k8s.py). No database.
 
-The resources are shaped as the OTel Collector's k8s_cluster and kubeletstats receivers send them.
+The resources are shaped as the OTel Collector's k8s_cluster and kubeletstats receivers send them, and the
+events as its k8sobjects and k8s_events receivers do.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
+from agenttel_server.models.telemetry_store import K8sEvent
 from agenttel_server.platform.telemetry_store.k8s import (
     K8S_WORKLOAD_KEYS,
     K8sObject,
     attributes_text,
+    k8s_event,
     k8s_object,
     k8s_workload,
 )
@@ -128,3 +133,114 @@ def test_attributes_text_is_the_same_for_the_same_attributes():
     assert attributes_text({"tags": ["a", "b"]}) == '{"tags":"[\\"a\\",\\"b\\"]"}'  # a list as its JSON text
     assert json.loads(attributes_text({"name": "café"})) == {"name": "café"}
     assert attributes_text({"name": "café"}).isascii()
+
+
+# --- k8s events ----------------------------------------------------------------------------------------
+
+AT = datetime(2024, 3, 5, 12, 0, tzinfo=timezone.utc)
+CLUSTER = {"k8s.cluster.name": "prod-eu"}
+# A core/v1 Event, as the k8sobjects receiver turns it into a body.
+CORE_EVENT = {
+    "apiVersion": "v1", "kind": "Event",
+    "metadata": {"name": "checkout-1.17a2", "namespace": "shop", "uid": "e-1"},
+    "involvedObject": {"kind": "Pod", "name": "checkout-1", "namespace": "shop", "uid": "p-1"},
+    "reason": "BackOff", "message": "Back-off restarting failed container", "type": "Warning", "count": 7,
+    "source": {"component": "kubelet"},
+}
+# The same as events.k8s.io/v1 has it.
+EVENTS_V1 = {
+    "apiVersion": "events.k8s.io/v1", "kind": "Event",
+    "metadata": {"name": "checkout.17a3", "namespace": "shop", "uid": "e-2"},
+    "regarding": {"kind": "Deployment", "name": "checkout", "namespace": "shop"},
+    "reason": "ScalingReplicaSet", "note": "Scaled up replica set checkout-7d9f to 3", "type": "Normal",
+    "deprecatedCount": 2,
+}
+
+
+def _event(body, attributes=None, resource=None, severity_text="", severity_number=0):
+    return k8s_event(body, attributes or {}, resource if resource is not None else CLUSTER, severity_text,
+                     severity_number, AT)
+
+
+@pytest.mark.parametrize("watch_type", ["ADDED", "MODIFIED"])
+def test_a_watched_core_event_is_an_event(watch_type):
+    assert _event({"type": watch_type, "object": CORE_EVENT}) == K8sEvent(
+        uid="e-1", cluster="prod-eu", namespace="shop", object_kind="pod", object_name="checkout-1",
+        reason="BackOff", type="Warning", count=7, seen_at=AT,
+    )
+
+
+def test_a_deleted_watch_event_is_none():
+    """k8s deletes an Event when it expires: nothing happened."""
+    assert _event({"type": "DELETED", "object": CORE_EVENT}) is None
+
+
+def test_a_pulled_event_is_the_body_itself():
+    assert _event(CORE_EVENT) == _event({"type": "ADDED", "object": CORE_EVENT})
+
+
+def test_an_events_k8s_io_event_reads_regarding_note_and_its_count():
+    event = _event({"type": "ADDED", "object": EVENTS_V1})
+    assert (event.uid, event.namespace, event.object_kind, event.object_name) == ("e-2", "shop", "deployment", "checkout")
+    assert (event.reason, event.type, event.count) == ("ScalingReplicaSet", "Normal", 2)
+    series = {**EVENTS_V1, "deprecatedCount": None, "series": {"count": 9, "lastObservedTime": "x"}}
+    assert _event(series).count == 9
+
+
+def test_a_k8s_events_receiver_record_is_an_event():
+    """The k8s_events receiver: the message in the body, the event in k8s.event.* attributes, the object in
+    the resource, the type in the severity, the namespace on the record."""
+    attributes = {
+        "k8s.event.reason": "FailedScheduling", "k8s.event.action": "Scheduling", "k8s.event.name": "web-1.17a4",
+        "k8s.event.uid": "e-3", "k8s.event.start_time": "2024-03-05 11:59:00 +0000 UTC",
+        "k8s.namespace.name": "shop", "k8s.event.count": 4,
+    }
+    resource = {
+        **CLUSTER, "k8s.object.kind": "Pod", "k8s.object.name": "web-1", "k8s.object.uid": "p-2",
+        "k8s.object.fieldpath": "", "k8s.object.api_version": "v1",
+    }
+    event = _event("0/3 nodes are available", attributes, resource, "Warning", 13)
+    assert event == K8sEvent(
+        uid="e-3", cluster="prod-eu", namespace="shop", object_kind="pod", object_name="web-1",
+        reason="FailedScheduling", type="Warning", count=4, seen_at=AT,
+    )
+    assert _event("ok", attributes, resource, "Normal", 9).type == "Normal"
+    assert _event("ok", attributes, resource, "", 13).type == "Warning"  # no text: a warning by its number
+    assert _event("ok", attributes, resource, "", 0).type == ""
+    no_count = {k: v for k, v in attributes.items() if k != "k8s.event.count"}
+    assert _event("ok", no_count, resource).count == 1
+    assert _event("ok", {}, resource) is None  # no k8s.event.* attributes
+    assert _event("ok", attributes, CLUSTER) is None  # no involved object in the resource
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param({"type": "ADDED", "object": {"kind": "Pod", "metadata": {"name": "web-1", "uid": "p-1"}}}, id="pod"),
+    pytest.param({"kind": "Pod", "metadata": {"name": "web-1"}}, id="pulled-pod"),
+    pytest.param({"type": "ADDED", "object": "Event"}, id="object-not-a-map"),
+    pytest.param("BackOff: Back-off restarting failed container", id="plain-text"),
+    pytest.param(["Event"], id="list"),
+    pytest.param(None, id="no-body"),
+])
+def test_a_body_that_is_not_an_event_is_none(body):
+    assert _event(body) is None
+
+
+def test_an_event_without_a_uid_is_known_by_its_namespace_and_name():
+    meta = {"name": "checkout-1.17a2", "namespace": "shop"}
+    assert _event({**CORE_EVENT, "metadata": meta}).uid == "shop/checkout-1.17a2"
+    assert _event({**CORE_EVENT, "metadata": {}}) is None
+
+
+def test_the_namespace_is_the_involved_objects_then_the_events_then_the_resources():
+    involved = {k: v for k, v in CORE_EVENT["involvedObject"].items() if k != "namespace"}
+    assert _event({**CORE_EVENT, "involvedObject": involved}).namespace == "shop"
+    node = {**CORE_EVENT, "involvedObject": {"kind": "Node", "name": "node-1"}, "metadata": {"uid": "e-4"}}
+    assert _event(node).namespace == ""
+    assert _event(node, resource={**CLUSTER, "k8s.namespace.name": "default"}).namespace == "default"
+
+
+@pytest.mark.parametrize(("count", "stored"), [
+    (0, 1), (-3, 1), (2**31 - 1, 2**31 - 1), (2**31, 2**31 - 1), (2**32, 2**31 - 1), (5.0, 5), (2.5, 1), ("7", 1), (True, 1), (None, 1),
+])
+def test_counts_are_whole_numbers_from_1_to_2_to_the_31_less_1(count, stored):
+    assert _event({**CORE_EVENT, "count": count}).count == stored

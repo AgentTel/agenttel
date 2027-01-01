@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
 
 from agenttel_server.models.events import EventType
-from agenttel_server.models.telemetry_store import LogQuery
+from agenttel_server.models.telemetry_store import K8sEventQuery, LogQuery
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry.ingest_events import ingest_events
-from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError, telemetry_store
 
 
 async def _logs(service_name: str) -> list[dict]:
@@ -346,3 +348,160 @@ async def test_only_a_string_body_routes_agenttel_events(client: AsyncClient, mo
     )
     assert resp.status_code == 200
     assert [e.event_type for e in got] == [EventType.BUDGET_ZONE_CHANGED]
+
+
+# ── k8s events ────────────────────────────────────────────────────────────────
+
+# A core/v1 Event, as the collector's k8sobjects receiver sends it in watch mode.
+_WATCHED_EVENT = _kvlist(
+    type=_s("MODIFIED"),
+    object=_kvlist(
+        kind=_s("Event"),
+        apiVersion=_s("v1"),
+        metadata=_kvlist(name=_s("web-1.17a2"), namespace=_s("shop"), uid=_s("e-1")),
+        involvedObject=_kvlist(kind=_s("Pod"), name=_s("web-1"), namespace=_s("shop")),
+        reason=_s("BackOff"),
+        message=_s("Back-off restarting failed container"),
+        type=_s("Warning"),
+        count={"intValue": "3"},
+    ),
+)
+_CLUSTER = [{"key": "k8s.cluster.name", "value": _s("prod")}]
+
+
+def _resource_logs(resource: list, *records: dict) -> dict:
+    return {"resourceLogs": [{"resource": {"attributes": resource}, "scopeLogs": [{"logRecords": list(records)}]}]}
+
+
+def _k8s_events_record(uid: str) -> tuple[list, dict]:
+    """(resource, record) as the collector's k8s_events receiver sends an event."""
+    resource = [
+        *_CLUSTER,
+        {"key": "k8s.object.kind", "value": _s("Deployment")},
+        {"key": "k8s.object.name", "value": _s("checkout")},
+    ]
+    attributes = [
+        {"key": "k8s.event.reason", "value": _s("ScalingReplicaSet")},
+        {"key": "k8s.event.uid", "value": _s(uid)},
+        {"key": "k8s.event.name", "value": _s("checkout.17a3")},
+        {"key": "k8s.namespace.name", "value": _s("shop")},
+        {"key": "k8s.event.count", "value": {"intValue": "2"}},
+    ]
+    record = {
+        "severityText": "Normal", "severityNumber": 9, "body": _s("Scaled up replica set checkout-7d9f to 3"),
+        "attributes": attributes,
+    }
+    return resource, record
+
+
+async def _k8s_events(store, tenant: str) -> list:
+    now = datetime.now(timezone.utc)
+    return await store.k8s_events(tenant, K8sEventQuery(start=now - timedelta(days=1), end=now), now=now)
+
+
+async def test_a_k8s_event_log_is_stored_as_a_log_and_as_an_event(
+    client: AsyncClient, isolated_test_tenant, memory_telemetry_store,
+):
+    key = await _create_key(client)
+    resource, record = _k8s_events_record("e-2")
+    payload = _resource_logs(_CLUSTER, {"body": _WATCHED_EVENT})
+    payload["resourceLogs"] += _resource_logs(resource, record)["resourceLogs"]
+
+    resp = await client.post("/v1/logs", json=payload, headers={"X-AgentTel-API-Key": key})
+
+    assert resp.status_code == 200
+    assert resp.json()["data"] == {"processed": 2, "rejected": 0}
+    logs = await memory_telemetry_store.search_logs(isolated_test_tenant, LogQuery())
+    assert len(logs) == 2  # each log stored as it would be without the event
+    events = sorted(await _k8s_events(memory_telemetry_store, isolated_test_tenant), key=lambda e: e.uid)
+    assert [(e.uid, e.cluster, e.namespace, e.object_kind, e.object_name, e.reason, e.type, e.count) for e in events] == [
+        ("e-1", "prod", "shop", "pod", "web-1", "BackOff", "Warning", 3),
+        ("e-2", "prod", "shop", "deployment", "checkout", "ScalingReplicaSet", "Normal", 2),
+    ]
+    for text in ("Back-off restarting failed container", "Scaled up replica set"):  # an event's text isn't kept
+        assert all(text not in e.model_dump_json() for e in events), text
+    assert {e.seen_at for e in events} == {log.timestamp for log in logs}
+
+
+async def test_logs_that_carry_no_k8s_event_write_none(
+    client: AsyncClient, isolated_test_tenant, memory_telemetry_store, monkeypatch,
+):
+    calls = []
+
+    async def write_k8s_events(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(memory_telemetry_store, "write_k8s_events", write_k8s_events)
+    key = await _create_key(client)
+    deleted = _kvlist(type=_s("DELETED"), object=_WATCHED_EVENT["kvlistValue"]["values"][1]["value"])
+    payload = _resource_logs(
+        _CLUSTER, {"body": _s("plain text")}, {"body": _kvlist(kind=_s("Pod"))}, {"body": deleted},
+    )
+
+    resp = await client.post("/v1/logs", json=payload, headers={"X-AgentTel-API-Key": key})
+
+    assert resp.status_code == 200
+    assert resp.json()["data"]["processed"] == 3
+    assert calls == []
+
+
+async def test_a_k8s_event_too_old_for_the_logs_makes_no_event(
+    client: AsyncClient, isolated_test_tenant, memory_telemetry_store,
+):
+    key = await _create_key(client)
+    payload = _resource_logs(_CLUSTER, {"body": _WATCHED_EVENT, "timeUnixNano": "1"})
+
+    resp = await client.post("/v1/logs", json=payload, headers={"X-AgentTel-API-Key": key})
+
+    assert resp.json()["data"] == {"processed": 0, "rejected": 1}
+    assert memory_telemetry_store._k8s_events == {}
+
+
+@pytest.mark.parametrize("time_field", ["timeUnixNano", "observedTimeUnixNano"])  # k8sobjects: observed only
+async def test_a_failed_event_write_fails_the_request_and_a_resend_stores_each_once(
+    client: AsyncClient, isolated_test_tenant, memory_telemetry_store, monkeypatch, time_field,
+):
+    key = await _create_key(client)
+    payload = _resource_logs(_CLUSTER, {"body": _WATCHED_EVENT, time_field: str(time.time_ns() - 10**9)})
+
+    async def down(*args, **kwargs):
+        raise TelemetryStoreUnavailableError("down")
+
+    monkeypatch.setattr(memory_telemetry_store, "write_k8s_events", down)
+    resp = await client.post("/v1/logs", json=payload, headers={"X-AgentTel-API-Key": key})
+    assert resp.status_code == 503
+    monkeypatch.undo()
+    resp = await client.post("/v1/logs", json=payload, headers={"X-AgentTel-API-Key": key})
+    assert resp.status_code == 200
+    resp = await client.post("/v1/logs", json=payload, headers={"X-AgentTel-API-Key": key})  # resent again
+    assert resp.status_code == 200
+
+    assert len(await memory_telemetry_store.search_logs(isolated_test_tenant, LogQuery())) == 1
+    assert [e.uid for e in await _k8s_events(memory_telemetry_store, isolated_test_tenant)] == ["e-1"]
+    assert len(memory_telemetry_store._k8s_events[isolated_test_tenant]) == 1
+
+
+async def test_a_log_takes_its_time_else_its_observed_time_else_the_time_of_ingest(
+    client: AsyncClient, isolated_test_tenant, memory_telemetry_store,
+):
+    key = await _create_key(client)
+    before = datetime.now(timezone.utc)
+    sent, observed = before - timedelta(minutes=20), before - timedelta(minutes=10)
+
+    def nanos(when: datetime) -> str:
+        return str(int(when.timestamp()) * 10**9)
+
+    payload = _resource_logs(
+        [{"key": "service.name", "value": _s("svc")}],
+        {"body": _s("both"), "timeUnixNano": nanos(sent), "observedTimeUnixNano": nanos(observed)},
+        {"body": _s("observed"), "observedTimeUnixNano": nanos(observed)},
+        {"body": _s("neither")},
+    )
+    resp = await client.post("/v1/logs", json=payload, headers={"X-AgentTel-API-Key": key})
+
+    assert resp.status_code == 200
+    logs = await memory_telemetry_store.search_logs(isolated_test_tenant, LogQuery())
+    times = {log.body: log.timestamp for log in logs}
+    assert times["both"] == sent.replace(microsecond=0)
+    assert times["observed"] == observed.replace(microsecond=0)
+    assert times["neither"] >= before
