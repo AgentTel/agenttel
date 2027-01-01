@@ -9,18 +9,25 @@ seed it with spans instead of mocking the store.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 
 from agenttel_server.models.service import is_deciding_span, is_entry_span
 from agenttel_server.models.telemetry_store import (
+    K8sBucket,
     K8sEvent,
     K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
+    K8sMetricSeries,
     K8sMetricValue,
     K8sMetricValues,
+    K8sPodQuery,
+    K8sPodWorkloads,
+    K8sSeriesQuery,
+    K8sWorkloadEvent,
+    K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -28,6 +35,8 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    ServiceCluster,
+    ServiceClusterQuery,
     ServiceEdge,
     ServiceWorkload,
     SliBreakdown,
@@ -58,8 +67,12 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryStoreUnavailableError,
     check_k8s_event_query,
     check_k8s_metric_query,
+    check_k8s_pod_query,
+    check_k8s_series_query,
+    check_k8s_workload_event_query,
     check_keys,
     check_limit,
+    check_service_cluster_query,
     lookup_since,
     lookup_window,
 )
@@ -72,7 +85,25 @@ from agenttel_server.platform.telemetry_store.edges import (
     assemble_edges,
     edge_window,
 )
-from agenttel_server.platform.telemetry_store.k8s import assemble_workloads, attributes_text
+from agenttel_server.platform.telemetry_store.k8s import (
+    CLUSTER_UID_KEY,
+    POD_UID_KEY,
+    Owners,
+    SeriesSeen,
+    WorkloadTies,
+    assemble_clusters,
+    assemble_k8s_series,
+    assemble_pods,
+    assemble_workload_events,
+    assemble_workloads,
+    attributes_text,
+    choose_series,
+    deployment_prefix,
+    names_deployments,
+    owner_fact,
+    pods_seen,
+    span_places,
+)
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     MINUTE,
@@ -607,28 +638,17 @@ class MemoryTelemetryStore(TelemetryStore):
         check_k8s_event_query(query)
         start, end = lookup_window(query.start, query.end, now=self._present(now))
         reasons = set(query.reasons or ())
-        newest: dict[tuple[str, str], K8sEvent] = {}
-        first: dict[tuple[str, str], datetime] = {}  # the earliest first time among each event's observations
-        for event in self._k8s_events.get(tenant_id, []):
-            if (
-                not start <= to_utc(event.seen_at) < end
-                or (query.namespace is not None and event.namespace != query.namespace)
-                or (query.object_kind is not None and event.object_kind != query.object_kind)
-                or (query.object_name is not None and event.object_name != query.object_name)
-                or (reasons and event.reason not in reasons)
-                or (query.warnings_only and event.type != "Warning")
-            ):
-                continue
-            key = (event.cluster, event.uid)
-            held = newest.get(key)
-            if held is None or _event_rank(event) > _event_rank(held):
-                newest[key] = event
-            first[key] = min(first.get(key, to_utc(event.first_seen)), to_utc(event.first_seen))
-        found = sorted(newest.values(), key=lambda e: (to_utc(e.seen_at), e.uid, e.cluster), reverse=True)
-        return [
-            e.model_copy(update={"seen_at": to_utc(e.seen_at), "first_seen": first[(e.cluster, e.uid)]})
-            for e in found[: query.limit]
-        ]
+        return _newest_events(
+            (
+                event for event in self._k8s_events.get(tenant_id, [])
+                if start <= to_utc(event.seen_at) < end
+                and (query.namespace is None or event.namespace == query.namespace)
+                and (query.object_kind is None or event.object_kind == query.object_kind)
+                and (query.object_name is None or event.object_name == query.object_name)
+                and (not reasons or event.reason in reasons)
+                and (not query.warnings_only or event.type == "Warning")
+            ),
+        )[: query.limit]
 
     async def service_workloads(
         self, tenant_id: str, since: datetime, *, now: datetime | None = None,
@@ -640,6 +660,158 @@ class MemoryTelemetryStore(TelemetryStore):
         return assemble_workloads(
             (span.service_name, span.resource_attributes, to_utc(span.end_time))
             for span in self._spans.get(tenant_id, []) if to_utc(span.end_time) >= since
+        )
+
+    def _k8s_points_in(self, tenant_id: str, start: datetime, end: datetime) -> list[K8sMetricPoint]:
+        return [p for p in self._k8s_points.get(tenant_id, []) if start <= to_utc(p.timestamp) < end]
+
+    def _raw_start(self, start: datetime) -> datetime:
+        """Where a read of raw points starts: no earlier than where its last retention pass cut."""
+        return max(start, self._horizon) if self._horizon is not None else start
+
+    @staticmethod
+    def _owners(points: list[K8sMetricPoint], cluster: str | None, namespace: str | None) -> Owners:
+        """The owners the points in a range say, in a cluster and namespace (None: any), with the clusters whose
+        pods' points name a Deployment anywhere in the range."""
+        return Owners(
+            (
+                owner_fact(p) for p in points
+                if (cluster is None or p.cluster == cluster) and (namespace is None or p.namespace == namespace)
+            ),
+            {p.cluster for p in points if names_deployments(p)},
+        )
+
+    async def k8s_pod_workloads(
+        self, tenant_id: str, query: K8sPodQuery, *, now: datetime | None = None,
+    ) -> K8sPodWorkloads:
+        self._check()
+        check_k8s_pod_query(query)
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        points = self._k8s_points_in(tenant_id, self._raw_start(start), end)
+        named = set(query.pods or ())
+        pods = pods_seen(
+            p for p in points
+            if (query.cluster is None or p.cluster == query.cluster)
+            and (query.namespace is None or p.namespace == query.namespace) and (not named or p.pod in named)
+        )
+        return assemble_pods(pods, self._owners(points, query.cluster, query.namespace), query)
+
+    async def k8s_workload_events(
+        self, tenant_id: str, query: K8sWorkloadEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sWorkloadEvent]:
+        self._check()
+        check_k8s_workload_event_query(query)
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        points = self._k8s_points_in(tenant_id, self._raw_start(start), end)
+        place = (query.cluster, query.namespace)
+        events = [
+            e for e in self._k8s_events.get(tenant_id, [])
+            if start <= to_utc(e.seen_at) < end and (e.cluster, e.namespace) == place
+        ]
+        prefix = deployment_prefix(query.workload_name) if query.workload_kind == "deployment" else None
+        ties = WorkloadTies(
+            query, pods_seen(p for p in points if (p.cluster, p.namespace) == place),
+            self._owners(points, *place),
+            # The ReplicaSets the namespace's events name, whatever the reasons asked for.
+            {
+                e.object_name for e in events
+                if prefix is not None and e.object_kind == "replicaset" and e.object_name.startswith(prefix)
+            },
+        )
+        kinds = {"pod", "replicaset", query.workload_kind}
+        names, reasons = set(ties.names), set(query.reasons or ())
+        return assemble_workload_events(
+            _newest_events(
+                e for e in events
+                if e.object_kind in kinds
+                and (e.object_name in names or (
+                    ties.prefix is not None and e.object_kind in ("pod", "replicaset")
+                    and e.object_name.startswith(ties.prefix)
+                ) or (e.object_kind == "pod" and any(e.object_name.startswith(b) for b in ties.pod_bases)))
+                and (not reasons or e.reason in reasons) and (not query.warnings_only or e.type == "Warning")
+            ),
+            ties, query.limit,
+        )
+
+    async def k8s_metric_series(
+        self, tenant_id: str, query: K8sSeriesQuery, *, now: datetime | None = None,
+    ) -> K8sMetricSeries:
+        self._check()
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        check_k8s_series_query(query, start, end)
+        held_from = first_counted(query.step, horizon=self._horizon, store_start=self._started_at)
+        start = max(start, held_from) if held_from is not None else start
+        if start >= end:
+            return K8sMetricSeries(series=[], capped=False, held_from=held_from)
+        points = self._k8s_points_in(tenant_id, start, end)
+        names = set(query.metric_names or ())
+        newest: dict[tuple[str, ...], tuple] = {}
+        for p in points:
+            if (
+                (query.cluster is None or p.cluster == query.cluster)
+                and (query.namespace is None or p.namespace == query.namespace)
+                and (query.object_kind is None or p.object_kind == query.object_kind)
+                and (query.object_name is None or p.object_name == query.object_name)
+                and (not names or p.metric_name in names)
+            ):
+                key = (
+                    p.cluster, p.namespace, p.object_kind, p.object_name, p.pod, p.metric_name,
+                    attributes_text(p.attributes),
+                )
+                rank = (to_utc(p.timestamp), p.value, p.workload_kind, p.workload_name)
+                newest[key] = max(newest.get(key, rank), rank)
+        chosen, capped = choose_series(
+            (SeriesSeen(*key, rank[2], rank[3]) for key, rank in newest.items()),
+            self._owners(points, query.cluster, query.namespace), query,
+        )
+        keys = {c.seen.key for c in chosen}
+        cells: dict[tuple[str, ...], dict[datetime, list[tuple[datetime, float]]]] = {}
+        for p in points:
+            key = (
+                p.cluster, p.namespace, p.object_kind, p.object_name, p.pod, p.metric_name,
+                attributes_text(p.attributes),
+            )
+            if key in keys:
+                at = floor_to(p.timestamp, query.step)
+                cells.setdefault(key, {}).setdefault(at, []).append((to_utc(p.timestamp), p.value))
+        buckets = {
+            key: [
+                K8sBucket(
+                    at=at, count=len(values), sum=sum(v for _, v in values), min=min(v for _, v in values),
+                    max=max(v for _, v in values), last=max(values)[1],
+                )
+                for at, values in by_bucket.items()
+            ]
+            for key, by_bucket in cells.items()
+        }
+        return assemble_k8s_series(chosen, buckets, capped=capped, held_from=held_from)
+
+    async def service_clusters(
+        self, tenant_id: str, query: ServiceClusterQuery, *, now: datetime | None = None,
+    ) -> list[ServiceCluster]:
+        self._check()
+        check_service_cluster_query(query)
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        start = self._raw_start(start)
+        services = set(query.services)
+        places = span_places(
+            (s.service_name, s.resource_attributes, to_utc(s.end_time))
+            for s in self._spans.get(tenant_id, [])
+            if s.service_name in services and start <= to_utc(s.end_time) < end
+        )
+        namespaces = {p.namespace for p in places}
+        uids = {CLUSTER_UID_KEY: {p.cluster_uid for p in places} - {""}, POD_UID_KEY: {p.pod_uid for p in places} - {""}}
+        newest: dict[str, dict[str, tuple[datetime, str]]] = {CLUSTER_UID_KEY: {}, POD_UID_KEY: {}}
+        for p in self._k8s_points_in(tenant_id, start, end):
+            if p.namespace not in namespaces:
+                continue
+            for key, wanted in uids.items():
+                uid = p.resource_attributes.get(key, "")
+                if uid in wanted:
+                    rank = (to_utc(p.timestamp), p.cluster)
+                    newest[key][uid] = max(newest[key].get(uid, rank), rank)
+        return assemble_clusters(
+            places, *({uid: rank[1] for uid, rank in newest[key].items()} for key in (CLUSTER_UID_KEY, POD_UID_KEY)),
         )
 
     async def operation_activity(
@@ -767,6 +939,21 @@ def _k8s_value(key: tuple[str, ...], points: list[K8sMetricPoint]) -> K8sMetricV
         sum=sum(p.value for p in points),
         first_at=to_utc(first.timestamp), last_at=to_utc(last.timestamp),
     )
+
+
+def _newest_events(observations: Iterable[K8sEvent]) -> list[K8sEvent]:
+    """Each event (cluster, uid) among ``observations`` once, as k8s_events reads it: its newest observation
+    (_event_rank), ``first_seen`` the earliest among them; newest first, then by uid and cluster descending."""
+    newest: dict[tuple[str, str], K8sEvent] = {}
+    first: dict[tuple[str, str], datetime] = {}  # the earliest first time among each event's observations
+    for event in observations:
+        key = (event.cluster, event.uid)
+        held = newest.get(key)
+        if held is None or _event_rank(event) > _event_rank(held):
+            newest[key] = event
+        first[key] = min(first.get(key, to_utc(event.first_seen)), to_utc(event.first_seen))
+    found = sorted(newest.values(), key=lambda e: (to_utc(e.seen_at), e.uid, e.cluster), reverse=True)
+    return [e.model_copy(update={"seen_at": to_utc(e.seen_at), "first_seen": first[(e.cluster, e.uid)]}) for e in found]
 
 
 def _event_rank(event: K8sEvent) -> tuple:

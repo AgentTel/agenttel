@@ -180,6 +180,15 @@ All notable changes to AgentTel are listed here. The format follows
 - **The telemetry store reads which Kubernetes workloads each service's spans came from**, by the namespace and owner
   workload the k8sattributes processor puts on a span's resource (`TelemetryStore.service_workloads`; ClickHouse keeps
   it in a table a materialized view fills as spans arrive, migration 0008).
+- **The telemetry store reads a Kubernetes workload's pods, events and series over time.**
+  `TelemetryStore.k8s_pod_workloads` gives each pod its workload, ReplicaSet and uid, from its metric points; a pod
+  whose points name only its ReplicaSet belongs to that ReplicaSet's Deployment when the names Kubernetes gives them
+  say so, the Deployment's own data is there and no data sent says otherwise. `TelemetryStore.k8s_workload_events`
+  reads the events about a workload, its ReplicaSets and its pods, each event as `k8s_events` reads it.
+  `TelemetryStore.k8s_metric_series` reads each Kubernetes series in buckets over a range, with each bucket's count, total,
+  lowest, highest and last value, from the first bucket the store still holds whole. `TelemetryStore.service_clusters`
+  gives the cluster of a service's spans that name none, by the pod's or the cluster's uid on the cluster's own
+  metrics. Nothing in the UI reads them, and no table changes.
 
 ### Fixed
 - **An audit row whose text holds a NUL or half a surrogate pair is saved.** Postgres holds neither, and a service or

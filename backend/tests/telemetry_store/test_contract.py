@@ -40,12 +40,16 @@ from agenttel_server.models.telemetry_store import (
     K8sMetricPoint,
     K8sMetricQuery,
     K8sMetricValues,
+    K8sPodQuery,
+    K8sSeriesQuery,
+    K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
     MetricPoint,
     OperationKey,
     OperationSeries,
     RetentionSettings,
+    ServiceClusterQuery,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -3233,6 +3237,738 @@ async def test_k8s_metric_values_give_each_series_total(store):
     assert [(v.object_name, v.count, v.model_dump().get("sum")) for v in found.values] == [
         ("app", 3, 4.0), ("checkout-1", 2, 6.0),
     ]
+
+
+# --- a k8s workload's pods, events and series, and a span's cluster ----------------------------------------------
+
+# Names as Kubernetes makes them: a ReplicaSet is its Deployment's name and a pod-template-hash, a pod its
+# ReplicaSet's name and 5 generated characters (telemetry_store/k8s.py).
+_RS = "checkout-98d569fc7"
+_POD = "checkout-98d569fc7-bcgnq"
+_POD_B = "checkout-98d569fc7-dfhjk"
+_GONE_POD = "checkout-98d569fc7-zx2q4"  # seen only in events
+_NEW_RS = "checkout-7b5d4c8f9"
+_V2_RS = "checkout-v2-98d569fc7"
+_CHECKOUT = ("deployment", "checkout")
+
+
+def _pod_point(
+    pod: str, when: datetime, *, replicaset: str = "", owner: tuple[str, str] | None = None, uid: str | None = None,
+    node: str = "node-1", cluster: str = "prod", namespace: str = "shop", container: str = "",
+    metric: str | None = None, value: float = 1.0, cluster_uid: str = "",
+) -> K8sMetricPoint:
+    """A pod's point (a container's, with ``container``), its resource as the k8sattributes processor names it: the
+    pod, its uid and node, its ReplicaSet and, with ``owner``, the workload that owns it."""
+    resource = {
+        "k8s.cluster.name": cluster, "k8s.namespace.name": namespace, "k8s.pod.name": pod,
+        "k8s.pod.uid": f"uid-{pod}" if uid is None else uid, "k8s.node.name": node,
+    }
+    if cluster_uid:
+        resource["k8s.cluster.uid"] = cluster_uid
+    if replicaset:
+        resource["k8s.replicaset.name"] = replicaset
+    if owner:
+        resource[f"k8s.{owner[0]}.name"] = owner[1]
+    if container:
+        resource["k8s.container.name"] = container
+    workload = owner or (("replicaset", replicaset) if replicaset else ("", ""))
+    kind, name = ("container", container) if container else ("pod", pod)
+    return K8sMetricPoint(
+        cluster=cluster, namespace=namespace, object_kind=kind, object_name=name, pod=pod, node=node,
+        workload_kind=workload[0], workload_name=workload[1], metric_name=metric or f"k8s.{kind}.ready",
+        resource_attributes=resource, timestamp=when, value=value,
+    )
+
+
+def _object_point(
+    kind: str, name: str, when: datetime, *, cluster: str = "prod", namespace: str = "shop", metric: str | None = None,
+    value: float = 1.0, owner: tuple[str, str] | None = None,
+) -> K8sMetricPoint:
+    """A workload's own point, as the k8s_cluster receiver sends a Deployment's or a ReplicaSet's: its name, uid and
+    namespace, and the cluster's name; with ``owner``, a resource that names an owner too."""
+    resource = {
+        "k8s.cluster.name": cluster, "k8s.namespace.name": namespace, f"k8s.{kind}.name": name,
+        f"k8s.{kind}.uid": f"uid-{name}",
+    }
+    if owner:
+        resource[f"k8s.{owner[0]}.name"] = owner[1]
+    workload = owner or (kind, name)
+    return K8sMetricPoint(
+        cluster=cluster, namespace=namespace, object_kind=kind, object_name=name, workload_kind=workload[0],
+        workload_name=workload[1], metric_name=metric or f"k8s.{kind}.desired", resource_attributes=resource,
+        timestamp=when, value=value,
+    )
+
+
+async def test_k8s_pod_workloads_give_each_pods_workload_replicaset_and_uid(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT),
+        _pod_point(_POD, base + MINUTE, replicaset=_RS, owner=_CHECKOUT, container="app"),
+        _pod_point(_POD, base + 5 * MINUTE, replicaset=_RS, owner=_CHECKOUT, node="node-2"),  # it moved
+        # Two points at one time: the greatest workload, ReplicaSet, uid and node, in that order.
+        _pod_point(_POD_B, base + 2 * MINUTE, replicaset=_RS, owner=_CHECKOUT, node="node-b"),
+        _pod_point(_POD_B, base + 2 * MINUTE, replicaset=_RS, owner=_CHECKOUT, node="node-a"),
+        _pod_point("db-0", base, owner=("statefulset", "db")),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT, namespace="other"),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT, cluster="dev"),
+        _pod_point("Z-0", base),  # no workload; upper case before lower in byte order
+        _object_point("deployment", "checkout", base),  # no pod
+    ])
+    found = await store.k8s_pod_workloads(tenant, K8sPodQuery(start=base, end=base + HOUR))
+
+    assert not found.capped
+    assert [(p.cluster, p.namespace, p.pod) for p in found.pods] == [
+        ("dev", "shop", _POD), ("prod", "other", _POD), ("prod", "shop", "Z-0"), ("prod", "shop", _POD),
+        ("prod", "shop", _POD_B), ("prod", "shop", "db-0"),
+    ]
+    bare, pod, pod_b, db = found.pods[2:]
+    assert (pod.uid, pod.node, pod.replicaset, pod.workload_kind, pod.workload_name, pod.workload_by_name) == (
+        f"uid-{_POD}", "node-2", _RS, "deployment", "checkout", False,
+    )
+    assert (pod.first_at, pod.last_at) == (base, base + 5 * MINUTE)
+    assert (pod_b.node, pod_b.first_at, pod_b.last_at) == ("node-b", base + 2 * MINUTE, base + 2 * MINUTE)
+    assert (bare.uid, bare.replicaset, bare.workload_kind, bare.workload_name) == ("uid-Z-0", "", "", "")
+    assert (db.replicaset, db.workload_kind, db.workload_name) == ("", "statefulset", "db")
+
+    async def pods(**filters) -> list[tuple[str, str, str]]:
+        read = await store.k8s_pod_workloads(tenant, K8sPodQuery(start=base, end=base + HOUR, **filters))
+        return [(p.cluster, p.namespace, p.pod) for p in read.pods]
+
+    assert await pods(workload_kind="deployment", workload_name="checkout") == [
+        ("dev", "shop", _POD), ("prod", "other", _POD), ("prod", "shop", _POD), ("prod", "shop", _POD_B),
+    ]
+    assert await pods(cluster="prod", namespace="shop") == [
+        ("prod", "shop", "Z-0"), ("prod", "shop", _POD), ("prod", "shop", _POD_B), ("prod", "shop", "db-0"),
+    ]
+    assert await pods(pods=[_POD]) == [("dev", "shop", _POD), ("prod", "other", _POD), ("prod", "shop", _POD)]
+    assert await pods(workload_kind="statefulset", workload_name="db") == [("prod", "shop", "db-0")]
+    assert await pods(pods=[]) == await pods()  # an empty list names no filter
+    two = await store.k8s_pod_workloads(tenant, K8sPodQuery(start=base, end=base + HOUR, limit=2))
+    assert two.capped and two.pods == found.pods[:2]
+    six = await store.k8s_pod_workloads(tenant, K8sPodQuery(start=base, end=base + HOUR, limit=6))
+    assert not six.capped and six.pods == found.pods
+    with pytest.raises(ValueError):
+        K8sPodQuery(workload_kind="deployment")
+
+
+async def test_a_pod_whose_points_name_only_its_replicaset_gets_its_deployment_by_name(store):
+    """Where the Collector names no pod's Deployment, a pod whose points name only its ReplicaSet is the Deployment's
+    that its name says, when the Deployment's own data is there and nothing sent says otherwise."""
+    base = _base()
+    bare = [
+        _pod_point(_POD, base, replicaset=_RS),
+        _pod_point(_POD, base + MINUTE, replicaset=_RS, container="app"),
+    ]
+    deployment = _object_point("deployment", "checkout", base, value=2.0)
+
+    async def workload_of(points: list[K8sMetricPoint], pod: str = _POD) -> tuple[str, str, bool]:
+        tenant = _tenant()
+        await store.write_k8s_metric_points(tenant, points)
+        query = K8sPodQuery(start=base, end=base + HOUR, cluster="prod", namespace="shop", pods=[pod])
+        found = (await store.k8s_pod_workloads(tenant, query)).pods
+        assert [p.pod for p in found] == [pod]
+        return found[0].workload_kind, found[0].workload_name, found[0].workload_by_name
+
+    stays = ("replicaset", _RS, False)
+    assert await workload_of([*bare, deployment]) == ("deployment", "checkout", True)
+    # The Deployment must be there: in the range, the cluster and the namespace.
+    assert await workload_of(bare) == stays
+    assert await workload_of([*bare, _object_point("deployment", "checkout", base - MINUTE)]) == stays
+    assert await workload_of([*bare, _object_point("deployment", "checkout", base, namespace="other")]) == stays
+    assert await workload_of([*bare, _object_point("deployment", "checkout", base, cluster="dev")]) == stays
+    # Its workload's own points count as the Deployment's: a pod's point naming it.
+    other_pod = _pod_point("checkout-5c6d7-bcdfg", base, replicaset="checkout-5c6d7", owner=_CHECKOUT, cluster="dev")
+    assert await workload_of([*bare, other_pod]) == stays  # in another cluster
+    # What the data reports wins: a point naming that ReplicaSet with Deployment other.
+    reported = _object_point("replicaset", _RS, base, owner=("deployment", "other"))
+    assert await workload_of([*bare, deployment, reported]) == stays
+    # The processor's silence counts: where another pod's point names Deployment cart, even in another namespace, the
+    # Collector names every labelled pod's Deployment, so this pod has no pod-template-hash label of its ReplicaSet.
+    cart = _pod_point("cart-5c6d7-bcdfg", base, replicaset="cart-5c6d7", owner=("deployment", "cart"), namespace="store")
+    assert await workload_of([*bare, deployment, cart]) == stays
+    # checkout-v2's ReplicaSet beside checkout is not checkout's.
+    v2_pod = f"{_V2_RS}-bcgnq"
+    assert await workload_of([_pod_point(v2_pod, base, replicaset=_V2_RS), deployment], v2_pod) == (
+        "replicaset", _V2_RS, False,
+    )
+
+    # A Deployment's filter takes the pods its name gives it.
+    tenant = _tenant()
+    await store.write_k8s_metric_points(tenant, [*bare, deployment])
+    read = await store.k8s_pod_workloads(
+        tenant, K8sPodQuery(start=base, end=base + HOUR, workload_kind="deployment", workload_name="checkout"),
+    )
+    assert [(p.pod, p.replicaset, p.workload_by_name) for p in read.pods] == [(_POD, _RS, True)]
+    by_replicaset = K8sPodQuery(start=base, end=base + HOUR, workload_kind="replicaset", workload_name=_RS)
+    assert (await store.k8s_pod_workloads(tenant, by_replicaset)).pods == []
+
+
+async def test_k8s_workload_events_read_a_deployments_replicaset_and_pod_events(store):
+    tenant, base = _tenant(), _base()
+    v2 = ("deployment", "checkout-v2")
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT),
+        _object_point("deployment", "checkout-v2", base),
+        _pod_point(f"{_V2_RS}-bcgnq", base, replicaset=_V2_RS, owner=v2),
+        _pod_point("cart-5c6d7-bcdfg", base, replicaset="cart-5c6d7", owner=("deployment", "cart")),
+        _object_point("statefulset", "db", base),
+        _pod_point("db-0", base, owner=("statefulset", "db")),
+    ])
+
+    def at(minutes: int) -> datetime:
+        return base + timedelta(minutes=minutes)
+
+    await store.write_k8s_events(tenant, [
+        _k8s_event("scaled", at(1), reason="ScalingReplicaSet", kind="Normal", object_kind="deployment",
+                   object_name="checkout"),
+        _k8s_event("created", at(2), reason="SuccessfulCreate", kind="Normal", object_kind="replicaset",
+                   object_name=_RS),
+        # A new ReplicaSet that made no pod: known only by its name and its event.
+        _k8s_event("failed-create", at(3), reason="FailedCreate", object_kind="replicaset", object_name=_NEW_RS),
+        _k8s_event("backoff", at(4), object_name=_POD),
+        # A pod that lived between two collections: no points, its ReplicaSet's by name.
+        _k8s_event("killing", at(5), reason="Killing", kind="Normal", object_name=_GONE_POD),
+        # None of these is checkout's.
+        _k8s_event("v2-scaled", at(6), object_kind="deployment", object_name="checkout-v2"),
+        _k8s_event("v2-created", at(6), object_kind="replicaset", object_name=_V2_RS),
+        _k8s_event("v2-backoff", at(6), object_name=f"{_V2_RS}-bcgnq"),
+        _k8s_event("v2-gone", at(6), object_name=f"{_V2_RS}-zx2q4"),
+        _k8s_event("cart", at(6), object_name="cart-5c6d7-bcdfg"),
+        _k8s_event("other-namespace", at(6), namespace="other", object_kind="deployment", object_name="checkout"),
+        _k8s_event("other-cluster", at(6), cluster="dev", object_kind="deployment", object_name="checkout"),
+        _k8s_event("node", at(6), reason="NodeNotReady", object_kind="node", object_name="checkout"),
+        _k8s_event("db-scaled", at(7), reason="SuccessfulCreate", kind="Normal", object_kind="statefulset",
+                   object_name="db"),
+        _k8s_event("db-backoff", at(7), object_name="db-0"),
+        _k8s_event("db-gone", at(7), object_name="db-1"),  # a StatefulSet's pods are read by their points only
+    ])
+
+    async def events(kind: str, name: str) -> list:
+        query = K8sWorkloadEventQuery(
+            start=base, end=base + HOUR, cluster="prod", namespace="shop", workload_kind=kind, workload_name=name,
+        )
+        return await store.k8s_workload_events(tenant, query)
+
+    found = await events("deployment", "checkout")
+    assert [(e.uid, e.object_kind, e.object_name, e.via, e.by_name) for e in found] == [
+        ("killing", "pod", _GONE_POD, "pod", True),
+        ("backoff", "pod", _POD, "pod", False),
+        ("failed-create", "replicaset", _NEW_RS, "replicaset", True),
+        ("created", "replicaset", _RS, "replicaset", False),
+        ("scaled", "deployment", "checkout", "workload", False),
+    ]
+    assert [(e.seen_at, e.reason, e.type, e.cluster, e.namespace) for e in found[:1]] == [
+        (at(5), "Killing", "Normal", "prod", "shop"),
+    ]
+    assert [(e.uid, e.via) for e in await events("deployment", "checkout-v2")] == [
+        ("v2-scaled", "workload"), ("v2-gone", "pod"), ("v2-created", "replicaset"), ("v2-backoff", "pod"),
+    ]
+    assert [(e.uid, e.via, e.by_name) for e in await events("statefulset", "db")] == [
+        ("db-scaled", "workload", False), ("db-backoff", "pod", False),
+    ]
+    assert await events("deployment", "nothing") == []
+
+
+async def test_k8s_workload_events_read_each_event_as_k8s_events_does(store):
+    tenant, base = _tenant(), _base()
+    v2_pod = f"{_V2_RS}-bcgnq"
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT),
+        _pod_point(v2_pod, base, replicaset=_V2_RS, owner=("deployment", "checkout-v2")),
+    ])
+    first = base - 10 * MINUTE
+    await store.write_k8s_events(tenant, [
+        # Two observations of one event: the newest, with the earliest first time.
+        _k8s_event("a", base, count=1, object_name=_POD).model_copy(update={"first_seen": first}),
+        _k8s_event("a", base + 2 * MINUTE, count=3, object_name=_POD),
+        _k8s_event("b", base + 2 * MINUTE, reason="Pulled", kind="Normal", object_name=_POD),
+        _k8s_event("c", base + MINUTE, reason="ScalingReplicaSet", kind="Normal", object_kind="deployment",
+                   object_name="checkout"),
+        # checkout-v2's pod's, newer, its name starting as checkout's pods' do: never take a place.
+        *(_k8s_event(f"v2-{i}", base + 3 * MINUTE, object_name=v2_pod) for i in range(5)),
+    ])
+
+    async def uids(**filters) -> list:
+        query = K8sWorkloadEventQuery(
+            start=base, end=base + HOUR, cluster="prod", namespace="shop", workload_kind="deployment",
+            workload_name="checkout", **filters,
+        )
+        return await store.k8s_workload_events(tenant, query)
+
+    found = await uids()
+    # Newest first; at one time, the higher uid first.
+    assert [(e.uid, e.count, e.seen_at, e.first_seen) for e in found] == [
+        ("b", 1, base + 2 * MINUTE, base + 2 * MINUTE), ("a", 3, base + 2 * MINUTE, first),
+        ("c", 1, base + MINUTE, base + MINUTE),
+    ]
+    assert await uids(limit=2) == found[:2]
+    assert [e.uid for e in await uids(limit=1)] == ["b"]
+    assert [e.uid for e in await uids(reasons=["BackOff"])] == ["a"]
+    assert [e.uid for e in await uids(reasons=["Pulled", "ScalingReplicaSet"])] == ["b", "c"]
+    assert [e.uid for e in await uids(warnings_only=True)] == ["a"]
+    # Each as k8s_events reads it.
+    plain = await store.k8s_events(tenant, K8sEventQuery(start=base, end=base + HOUR, namespace="shop"))
+    assert [K8sEvent(**e.model_dump(exclude={"via", "by_name"})) for e in found] == [
+        e for e in plain if e.uid in {"a", "b", "c"}
+    ]
+
+
+async def test_k8s_workload_events_read_the_pods_with_no_points_of_a_replicaset_its_points_report(store):
+    """A ReplicaSet whose name isn't the Deployment's (one it adopted), owned by what its pods' points report: its pod
+    with no points is the Deployment's by name, through that ReplicaSet; a pod of a ReplicaSet no point names isn't."""
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base),
+        _pod_point("legacy-5c6d7-bcdfg", base, replicaset="legacy-5c6d7", owner=_CHECKOUT),
+    ])
+    await store.write_k8s_events(tenant, [
+        _k8s_event("seen", base + MINUTE, object_name="legacy-5c6d7-bcdfg"),
+        _k8s_event("pointless", base + 2 * MINUTE, reason="FailedScheduling", object_name="legacy-5c6d7-hjklm"),
+        _k8s_event("stranger", base + 3 * MINUTE, object_name="legacy-9f8b7-bcdfg"),
+    ])
+    query = K8sWorkloadEventQuery(
+        start=base, end=base + HOUR, cluster="prod", namespace="shop", workload_kind="deployment",
+        workload_name="checkout",
+    )
+    found = await store.k8s_workload_events(tenant, query)
+    assert [(e.uid, e.via, e.by_name) for e in found] == [("pointless", "pod", True), ("seen", "pod", False)]
+
+
+def _buckets(series) -> list[tuple]:
+    return [(b.at, b.count, b.sum, b.min, b.max, b.last) for b in series.buckets]
+
+
+async def test_k8s_metric_series_bucket_each_series_over_time(store):
+    """Buckets of 1, 5 and 420 minutes (7 hours, which doesn't divide a day: multiples of 7 hours since the epoch, not
+    since midnight), only those with points; last is the highest of a bucket's newest points. Values are whole or
+    halves, so every store's sums agree to the bit."""
+    tenant, base = _tenant(), _base()
+
+    def at(minutes: int, seconds: int = 0) -> datetime:
+        return base + timedelta(minutes=minutes, seconds=seconds)
+
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("app", at(0), 1.0), _k8s_point("app", at(0, 30), 3.0), _k8s_point("app", at(1, 15), 2.0),
+        _k8s_point("app", at(6), 4.5),
+        _k8s_point("app", at(7, 10), 5.0), _k8s_point("app", at(7, 10), 7.0),  # at one time, the lower written first
+        _k8s_point("checkout-1", at(2), 0.5, metric="k8s.pod.phase", kind="pod"),
+        _k8s_point("B", at(3), 1.0),  # upper case before lower in byte order
+    ])
+
+    async def read(step: timedelta):
+        found = await store.k8s_metric_series(tenant, K8sSeriesQuery(start=base, end=base + HOUR, step=step))
+        assert not found.capped
+        return found
+
+    minutes = await read(MINUTE)
+    values = await store.k8s_metric_values(tenant, K8sMetricQuery(start=base, end=base + HOUR))
+    assert [(s.object_name, s.metric_name, s.pod) for s in minutes.series] == [
+        (v.object_name, v.metric_name, v.pod) for v in values.values
+    ] == [("B", "k8s.container.restarts", "checkout-1"), ("app", "k8s.container.restarts", "checkout-1"),
+          ("checkout-1", "k8s.pod.phase", "checkout-1")]
+    bee, app, pod = minutes.series
+    assert (app.cluster, app.namespace, app.object_kind, app.attributes) == ("prod", "shop", "container", {})
+    assert (app.workload_kind, app.workload_name, app.workload_by_name) == ("deployment", "checkout", False)
+    assert _buckets(app) == [
+        (at(0), 2, 4.0, 1.0, 3.0, 3.0), (at(1), 1, 2.0, 2.0, 2.0, 2.0), (at(6), 1, 4.5, 4.5, 4.5, 4.5),
+        (at(7), 2, 12.0, 5.0, 7.0, 7.0),
+    ]
+    assert _buckets(bee) == [(at(3), 1, 1.0, 1.0, 1.0, 1.0)]
+    assert _buckets(pod) == [(at(2), 1, 0.5, 0.5, 0.5, 0.5)]
+    five = (await read(5 * MINUTE)).series[1]
+    assert _buckets(five) == [(at(0), 3, 6.0, 1.0, 3.0, 2.0), (at(5), 3, 16.5, 4.5, 7.0, 7.0)]
+    seven_hours = 420 * MINUTE
+    [bucket] = (await read(seven_hours)).series[1].buckets
+    assert bucket.at == floor_to(base, seven_hours)
+    assert (bucket.at - datetime(1970, 1, 1, tzinfo=timezone.utc)) % seven_hours == timedelta(0)
+    assert (bucket.count, bucket.sum, bucket.min, bucket.max, bucket.last) == (6, 22.5, 1.0, 7.0, 7.0)
+
+
+async def test_k8s_metric_series_of_a_deployment_take_its_replicasets_series(store):
+    """A ReplicaSet's own series names no Deployment: a Deployment's filter takes those of its ReplicaSets a pod's point
+    names with it, and those its name gives it."""
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _object_point("deployment", "checkout", base, value=3.0),
+        _object_point("replicaset", _RS, base, value=3.0),
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT),
+        _object_point("replicaset", _NEW_RS, base, value=1.0),  # no pods yet
+        _object_point("deployment", "checkout-v2", base),
+        _object_point("replicaset", _V2_RS, base),
+        # cache's Deployment has points only in another namespace.
+        _object_point("replicaset", "cache-7b9c8d", base),
+        _object_point("deployment", "cache", base, namespace="other"),
+    ])
+
+    async def series(**filters) -> list[tuple]:
+        found = await store.k8s_metric_series(tenant, K8sSeriesQuery(start=base, end=base + HOUR, **filters))
+        return [
+            (s.namespace, s.object_kind, s.object_name, s.metric_name, s.workload_kind, s.workload_name,
+             s.workload_by_name)
+            for s in found.series
+        ]
+
+    assert await series(workload_kind="deployment", workload_name="checkout") == [
+        ("shop", "deployment", "checkout", "k8s.deployment.desired", "deployment", "checkout", False),
+        ("shop", "pod", _POD, "k8s.pod.ready", "deployment", "checkout", False),
+        ("shop", "replicaset", _NEW_RS, "k8s.replicaset.desired", "deployment", "checkout", True),
+        ("shop", "replicaset", _RS, "k8s.replicaset.desired", "deployment", "checkout", False),
+    ]
+    assert await series(workload_kind="deployment", workload_name="cache") == [
+        ("other", "deployment", "cache", "k8s.deployment.desired", "deployment", "cache", False),
+    ]
+    assert await series(object_kind="replicaset", namespace="shop") == [
+        ("shop", "replicaset", "cache-7b9c8d", "k8s.replicaset.desired", "replicaset", "cache-7b9c8d", False),
+        ("shop", "replicaset", _NEW_RS, "k8s.replicaset.desired", "deployment", "checkout", True),
+        ("shop", "replicaset", _RS, "k8s.replicaset.desired", "deployment", "checkout", False),
+        ("shop", "replicaset", _V2_RS, "k8s.replicaset.desired", "deployment", "checkout-v2", True),
+    ]
+    assert await series(workload_kind="replicaset", workload_name=_RS) == []
+    assert await series(object_kind="replicaset", object_name=_RS) == [
+        ("shop", "replicaset", _RS, "k8s.replicaset.desired", "deployment", "checkout", False),
+    ]
+    with pytest.raises(ValueError):
+        K8sSeriesQuery(object_name=_RS)
+    with pytest.raises(ValueError):
+        K8sSeriesQuery(workload_name="checkout")
+
+
+async def test_k8s_metric_series_start_where_the_store_still_holds_whole_buckets(store, monkeypatch):
+    """``held_from``: None while the store holds everything; no earlier than the bucket a store's start falls in; after
+    a raw retention pass, the horizon rounded up to the step. No bucket starts before it."""
+    now = datetime.now(timezone.utc)
+    step = HOUR
+
+    def query(start: datetime, end: datetime = now) -> K8sSeriesQuery:
+        return K8sSeriesQuery(start=start, end=end, step=step, object_kind="container")
+
+    tenant = _tenant()
+    await store.write_k8s_metric_points(tenant, [
+        _k8s_point("app", now - 3 * HOUR, 1.0), _k8s_point("app", now - 10 * MINUTE, 2.0),
+    ])
+    if hasattr(store, "_started_at"):  # the ClickHouse test store's began 400 days back
+        monkeypatch.setattr(store, "_started_at", None)
+    if isinstance(store, clickhouse_module.ClickHouseTelemetryStore):
+        await store.apply_retention(RetentionSettings(raw_days=0))  # keeps everything
+    whole = await store.k8s_metric_series(tenant, query(now - 4 * HOUR), now=now)
+    assert whole.held_from is None
+    assert [[b.at for b in s.buckets] for s in whole.series] == [[floor_to(now - 3 * HOUR, step), floor_to(now - 10 * MINUTE, step)]]
+
+    if hasattr(store, "_started_at"):
+        began = floor_to(now - 2 * HOUR, step) + 17 * MINUTE  # a bucket after the first point's, at any clock
+        monkeypatch.setattr(store, "_started_at", began)
+        started = await store.k8s_metric_series(tenant, query(now - 4 * HOUR), now=now)
+        assert started.held_from == floor_to(began, step)
+        assert [b.at for b in started.series[0].buckets] == [floor_to(now - 10 * MINUTE, step)]
+        monkeypatch.setattr(store, "_started_at", None)
+
+    if isinstance(store, PostgresTelemetryStore):  # as production builds it; a pass deletes up to the same horizon
+        store = PostgresTelemetryStore(store._storage, build_index=False, retention_days=7)
+    else:
+        await store.apply_retention(RetentionSettings(raw_days=7))
+    horizon = await store.span_retention_horizon(now=now)
+    held_from = ceil_to(horizon, step)
+    tenant = _tenant()
+    points = [_k8s_point("app", held_from + 5 * MINUTE, 1.0), _k8s_point("app", now - 10 * MINUTE, 2.0)]
+    if held_from - horizon > timedelta(seconds=2):  # a point the pass kept, in a bucket it cut through
+        points.append(_k8s_point("app", horizon + (held_from - horizon) / 2, 100.0))
+    await store.write_k8s_metric_points(tenant, points)
+
+    found = await store.k8s_metric_series(tenant, query(now - timedelta(days=7)), now=now)
+    assert found.held_from == held_from
+    [series] = found.series
+    assert [(b.at, b.count, b.sum) for b in series.buckets] == [
+        (held_from, 1, 1.0), (floor_to(now - 10 * MINUTE, step), 1, 2.0),
+    ]
+    before = await store.k8s_metric_series(tenant, query(now - timedelta(days=7), held_from), now=now)
+    assert before.series == [] and before.held_from == held_from
+
+
+def _unplaced(pod_uid: str = "", cluster_uid: str = "", **names: str) -> dict:
+    """A span's resource from a Collector that names no cluster: the k8sattributes processor's namespace and
+    Deployment, and the uids asked for."""
+    resource = {"k8s.namespace.name": "shop", "k8s.deployment.name": "checkout", **names}
+    if pod_uid:
+        resource["k8s.pod.uid"] = pod_uid
+    if cluster_uid:
+        resource["k8s.cluster.uid"] = cluster_uid
+    return resource
+
+
+def _clusters(found) -> list[tuple]:
+    return [
+        (c.service_name, c.namespace, c.workload_kind, c.workload_name, c.cluster, c.matched_by, c.last_seen)
+        for c in found
+    ]
+
+
+async def test_service_clusters_match_spans_with_no_cluster_by_uid(store):
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT, uid="u1", cluster="shop-prod", cluster_uid="c-prod"),
+        _pod_point(_POD_B, base, replicaset=_RS, owner=_CHECKOUT, uid="u2", cluster="shop-eu", cluster_uid="c-eu"),
+    ])
+
+    def at(minutes: int) -> datetime:
+        return base + timedelta(minutes=minutes)
+
+    await store.write_spans(tenant, [
+        _span("checkout", "GET /cart", at(1), resource=_unplaced("u1")),
+        _span("checkout", "GET /cart", at(2), resource=_unplaced("u1")),
+        _span("checkout", "GET /cart", at(3), resource=_unplaced("u2")),
+        _span("checkout", "GET /cart", at(4), resource=_unplaced(cluster_uid="c-eu")),
+        # The cluster's uid says one cluster and the pod's another: the cluster's uid wins.
+        _span("checkout", "GET /cart", at(5), resource=_unplaced("u2", "c-prod")),
+        _span("checkout", "GET /cart", at(6), resource=_unplaced("u9", "c-9")),  # known to no cluster's points
+        # A span that names its cluster is service_workloads'; another service's isn't asked for.
+        _span("checkout", "GET /cart", at(7), resource=_unplaced("u1", **{"k8s.cluster.name": "shop-prod"})),
+        _span("cart", "GET /", at(7), resource=_unplaced("u1")),
+    ])
+    found = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], start=base, end=base + HOUR))
+
+    placed = ("checkout", "shop", "deployment", "checkout")
+    assert _clusters(found) == [
+        (*placed, "", "", at(6)),
+        (*placed, "shop-eu", "cluster_uid", at(4)),
+        (*placed, "shop-eu", "pod_uid", at(3)),
+        (*placed, "shop-prod", "cluster_uid", at(5)),
+        (*placed, "shop-prod", "pod_uid", at(2)),
+    ]
+    both = await store.service_clusters(tenant, ServiceClusterQuery(services=["cart", "checkout"], start=base, end=base + HOUR))
+    assert _clusters(both)[0] == ("cart", "shop", "deployment", "checkout", "shop-prod", "pod_uid", at(7))
+    assert _clusters(both)[1:] == _clusters(found)
+    # The names stored stay as sent.
+    assert [(w.service_name, w.cluster) for w in await store.service_workloads(tenant, base)] == [
+        ("cart", ""), ("checkout", ""), ("checkout", "shop-prod"),
+    ]
+
+
+async def test_service_clusters_never_match_by_a_workloads_name(store):
+    """A cluster that sends spans and no cluster data of its own would be matched to another that runs a workload of
+    that name: spans with no uid stay unplaced, whatever the points name."""
+    tenant, base = _tenant(), _base()
+    await store.write_k8s_metric_points(tenant, [
+        _pod_point(_POD, base, replicaset=_RS, owner=_CHECKOUT, cluster="shop-prod", cluster_uid="c-prod"),
+        _object_point("deployment", "checkout", base, cluster="shop-prod"),
+    ])
+    await store.write_spans(tenant, [_span("checkout", "GET /cart", base + MINUTE, resource=_unplaced())])
+    found = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], start=base, end=base + HOUR))
+    assert _clusters(found) == [("checkout", "shop", "deployment", "checkout", "", "", base + MINUTE)]
+
+
+async def test_the_k8s_workload_reads_take_a_range_over_an_hour(store):
+    """Data over 3 hours: a read from 3 hours back takes it all; one with no start, the last hour."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    times = [now - 170 * MINUTE, now - 100 * MINUTE, now - 30 * MINUTE]
+    pods = [f"{_RS}-{suffix}" for suffix in ("bcdfg", "hjklm", "npqrs")]
+    three_hours = {"start": now - 3 * HOUR, "end": now}
+    await store.write_k8s_metric_points(tenant, [
+        _pod_point(pod, when, replicaset=_RS, owner=_CHECKOUT) for pod, when in zip(pods, times, strict=True)
+    ])
+
+    # k8s_pod_workloads
+    found = await store.k8s_pod_workloads(tenant, K8sPodQuery(**three_hours), now=now)
+    assert [p.pod for p in found.pods] == pods
+    assert [p.pod for p in (await store.k8s_pod_workloads(tenant, K8sPodQuery(), now=now)).pods] == pods[2:]
+    # k8s_workload_events
+    await store.write_k8s_events(tenant, [
+        _k8s_event(f"e{i}", when, object_kind="deployment", object_name="checkout") for i, when in enumerate(times)
+    ])
+    workload = {"cluster": "prod", "namespace": "shop", "workload_kind": "deployment", "workload_name": "checkout"}
+    events = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**three_hours, **workload), now=now)
+    assert [e.uid for e in events] == ["e2", "e1", "e0"]
+    recent = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**workload), now=now)
+    assert [e.uid for e in recent] == ["e2"]
+    # k8s_metric_series
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**three_hours, object_kind="pod"), now=now)
+    assert [(s.object_name, [b.at for b in s.buckets]) for s in series.series] == [
+        (pod, [floor_to(when, MINUTE)]) for pod, when in zip(pods, times, strict=True)
+    ]
+    recent_series = await store.k8s_metric_series(tenant, K8sSeriesQuery(object_kind="pod"), now=now)
+    assert [s.object_name for s in recent_series.series] == pods[2:]
+    # service_clusters
+    await store.write_spans(tenant, [
+        _span("checkout", "op", when, resource=_unplaced(f"uid-{pod}", **{"k8s.deployment.name": f"w{i}"}))
+        for i, (pod, when) in enumerate(zip(pods, times, strict=True))
+    ])
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **three_hours), now=now)
+    assert [(c.workload_name, c.cluster, c.matched_by) for c in clusters] == [
+        ("w0", "prod", "pod_uid"), ("w1", "prod", "pod_uid"), ("w2", "prod", "pod_uid"),
+    ]
+    recent_clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"]), now=now)
+    assert [c.workload_name for c in recent_clusters] == ["w2"]
+
+
+async def test_the_k8s_workload_reads_stay_with_their_tenant(store):
+    tenant, other, base = _tenant(), _tenant(), _base()
+    window = {"start": base, "end": base + HOUR}
+    both = ((tenant, "mine", base), (other, "theirs", base + MINUTE))  # the other's is newer, with the same uid
+    for who, name, when in both:
+        await store.write_k8s_metric_points(who, [
+            _pod_point(f"{name}-pod", when, owner=_CHECKOUT), _pod_point(f"{name}-placed", when, uid="u1", cluster=name),
+        ])
+
+    # k8s_pod_workloads
+    pods = await store.k8s_pod_workloads(tenant, K8sPodQuery(**window))
+    assert [p.pod for p in pods.pods] == ["mine-placed", "mine-pod"]
+    # k8s_workload_events
+    for who, name, when in both:
+        await store.write_k8s_events(who, [_k8s_event(f"{name}-event", when, object_kind="deployment", object_name="checkout")])
+    query = K8sWorkloadEventQuery(
+        **window, cluster="prod", namespace="shop", workload_kind="deployment", workload_name="checkout",
+    )
+    assert [e.uid for e in await store.k8s_workload_events(tenant, query)] == ["mine-event"]
+    # k8s_metric_series
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window))
+    assert [s.object_name for s in series.series] == ["mine-placed", "mine-pod"]
+    # service_clusters
+    for who, _, when in both:
+        await store.write_spans(who, [_span("checkout", "op", when, resource=_unplaced("u1"))])
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **window))
+    assert [(c.cluster, c.matched_by) for c in clusters] == [("mine", "pod_uid")]
+
+
+async def test_k8s_workload_read_queries_over_the_limits_are_refused(store):
+    tenant, base = _tenant(), _base()
+    window = {"start": base, "end": base + HOUR}
+    week_and_more = {"start": base - timedelta(days=7, minutes=1), "end": base}
+
+    # k8s_pod_workloads
+    for query in (
+        K8sPodQuery(**window, limit=0),
+        K8sPodQuery(**window, limit=base_module.MAX_K8S_PODS + 1),
+        K8sPodQuery(**window, pods=[f"p{i}" for i in range(base_module.MAX_K8S_PODS_NAMED + 1)]),
+        K8sPodQuery(**week_and_more),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.k8s_pod_workloads(tenant, query)
+    most = K8sPodQuery(
+        **window, pods=[f"p{i}" for i in range(base_module.MAX_K8S_PODS_NAMED)], limit=base_module.MAX_K8S_PODS,
+    )
+    assert (await store.k8s_pod_workloads(tenant, most)).pods == []
+    with pytest.raises(ValueError):
+        K8sPodQuery(workload_name="checkout")
+    # k8s_workload_events
+    workload = {"namespace": "shop", "workload_kind": "deployment", "workload_name": "checkout"}
+    for query in (
+        K8sWorkloadEventQuery(**window, **workload, limit=0),
+        K8sWorkloadEventQuery(**window, **workload, limit=MAX_K8S_EVENTS + 1),
+        K8sWorkloadEventQuery(**window, **workload, reasons=[f"r{i}" for i in range(MAX_K8S_EVENT_REASONS + 1)]),
+        K8sWorkloadEventQuery(**week_and_more, **workload),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.k8s_workload_events(tenant, query)
+    with pytest.raises(ValueError):
+        K8sWorkloadEventQuery(namespace="shop", workload_kind="deployment")
+    # k8s_metric_series
+    cells = base_module.MAX_K8S_SERIES_CELLS
+    for query in (
+        K8sSeriesQuery(**window, limit=0),
+        K8sSeriesQuery(**window, limit=MAX_K8S_SERIES + 1),
+        K8sSeriesQuery(**window, metric_names=[f"m{i}" for i in range(MAX_K8S_METRIC_NAMES + 1)]),
+        K8sSeriesQuery(**window, limit=cells // 60 + 1),  # 60 buckets a series: over the cells
+        K8sSeriesQuery(**window, step=timedelta(seconds=90)),
+        K8sSeriesQuery(**window, step=timedelta(seconds=30)),
+        K8sSeriesQuery(**window, step=timedelta(days=1, minutes=1)),
+        K8sSeriesQuery(**week_and_more, step=timedelta(days=1)),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.k8s_metric_series(tenant, query)
+    for query in (
+        K8sSeriesQuery(**window, limit=cells // 60),
+        K8sSeriesQuery(start=base - timedelta(days=6), end=base + HOUR, step=timedelta(days=1), limit=MAX_K8S_SERIES),
+    ):
+        found = await store.k8s_metric_series(tenant, query)
+        assert found.series == [] and not found.capped
+    with pytest.raises(ValueError):
+        K8sSeriesQuery(workload_kind="deployment")
+    # service_clusters
+    for query in (
+        ServiceClusterQuery(services=[], **window),
+        ServiceClusterQuery(services=[f"s{i}" for i in range(base_module.MAX_SERVICE_CLUSTER_SERVICES + 1)], **window),
+        ServiceClusterQuery(services=["checkout"], **week_and_more),
+    ):
+        with pytest.raises(TelemetryRequestError):
+            await store.service_clusters(tenant, query)
+    most_services = [f"s{i}" for i in range(base_module.MAX_SERVICE_CLUSTER_SERVICES)]
+    assert await store.service_clusters(tenant, ServiceClusterQuery(services=most_services, **window)) == []
+
+
+async def test_the_k8s_workload_reads_never_read_past_their_retention_horizon(store):
+    """A pass keeping a day of raw telemetry and three of logs: the pods, series and clusters nothing from before the
+    raw horizon, whether or not it is deleted yet (Postgres reads by the horizon as production builds it); the events
+    nothing from before the log horizon."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    old, between, fresh = now - timedelta(days=4), now - timedelta(days=2), now - HOUR
+    window = {"start": now - timedelta(days=5), "end": now}
+    retention = RetentionSettings(raw_days=1, log_days=3)
+
+    def pod(when: datetime, name: str) -> K8sMetricPoint:
+        return _pod_point(f"{_RS}-{name}", when, replicaset=_RS, owner=_CHECKOUT)
+
+    def span(when: datetime, name: str) -> SpanRecord:
+        return _span("checkout", "op", when, resource=_unplaced(f"uid-{_RS}-{name}", **{"k8s.deployment.name": name}))
+
+    await store.write_k8s_metric_points(tenant, [pod(old, "bcdfg"), pod(between, "hjklm"), pod(fresh, "npqrs")])
+    await store.write_spans(tenant, [span(old, "bcdfg"), span(between, "hjklm"), span(fresh, "npqrs")])
+    await store.write_k8s_events(tenant, [
+        _k8s_event(name, when, object_kind="deployment", object_name="checkout")
+        for name, when in (("old", old), ("between", between), ("fresh", fresh))
+    ])
+    await store.apply_retention(retention)
+    if isinstance(store, PostgresTelemetryStore):
+        store = PostgresTelemetryStore(store._storage, build_index=False, retention_days=retention.raw_days)
+    # Written after the pass, past the raw horizon: not deleted, and never read.
+    await store.write_k8s_metric_points(tenant, [pod(between, "xzvwt")])
+    await store.write_spans(tenant, [span(between, "xzvwt")])
+
+    # k8s_pod_workloads
+    pods = await store.k8s_pod_workloads(tenant, K8sPodQuery(**window), now=now)
+    assert [p.pod for p in pods.pods] == [f"{_RS}-npqrs"]
+    # k8s_workload_events
+    query = K8sWorkloadEventQuery(
+        **window, cluster="prod", namespace="shop", workload_kind="deployment", workload_name="checkout",
+    )
+    assert [e.uid for e in await store.k8s_workload_events(tenant, query, now=now)] == ["fresh", "between"]
+    # k8s_metric_series
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window, step=HOUR), now=now)
+    assert [s.object_name for s in series.series] == [f"{_RS}-npqrs"]
+    # service_clusters
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **window), now=now)
+    assert [(c.workload_name, c.cluster) for c in clusters] == [("npqrs", "prod")]
+
+
+async def test_the_k8s_workload_reads_take_long_lists(store):
+    """The lists a read sends with its query (pod names, the names it ties, series keys, uids), longer than one query
+    parameter holds: each read takes all of them."""
+    tenant, base = _tenant(), _base()
+    window = {"start": base, "end": base + HOUR}
+
+    # k8s_pod_workloads
+    named = [f"{_RS}-{'b' * 200}{i:05d}" for i in range(base_module.MAX_K8S_PODS_NAMED)]
+    await store.write_k8s_metric_points(tenant, [_pod_point(named[-1], base, replicaset=_RS, owner=_CHECKOUT)])
+    found = await store.k8s_pod_workloads(tenant, K8sPodQuery(**window, pods=named))
+    assert [p.pod for p in found.pods] == [named[-1]]
+    # k8s_workload_events
+    tied = [f"{_RS}-{'c' * 200}{i:05d}" for i in range(1200)]  # each pod's points name checkout
+    await store.write_k8s_metric_points(tenant, [_pod_point(pod, base, replicaset=_RS, owner=_CHECKOUT) for pod in tied])
+    await store.write_k8s_events(tenant, [_k8s_event("last", base + MINUTE, object_name=tied[-1])])
+    workload = {"cluster": "prod", "namespace": "shop", "workload_kind": "deployment", "workload_name": "checkout"}
+    events = await store.k8s_workload_events(tenant, K8sWorkloadEventQuery(**window, **workload))
+    assert [(e.uid, e.via, e.by_name) for e in events] == [("last", "pod", False)]
+    # k8s_metric_series: each of those pods' series, keyed by its long names
+    series = await store.k8s_metric_series(tenant, K8sSeriesQuery(**window, limit=len(tied) + 1, step=HOUR))
+    assert sorted(s.pod for s in series.series) == sorted([named[-1], *tied]) and not series.capped
+    assert all(len(s.buckets) == 1 for s in series.series)
+    # service_clusters: spans of each of those pods, by its uid (uid-<its name>)
+    await store.write_spans(tenant, [
+        _span("checkout", "op", base + MINUTE, resource=_unplaced(f"uid-{pod}")) for pod in tied
+    ])
+    clusters = await store.service_clusters(tenant, ServiceClusterQuery(services=["checkout"], **window))
+    assert [(c.cluster, c.matched_by) for c in clusters] == [("prod", "pod_uid")]
 
 
 # --- ops ----------------------------------------------------------------------------

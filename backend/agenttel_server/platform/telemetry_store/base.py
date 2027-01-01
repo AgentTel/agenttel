@@ -61,7 +61,13 @@ from agenttel_server.models.telemetry_store import (
     K8sEventQuery,
     K8sMetricPoint,
     K8sMetricQuery,
+    K8sMetricSeries,
     K8sMetricValues,
+    K8sPodQuery,
+    K8sPodWorkloads,
+    K8sSeriesQuery,
+    K8sWorkloadEvent,
+    K8sWorkloadEventQuery,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -69,6 +75,8 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    ServiceCluster,
+    ServiceClusterQuery,
     ServiceEdge,
     ServiceWorkload,
     SliBreakdown,
@@ -110,6 +118,16 @@ MAX_K8S_METRIC_NAMES = 100
 # k8s_events: events a read returns (MAX_LOGS' size), and reasons a query names.
 MAX_K8S_EVENTS = 500
 MAX_K8S_EVENT_REASONS = 50
+# k8s_pod_workloads: pods a read returns, and pods a query names.
+MAX_K8S_PODS = 10_000
+MAX_K8S_PODS_NAMED = 1000
+# k8s_metric_series: buckets a read may return in all (its limit of series times its buckets), each whole minutes
+# from a minute to a day.
+MAX_K8S_SERIES_CELLS = 200_000
+MIN_K8S_SERIES_STEP = timedelta(minutes=1)
+MAX_K8S_SERIES_STEP = timedelta(days=1)
+# service_clusters: services a query names.
+MAX_SERVICE_CLUSTER_SERVICES = 50
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
 
@@ -209,6 +227,43 @@ def check_k8s_event_query(query: K8sEventQuery) -> None:
     check_limit(query.limit, MAX_K8S_EVENTS)
     if query.reasons is not None and len(query.reasons) > MAX_K8S_EVENT_REASONS:
         raise TelemetryRequestError(f"a query names at most {MAX_K8S_EVENT_REASONS} reasons")
+
+
+def check_k8s_pod_query(query: K8sPodQuery) -> None:
+    """Reject a ``k8s_pod_workloads`` query over its limits."""
+    check_limit(query.limit, MAX_K8S_PODS)
+    if query.pods is not None and len(query.pods) > MAX_K8S_PODS_NAMED:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_PODS_NAMED} pods")
+
+
+def check_k8s_workload_event_query(query: K8sWorkloadEventQuery) -> None:
+    """Reject a ``k8s_workload_events`` query over its limits."""
+    check_limit(query.limit, MAX_K8S_EVENTS)
+    if query.reasons is not None and len(query.reasons) > MAX_K8S_EVENT_REASONS:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_EVENT_REASONS} reasons")
+
+
+def check_k8s_series_query(query: K8sSeriesQuery, start: datetime, end: datetime) -> None:
+    """Reject a ``k8s_metric_series`` query over its limits, for its range [start, end) (``lookup_window``'s):
+    a step that isn't whole minutes from a minute to a day, or more than MAX_K8S_SERIES_CELLS buckets in all."""
+    check_limit(query.limit, MAX_K8S_SERIES)
+    if query.metric_names is not None and len(query.metric_names) > MAX_K8S_METRIC_NAMES:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_METRIC_NAMES} metrics")
+    step = query.step
+    if not MIN_K8S_SERIES_STEP <= step <= MAX_K8S_SERIES_STEP or step % MIN_K8S_SERIES_STEP:
+        raise TelemetryRequestError("a step is whole minutes, from a minute to a day")
+    buckets = -((end - start) // -step)  # ceil
+    if query.limit * buckets > MAX_K8S_SERIES_CELLS:
+        raise TelemetryRequestError(
+            f"{query.limit} series of {buckets} buckets is over {MAX_K8S_SERIES_CELLS}: a longer step, a shorter "
+            "range or a lower limit",
+        )
+
+
+def check_service_cluster_query(query: ServiceClusterQuery) -> None:
+    """Reject a ``service_clusters`` query naming no service, or over MAX_SERVICE_CLUSTER_SERVICES."""
+    if not 1 <= len(query.services) <= MAX_SERVICE_CLUSTER_SERVICES:
+        raise TelemetryRequestError(f"a query names 1 to {MAX_SERVICE_CLUSTER_SERVICES} services")
 
 
 class TelemetryStore(ABC):
@@ -484,7 +539,8 @@ class TelemetryStore(ABC):
         Never from before the raw retention horizon. Points are as ingest stores them: a cumulative monotonic
         sum's point is its increase since its stream's previous point (an interval's, not a running total);
         gauges and other sums are as sent. Raises TelemetryRequestError over MAX_K8S_SERIES series or
-        MAX_K8S_METRIC_NAMES names."""
+        MAX_K8S_METRIC_NAMES names. The workload filter is by the workload each point was stored with, so a
+        ReplicaSet's own points stay the ReplicaSet's; ``k8s_metric_series`` resolves a ReplicaSet's Deployment."""
 
     @abstractmethod
     async def k8s_events(
@@ -507,6 +563,68 @@ class TelemetryStore(ABC):
         Ordered by service, cluster, namespace, workload kind and name, each in byte order. ``since`` at most 7
         days before ``now`` (``lookup_since``; TelemetryRequestError further back), and never from before the
         raw retention horizon."""
+
+    @abstractmethod
+    async def k8s_pod_workloads(
+        self, tenant_id: str, query: K8sPodQuery, *, now: datetime | None = None,
+    ) -> K8sPodWorkloads:
+        """Per k8s pod (cluster, namespace, pod) among the k8s points in [start, end) that name one (a container's,
+        volume's or pod's; ``lookup_window`` as of ``now``: the last hour by default, 7 days at most): its oldest
+        and newest point's times, and its uid, node, ReplicaSet and workload from its newest point (of several at
+        that time, the one whose workload kind, workload name, ReplicaSet, uid and node are greatest, in that order,
+        in byte order). A pod whose workload is its ReplicaSet belongs to that ReplicaSet's Deployment when the
+        names Kubernetes gives them say so (k8s.Owners: the Deployment's own data is in the range in the same
+        cluster and namespace, no point names the ReplicaSet with another workload, and no pod's point names it
+        with no workload in a cluster where pods' points name Deployments); ``workload_by_name`` says so. Where the
+        Collector names pods' Deployments, the pod's own points are such a point, so it keeps its ReplicaSet. The
+        filters apply after that: a Deployment's takes those pods too. Ordered by cluster, namespace and pod, each
+        in byte order; at most ``limit``, ``capped`` when more matched. Never from before the raw retention
+        horizon. Raises TelemetryRequestError over MAX_K8S_PODS pods or MAX_K8S_PODS_NAMED pods named."""
+
+    @abstractmethod
+    async def k8s_workload_events(
+        self, tenant_id: str, query: K8sWorkloadEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sWorkloadEvent]:
+        """The k8s events in the query's cluster and namespace observed in [start, end) (``lookup_window``) about
+        a workload: about the workload itself (``via`` "workload"), a ReplicaSet it owns ("replicaset": one a pod's
+        point in the range names with the workload or, for a Deployment, one it owns by name, k8s.Owners) or one
+        of its pods ("pod": one whose points in the range give it the workload, as ``k8s_pod_workloads`` decides,
+        or, for a Deployment, a pod with no points whose name is one of its ReplicaSets' pods' by the names
+        Kubernetes gives them, among the ReplicaSets the namespace's points and events name). ``by_name`` says
+        when names tied it. Each event is read as ``k8s_events`` reads it: the filters applied to each
+        observation, its newest observation, the earliest ``first_seen``, the same tie rule and order; at most
+        ``limit``, taken after the rule. Never from before the log retention horizon (the pods' points: the raw
+        horizon). Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
+
+    @abstractmethod
+    async def k8s_metric_series(
+        self, tenant_id: str, query: K8sSeriesQuery, *, now: datetime | None = None,
+    ) -> K8sMetricSeries:
+        """Each k8s series (as ``k8s_metric_values`` keys it) in [start, end) (``lookup_window``) in buckets of
+        ``step``, a multiple of it since the Unix epoch, only those with points, oldest first: each bucket's count,
+        sum, lowest and highest value, and last (the highest among its newest points). A series' workload is its
+        newest point's; a ReplicaSet's own series belongs to the Deployment a pod's point names with it, else the
+        one its name says (as ``k8s_pod_workloads`` decides for a pod), so a Deployment's filter takes its own
+        series, its pods' and containers' and its ReplicaSets'. ``held_from``: the first bucket the store holds
+        whole (series.first_counted: after the raw retention horizon, and from the bucket the store began in),
+        None while it holds everything; points count from the later of it and ``start``, and no bucket starts
+        before it. Series in ``k8s_metric_values``' order, at most ``limit``, ``capped`` when more matched. Raises
+        TelemetryRequestError over MAX_K8S_SERIES series, MAX_K8S_METRIC_NAMES names or MAX_K8S_SERIES_CELLS
+        buckets in all, or for a step that isn't whole minutes from a minute to a day."""
+
+    @abstractmethod
+    async def service_clusters(
+        self, tenant_id: str, query: ServiceClusterQuery, *, now: datetime | None = None,
+    ) -> list[ServiceCluster]:
+        """For the services' spans in [start, end) (``lookup_window``) whose resource names a namespace or a
+        workload (k8s.span_workload) and no ``k8s.cluster.name``: the cluster they ran in, by the span resource's
+        ``k8s.cluster.uid`` on that cluster's k8s points in the spans' namespaces (``matched_by`` "cluster_uid"),
+        else its ``k8s.pod.uid`` on them ("pod_uid"); each uid's cluster is its newest such point's (of several at
+        one time, the greatest name in byte order). Never by a namespace's or a workload's name. Spans matching
+        neither give cluster "" and ``matched_by`` "". One row per service, namespace, workload, cluster and
+        ``matched_by``, with the newest of those spans' ends, ordered by those fields in byte order. Spans that name
+        a cluster are ``service_workloads``'. Never from before the raw retention horizon. Raises
+        TelemetryRequestError for no service or over MAX_SERVICE_CLUSTER_SERVICES."""
 
     @abstractmethod
     async def operation_activity(

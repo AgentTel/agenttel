@@ -400,6 +400,128 @@ SERVICE_WORKLOADS = """
     GROUP BY service_name, cluster, namespace, workload_kind, workload_name
     ORDER BY service_name, cluster, namespace, workload_kind, workload_name"""
 
+# The k8s points in a range, in a cluster and namespace when they're given: the rows a k8s read groups.
+_K8S_POINTS_IN = """tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND ({cluster:Nullable(String)} IS NULL OR cluster = {cluster:Nullable(String)})
+      AND ({namespace:Nullable(String)} IS NULL OR namespace = {namespace:Nullable(String)})"""
+
+# What the k8s points in a range say about owners (k8s.OwnerFact), one row per distinct value.
+K8S_OWNER_FACTS = f"""
+    SELECT DISTINCT cluster, namespace, resource_attributes['k8s.replicaset.name'] AS replicaset, workload_kind,
+           workload_name, pod != '' AS in_pod, if(object_kind = 'deployment', object_name, '') AS deployment
+    FROM k8s_metric_points
+    WHERE {_K8S_POINTS_IN}"""
+
+# The clusters whose pods' points name a Deployment in a range: where the Collector names pods' Deployments.
+K8S_DEPLOYMENT_CLUSTERS = """
+    SELECT DISTINCT cluster
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND pod != '' AND workload_kind = 'deployment'"""
+
+# Each pod the k8s points in a range name (k8s.PodSeen): its newest point's workload, ReplicaSet, uid and node (of
+# several at one time, the greatest of those, in that order), its oldest and newest times.
+K8S_PODS = f"""
+    SELECT cluster, namespace, pod,
+           argMax(tuple(wk, wn, rs, uid, nd), tuple(timestamp, wk, wn, rs, uid, nd)), min(timestamp), max(timestamp)
+    FROM (
+        SELECT cluster, namespace, pod, toString(workload_kind) AS wk, toString(workload_name) AS wn,
+               resource_attributes['k8s.replicaset.name'] AS rs, resource_attributes['k8s.pod.uid'] AS uid,
+               toString(node) AS nd, timestamp
+        FROM k8s_metric_points
+        WHERE {_K8S_POINTS_IN} AND pod != ''
+          AND (empty({{pods:Array(String)}}) OR pod IN {{pods:Array(String)}})
+    )
+    GROUP BY cluster, namespace, pod"""
+
+# The ReplicaSets a namespace's events in a range name, whose names start as a Deployment's do.
+K8S_REPLICASET_EVENT_NAMES = """
+    SELECT DISTINCT object_name
+    FROM k8s_events
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND cluster = {cluster:String} AND namespace = {namespace:String} AND object_kind = 'replicaset'
+      AND startsWith(object_name, {prefix:String})"""
+
+# The events that can be a workload's (k8s_workload_events), each read as K8S_EVENTS reads it, with no limit: the
+# rule runs on them first. Objects of the kinds named, by name or, for a Deployment's ReplicaSets and pods, by the
+# start of their names. A long list of names goes in runs (store._runs): an event is in one run only, or in each
+# that takes it by the start of its name, and the store keeps it once.
+K8S_WORKLOAD_EVENTS = """
+    SELECT cluster, uid,
+           argMax(tuple(namespace, object_kind, object_name, reason, type, count),
+                  (timestamp, count, type, reason, namespace, object_kind, object_name)),
+           max(timestamp) AS seen, min(first_seen)
+    FROM k8s_events
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND cluster = {cluster:String} AND namespace = {namespace:String}
+      AND object_kind IN {kinds:Array(String)}
+      AND (object_name IN {names:Array(String)}
+           OR ({prefix:String} != '' AND object_kind IN ('pod', 'replicaset')
+               AND startsWith(object_name, {prefix:String}))
+           OR (object_kind = 'pod' AND arrayExists(b -> startsWith(object_name, b), {pod_bases:Array(String)})))
+      AND (empty({reasons:Array(String)}) OR has({reasons:Array(String)}, reason))
+      AND (NOT {warnings_only:Bool} OR type = 'Warning')
+    GROUP BY cluster, uid"""
+
+_K8S_SERIES_FILTER = f"""{_K8S_POINTS_IN}
+      AND ({{object_kind:Nullable(String)}} IS NULL OR object_kind = {{object_kind:Nullable(String)}})
+      AND ({{object_name:Nullable(String)}} IS NULL OR object_name = {{object_name:Nullable(String)}})
+      AND (empty({{metrics:Array(String)}}) OR has({{metrics:Array(String)}}, metric_name))"""
+
+# Each k8s series in a range (k8s_metric_series), with its newest point's workload (the highest value's, then the
+# greatest workload, at one time).
+K8S_SERIES_KEYS = f"""
+    SELECT cluster, namespace, object_kind, object_name, pod, metric_name, attributes,
+           argMax(tuple(toString(workload_kind), toString(workload_name)),
+                  tuple(timestamp, value, toString(workload_kind), toString(workload_name)))
+    FROM k8s_metric_points
+    WHERE {_K8S_SERIES_FILTER}
+    GROUP BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes"""
+
+# The chosen series' buckets: a step of whole minutes from the epoch (toStartOfInterval counts a MINUTE interval
+# from 1970-01-01 00:00:00, an HOUR one from each day's midnight), each bucket's count, sum, min, max and last (the
+# highest value among its newest points).
+K8S_SERIES_BUCKETS = f"""
+    SELECT cluster, namespace, object_kind, object_name, pod, metric_name, attributes,
+           toStartOfInterval(timestamp, toIntervalMinute({{minutes:UInt32}})) AS at,
+           count(), sum(value), min(value), max(value), argMax(value, (timestamp, value))
+    FROM k8s_metric_points
+    WHERE {_K8S_SERIES_FILTER}
+      AND (toString(cluster), toString(namespace), toString(object_kind), object_name, pod, toString(metric_name),
+           attributes) IN {{keys:Array(Tuple(String, String, String, String, String, String, String))}}
+    GROUP BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes, at"""
+
+# The services' spans in a range that name no cluster, by the resource keys their place is read from (k8s.SPAN_PLACE_KEYS),
+# with the newest end: the primary key's tenant and service narrow the read.
+SPAN_PLACES = """
+    SELECT service_name, arrayMap(k -> resource_attributes[k], {keys:Array(String)}) AS place, max(timestamp)
+    FROM spans
+    WHERE tenant_id = {tenant_id:String} AND service_name IN {services:Array(String)}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND resource_attributes['k8s.cluster.name'] = ''
+    GROUP BY service_name, place"""
+
+# Each cluster uid's and pod uid's cluster: its newest k8s point's in the namespaces (of two at one time, the greatest
+# name).
+UID_CLUSTERS = """
+    SELECT 'cluster' AS key, resource_attributes['k8s.cluster.uid'] AS uid, argMax(cluster, (timestamp, cluster))
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String} AND namespace IN {namespaces:Array(String)}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND resource_attributes['k8s.cluster.uid'] IN {cluster_uids:Array(String)}
+    GROUP BY uid
+    UNION ALL
+    SELECT 'pod' AS key, resource_attributes['k8s.pod.uid'] AS uid, argMax(cluster, (timestamp, cluster))
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String} AND namespace IN {namespaces:Array(String)}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND resource_attributes['k8s.pod.uid'] IN {pod_uids:Array(String)}
+    GROUP BY uid"""
+
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
     SELECT service_name, operation_name, sum(total), max(last_seen)
@@ -496,6 +618,15 @@ def all_templates() -> dict[str, str]:
         "K8S_METRIC_VALUES": K8S_METRIC_VALUES,
         "K8S_EVENTS": K8S_EVENTS,
         "SERVICE_WORKLOADS": SERVICE_WORKLOADS,
+        "K8S_OWNER_FACTS": K8S_OWNER_FACTS,
+        "K8S_DEPLOYMENT_CLUSTERS": K8S_DEPLOYMENT_CLUSTERS,
+        "K8S_PODS": K8S_PODS,
+        "K8S_REPLICASET_EVENT_NAMES": K8S_REPLICASET_EVENT_NAMES,
+        "K8S_WORKLOAD_EVENTS": K8S_WORKLOAD_EVENTS,
+        "K8S_SERIES_KEYS": K8S_SERIES_KEYS,
+        "K8S_SERIES_BUCKETS": K8S_SERIES_BUCKETS,
+        "SPAN_PLACES": SPAN_PLACES,
+        "UID_CLUSTERS": UID_CLUSTERS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

@@ -217,6 +217,162 @@ class ServiceWorkload(BaseModel):
     last_seen: datetime  # the newest of those spans' ends
 
 
+def _workload_pair(kind: str | None, name: str | None) -> None:
+    if (kind is None) != (name is None):
+        raise ValueError("workload_kind and workload_name go together")
+
+
+class K8sPodQuery(BaseModel):
+    """Which k8s pods ``k8s_pod_workloads`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    cluster: str | None = None
+    namespace: str | None = None
+    workload_kind: str | None = None  # with workload_name, and only with it
+    workload_name: str | None = None
+    pods: list[str] | None = None  # None or empty: every pod; at most MAX_K8S_PODS_NAMED
+    limit: int = 1000  # pods, 1 to MAX_K8S_PODS
+
+    @model_validator(mode="after")
+    def _a_workload_has_a_kind_and_a_name(self) -> K8sPodQuery:
+        _workload_pair(self.workload_kind, self.workload_name)
+        return self
+
+
+class K8sPodWorkload(BaseModel):
+    """One k8s pod as its points in a range name it: its uid, node and ReplicaSet (its resource's
+    ``k8s.pod.uid`` and ``k8s.replicaset.name``, "" when none) and its workload, from its newest point.
+    ``workload_by_name``: the workload is the Deployment its ReplicaSet's name says (telemetry_store/k8s.py), not
+    one its points named."""
+
+    cluster: str
+    namespace: str
+    pod: str
+    uid: str
+    node: str
+    replicaset: str
+    workload_kind: str
+    workload_name: str
+    workload_by_name: bool
+    first_at: datetime  # its oldest point's time in the range
+    last_at: datetime  # its newest
+
+
+class K8sPodWorkloads(BaseModel):
+    """What ``k8s_pod_workloads`` found: at most the query's limit of pods."""
+
+    pods: list[K8sPodWorkload]
+    capped: bool  # more pods matched than the limit: narrow the query
+
+
+class K8sWorkloadEventQuery(BaseModel):
+    """Which workload's k8s events ``k8s_workload_events`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    cluster: str = ""
+    namespace: str
+    workload_kind: str  # k8s.K8S_WORKLOAD_KEYS' words: deployment, statefulset, ...
+    workload_name: str
+    reasons: list[str] | None = None  # None or empty: every reason; at most MAX_K8S_EVENT_REASONS
+    warnings_only: bool = False
+    limit: int = 100  # events, 1 to MAX_K8S_EVENTS
+
+
+class K8sWorkloadEvent(K8sEvent):
+    """A k8s event about a workload, read as ``k8s_events`` reads it, and how it was tied to the workload: its
+    object is the workload itself (``via`` "workload"), a ReplicaSet it owns ("replicaset") or one of its pods
+    ("pod"). ``by_name``: tied by the names Kubernetes gives a Deployment's ReplicaSets and pods
+    (telemetry_store/k8s.py), not by what the points named."""
+
+    via: str
+    by_name: bool
+
+
+class K8sSeriesQuery(BaseModel):
+    """Which k8s series ``k8s_metric_series`` reads, over what range and in what buckets."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    step: timedelta = timedelta(minutes=1)  # whole minutes, 1 minute to 1 day
+    cluster: str | None = None
+    namespace: str | None = None
+    object_kind: str | None = None
+    object_name: str | None = None  # only with object_kind
+    workload_kind: str | None = None  # with workload_name, and only with it
+    workload_name: str | None = None
+    metric_names: list[str] | None = None  # None or empty: every metric; at most MAX_K8S_METRIC_NAMES
+    limit: int = 100  # series, 1 to MAX_K8S_SERIES
+
+    @model_validator(mode="after")
+    def _names_go_with_kinds(self) -> K8sSeriesQuery:
+        _workload_pair(self.workload_kind, self.workload_name)
+        if self.object_name is not None and self.object_kind is None:
+            raise ValueError("object_name goes with object_kind")
+        return self
+
+
+class K8sBucket(BaseModel):
+    """One bucket of a k8s series: its points' count, sum, lowest and highest value, and the last (the highest
+    among its newest points)."""
+
+    at: datetime  # the bucket's start, a multiple of the step since the Unix epoch
+    count: int
+    sum: float
+    min: float
+    max: float
+    last: float
+
+
+class K8sSeries(BaseModel):
+    """One k8s series in buckets: who it is (as ``K8sMetricValue`` has it), its workload (its newest point's, or
+    the Deployment its ReplicaSet's name or its pods' points say), and its buckets with points, oldest first."""
+
+    cluster: str
+    namespace: str
+    object_kind: str
+    object_name: str
+    pod: str
+    metric_name: str
+    attributes: dict[str, AttributeValue]
+    workload_kind: str
+    workload_name: str
+    workload_by_name: bool
+    buckets: list[K8sBucket]
+
+
+class K8sMetricSeries(BaseModel):
+    """What ``k8s_metric_series`` found: at most the query's limit of series, and the first bucket the store
+    holds whole (None while it holds everything)."""
+
+    series: list[K8sSeries]
+    capped: bool  # more series matched than the limit: narrow the query
+    held_from: datetime | None
+
+
+class ServiceClusterQuery(BaseModel):
+    """Which services' spans ``service_clusters`` places, and over what range."""
+
+    services: list[str]  # 1 to MAX_SERVICE_CLUSTER_SERVICES
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+
+
+class ServiceCluster(BaseModel):
+    """The cluster a service's spans that named none ran in, and how it was found: ``matched_by`` "cluster_uid"
+    (the spans' ``k8s.cluster.uid`` is on that cluster's k8s points), "pod_uid" (their ``k8s.pod.uid`` is) or ""
+    (neither: ``cluster`` is "")."""
+
+    service_name: str
+    namespace: str
+    workload_kind: str
+    workload_name: str
+    cluster: str
+    matched_by: str
+    last_seen: datetime  # the newest of those spans' ends
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 
