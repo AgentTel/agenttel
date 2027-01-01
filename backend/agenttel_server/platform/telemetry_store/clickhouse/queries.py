@@ -25,6 +25,14 @@ LOG_COLUMNS = (
     "resource_attributes",
 )
 METRIC_POINT_COLUMNS = ("tenant_id", "service_name", "operation_name", "metric_name", "timestamp", "value")
+K8S_METRIC_POINT_COLUMNS = (
+    "tenant_id", "timestamp", "cluster", "namespace", "object_kind", "object_name", "pod", "node",
+    "workload_kind", "workload_name", "metric_name", "attributes", "resource_attributes", "value", "service_name",
+)
+K8S_EVENT_COLUMNS = (
+    "tenant_id", "timestamp", "cluster", "namespace", "uid", "object_kind", "object_name", "reason", "type",
+    "count", "first_seen",
+)
 
 _SPAN_SELECT = ", ".join(SPAN_COLUMNS[1:])
 _LOG_SELECT = ", ".join(LOG_COLUMNS[1:])
@@ -306,17 +314,29 @@ SEARCH_LOGS = f"""
     ORDER BY timestamp DESC
     LIMIT {{limit:UInt32}}"""
 
-# Minute resolution reads raw points; hourly reads the hourly rollup.
+# Minute resolution reads raw points, a service's own and its k8s points (its operation ''); hourly reads the
+# hourly rollup, which migration 0006's view fills from the k8s points too.
 METRIC_SERIES = {
     MINUTE: """
         SELECT toDateTime(intDiv(toUInt32(toStartOfMinute(timestamp)), {step:UInt32}) * {step:UInt32}, 'UTC') AS b,
                count(), sum(value), min(value), max(value)
-        FROM metric_points
-        WHERE tenant_id = {tenant_id:String} AND service_name = {service:String}
-          AND metric_name = {metric:String}
-          AND ({operation:Nullable(String)} IS NULL OR operation_name = {operation:Nullable(String)})
-          AND toStartOfMinute(timestamp) >= {start:DateTime64(6, 'UTC')}
-          AND toStartOfMinute(timestamp) < {end:DateTime64(6, 'UTC')}
+        FROM (
+            SELECT timestamp, value
+            FROM metric_points
+            WHERE tenant_id = {tenant_id:String} AND service_name = {service:String}
+              AND metric_name = {metric:String}
+              AND ({operation:Nullable(String)} IS NULL OR operation_name = {operation:Nullable(String)})
+              AND toStartOfMinute(timestamp) >= {start:DateTime64(6, 'UTC')}
+              AND toStartOfMinute(timestamp) < {end:DateTime64(6, 'UTC')}
+            UNION ALL
+            SELECT timestamp, value
+            FROM k8s_metric_points
+            WHERE tenant_id = {tenant_id:String} AND service_name = {service:String} AND service_name != ''
+              AND metric_name = {metric:String}
+              AND ({operation:Nullable(String)} IS NULL OR {operation:Nullable(String)} = '')
+              AND toStartOfMinute(timestamp) >= {start:DateTime64(6, 'UTC')}
+              AND toStartOfMinute(timestamp) < {end:DateTime64(6, 'UTC')}
+        )
         GROUP BY b ORDER BY b""",
     HOUR: f"""
         SELECT {_STEP_BUCKET} AS b, sum(count), sum(sum), min(min), max(max)
@@ -327,6 +347,58 @@ METRIC_SERIES = {
           AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
         GROUP BY b ORDER BY b""",
 }
+
+# Each k8s series in a range (k8s_metric_values): its count, first, last, min, max and sum; first is the lowest
+# value among its oldest points, last the highest among its newest, and the node, workload and resource are the last point's. Ordered by the series'
+# columns, each in byte order; the store asks one series more than its limit, to say the read was capped.
+K8S_METRIC_VALUES = """
+    SELECT cluster, namespace, object_kind, object_name, pod, metric_name, attributes,
+           count(), argMin(value, (timestamp, value)), argMax(value, (timestamp, value)), min(value), max(value),
+           sum(value), min(timestamp), max(timestamp),
+           argMax(node, (timestamp, value)), argMax(workload_kind, (timestamp, value)),
+           argMax(workload_name, (timestamp, value)), argMax(resource_attributes, (timestamp, value))
+    FROM k8s_metric_points
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND ({namespace:Nullable(String)} IS NULL OR namespace = {namespace:Nullable(String)})
+      AND ({object_kind:Nullable(String)} IS NULL OR object_kind = {object_kind:Nullable(String)})
+      AND ({workload_kind:Nullable(String)} IS NULL
+           OR (workload_kind = {workload_kind:Nullable(String)} AND workload_name = {workload_name:Nullable(String)}))
+      AND (empty({metrics:Array(String)}) OR has({metrics:Array(String)}, metric_name))
+    GROUP BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes
+    ORDER BY cluster, namespace, object_kind, object_name, pod, metric_name, attributes
+    LIMIT {limit:UInt32}"""
+
+# Each k8s event (cluster, uid) observed in a range, as its newest observation there (of two at one time, the
+# higher count, then the higher of the other columns in the order TelemetryStore.k8s_events gives), with the
+# earliest first time among those observations, the filters applied to each observation. Newest first, then uid
+# and cluster descending.
+K8S_EVENTS = """
+    SELECT cluster, uid,
+           argMax(tuple(namespace, object_kind, object_name, reason, type, count),
+                  (timestamp, count, type, reason, namespace, object_kind, object_name)),
+           max(timestamp) AS seen, min(first_seen)
+    FROM k8s_events
+    WHERE tenant_id = {tenant_id:String}
+      AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+      AND ({namespace:Nullable(String)} IS NULL OR namespace = {namespace:Nullable(String)})
+      AND ({object_kind:Nullable(String)} IS NULL OR object_kind = {object_kind:Nullable(String)})
+      AND ({object_name:Nullable(String)} IS NULL OR object_name = {object_name:Nullable(String)})
+      AND (empty({reasons:Array(String)}) OR has({reasons:Array(String)}, reason))
+      AND (NOT {warnings_only:Bool} OR type = 'Warning')
+    GROUP BY cluster, uid
+    ORDER BY seen DESC, uid DESC, cluster DESC
+    LIMIT {limit:UInt32}"""
+
+# Each (service, cluster, namespace, workload) the spans named since a time, from the service_workloads view
+# (migration 0008), with the newest of those spans' ends. Rows before ``since`` can't hold a newer time, so
+# they're left out before grouping.
+SERVICE_WORKLOADS = """
+    SELECT service_name, cluster, namespace, workload_kind, workload_name, max(last_seen) AS seen
+    FROM service_workloads
+    WHERE tenant_id = {tenant_id:String} AND last_seen >= {since:DateTime64(6, 'UTC')}
+    GROUP BY service_name, cluster, namespace, workload_kind, workload_name
+    ORDER BY service_name, cluster, namespace, workload_kind, workload_name"""
 
 # operation_activity: counts and last seen from the minute rollup, latest values from op_latest.
 OPERATION_TOTALS = """
@@ -342,15 +414,24 @@ OPERATION_LATEST = """
     GROUP BY service_name, operation_name, key, value_type
     HAVING seen >= {since:DateTime64(6, 'UTC')}"""
 
+# A service's k8s points are its operation '': the newest of both tables' points wins.
 LATEST_METRIC_VALUES = """
     SELECT service_name, operation_name, metric_name, argMax(value, timestamp)
-    FROM metric_points
-    WHERE tenant_id = {tenant_id:String} AND timestamp >= {since:DateTime64(6, 'UTC')}
+    FROM (
+        SELECT service_name, operation_name, metric_name, value, timestamp
+        FROM metric_points
+        WHERE tenant_id = {tenant_id:String} AND timestamp >= {since:DateTime64(6, 'UTC')}
+        UNION ALL
+        SELECT service_name, '' AS operation_name, metric_name, value, timestamp
+        FROM k8s_metric_points
+        WHERE tenant_id = {tenant_id:String} AND service_name != '' AND timestamp >= {since:DateTime64(6, 'UTC')}
+    )
     GROUP BY service_name, operation_name, metric_name"""
 
 # delete_tenant: a lightweight delete per table (admin only).
 TENANT_TABLES = (
     "spans", "logs", "metric_points", "sli_minute", "sli_hour", "sli_entry_ops", "op_latest", "metric_points_hour",
+    "k8s_metric_points", "k8s_events", "service_workloads",
 )
 DELETE_TENANT = {
     table: f"DELETE FROM {table} WHERE tenant_id = {{tenant_id:String}}" for table in TENANT_TABLES
@@ -412,6 +493,9 @@ def all_templates() -> dict[str, str]:
         "OPERATION_TOTALS": OPERATION_TOTALS,
         "OPERATION_LATEST": OPERATION_LATEST,
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
+        "K8S_METRIC_VALUES": K8S_METRIC_VALUES,
+        "K8S_EVENTS": K8S_EVENTS,
+        "SERVICE_WORKLOADS": SERVICE_WORKLOADS,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
     for (order, shape), sql in FIND_SPAN_KEYS.items():

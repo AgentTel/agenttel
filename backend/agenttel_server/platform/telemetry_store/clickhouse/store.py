@@ -1,7 +1,10 @@
 """The ClickHouse telemetry store.
 
     write_* ──▶ agenttel_ingest: async insert, wait for the part, dedup token per batch
-                  └─▶ views fill sli_minute, sli_hour, op_latest, metric_points_hour
+                  └─▶ views fill sli_minute, sli_hour, op_latest, metric_points_hour, service_workloads
+    k8s_metric_points ─▶ k8s_service_metric_points_hour_mv ─▶ metric_points_hour
+                  a service's k8s points (service_name != ''), under operation '': its metric series
+                  reads them from the raw table in minutes and from the rollup in hours
     reads ────▶ agenttel_reader (readonly, limits it can't raise): rollups for SLIs,
                 raw tables for traces, logs and points; percentiles from the shared histogram
                 SLIs read sli_entry_ops first, for which keys count only their entry spans
@@ -17,7 +20,7 @@ that ends before its setting's cutoff, whenever its data was written: those tabl
 no TTL, as a part keeps the TTL it was written under. A partition is a UTC day (a month for
 the hourly rollups), so the one the cutoff falls in stays on disk until a run after it ends.
 Reads filter by the exact horizon: data past retention is never returned, whichever
-store answers. op_latest, not partitioned and one row per key, keeps a TTL.
+store answers. op_latest and service_workloads, not partitioned and one row per key, each keep a TTL.
 
 Coverage: an install that switches to ClickHouse starts with no history,
 so an ``sli_window`` never starts before the store's first migration ran: a 30-day
@@ -40,6 +43,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agenttel_server.models.telemetry_store import (
+    K8sEvent,
+    K8sEventQuery,
+    K8sMetricPoint,
+    K8sMetricQuery,
+    K8sMetricValue,
+    K8sMetricValues,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -48,6 +57,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    ServiceWorkload,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -75,8 +85,11 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
+    check_k8s_event_query,
+    check_k8s_metric_query,
     check_keys,
     check_limit,
+    lookup_since,
     lookup_window,
 )
 from agenttel_server.platform.telemetry_store.clickhouse import queries
@@ -96,6 +109,7 @@ from agenttel_server.platform.telemetry_store.edges import (
     assemble_edges,
     edge_window,
 )
+from agenttel_server.platform.telemetry_store.k8s import attributes_text
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
     DAY,
@@ -176,6 +190,7 @@ _UNAVAILABLE_CODES = {
 # rows forever (0 or less, say) removes the TTL (_ttl_days).
 _TTLS = {
     "op_latest": ("toDateTime(last_seen) + INTERVAL {days} DAY", "raw_days"),
+    "service_workloads": ("toDateTime(last_seen) + INTERVAL {days} DAY", "raw_days"),
 }
 # The oldest time a read of a table kept forever starts from.
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -582,6 +597,33 @@ class ClickHouseTelemetryStore(TelemetryStore):
         ]
         token = f"{tenant_id}/metric_points/{dedup_token}" if dedup_token else None
         await self._insert("metric_points", rows, queries.METRIC_POINT_COLUMNS, token)
+
+    async def write_k8s_metric_points(
+        self, tenant_id: str, points: Sequence[K8sMetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        rows = [
+            [
+                tenant_id, to_utc(p.timestamp), p.cluster, p.namespace, p.object_kind, p.object_name, p.pod, p.node,
+                p.workload_kind, p.workload_name, p.metric_name, attributes_text(p.attributes),
+                {str(k): str(v) for k, v in p.resource_attributes.items()}, float(p.value), p.service_name,
+            ]
+            for p in points
+        ]
+        token = f"{tenant_id}/k8s_metric_points/{dedup_token}" if dedup_token else None
+        await self._insert("k8s_metric_points", rows, queries.K8S_METRIC_POINT_COLUMNS, token)
+
+    async def write_k8s_events(
+        self, tenant_id: str, events: Sequence[K8sEvent], *, dedup_token: str | None = None,
+    ) -> None:
+        rows = [
+            [
+                tenant_id, to_utc(e.seen_at), e.cluster, e.namespace, e.uid, e.object_kind, e.object_name, e.reason,
+                e.type, int(e.count), to_utc(e.first_seen),
+            ]
+            for e in events
+        ]
+        token = f"{tenant_id}/k8s_events/{dedup_token}" if dedup_token else None
+        await self._insert("k8s_events", rows, queries.K8S_EVENT_COLUMNS, token)
 
     # -- SLIs ----------------------------------------------------------------------------
 
@@ -993,6 +1035,74 @@ class ClickHouseTelemetryStore(TelemetryStore):
             for b, count, total, low, high in rows
         ]
 
+    async def k8s_metric_values(
+        self, tenant_id: str, query: K8sMetricQuery, *, now: datetime | None = None,
+    ) -> K8sMetricValues:
+        check_k8s_metric_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = _held(start, self._horizon(self._retention.raw_days, now), end)
+        if start >= end:
+            return K8sMetricValues(values=[], capped=False)
+        rows = await self._query(queries.K8S_METRIC_VALUES, {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end), "namespace": query.namespace,
+            "object_kind": query.object_kind, "workload_kind": query.workload_kind,
+            "workload_name": query.workload_name, "metrics": list(query.metric_names or ()),
+            "limit": query.limit + 1,
+        })
+        values = [
+            K8sMetricValue(
+                cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name, pod=pod,
+                metric_name=metric_name, attributes=json.loads(attributes) if attributes else {}, node=node,
+                workload_kind=workload_kind, workload_name=workload_name, resource_attributes=dict(resource),
+                count=int(count), first_value=float(first), last_value=float(last), min=float(low),
+                max=float(high), sum=float(total), first_at=to_utc(first_at), last_at=to_utc(last_at),
+            )
+            for (cluster, namespace, object_kind, object_name, pod, metric_name, attributes, count, first, last,
+                 low, high, total, first_at, last_at, node, workload_kind, workload_name, resource)
+            in rows[: query.limit]
+        ]
+        return K8sMetricValues(values=values, capped=len(rows) > query.limit)
+
+    async def k8s_events(
+        self, tenant_id: str, query: K8sEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sEvent]:
+        check_k8s_event_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = _held(start, self._horizon(self._retention.log_days, now), end)
+        if start >= end:
+            return []
+        rows = await self._query(queries.K8S_EVENTS, {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end), "namespace": query.namespace,
+            "object_kind": query.object_kind, "object_name": query.object_name,
+            "reasons": list(query.reasons or ()), "warnings_only": query.warnings_only, "limit": query.limit,
+        })
+        return [
+            K8sEvent(
+                uid=uid, cluster=cluster, namespace=namespace, object_kind=object_kind, object_name=object_name,
+                reason=reason, type=kind, count=int(count), seen_at=to_utc(seen), first_seen=to_utc(first),
+            )
+            for cluster, uid, (namespace, object_kind, object_name, reason, kind, count), seen, first in rows
+        ]
+
+    async def service_workloads(
+        self, tenant_id: str, since: datetime, *, now: datetime | None = None,
+    ) -> list[ServiceWorkload]:
+        now = present(now)
+        since = lookup_since(since, now=now)
+        horizon = self._horizon(self._retention.raw_days, now)
+        if horizon is not None:
+            since = max(since, horizon)
+        rows = await self._query(queries.SERVICE_WORKLOADS, {"tenant_id": tenant_id, "since": _ts(since)})
+        return [
+            ServiceWorkload(
+                service_name=service, cluster=cluster, namespace=namespace, workload_kind=kind, workload_name=name,
+                last_seen=to_utc(seen),
+            )
+            for service, cluster, namespace, kind, name, seen in rows
+        ]
+
     async def latest_metric_values(
         self, tenant_id: str, since: datetime,
     ) -> dict[OperationKey, dict[str, float]]:
@@ -1058,9 +1168,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
 
     async def apply_retention(self, retention: RetentionSettings) -> None:
         """Reads follow the new retention at once. On the worker, the run drops every partition
-        that ends before its table's cutoff, and op_latest's TTL follows raw_days; a setting of 0 or
-        less keeps its tables forever (kept_from). Every drop and the TTL are tried whatever another
-        did; each failure is logged with its table and partition, and one TelemetryRetentionError
+        that ends before its table's cutoff, and op_latest's and service_workloads' TTLs follow raw_days; a
+        setting of 0 or less keeps its tables forever (kept_from). Every drop and each TTL are tried whatever
+        another did; each failure is logged with its table and partition, and one TelemetryRetentionError
         names them all at the end."""
         self._retention = retention
         if not self._migrate:

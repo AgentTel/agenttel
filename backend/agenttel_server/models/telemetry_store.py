@@ -72,6 +72,151 @@ class MetricPoint(BaseModel):
     value: float
 
 
+class K8sMetricPoint(BaseModel):
+    """One data point on a resource that names a k8s object: one with no service, or a ``k8s.*`` or
+    ``container.*`` gauge or sum of any (telemetry_store/k8s.py), as the OTel Collector's k8s_cluster and
+    kubeletstats receivers send them. A series is (cluster, namespace, object_kind, object_name, pod,
+    metric_name, attributes); the node, workload and resource go with each point. ``service_name`` is the
+    resource's ``service.name`` as a service's own metric point stores it (cut by ``capped_name``), ``""`` when it
+    has none: that service's metric series and latest values read the point among its own, under operation ``""``."""
+
+    cluster: str = ""
+    namespace: str = ""
+    object_kind: str  # k8s.K8S_OBJECT_KEYS' words: container, volume, pod, deployment, node, ...
+    object_name: str
+    pod: str = ""  # the pod of a container, volume or pod; "" otherwise
+    node: str = ""
+    workload_kind: str = ""  # k8s.K8S_WORKLOAD_KEYS' words, "" when the resource names none
+    workload_name: str = ""
+    metric_name: str  # as sent
+    attributes: dict[str, AttributeValue] = Field(default_factory=dict)  # the point's own: part of its series
+    resource_attributes: dict[str, str] = Field(default_factory=dict)  # the whole resource, as text
+    timestamp: datetime
+    value: float
+    service_name: str = ""  # not part of its series: the service whose metric reads take it too
+
+
+class K8sMetricQuery(BaseModel):
+    """Which k8s series ``k8s_metric_values`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    namespace: str | None = None
+    object_kind: str | None = None
+    workload_kind: str | None = None  # with workload_name, and only with it
+    workload_name: str | None = None
+    metric_names: list[str] | None = None  # None or empty: every metric; at most MAX_K8S_METRIC_NAMES
+    limit: int = 1000  # series, 1 to MAX_K8S_SERIES
+
+    @model_validator(mode="after")
+    def _a_workload_has_a_kind_and_a_name(self) -> K8sMetricQuery:
+        if (self.workload_kind is None) != (self.workload_name is None):
+            raise ValueError("workload_kind and workload_name go together")
+        return self
+
+
+class K8sMetricValue(BaseModel):
+    """One k8s series' points in a range: who it is, then what its points did. The node, workload and
+    resource are its last point's (a container's id changes when it restarts; its series doesn't)."""
+
+    cluster: str
+    namespace: str
+    object_kind: str
+    object_name: str
+    pod: str
+    metric_name: str
+    attributes: dict[str, AttributeValue]
+    node: str
+    workload_kind: str
+    workload_name: str
+    resource_attributes: dict[str, str]
+    count: int
+    first_value: float  # the lowest of the oldest points
+    last_value: float  # the highest of the newest points
+    min: float
+    max: float
+    sum: float  # of its points' values: for a counter, stored as its increases, how much it grew in the range
+    first_at: datetime
+    last_at: datetime
+
+
+class K8sMetricValues(BaseModel):
+    """What ``k8s_metric_values`` found: at most the query's limit of series."""
+
+    values: list[K8sMetricValue]
+    capped: bool  # more series matched than the limit: narrow the query
+
+
+# The most an event's count can be: k8s keeps counts as int32, and Postgres in an INTEGER column.
+MAX_K8S_EVENT_COUNT = 2**31 - 1
+
+
+class K8sEvent(BaseModel):
+    """One observation of a k8s Event (as written), or an event's newest observation in a range (as read).
+    An event is (cluster, uid); k8s updates an Event in place, so one event is seen again as its count grows.
+    Its message text is not kept: it can hold anything a probe or a controller prints.
+
+    ``first_seen`` is when the event first happened, as Kubernetes reports it (telemetry_store/k8s.py): k8s
+    keeps an Event about an hour, so its observations alone can't say whether it began before or after
+    something else. Built without one, it is ``seen_at``; one later than ``seen_at`` is held to it. As read, it
+    is the earliest among the observations the read takes."""
+
+    uid: str
+    cluster: str = ""
+    namespace: str = ""
+    object_kind: str = ""  # the involved object's k8s Kind, lower case: pod, deployment, node, ...
+    object_name: str = ""
+    reason: str = ""
+    type: str = ""  # Normal, Warning
+    count: int = Field(1, ge=1, le=MAX_K8S_EVENT_COUNT)  # how many times k8s saw it, as of this observation
+    seen_at: datetime  # the log record's time
+    first_seen: datetime  # when it first happened; seen_at when not given, and never after it
+
+    @model_validator(mode="before")
+    @classmethod
+    def _first_seen_defaults_to_seen_at(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("first_seen") is None and "seen_at" in data:
+            return {**data, "first_seen": data["seen_at"]}
+        return data
+
+    @model_validator(mode="after")
+    def _first_seen_is_never_after_seen_at(self) -> K8sEvent:
+        if self.first_seen > self.seen_at:
+            self.first_seen = self.seen_at
+        return self
+
+
+class K8sEventQuery(BaseModel):
+    """Which k8s events ``k8s_events`` reads, and over what range."""
+
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now; a range of 7 days at most
+    namespace: str | None = None
+    object_kind: str | None = None
+    object_name: str | None = None  # only with object_kind
+    reasons: list[str] | None = None  # None or empty: every reason; at most MAX_K8S_EVENT_REASONS
+    warnings_only: bool = False
+    limit: int = 100  # events, 1 to MAX_K8S_EVENTS
+
+    @model_validator(mode="after")
+    def _an_object_name_has_a_kind(self) -> K8sEventQuery:
+        if self.object_name is not None and self.object_kind is None:
+            raise ValueError("object_name goes with object_kind")
+        return self
+
+
+class ServiceWorkload(BaseModel):
+    """Where a service's spans came from: the k8s namespace and workload their resource named (the
+    k8sattributes processor's attributes; telemetry_store/k8s.py)."""
+
+    service_name: str
+    cluster: str = ""
+    namespace: str = ""
+    workload_kind: str = ""  # k8s.K8S_WORKLOAD_KEYS' words, "" when the spans named a namespace and no workload
+    workload_name: str = ""
+    last_seen: datetime  # the newest of those spans' ends
+
+
 class SliSet(str, Enum):
     """Which of a key's spans its SLI counts (telemetry_store/series.py)."""
 

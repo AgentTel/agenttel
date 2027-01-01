@@ -15,6 +15,17 @@ All notable changes to AgentTel are listed here. The format follows
   (before, both were `get_budget_status`), or `ext_<server>_<tool>` for an external server's tools. Each tool
   carries `readOnlyHint` and `destructiveHint` from its side effects. `tools/call` takes that name or
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
+- **A service's Kubernetes and container metrics are stored as Kubernetes data, and still read as its metrics.** A
+  gauge or sum named `k8s.*` or `container.*` on a resource that names a Kubernetes object is stored as a Kubernetes metric
+  point even when the resource has a `service.name`, as the Collector's k8sattributes processor gives one to the pod
+  and container metrics of its k8s_cluster and kubeletstats receivers. They used to be stored only as metrics of that
+  service. A histogram so named is still the service's: Kubernetes metric points keep none. The service's metric series
+  (`GET /api/metrics/{service}/timeseries`) and its latest metric values read them from the Kubernetes metric points, beside
+  the service's own points. Points stored before stay where they are.
+- **A Kubernetes Event's message text is no longer stored in its log.** A log from the Collector's k8s_events
+  receiver, whose body is the Event's message, is stored with an empty body, and its reason, count and other
+  attributes are kept. A k8sobjects receiver's Event is stored without its `message` and `note`. That text can hold
+  anything a probe or a controller prints, image and secret names among it. Logs stored before keep theirs.
 - **Agent evals run 3 trials per case, and can run weekly and on agent changes once there's a cap.** Each
   case runs `EVAL_TRIALS` times (3 by default) and must meet the bar of its kind: gate, delivery,
   data-sufficiency, tenant and leak cases pass every trial (pass^k); wording cases one of them (pass@k). The
@@ -153,6 +164,22 @@ All notable changes to AgentTel are listed here. The format follows
   agent, the section's tab, where it goes (after Overview, Decisions or Activity) and an optional count. Only that
   agent's page shows them, its own page or the generic one. A page may leave out Overview, and give the status line
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
+- **Kubernetes metrics from the OpenTelemetry Collector are kept.** Gauge and sum points on a resource that names a
+  Kubernetes object (a pod, container, node, workload or namespace), as the Collector's k8s_cluster and kubeletstats
+  receivers send them, are stored as Kubernetes metric points: those named `k8s.*` or `container.*` whether or not the
+  resource has a `service.name`, and any other when it has none. The metric name and attributes are as sent, and a
+  cumulative counter is stored as its increase since the previous point. A `k8s.pod.*` metric is its pod's, even on a
+  resource that also names one of its containers. A point keeps its resource's `service.name`, and that service's
+  metric series and latest values read it. `TelemetryStore.k8s_metric_values` reads each series over a range, its
+  count, first, last, lowest, highest and total, on every store (Alembic revision 030, ClickHouse migration 0006).
+  Nothing in the UI reads them.
+- **Kubernetes events are kept as events too.** A log that carries a Kubernetes Event, from the Collector's k8sobjects
+  or k8s_events receiver, is stored as a log and also as an event about its object: its reason, type and count, and
+  when it first happened, not its message text. `TelemetryStore.k8s_events` reads each event's newest observation,
+  with the earliest first time among its observations (Alembic revision 031, ClickHouse migration 0007).
+- **The telemetry store reads which Kubernetes workloads each service's spans came from**, by the namespace and owner
+  workload the k8sattributes processor puts on a span's resource (`TelemetryStore.service_workloads`; ClickHouse keeps
+  it in a table a materialized view fills as spans arrive, migration 0008).
 
 ### Fixed
 - **An audit row whose text holds a NUL or half a surrogate pair is saved.** Postgres holds neither, and a service or
@@ -183,6 +210,8 @@ All notable changes to AgentTel are listed here. The format follows
   JSON text, with its characters as sent and bytes as base64. A log's list, map and bytes attributes are kept, as a
   span's are. AgentTel's event and deploy markers are read only from a string body, so a marker inside a map or list
   starts nothing.
+- **A log record with no time takes its observed time.** It used to take the time of ingest, so a batch resent by an
+  exporter that sets only `observedTimeUnixNano` was stored twice.
 
 ### Security
 - **The frontend's lint tools are on `minimatch` 11.** `typescript-eslint` goes to 8.73.0, the first release whose

@@ -598,6 +598,55 @@ ALTER TABLE spans ADD COLUMN IF NOT EXISTS resource_attributes TEXT NOT NULL DEF
 ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS severity_number INTEGER;
 ALTER TABLE telemetry_events ADD COLUMN IF NOT EXISTS resource_attributes TEXT NOT NULL DEFAULT '{}';
 
+-- k8s metric points: data points on a resource that names a k8s object, of any metric when it has no
+-- service.name and of a k8s.* or container.* gauge or sum when it has one (the telemetry store's k8s.py), as the
+-- OTel Collector's k8s_cluster and kubeletstats receivers send them. Ids as
+-- telemetry_events' (with a dedup token, a resent batch gets the same ids); times as ISO text. service_name is
+-- the resource's service.name as the service's own points store it ('' for none): that service's metric series
+-- and latest values read its points too, through the partial index on it. Alembic 030.
+CREATE TABLE IF NOT EXISTS k8s_metric_points (
+    id                  TEXT PRIMARY KEY,
+    tenant_id           TEXT NOT NULL,
+    cluster             TEXT NOT NULL DEFAULT '',
+    namespace           TEXT NOT NULL DEFAULT '',
+    object_kind         TEXT NOT NULL,
+    object_name         TEXT NOT NULL,
+    pod                 TEXT NOT NULL DEFAULT '',
+    node                TEXT NOT NULL DEFAULT '',
+    workload_kind       TEXT NOT NULL DEFAULT '',
+    workload_name       TEXT NOT NULL DEFAULT '',
+    metric_name         TEXT NOT NULL,
+    attributes          TEXT NOT NULL DEFAULT '{}',
+    resource_attributes TEXT NOT NULL DEFAULT '{}',
+    value               DOUBLE PRECISION NOT NULL,
+    recorded_at         TEXT NOT NULL,
+    service_name        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_metric_points_time ON k8s_metric_points(tenant_id, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_k8s_metric_points_namespace ON k8s_metric_points(tenant_id, namespace, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_k8s_metric_points_service
+    ON k8s_metric_points(tenant_id, service_name, metric_name, recorded_at) WHERE service_name <> '';
+
+-- k8s events: one row an observation of a k8s Event, written by log ingest beside the log record it came
+-- from (the telemetry store's k8s.py). Ids as telemetry_events'; times as ISO text: recorded_at the
+-- observation's, first_seen_at when the event first happened as k8s reports it (else the observation's).
+-- Alembic 031.
+CREATE TABLE IF NOT EXISTS k8s_events (
+    id           TEXT PRIMARY KEY,
+    tenant_id    TEXT NOT NULL,
+    cluster      TEXT NOT NULL DEFAULT '',
+    namespace    TEXT NOT NULL DEFAULT '',
+    uid          TEXT NOT NULL,
+    object_kind  TEXT NOT NULL DEFAULT '',
+    object_name  TEXT NOT NULL DEFAULT '',
+    reason       TEXT NOT NULL DEFAULT '',
+    type         TEXT NOT NULL DEFAULT '',
+    count        INTEGER NOT NULL DEFAULT 1,
+    recorded_at  TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_k8s_events_time ON k8s_events(tenant_id, recorded_at);
+
 CREATE TABLE IF NOT EXISTS llm_usage (
     id              TEXT PRIMARY KEY,
     tenant_id       TEXT NOT NULL DEFAULT 'default',

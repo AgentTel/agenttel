@@ -30,7 +30,7 @@ def _plugin_packages() -> list[Path]:
 # The core and the installed plugins (their tests and scripts aside).
 PACKAGES = [BACKEND / "agenttel_server", *_plugin_packages()]
 SKIPPED_PARTS = {"tests", "scripts"}
-_TABLES = r"(spans|telemetry_events|metrics_timeseries|metrics_rollups)"
+_TABLES = r"(spans|telemetry_events|metrics_timeseries|metrics_rollups|k8s_metric_points|k8s_events)"
 TELEMETRY_SQL = re.compile(
     # Upper-case keywords, or SQL shapes in any case; prose like "split into spans" matches neither.
     rf"\b(FROM|INTO|UPDATE|JOIN|TABLE)\s+{_TABLES}\b"
@@ -45,7 +45,7 @@ CLICKHOUSE_ALLOWED = ("agenttel_server/platform/telemetry_store/clickhouse/",)
 RANGE_READS = frozenset({
     "sli_series", "sli_breakdown", "sli_window", "sli_window_start", "sli_inside", "sli_first_request",
     "sli_last_bucket", "sli_retention_horizon", "sli_held_from", "span_retention_horizon", "metric_series",
-    "find_spans", "count_spans",
+    "find_spans", "count_spans", "k8s_metric_values", "k8s_events", "service_workloads",
 })
 STORES = ("agenttel_server/platform/telemetry_store/",)
 
@@ -81,7 +81,8 @@ def test_no_clickhouse_client_outside_the_clickhouse_store():
 def test_the_sql_guard_catches_sql_in_any_case_and_skips_prose():
     for sql in ("SELECT * FROM spans", "select * from spans where tenant_id = $1",
                 "insert into telemetry_events (id) values ($1)", "Delete From metrics_timeseries",
-                "alter table spans add column x int", "SELECT 1 FROM spans s JOIN x"):
+                "alter table spans add column x int", "SELECT 1 FROM spans s JOIN x",
+                "INSERT INTO k8s_metric_points (id) VALUES ($1)", "SELECT uid FROM k8s_events"):
         assert TELEMETRY_SQL.search(sql), sql
     for prose in ("split a request into spans", "reads from spans that ended", "the spans table"):
         assert not TELEMETRY_SQL.search(prose), prose

@@ -33,7 +33,7 @@ TELEMETRY_SCHEMA_LOCK_KEY = 7264802
 INGEST_USER = "agenttel_ingest"
 READER_USER = "agenttel_reader"
 READER_PROFILE = "agenttel_reader_profile"
-RAW_TABLES = ("spans", "logs", "metric_points")
+RAW_TABLES = ("spans", "logs", "metric_points", "k8s_metric_points", "k8s_events")
 # The tables the retention run expires (store.apply_retention), and the RetentionSettings field each
 # follows: it drops every partition (a UTC day; a month for sli_hour and metric_points_hour) that
 # ends before now less that many days. They carry no TTL. ClickHouse works out a part's expiry from
@@ -43,7 +43,9 @@ RAW_TABLES = ("spans", "logs", "metric_points")
 PARTITION_EXPIRY = {
     "spans": "raw_days",
     "metric_points": "raw_days",
+    "k8s_metric_points": "raw_days",
     "logs": "log_days",
+    "k8s_events": "log_days",
     "sli_minute": "minute_rollup_days",
     "sli_hour": "hourly_rollup_days",
     "metric_points_hour": "hourly_rollup_days",

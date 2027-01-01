@@ -79,7 +79,11 @@ def log_body_text(body: OtlpAnyValue | None) -> str:
     finds them as it does in a string body; a number or bool as its JSON text.
     No body, or one with nothing set, is "".
     """
-    value = any_value(body) if body is not None else None
+    return body_value_text(any_value(body) if body is not None else None)
+
+
+def body_value_text(value: object) -> str:
+    """A log body's plain value (``any_value``'s) as ``log_body_text`` writes it."""
     if value is None:
         return ""
     if isinstance(value, str):

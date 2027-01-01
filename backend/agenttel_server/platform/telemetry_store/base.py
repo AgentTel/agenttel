@@ -57,6 +57,11 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.telemetry_store import (
+    K8sEvent,
+    K8sEventQuery,
+    K8sMetricPoint,
+    K8sMetricQuery,
+    K8sMetricValues,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -65,6 +70,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    ServiceWorkload,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -98,6 +104,12 @@ SPAN_COUNT_SECONDS = 3
 # lookups pass no budget and keep the store's own limit.
 DRILL_SPANS_SECONDS = 5
 MAX_LOGS = 500
+# k8s_metric_values: series a read returns, and metric names a query names.
+MAX_K8S_SERIES = 10_000
+MAX_K8S_METRIC_NAMES = 100
+# k8s_events: events a read returns (MAX_LOGS' size), and reasons a query names.
+MAX_K8S_EVENTS = 500
+MAX_K8S_EVENT_REASONS = 50
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
 
@@ -175,6 +187,30 @@ def lookup_window(
     return start, end
 
 
+def lookup_since(since: datetime, *, now: datetime) -> datetime:
+    """``since`` in UTC, for a read of everything since then: at most 7 days before ``now``."""
+    from agenttel_server.platform.telemetry_store.series import to_utc
+
+    since = to_utc(since)
+    if since < to_utc(now) - MAX_LOOKUP_RANGE:
+        raise TelemetryRequestError("a lookup covers at most 7 days")
+    return since
+
+
+def check_k8s_metric_query(query: K8sMetricQuery) -> None:
+    """Reject a ``k8s_metric_values`` query over its limits."""
+    check_limit(query.limit, MAX_K8S_SERIES)
+    if query.metric_names is not None and len(query.metric_names) > MAX_K8S_METRIC_NAMES:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_METRIC_NAMES} metrics")
+
+
+def check_k8s_event_query(query: K8sEventQuery) -> None:
+    """Reject a ``k8s_events`` query over its limits."""
+    check_limit(query.limit, MAX_K8S_EVENTS)
+    if query.reasons is not None and len(query.reasons) > MAX_K8S_EVENT_REASONS:
+        raise TelemetryRequestError(f"a query names at most {MAX_K8S_EVENT_REASONS} reasons")
+
+
 class TelemetryStore(ABC):
     """Writes and reads telemetry for one tenant at a time."""
 
@@ -209,6 +245,19 @@ class TelemetryStore(ABC):
         self, tenant_id: str, points: Sequence[MetricPoint], *, dedup_token: str | None = None,
     ) -> None:
         """Store metric data points; a batch resent with the same ``dedup_token`` is stored once."""
+
+    @abstractmethod
+    async def write_k8s_metric_points(
+        self, tenant_id: str, points: Sequence[K8sMetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        """Store k8s metric points (k8s.py); a batch resent with the same ``dedup_token`` is stored once."""
+
+    @abstractmethod
+    async def write_k8s_events(
+        self, tenant_id: str, events: Sequence[K8sEvent], *, dedup_token: str | None = None,
+    ) -> None:
+        """Store k8s event observations (k8s.k8s_event); a batch resent with the same ``dedup_token`` is
+        stored once."""
 
     # -- reads ---------------------------------------------------------------------
 
@@ -415,7 +464,49 @@ class TelemetryStore(ABC):
         *,
         now: datetime | None = None,
     ) -> list[MetricBucket]:
-        """Metric points bucketed by step, only buckets that have points, oldest first."""
+        """Metric points bucketed by step, only buckets that have points, oldest first. A service's k8s metric
+        points (those whose resource named it: ``K8sMetricPoint.service_name``) are among its points, under
+        operation ``""``: an operation of None or ``""`` reads them beside its own, merged per bucket, and any
+        other operation reads none."""
+
+    @abstractmethod
+    async def k8s_metric_values(
+        self, tenant_id: str, query: K8sMetricQuery, *, now: datetime | None = None,
+    ) -> K8sMetricValues:
+        """Per k8s series with points in [start, end) (``lookup_window`` as of ``now``: the last hour by
+        default, 7 days at most), its count, first, last, min and max values and times, the sum of its
+        values (``sum``: for a counter, stored as its increases, how much it grew in the range; for a gauge,
+        the sum of what was sent), and the node, workload and resource of its last point. First is the lowest value among the oldest points, last
+        the highest among the newest, so every store picks the same one. Ordered by cluster, namespace,
+        object_kind, object_name, pod, metric_name, then the attributes as stored text (k8s.attributes_text),
+        each in byte order. Of two newest points with one value and a different node, workload or resource,
+        which one's are returned is unspecified. At most ``limit`` series; ``capped`` when more matched.
+        Never from before the raw retention horizon. Points are as ingest stores them: a cumulative monotonic
+        sum's point is its increase since its stream's previous point (an interval's, not a running total);
+        gauges and other sums are as sent. Raises TelemetryRequestError over MAX_K8S_SERIES series or
+        MAX_K8S_METRIC_NAMES names."""
+
+    @abstractmethod
+    async def k8s_events(
+        self, tenant_id: str, query: K8sEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sEvent]:
+        """k8s events observed in [start, end) (``lookup_window`` as of ``now``: the last hour by default, 7
+        days at most), the filters applied to each observation, each event (cluster, uid) once as its newest
+        observation there (of two at one time, the higher count, then the higher type, reason,
+        namespace, object kind and object name, in that order, in byte order: every store picks the same one),
+        its ``first_seen`` the earliest among the observations the read takes. Newest first, then by uid and
+        cluster descending, each in byte order; at most ``limit``. Never from before the log retention horizon.
+        Raises TelemetryRequestError over MAX_K8S_EVENTS events or MAX_K8S_EVENT_REASONS reasons."""
+
+    @abstractmethod
+    async def service_workloads(
+        self, tenant_id: str, since: datetime, *, now: datetime | None = None,
+    ) -> list[ServiceWorkload]:
+        """Per (service, cluster, namespace, workload) its spans named since ``since`` (k8s.span_workload:
+        spans naming no namespace and no workload count for none), with the newest of those spans' ends.
+        Ordered by service, cluster, namespace, workload kind and name, each in byte order. ``since`` at most 7
+        days before ``now`` (``lookup_since``; TelemetryRequestError further back), and never from before the
+        raw retention horizon."""
 
     @abstractmethod
     async def operation_activity(
@@ -434,6 +525,9 @@ class TelemetryStore(ABC):
 
         The derive pass puts OTLP metrics in the snapshot with it. The
         operation is as written: ``""`` for a service-level metric, never None.
+        A service's k8s metric points are among its points, under operation
+        ``""``: the newest of its own and its k8s points of a name wins (of two
+        at one time, either).
         """
 
     @abstractmethod

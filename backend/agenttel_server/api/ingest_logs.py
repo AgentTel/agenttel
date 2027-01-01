@@ -4,7 +4,11 @@ Receives ``ExportLogsServiceRequest`` payloads, writes log records through
 the telemetry store, and, once they're stored, routes AgentTel-specific
 events to the agents. An AgentTel deploy log that
 names a version the service hadn't run before is recorded as a deploy
-(platform/deployments.py, source "log").
+(platform/deployments.py, source "log"). A log that carries a k8s Event
+(telemetry_store/k8s.py) is also stored as one, after the logs. The Event's
+message text is kept in neither: the log is stored without it (a k8sobjects
+body without its message and note, the k8s_events receiver's body as ""), so
+the marker and deploy checks, which read the body as stored, never see it.
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ from fastapi import APIRouter, Depends
 
 from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
 from agenttel_server.api.otlp_values import (
+    any_value,
+    body_value_text,
     flat_attributes,
     log_body_text,
     resource_as_text,
@@ -31,13 +37,14 @@ from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.otlp import ExportLogsServiceRequest, OtlpResource
 from agenttel_server.models.service import capped_name
 from agenttel_server.models.telemetry import old_attribute_used
-from agenttel_server.models.telemetry_store import LogRecord, kept_from
+from agenttel_server.models.telemetry_store import K8sEvent, LogRecord, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.deployments import ENVIRONMENT_KEYS, deploy_tracker, environment_of
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.telemetry.ingest_events import ingest_events
 from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
 from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store.k8s import event_log_body, k8s_event, k8s_event_source
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +190,7 @@ async def otlp_logs(
     records: list[LogRecord] = []
     events: list[tuple[str, str, dict, str]] = []
     deploys: list[tuple[str, str, str | None, datetime]] = []
+    k8s_events: list[K8sEvent] = []
     rejected = 0
 
     for rl in request.resource_logs:
@@ -191,15 +199,20 @@ async def otlp_logs(
         deploy_resource = scalar_attributes(rl.resource.attributes)
         for sl in rl.scope_logs:
             for log_record in sl.log_records:
-                body_text = log_body_text(log_record.body)
+                body = any_value(log_record.body) if log_record.body is not None else None
+                attrs = flat_attributes(log_record.attributes)
+                # A k8s Event's text can hold anything a probe or a controller prints: stored nowhere.
+                source = k8s_event_source(body, attrs, resource)
+                body_text = (
+                    body_value_text(event_log_body(body, source)) if source else log_body_text(log_record.body)
+                )
                 # Markers are matched in a string body only, never in a map or list's JSON text.
                 text_body = log_record.body is not None and log_record.body.string_value is not None
                 severity = log_record.severity_text or "INFO"
-                attrs = flat_attributes(log_record.attributes)
-                if log_record.time_unix_nano:
-                    when = datetime.fromtimestamp(log_record.time_unix_nano / 1e9, tz=timezone.utc)
-                else:
-                    when = now
+                # The record's time, else when the collector observed it (OTel's log data model), else now.
+                # Only a record with neither gets a new time, and so a new dedup token, when it is resent.
+                nanos = log_record.time_unix_nano or log_record.observed_time_unix_nano
+                when = datetime.fromtimestamp(nanos / 1e9, tz=timezone.utc) if nanos else now
                 if when > now + FUTURE_TOLERANCE:
                     when = now
                 if oldest is not None and when < oldest:
@@ -216,6 +229,11 @@ async def otlp_logs(
                     attributes={k: v for k, v in attrs.items() if v is not None},
                     resource_attributes=resource,
                 ))
+                k8s = k8s_event(
+                    body, attrs, resource, log_record.severity_text or "", log_record.severity_number or 0, when,
+                )
+                if k8s is not None:
+                    k8s_events.append(k8s)
                 # AgentTel-specific events and deploys, routed once stored
                 if text_body and "agenttel." in body_text:
                     events.append((body_text, service_name, attrs, when.isoformat()))
@@ -230,7 +248,13 @@ async def otlp_logs(
 
     if records:
         tenant_id = get_tenant_id()
-        await telemetry_store.write_logs(tenant_id, records, dedup_token=_dedup_token(tenant_id, records))
+        token = _dedup_token(tenant_id, records)
+        await telemetry_store.write_logs(tenant_id, records, dedup_token=token)
+        # After the logs, under their token: if this fails the exporter resends, and the events are stored then.
+        # The logs are stored once if each record carries a time or an observed time, as the k8s receivers'
+        # records do; a record with neither is stored again.
+        if k8s_events:
+            await telemetry_store.write_k8s_events(tenant_id, k8s_events, dedup_token=token)
     for event in events:
         await _route_agenttel_event(*event)
     for service, version, environment, when in deploys:

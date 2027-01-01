@@ -35,7 +35,13 @@ class _NotConfigured:
 
 
 # Write latency by signal; every other call is only counted when it fails.
-_WRITE_SIGNALS = {"write_spans": "spans", "write_logs": "logs", "write_metric_points": "metric_points"}
+_WRITE_SIGNALS = {
+    "write_spans": "spans",
+    "write_logs": "logs",
+    "write_metric_points": "metric_points",
+    "write_k8s_metric_points": "k8s_metric_points",
+    "write_k8s_events": "k8s_events",
+}
 
 
 def _measured(name: str, method: Any) -> Any:

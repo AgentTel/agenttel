@@ -1,4 +1,5 @@
-"""Postgres telemetry store over today's tables: ``spans``, ``telemetry_events``, ``metrics_timeseries``.
+"""Postgres telemetry store over today's tables: ``spans``, ``telemetry_events``, ``metrics_timeseries``,
+``k8s_metric_points`` and ``k8s_events``.
 
 The interface lands with this implementation first, so the agents can code
 against ``TelemetryStore`` before ClickHouse exists; it is also the no-go
@@ -35,6 +36,12 @@ from ulid import ULID
 
 from agenttel_server.models.service import ENTRY_ROOT_SPAN_KIND, NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.telemetry_store import (
+    K8sEvent,
+    K8sEventQuery,
+    K8sMetricPoint,
+    K8sMetricQuery,
+    K8sMetricValue,
+    K8sMetricValues,
     LogQuery,
     LogRecord,
     MetricBucket,
@@ -43,6 +50,7 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    ServiceWorkload,
     SliBreakdown,
     SliBucket,
     SliRank,
@@ -71,8 +79,11 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryRetentionError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
+    check_k8s_event_query,
+    check_k8s_metric_query,
     check_keys,
     check_limit,
+    lookup_since,
     lookup_window,
 )
 from agenttel_server.platform.telemetry_store.edges import (
@@ -89,6 +100,13 @@ from agenttel_server.platform.telemetry_store.histogram import (
     ZERO_BUCKET,
     ZERO_THRESHOLD_MS,
     bucket_upper,
+)
+from agenttel_server.platform.telemetry_store.k8s import (
+    CLUSTER_KEY,
+    K8S_WORKLOAD_KEYS,
+    NAMESPACE_KEY,
+    assemble_workloads,
+    attributes_text,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -174,6 +192,9 @@ _IS_ENTRY_SQL = (
 
 _IS_ERROR_SQL = "COALESCE(is_error, status_code = 2)"
 
+# What makes a k8s series, in k8s_metric_values' order.
+_K8S_SERIES = ("cluster", "namespace", "object_kind", "object_name", "pod", "metric_name", "attributes")
+
 _SLI_INDEX_COLUMNS = "ON spans (tenant_id, service_name, operation_name, recorded_at)"
 # The second holds only deciding spans, so asking whether a key has one is a single probe, on every
 # SLI read, even for a key with a million calls out, or inner work, and none. Its condition must stay
@@ -247,6 +268,15 @@ def _json_default(value: Any) -> Any:
 
 def _dumps(value: Any) -> str:
     return json.dumps(value, default=_json_default)
+
+
+def _batch_id(tenant_id: str, dedup_token: str | None, index: int) -> str:
+    """A written row's id: with a token, a resent batch gets the same ids and is stored once."""
+    if dedup_token is None:
+        return str(ULID())
+    return hashlib.sha1(  # noqa: S324 - an id, not security
+        f"{tenant_id}|{dedup_token}|{index}".encode(),
+    ).hexdigest()
 
 
 def _loads(text: str | None, empty: Any) -> Any:
@@ -575,17 +605,9 @@ class PostgresTelemetryStore(TelemetryStore):
         if not logs:
             return
 
-        def record_id(index: int) -> str:
-            # With a token, a resent batch gets the same ids and is stored once.
-            if dedup_token is None:
-                return str(ULID())
-            return hashlib.sha1(  # noqa: S324 - an id, not security
-                f"{tenant_id}|{dedup_token}|{index}".encode(),
-            ).hexdigest()
-
         rows = [
             (
-                record_id(i), tenant_id, r.trace_id or None, r.span_id or None, r.service_name,
+                _batch_id(tenant_id, dedup_token, i), tenant_id, r.trace_id or None, r.span_id or None, r.service_name,
                 r.event_type, r.severity_text, r.body, _dumps(r.attributes), _iso(r.timestamp),
                 r.severity_number, _dumps(r.resource_attributes),
             )
@@ -618,6 +640,51 @@ class PostgresTelemetryStore(TelemetryStore):
                 """INSERT INTO metrics_timeseries
                        (service_name, tenant_id, operation_name, metric_name, value, recorded_at)
                    VALUES ($1, $2, $3, $4, $5, $6)""",
+                rows,
+            )
+
+    async def write_k8s_metric_points(
+        self, tenant_id: str, points: Sequence[K8sMetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        if not points:
+            return
+        rows = [
+            (
+                _batch_id(tenant_id, dedup_token, i), tenant_id, p.cluster, p.namespace, p.object_kind,
+                p.object_name, p.pod, p.node, p.workload_kind, p.workload_name, p.metric_name,
+                attributes_text(p.attributes), _dumps(p.resource_attributes), float(p.value), _iso(p.timestamp),
+                p.service_name,
+            )
+            for i, p in enumerate(points)
+        ]
+        async with self._conn() as conn:
+            await conn.executemany(
+                """INSERT INTO k8s_metric_points (id, tenant_id, cluster, namespace, object_kind, object_name,
+                       pod, node, workload_kind, workload_name, metric_name, attributes, resource_attributes,
+                       value, recorded_at, service_name)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                   ON CONFLICT (id) DO NOTHING""",
+                rows,
+            )
+
+    async def write_k8s_events(
+        self, tenant_id: str, events: Sequence[K8sEvent], *, dedup_token: str | None = None,
+    ) -> None:
+        if not events:
+            return
+        rows = [
+            (
+                _batch_id(tenant_id, dedup_token, i), tenant_id, e.cluster, e.namespace, e.uid, e.object_kind,
+                e.object_name, e.reason, e.type, int(e.count), _iso(e.seen_at), _iso(e.first_seen),
+            )
+            for i, e in enumerate(events)
+        ]
+        async with self._conn() as conn:
+            await conn.executemany(
+                """INSERT INTO k8s_events (id, tenant_id, cluster, namespace, uid, object_kind, object_name,
+                       reason, type, count, recorded_at, first_seen_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                   ON CONFLICT (id) DO NOTHING""",
                 rows,
             )
 
@@ -1099,6 +1166,15 @@ class PostgresTelemetryStore(TelemetryStore):
         if operation_name is not None:
             params.append(operation_name)
             operation_filter = f"AND operation_name = ${len(params)}"
+        # A service's k8s points are its operation "". The literal service_name <> '' is the partial index's
+        # predicate: a parameter never proves it, and a prepared statement may run with a generic plan.
+        k8s_points = "" if operation_name not in (None, "") else """
+                        UNION ALL
+                        SELECT value,
+                               floor(extract(epoch FROM recorded_at::timestamptz)::float8 / $6::float8) * $6::float8 AS t
+                        FROM k8s_metric_points
+                        WHERE tenant_id = $1 AND service_name = $2 AND service_name <> '' AND metric_name = $3
+                          AND recorded_at >= $4 AND recorded_at < $5"""
         async with self._conn() as conn:
             rows = await conn.fetch(
                 f"""WITH p AS (
@@ -1106,7 +1182,7 @@ class PostgresTelemetryStore(TelemetryStore):
                                floor(extract(epoch FROM recorded_at::timestamptz)::float8 / $6::float8) * $6::float8 AS t
                         FROM metrics_timeseries
                         WHERE tenant_id = $1 AND service_name = $2 AND metric_name = $3
-                          AND recorded_at >= $4 AND recorded_at < $5 {operation_filter}
+                          AND recorded_at >= $4 AND recorded_at < $5 {operation_filter}{k8s_points}
                     )
                     SELECT floor(t / $7::float8) * $7::float8 AS bucket, count(*) AS n, sum(value) AS total,
                            min(value) AS lo, max(value) AS hi
@@ -1121,6 +1197,160 @@ class PostgresTelemetryStore(TelemetryStore):
             )
             for r in rows
         ]
+
+    async def k8s_metric_values(
+        self, tenant_id: str, query: K8sMetricQuery, *, now: datetime | None = None,
+    ) -> K8sMetricValues:
+        check_k8s_metric_query(query)
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        horizon = self._horizon(now)
+        if horizon is not None:
+            start = max(start, horizon)
+        if start >= end:
+            return K8sMetricValues(values=[], capped=False)
+        # The text range uses the index; the time range is the exact window.
+        params: list[Any] = [tenant_id, _iso(start - _TEXT_MARGIN), _iso(end + _TEXT_MARGIN), start, end]
+        conditions = ["tenant_id = $1", "recorded_at >= $2", "recorded_at < $3"]
+
+        def param(value: Any) -> str:
+            params.append(value)
+            return f"${len(params)}"
+
+        if query.namespace is not None:
+            conditions.append(f"namespace = {param(query.namespace)}")
+        if query.object_kind is not None:
+            conditions.append(f"object_kind = {param(query.object_kind)}")
+        if query.workload_kind is not None:
+            conditions.append(
+                f"workload_kind = {param(query.workload_kind)} AND workload_name = {param(query.workload_name)}",
+            )
+        if query.metric_names:
+            conditions.append(f"metric_name = ANY({param(list(query.metric_names))}::text[])")
+        limit = param(query.limit + 1)
+        series = ", ".join(_K8S_SERIES)
+        # The last point's: the newest, the highest value among those.
+        last = "ORDER BY t DESC, value DESC))[1]"
+        async with self._lookup_conn() as conn:
+            rows = await conn.fetch(
+                f"""WITH p AS (
+                        SELECT {series}, node, workload_kind, workload_name, resource_attributes, value,
+                               recorded_at::timestamptz AS t
+                        FROM k8s_metric_points
+                        WHERE {' AND '.join(conditions)}
+                    )
+                    SELECT {series}, count(*) AS n,
+                           (array_agg(value ORDER BY t, value))[1] AS first_value,
+                           (array_agg(value {last} AS last_value,
+                           min(value) AS lo, max(value) AS hi, sum(value) AS total, min(t) AS first_at,
+                           max(t) AS last_at,
+                           (array_agg(node {last} AS last_node,
+                           (array_agg(workload_kind {last} AS last_workload_kind,
+                           (array_agg(workload_name {last} AS last_workload_name,
+                           (array_agg(resource_attributes {last} AS last_resource
+                    FROM p WHERE t >= $4 AND t < $5
+                    GROUP BY {series}
+                    ORDER BY {', '.join(f'{column} COLLATE "C"' for column in _K8S_SERIES)}
+                    LIMIT {limit}""",  # noqa: S608 - fixed column names and placeholders only
+                *params,
+            )
+        values = [
+            K8sMetricValue(
+                cluster=row["cluster"], namespace=row["namespace"], object_kind=row["object_kind"],
+                object_name=row["object_name"], pod=row["pod"], metric_name=row["metric_name"],
+                attributes=_loads(row["attributes"], {}), node=row["last_node"],
+                workload_kind=row["last_workload_kind"], workload_name=row["last_workload_name"],
+                resource_attributes={k: str(v) for k, v in _loads(row["last_resource"], {}).items()},
+                count=int(row["n"]), first_value=float(row["first_value"]), last_value=float(row["last_value"]),
+                min=float(row["lo"]), max=float(row["hi"]), sum=float(row["total"]),
+                first_at=to_utc(row["first_at"]), last_at=to_utc(row["last_at"]),
+            )
+            for row in rows[: query.limit]
+        ]
+        return K8sMetricValues(values=values, capped=len(rows) > query.limit)
+
+    async def k8s_events(
+        self, tenant_id: str, query: K8sEventQuery, *, now: datetime | None = None,
+    ) -> list[K8sEvent]:
+        check_k8s_event_query(query)
+        start, end = lookup_window(query.start, query.end, now=present(now))
+        # The text range uses the index; the time range is the exact window.
+        params: list[Any] = [tenant_id, _iso(start - _TEXT_MARGIN), _iso(end + _TEXT_MARGIN), start, end]
+        conditions = [
+            "tenant_id = $1", "recorded_at >= $2", "recorded_at < $3",
+            "recorded_at::timestamptz >= $4", "recorded_at::timestamptz < $5",
+        ]
+
+        def param(value: Any) -> str:
+            params.append(value)
+            return f"${len(params)}"
+
+        if query.namespace is not None:
+            conditions.append(f"namespace = {param(query.namespace)}")
+        if query.object_kind is not None:
+            conditions.append(f"object_kind = {param(query.object_kind)}")
+        if query.object_name is not None:
+            conditions.append(f"object_name = {param(query.object_name)}")
+        if query.reasons:
+            conditions.append(f"reason = ANY({param(list(query.reasons))}::text[])")
+        if query.warnings_only:
+            conditions.append("type = 'Warning'")
+        limit = param(query.limit)
+        async with self._lookup_conn() as conn:
+            rows = await conn.fetch(
+                f"""WITH e AS (
+                        SELECT DISTINCT ON (cluster, uid) cluster, uid, namespace, object_kind, object_name,
+                               reason, type, count, recorded_at::timestamptz AS t,
+                               min(first_seen_at::timestamptz) OVER (PARTITION BY cluster, uid) AS first
+                        FROM k8s_events
+                        WHERE {' AND '.join(conditions)}
+                        ORDER BY cluster, uid, t DESC, count DESC, type COLLATE "C" DESC, reason COLLATE "C" DESC,
+                                 namespace COLLATE "C" DESC, object_kind COLLATE "C" DESC,
+                                 object_name COLLATE "C" DESC
+                    )
+                    SELECT * FROM e
+                    ORDER BY t DESC, uid COLLATE "C" DESC, cluster COLLATE "C" DESC
+                    LIMIT {limit}""",  # noqa: S608 - fixed column names and placeholders only
+                *params,
+            )
+        return [
+            K8sEvent(
+                uid=row["uid"], cluster=row["cluster"], namespace=row["namespace"], object_kind=row["object_kind"],
+                object_name=row["object_name"], reason=row["reason"], type=row["type"],
+                count=int(row["count"]), seen_at=to_utc(row["t"]), first_seen=to_utc(row["first"]),
+            )
+            for row in rows
+        ]
+
+    async def service_workloads(
+        self, tenant_id: str, since: datetime, *, now: datetime | None = None,
+    ) -> list[ServiceWorkload]:
+        now = present(now)
+        since = lookup_since(since, now=now)
+        horizon = self._horizon(now)
+        if horizon is not None:  # spans past it may not be deleted yet
+            since = max(since, horizon)
+        # Spans grouped by the resource keys the rule reads, not by pod; then the rule itself in Python
+        # (k8s.assemble_workloads), as the memory store applies it.
+        keys = [CLUSTER_KEY, NAMESPACE_KEY, *(key for key, _ in K8S_WORKLOAD_KEYS)]
+        async with self._lookup_conn() as conn:
+            rows = await conn.fetch(
+                """WITH s AS (
+                       SELECT service_name, recorded_at::timestamptz AS t,
+                              (SELECT jsonb_object_agg(key, value)
+                               FROM jsonb_each_text(resource_attributes::jsonb)
+                               WHERE key = ANY($4::text[])) AS k
+                       FROM spans
+                       WHERE tenant_id = $1 AND recorded_at >= $2 AND recorded_at::timestamptz >= $3
+                         AND strpos(resource_attributes, '"k8s.') > 0
+                   )
+                   SELECT service_name, k::text AS place, max(t) AS last_seen
+                   FROM s WHERE k IS NOT NULL GROUP BY service_name, k""",
+                tenant_id, _iso(since - _TEXT_MARGIN), since, keys,
+            )
+        return assemble_workloads(
+            (row["service_name"], _loads(row["place"], {}), to_utc(row["last_seen"])) for row in rows
+        )
 
     async def operation_activity(
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
@@ -1177,12 +1407,21 @@ class PostgresTelemetryStore(TelemetryStore):
     ) -> dict[OperationKey, dict[str, float]]:
         since = to_utc(since)
         async with self._conn() as conn:
+            # A service's k8s points are its operation "": the newest of both tables' points wins.
             rows = await conn.fetch(
                 """SELECT DISTINCT ON (service_name, operation_name, metric_name)
                           service_name, operation_name, metric_name, value
-                   FROM metrics_timeseries
-                   WHERE tenant_id = $1 AND recorded_at >= $2
-                     AND extract(epoch FROM recorded_at::timestamptz)::float8 >= $3::float8
+                   FROM (
+                       SELECT service_name, operation_name, metric_name, value, recorded_at
+                       FROM metrics_timeseries
+                       WHERE tenant_id = $1 AND recorded_at >= $2
+                         AND extract(epoch FROM recorded_at::timestamptz)::float8 >= $3::float8
+                       UNION ALL
+                       SELECT service_name, '' AS operation_name, metric_name, value, recorded_at
+                       FROM k8s_metric_points
+                       WHERE tenant_id = $1 AND service_name <> '' AND recorded_at >= $2
+                         AND extract(epoch FROM recorded_at::timestamptz)::float8 >= $3::float8
+                   ) p
                    ORDER BY service_name, operation_name, metric_name, recorded_at::timestamptz DESC""",
                 tenant_id, _iso(since - _TEXT_MARGIN), since.timestamp(),
             )
@@ -1235,7 +1474,8 @@ class PostgresTelemetryStore(TelemetryStore):
         failed: list[tuple[str, Exception]] = []
         for table, days in (
             ("spans", retention.raw_days), ("metrics_timeseries", retention.raw_days),
-            ("telemetry_events", retention.log_days),
+            ("telemetry_events", retention.log_days), ("k8s_metric_points", retention.raw_days),
+            ("k8s_events", retention.log_days),
         ):
             cutoff = kept_from(days, now)
             if cutoff is None:
@@ -1273,5 +1513,5 @@ class PostgresTelemetryStore(TelemetryStore):
 
     async def delete_tenant(self, tenant_id: str) -> None:
         async with self._conn() as conn:
-            for table in ("spans", "metrics_timeseries", "telemetry_events"):
+            for table in ("spans", "metrics_timeseries", "telemetry_events", "k8s_metric_points", "k8s_events"):
                 await conn.execute(f"DELETE FROM {table} WHERE tenant_id = $1", tenant_id)  # noqa: S608

@@ -15,29 +15,46 @@ a minute, p50, p99, mean and error rate. A cumulative point gives its interval's
 its stream has a previous point; the first is only the reference. A restart starts a new
 count. Gauges and non-monotonic sums are stored as they come. A monotonic sum or a histogram
 with no aggregation temporality is refused, reported as OTLP partial success.
+
+A metric on a resource that names a k8s object (as the OTel Collector's k8s_cluster and
+kubeletstats receivers send them) is a k8s metric when the resource has no ``service.name``,
+or when its name starts with ``k8s.`` or ``container.`` (the semantic conventions' Kubernetes
+and container names) and is a gauge or a sum: the Collector's k8sattributes processor gives a
+pod's and a container's metrics a ``service.name``, so the resource alone doesn't say. The test is per metric: the
+resource's other metrics are its service's. A k8s metric's gauge and sum points are kept as
+k8s metric points (``platform/telemetry_store/k8s.py``), the ``service.*`` attributes among
+the resource's, a cumulative monotonic sum as its increase since the stream's previous point,
+as above. A histogram is a k8s metric only on a resource with no ``service.name``, where it
+is dropped, as is every point of a resource with no ``service.name`` that names no k8s object;
+a ``k8s.*`` or ``container.*`` histogram on a resource with one is the service's, read as any. A k8s point keeps its resource's ``service.name`` (cut as the
+service's own points are), and that service's metric series and latest values read it among its own
+points, under operation ``""``, as they read it before it was a k8s point.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 
 from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
+from agenttel_server.api.otlp_values import flat_attributes, resource_as_text
 from agenttel_server.config import settings
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
 from agenttel_server.models.otlp import (
     ExportMetricsServiceRequest,
     OtlpHistogramDataPoint,
     OtlpKeyValue,
+    OtlpMetric,
     OtlpResource,
     OtlpResourceMetrics,
 )
 from agenttel_server.models.service import capped_name
-from agenttel_server.models.telemetry_store import MetricPoint, kept_from
+from agenttel_server.models.telemetry_store import K8sMetricPoint, MetricPoint, kept_from
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.metrics import STANDARD_METRICS, normalize_metric_name
@@ -49,6 +66,8 @@ from agenttel_server.platform.telemetry.cumulative import (
 )
 from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
 from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store.attributes import read_back_all
+from agenttel_server.platform.telemetry_store.k8s import K8sObject, k8s_metric_object, k8s_object
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +85,9 @@ AGGREGATION_TEMPORALITY_DELTA = 1
 AGGREGATION_TEMPORALITY_CUMULATIVE = 2
 # The standard name a request duration histogram's count is stored under: requests a minute.
 RATE_METRIC = "throughput_rpm"
+# The semantic conventions' Kubernetes and container metric names: on a resource that names a k8s object, a
+# gauge or sum named so is a k8s metric even when the resource has a service.name (_on_k8s_path).
+K8S_METRIC_PREFIXES = ("k8s.", "container.")
 
 
 def _count_data_points(rm: OtlpResourceMetrics) -> int:
@@ -89,6 +111,31 @@ def _extract_service_name(resource: OtlpResource) -> str:
             v = kv.value
             return v.string_value or str(v.int_value or "")
     return ""
+
+
+def _on_k8s_path(metric: OtlpMetric, service_name: str) -> bool:
+    """Whether a metric of a resource that names a k8s object is a k8s metric: every metric of one with no
+    ``service.name`` (its histograms are dropped and counted there), and a gauge or sum named ``k8s.*`` or
+    ``container.*`` of one with a ``service.name``. A histogram of a resource with a ``service.name`` is the
+    service's, whatever its name: k8s metric points keep no histograms, and the k8s receivers send none."""
+    if not service_name:
+        return True
+    return metric.histogram is None and metric.name.startswith(K8S_METRIC_PREFIXES)
+
+
+def _k8s_target(rm: OtlpResourceMetrics, service_name: str) -> tuple[K8sObject | None, dict[str, str]]:
+    """The k8s object a resource names and its attributes as text, ``service.name`` among them (a k8s point
+    keeps the whole resource), or (None, {}) when it names none, or when it has a ``service.name`` and none of
+    its metrics could be a k8s metric (nothing to look up)."""
+    if service_name and not any(
+        _on_k8s_path(metric, service_name) for sm in rm.scope_metrics for metric in sm.metrics
+    ):
+        return None, {}
+    resource = resource_as_text(rm.resource.attributes)
+    if service_name:
+        resource["service.name"] = service_name
+    target = k8s_object(resource)
+    return (target, resource) if target is not None else (None, {})
 
 
 def _extract_dp_attributes(attrs: list[OtlpKeyValue]) -> dict[str, str]:
@@ -198,14 +245,24 @@ async def otlp_metrics(
     rows: list[tuple[str, str, str, float, str]] = []
     tenant_id = get_tenant_id()
     deltas = await _observe_cumulative(tenant_id, request)
+    k8s_rows: list[_K8sRow] = []
 
     for rm in request.resource_metrics:
         service_name = _extract_service_name(rm.resource)
-        if not service_name:
+        target, resource = _k8s_target(rm, service_name)
+        if not service_name and target is None:
             dropped += _count_data_points(rm)
             continue
+        if target is not None:
+            not_kept, no_temporality = _k8s_rows(rm, service_name, resource, deltas, k8s_rows)
+            dropped += not_kept
+            refused += no_temporality
+            if not service_name:
+                continue
         for sm in rm.scope_metrics:
             for metric in sm.metrics:
+                if target is not None and _on_k8s_path(metric, service_name):
+                    continue  # a k8s metric, taken above
                 data_points = []
                 cumulative = False
                 if metric.gauge:
@@ -332,15 +389,24 @@ async def otlp_metrics(
                     for (op, ts_val), rate in route_rates.items():
                         rows.append((service_name, op, RATE_METRIC, rate, ts_val))
 
-    points, rejected = _metric_points(rows, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    points, rejected = _metric_points(rows, now)
+    k8s_points, k8s_rejected = _k8s_points(k8s_rows, now)
+    rejected += k8s_rejected
+    # The k8s points first: a request that fails on the second write is resent, and they're stored once
+    # on every store, which the other points aren't on Postgres.
+    if k8s_points:
+        await telemetry_store.write_k8s_metric_points(
+            tenant_id, k8s_points, dedup_token=_dedup_token(tenant_id, k8s_points),
+        )
     if points:
         await telemetry_store.write_metric_points(tenant_id, points, dedup_token=_dedup_token(tenant_id, points))
-    processed = len(points)
+    processed = len(points) + len(k8s_points)
 
     await ingest_stats.record_metrics(count=processed, tenant_id=_key.tenant_id)
     if dropped > 0:
         logger.warning(
-            "OTLP /v1/metrics: dropped %d data points (no service.name; infra metrics not supported)",
+            "OTLP /v1/metrics: dropped %d data points (no service.name and no k8s object, a k8s histogram, or a value that isn't finite)",
             dropped,
         )
     logger.info("OTLP /v1/metrics: processed %d data points", processed)
@@ -360,23 +426,34 @@ async def _observe_cumulative(tenant_id: str, request: ExportMetricsServiceReque
     """Every cumulative monotonic sum and histogram point of the request, by ``id()``: what it stores.
 
     All of them go to the streams' state in one call, in time order (a stream's points must be), so split
-    ingest processes share one state with one Redis round trip a request. Points of a resource with no
-    ``service.name`` are dropped before they get here, as everything of theirs is."""
+    ingest processes share one state with one Redis round trip a request. A k8s metric (``_on_k8s_path``,
+    the same test as the write's) gives only its sums, finite ones: the k8s path drops other values, and
+    takes a histogram only from a resource with no ``service.name``, which it drops; a ``k8s.*`` or
+    ``container.*`` histogram of a resource with a ``service.name`` is the service's, observed as any. A resource with no ``service.name`` that names no k8s object gives none: its points are
+    dropped."""
     found: list[tuple[int, str, StreamPoint]] = []
     for rm in request.resource_metrics:
-        if not _extract_service_name(rm.resource):
+        service_name = _extract_service_name(rm.resource)
+        target, _ = _k8s_target(rm, service_name)
+        if not service_name and target is None:
             continue
         for sm in rm.scope_metrics:
             for metric in sm.metrics:
+                k8s = target is not None and _on_k8s_path(metric, service_name)
                 if (
                     not metric.gauge and metric.sum and metric.sum.is_monotonic
                     and metric.sum.aggregation_temporality == AGGREGATION_TEMPORALITY_CUMULATIVE
                 ):
                     for dp in metric.sum.data_points:
                         value = dp.as_double if dp.as_double is not None else float(dp.as_int or 0)
+                        if k8s and not math.isfinite(value):
+                            continue  # dropped on the k8s path, so never a stream's reference
                         found.append((id(dp), stream_id(tenant_id, rm.resource, sm.scope, metric.name, metric.unit, "sum", dp.attributes),
                                       StreamPoint(start=dp.start_time_unix_nano, time=dp.time_unix_nano, value=value)))
-                if metric.histogram and metric.histogram.aggregation_temporality == AGGREGATION_TEMPORALITY_CUMULATIVE:
+                if (
+                    not k8s and metric.histogram
+                    and metric.histogram.aggregation_temporality == AGGREGATION_TEMPORALITY_CUMULATIVE
+                ):
                     for hp in metric.histogram.data_points:
                         found.append((id(hp), stream_id(tenant_id, rm.resource, sm.scope, metric.name, metric.unit, "histogram", hp.attributes),
                                       StreamPoint(
@@ -396,7 +473,7 @@ def _delta_point(point: OtlpHistogramDataPoint, interval: StreamPoint) -> OtlpHi
     })
 
 
-def _dedup_token(tenant_id: str, points: Sequence[MetricPoint]) -> str:
+def _dedup_token(tenant_id: str, points: Sequence[MetricPoint] | Sequence[K8sMetricPoint]) -> str:
     """The same for a batch resent as is (points carry no ids of their own)."""
     digest = hashlib.sha256(tenant_id.encode())
     for point in points:
@@ -420,5 +497,82 @@ def _metric_points(
         points.append(MetricPoint(
             service_name=capped_name(service_name), operation_name=capped_name(operation_name), metric_name=metric_name,
             timestamp=now if when > now + FUTURE_TOLERANCE else when, value=value,
+        ))
+    return points, rejected
+
+
+# A k8s data point before its time is checked: the object, its resource, its resource's service.name ("" for none),
+# the metric, the point's attributes, its value, and its time (None when it was sent without one).
+_K8sRow = tuple[K8sObject, dict[str, str], str, str, dict, float, datetime | None]
+
+
+def _k8s_rows(
+    rm: OtlpResourceMetrics, service_name: str, resource: dict[str, str], deltas: dict[int, Delta],
+    rows: list[_K8sRow],
+) -> tuple[int, int]:
+    """Add the gauge and sum points of a resource's k8s metrics (``_on_k8s_path``) to ``rows``, the metric name
+    and attributes as sent, each of the object its metric describes (``k8s_metric_object``: a ``k8s.pod.*``
+    metric its pod, though the resource names a container too). A cumulative monotonic sum's point is its
+    increase since the stream's previous point (``deltas``), and nothing when it has none (a stream's
+    reference, or a late or repeated point), as a service's is; any other sum or gauge point is its value as
+    sent. Returns how many were dropped: histogram
+    points of a resource with no ``service.name`` (the k8s receivers send none; one with a ``service.name`` is
+    the service's, never a k8s metric) and values that aren't finite (NaN or an infinity); and how many were
+    refused: monotonic sum points with no aggregation temporality."""
+    dropped = refused = 0
+    for sm in rm.scope_metrics:
+        for metric in sm.metrics:
+            target = k8s_metric_object(resource, metric.name) if _on_k8s_path(metric, service_name) else None
+            if target is None:
+                continue
+            if metric.histogram:
+                dropped += len(metric.histogram.data_points)
+            data_points = metric.gauge.data_points if metric.gauge else metric.sum.data_points if metric.sum else []
+            cumulative = False
+            if not metric.gauge and metric.sum and metric.sum.is_monotonic:
+                temporality = metric.sum.aggregation_temporality
+                if temporality == AGGREGATION_TEMPORALITY_UNSPECIFIED:
+                    refused += len(data_points)
+                    continue
+                cumulative = temporality == AGGREGATION_TEMPORALITY_CUMULATIVE
+            for dp in data_points:
+                value = dp.as_double if dp.as_double is not None else float(dp.as_int or 0)
+                if not math.isfinite(value):
+                    dropped += 1
+                    continue
+                if cumulative:  # its increase over the interval since the stream's previous point
+                    interval = deltas[id(dp)].interval
+                    if interval is None or interval.value is None:
+                        continue
+                    value = interval.value
+                if not math.isfinite(value):
+                    dropped += 1
+                    continue
+                when = datetime.fromtimestamp(dp.time_unix_nano / 1e9, tz=timezone.utc) if dp.time_unix_nano else None
+                rows.append((
+                    target, resource, service_name, metric.name, read_back_all(flat_attributes(dp.attributes)), value,
+                    when,
+                ))
+    return dropped, refused
+
+
+def _k8s_points(rows: list[_K8sRow], now: datetime) -> tuple[list[K8sMetricPoint], int]:
+    """Rows as k8s metric points, and how many were older than the raw retention. A time past
+    FUTURE_TOLERANCE, or none, is now, as for the other points. A point's ``service_name`` is its resource's
+    ``service.name`` cut as a service's own metric point's is (capped_name), so the service's reads find it under
+    the name they find its own points by; the resource keeps the name as sent."""
+    oldest = kept_from(settings.retention_raw_days, now)  # None: kept forever
+    points: list[K8sMetricPoint] = []
+    rejected = 0
+    for target, resource, service_name, metric_name, attributes, value, when in rows:
+        if when is not None and oldest is not None and when < oldest:
+            rejected += 1
+            continue
+        points.append(K8sMetricPoint(
+            cluster=target.cluster, namespace=target.namespace, object_kind=target.kind, object_name=target.name,
+            pod=target.pod, node=target.node, workload_kind=target.workload_kind,
+            workload_name=target.workload_name, metric_name=metric_name, attributes=attributes,
+            resource_attributes=resource, service_name=capped_name(service_name),
+            timestamp=now if when is None or when > now + FUTURE_TOLERANCE else when, value=value,
         ))
     return points, rejected

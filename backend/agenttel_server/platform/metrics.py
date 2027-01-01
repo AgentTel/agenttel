@@ -5,7 +5,8 @@
             served as its SLOs do (series.py): the headline's requests, not the spans inside them
         ──▶ no spans for that service? its OTLP metric points instead
     any other metric name
-        ──▶ metric_series (OTLP metric points and server-computed values)
+        ──▶ metric_series (OTLP metric points and server-computed values; a service's k8s and
+            container metric points among them, under operation "")
 
 A chart's points come with the plan they were read with (``TimeseriesMeta``): the now, the
 first bucket's start, the step and the resolution, and ``source``, spans or metric points.

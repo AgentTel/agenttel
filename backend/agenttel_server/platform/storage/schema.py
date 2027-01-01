@@ -291,6 +291,70 @@ metrics_rollups = Table(
 )
 
 # ------------------------------------------------------------------
+# k8s_metric_points (the telemetry store's; Alembic 030). service_name is the
+# resource's service.name ('' for none), read by that service's metric series
+# and latest values through the partial index on it.
+# ------------------------------------------------------------------
+k8s_metric_points = Table(
+    "k8s_metric_points",
+    target_metadata,
+    Column("id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("cluster", Text, nullable=False, server_default=""),
+    Column("namespace", Text, nullable=False, server_default=""),
+    Column("object_kind", Text, nullable=False),
+    Column("object_name", Text, nullable=False),
+    Column("pod", Text, nullable=False, server_default=""),
+    Column("node", Text, nullable=False, server_default=""),
+    Column("workload_kind", Text, nullable=False, server_default=""),
+    Column("workload_name", Text, nullable=False, server_default=""),
+    Column("metric_name", Text, nullable=False),
+    Column("attributes", Text, nullable=False, server_default="{}"),
+    Column("resource_attributes", Text, nullable=False, server_default="{}"),
+    Column("value", Float, nullable=False),
+    Column("recorded_at", Text, nullable=False),
+    Column("service_name", Text, nullable=False, server_default=""),
+)
+
+Index("idx_k8s_metric_points_time", k8s_metric_points.c.tenant_id, k8s_metric_points.c.recorded_at)
+Index(
+    "idx_k8s_metric_points_namespace",
+    k8s_metric_points.c.tenant_id,
+    k8s_metric_points.c.namespace,
+    k8s_metric_points.c.recorded_at,
+)
+Index(
+    "idx_k8s_metric_points_service",
+    k8s_metric_points.c.tenant_id,
+    k8s_metric_points.c.service_name,
+    k8s_metric_points.c.metric_name,
+    k8s_metric_points.c.recorded_at,
+    postgresql_where=text("service_name <> ''"),
+)
+
+# ------------------------------------------------------------------
+# k8s_events (the telemetry store's; Alembic 031)
+# ------------------------------------------------------------------
+k8s_events = Table(
+    "k8s_events",
+    target_metadata,
+    Column("id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("cluster", Text, nullable=False, server_default=""),
+    Column("namespace", Text, nullable=False, server_default=""),
+    Column("uid", Text, nullable=False),
+    Column("object_kind", Text, nullable=False, server_default=""),
+    Column("object_name", Text, nullable=False, server_default=""),
+    Column("reason", Text, nullable=False, server_default=""),
+    Column("type", Text, nullable=False, server_default=""),
+    Column("count", Integer, nullable=False, server_default="1"),
+    Column("recorded_at", Text, nullable=False),  # the observation's time
+    Column("first_seen_at", Text, nullable=False),  # when the event first happened, as k8s reports it
+)
+
+Index("idx_k8s_events_time", k8s_events.c.tenant_id, k8s_events.c.recorded_at)
+
+# ------------------------------------------------------------------
 # tasks
 # ------------------------------------------------------------------
 tasks = Table(

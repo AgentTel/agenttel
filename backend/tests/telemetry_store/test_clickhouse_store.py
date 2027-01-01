@@ -46,6 +46,12 @@ from agenttel_server.platform.telemetry_store.base import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
 )
+from agenttel_server.platform.telemetry_store.k8s import (
+    CLUSTER_KEY,
+    K8S_WORKLOAD_KEYS,
+    NAMESPACE_KEY,
+    assemble_workloads,
+)
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
 
 clickhouse_connect = pytest.importorskip("clickhouse_connect")
@@ -239,6 +245,34 @@ async def test_the_ingest_user_inserts_and_never_reads(_clickhouse, _pg_storage,
         await writer.close()
 
 
+@pytest.mark.parametrize(("table", "columns", "values"), [
+    ("k8s_metric_points", ["metric_name", "value"], ["metric", 1.0]),
+    ("k8s_events", ["uid", "count"], ["u1", 1]),
+])
+async def test_the_ingest_user_inserts_k8s_rows_and_the_reader_reads_them(
+    _clickhouse, _pg_storage, clickhouse_store, table, columns, values,
+):
+    """The table is one of the raw tables: the store's writer inserts into it, and its reader reads it."""
+    assert table in migrate.RAW_TABLES
+    writer = await _as_user(_clickhouse, _pg_storage, INGEST_USER)
+    reader = await _as_user(_clickhouse, _pg_storage, READER_USER)
+    tenant = _tenant()
+    try:
+        await writer.insert(
+            table, [[tenant, datetime.now(timezone.utc), "app", *values]],
+            column_names=["tenant_id", "timestamp", "object_name", *columns],
+        )
+        rows = (await reader.query(
+            f"SELECT object_name FROM {table} WHERE tenant_id = {{tenant:String}}", parameters={"tenant": tenant},
+        )).result_rows
+        assert rows == [("app",)]
+        with pytest.raises(clickhouse_connect.driver.exceptions.DatabaseError):
+            await writer.query(f"SELECT count() FROM {table}")
+    finally:
+        await writer.close()
+        await reader.close()
+
+
 async def test_a_query_over_its_limit_is_a_limit_error(clickhouse_store):
     with pytest.raises(TelemetryQueryLimitError):
         await clickhouse_store._query("SELECT number FROM numbers(200000)", {})
@@ -403,11 +437,12 @@ async def test_migrations_rerun_cleanly_and_concurrently(_clickhouse, _pg_storag
         # One worker applied each file, the other found it done.
         assert sorted(first + second) == [
             "0001_init.sql", "0002_metric_points_dedup.sql", "0003_op_latest_without_capacity.sql",
-            "0004_sli_entry_class.sql", "0005_span_drill_columns.sql",
+            "0004_sli_entry_class.sql", "0005_span_drill_columns.sql", "0006_k8s_metric_points.sql",
+            "0007_k8s_events.sql", "0008_service_workloads.sql",
         ]
         assert await run_migrations(admin, _pg_storage.pool, **kwargs) == []
         rows = (await admin.query(f"SELECT version FROM {database}.schema_migrations ORDER BY version")).result_rows
-        assert rows == [(1,), (2,), (3,), (4,), (5,)]
+        assert rows == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)]
         materialized = (await admin.query(
             "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = 'spans' "
             "AND default_kind = 'MATERIALIZED' ORDER BY position", parameters={"db": database},
@@ -520,11 +555,13 @@ async def test_only_the_tables_the_retention_run_cannot_drop_by_day_keep_a_ttl(_
         ))
         assert await _ttl_days(_clickhouse) == {
             "op_latest": 3,  # one row per key, not partitioned: its TTL follows raw_days
+            "service_workloads": 3,  # likewise
             "sli_entry_ops": 91,  # fixed: reads filter by the lookback, and by retention
         }
     finally:
         await clickhouse_store.apply_retention(RetentionSettings())
-    assert await _ttl_days(_clickhouse) == {"op_latest": RetentionSettings().raw_days, "sli_entry_ops": 91}
+    raw_days = RetentionSettings().raw_days
+    assert await _ttl_days(_clickhouse) == {"op_latest": raw_days, "service_workloads": raw_days, "sli_entry_ops": 91}
 
 
 async def test_every_table_holding_telemetry_is_expired_by_the_run_or_by_its_own_ttl(_clickhouse, clickhouse_store):
@@ -544,7 +581,10 @@ async def test_every_table_holding_telemetry_is_expired_by_the_run_or_by_its_own
     assert set(keys) == set(migrate.PARTITION_EXPIRY)
     assert set(keys.values()) <= {"toDate(timestamp)", "toDate(bucket)", "toYYYYMM(bucket)"}, keys
     own_ttl = {name for name, _, engine in rows if name not in keys and re.search(r"\sTTL\s", engine)}
-    assert {name for name, _, _ in rows} == set(keys) | own_ttl == set(keys) | {"op_latest", "sli_entry_ops"}
+    assert {name for name, _, _ in rows} == set(keys) | own_ttl == set(keys) | {
+        "op_latest", "service_workloads", "sli_entry_ops",
+    }
+    assert set(ch_store._TTLS) == own_ttl - {"sli_entry_ops"}
 
 
 async def _own_store(clickhouse, pg, name: str):
@@ -676,7 +716,7 @@ async def test_a_store_with_data_loses_its_ttls_at_the_workers_start_and_nothing
         before = await state()
         assert before[2] == [1, 1]
         await store._connect()  # the worker starts again on the new release
-        assert await _ttl_days(_clickhouse, database) == {"op_latest": 7, "sli_entry_ops": 91}
+        assert await _ttl_days(_clickhouse, database) == {"op_latest": 7, "service_workloads": 30, "sli_entry_ops": 91}
         assert await state() == before  # no part rewritten, no mutation, the same reads
         await store._connect()  # and again: nothing left to remove
     finally:
@@ -814,8 +854,8 @@ async def test_reads_hide_data_past_retention_that_its_day_still_keeps_on_disk(_
 @pytest.mark.parametrize("days", [0, 1])
 async def test_zero_days_keeps_every_day_on_disk_and_one_keeps_a_day(_clickhouse, _pg_storage, days):
     """A setting of 0 keeps its tables forever, as it does the control-plane tables the same settings
-    cover: the run drops none of their days, and op_latest loses its TTL. 1 drops every day that ended
-    more than a day ago."""
+    cover: the run drops none of their days, and op_latest and service_workloads lose their TTLs. 1 drops
+    every day that ended more than a day ago."""
     store, database = await _own_store(_clickhouse, _pg_storage, f"days{days}")
     tenant, now = _tenant(), datetime.now(timezone.utc)
     old, fresh = now - timedelta(days=20), now - timedelta(minutes=5)
@@ -831,7 +871,9 @@ async def test_zero_days_keeps_every_day_on_disk_and_one_keeps_a_day(_clickhouse
         old_day, fresh_day = old.strftime("%Y%m%d"), fresh.strftime("%Y%m%d")
         assert {table: old_day in held for table, held in on_disk.items()} == dict.fromkeys(tables, days == 0)
         assert all(fresh_day in held for held in on_disk.values()), on_disk
-        assert (await _ttl_days(_clickhouse, database)).get("op_latest") == (None if days == 0 else days)
+        ttls = await _ttl_days(_clickhouse, database)
+        for table in ("op_latest", "service_workloads"):
+            assert ttls.get(table) == (None if days == 0 else days), table
     finally:
         await _drop_database(_clickhouse, store, database)
 
@@ -907,9 +949,9 @@ async def test_a_failed_drop_stops_no_other_step_and_the_pass_is_not_recorded(_c
 async def test_a_run_that_cant_read_the_ttls_or_list_the_partitions_does_the_rest_and_raises(
     _clickhouse, _pg_storage, monkeypatch,
 ):
-    """The two reads a run makes fail on their own too. With op_latest's TTL unreadable, every expired
-    day is still dropped, and the run raises naming that TTL; with the partitions unlistable, op_latest's
-    TTL still follows the setting, and the run raises naming the list. A run that raises isn't recorded."""
+    """The two reads a run makes fail on their own too. With the TTLs unreadable, every expired day is
+    still dropped, and the run raises naming each TTL; with the partitions unlistable, op_latest's TTL
+    still follows the setting, and the run raises naming the list. A run that raises isn't recorded."""
     store, database = await _own_store(_clickhouse, _pg_storage, "reads")
     tenant, now = _tenant(), datetime.now(timezone.utc)
     tables = ("logs", "metric_points", "spans")
@@ -927,7 +969,7 @@ async def test_a_run_that_cant_read_the_ttls_or_list_the_partitions_does_the_res
         monkeypatch.setattr(store, "_current_ttls", unreadable)  # a fresh store reads them at its first run
         with pytest.raises(store_base.TelemetryRetentionError) as raised:
             await store.apply_retention(RetentionSettings(raw_days=10, log_days=10))
-        assert raised.value.failed == ["op_latest TTL"]
+        assert raised.value.failed == ["op_latest TTL", "service_workloads TTL"]
         assert await _days_on_disk(_clickhouse, database, tables) == dict.fromkeys(tables, set())
         assert (await _ttl_days(_clickhouse, database))["op_latest"] == 7  # as 0003 made it
 
@@ -1084,6 +1126,63 @@ async def test_op_latest_agrees_with_raw_spans(clickhouse_store):
     assert entry.latest == {
         "agenttel.baseline.latency_p99_ms": 39, "agenttel.topology.team": "t0", "service.version": "1.39",
     }
+
+
+# --- service_workloads: the k8s workload rule in SQL ----------------------------------
+
+
+def _workloads_sql() -> str:
+    [path] = migrate.MIGRATIONS_DIR.glob("*_service_workloads.sql")
+    return path.read_text()
+
+
+def test_the_workload_view_reads_the_keys_k8s_reads_in_its_order():
+    """The view can't import k8s.py: this keeps the SQL and the Python one rule (k8s.span_workload)."""
+    sql = _workloads_sql()
+    key = r"resource_attributes\['(k8s\.[a-z]+\.name)'\] != ''"
+    kinds = re.findall(rf"{key}, '([a-z]+)'", sql)
+    names = re.findall(rf"{key}, resource_attributes\['(k8s\.[a-z]+\.name)'\]", sql)
+    assert kinds == list(K8S_WORKLOAD_KEYS)
+    assert names == [(name, name) for name, _ in K8S_WORKLOAD_KEYS]
+    assert f"resource_attributes['{CLUSTER_KEY}'] AS cluster" in sql
+    assert f"resource_attributes['{NAMESPACE_KEY}'] AS namespace" in sql
+    assert f"WHERE resource_attributes['{NAMESPACE_KEY}'] != '' OR workload_kind != ''" in sql
+
+
+async def test_the_workload_view_agrees_with_the_python_rule_on_every_shape(clickhouse_store):
+    """Each workload key and the namespace absent, empty or set, in every combination: what the view
+    keeps is what k8s.assemble_workloads makes of the same spans."""
+    tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
+    keys = [NAMESPACE_KEY, *(key for key, _ in K8S_WORKLOAD_KEYS)]
+    spans = []
+    for i, values in enumerate(itertools.product((None, "", "x"), repeat=len(keys))):
+        resource = {CLUSTER_KEY: "prod"}
+        resource.update({key: value for key, value in zip(keys, values) if value is not None})
+        spans.append(_span(f"svc-{i}", "op", base + timedelta(seconds=i), resource_attributes=resource))
+    await clickhouse_store.write_spans(tenant, spans)
+
+    found = await clickhouse_store.service_workloads(tenant, base)
+    expected = assemble_workloads((s.service_name, s.resource_attributes, s.end_time) for s in spans)
+    assert len(expected) > 1000
+    assert found == expected
+
+
+async def test_a_resent_span_batch_adds_no_second_workload_row(_clickhouse, clickhouse_store):
+    tenant, when = _tenant(), datetime.now(timezone.utc) - timedelta(minutes=5)
+    batch = [_span("checkout", "op", when, resource_attributes={NAMESPACE_KEY: "shop", "k8s.deployment.name": "c"})]
+    await clickhouse_store.write_spans(tenant, batch, dedup_token="workloads-1")
+    await clickhouse_store.write_spans(tenant, batch, dedup_token="workloads-1")
+    admin = await _admin(_clickhouse)
+    try:
+        rows = (await admin.query(
+            "SELECT service_name, namespace, workload_kind, workload_name FROM service_workloads "
+            "WHERE tenant_id = {t:String}", parameters={"t": tenant},
+        )).result_rows
+        definer = (await admin.query("SHOW CREATE TABLE service_workloads_mv")).result_rows[0][0]
+    finally:
+        await admin.close()
+    assert rows == [("checkout", "shop", "deployment", "c")]
+    assert "SQL SECURITY DEFINER" in definer  # the ingest user inserts spans only; the view writes as its definer
 
 
 async def test_large_group_bys_spill_to_disk_instead_of_failing(clickhouse_store):
