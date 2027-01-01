@@ -121,6 +121,29 @@ jobs:
           CLICKHOUSE_TEST_URL: "http://localhost:8123"
           CLICKHOUSE_TEST_ADMIN_PASSWORD: agenttel_test
 
+  loadtest:
+    name: Load harness
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scripts/loadtest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: scripts/loadtest/go.mod
+          cache-dependency-path: scripts/loadtest/go.sum
+
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
   frontend:
     name: Frontend
     runs-on: ubuntu-latest

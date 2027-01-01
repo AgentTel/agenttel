@@ -41,7 +41,8 @@ React 18, TypeScript and Vite: `pages/` has a component per screen, routed in `A
 `components/` and `ui/` hold shared pieces (`ui/` has a gallery at `/dev/ui`, screenshot-tested from
 `frontend/e2e/`); `api/client.ts` is the fetch wrapper; `hooks/` the TanStack Query hooks; `agents/slo/` and
 `agents/error-budget/` each agent's screens, registered in `extensions/index.ts`. `docker-compose.yml` runs the
-stack; `examples/traffic-generator/` sends the demo traffic.
+stack; `examples/traffic-generator/` sends the demo traffic. `scripts/loadtest/` is a load harness in Go: a
+fleet-shaped OTLP/HTTP generator and the scripts that run one step of it on the compose stack (see its `README.md`).
 
 ## Rules the code keeps
 
@@ -181,6 +182,11 @@ npx tsc -b --noEmit
 npm run lint
 npm test
 npm run build
+
+# in scripts/loadtest/, with the Go version in its go.mod
+test -z "$(gofmt -l .)"
+go vet ./...
+go test ./...
 ```
 
 The backend tests start their own Postgres and ClickHouse in Docker unless pointed at test databases, and
