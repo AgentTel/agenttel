@@ -25,7 +25,9 @@ resource's other metrics are its service's. A k8s metric's gauge and sum points 
 k8s metric points (``platform/telemetry_store/k8s.py``), the ``service.*`` attributes among
 the resource's, a cumulative monotonic sum as its increase since the stream's previous point,
 as above; its histograms are dropped, as is every point of a resource with no
-``service.name`` that names no k8s object.
+``service.name`` that names no k8s object. A k8s point keeps its resource's ``service.name`` (cut as the
+service's own points are), and that service's metric series and latest values read it among its own
+points, under operation ``""``, as they read it before it was a k8s point.
 """
 
 from __future__ import annotations
@@ -492,9 +494,9 @@ def _metric_points(
     return points, rejected
 
 
-# A k8s data point before its time is checked: the object, its resource, the metric, the point's attributes,
-# its value, and its time (None when it was sent without one).
-_K8sRow = tuple[K8sObject, dict[str, str], str, dict, float, datetime | None]
+# A k8s data point before its time is checked: the object, its resource, its resource's service.name ("" for none),
+# the metric, the point's attributes, its value, and its time (None when it was sent without one).
+_K8sRow = tuple[K8sObject, dict[str, str], str, str, dict, float, datetime | None]
 
 
 def _k8s_rows(
@@ -539,17 +541,22 @@ def _k8s_rows(
                     dropped += 1
                     continue
                 when = datetime.fromtimestamp(dp.time_unix_nano / 1e9, tz=timezone.utc) if dp.time_unix_nano else None
-                rows.append((target, resource, metric.name, read_back_all(flat_attributes(dp.attributes)), value, when))
+                rows.append((
+                    target, resource, service_name, metric.name, read_back_all(flat_attributes(dp.attributes)), value,
+                    when,
+                ))
     return dropped, refused
 
 
 def _k8s_points(rows: list[_K8sRow], now: datetime) -> tuple[list[K8sMetricPoint], int]:
     """Rows as k8s metric points, and how many were older than the raw retention. A time past
-    FUTURE_TOLERANCE, or none, is now, as for the other points."""
+    FUTURE_TOLERANCE, or none, is now, as for the other points. A point's ``service_name`` is its resource's
+    ``service.name`` cut as a service's own metric point's is (capped_name), so the service's reads find it under
+    the name they find its own points by; the resource keeps the name as sent."""
     oldest = kept_from(settings.retention_raw_days, now)  # None: kept forever
     points: list[K8sMetricPoint] = []
     rejected = 0
-    for target, resource, metric_name, attributes, value, when in rows:
+    for target, resource, service_name, metric_name, attributes, value, when in rows:
         if when is not None and oldest is not None and when < oldest:
             rejected += 1
             continue
@@ -557,7 +564,7 @@ def _k8s_points(rows: list[_K8sRow], now: datetime) -> tuple[list[K8sMetricPoint
             cluster=target.cluster, namespace=target.namespace, object_kind=target.kind, object_name=target.name,
             pod=target.pod, node=target.node, workload_kind=target.workload_kind,
             workload_name=target.workload_name, metric_name=metric_name, attributes=attributes,
-            resource_attributes=resource,
+            resource_attributes=resource, service_name=capped_name(service_name),
             timestamp=now if when is None or when > now + FUTURE_TOLERANCE else when, value=value,
         ))
     return points, rejected

@@ -291,7 +291,9 @@ metrics_rollups = Table(
 )
 
 # ------------------------------------------------------------------
-# k8s_metric_points (the telemetry store's; Alembic 030)
+# k8s_metric_points (the telemetry store's; Alembic 030). service_name is the
+# resource's service.name ('' for none), read by that service's metric series
+# and latest values through the partial index on it.
 # ------------------------------------------------------------------
 k8s_metric_points = Table(
     "k8s_metric_points",
@@ -311,6 +313,7 @@ k8s_metric_points = Table(
     Column("resource_attributes", Text, nullable=False, server_default="{}"),
     Column("value", Float, nullable=False),
     Column("recorded_at", Text, nullable=False),
+    Column("service_name", Text, nullable=False, server_default=""),
 )
 
 Index("idx_k8s_metric_points_time", k8s_metric_points.c.tenant_id, k8s_metric_points.c.recorded_at)
@@ -319,6 +322,14 @@ Index(
     k8s_metric_points.c.tenant_id,
     k8s_metric_points.c.namespace,
     k8s_metric_points.c.recorded_at,
+)
+Index(
+    "idx_k8s_metric_points_service",
+    k8s_metric_points.c.tenant_id,
+    k8s_metric_points.c.service_name,
+    k8s_metric_points.c.metric_name,
+    k8s_metric_points.c.recorded_at,
+    postgresql_where=text("service_name <> ''"),
 )
 
 # ------------------------------------------------------------------

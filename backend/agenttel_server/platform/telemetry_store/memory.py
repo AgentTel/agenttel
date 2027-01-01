@@ -553,9 +553,21 @@ class MemoryTelemetryStore(TelemetryStore):
             bucket = plan.bucket_of(point.timestamp)
             if bucket is not None:
                 values.setdefault(bucket, []).append(point.value)
+        if operation_name in (None, ""):  # a service's k8s points are its operation ""
+            for k8s_point in self._service_k8s_points(tenant_id, service_name):
+                bucket = plan.bucket_of(k8s_point.timestamp)
+                if k8s_point.metric_name == metric_name and bucket is not None:
+                    values.setdefault(bucket, []).append(k8s_point.value)
         return [
             MetricBucket(start=b, count=len(v), sum=sum(v), min=min(v), max=max(v))
             for b, v in sorted(values.items())
+        ]
+
+    def _service_k8s_points(self, tenant_id: str, service_name: str | None) -> list[K8sMetricPoint]:
+        """A service's k8s points (every service's with None): those whose resource named one."""
+        return [
+            p for p in self._k8s_points.get(tenant_id, [])
+            if p.service_name and (service_name is None or p.service_name == service_name)
         ]
 
     async def k8s_metric_values(
@@ -669,11 +681,15 @@ class MemoryTelemetryStore(TelemetryStore):
         self._check()
         since = to_utc(since)
         newest: dict[OperationKey, dict[str, tuple[datetime, float]]] = {}
-        for point in self._points.get(tenant_id, []):
+        points = [
+            *((OperationKey(p.service_name, p.operation_name), p) for p in self._points.get(tenant_id, [])),
+            *((OperationKey(p.service_name, ""), p) for p in self._service_k8s_points(tenant_id, None)),
+        ]
+        for key, point in points:
             when = to_utc(point.timestamp)
             if when < since:
                 continue
-            values = newest.setdefault(OperationKey(point.service_name, point.operation_name), {})
+            values = newest.setdefault(key, {})
             if point.metric_name not in values or values[point.metric_name][0] <= when:
                 values[point.metric_name] = (when, float(point.value))
         return {key: {name: value for name, (_, value) in values.items()} for key, values in newest.items()}

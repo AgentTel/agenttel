@@ -123,7 +123,12 @@ async def test_the_metadata_alembic_reads_has_the_table_as_the_bootstrap_makes_i
     assert {index.name for index in metadata.indexes} | {f"{table}_pkey"} == set(indexes)
     for index in metadata.indexes:
         listed = ", ".join(column.name for column in index.columns)
-        assert indexes[index.name].endswith(f"USING btree ({listed})"), index.name
+        where = index.dialect_options["postgresql"]["where"]
+        if where is None:
+            assert indexes[index.name].endswith(f"USING btree ({listed})"), index.name
+        else:  # a partial index: Postgres shows its predicate in parentheses, a text literal cast to text
+            shown = indexes[index.name].replace("''::text", "''")
+            assert shown.endswith(f"USING btree ({listed}) WHERE ({where})"), (index.name, indexes[index.name])
     assert [column.name for column in metadata.primary_key.columns] == ["id"]
 
 

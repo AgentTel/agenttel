@@ -464,7 +464,10 @@ class TelemetryStore(ABC):
         *,
         now: datetime | None = None,
     ) -> list[MetricBucket]:
-        """Metric points bucketed by step, only buckets that have points, oldest first."""
+        """Metric points bucketed by step, only buckets that have points, oldest first. A service's k8s metric
+        points (those whose resource named it: ``K8sMetricPoint.service_name``) are among its points, under
+        operation ``""``: an operation of None or ``""`` reads them beside its own, merged per bucket, and any
+        other operation reads none."""
 
     @abstractmethod
     async def k8s_metric_values(
@@ -521,6 +524,9 @@ class TelemetryStore(ABC):
 
         The derive pass puts OTLP metrics in the snapshot with it. The
         operation is as written: ``""`` for a service-level metric, never None.
+        A service's k8s metric points are among its points, under operation
+        ``""``: the newest of its own and its k8s points of a name wins (of two
+        at one time, either).
         """
 
     @abstractmethod

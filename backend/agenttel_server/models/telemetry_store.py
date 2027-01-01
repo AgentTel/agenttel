@@ -76,7 +76,9 @@ class K8sMetricPoint(BaseModel):
     """One data point on a resource that names a k8s object: one with no service, or a ``k8s.*`` or
     ``container.*`` metric of any (telemetry_store/k8s.py), as the OTel Collector's k8s_cluster and
     kubeletstats receivers send them. A series is (cluster, namespace, object_kind, object_name, pod,
-    metric_name, attributes); the node, workload and resource go with each point."""
+    metric_name, attributes); the node, workload and resource go with each point. ``service_name`` is the
+    resource's ``service.name`` as a service's own metric point stores it (cut by ``capped_name``), ``""`` when it
+    has none: that service's metric series and latest values read the point among its own, under operation ``""``."""
 
     cluster: str = ""
     namespace: str = ""
@@ -91,6 +93,7 @@ class K8sMetricPoint(BaseModel):
     resource_attributes: dict[str, str] = Field(default_factory=dict)  # the whole resource, as text
     timestamp: datetime
     value: float
+    service_name: str = ""  # not part of its series: the service whose metric reads take it too
 
 
 class K8sMetricQuery(BaseModel):

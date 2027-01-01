@@ -653,6 +653,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 _batch_id(tenant_id, dedup_token, i), tenant_id, p.cluster, p.namespace, p.object_kind,
                 p.object_name, p.pod, p.node, p.workload_kind, p.workload_name, p.metric_name,
                 attributes_text(p.attributes), _dumps(p.resource_attributes), float(p.value), _iso(p.timestamp),
+                p.service_name,
             )
             for i, p in enumerate(points)
         ]
@@ -660,8 +661,8 @@ class PostgresTelemetryStore(TelemetryStore):
             await conn.executemany(
                 """INSERT INTO k8s_metric_points (id, tenant_id, cluster, namespace, object_kind, object_name,
                        pod, node, workload_kind, workload_name, metric_name, attributes, resource_attributes,
-                       value, recorded_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                       value, recorded_at, service_name)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                    ON CONFLICT (id) DO NOTHING""",
                 rows,
             )
@@ -1165,6 +1166,15 @@ class PostgresTelemetryStore(TelemetryStore):
         if operation_name is not None:
             params.append(operation_name)
             operation_filter = f"AND operation_name = ${len(params)}"
+        # A service's k8s points are its operation "". The literal service_name <> '' is the partial index's
+        # predicate: a parameter never proves it, and a prepared statement may run with a generic plan.
+        k8s_points = "" if operation_name not in (None, "") else """
+                        UNION ALL
+                        SELECT value,
+                               floor(extract(epoch FROM recorded_at::timestamptz)::float8 / $6::float8) * $6::float8 AS t
+                        FROM k8s_metric_points
+                        WHERE tenant_id = $1 AND service_name = $2 AND service_name <> '' AND metric_name = $3
+                          AND recorded_at >= $4 AND recorded_at < $5"""
         async with self._conn() as conn:
             rows = await conn.fetch(
                 f"""WITH p AS (
@@ -1172,7 +1182,7 @@ class PostgresTelemetryStore(TelemetryStore):
                                floor(extract(epoch FROM recorded_at::timestamptz)::float8 / $6::float8) * $6::float8 AS t
                         FROM metrics_timeseries
                         WHERE tenant_id = $1 AND service_name = $2 AND metric_name = $3
-                          AND recorded_at >= $4 AND recorded_at < $5 {operation_filter}
+                          AND recorded_at >= $4 AND recorded_at < $5 {operation_filter}{k8s_points}
                     )
                     SELECT floor(t / $7::float8) * $7::float8 AS bucket, count(*) AS n, sum(value) AS total,
                            min(value) AS lo, max(value) AS hi
@@ -1396,12 +1406,21 @@ class PostgresTelemetryStore(TelemetryStore):
     ) -> dict[OperationKey, dict[str, float]]:
         since = to_utc(since)
         async with self._conn() as conn:
+            # A service's k8s points are its operation "": the newest of both tables' points wins.
             rows = await conn.fetch(
                 """SELECT DISTINCT ON (service_name, operation_name, metric_name)
                           service_name, operation_name, metric_name, value
-                   FROM metrics_timeseries
-                   WHERE tenant_id = $1 AND recorded_at >= $2
-                     AND extract(epoch FROM recorded_at::timestamptz)::float8 >= $3::float8
+                   FROM (
+                       SELECT service_name, operation_name, metric_name, value, recorded_at
+                       FROM metrics_timeseries
+                       WHERE tenant_id = $1 AND recorded_at >= $2
+                         AND extract(epoch FROM recorded_at::timestamptz)::float8 >= $3::float8
+                       UNION ALL
+                       SELECT service_name, '' AS operation_name, metric_name, value, recorded_at
+                       FROM k8s_metric_points
+                       WHERE tenant_id = $1 AND service_name <> '' AND recorded_at >= $2
+                         AND extract(epoch FROM recorded_at::timestamptz)::float8 >= $3::float8
+                   ) p
                    ORDER BY service_name, operation_name, metric_name, recorded_at::timestamptz DESC""",
                 tenant_id, _iso(since - _TEXT_MARGIN), since.timestamp(),
             )

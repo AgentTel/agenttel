@@ -2,6 +2,9 @@
 
     write_* ──▶ agenttel_ingest: async insert, wait for the part, dedup token per batch
                   └─▶ views fill sli_minute, sli_hour, op_latest, metric_points_hour, service_workloads
+    k8s_metric_points ─▶ k8s_service_metric_points_hour_mv ─▶ metric_points_hour
+                  a service's k8s points (service_name != ''), under operation '': its metric series
+                  reads them from the raw table in minutes and from the rollup in hours
     reads ────▶ agenttel_reader (readonly, limits it can't raise): rollups for SLIs,
                 raw tables for traces, logs and points; percentiles from the shared histogram
                 SLIs read sli_entry_ops first, for which keys count only their entry spans
@@ -602,7 +605,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             [
                 tenant_id, to_utc(p.timestamp), p.cluster, p.namespace, p.object_kind, p.object_name, p.pod, p.node,
                 p.workload_kind, p.workload_name, p.metric_name, attributes_text(p.attributes),
-                {str(k): str(v) for k, v in p.resource_attributes.items()}, float(p.value),
+                {str(k): str(v) for k, v in p.resource_attributes.items()}, float(p.value), p.service_name,
             ]
             for p in points
         ]

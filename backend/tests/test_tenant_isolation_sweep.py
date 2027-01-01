@@ -293,6 +293,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
         K8sEventQuery,
         K8sMetricPoint,
         K8sMetricQuery,
+        OperationKey,
         SpanRecord,
     )
     from agenttel_server.platform.telemetry_store import telemetry_store
@@ -302,7 +303,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
     await telemetry_store.write_k8s_metric_points(mine, [K8sMetricPoint(
         cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", pod=f"{mark}-pod",
         metric_name="k8s.pod.phase", attributes={"note": mark}, resource_attributes={"k8s.namespace.name": mark},
-        timestamp=now - timedelta(minutes=5), value=2.0,
+        timestamp=now - timedelta(minutes=5), value=2.0, service_name=mark,
     )])
     await telemetry_store.write_k8s_events(mine, [K8sEvent(
         uid=mark, cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", reason="BackOff",
@@ -322,4 +323,12 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
     for name, read in reads.items():
         assert mark in to_json(await read(mine)).decode(), name
         assert mark not in to_json(await read(other)).decode(), name
+    # The service's own reads of its k8s point carry no marker text: checked directly.
+    for tenant, found in ((mine, True), (other, False)):
+        series = await telemetry_store.metric_series(
+            tenant, mark, None, "k8s.pod.phase", now - timedelta(hours=1), now, timedelta(minutes=1), now=now,
+        )
+        assert [(b.count, b.sum) for b in series] == ([(1, 2.0)] if found else []), tenant
+        latest = await telemetry_store.latest_metric_values(tenant, now - timedelta(hours=1))
+        assert latest.get(OperationKey(mark, "")) == ({"k8s.pod.phase": 2.0} if found else None), tenant
 

@@ -2783,6 +2783,107 @@ async def test_service_workloads_never_read_past_the_raw_retention_horizon(store
     assert [w.workload_name for w in found] == ["checkout"]
 
 
+# --- a service's k8s metric points ----------------------------------------------------
+
+
+def _service_k8s_point(service: str, when: datetime, value: float, *, metric: str = "m") -> K8sMetricPoint:
+    """A container's k8s point whose resource named ``service`` (``""``: none)."""
+    return K8sMetricPoint(
+        object_kind="container", object_name="app", pod="checkout-1", metric_name=metric, service_name=service,
+        resource_attributes={"service.name": service} if service else {}, timestamp=when, value=value,
+    )
+
+
+def _as_rows(buckets) -> list[tuple]:
+    return [(b.start, b.count, b.sum, b.min, b.max) for b in buckets]
+
+
+async def test_metric_series_counts_a_services_k8s_points_with_its_own(store):
+    """A service's k8s points are among its metric points under operation "": the whole service and "" read them,
+    merged per bucket with its own; one of its operations doesn't. Another service's, a point naming none, and
+    another tenant's are left out."""
+    tenant, other, base = _tenant(), _tenant(), _base()
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=base + timedelta(seconds=1), value=1.0),
+        MetricPoint(service_name="svc", metric_name="m", timestamp=base + timedelta(seconds=2), value=2.0),
+    ])
+    await store.write_k8s_metric_points(tenant, [
+        _service_k8s_point("svc", base + timedelta(seconds=3), 4.0),
+        _service_k8s_point("svc", base + timedelta(minutes=2), 8.0),
+        _service_k8s_point("svc", base + timedelta(seconds=4), 50.0, metric="n"),
+        _service_k8s_point("", base + timedelta(seconds=5), 100.0),
+        _service_k8s_point("other", base + timedelta(seconds=6), 200.0),
+    ])
+    await store.write_k8s_metric_points(other, [_service_k8s_point("svc", base + timedelta(seconds=7), 300.0)])
+    end = base + timedelta(minutes=3)
+
+    assert _as_rows(await store.metric_series(tenant, "svc", None, "m", base, end, MINUTE)) == [
+        (base, 3, 7.0, 1.0, 4.0), (base + timedelta(minutes=2), 1, 8.0, 8.0, 8.0),
+    ]
+    assert _as_rows(await store.metric_series(tenant, "svc", "", "m", base, end, MINUTE)) == [
+        (base, 2, 6.0, 2.0, 4.0), (base + timedelta(minutes=2), 1, 8.0, 8.0, 8.0),
+    ]
+    assert _as_rows(await store.metric_series(tenant, "svc", "op", "m", base, end, MINUTE)) == [(base, 1, 1.0, 1.0, 1.0)]
+    assert _as_rows(await store.metric_series(tenant, "other", None, "m", base, end, MINUTE)) == [
+        (base, 1, 200.0, 200.0, 200.0),
+    ]
+    assert await store.metric_series(tenant, "", None, "m", base, end, MINUTE) == []
+    assert _as_rows(await store.metric_series(other, "svc", None, "m", base, end, MINUTE)) == [
+        (base, 1, 300.0, 300.0, 300.0),
+    ]
+
+
+async def test_latest_metric_values_take_a_services_newest_k8s_point(store):
+    """(svc, "") holds each metric's newest value, whichever table holds it; a k8s point naming no service gives no
+    key, and another tenant's none."""
+    tenant, other, base = _tenant(), _tenant(), _base()
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", metric_name="m", timestamp=base + timedelta(minutes=1), value=1.0),
+        MetricPoint(service_name="svc", metric_name="n", timestamp=base + timedelta(minutes=2), value=5.0),
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=base, value=9.0),
+    ])
+    await store.write_k8s_metric_points(tenant, [
+        _service_k8s_point("svc", base + timedelta(minutes=2), 2.0),
+        _service_k8s_point("svc", base, 3.0),  # older than the service's own
+        _service_k8s_point("svc", base + timedelta(minutes=1), 4.0, metric="n"),  # older than the service's own
+        _service_k8s_point("svc", base, 6.0, metric="k"),
+        _service_k8s_point("", base + timedelta(minutes=3), 7.0),
+    ])
+    await store.write_k8s_metric_points(other, [_service_k8s_point("svc", base + timedelta(minutes=3), 8.0)])
+
+    assert await store.latest_metric_values(tenant, base - timedelta(seconds=1)) == {
+        OperationKey("svc", ""): {"m": 2.0, "n": 5.0, "k": 6.0},
+        OperationKey("svc", "op"): {"m": 9.0},
+    }
+    assert await store.latest_metric_values(other, base - timedelta(seconds=1)) == {OperationKey("svc", ""): {"m": 8.0}}
+
+
+async def test_a_services_hourly_metric_series_counts_its_k8s_points(store):
+    """Points 8 days back, read over a range that plans hours: both kinds counted per hour (ClickHouse reads its
+    hourly rollup, which a view fills from the k8s points)."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    hour = floor_to(now - timedelta(days=8), HOUR)
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name="svc", metric_name="m", timestamp=hour + timedelta(minutes=5), value=1.0),
+        MetricPoint(service_name="svc", metric_name="m", timestamp=hour + timedelta(minutes=70), value=16.0),
+    ])
+    await store.write_k8s_metric_points(tenant, [
+        _service_k8s_point("svc", hour + timedelta(minutes=10), 2.0),
+        _service_k8s_point("svc", hour + timedelta(minutes=50), 4.0),
+        _service_k8s_point("svc", hour + timedelta(minutes=130), 8.0),
+        _service_k8s_point("", hour + timedelta(minutes=15), 100.0),
+    ])
+
+    for operation in (None, ""):
+        buckets = await store.metric_series(tenant, "svc", operation, "m", now - timedelta(days=10), now, HOUR, now=now)
+        assert _as_rows(buckets) == [
+            (hour, 3, 7.0, 1.0, 4.0),
+            (hour + HOUR, 1, 16.0, 16.0, 16.0),
+            (hour + 2 * HOUR, 1, 8.0, 8.0, 8.0),
+        ], operation
+    assert await store.metric_series(tenant, "svc", "op", "m", now - timedelta(days=10), now, HOUR, now=now) == []
+
+
 # --- ops ----------------------------------------------------------------------------
 
 

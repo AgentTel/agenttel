@@ -27,7 +27,7 @@ LOG_COLUMNS = (
 METRIC_POINT_COLUMNS = ("tenant_id", "service_name", "operation_name", "metric_name", "timestamp", "value")
 K8S_METRIC_POINT_COLUMNS = (
     "tenant_id", "timestamp", "cluster", "namespace", "object_kind", "object_name", "pod", "node",
-    "workload_kind", "workload_name", "metric_name", "attributes", "resource_attributes", "value",
+    "workload_kind", "workload_name", "metric_name", "attributes", "resource_attributes", "value", "service_name",
 )
 K8S_EVENT_COLUMNS = (
     "tenant_id", "timestamp", "cluster", "namespace", "uid", "object_kind", "object_name", "reason", "type",
@@ -314,17 +314,29 @@ SEARCH_LOGS = f"""
     ORDER BY timestamp DESC
     LIMIT {{limit:UInt32}}"""
 
-# Minute resolution reads raw points; hourly reads the hourly rollup.
+# Minute resolution reads raw points, a service's own and its k8s points (its operation ''); hourly reads the
+# hourly rollup, which migration 0006's view fills from the k8s points too.
 METRIC_SERIES = {
     MINUTE: """
         SELECT toDateTime(intDiv(toUInt32(toStartOfMinute(timestamp)), {step:UInt32}) * {step:UInt32}, 'UTC') AS b,
                count(), sum(value), min(value), max(value)
-        FROM metric_points
-        WHERE tenant_id = {tenant_id:String} AND service_name = {service:String}
-          AND metric_name = {metric:String}
-          AND ({operation:Nullable(String)} IS NULL OR operation_name = {operation:Nullable(String)})
-          AND toStartOfMinute(timestamp) >= {start:DateTime64(6, 'UTC')}
-          AND toStartOfMinute(timestamp) < {end:DateTime64(6, 'UTC')}
+        FROM (
+            SELECT timestamp, value
+            FROM metric_points
+            WHERE tenant_id = {tenant_id:String} AND service_name = {service:String}
+              AND metric_name = {metric:String}
+              AND ({operation:Nullable(String)} IS NULL OR operation_name = {operation:Nullable(String)})
+              AND toStartOfMinute(timestamp) >= {start:DateTime64(6, 'UTC')}
+              AND toStartOfMinute(timestamp) < {end:DateTime64(6, 'UTC')}
+            UNION ALL
+            SELECT timestamp, value
+            FROM k8s_metric_points
+            WHERE tenant_id = {tenant_id:String} AND service_name = {service:String} AND service_name != ''
+              AND metric_name = {metric:String}
+              AND ({operation:Nullable(String)} IS NULL OR {operation:Nullable(String)} = '')
+              AND toStartOfMinute(timestamp) >= {start:DateTime64(6, 'UTC')}
+              AND toStartOfMinute(timestamp) < {end:DateTime64(6, 'UTC')}
+        )
         GROUP BY b ORDER BY b""",
     HOUR: f"""
         SELECT {_STEP_BUCKET} AS b, sum(count), sum(sum), min(min), max(max)
@@ -402,10 +414,18 @@ OPERATION_LATEST = """
     GROUP BY service_name, operation_name, key, value_type
     HAVING seen >= {since:DateTime64(6, 'UTC')}"""
 
+# A service's k8s points are its operation '': the newest of both tables' points wins.
 LATEST_METRIC_VALUES = """
     SELECT service_name, operation_name, metric_name, argMax(value, timestamp)
-    FROM metric_points
-    WHERE tenant_id = {tenant_id:String} AND timestamp >= {since:DateTime64(6, 'UTC')}
+    FROM (
+        SELECT service_name, operation_name, metric_name, value, timestamp
+        FROM metric_points
+        WHERE tenant_id = {tenant_id:String} AND timestamp >= {since:DateTime64(6, 'UTC')}
+        UNION ALL
+        SELECT service_name, '' AS operation_name, metric_name, value, timestamp
+        FROM k8s_metric_points
+        WHERE tenant_id = {tenant_id:String} AND service_name != '' AND timestamp >= {since:DateTime64(6, 'UTC')}
+    )
     GROUP BY service_name, operation_name, metric_name"""
 
 # delete_tenant: a lightweight delete per table (admin only).

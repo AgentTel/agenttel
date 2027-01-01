@@ -11,11 +11,12 @@ All notable changes to AgentTel are listed here. The format follows
   (before, both were `get_budget_status`), or `ext_<server>_<tool>` for an external server's tools. Each tool
   carries `readOnlyHint` and `destructiveHint` from its side effects. `tools/call` takes that name or
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
-- **Kubernetes and container metrics are no longer stored as a service's metrics.** A metric named `k8s.*` or
-  `container.*` on a resource that names a Kubernetes object is stored as a k8s metric point even when the resource
-  has a `service.name`, as the Collector's k8sattributes processor gives one to the pod and container metrics of its
-  k8s_cluster and kubeletstats receivers. They used to be stored as metrics of that service. Points stored before stay
-  where they are.
+- **A service's Kubernetes and container metrics are stored as Kubernetes data, and still read as its metrics.** A
+  metric named `k8s.*` or `container.*` on a resource that names a Kubernetes object is stored as a k8s metric point
+  even when the resource has a `service.name`, as the Collector's k8sattributes processor gives one to the pod and
+  container metrics of its k8s_cluster and kubeletstats receivers. They used to be stored only as metrics of that
+  service. The service's metric series (`GET /api/metrics/{service}/timeseries`) and its latest metric values read
+  them from the k8s metric points, beside the service's own points. Points stored before stay where they are.
 - **A Kubernetes Event's message text is no longer stored in its log.** A log from the Collector's k8s_events
   receiver, whose body is the Event's message, is stored with an empty body, and its reason, count and other
   attributes are kept. A k8sobjects receiver's Event is stored without its `message` and `note`. That text can hold
@@ -121,8 +122,9 @@ All notable changes to AgentTel are listed here. The format follows
   receivers send them, are stored as k8s metric points: those named `k8s.*` or `container.*` whether or not the
   resource has a `service.name`, and any other when it has none. The metric name and attributes are as sent, and a
   cumulative counter is stored as its increase since the previous point. A `k8s.pod.*` metric is its pod's, even on a
-  resource that also names one of its containers. `TelemetryStore.k8s_metric_values` reads each series over a range,
-  on every store (Alembic revision 030, ClickHouse migration 0006). Nothing in the UI reads them.
+  resource that also names one of its containers. A point keeps its resource's `service.name`, and that service's
+  metric series and latest values read it. `TelemetryStore.k8s_metric_values` reads each series over a range, on every
+  store (Alembic revision 030, ClickHouse migration 0006). Nothing in the UI reads them.
 - **Kubernetes events are kept as events too.** A log that carries a Kubernetes Event, from the Collector's k8sobjects
   or k8s_events receiver, is stored as a log and also as an event about its object: its reason, type and count, and
   when it first happened, not its message text. `TelemetryStore.k8s_events` reads each event's newest observation,
