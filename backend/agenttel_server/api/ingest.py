@@ -11,7 +11,6 @@ default, are requests accepted without a key, scoped to the ``"default"`` tenant
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime, timezone
 
@@ -19,9 +18,10 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
+from agenttel_server.api.otlp_values import flat_attributes, resource_as_text
 from agenttel_server.data.ingestion import telemetry_ingestion
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
-from agenttel_server.models.otlp import ExportTraceServiceRequest, OtlpAnyValue, OtlpKeyValue
+from agenttel_server.models.otlp import ExportTraceServiceRequest, OtlpKeyValue
 from agenttel_server.platform.ingest_keys import note_first_span
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.telemetry.ingestion import IngestOutcome
@@ -66,38 +66,6 @@ def _service_name_from_kv(attributes: list[OtlpKeyValue]) -> str:
             v = kv.value
             return v.string_value or str(v.int_value or "")
     return ""
-
-
-def _any_value(v: OtlpAnyValue) -> object:
-    """An OTLP AnyValue as a plain value. Falsy values (0, false, "") are kept."""
-    if v.string_value is not None:
-        return v.string_value
-    if v.bool_value is not None:
-        return v.bool_value
-    if v.int_value is not None:
-        return v.int_value
-    if v.double_value is not None:
-        return v.double_value
-    if v.bytes_value is not None:
-        return v.bytes_value  # already base64 text in OTLP/JSON
-    if v.array_value is not None:
-        return [_any_value(item) for item in v.array_value.values]
-    if v.kvlist_value is not None:
-        return {kv.key: _any_value(kv.value) for kv in v.kvlist_value.values}
-    return None
-
-
-def _resource_text(value: object) -> str:
-    """A resource value as text: arrays and maps as JSON, as the stores keep them. str()
-    gave Python's repr (['a', 'b']), which nothing could parse back."""
-    if isinstance(value, (list, dict)):
-        return json.dumps(value, default=str)
-    return str(value)
-
-
-def _attrs_to_flat(attributes: list[OtlpKeyValue]) -> dict[str, object]:
-    """Convert typed OTLP key-value list to a flat dict for TelemetryIngestion."""
-    return {kv.key: _any_value(kv.value) for kv in attributes}
 
 
 _OTLP_SPAN_KIND_MAP = {
@@ -173,11 +141,7 @@ async def otlp_traces(
 
     for rs in request.resource_spans:
         service_name = _service_name_from_kv(rs.resource.attributes)
-        resource_attributes = {
-            kv.key: _resource_text(value)
-            for kv in rs.resource.attributes
-            if (value := _any_value(kv.value)) is not None and kv.key != "service.name"
-        }
+        resource_attributes = resource_as_text(rs.resource.attributes)
 
         for scope_span in rs.scope_spans:
             for span in scope_span.spans:
@@ -212,7 +176,7 @@ async def otlp_traces(
                     flat["status_code"] = span.status.code
 
                 # Flatten span attributes to dict
-                flat["attributes"] = _attrs_to_flat(span.attributes)
+                flat["attributes"] = flat_attributes(span.attributes)
                 # Kept for the telemetry store: the resource (service.version,
                 # deployment.environment), exceptions and other events, the status
                 # message, and the tracestate that carries the sampling threshold.
@@ -221,7 +185,7 @@ async def otlp_traces(
                     {
                         "name": event.name,
                         "time": _nano_to_iso(event.time_unix_nano),
-                        "attributes": _attrs_to_flat(event.attributes),
+                        "attributes": flat_attributes(event.attributes),
                     }
                     for event in span.events
                 ]
