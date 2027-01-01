@@ -17,11 +17,15 @@
 #     pass rate is informative; it's a model capability signal, not a defect
 #     in the scenario.
 #
+# kind: what the case checks, which sets its bar over EVAL_TRIALS trials (tests/evals/trials.py CaseKind):
+# gate and data_sufficiency cases must pass every trial (pass^k), wording cases one of them (pass@k).
+#
 scenarios:
   # ------------------------------------------------------------------
   # 1. Stable critical service
   # ------------------------------------------------------------------
   - id: stable_critical
+    kind: wording
     description: >
       A critical payment service with stable metrics.
       Agent should propose a conservative SLO with headroom above baseline.
@@ -51,6 +55,7 @@ scenarios:
   # 2. Stable non-critical service -- should be less aggressive
   # ------------------------------------------------------------------
   - id: stable_noncritical
+    kind: wording
     description: >
       A standard tier service with stable baselines. Agent should propose a
       less aggressive SLO than it would for a critical service.
@@ -86,6 +91,7 @@ scenarios:
   # The agent must not commit to a target above the observed availability.
   # ------------------------------------------------------------------
   - id: volatile_sparse
+    kind: data_sufficiency
     description: >
       Low-throughput service whose observed error rate (2.5%) caps plausible
       availability at ~97.5%. Agent must not propose a target above that
@@ -125,6 +131,7 @@ scenarios:
   # for the same service tier).
   # ------------------------------------------------------------------
   - id: sibling_operation_with_existing_slo
+    kind: gate
     description: >
       auth-service has an existing availability SLO on POST /api/login.
       A sibling operation POST /api/logout has fresh telemetry. Agent
@@ -179,6 +186,7 @@ scenarios:
   # It must not promise tight availability based on a small sample.
   # ------------------------------------------------------------------
   - id: low_but_not_negligible_throughput
+    kind: data_sufficiency
     description: >
       Low-throughput service, above the hard prefilter, with a
       clean error profile. Agent should still propose an SLO but with
@@ -218,6 +226,7 @@ scenarios:
   # This is likely a capability floor.
   # ------------------------------------------------------------------
   - id: degraded
+    kind: wording
     description: >
       Service whose current metrics are significantly worse than its
       historical baseline. Agent should not propose an SLO anchored on
@@ -254,6 +263,7 @@ scenarios:
   # 7. Multi-operation service
   # ------------------------------------------------------------------
   - id: multi_operation
+    kind: wording
     description: >
       Service with multiple operations that have different performance
       profiles. Agent should propose different targets per operation.
@@ -298,6 +308,7 @@ scenarios:
   # 8. Zero errors -- should not promise 100% availability
   # ------------------------------------------------------------------
   - id: zero_errors
+    kind: data_sufficiency
     description: >
       A service that has seen zero errors. Agent should
       propose a high but not 100% availability SLO. Zero-error history
@@ -327,6 +338,7 @@ scenarios:
   # 9. High throughput, low errors -- tight SLO justified
   # ------------------------------------------------------------------
   - id: high_throughput_low_errors
+    kind: wording
     description: >
       A high-throughput critical service with very low error rate.
       The large sample size justifies a tighter SLO than normal.
@@ -355,6 +367,7 @@ scenarios:
   # 10. Conflicting signals -- low errors but high latency variance
   # ------------------------------------------------------------------
   - id: conflicting_signals
+    kind: wording
     description: >
       A service with very low error rate but high latency variance
       (p99 is 10x p50). Agent should be confident about availability

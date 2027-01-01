@@ -29,6 +29,16 @@ from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.sketches import sketch_store
 from agenttel_server.platform.telemetry_store import telemetry_store
+from tests.evals.trial_hooks import (  # noqa: F401  imported to register them for tests/evals/
+    eval_model_calls,
+    eval_spend,
+    eval_trial,
+    eval_verdicts,
+    pytest_generate_tests,
+    pytest_runtest_makereport,
+    pytest_sessionfinish,
+    pytest_terminal_summary,
+)
 from tests.sli_traffic import write_traffic
 
 SCENARIOS_DIR = Path(__file__).parent / "scenarios"
@@ -65,6 +75,7 @@ class LlmWatch:
         if not self._log.isEnabledFor(logging.WARNING):
             self._log.setLevel(logging.WARNING)
         self._log.addHandler(self._unparsed)
+        self.agent_checked = False
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -81,6 +92,14 @@ class LlmWatch:
     def calls(self) -> int:
         """The model calls made so far during the case, answered or not."""
         return self._count("total_calls") - self._calls_before
+
+    def agent_done(self) -> None:
+        """The agent's part of the case is over: check it now, so the model calls a judge makes after it
+        (``judges.ModelJudge``, which turns its own failed call into an unknown verdict) aren't blamed on the
+        agent, and ``calls`` from here counts the judge's."""
+        self.check()
+        self.agent_checked = True
+        self._calls_before = self._count("total_calls")
 
     def check(self) -> None:
         """Fail the case if the model wasn't what decided it."""
@@ -110,7 +129,8 @@ def fail_if_llm_failed():
     """
     with LlmWatch() as watch:
         yield watch
-    watch.check()
+    if not watch.agent_checked:  # a case that judges checked the agent before its judge's calls
+        watch.check()
 
 
 def load_scenarios(filename: str) -> list[dict]:

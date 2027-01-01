@@ -767,7 +767,7 @@ async def test_a_real_send_records_a_refused_destination_and_doesnt_retry(client
     ("webhook", {"url": "https://hooks.example.com/in"}, {"url": "http://10.0.0.1/in"}, NOT_ALLOWED),
     ("webhook", {"url": "https://hooks.example.com/in"}, {}, "This channel has no webhook URL saved"),
     ("slack", {"webhook_url": "https://hooks.example.com/in"}, {"webhook_url": "http://127.0.0.1/in"}, NOT_ALLOWED),
-    ("pagerduty", {"key": "abc"}, None, "AgentTel can't send to pagerduty channels"),
+    ("pagerduty", {"routing_key": "R0utingKeyForTestsOnly0123456789"}, {}, "This channel has no integration key saved"),
 ])
 async def test_a_test_refuses_what_a_send_refuses(client, answers, channel_type, config, stored, message):
     api = CHANNEL_APIS[0]
@@ -780,6 +780,19 @@ async def test_a_test_refuses_what_a_send_refuses(client, answers, channel_type,
         resp = await client.post(f"{api}/{channel_id}/test")
     assert resp.json()["data"] == {"delivered": False, "message": message, "channel_id": channel_id}
     assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "failed"
+
+
+async def test_a_test_of_a_type_nothing_sends_says_so(client):
+    """A row of a type no dispatcher sends, saved by an older or newer version: the Test says so and sends nothing."""
+    api = CHANNEL_APIS[0]
+    channel_id = await _saved_channel(client, api, "slack", {"webhook_url": "https://hooks.example.com/in"})
+    channel = await storage.get_channel(channel_id)
+    await storage.save_channel(channel.model_copy(update={"channel_type": "teams", "config": {}}))
+
+    with _no_connection():
+        resp = await client.post(f"{api}/{channel_id}/test")
+
+    assert resp.json()["data"] == {"delivered": False, "message": "AgentTel can't send to teams channels", "channel_id": channel_id}
 
 
 @pytest.mark.parametrize(("channel_type", "config"), [
