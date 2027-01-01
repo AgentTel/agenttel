@@ -48,6 +48,13 @@ All notable changes to AgentTel are listed here. The format follows
   every channel's sends, Tests left out.
 - **The open burn alerts read from storage carry their wait.** Each one `read_open_burn_alerts` gives has
   `quiet_seconds`, the measured quiet time it has counted toward its clear, None while no wait has started.
+- **An SLO's budget as it stood at a moment.** `platform/slo/moment.budget_at` reads an SLO's budget over its
+  window ending at a given time, measured as GET /budget measures it: the window's whole hours, then the minutes of
+  the hour the moment falls in, so nothing after the moment counts, with correction windows removed (or only those
+  added by then). A window with no requests is No data, never a full budget, and a moment inside an hour whose
+  minutes the store no longer keeps has no figure. `peak_burn` gives the highest burn over any hour of a span,
+  leaving out hours with fewer than 5 bad requests, as a burn alert does. Both read every telemetry store the same
+  way, and an agent plugin can use them; no built-in agent needs them yet.
 - **A conformance suite for agent plugins.** `tests/telemetry_store/conformance/` runs on every plugin the
   server loads, on each telemetry store: a quiet route pages nobody, no data is never shown as 0, an alert reaches
   the bell and each channel once and after a restart, an action past its cap never runs, its routes show a tenant
