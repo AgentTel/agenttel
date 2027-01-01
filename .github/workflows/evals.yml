@@ -1,12 +1,27 @@
 name: Agent Evals
 
-# Evals call the real model and cost money, so they run only when asked for:
-#   - Actions tab -> "Agent Evals" -> Run workflow (or `gh workflow run evals.yml`)
-#   - add the `run-evals` label to a pull request (runs on that PR's code)
-# A scheduled run would catch what breaks the agents with no code change, such as a
-# dependency or API change:
-#   schedule:
-#     - cron: "0 3 * * 1"  # weekly, Mondays 03:00 UTC
+# Evals call the real model and cost money. Nothing here can spend any until the repository has an
+# LLM_API_KEY secret, and nothing runs on its own until it also has an EVAL_RUN_CAP_USD variable: the
+# most one run may spend, in US dollars (Settings -> Secrets and variables -> Actions -> Variables).
+# The `gate` job decides, and says why in the run's summary:
+#
+#   trigger                                   key and cap set       key, no cap      no key
+#   ----------------------------------------  --------------------  ---------------  ----------------
+#   Actions tab -> Run workflow (`gh workflow  runs, `trials` times  runs, uncapped   fails: you asked
+#     run evals.yml`)                           (default 3)                            for a run that
+#   the `run-evals` label on a pull request   runs, 3 trials        runs, uncapped     can't happen
+#   a push to a pull request that changes     runs, 3 trials        skips            skips
+#     agent prompts or logic (EVAL_PATHS)
+#   weekly, Mondays 03:00 UTC                 runs, 3 trials        skips            skips
+#
+# So the weekly and path runs are off until a cap is set. Once it is, every run stops at it: the trials
+# left are skipped and the run fails, saying so. A pull request from a fork never runs it: GitHub gives
+# fork PRs no secrets, and the gate skips them before asking. Keep it that way: never switch this to
+# pull_request_target.
+#
+# Each trial runs every case once; pass@k (one of the k passed) and pass^k (all k did) are in the run's
+# summary and in tests/evals/results/trials.json. A case's kind sets its bar (tests/evals/trials.py):
+# gate, delivery, data-sufficiency, tenant and leak cases must pass every trial, wording cases one.
 on:
   workflow_dispatch:
     inputs:
@@ -14,29 +29,122 @@ on:
         description: "Pytest marker expression (default: eval)"
         required: false
         default: eval
+      trials:
+        description: "Trials per case: pass@k and pass^k over them (each one is a full run, and costs money)"
+        required: false
+        type: choice
+        default: "3"
+        options: ["1", "3", "5"]
   pull_request:
-    types: [labeled]
+    # No `paths:` here: it would hold back the label on a PR that changes none of them. The gate reads
+    # the PR's files instead. ready_for_review: a draft's pushes don't run it, and it runs once ready.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  schedule:
+    # Weekly: catches what breaks the agents with no code change, such as a model or dependency change.
+    - cron: "0 3 * * 1"
 
 concurrency:
-  # Per label: adding some other label to a PR must not cancel a running eval.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.label.name || 'manual' }}
+  # A new push to a PR cancels its older path-triggered run (only the newest code matters). A label
+  # run is in a group of its own label, so a push doesn't cancel it, adding some other label doesn't
+  # either, and a path run is never cancelled by a label.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name != 'pull_request' && github.event_name || (github.event.action == 'labeled' && format('label-{0}', github.event.label.name) || 'paths') }}
   cancel-in-progress: true
 
-# Read-only unless a job asks for more (the eval job files and closes its failure issue)
+# Read-only unless a job asks for more (the gate reads a PR's files; the eval job files and closes its
+# failure issue)
 permissions:
   contents: read
 
 jobs:
+  gate:
+    name: Should the evals run?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      trials: ${{ steps.decide.outputs.trials }}
+      cap: ${{ steps.decide.outputs.cap }}
+    steps:
+      - name: Decide
+        id: decide
+        env:
+          # Whether the secret is set, never the secret itself: this job doesn't hold the key.
+          HAS_KEY: ${{ secrets.LLM_API_KEY != '' }}
+          # The most one run may spend (US dollars). Unset: the weekly and path runs stay off.
+          CAP: ${{ vars.EVAL_RUN_CAP_USD }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'run-evals') }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          MANUAL_TRIALS: ${{ inputs.trials }}
+          GH_TOKEN: ${{ github.token }}
+          # A PR runs the evals when it changes one of these: the built-in agents (their prompts are in
+          # them), what reads and checks the model's replies, the LLM providers, or the evals themselves.
+          EVAL_PATHS: >-
+            ^(backend/agenttel_server/agents/(slo|error_budget)/|backend/agenttel_server/agents/(base|llm_helpers|schemas)\.py$|backend/agenttel_server/platform/llm/|backend/tests/evals/|\.github/workflows/evals\.yml$)
+        run: |
+          say() {  # the run's summary, and an annotation of the given kind
+            printf '### Agent evals: %s\n\n%s\n' "$2" "$3" >> "$GITHUB_STEP_SUMMARY"
+            echo "::$1 title=Agent evals $2::$3"
+          }
+          skip() { say notice skipped "$1"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          refuse() { say error "can't run" "$1"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 1; }
+          go() {
+            if [ -n "$CAP" ]; then capped="stopping at \$$CAP"; else capped="with no cap (EVAL_RUN_CAP_USD is unset)"; fi
+            printf '### Agent evals: running\n\n%s, %s trial(s) per case, %s.\n' "$1" "$2" "$capped" >> "$GITHUB_STEP_SUMMARY"
+            { echo "run=true"; echo "trials=$2"; echo "cap=$CAP"; } >> "$GITHUB_OUTPUT"
+          }
+          no_key="The repository has no LLM_API_KEY secret, and evals call a real model. Add it under Settings -> Secrets and variables -> Actions to turn them on."
+          no_cap="Runs that start on their own wait for a cap: set the EVAL_RUN_CAP_USD repository variable to the most one run may spend, in US dollars."
+
+          case "$EVENT" in
+            schedule)
+              [ "$HAS_KEY" = true ] || skip "Skipped the weekly run. $no_key"
+              [ -n "$CAP" ] || skip "Skipped the weekly run. $no_cap"
+              go "The weekly run" 3 ;;
+            workflow_dispatch)
+              [ "$HAS_KEY" = true ] || refuse "$no_key"
+              go "Started by hand" "${MANUAL_TRIALS:-3}" ;;
+            pull_request)
+              [ "$HEAD_REPO" = "$REPO" ] || skip "A pull request from a fork gets no secrets, so the evals never run on one."
+              if [ "$ACTION" = labeled ]; then
+                if [ "$LABEL" != run-evals ]; then  # some other label: nothing to say
+                  echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+                fi
+                [ "$HAS_KEY" = true ] || refuse "The run-evals label asks for a run. $no_key"
+                go "The run-evals label" 3
+              else
+                [ "$HAS_KEY" = true ] || skip "This pull request wasn't checked for agent changes. $no_key"
+                # Opened with the label on it: its labeled event runs them, so don't pay twice.
+                [ "$ACTION" != opened ] || [ "$LABELLED" != true ] || skip "Opened with the run-evals label: that label's run is the one."
+                [ "$DRAFT" != true ] || skip "A draft: the evals run when it's marked ready for review, if it changes agent prompts or logic."
+                files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+                changed=$(grep -E "$EVAL_PATHS" <<< "$files" || true)
+                [ -n "$changed" ] || skip "This pull request changes no agent prompts or logic, so the evals don't run. The run-evals label runs them anyway."
+                [ -n "$CAP" ] || skip "This pull request changes agent prompts or logic, but the evals didn't run. $no_cap The run-evals label runs them anyway."
+                go "This pull request changes $(wc -l <<< "$changed" | tr -d ' ') file(s) the evals cover" 3
+              fi ;;
+            *)
+              skip "Nothing runs the evals on $EVENT." ;;
+          esac
+
   agent-evals:
     name: Agent Evaluation Suite
-    # On PRs, only for the `run-evals` label, and never for forks: secrets are
-    # not available to fork PRs (keep it that way; never switch this to
-    # pull_request_target).
+    needs: gate
+    # The gate decides. Never for a fork's PR, whatever it says.
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.label.name == 'run-evals' &&
+      needs.gate.outputs.run == 'true' &&
+      (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     services:
       postgres:
         image: postgres:16.13-alpine
@@ -87,11 +195,22 @@ jobs:
         env:
           # Through env, never pasted into the script: a quote in the input can't run as a command
           MARKER: ${{ inputs.marker || 'eval' }}
+          EVAL_TRIALS: ${{ needs.gate.outputs.trials }}
+          EVAL_RUN_CAP_USD: ${{ needs.gate.outputs.cap }}
           LLM_PROVIDER: anthropic
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           STORAGE_BACKEND: postgres
           DATABASE_URL: "postgresql://agenttel:agenttel_test@localhost:5432/agenttel_test"
           REDIS_URL: "redis://localhost:6379"
+
+      - name: Summarize pass@k and pass^k
+        if: always()
+        run: |
+          if [ -f tests/evals/results/trials.md ]; then
+            cat tests/evals/results/trials.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No eval trial ran, so there's no pass@k or pass^k to report." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload eval results
         if: always()
@@ -101,10 +220,9 @@ jobs:
           path: backend/tests/evals/results/
           retention-days: 30
 
-      # A red scheduled run must reach a human: open (or update) one issue, and
-      # close it on the next green run. Manual and label runs are watched by
-      # whoever started them, so they don't alert. These steps are idle until a
-      # schedule is added back (see the top of this file).
+      # A red weekly run must reach a person: open (or update) one issue, and close it on the next
+      # green weekly run. Manual, label and pull request runs are watched by whoever started them, so
+      # they don't alert.
       - name: Open or update the "evals failing" issue
         if: failure() && github.event_name == 'schedule'
         env:
@@ -112,14 +230,14 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Nightly agent evals failing"
+          title="Weekly agent evals failing"
           number=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$REPO" --body "Still failing: $RUN_URL"
           else
-            gh issue create --repo "$REPO" --title "$title" --body "The nightly agent eval run failed: $RUN_URL
+            gh issue create --repo "$REPO" --title "$title" --body "The weekly agent eval run failed: $RUN_URL
 
-          Agents fall back to heuristics when the LLM fails, so a red eval can mean the agents are running without the LLM. This issue closes itself on the next green nightly run."
+          Agents fall back to heuristics when the LLM fails, so a red eval can mean the agents are running without the LLM. The run's summary has pass@k and pass^k per suite. This issue closes itself on the next green weekly run."
           fi
 
       - name: Close the "evals failing" issue
@@ -129,7 +247,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Nightly agent evals failing"
+          title="Weekly agent evals failing"
           number=$(gh issue list --repo "$REPO" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue close "$number" --repo "$REPO" --comment "Evals green again: $RUN_URL"

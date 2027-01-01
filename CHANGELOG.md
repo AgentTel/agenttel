@@ -15,6 +15,14 @@ All notable changes to AgentTel are listed here. The format follows
   (before, both were `get_budget_status`), or `ext_<server>_<tool>` for an external server's tools. Each tool
   carries `readOnlyHint` and `destructiveHint` from its side effects. `tools/call` takes that name or
   `agent_id/tool`; a tool's bare name is no longer found. A server whose tools would share a name doesn't start.
+- **Agent evals run 3 trials per case, and can run weekly and on agent changes once there's a cap.** Each
+  case runs `EVAL_TRIALS` times (3 by default) and must meet the bar of its kind: gate, delivery,
+  data-sufficiency, tenant and leak cases pass every trial (pass^k); wording cases one of them (pass@k). The
+  workflow runs weekly and on pull requests that change the built-in agents, their reply schemas, the LLM
+  providers or the evals, but only once the repository has an `LLM_API_KEY` secret and an
+  `EVAL_RUN_CAP_USD` variable, the most one run may spend; without them these runs skip, with a notice. A
+  manual or `run-evals` run needs only the key. A run stops at its cap, and a red weekly run opens a "Weekly
+  agent evals failing" issue.
 
 ### Added
 - **An alert history.** Each change of an alert (fired, updated or cleared) is one row in the new `alert_history`
@@ -100,6 +108,12 @@ All notable changes to AgentTel are listed here. The format follows
 - **One shape for what an agent checked.** `Evidence` (`models/explanation.py`) holds the facts an agent
   checked, each measured or worked out, and what it couldn't see. Its status follows from them: `ok`,
   `inconclusive` when there was no data, `cant_check` when something couldn't be read. No data is never a 0.
+- **The evals report pass@k and pass^k** (one of k trials passed; all k did) per case and suite, with each
+  case's kind and whether it met its bar, in the run summary and in `tests/evals/results/trials.json`.
+- **Eval judges grade one dimension per call** and answer pass, fail or unknown, with a reason. Unknown is
+  reported on its own and never counts as a pass. The Error Budget eval now judges whether the words argue
+  against the decision they explain, and whether they blame a deploy nothing shows. Labelled cases in
+  `tests/evals/judge_labels/` calibrate a judge (there are none yet).
 - **A plugin agent's `service_findings` may be `async`.** It can then read storage for its findings in
   `GET /api/agents/insights`. One written as a plain `def` keeps working, and `AGENT_API_VERSION` stays 1.
 - **Storage can add one row to an incident's timeline, and change an incident's state only if it hasn't

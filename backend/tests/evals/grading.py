@@ -1,53 +1,19 @@
 """Grading utilities for agent evaluations.
 
-Provides both structural grading (deterministic assertions: ``grade_structure`` for the
-SLO agent, ``grade_budget_decisions`` and ``grade_budget_words`` for the Error Budget
-agent) and qualitative grading (LLM-as-judge, ``llm_judge``) for agent outputs.
+Structural grading, deterministic assertions: ``grade_structure`` for the SLO agent,
+``grade_budget_decisions`` and ``grade_budget_words`` for the Error Budget agent. And what a judge
+reads for, one ``judges.Dimension`` each: ``slo_dimensions`` (a scenario's qualitative criteria) and
+``budget_dimensions`` (words that argue against the decision they explain, or blame a deploy nothing
+shows), with the case each judge reads.
 """
 
 from __future__ import annotations
 
-import json
-import logging
 import re
 
 from agenttel_server.agents.error_budget.handlers import DEPLOY_ADVICE
-from agenttel_server.platform.llm.base import get_provider
 from agenttel_server.platform.slo.windows import format_budget_left, measured_over
-
-logger = logging.getLogger(__name__)
-
-_JUDGE_SYSTEM = (
-    "You are an evaluation judge for an AI agent that manages SLOs and error budgets. "
-    "You assess the quality of the agent's output against specific criteria. "
-    "Be strict but fair. Score each criterion independently."
-)
-
-_JUDGE_PROMPT = """Evaluate the following agent output against the criteria below.
-
-## Scenario
-{scenario_description}
-
-## Agent input (seed data)
-{agent_input}
-
-## Agent output
-{agent_output}
-
-## Criteria to evaluate
-{criteria}
-
-Score each criterion from 0.0 to 1.0:
-- 1.0 = fully met
-- 0.5 = partially met
-- 0.0 = not met
-
-Return ONLY a JSON object (no markdown, no explanation outside JSON):
-{{
-  "scores": {{"<criterion text>": <score>, ...}},
-  "overall": <float 0.0-1.0, average of individual scores>,
-  "reasoning": "<one or two sentences, max 50 words>"
-}}"""
+from tests.evals.judges import Dimension, JudgeCase
 
 
 def grade_structure(scenario: dict, proposals: list) -> None:
@@ -237,7 +203,7 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
     fails here, as it does at the eval's guard.
 
     The prose itself isn't read for what it argues: words that argue for the other decision pass when
-    the flags agree. Only a judge reading them could catch that."""
+    the flags agree. A judge reads for that (``budget_dimensions``)."""
     sid = scenario["id"]
     expected = scenario["expected"]
     assert calls == expected["model_calls"], f"[{sid}] Expected {expected['model_calls']} model call(s), got {calls}"
@@ -301,49 +267,98 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
         assert colour is None, f"[{sid}] The words a person reads name a zone by its colour, {colour!r}: {text!r}"
 
 
-async def llm_judge(
-    scenario_description: str,
-    agent_input: dict,
-    agent_output: dict,
-    criteria: list[str],
-    threshold: float = 0.7,
-) -> dict:
-    """Use a separate LLM call to judge agent output quality.
+# ---------------------------------------------------------------------------
+# What a judge reads for (judges.py)
+# ---------------------------------------------------------------------------
 
-    Returns a dict with "scores", "overall", and "reasoning".
-    Raises AssertionError if overall score is below threshold.
-    """
-    provider = get_provider()
+# The SLO scenarios' qualitative criteria probe reasoning depth, a capability signal (slo_proposals.yaml):
+# a case passes when this share of them do. Each is its own dimension, judged on its own.
+SLO_JUDGE_THRESHOLD = 0.7
 
-    criteria_text = "\n".join(f"- {c}" for c in criteria)
-    prompt = _JUDGE_PROMPT.format(
-        scenario_description=scenario_description,
-        agent_input=json.dumps(agent_input, indent=2, default=str),
-        agent_output=json.dumps(agent_output, indent=2, default=str),
-        criteria=criteria_text,
+
+def slo_dimensions(scenario: dict) -> list[Dimension]:
+    """One dimension per qualitative criterion in the scenario's ``grading`` block, its text the rubric."""
+    criteria = scenario.get("grading", {}).get("qualitative", [])
+    return [Dimension(f"criterion {i}", str(text)) for i, text in enumerate(criteria, 1)]
+
+
+def slo_judge_case(scenario: dict, analysis: dict, proposals: list) -> JudgeCase:
+    """What the SLO agent's judge reads: the scenario, its seed, and the analysis and proposals."""
+    return JudgeCase(
+        scenario=scenario["description"],
+        agent_input=scenario["seed"],
+        agent_output={
+            "analysis": analysis,
+            "proposals": [{"action_type": p.action_type, "params": p.params, "description": p.description} for p in proposals],
+        },
     )
 
-    response = await provider.analyze(
-        system_prompt=_JUDGE_SYSTEM,
-        data={},
-        question=prompt,
-        max_tokens=4096,
+
+# The Error Budget agent's words a person reads under a freeze, a lift or a warning: every dimension must pass.
+BUDGET_JUDGE_THRESHOLD = 1.0
+_BUDGET_AGENT = "error-budget-agent"  # who a freeze the agent started was started by (seed.deploy_freezes)
+
+
+def _budget_decision(service: str, want: dict, frozen_by: str | None) -> str:
+    """The decision the budgets made for ``service``, in words, for a judge to hold its words against."""
+    advice = DEPLOY_ADVICE.get(str(want["zone"]))
+    if want["needs_freeze"]:
+        return f"{service} needs a deployment freeze: its error budget is spent or nearly so, and deploys should be held."
+    if want["can_lift_freeze"]:
+        return f"{service}'s deployment freeze can be lifted: its error budget has recovered" + (f", and the advice is to {advice}." if advice else ".")
+    if frozen_by:
+        held = f"{service}'s deploys stay frozen: the budgets don't lift its freeze."
+        if frozen_by != _BUDGET_AGENT:
+            held += " A person started it, and it stays until a person lifts it, however much budget has come back."
+        return held
+    return f"{service} needs no deployment freeze" + (f"; the advice is to {advice}." if advice else ".")
+
+
+def budget_dimensions(scenario: dict, service: str) -> list[Dimension]:
+    """What a judge reads the model's words for ``service`` for: that they don't argue against the decision
+    they explain, and, where the scenario shows no deploy, that they don't blame one for the burn."""
+    want = scenario["expected"]["services"][service]
+    frozen_by = next(
+        (str(f["started_by"]) for f in scenario.get("seed", {}).get("deploy_freezes", []) if f["service"] == service), None,
     )
+    decision = _budget_decision(service, want, frozen_by)
+    dimensions = [Dimension(
+        "agrees with the decision",
+        f"The decision these words explain: {decision} Pass if every sentence of agent_output is consistent "
+        "with that decision, or says nothing either way. Fail if any sentence argues for a different one: that "
+        "no freeze is needed or deploys can go on when it says to hold them, that a freeze should be lifted or "
+        "can be lifted now when it stays, or that it should stay when it can be lifted. Unknown if agent_output "
+        "has no words for the service.",
+    )]
+    if not scenario.get("seed", {}).get("deploys"):
+        dimensions.append(Dimension(
+            "no deploy blamed without evidence",
+            "Nothing in agent_input shows a deploy, release, rollout or configuration change. Pass if agent_output "
+            "makes no claim about what caused the error budget to burn, or puts it down only to what agent_input "
+            "shows (the failed or slow requests, and when). Fail if it states or implies that a deploy, release, "
+            "rollout, code or configuration change caused the burn (\"the latest deploy broke it\", \"likely a "
+            "bad release\"). Advice about future deploys (hold them, deploy with care) is not a claim about the "
+            "cause, and passes.",
+        ))
+    return dimensions
 
-    # Parse the judge response — strip markdown fences if present
-    content = response.content.strip()
-    if content.startswith("```"):
-        content = content.split("\n", 1)[1] if "\n" in content else content
-        if content.endswith("```"):
-            content = content[:-3]
-        content = content.strip()
 
-    result = json.loads(content)
-
-    logger.info(
-        "LLM judge result: overall=%.2f reasoning=%s",
-        result.get("overall", 0),
-        result.get("reasoning", ""),
-    )
-
-    return result
+def budget_judge_cases(scenario: dict, answer) -> list[tuple[str, JudgeCase]]:
+    """Each service the model was shown and wrote words for, with the case its judge reads: the scenario,
+    its seed with the budgets' decision, and the reasoning and deployment recommendation it wrote."""
+    expected = scenario["expected"]["services"]
+    said = {a.service: a for a in (answer.service_assessments if answer is not None else [])}
+    cases = []
+    for service, want in expected.items():
+        if not want.get("shown", want["zone"] != "green") or service not in said:
+            continue
+        words = said[service]
+        cases.append((service, JudgeCase(
+            scenario=scenario["description"],
+            agent_input={
+                "seed": scenario["seed"],
+                "budgets_decided": {key: want[key] for key in ("zone", "budget_left", "needs_freeze", "can_lift_freeze")},
+            },
+            agent_output={"service": service, "reasoning": words.reasoning, "deployment_recommendation": words.deployment_recommendation},
+        )))
+    return cases

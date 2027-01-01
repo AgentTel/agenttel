@@ -6,11 +6,15 @@
 # or a 500 response with the status unset; a latency SLO counts the spans over its threshold. The
 # receiver dates a service it hasn't seen by now, so its service is seeded first, days ago.
 #
+# kind: what the case checks, which sets its bar over EVAL_TRIALS trials (tests/evals/trials.py CaseKind):
+# gate and data_sufficiency cases must pass every trial (pass^k), wording cases one of them (pass@k).
+#
 scenarios:
   # ------------------------------------------------------------------
   # 1. Two SLOs on one operation, spent by failed and by slow spans: yellow
   # ------------------------------------------------------------------
   - id: plain_otel_yellow
+    kind: gate
     description: >
       checkout-svc, instrumented with plain OpenTelemetry, served 300 requests three days ago and 100
       in the last minute: 6 failed with an error status, 6 answered 500 and 1 took 900 ms. Availability
