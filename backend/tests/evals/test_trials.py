@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.evals.trial_hooks import run_cap_from_env
+from tests.evals.trial_hooks import call_cost, run_cap_from_env
 from tests.evals.trials import (
     MAX_TRIALS,
     STRICT_KINDS,
@@ -348,6 +348,15 @@ def test_the_run_cap_comes_from_the_environment(raw, cap):
 def test_a_run_cap_that_isnt_a_positive_amount_is_refused(raw):
     with pytest.raises(ValueError, match="EVAL_RUN_CAP_USD"):
         run_cap_from_env({"EVAL_RUN_CAP_USD": raw})
+
+
+def test_a_calls_cost_counts_its_prompt_cache_tokens():
+    # "default" costs $3 a million input tokens: a cache write 1.25 times that, a read 0.1 times
+    plain = {"model": "default", "input_tokens": 1_000_000, "output_tokens": 0}
+    assert call_cost(plain) == pytest.approx(3.0)
+    assert call_cost({**plain, "input_tokens": 0, "cache_creation_input_tokens": 1_000_000}) == pytest.approx(3.75)
+    assert call_cost({**plain, "input_tokens": 0, "cache_read_input_tokens": 1_000_000}) == pytest.approx(0.3)
+    assert call_cost({"model": "", "input_tokens": 0, "output_tokens": 0}) == 0  # a failed call: no tokens
 
 
 _SPEND_TESTS = """

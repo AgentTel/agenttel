@@ -69,6 +69,19 @@ def run_cap_from_env(environ: dict[str, str] | None = None) -> float | None:
     return cap
 
 
+def call_cost(usage: dict) -> float:
+    """What one recorded model call cost, in US dollars, at ``cost.py``'s prices. Anthropic's ``input_tokens``
+    leaves out the prompt cache's tokens, which are billed too: a cache write at 1.25 times the input price, a
+    read at 0.1 times, so they're added here (where a provider counts them inside ``input_tokens`` too, the cap
+    counts a little more than was spent, never less)."""
+    billed_input = (
+        usage.get("input_tokens", 0)
+        + 1.25 * usage.get("cache_creation_input_tokens", 0)
+        + 0.1 * usage.get("cache_read_input_tokens", 0)
+    )
+    return compute_cost(usage.get("model", ""), round(billed_input), usage.get("output_tokens", 0))
+
+
 def kind_of(item: pytest.Item) -> CaseKind:
     marker = item.get_closest_marker("eval_kind")
     if marker is not None:
@@ -126,7 +139,7 @@ def eval_spend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     record = usage_tracker.record_llm_usage
 
     def counted(**usage):  # called as the call ends (resilience._record_usage), before its row is written
-        _spend["usd"] += compute_cost(usage.get("model", ""), usage.get("input_tokens", 0), usage.get("output_tokens", 0))
+        _spend["usd"] += call_cost(usage)
         return record(**usage)
 
     monkeypatch.setattr(usage_tracker, "record_llm_usage", counted)
