@@ -7,9 +7,10 @@
 The Collector's k8sattributes processor gives a pod's and a container's metrics a ``service.name``. Their
 ``k8s.*`` and ``container.*`` gauges and sums are stored once, as k8s metric points, and that service's metric
 series (``GET /api/metrics/{service}/timeseries``) and latest values read them beside its own points, under
-operation ``""``, as they read them when they were stored as its metric points. Each case runs on every store
-(memory, Postgres, ClickHouse) and twice over: with the streams' state in Redis and in this process's memory.
-Exports go through the app, as the Collector sends them.
+operation ``""``, as they read them when they were stored as its metric points. A histogram so named on a resource
+with a ``service.name`` is the service's own metric. Each case runs on every store (memory, Postgres, ClickHouse)
+and twice over: with the streams' state in Redis and in this process's memory. Exports go through the app, as the
+Collector sends them.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from tests.kit.otlp_k8s_collector import (
     every_minute,
     export,
     gauge,
+    nanos,
     pod_resource,
 )
 from tests.kit.otlp_metrics import cumulative_state  # noqa: F401 - a fixture
@@ -311,3 +313,75 @@ async def test_no_other_services_chart_shows_them(
     found = await each_store.k8s_metric_values(isolated_test_tenant, K8sMetricQuery(start=start, end=end), now=now)
     assert len(found.values) == 2  # both stored here, as k8s series
 
+
+# --- histograms ------------------------------------------------------------------------------------------------
+
+
+def _histogram(name: str, *, temporality: int, count: int, total: float, buckets: list[int], at: datetime,
+               start: datetime) -> dict:
+    """One histogram point with ``http.route`` /cart and method GET, bounds 0.25 and 1 (seconds)."""
+    return {"name": name, "unit": "s", "histogram": {"aggregationTemporality": temporality, "dataPoints": [{
+        "count": str(count), "sum": total, "bucketCounts": [str(b) for b in buckets], "explicitBounds": [0.25, 1.0],
+        "startTimeUnixNano": nanos(start), "timeUnixNano": nanos(at),
+        "attributes": [
+            {"key": "http.route", "value": {"stringValue": "/cart"}},
+            {"key": "http.request.method", "value": {"stringValue": "GET"}},
+        ],
+    }]}}
+
+
+async def _figures(store, tenant_id: str, start: datetime, end: datetime, name: str) -> dict[str, list[tuple]]:
+    """The service's ``GET /cart`` series of a histogram's count, mean, p50 and p99: (bucket, sum) a minute."""
+    found = {}
+    for figure in ("count", "mean", "p50", "p99"):
+        buckets = await store.metric_series(tenant_id, SERVICE, "GET /cart", f"{name}.{figure}", start, end, MINUTE)
+        found[figure] = [(b.start, b.count, pytest.approx(b.sum)) for b in buckets]
+    return found
+
+
+async def test_a_k8s_named_histogram_with_a_service_name_stays_the_services(
+    each_store, now, isolated_test_tenant, cumulative_state, client,  # noqa: F811
+):
+    """A DELTA ``container.request.duration`` histogram on the container's resource with a ``service.name``: not
+    dropped, and the service's count, mean, p50 and p99 under its route, as a service's histogram gives them. A
+    cumulative one sent twice gives its interval's figures from the second."""
+    start, end = _window(now, 6)
+    at = start + timedelta(minutes=1)
+    sent = await _send(client, export(container_resource(), _histogram(
+        "container.request.duration", temporality=1, count=4, total=2.0, buckets=[1, 2, 1], at=at,
+        start=at - timedelta(minutes=1),
+    )))
+    assert sent["dropped"] == 0
+    # 4 requests, 2 s: a mean of 0.5 s; p50 and p99 interpolated in their buckets, in ms.
+    assert await _figures(each_store, isolated_test_tenant, start, end, "container.request.duration") == {
+        "count": [(at, 1, 4.0)], "mean": [(at, 1, 0.5)], "p50": [(at, 1, 625.0)], "p99": [(at, 1, 1960.0)],
+    }
+
+    first, second = start + timedelta(minutes=2), start + timedelta(minutes=3)
+    for when, count, total, buckets in ((first, 2, 1.0, [1, 1, 0]), (second, 6, 3.0, [2, 3, 1])):
+        sent = await _send(client, export(container_resource(), _histogram(
+            "container.wait.duration", temporality=2, count=count, total=total, buckets=buckets, at=when,
+            start=start,
+        )))
+        assert sent["dropped"] == 0
+    # The interval's: 4 requests, 2 s, buckets [1, 2, 1], as the DELTA point above.
+    assert await _figures(each_store, isolated_test_tenant, start, end, "container.wait.duration") == {
+        "count": [(second, 1, 4.0)], "mean": [(second, 1, 0.5)], "p50": [(second, 1, 625.0)],
+        "p99": [(second, 1, 1960.0)],
+    }
+
+
+async def test_a_k8s_histogram_with_no_service_name_is_dropped(
+    each_store, now, isolated_test_tenant, cumulative_state, client,  # noqa: F811
+):
+    """The same histogram on a container resource with no ``service.name``: dropped and counted, nothing stored."""
+    start, end = _window(now, 4)
+    at = start + timedelta(minutes=1)
+    sent = await _send(client, export(container_resource(service=False), _histogram(
+        "container.request.duration", temporality=1, count=4, total=2.0, buckets=[1, 2, 1], at=at,
+        start=at - timedelta(minutes=1),
+    )))
+    assert (sent["processed"], sent["dropped"]) == (0, 1)
+    found = await each_store.k8s_metric_values(isolated_test_tenant, K8sMetricQuery(start=start, end=end), now=now)
+    assert found.values == []
+    assert await each_store.latest_metric_values(isolated_test_tenant, start) == {}

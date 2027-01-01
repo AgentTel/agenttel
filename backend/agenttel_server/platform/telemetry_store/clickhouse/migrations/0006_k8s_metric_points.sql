@@ -1,6 +1,6 @@
 -- 0006: k8s metric points: data points on a resource that names a k8s object (a pod, container, volume, node,
--- workload or namespace), of any metric when it has no service.name and of a k8s.* or container.* metric when it
--- has one, as the OTel Collector's k8s_cluster and kubeletstats receivers send them (the telemetry store's
+-- workload or namespace), of any metric when it has no service.name and of a k8s.* or container.* gauge or sum
+-- when it has one, as the OTel Collector's k8s_cluster and kubeletstats receivers send them (the telemetry store's
 -- k8s.py). One row a point. A series is (cluster, namespace, object_kind,
 -- object_name, pod, metric_name, attributes); node, workload and the resource go with each point. The
 -- attributes are the point's own as compact sorted-key JSON text ('{}' for none), so every store groups a

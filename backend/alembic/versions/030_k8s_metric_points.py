@@ -4,8 +4,8 @@ Revision ID: 030
 Revises: 029
 
 The telemetry store keeps data points on a resource that names a k8s object (a pod, container, volume, node,
-workload or namespace), of any metric when it has no service.name and of a k8s.* or container.* metric when it
-has one, as the OTel Collector's k8s_cluster and kubeletstats receivers send them, in a table of their own.
+workload or namespace), of any metric when it has no service.name and of a k8s.* or container.* gauge or sum when
+it has one, as the OTel Collector's k8s_cluster and kubeletstats receivers send them, in a table of their own.
 One row a point, keyed as telemetry_events is (a batch resent with its dedup token gets the same ids), times
 as ISO text, deleted by the retention run with the raw telemetry (RETENTION_RAW_DAYS). service_name is the
 resource's service.name as the service's own metric points store it ('' for none): that service's metric series

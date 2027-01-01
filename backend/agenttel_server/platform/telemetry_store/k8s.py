@@ -2,8 +2,9 @@
 
 The OTel Collector's k8s_cluster and kubeletstats receivers send metrics whose resource names a k8s object by
 its attributes (OTel's semantic conventions). Metrics ingest keeps them as k8s points: every metric of a resource
-with no service.name, and a k8s.* or container.* metric of one with a service.name (the k8sattributes
-processor gives a pod's and a container's metrics one). The object, the most specific first:
+with no service.name, and a k8s.* or container.* gauge or sum of one with a service.name (the k8sattributes
+processor gives a pod's and a container's metrics one; a histogram there is the service's). The object, the
+most specific first:
 
     k8s.container.name ──▶ container    (with the pod's k8s.pod.name, k8s.namespace.name, k8s.node.name)
     k8s.volume.name ─────▶ volume       (kubeletstats, with the pod's attributes)
