@@ -191,6 +191,24 @@ describe('SLO words', () => {
     expect(statusDetail({ ...checkout, window_days: 7 }, 'no_data', stopped, NOW)).toBe('No requests served in 7 days')
   })
 
+  it('says a window with too few requests has too few to measure, not that nothing called it', () => {
+    // GET budget's real shape: no budget, and the reason beside it
+    const row: SloInfo = { ...checkout, budget_status: 'no_data', budget_status_reason: 'too_few_requests' }
+    expect(noDataText(row)).toBe('too few requests to measure')
+    expect(statusDetail(checkout, 'no_data', null, NOW, 'too_few_requests')).toBe('Too few requests in 30 days to measure')
+    expect(statusDetail({ ...checkout, window_days: 7 }, 'no_data', null, NOW, 'too_few_requests')).toBe('Too few requests in 7 days to measure')
+    expect(statusSentence(checkout, 'no_data', null, NOW, 'too_few_requests')).toBe(
+      'No data: POST /checkout had too few requests in the last 30 days to measure, so nothing can alert yet.',
+    )
+    // The same reason on a budget reads the same
+    const few = budget({ status: 'no_data', status_reason: 'too_few_requests', sli: null })
+    expect(statusDetail(checkout, 'no_data', few, NOW)).toBe('Too few requests in 30 days to measure')
+    // Stopped serving and a whole-service SLO keep their own words
+    expect(statusDetail(checkout, 'no_data', null, NOW, 'stopped_serving')).toBe('No requests served in 30 days')
+    const wide: SloInfo = { ...latency, operation_name: null, unmeasurable_reason: 'needs_operation' }
+    expect(statusDetail(wide, 'no_data', null, NOW, 'too_few_requests')).toBe('Needs an operation')
+  })
+
   it('says there is no rate when the last hour had no requests, not that nothing is burning', () => {
     expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }))).toBe('Nothing counted in the last hour')
     expect(runsOutText('breached', budget({ burn_rate: null, budget_remaining: 0 }))).toBe('Runs out: already spent')

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { Link, useLocation, useParams, type Location } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
-import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
+import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode, type SloStatusReason } from '@/api/client'
 import { DRILL_PANEL_WIDTH, createOwedFocus, focusBack, type ClosedBy, type OwedFocus } from '@/components/drill/DrillPanel'
 import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
 import { useDock, useDockedWidth } from '@/components/layout/DockContext'
@@ -29,6 +29,7 @@ import {
   statusSentence,
   stoppedServing,
   thresholdText,
+  tooFewRequests,
   warmupHours,
   type Budget,
 } from '@/components/slo/sloText'
@@ -135,6 +136,8 @@ export function SloDetail() {
   const query = useSloBudget(sloId)
   const slo = query.data?.slo
   const budget = query.data?.budget ?? null
+  // Why it has its status: the budget's, or GET budget's beside a null budget ("No data")
+  const reason = budget?.status_reason ?? query.data?.status_reason
   const status: SloStatusCode = slo ? sloStatus(slo, budget) : 'no_data'
   const firstDay = useFirstDayRange(sloId, budget)
   // warming_up can hold while an alert fires and the status reads At risk
@@ -183,7 +186,17 @@ export function SloDetail() {
     )
   }
 
-  return <SloPage slo={slo} budget={budget} status={status} range={range} frozen={!!query.data?.service_frozen} owedFocus={owedFocus} />
+  return (
+    <SloPage
+      slo={slo}
+      budget={budget}
+      status={status}
+      reason={reason}
+      range={range}
+      frozen={!!query.data?.service_frozen}
+      owedFocus={owedFocus}
+    />
+  )
 }
 
 /** The fields of a removed SLO's 404; an unknown id's 404 has none. */
@@ -235,6 +248,7 @@ function SloPage({
   slo,
   budget,
   status,
+  reason,
   range,
   frozen,
   owedFocus,
@@ -242,6 +256,8 @@ function SloPage({
   slo: SloInfo
   budget: Budget | null
   status: SloStatusCode
+  /** Why it has its status: the budget's, or GET budget's beside a null budget. */
+  reason: SloStatusReason | null | undefined
   range: TimeRangeValue
   frozen: boolean
   owedFocus: OwedFocus<Location>
@@ -297,7 +313,7 @@ function SloPage({
         </div>
       </header>
 
-      <AnswerRow slo={slo} budget={budget} status={status} />
+      <AnswerRow slo={slo} budget={budget} status={status} reason={reason} />
       {/* The SLO agent's open suggestion, in its notice's words; nothing while none is open */}
       <SuggestionNote slo={slo} />
 
@@ -332,14 +348,20 @@ function SloPage({
           <div className="min-w-0 flex-[1_1_280px]">
             <p className="text-[13px] font-semibold text-text">
               {/* The status line's words: "No requests served in 30 days" for an operation that stopped serving */}
-              {statusDetail(slo, status, budget, new Date())}
+              {statusDetail(slo, status, budget, new Date(), reason)}
             </p>
             <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
               {/* One that stopped serving still has spans on its charts, its calls out: it served none, rather than nothing called it. Its why line names the calls */}
-              {stoppedServing(budget?.status_reason)
-                ? `${subject} served no requests in the SLO window, so there is nothing to measure and nothing alerts. `
-                : `Nothing called ${subject} in the SLO window, so there is nothing to measure and nothing alerts. `}
-              If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
+              {tooFewRequests(reason) ? (
+                `${subject} had too few requests in the SLO window to measure, so nothing alerts yet. `
+              ) : (
+                <>
+                  {stoppedServing(reason)
+                    ? `${subject} served no requests in the SLO window, so there is nothing to measure and nothing alerts. `
+                    : `Nothing called ${subject} in the SLO window, so there is nothing to measure and nothing alerts. `}
+                  If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
+                </>
+              )}
             </p>
           </div>
           <Button
@@ -439,7 +461,18 @@ function MoreMenu({
 
 // ─── The answer row ───
 
-function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | null; status: SloStatusCode }) {
+function AnswerRow({
+  slo,
+  budget,
+  status,
+  reason,
+}: {
+  slo: SloInfo
+  budget: Budget | null
+  status: SloStatusCode
+  /** Why it has its status: the budget's, or GET budget's beside a null budget. */
+  reason: SloStatusReason | null | undefined
+}) {
   const now = new Date()
   const latency = sloKind(slo) === 'latency'
   const target = latency ? formatObjective(slo.objective) : formatSloTarget('availability', slo.target)
@@ -461,17 +494,23 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
   let cells
   if (status === 'no_data' || !budget) {
     // An operation that stopped serving still calls out, and its charts show it: it served none
-    const none = stoppedServing(budget?.status_reason) ? 'No requests served' : 'No requests'
+    const none = stoppedServing(reason) ? 'No requests served' : 'No requests'
+    const sliNone = tooFewRequests(reason) ? 'Too few requests' : none
     cells = (
       <>
-        <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
+        <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now, reason)} />
         <Metric
           label={sliLabel}
-          value={<Muted>{needsOperation(slo) ? 'Not measured' : none}</Muted>}
+          value={<Muted>{needsOperation(slo) ? 'Not measured' : sliNone}</Muted>}
           detail={`${latency ? 'Objective' : 'Target'} ${target}`}
         />
         <Metric label="Budget left" value={<Muted>Not measured</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : `Over the full ${window}`} />
-        <Metric label="Burn, last 1 h" value={<Muted>No data</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : `${none} in the last hour`} />
+        <Metric
+          label="Burn, last 1 h"
+          value={<Muted>No data</Muted>}
+          // Too few requests in the window may still have some in the last hour
+          detail={needsOperation(slo) ? 'Needs an operation' : tooFewRequests(reason) ? 'Too few requests to measure' : `${none} in the last hour`}
+        />
       </>
     )
   } else {
@@ -481,7 +520,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
     const p99 = latency ? (budget.p99_ms == null ? 'no requests in the last hour' : `p99, last hour ${formatMs(budget.p99_ms)}`) : null
     cells = (
       <>
-        <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
+        <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now, reason)} />
         <Metric
           label={sliLabel}
           // From its counts, rounded once, as the drill-down's is (formatSli)
@@ -525,7 +564,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
         className="flex items-start gap-2.5 rounded-b-token border border-t-0 border-line bg-surface px-4 py-2.5 text-[13px] text-text-2"
       >
         <span aria-hidden="true" className={cn('mt-[5px] h-2 w-2 flex-none rounded-full', DOT[status])} />
-        <span>{statusSentence(slo, status, budget, now)}</span>
+        <span>{statusSentence(slo, status, budget, now, reason)}</span>
       </p>
     </section>
   )

@@ -103,6 +103,11 @@ All notable changes to AgentTel are listed here. The format follows
   its own last check. `agentDetailTabs` still adds a tab to every agent's page.
 
 ### Fixed
+- **An SLO with fewer than 5 requests in its window reads No data.** It used to read healthy with a full budget on a
+  few good requests, or a spent budget on one failure. Now it reads "too few requests to measure", with no budget
+  figure and nothing that alerts, warns or freezes. Burn alerts already needed 5 bad requests; on an SLO with a 1- or
+  2-day window and too few requests in it, the 72-hour row no longer fires either. An agent plugin can use the same
+  floor, `platform/slo/windows.enough_requests`.
 - **A budget warning that needs action reaches your channels.** A high or critical Error Budget warning now goes to
   Slack, email and webhooks as well as the bell. A channel that was on when it was raised, but down, is sent it
   again for up to a day while the warning still holds, also after a restart. A medium or low one stays in the bell.

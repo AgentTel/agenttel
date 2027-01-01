@@ -118,10 +118,11 @@ stack; `examples/traffic-generator/` sends the demo traffic.
   says so (`is_deciding_span` in `models/service.py`): a read with `all_spans=True` never decides that something
   gets requests or has stopped getting them.
 - **SLO maths** (budgets, burn rates, multiwindow alerts, charts) lives in `platform/slo/`, shared by both
-  agents and the SLO API; burn and baseline history never live in agent memory. A window with no requests
-  is "No data" (`has_data` False on its budget): never treat it as a full budget or alert on it. What counts
-  as bad is decided once, in `definition.sli_counts`; after that the maths reads `slo.objective`, never
-  `slo.target`, which is in milliseconds for a latency SLO (`tests/test_slo_definition_guard.py`).
+  agents and the SLO API; burn and baseline history never live in agent memory. A window with fewer than 5
+  requests (`windows.enough_requests`) is "No data" (`has_data` False on its budget): never treat it as a full
+  budget or alert on it. What counts as bad is decided once, in `definition.sli_counts`; after that the maths
+  reads `slo.objective`, never `slo.target`, which is in milliseconds for a latency SLO
+  (`tests/test_slo_definition_guard.py`).
 - **Alert text:** every alert an agent sends passes the checklist in `tests/alert_text.md`. It names its target,
   states the span its figures are measured over, gives the clear time with a zone, says what happens next and
   gives its likely cause when it has one. A test reads each message with `tests/alert_text.py`; a gap a message

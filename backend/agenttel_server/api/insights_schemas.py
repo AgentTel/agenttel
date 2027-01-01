@@ -78,7 +78,7 @@ class BurnSparklinePoint(_Base):
     """A single data point in a burn-rate sparkline."""
 
     burn_rate: float | None = 0.0
-    budget_remaining: float | None = None  # None: no requests in the window ending here
+    budget_remaining: float | None = None  # None: no requests in the window ending here, or too few to measure
     timestamp: str | None = ""
 
 
@@ -95,10 +95,10 @@ class BudgetHealthEntry(_Base):
     threshold_ms: float | None = None  # latency's target; None for availability
     statement: str = ""
     statement_short: str = ""
-    budget_remaining: float | None = None  # None: not measured, or nothing served in the window
+    budget_remaining: float | None = None  # None: not measured, or too few requests in the window to measure
     burn_rate: float | None = None  # the last hour's; None without requests in it
     budget_minutes_remaining: float = 0.0
-    has_data: bool = True  # False: nothing served in the SLO window ("No data")
+    has_data: bool = True  # False: no requests in the SLO window, or too few to measure ("No data")
     covered_from: str | None = None  # the store's history starts inside the window: measured from here
     warming_up: bool = False  # under 24 h of history: shown, but no zones, warnings or freezes
 
