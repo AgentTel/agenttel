@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+from agenttel_server.platform.storage.tenant_rows import refuse_another_tenants_row
 
 # Allowed sort columns -- used to prevent SQL injection
 _CHANNEL_SORT_COLUMNS = {"id", "channel_type", "enabled", "created_at"}
@@ -34,16 +35,19 @@ class NotificationRepository:
     async def save_channel(
         self, db: Any, tenant_id: str, channel: NotificationChannel
     ) -> None:
+        """Insert or update the tenant's channel. An id another tenant's channel has writes
+        nothing and raises AnotherTenantsRowError (platform/storage/tenant_rows.py)."""
         # The last Test is kept only by record_channel_test, so an edit saved
         # while a Test runs doesn't put back the one before it.
-        await db.execute(
+        async with db.execute(
             """INSERT INTO notification_channels
                  (id, tenant_id, channel_type, enabled, config, created_at, last_test_status, last_test_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  channel_type=excluded.channel_type,
                  enabled=excluded.enabled,
-                 config=excluded.config""",
+                 config=excluded.config
+               WHERE notification_channels.tenant_id = excluded.tenant_id""",
             (
                 channel.id,
                 tenant_id,
@@ -54,8 +58,10 @@ class NotificationRepository:
                 channel.last_test_status,
                 channel.last_test_at,
             ),
-        )
+        ) as cur:
+            written = cur.rowcount
         await db.commit()
+        await refuse_another_tenants_row(db, written, "notification_channels", channel.id, tenant_id)
 
     async def record_channel_test(
         self, db: Any, tenant_id: str, channel_id: str, status: str, tested_at: str,

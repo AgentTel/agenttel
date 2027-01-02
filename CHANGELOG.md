@@ -229,6 +229,14 @@ All notable changes to AgentTel are listed here. The format follows
   starts nothing.
 - **A log record with no time takes its observed time.** It used to take the time of ingest, so a batch resent by an
   exporter that sets only `observedTimeUnixNano` was stored twice.
+- **A save can't change another tenant's row.** Notification channels, approvals, alert rules and error
+  classifications are saved by an upsert on an id every tenant's rows share, and a save whose id was already another
+  tenant's rewrote that tenant's row. Storage now updates only a row of the saving tenant. A save with another
+  tenant's id writes nothing and raises `AnotherTenantsRowError` (`platform/storage/tenant_rows.py`), which reaches the
+  client as a 500, as other storage errors do. SLOs, SLO proposals and incidents already kept to their own rows, but
+  such a save wrote nothing without saying so; it raises now too, and an incident's timeline is left alone. An SLO
+  budget, which has no tenant of its own, is refused for another tenant's SLO. The API never sends such an id: it
+  makes new ids, and reads a row in the caller's tenant before saving it.
 
 ### Security
 - **The frontend's lint tools are on `minimatch` 11.** `typescript-eslint` goes to 8.73.0, the first release whose

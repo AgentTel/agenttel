@@ -38,6 +38,7 @@ from agenttel_server.platform.llm.base import LLMResponse
 from agenttel_server.platform.slo import reads
 from agenttel_server.platform.storage.postgres import _PG_SCHEMA
 from agenttel_server.platform.storage.schema import slo_proposals
+from agenttel_server.platform.storage.tenant_rows import AnotherTenantsRowError
 from tests.sli_traffic import OPERATION, SERVICE
 
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
@@ -76,7 +77,8 @@ async def test_another_tenant_neither_reads_nor_overwrites_it(isolated_test_tena
 
     set_tenant_id(f"other_{uuid.uuid4().hex[:8]}")
     assert await storage.get_slo_proposal(proposal.id) is None
-    await storage.save_slo_proposal(proposal.model_copy(update={"agent_target": 0.5}))
+    with pytest.raises(AnotherTenantsRowError):
+        await storage.save_slo_proposal(proposal.model_copy(update={"agent_target": 0.5}))
     set_tenant_id(isolated_test_tenant)
 
     assert (await storage.get_slo_proposal(proposal.id)).agent_target == 0.999

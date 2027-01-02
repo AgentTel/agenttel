@@ -8,6 +8,7 @@ from typing import Any
 
 from agenttel_server.models.incident import Incident, IncidentContext, IncidentEvent, Severity
 from agenttel_server.platform.storage.base import UNCHANGED, Unchanged
+from agenttel_server.platform.storage.tenant_rows import refuse_another_tenants_row
 
 # Severities lowest first, and the stored severity's place in that order as SQL (-1 for a value outside it).
 _SEVERITY_RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2, Severity.CRITICAL: 3}
@@ -61,8 +62,9 @@ class IncidentRepository:
     async def _do_save_incident(
         self, db: Any, tenant_id: str, incident: Incident
     ) -> None:
-        """Insert/update incident and its timeline events (called within a transaction)."""
-        await db.execute(
+        """Insert/update incident and its timeline events (called within a transaction). An id another
+        tenant's incident has raises AnotherTenantsRowError before the timeline is touched."""
+        async with db.execute(
             """INSERT INTO incidents
                  (id, tenant_id, title, severity, status, service_name, operation_name,
                   detected_at, resolved_at, detected_by, context, slo_impact)
@@ -86,7 +88,9 @@ class IncidentRepository:
                 incident.context.model_dump_json(),
                 json.dumps(incident.slo_impact),
             ),
-        )
+        ) as cur:
+            written = cur.rowcount
+        await refuse_another_tenants_row(db, written, "incidents", incident.id, tenant_id)
         # Delete existing events to prevent duplicates on re-save
         await db.execute(
             "DELETE FROM incident_events WHERE tenant_id = ? AND incident_id = ?",
