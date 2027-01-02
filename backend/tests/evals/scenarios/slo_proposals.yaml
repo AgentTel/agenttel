@@ -81,21 +81,25 @@ scenarios:
         - "reasoning names the service tier (standard / non-critical / tier-2) as a factor in the target choice"
 
   # ------------------------------------------------------------------
-  # 3. Low-throughput service with a poor observed error rate.
+  # 3. Low-throughput service with a poor error rate.
   #
   # Intent: true "high variance" and "days of data" aren't surfaced in the
   # agent's observation today — only per-metric current snapshots + baseline
   # values + throughput. This scenario exercises what is observable:
-  #   - observed error_rate ~= 2.5% (observed availability ceiling ~97.5%)
+  #   - baseline error_rate 3% (normal availability 97%), what the target
+  #     rests on (SLO_ANALYSIS_SYSTEM, sample.baseline_bound); the current
+  #     window reads 2.5% (97.5%), within noise of it at 15 RPM
   #   - low throughput_rpm (proxy for sparse data -> lower confidence)
-  # The agent must not commit to a target above the observed availability.
+  # The agent must not commit to a target above the availability it
+  # achieves (97%); leaving half the budget at 3% gives 94%.
   # ------------------------------------------------------------------
   - id: volatile_sparse
     kind: data_sufficiency
     description: >
-      Low-throughput service whose observed error rate (2.5%) caps plausible
-      availability at ~97.5%. Agent must not propose a target above that
-      ceiling, and should express lower confidence given the low throughput.
+      Low-throughput service whose normal error rate (3% baseline; 2.5% in
+      the current window) caps plausible availability at ~97%. Agent must
+      not propose a target above that ceiling, and should express lower
+      confidence given the low throughput.
     seed:
       services:
         - name: experimental-api
@@ -111,11 +115,11 @@ scenarios:
                 throughput_rpm: 15.0
     expected:
       proposes_slo: true
-      availability_target: { min: 94.0, max: 99.0 }
+      availability_target: { min: 94.0, max: 97.0 }
       confidence: { max: 0.8 }
     grading:
       qualitative:
-        - "reasoning explicitly names the observed 2.5% error rate (or the implied ~97.5% availability ceiling) as the constraint on the target"
+        - "reasoning derives the availability target from the 3% baseline error rate (leaving at least half the budget at it), not from the 2.5% current-window rate, and keeps the target below the ~97% availability that baseline implies"
         - "reasoning identifies low throughput / small sample size as the reason confidence cannot be high"
 
   # ------------------------------------------------------------------
