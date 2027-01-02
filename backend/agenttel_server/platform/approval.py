@@ -392,8 +392,8 @@ class ApprovalWorkflow:
             # said, rather than leave it to the sweep, and let the cancel go on.
             await _unknown_on_cancel(request.id)
             raise
-        return request.model_copy(update={
-            "execution_status": outcome, "execution_result": result, "executed_at": executed_at,
+        return request.model_copy(update={  # model_copy doesn't validate, so the outcome goes in as its enum
+            "execution_status": ExecutionOutcome(outcome), "execution_result": result, "executed_at": executed_at,
         }), run_logged, missing, named
 
     async def list_pending(self) -> list[ApprovalRequest]:
