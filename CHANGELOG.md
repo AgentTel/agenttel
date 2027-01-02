@@ -36,6 +36,12 @@ All notable changes to AgentTel are listed here. The format follows
   agent evals failing" issue.
 
 ### Added
+- **Each agent cycle's phases, and how late it started, are measured.** `/metrics` gains
+  `agenttel_agent_phase_seconds` (each agent's observe, reason, decide, act and learn time, over every tenant's
+  cycles), `agenttel_agent_cycle_lag_seconds` (how long after its interval was up a scheduled cycle started) and
+  `agenttel_agent_cycles_over_interval_total` (scheduled cycles that took longer than their interval). A cycle that
+  takes longer than its interval also writes a warning that names the agent, the tenant, its duration and its
+  interval. No metric has a tenant label.
 - **An alert history.** Each change of an alert (fired, updated or cleared) is one row in the new `alert_history`
   table (Alembic revision 029), with the agent that raised it as its `source`. Writing the same change of the same
   alert for the same channel again changes nothing, so a restart or a clear that runs twice leaves one row. The SLO

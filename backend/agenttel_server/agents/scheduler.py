@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.models.agent import RECORDED_ONLY_STATUS, AgentAction, AgentStatus
+from agenttel_server.platform import prometheus
 
 if TYPE_CHECKING:
     from agenttel_server.agents.base import BaseAgent
@@ -137,6 +138,13 @@ class AgentScheduler:
                         if not is_triggered and last is not None and (now - last) < interval:
                             continue  # Not yet time for this agent and tenant
                         self._last_run[key] = time.monotonic()
+                        if not is_triggered and last is not None:
+                            # How long after it was due this cycle starts: the cycles before it in this
+                            # task's turn, a slow one included, push it back
+                            started = time.monotonic()
+                            prometheus.AGENT_CYCLE_LAG_SECONDS.labels(agent.id).observe(
+                                max(0.0, started - (last + interval)),
+                            )
 
                         # An action only recorded (record-only) has its one audit row
                         # already and must not read as done: no second row, no event.
