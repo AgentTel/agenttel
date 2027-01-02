@@ -5,8 +5,13 @@ Provides a general-purpose background task execution system with:
 - Configurable concurrency via asyncio.Semaphore
 - Progress reporting via callback
 - Task timeout support
-- Dead task recovery on startup
+- Dead task recovery when the worker starts
 - WebSocket event integration for real-time progress
+
+With split roles (``platform/roles.py``) an api process and a worker process share the tasks
+table, and only the worker runs tasks. So each change of a row's status is conditional on the
+status it expects: the worker claims a pending row, records how a run ended only while the row
+is still running, and stops a run whose row an api process has cancelled.
 """
 
 from __future__ import annotations
@@ -83,12 +88,14 @@ class TaskQueue:
         """
         self._db = db
         self._semaphore = asyncio.Semaphore(self._max_workers)
-        # Recover tasks that were running when the process stopped
-        await self._recover_dead_tasks()
         logger.info("TaskQueue initialized (max_workers=%d)", self._max_workers)
 
     async def _recover_dead_tasks(self) -> None:
-        """Reset tasks stuck in RUNNING status back to PENDING."""
+        """Reset tasks stuck in RUNNING status back to PENDING.
+
+        Only ``start()`` calls this, in the process that runs tasks: an api process also
+        initializes the queue, and resetting rows there would requeue the worker's live runs.
+        """
         if self._db is None:
             raise RuntimeError("Storage not initialized -- call initialize() first")
         async with self._db.execute(
@@ -199,17 +206,24 @@ class TaskQueue:
         if task.status not in (TaskStatus.PENDING, TaskStatus.RUNNING):
             return False
 
-        now = _utcnow()
-
-        # If running, cancel the asyncio task
-        if task_id in self._active_tasks:
-            self._active_tasks[task_id].cancel()
-
-        await self._db.execute(
-            "UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?",
-            (TaskStatus.CANCELLED.value, now, task_id),
+        cur = await self._db.execute(
+            "UPDATE tasks SET status = ?, completed_at = ? WHERE id = ? AND tenant_id = ? AND status IN (?, ?)",
+            (
+                TaskStatus.CANCELLED.value,
+                _utcnow(),
+                task_id,
+                task.tenant_id,
+                TaskStatus.PENDING.value,
+                TaskStatus.RUNNING.value,
+            ),
         )
         await self._db.commit()
+        if cur.rowcount != 1:  # it finished in the meantime
+            return False
+
+        # A run in this process stops now; a worker process's stops at its next poll.
+        if task_id in self._active_tasks:
+            self._active_tasks[task_id].cancel()
 
         await event_bus.publish(
             "task_progress",
@@ -220,13 +234,14 @@ class TaskQueue:
         return True
 
     async def start(self) -> None:
-        """Start the background worker."""
+        """Start the background worker, first requeueing runs a stopped worker left behind."""
+        await self._recover_dead_tasks()
         self._running = True
         self._worker_task = asyncio.create_task(self._worker())
         logger.info("TaskQueue worker started")
 
     async def stop(self) -> None:
-        """Stop the worker gracefully, waiting for current tasks."""
+        """Stop the worker, handing the runs it cancels back as pending for the next start."""
         self._running = False
 
         # Cancel all active task executions
@@ -260,6 +275,7 @@ class TaskQueue:
         """Pick up pending tasks and execute them with concurrency control."""
         if self._db is None:
             raise RuntimeError("Storage not initialized -- call initialize() first")
+        await self._stop_cancelled_runs()
         async with self._db.execute(
             "SELECT * FROM tasks WHERE status = ? ORDER BY created_at ASC",
             (TaskStatus.PENDING.value,),
@@ -268,16 +284,19 @@ class TaskQueue:
 
         for row in rows:
             record = self._row_to_record(row)
+            if record.id in self._active_tasks:  # started already, waiting for a slot
+                continue
             handler = self._handlers.get(record.task_type)
             if handler is None:
                 logger.warning("No handler for task type: %s", record.task_type)
                 await self._db.execute(
-                    "UPDATE tasks SET status = ?, error = ?, completed_at = ? WHERE id = ?",
+                    "UPDATE tasks SET status = ?, error = ?, completed_at = ? WHERE id = ? AND status = ?",
                     (
                         TaskStatus.FAILED.value,
                         f"No handler registered for task type: {record.task_type}",
                         _utcnow(),
                         record.id,
+                        TaskStatus.PENDING.value,
                     ),
                 )
                 await self._db.commit()
@@ -286,7 +305,54 @@ class TaskQueue:
             # Launch execution under semaphore control
             task = asyncio.create_task(self._execute_task(record, handler))
             self._active_tasks[record.id] = task
+            # Leaves the map however it ends, cancelled while waiting for a slot too
+            task.add_done_callback(lambda _t, task_id=record.id: self._active_tasks.pop(task_id, None))
             # Don't await — let multiple tasks run concurrently
+
+    async def _stop_cancelled_runs(self) -> None:
+        """Stop this worker's runs whose rows were cancelled, by an api process among others."""
+        if not self._active_tasks:
+            return
+        ids = list(self._active_tasks)
+        marks = ", ".join("?" for _ in ids)
+        async with self._db.execute(
+            f"SELECT id FROM tasks WHERE status = ? AND id IN ({marks})",
+            (TaskStatus.CANCELLED.value, *ids),
+        ) as cur:
+            rows = await cur.fetchall()
+        for row in rows:
+            task = self._active_tasks.get(row["id"])
+            if task is not None:
+                task.cancel()
+
+    async def _finish(
+        self, task_id: str, status: TaskStatus, *, result: dict | None = None, error: str | None = None
+    ) -> None:
+        """Record how a run ended, unless its row left RUNNING meanwhile (a cancel wins)."""
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
+        completed = status == TaskStatus.COMPLETED
+        cur = await self._db.execute(
+            "UPDATE tasks SET status = ?, result = ?, error = ?, completed_at = ?"
+            + (", progress = 1.0" if completed else "")
+            + " WHERE id = ? AND status = ?",
+            (
+                status.value,
+                json.dumps(result) if completed else None,
+                error,
+                _utcnow(),
+                task_id,
+                TaskStatus.RUNNING.value,
+            ),
+        )
+        await self._db.commit()
+        if cur.rowcount != 1:
+            logger.info("Task %s was no longer running, so it isn't marked %s", task_id, status.value)
+            return
+        event: dict[str, Any] = {"task_id": task_id, "status": status.value, "progress": 1.0 if completed else 0.0}
+        if error is not None:
+            event["error"] = error
+        await event_bus.publish("task_progress", event)
 
     async def _execute_task(self, record: TaskRecord, handler: TaskHandler) -> None:
         """Execute a single task with timeout, progress tracking, and error handling."""
@@ -299,18 +365,14 @@ class TaskQueue:
         set_tenant_id(record.tenant_id)
 
         async with self._semaphore:  # type: ignore[union-attr]
-            # Re-check status — might have been cancelled between pickup and semaphore acquire
-            current = await self.get_task(task_id, any_tenant=True)
-            if current is None or current.status != TaskStatus.PENDING:
-                self._active_tasks.pop(task_id, None)
-                return
-
-            now = _utcnow()
-            await self._db.execute(
-                "UPDATE tasks SET status = ?, started_at = ? WHERE id = ?",
-                (TaskStatus.RUNNING.value, now, task_id),
+            # Claim it only if it's still pending: it may have been cancelled while it waited
+            claimed = await self._db.execute(
+                "UPDATE tasks SET status = ?, started_at = ? WHERE id = ? AND status = ?",
+                (TaskStatus.RUNNING.value, _utcnow(), task_id, TaskStatus.PENDING.value),
             )
             await self._db.commit()
+            if claimed.rowcount != 1:
+                return
 
             await event_bus.publish(
                 "task_progress",
@@ -337,55 +399,29 @@ class TaskQueue:
                     handler(task_id, record.params, update_progress),
                     timeout=self._default_timeout,
                 )
-                completed_at = _utcnow()
-                await self._db.execute(
-                    "UPDATE tasks SET status = ?, result = ?, completed_at = ?, progress = 1.0 WHERE id = ?",
-                    (TaskStatus.COMPLETED.value, json.dumps(result), completed_at, task_id),
-                )
-                await self._db.commit()
-
-                await event_bus.publish(
-                    "task_progress",
-                    {"task_id": task_id, "status": TaskStatus.COMPLETED.value, "progress": 1.0},
-                )
+                await self._finish(task_id, TaskStatus.COMPLETED, result=result)
                 logger.info("Task completed: %s", task_id)
 
             except asyncio.TimeoutError:
-                error_msg = f"Task timed out after {self._default_timeout}s"
-                completed_at = _utcnow()
-                await self._db.execute(
-                    "UPDATE tasks SET status = ?, error = ?, completed_at = ? WHERE id = ?",
-                    (TaskStatus.FAILED.value, error_msg, completed_at, task_id),
-                )
-                await self._db.commit()
-
-                await event_bus.publish(
-                    "task_progress",
-                    {"task_id": task_id, "status": TaskStatus.FAILED.value, "progress": 0.0, "error": error_msg},
+                await self._finish(
+                    task_id, TaskStatus.FAILED, error=f"Task timed out after {self._default_timeout}s"
                 )
                 logger.warning("Task timed out: %s", task_id)
 
             except asyncio.CancelledError:
-                # Task was cancelled externally (e.g. via cancel_task or shutdown)
+                # Cancelled (cancel_task, in this process or another) or the worker stopping
                 logger.info("Task execution cancelled: %s", task_id)
+                if not self._running:
+                    # Shutdown: hand the run back, so the next start runs it again
+                    await self._db.execute(
+                        "UPDATE tasks SET status = ?, progress = 0.0 WHERE id = ? AND status = ?",
+                        (TaskStatus.PENDING.value, task_id, TaskStatus.RUNNING.value),
+                    )
+                    await self._db.commit()
 
             except Exception as exc:
-                error_msg = str(exc)
-                completed_at = _utcnow()
-                await self._db.execute(
-                    "UPDATE tasks SET status = ?, error = ?, completed_at = ? WHERE id = ?",
-                    (TaskStatus.FAILED.value, error_msg, completed_at, task_id),
-                )
-                await self._db.commit()
-
-                await event_bus.publish(
-                    "task_progress",
-                    {"task_id": task_id, "status": TaskStatus.FAILED.value, "progress": 0.0, "error": error_msg},
-                )
+                await self._finish(task_id, TaskStatus.FAILED, error=str(exc))
                 logger.exception("Task failed: %s", task_id)
-
-            finally:
-                self._active_tasks.pop(task_id, None)
 
     def _row_to_record(self, r: Any) -> TaskRecord:
         """Convert a database row to a TaskRecord."""
