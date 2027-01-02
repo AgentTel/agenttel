@@ -244,6 +244,13 @@ class TaskQueue:
         """Stop the worker, handing the runs it cancels back as pending for the next start."""
         self._running = False
 
+        # Stop polling first: a poll still under way would start again a run handed back below
+        if self._worker_task is not None:
+            self._worker_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._worker_task
+            self._worker_task = None
+
         # Cancel all active task executions
         for _task_id, t in list(self._active_tasks.items()):
             t.cancel()
@@ -251,12 +258,6 @@ class TaskQueue:
         # Wait briefly for active tasks to wrap up
         if self._active_tasks:
             await asyncio.gather(*self._active_tasks.values(), return_exceptions=True)
-
-        if self._worker_task is not None:
-            self._worker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._worker_task
-            self._worker_task = None
 
         logger.info("TaskQueue worker stopped")
 
@@ -365,20 +366,6 @@ class TaskQueue:
         set_tenant_id(record.tenant_id)
 
         async with self._semaphore:  # type: ignore[union-attr]
-            # Claim it only if it's still pending: it may have been cancelled while it waited
-            claimed = await self._db.execute(
-                "UPDATE tasks SET status = ?, started_at = ? WHERE id = ? AND status = ?",
-                (TaskStatus.RUNNING.value, _utcnow(), task_id, TaskStatus.PENDING.value),
-            )
-            await self._db.commit()
-            if claimed.rowcount != 1:
-                return
-
-            await event_bus.publish(
-                "task_progress",
-                {"task_id": task_id, "status": TaskStatus.RUNNING.value, "progress": 0.0},
-            )
-
             async def update_progress(progress: float) -> None:
                 """Callback for handlers to report progress."""
                 clamped = max(0.0, min(1.0, progress))
@@ -394,7 +381,22 @@ class TaskQueue:
                     {"task_id": task_id, "status": TaskStatus.RUNNING.value, "progress": clamped},
                 )
 
+            # The claim is inside the try, so a stop that lands before the handler starts hands it back too
             try:
+                # Claim it only if it's still pending: it may have been cancelled while it waited
+                claimed = await self._db.execute(
+                    "UPDATE tasks SET status = ?, started_at = ? WHERE id = ? AND status = ?",
+                    (TaskStatus.RUNNING.value, _utcnow(), task_id, TaskStatus.PENDING.value),
+                )
+                await self._db.commit()
+                if claimed.rowcount != 1:
+                    return
+
+                await event_bus.publish(
+                    "task_progress",
+                    {"task_id": task_id, "status": TaskStatus.RUNNING.value, "progress": 0.0},
+                )
+
                 result = await asyncio.wait_for(
                     handler(task_id, record.params, update_progress),
                     timeout=self._default_timeout,
