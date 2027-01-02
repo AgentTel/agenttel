@@ -494,6 +494,14 @@ class StorageBackend(abc.ABC):
     ) -> None: ...
 
     @abc.abstractmethod
+    async def mark_approval_outcomes_unknown(
+        self, result: str, *, since: datetime, approval_id: str | None = None, resolved_before: datetime | None = None,
+    ) -> list[ApprovalRequest]:
+        """Mark approved requests with no outcome saved, ``approval_id`` or those approved before ``resolved_before``,
+        and at or after ``since``, as unknown (ApprovalRepository.mark_outcome_unknown)."""
+        ...
+
+    @abc.abstractmethod
     async def list_approvals(
         self,
         status: str | None = None,

@@ -503,6 +503,7 @@ TRIED = {
     "Warned about too many operations": "Tried to warn about too many operations",
     "Closed a request to lift a freeze": "Tried to close a request to lift a freeze",
     "Measured an incident's budget impact": "Tried to measure an incident's budget impact",
+    "Marked an approved action's outcome unknown": "Tried to mark an approved action's outcome unknown",
 }
 
 

@@ -1400,6 +1400,13 @@ class PostgresStorage(StorageBackend):
             self.db, get_tenant_id(), approval_id, execution_status, execution_result, executed_at,
         )
 
+    async def mark_approval_outcomes_unknown(
+        self, result: str, *, since: datetime, approval_id: str | None = None, resolved_before: datetime | None = None,
+    ) -> list[ApprovalRequest]:
+        return await self._approvals.mark_outcome_unknown(
+            self.db, get_tenant_id(), result, since=since, approval_id=approval_id, resolved_before=resolved_before,
+        )
+
     async def list_approvals(
         self, status: str | None = None, *,
         risk_level: str | None = None, limit: int | None = None,

@@ -97,3 +97,26 @@ describe('Decision history: what a removed SLO closed', () => {
     expect(row).not.toHaveTextContent('nobody decided in time')
   })
 })
+
+describe('Decision history: what came of an approval', () => {
+  it.each([
+    ['executed', 'Approved'],
+    ['failed', "Approved, but it didn't run"],
+    [null, 'Approved'],
+  ] as const)('reads an approval whose run %s as "%s", with no note', async (execution_status, outcome) => {
+    history([], [approval({ status: 'approved', execution_status })])
+    const row = (await screen.findByText('Tighten checkout')).closest('li')!
+    expect(row).toHaveTextContent(outcome)
+    expect(row).not.toHaveTextContent('Outcome unknown')
+    expect(row).not.toHaveTextContent("couldn't confirm")
+  })
+
+  it('says an approval whose outcome is unknown may not have run, and to check before asking again', async () => {
+    history([], [approval({ status: 'approved', execution_status: 'unknown' })])
+    const row = (await screen.findByText('Tighten checkout')).closest('li')!
+    expect(screen.getByText('Outcome unknown')).toBeInTheDocument()
+    expect(screen.getByText("Approved, but AgentTel couldn't confirm the action ran. Check before asking again.")).toBeInTheDocument()
+    expect(row).not.toHaveTextContent("it didn't run")
+    expect(row).toHaveTextContent(/by sam · /)
+  })
+})

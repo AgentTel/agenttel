@@ -1396,6 +1396,12 @@ export interface IncidentInfo {
   timeline: { timestamp: string; source: string; event_type: string; description: string }[]
 }
 
+/**
+ * What came of running an approved request's action (the backend's models/approval.py ExecutionOutcome). unknown: its
+ * run saved no outcome (cut short, or the write failed), so it may have happened or not, and it's never run again.
+ */
+export type ExecutionOutcome = 'executed' | 'failed' | 'unknown'
+
 export interface ApprovalInfo {
   id: string
   agent_id: string
@@ -1410,8 +1416,8 @@ export interface ApprovalInfo {
   resolved_at?: string | null
   resolved_by?: string | null
   params?: Record<string, unknown>
-  /** After approval: whether the action ran. */
-  execution_status?: 'executed' | 'failed' | null
+  /** After approval: whether the action ran, or that it isn't known; null until its outcome is saved. */
+  execution_status?: ExecutionOutcome | null
   execution_result?: string | null
   /** Why it closed without anyone deciding on it (status expired): "SLO removed", "budget recovered", "SLO changed". */
   closed_reason?: string | null

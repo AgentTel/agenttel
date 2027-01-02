@@ -17,12 +17,17 @@ interface Row {
   title: string
   detail: string
   outcome: string
+  /** A line under the outcome that says what it means, when the outcome alone doesn't. */
+  note?: string
   by?: string | null
   /** The proposals this row decided together, for Bring back and Open SLO. */
   proposals?: SloProposalInfo[]
 }
 
 const ROWS = 50
+/** An approved request whose run saved no outcome (the backend marks it unknown and never runs it again). */
+const OUTCOME_UNKNOWN = 'Outcome unknown'
+const OUTCOME_UNKNOWN_NOTE = "Approved, but AgentTel couldn't confirm the action ran. Check before asking again."
 const TYPE_NAME: Record<string, string> = { availability: 'Availability', latency: 'Latency' }
 const TYPE_ORDER: Record<string, number> = { availability: 0, latency: 1 }
 
@@ -66,22 +71,28 @@ function proposalRows(proposals: SloProposalInfo[], agentName: (id: string) => s
 function approvalRows(approvals: ApprovalInfo[], agentName: (id: string) => string): Row[] {
   return approvals
     .filter(a => a.status !== 'pending' && a.status !== 'pending_approval')
-    .map(a => ({
-      key: `approval|${a.id}`,
-      at: a.resolved_at ?? a.created_at,
-      title: a.description,
-      detail: `Asked by the ${agentName(a.agent_id)}`,
-      outcome:
-        a.status === 'approved'
-          ? a.execution_status === 'failed'
-            ? "Approved, but it didn't run"
-            : 'Approved'
-          : a.status === 'rejected'
-            ? 'Rejected'
-            : `Closed: ${a.closed_reason || 'no longer needed'}`,
-      // "agent": it closed by itself, as its figures no longer held
-      by: a.resolved_by === 'agent' ? `the ${agentName(a.agent_id)}` : a.resolved_by,
-    }))
+    .map(a => {
+      const unknown = a.status === 'approved' && a.execution_status === 'unknown'
+      return {
+        key: `approval|${a.id}`,
+        at: a.resolved_at ?? a.created_at,
+        title: a.description,
+        detail: `Asked by the ${agentName(a.agent_id)}`,
+        outcome:
+          a.status === 'approved'
+            ? a.execution_status === 'failed'
+              ? "Approved, but it didn't run"
+              : unknown
+                ? OUTCOME_UNKNOWN
+                : 'Approved'
+            : a.status === 'rejected'
+              ? 'Rejected'
+              : `Closed: ${a.closed_reason || 'no longer needed'}`,
+        note: unknown ? OUTCOME_UNKNOWN_NOTE : undefined,
+        // "agent": it closed by itself, as its figures no longer held
+        by: a.resolved_by === 'agent' ? `the ${agentName(a.agent_id)}` : a.resolved_by,
+      }
+    })
 }
 
 /** What people decided, newest first: accepted, snoozed and turned-down proposals, and agents' requests. */
@@ -145,6 +156,7 @@ export function DecisionHistory() {
             </div>
             <div className="text-[12.5px] sm:text-right">
               <span className="block font-medium text-text">{r.outcome}</span>
+              {r.note && <span className="block text-text-2">{r.note}</span>}
               <span className="text-text-3">
                 {r.by ? `by ${r.by} · ` : ''}
                 {formatWhen(r.at)}

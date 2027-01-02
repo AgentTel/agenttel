@@ -11,6 +11,11 @@
                               its row does, whatever it did; it's handed ask_freeze_id beside them
                               (AgentAction.ask_freeze_id), and lifts that freeze or nothing
                               └─► execution_status / execution_result on the request
+                              └─► cancelled mid-run, before its outcome is saved: "unknown", there and then
+                          └─► no outcome saved (killed mid-run, or the write failed): the approval sweep
+                              (approval_delivery.py) marks it "unknown" once it's older than
+                              APPROVAL_OUTCOME_UNKNOWN_MINUTES (mark_outcomes_unknown), with a row and
+                              approval_resolved. It may have happened or not, so nothing runs it again
                           └─► a decision row, the person's; run_logged says whether the run wrote its own.
                               It names ask_slo_id, else an SLO the run named that the request couldn't,
                               as the run's row does: one it created (actions.run_action), or, for a
@@ -38,6 +43,8 @@ platform runs approvals, and says who asks, without knowing any agent.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -48,11 +55,13 @@ from ulid import ULID
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import (
+    OUTCOME_UNKNOWN_RESULT,
     ApprovalCount,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalStatus,
     AskedAbout,
+    ExecutionOutcome,
     WaitingHandover,
 )
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
@@ -347,38 +356,44 @@ class ApprovalWorkflow:
             cycle_id=request.cycle_id,
             worded_by=request.worded_by,
         )
-        if executor is None:
-            outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"
-        elif missing := missing_params(
-            request.action_type, request.params, also=_NEEDS.get(request.agent_id, {}).get(request.action_type, ()),
-        ):
-            logger.warning(
-                "Approved action %s (%s) has no %s, so it wasn't run",
-                request.action_id, request.action_type, ", ".join(missing),
-            )
-            outcome, result = "failed", ACTION_FAILED_MESSAGE
-        else:
-            # An approved request's run is the gate's second half: what the person approved runs through it
-            with audit_logger.counting() as written, in_the_gate(request.agent_id):
-                try:
-                    done = await executor(action)
-                    outcome = "executed" if done.status == "executed" else "failed"
-                    result = done.result or ""
-                    its_slo = done.params.get("slo_id")
-                    if (
-                        not named and outcome == "executed" and isinstance(its_slo, str) and its_slo
-                        and not request.params.get("slo_id")
-                    ):
-                        named = {"slo_id": its_slo}
-                except Exception:
-                    logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
-                    outcome, result = "failed", ACTION_FAILED_MESSAGE
-            run_logged = written.rows > 0
+        try:
+            if executor is None:
+                outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"
+            elif missing := missing_params(
+                request.action_type, request.params, also=_NEEDS.get(request.agent_id, {}).get(request.action_type, ()),
+            ):
+                logger.warning(
+                    "Approved action %s (%s) has no %s, so it wasn't run",
+                    request.action_id, request.action_type, ", ".join(missing),
+                )
+                outcome, result = "failed", ACTION_FAILED_MESSAGE
+            else:
+                # An approved request's run is the gate's second half: what the person approved runs through it
+                with audit_logger.counting() as written, in_the_gate(request.agent_id):
+                    try:
+                        done = await executor(action)
+                        outcome = "executed" if done.status == "executed" else "failed"
+                        result = done.result or ""
+                        its_slo = done.params.get("slo_id")
+                        if (
+                            not named and outcome == "executed" and isinstance(its_slo, str) and its_slo
+                            and not request.params.get("slo_id")
+                        ):
+                            named = {"slo_id": its_slo}
+                    except Exception:
+                        logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
+                        outcome, result = "failed", ACTION_FAILED_MESSAGE
+                run_logged = written.rows > 0
 
-        executed_at = datetime.now(timezone.utc)
-        await storage.record_approval_execution(request.id, outcome, result, executed_at)
-        return request.model_copy(update={
-            "execution_status": outcome, "execution_result": result, "executed_at": executed_at,
+            executed_at = datetime.now(timezone.utc)
+            await storage.record_approval_execution(request.id, outcome, result, executed_at)
+        except asyncio.CancelledError:
+            # Cancelled before its outcome was saved: whether it happened isn't known. Say so now, where it can be
+            # said, rather than leave it to the sweep, and let the cancel go on.
+            await _unknown_on_cancel(request.id)
+            raise
+        return request.model_copy(update={  # model_copy doesn't validate, so the outcome goes in as its enum
+            "execution_status": ExecutionOutcome(outcome), "execution_result": result, "executed_at": executed_at,
         }), run_logged, missing, named
 
     async def list_pending(self) -> list[ApprovalRequest]:
@@ -428,6 +443,75 @@ async def waiting_handovers() -> list[WaitingHandover]:
 
 # Singleton
 approval_workflow = ApprovalWorkflow()
+
+
+# Approving ran nothing before 21 Oct 2026, so a request approved before then never had an outcome to save, and
+# isn't one whose run was cut short.
+RUNS_RECORDED_SINCE = datetime(2026, 10, 21, tzinfo=timezone.utc)
+_marking: set[asyncio.Task[list[ApprovalRequest]]] = set()  # the only reference to each
+
+
+async def mark_outcomes_unknown() -> list[ApprovalRequest]:
+    """The current tenant's approved requests whose run saved no outcome APPROVAL_OUTCOME_UNKNOWN_MINUTES after they
+    were approved: the process stopped mid-run, or the outcome's write failed. Each is marked "unknown", with a row
+    and approval_resolved, so Decisions says so and an agent may ask anew. None is run again: it may have happened,
+    and an external call's held arguments are gone. The approval sweep (approval_delivery.py) runs it for each
+    tenant."""
+    from agenttel_server.config import settings
+
+    before = datetime.now(timezone.utc) - timedelta(minutes=settings.approval_outcome_unknown_minutes)
+    return await _mark_unknown(resolved_before=before)
+
+
+async def _unknown_on_cancel(approval_id: str) -> None:
+    """Mark a request whose run was cancelled "unknown", in a task of its own, so a second cancel can't cut the
+    write short. One that fails leaves it to the sweep."""
+    task = asyncio.ensure_future(_mark_unknown(approval_id=approval_id))
+    _marking.add(task)
+    task.add_done_callback(_marking.discard)
+    with contextlib.suppress(Exception, asyncio.CancelledError):  # the caller raises the cancel it caught
+        await asyncio.shield(task)
+
+
+async def _mark_unknown(*, approval_id: str | None = None, resolved_before: datetime | None = None) -> list[ApprovalRequest]:
+    """Mark ``approval_id``, or what was approved before ``resolved_before``, "unknown" where it saved no outcome,
+    with a row for each, as its agent's, and word to open approval screens."""
+    marked = await storage.mark_approval_outcomes_unknown(
+        OUTCOME_UNKNOWN_RESULT, since=RUNS_RECORDED_SINCE, approval_id=approval_id, resolved_before=resolved_before,
+    )
+    for approval in marked:
+        logger.warning("Approved action %s (%s) saved no outcome: marked unknown", approval.action_id, approval.action_type)
+        service = approval.params.get("service")
+        try:
+            with rows_of_cycle(approval.cycle_id):
+                await audit_logger.log_action(
+                    agent_id=approval.agent_id,
+                    action_type="approval_outcome_unknown",
+                    description=f"Approved by {approval.resolved_by}, but its outcome is unknown: {approval.description}",
+                    input_data={**approval.params, **_ask_named(approval)},
+                    output_data={
+                        "approval_id": approval.id, "execution_status": ExecutionOutcome.UNKNOWN.value,
+                        "execution_result": OUTCOME_UNKNOWN_RESULT,
+                    },
+                    status="executed",
+                    service=service if isinstance(service, str) and service else None,
+                    outcome_detail=OUTCOME_UNKNOWN_RESULT,
+                    approved_by=approval.resolved_by,
+                )
+        except Exception:
+            logger.warning("Failed to record approval %s's outcome as unknown", approval.id, exc_info=True)
+        try:
+            await event_bus.publish(
+                "approval_resolved",
+                {
+                    "approval_id": approval.id, "status": approval.status.value, "decided_by": None,
+                    "action_type": approval.action_type, "execution_status": ExecutionOutcome.UNKNOWN.value,
+                },
+                agent_id=approval.agent_id,
+            )
+        except Exception:
+            logger.warning("Failed to announce approval %s's outcome as unknown", approval.id, exc_info=True)
+    return marked
 
 
 # Why a pending freeze request closed: its figures no longer hold.

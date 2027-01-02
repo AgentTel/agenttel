@@ -2,6 +2,8 @@
 
     create_request ──▶ saved, nobody has it ──▶ send_alert ──▶ the bell, and each channel on its own
     sweep_loop, every 30 s ──▶ each request still waiting ──▶ send_alert ──▶ whoever is owed it by now
+                          └──▶ each approved request with no outcome saved, past its window ──▶ marked unknown
+                               (approval.mark_outcomes_unknown), never run again
 
     taken       the channel is put down as having it before it's sent, in one write that only one sender gets
     not_sent    it's owed it again, after the wait a burn alert has (``due_again``)
@@ -26,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus, HandoverRecord
-from agenttel_server.platform.approval import asking
+from agenttel_server.platform.approval import asking, mark_outcomes_unknown
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.notifications import (
     Alert,
@@ -133,7 +135,8 @@ async def send_owed() -> None:
 
 
 async def sweep_once() -> None:
-    """``send_owed`` for every active tenant. One that fails is left for the next sweep, and doesn't stop the others."""
+    """``send_owed`` and ``mark_outcomes_unknown`` for every active tenant. Each that fails is left for the next sweep,
+    and doesn't stop the other, or the other tenants."""
     caller = get_tenant_id()
     try:
         for tenant_id in await storage.list_active_tenant_ids():
@@ -142,6 +145,10 @@ async def sweep_once() -> None:
                 await send_owed()
             except Exception as exc:  # only the type: an error reading a channel can quote its config
                 logger.warning("Requests for approval not sent again for tenant %s: %s", tenant_id, type(exc).__name__)
+            try:
+                await mark_outcomes_unknown()
+            except Exception as exc:
+                logger.warning("Approved requests with no outcome not marked for tenant %s: %s", tenant_id, type(exc).__name__)
     except Exception as exc:
         logger.warning("Requests for approval not sent again: %s", type(exc).__name__)
     finally:
@@ -149,7 +156,8 @@ async def sweep_once() -> None:
 
 
 async def sweep_loop() -> None:
-    """Worker: every ``_SWEEP_SECONDS``, sends each waiting request to whoever is still owed it."""
+    """Worker: every ``_SWEEP_SECONDS``, sends each waiting request to whoever is still owed it, and marks each approved
+    request whose run saved no outcome in time "unknown"."""
     while True:
         await sweep_once()
         await asyncio.sleep(_SWEEP_SECONDS)
