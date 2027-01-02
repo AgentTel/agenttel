@@ -9,6 +9,7 @@ import pytest
 
 from agenttel_server.core.task_queue import TaskQueue, TaskRecord, TaskStatus
 from agenttel_server.data.storage import storage
+from agenttel_server.platform import task_queue as task_queue_module
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -426,14 +427,28 @@ async def test_dead_task_recovery():
     )
     await storage.db.commit()
 
-    # Re-initialize should recover the stuck task
+    # Only the worker's start() recovers it: initialize() alone is what an api process runs
     tq2 = TaskQueue()
     await tq2.initialize(storage.db)
+    task = await tq2.get_task("stuck-task-1", any_tenant=True)
+    assert task is not None
+    assert task.status == TaskStatus.RUNNING
+
+    ran: list[str] = []
+
+    async def recording_handler(task_id, params, update_progress):
+        ran.append(task_id)
+        return {}
+
+    tq2.register_handler("test", recording_handler)
+    await tq2.start()
+    await _wait_for(tq2, "stuck-task-1", TaskStatus.COMPLETED, any_tenant=True)
+    await tq2.stop()
 
     task = await tq2.get_task("stuck-task-1", any_tenant=True)
     assert task is not None
-    assert task.status == TaskStatus.PENDING
-    assert task.progress == 0.0
+    assert task.status == TaskStatus.COMPLETED
+    assert "stuck-task-1" in ran
 
 
 @pytest.mark.asyncio
@@ -454,6 +469,212 @@ async def test_dead_task_recovery_does_not_touch_completed():
     task = await tq2.get_task("done-task", any_tenant=True)
     assert task is not None
     assert task.status == TaskStatus.COMPLETED
+
+
+# ---------------------------------------------------------------------------
+# Tests — Split roles: an api process and a worker process share the tasks table
+# ---------------------------------------------------------------------------
+
+
+async def _api_queue() -> TaskQueue:
+    """The queue of an api-only process (AGENTTEL_ROLE=api): main.py initializes it and never starts it."""
+    return await _make_queue()
+
+
+@pytest.mark.asyncio
+async def test_an_api_process_starting_leaves_the_workers_run_alone():
+    runs: list[str] = []
+    release = asyncio.Event()
+
+    async def handler(task_id, params, update_progress):
+        runs.append(task_id)
+        await release.wait()
+        return {"ok": True}
+
+    worker = await _make_queue()
+    worker.register_handler("split_probe", handler)
+    await worker.start()
+    try:
+        record = await worker.submit("split_probe")
+        await _wait_for(worker, record.id, TaskStatus.RUNNING, any_tenant=True)
+
+        await _api_queue()
+        status_after_api_start = (await worker.get_task(record.id, any_tenant=True)).status
+        await asyncio.sleep(0.5)  # a few of the worker's polls
+        release.set()
+        await _wait_for(worker, record.id, TaskStatus.COMPLETED, any_tenant=True)
+        await asyncio.sleep(0.3)
+    finally:
+        release.set()
+        await worker.stop()
+
+    assert status_after_api_start == TaskStatus.RUNNING
+    assert runs == [record.id]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_from_the_api_process_stops_the_workers_run():
+    started = asyncio.Event()
+    stopped: list[str] = []
+    release = asyncio.Event()
+
+    async def handler(task_id, params, update_progress):
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            stopped.append(task_id)
+            raise
+        return {"ok": True}
+
+    worker = await _make_queue()
+    worker.register_handler("split_cancel_probe", handler)
+    await worker.start()
+    try:
+        record = await worker.submit("split_cancel_probe")
+        await asyncio.wait_for(started.wait(), timeout=10)
+
+        api = await _api_queue()
+        assert await api.cancel_task(record.id) is True
+        for _ in range(100):  # the worker sees it within a poll or two
+            if stopped:
+                break
+            await asyncio.sleep(0.05)
+        release.set()  # a run the worker didn't stop would finish now and write its result
+        await asyncio.sleep(0.3)
+    finally:
+        release.set()
+        await worker.stop()
+
+    row = await worker.get_task(record.id, any_tenant=True)
+    assert row.status == TaskStatus.CANCELLED
+    assert row.result is None
+    assert stopped == [record.id]
+
+
+@pytest.mark.asyncio
+async def test_a_task_waiting_for_a_slot_runs_once():
+    runs: list[str] = []
+    release = asyncio.Event()
+
+    async def handler(task_id, params, update_progress):
+        runs.append(task_id)
+        await release.wait()
+        return {}
+
+    worker = await _make_queue(max_workers=2)
+    worker.register_handler("slot_probe", handler)
+    records = [await worker.submit("slot_probe") for _ in range(3)]
+    await worker.start()
+    try:
+        await asyncio.sleep(0.6)  # the third waits for a slot over several polls
+        release.set()
+        for r in records:
+            await _wait_for(worker, r.id, TaskStatus.COMPLETED, any_tenant=True)
+        await asyncio.sleep(0.3)
+    finally:
+        release.set()
+        await worker.stop()
+
+    assert sorted(runs) == sorted(r.id for r in records)
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_worker_hands_its_runs_back_as_pending():
+    started = asyncio.Event()
+
+    async def handler(task_id, params, update_progress):
+        started.set()
+        await update_progress(0.5)
+        await asyncio.sleep(60)
+        return {}
+
+    worker = await _make_queue()
+    worker.register_handler("stop_probe", handler)
+    await worker.start()
+    record = await worker.submit("stop_probe")
+    await asyncio.wait_for(started.wait(), timeout=10)
+    await _wait_for(worker, record.id, TaskStatus.RUNNING, any_tenant=True)
+    await worker.stop()
+
+    row = await worker.get_task(record.id, any_tenant=True)
+    assert row.status == TaskStatus.PENDING
+    assert row.progress == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_the_handler_starts_hands_the_run_back(monkeypatch):
+    announcing = asyncio.Event()
+    publish = task_queue_module.event_bus.publish
+
+    async def slow_running_event(kind, event):
+        if event.get("status") == TaskStatus.RUNNING.value:
+            announcing.set()
+            await asyncio.sleep(60)  # the stop lands here, after the claim and before the handler
+        await publish(kind, event)
+
+    async def handler(task_id, params, update_progress):
+        return {}
+
+    monkeypatch.setattr(task_queue_module.event_bus, "publish", slow_running_event)
+    worker = await _make_queue()
+    worker.register_handler("claim_window_probe", handler)
+    record = await worker.submit("claim_window_probe")
+    await worker.start()
+    await asyncio.wait_for(announcing.wait(), timeout=10)
+    await worker.stop()
+
+    row = await worker.get_task(record.id, any_tenant=True)
+    assert row.status == TaskStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_a_poll_under_way_when_the_worker_stops_starts_no_run():
+    runs: list[str] = []
+
+    async def quick_to_stop(task_id, params, update_progress):
+        runs.append(task_id)
+        await asyncio.sleep(60)
+        return {}
+
+    async def slow_to_stop(task_id, params, update_progress):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(1.0)  # cleans up for a while, so stop() is still waiting on it
+            raise
+        return {}
+
+    worker = await _make_queue(max_workers=2)
+    worker.register_handler("quick_stop_probe", quick_to_stop)
+    worker.register_handler("slow_stop_probe", slow_to_stop)
+    quick = await worker.submit("quick_stop_probe")
+    slow = await worker.submit("slow_stop_probe")
+    await worker.start()
+    await _wait_for(worker, quick.id, TaskStatus.RUNNING, any_tenant=True)
+    await _wait_for(worker, slow.id, TaskStatus.RUNNING, any_tenant=True)
+
+    # The worker's next poll goes on only once the quick run is handed back as pending
+    poll = worker._stop_cancelled_runs
+    polling = asyncio.Event()
+
+    async def poll_after_the_hand_back():
+        polling.set()
+        while (await worker.get_task(quick.id, any_tenant=True)).status != TaskStatus.PENDING:
+            await asyncio.sleep(0.02)
+        await poll()
+
+    worker._stop_cancelled_runs = poll_after_the_hand_back
+    await asyncio.wait_for(polling.wait(), timeout=10)
+    await worker.stop()
+    await asyncio.sleep(0.3)
+
+    still_running = dict(worker._active_tasks)
+    for t in still_running.values():
+        t.cancel()
+    assert runs == [quick.id]
+    assert still_running == {}
+    assert (await worker.get_task(quick.id, any_tenant=True)).status == TaskStatus.PENDING
 
 
 # ---------------------------------------------------------------------------

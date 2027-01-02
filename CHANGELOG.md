@@ -211,6 +211,12 @@ All notable changes to AgentTel are listed here. The format follows
   migration 0009). Events stored before have none.
 
 ### Fixed
+- **With split roles, a background task runs once, and a cancel holds.** An api process starting up reset every
+  running task to pending, so the worker ran it again; now only the worker requeues, when it starts, the runs a
+  stopped worker left behind, and a worker that stops hands its own runs back as pending. A cancel served by an api
+  process used to be overwritten when the worker finished the run: the worker now stops a run whose task was
+  cancelled, and records a result only while its task is still running. A task waiting for a free slot is started
+  once, not once per poll.
 - **An audit row whose text holds a NUL or half a surrogate pair is saved.** Postgres holds neither, and a service or
   operation name comes from whoever sends telemetry, so an audit row naming such a service failed to save. One cleaner,
   `storable_text` in `platform/stored_text.py`, now prepares the text the audit log and notification history write: a
