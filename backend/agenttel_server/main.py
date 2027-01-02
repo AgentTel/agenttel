@@ -234,7 +234,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         background.append(asyncio.create_task(derive_pass.run_loop()))
         # The first-app key's kept copy goes 24 h after it was made, if no span came first.
         background.append(asyncio.create_task(reveal_sweep_loop()))
-        # Every 30 s, a request for approval still waiting on a person goes to whoever is owed it by then.
+        # Every 30 s, a request for approval still waiting on a person goes to whoever is owed it by then, and an
+        # approved one whose run saved no outcome in time is marked unknown.
         background.append(asyncio.create_task(approval_delivery.sweep_loop()))
 
     # Streaming pipeline — feeds computed_latency_p99_ms from

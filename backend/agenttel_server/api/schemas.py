@@ -661,7 +661,8 @@ class ApprovalResponse(BaseModel):
     resolved_by: str | None = Field(None, description="Who resolved it")
     params: dict[str, Any] = Field(default_factory=dict, description="The action's parameters")
     execution_status: str | None = Field(
-        None, description="After approval: whether the action ran", examples=["executed", "failed"],
+        None, description="After approval: whether the action ran (executed or failed), or unknown: its run saved "
+        "no outcome, so it may have happened or not; null until its outcome is saved", examples=["executed", "failed", "unknown"],
     )
     execution_result: str | None = Field(None, description="What running the action did, or why it failed")
     executed_at: OptionalTimestamp = Field(None, description="ISO-8601 time the action ran")

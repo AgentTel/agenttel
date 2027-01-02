@@ -366,6 +366,29 @@ class ApprovalRepository:
         )
         await db.commit()
 
+    async def mark_outcome_unknown(
+        self, db: Any, tenant_id: str, result: str, *, since: datetime,
+        approval_id: str | None = None, resolved_before: datetime | None = None,
+    ) -> list[ApprovalRequest]:
+        """Mark approved requests whose run saved no outcome: ``approval_id``, or those approved before
+        ``resolved_before``, and in either case at or after ``since``. execution_status unknown, with ``result``, and
+        no executed_at, as it isn't known to have run. Only one with no outcome yet, so a saved one is never
+        overwritten, and a second sweep finds none. Returns them."""
+        if approval_id is None and resolved_before is None:
+            return []
+        async with db.execute(
+            """UPDATE approvals SET execution_status = 'unknown', execution_result = ?
+               WHERE tenant_id = ? AND status = 'approved' AND execution_status IS NULL
+                 AND resolved_at IS NOT NULL AND resolved_at::timestamptz >= ?::timestamptz
+                 AND (?::text IS NULL OR id = ?::text)
+                 AND (?::timestamptz IS NULL OR resolved_at::timestamptz < ?::timestamptz)
+               RETURNING *""",
+            (result, tenant_id, since, approval_id, approval_id, resolved_before, resolved_before),
+        ) as cur:
+            rows = await cur.fetchall()
+        await db.commit()
+        return [self._row_to_approval(r) for r in rows]
+
     async def list_approvals(
         self,
         db: Any,

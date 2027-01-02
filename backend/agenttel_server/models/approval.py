@@ -30,6 +30,20 @@ class ApprovalStatus(str, Enum):
     EXPIRED = "expired"
 
 
+class ExecutionOutcome(str, Enum):
+    """What came of running an approved request's action."""
+
+    EXECUTED = "executed"
+    FAILED = "failed"
+    # Its run ended with no outcome saved: cancelled mid-run, or the process stopped, or the write failed, before it
+    # was (platform/approval.py mark_outcomes_unknown). It may have happened or not, so nothing runs it again.
+    UNKNOWN = "unknown"
+
+
+# What an approved request whose outcome is unknown says it did (its execution_result), as Decisions shows it.
+OUTCOME_UNKNOWN_RESULT = "Approved, but AgentTel couldn't confirm the action ran. Check before asking again."
+
+
 # Approving runs the action, so it takes the role the action needs directly: an approval
 # reaches no further than the person approving could go without one.
 ADMIN_APPROVED_ACTIONS = frozenset({
@@ -64,7 +78,7 @@ class ApprovalRequest(BaseModel):
     """A request for human approval of an agent action.
 
     It carries the whole action, so approving it runs that action once;
-    ``execution_status`` then says whether it ran ("executed" or "failed").
+    ``execution_status`` then says whether it ran ("executed" or "failed"), or that it isn't known ("unknown").
     """
 
     id: str
@@ -81,7 +95,7 @@ class ApprovalRequest(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     resolved_at: datetime | None = None
     resolved_by: str | None = None
-    execution_status: str | None = None  # after approval: "executed" or "failed"
+    execution_status: ExecutionOutcome | None = None  # after approval: None until its run's outcome is saved
     execution_result: str | None = None
     executed_at: datetime | None = None
     # Why it closed without anyone deciding on it: status expired, "SLO removed".

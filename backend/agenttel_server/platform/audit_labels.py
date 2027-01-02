@@ -79,6 +79,7 @@ ACTION_LABELS: dict[str, str] = {
     "test_notification_channel": "Tested a notification channel",
     # The platform
     "cardinality_warning": "Warned about too many operations",
+    "approval_outcome_unknown": "Marked an approved action's outcome unknown",
     # A tool of an external MCP server, called through POST /mcp
     "call_external_tool": "Called an external tool",
     "close_external_call": "Closed a request to call an external tool",
@@ -136,6 +137,7 @@ PLAIN_FORMS: dict[str, str] = {
     "test_notification_channel": "test a notification channel",
     # The platform
     "cardinality_warning": "warn about too many operations",
+    "approval_outcome_unknown": "mark an approved action's outcome unknown",
     "call_external_tool": "call an external tool",
     "close_external_call": "close a request to call an external tool",
 }

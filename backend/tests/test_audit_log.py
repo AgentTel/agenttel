@@ -1305,6 +1305,7 @@ PLAIN_FORM_OF_LABEL = {
     "Measured an incident's budget impact": "measure an incident's budget impact",
     "Called an external tool": "call an external tool",
     "Closed a request to call an external tool": "close a request to call an external tool",
+    "Marked an approved action's outcome unknown": "mark an approved action's outcome unknown",
 }
 
 

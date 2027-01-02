@@ -77,7 +77,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus, AskedAbout
+from agenttel_server.models.approval import (
+    ApprovalRequest,
+    ApprovalStatus,
+    AskedAbout,
+    ExecutionOutcome,
+)
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.deployment import DeployFreeze
@@ -364,10 +369,12 @@ AGENT_ID = "error-budget-agent"
 def ask_stands(request: ApprovalRequest | None) -> bool:
     """Whether the agent's newest ask to lift a freeze stands for that freeze, so it doesn't ask again:
     waiting, rejected, or approved and run. Not one closed (expired), nor one approved that lifted nothing
-    (its run failed, as when the budget, read again, was back under the line): once the budget is back
-    over the lift line it's asked anew, with the new figure."""
+    (its run failed, as when the budget, read again, was back under the line), nor one approved whose outcome
+    is unknown (a lift of a freeze that's over does nothing): once the budget is back over the lift line it's
+    asked anew, with the new figure."""
     return request is not None and request.status != ApprovalStatus.EXPIRED and not (
-        request.status == ApprovalStatus.APPROVED and request.execution_status == "failed"
+        request.status == ApprovalStatus.APPROVED
+        and request.execution_status in (ExecutionOutcome.FAILED, ExecutionOutcome.UNKNOWN)
     )
 
 

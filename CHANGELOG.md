@@ -217,6 +217,14 @@ All notable changes to AgentTel are listed here. The format follows
   process used to be overwritten when the worker finished the run: the worker now stops a run whose task was
   cancelled, and records a result only while its task is still running. A task waiting for a free slot is started
   once, not once per poll.
+- **An approved request whose run saved no outcome says "Outcome unknown", and is never run again.** Approving
+  saves the decision, then runs the action. A process killed in between, a run cancelled part-way, or an outcome that
+  failed to save left the request "Approved" for good, with no outcome, and nothing found it. Now a cancelled run is
+  marked unknown at once, and the approval sweep marks the rest once they're older than
+  `APPROVAL_OUTCOME_UNKNOWN_MINUTES` (10 by default), with an audit row and a live update. The API's
+  `execution_status` can be `unknown`, and Decisions shows "Outcome unknown": "Approved, but AgentTel couldn't confirm
+  the action ran. Check before asking again." The action may have happened, so nothing runs it a second time; the
+  Error Budget agent may ask again to lift a freeze whose lift is unknown.
 - **An audit row whose text holds a NUL or half a surrogate pair is saved.** Postgres holds neither, and a service or
   operation name comes from whoever sends telemetry, so an audit row naming such a service failed to save. One cleaner,
   `storable_text` in `platform/stored_text.py`, now prepares the text the audit log and notification history write: a

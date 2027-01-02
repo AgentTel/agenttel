@@ -332,6 +332,10 @@ class Settings(BaseSettings):
     agent_loop_interval_seconds: int = 30
     # require-approval, auto-approve, record-only or disabled (models/agent.py AgentPolicy)
     agent_default_policy: str = "require-approval"
+    # An approved request whose run saved no outcome this long (minutes) after it was approved is marked "outcome
+    # unknown", never run again (platform/approval.py mark_outcomes_unknown). Keep it well above the longest run: an
+    # external MCP call is cut off after MCP_EXTERNAL_TIMEOUT_SECONDS.
+    approval_outcome_unknown_minutes: float = Field(10.0, gt=0)
     # Caps on what an agent does or asks, per agent and tenant in a sliding hour (platform/policy.py):
     # comma-separated type=count, empty for none. Past one, the action is refused as rate-limited and
     # its row says denied. Counted per process. A plugin adds caps for its own types
