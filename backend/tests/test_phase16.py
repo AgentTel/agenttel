@@ -257,7 +257,7 @@ class TestIncidentDeduplication:
         # across tests would pin the row to the first test's tenant.
         import uuid
         incident1 = Incident(
-            id=f"inc-1-{uuid.uuid4().hex[:8]}",
+            id=f"inc-1-{uuid.uuid4().hex}",
             title="High error rate on order-service",
             severity=Severity.HIGH, status="active",
             service_name="order-service", operation_name="POST /api/orders",
@@ -273,7 +273,7 @@ class TestIncidentDeduplication:
     async def test_incident_dedup_allows_different_service(self):
         """Incidents for different services should both be created."""
         import uuid
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex
         inc1 = Incident(
             id=f"inc-svc1-{suffix}", title="Error on order-service",
             severity=Severity.HIGH, status="active",

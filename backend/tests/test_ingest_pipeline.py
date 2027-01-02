@@ -214,7 +214,7 @@ async def test_one_bad_attribute_value_does_not_fail_ingest_or_derive(isolated_t
 
 async def test_derive_keeps_tenants_apart():
     service = _service()
-    tenants = dict(zip((f"test_{uuid.uuid4().hex[:8]}" for _ in range(2)), (80.0, 999.0)))
+    tenants = dict(zip((f"test_{uuid.uuid4().hex}" for _ in range(2)), (80.0, 999.0)))
     derive = DerivePass()
     for tenant, p99 in tenants.items():
         set_tenant_id(tenant)

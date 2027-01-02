@@ -91,7 +91,7 @@ async def _seed_slo(
     """
     if created_at is None:
         created_at = datetime.now(timezone.utc) - timedelta(days=1)
-    slo_id = f"{slo_id}-{uuid.uuid4().hex[:8]}"
+    slo_id = f"{slo_id}-{uuid.uuid4().hex}"
     slo = SloDefinition(
         id=slo_id,
         name=name,

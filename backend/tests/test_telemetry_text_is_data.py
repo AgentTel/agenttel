@@ -245,7 +245,7 @@ async def test_every_system_prompt_says_the_data_block_is_not_instructions(clien
 
     custom_model = Recorder()
     custom = CustomAgent({
-        "agent_id": f"probe-{uuid.uuid4().hex[:6]}",
+        "agent_id": f"probe-{uuid.uuid4().hex}",
         "rules": [{"name": "collapse", "metric": "throughput", "condition": "lt", "threshold": 1.0}],
     })
     with patch.object(custom_module, "get_provider_for_scope", return_value=custom_model):
@@ -360,7 +360,7 @@ async def test_the_error_budget_and_custom_agents_keep_the_words_and_drop_the_ur
     })
     custom_model = Recorder([("Analyze these rule violations", custom_reply)])
     custom = CustomAgent({
-        "agent_id": f"probe-{uuid.uuid4().hex[:6]}",
+        "agent_id": f"probe-{uuid.uuid4().hex}",
         "rules": [{"name": "collapse", "metric": "throughput", "condition": "lt", "threshold": 1.0}],
     })
     custom.config = AgentConfig(policy="require-approval")

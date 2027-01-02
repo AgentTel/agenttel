@@ -291,10 +291,10 @@ async def api():
 
 @pytest.fixture
 async def user(auth_on):
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     return await auth_storage.create_user(UserCreate(
         username=name, email=f"{name}@example.com", password="a-fixture-password-1", role=Role.OPERATOR,
-        tenant_id=f"jwt-{uuid.uuid4().hex[:8]}",
+        tenant_id=f"jwt-{uuid.uuid4().hex}",
     ))
 
 

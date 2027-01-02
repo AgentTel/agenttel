@@ -888,7 +888,7 @@ async def test_a_removed_latency_slo_doesnt_end_a_later_wait(client: AsyncClient
 
 
 async def test_another_tenants_latency_slo_or_request_ends_no_wait(client: AsyncClient, agents, isolated_test_tenant):
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     try:
         await storage.save_slo(SloDefinition(
@@ -922,7 +922,7 @@ async def test_meta_lists_every_registered_agent_and_whether_it_runs(client: Asy
 
 
 async def test_another_tenants_actions_and_approvals_are_not_counted(client: AsyncClient, agents, isolated_test_tenant):
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     try:
         await _log("slo-agent", "propose_slo", service="checkout")

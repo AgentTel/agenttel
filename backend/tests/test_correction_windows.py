@@ -210,7 +210,7 @@ async def test_another_slos_window_is_a_404_and_stays(client, slo):
 
 async def test_another_tenants_window_is_a_404_and_stays(client, slo, isolated_test_tenant):
     created = (await client.post(f"/api/slos/{slo.id}/correction-windows", json=_window(_ago(hours=3)))).json()["data"]
-    other_tenant = f"test_{uuid.uuid4().hex[:8]}"
+    other_tenant = f"test_{uuid.uuid4().hex}"
     theirs = {"X-Test-Tenant": other_tenant}
     set_tenant_id(other_tenant)
     same_id = SloDefinition(

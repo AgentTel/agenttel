@@ -168,7 +168,7 @@ async def _run_clear(agent: SloAgent, stopped: dict) -> AgentAction:  # noqa: F8
 
 
 async def _slack() -> str:
-    channel_id = f"slack-{uuid.uuid4().hex[:6]}"
+    channel_id = f"slack-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(
         id=channel_id, channel_type="slack", config={"webhook_url": "https://hooks.slack.com/services/T0/B0/h"},
     ))
@@ -340,7 +340,7 @@ async def test_a_history_write_that_fails_changes_nothing_else(
     receivers.got.clear()
     assert len(await _history()) == 2
 
-    failing = f"hist-{uuid.uuid4().hex[:10]}"
+    failing = f"hist-{uuid.uuid4().hex}"
     set_tenant_id(failing)
     try:
         with monkeypatch.context() as patched, caplog.at_level(logging.WARNING, logger=HISTORY_LOGGER):
@@ -364,7 +364,7 @@ async def test_a_history_write_that_fails_changes_nothing_else(
 async def test_two_tenants_outages_are_each_their_own_history(store, agent, published, receivers):  # noqa: F811
     first = get_tenant_id()
     await _raise(agent, _entry("pay", "critical"))
-    second = f"hist-{uuid.uuid4().hex[:10]}"
+    second = f"hist-{uuid.uuid4().hex}"
     set_tenant_id(second)
     try:
         other = _agent()

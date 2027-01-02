@@ -206,7 +206,7 @@ async def test_an_operation_and_the_requests_it_served(client, store, path):
         ended - 8 * SECOND, operation="refund", kind="CLIENT",
     )}
     await store.write_spans(get_tenant_id(), [*pay.values(), *refund.values(), _span(ended, service="accounts")])
-    await store.write_spans(f"test_{uuid.uuid4().hex[:8]}", [_span(ended)])
+    await store.write_spans(f"test_{uuid.uuid4().hex}", [_span(ended)])
     names = {span.span_id: name for name, span in {**pay, **refund}.items()}
 
     async def listed(**params) -> set[str]:

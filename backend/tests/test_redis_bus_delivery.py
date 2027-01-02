@@ -50,7 +50,7 @@ async def admin():
 @pytest.fixture
 def name() -> str:
     """What CLIENT LIST calls this test's connections."""
-    return f"agenttel-test-{uuid.uuid4().hex[:12]}"
+    return f"agenttel-test-{uuid.uuid4().hex}"
 
 
 @pytest.fixture

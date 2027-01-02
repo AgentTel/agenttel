@@ -75,7 +75,7 @@ async def test_another_tenant_neither_reads_nor_overwrites_it(isolated_test_tena
     proposal = _proposal(0.999)
     await storage.save_slo_proposal(proposal)
 
-    set_tenant_id(f"other_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"other_{uuid.uuid4().hex}")
     assert await storage.get_slo_proposal(proposal.id) is None
     with pytest.raises(AnotherTenantsRowError):
         await storage.save_slo_proposal(proposal.model_copy(update={"agent_target": 0.5}))
@@ -175,7 +175,7 @@ async def _scratch_schema(pg) -> AsyncIterator:
         transaction = conn.transaction()
         await transaction.start()
         try:
-            name = f"scratch_{uuid.uuid4().hex[:10]}"
+            name = f"scratch_{uuid.uuid4().hex}"
             await conn.execute(f'CREATE SCHEMA "{name}"')
             await conn.execute(f'SET LOCAL search_path TO "{name}"')
             yield conn, name

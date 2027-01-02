@@ -27,13 +27,13 @@ def core_only(monkeypatch):
 
 
 async def _tenant() -> str:
-    tenant_id = f"ah-{uuid.uuid4().hex[:10]}"
+    tenant_id = f"ah-{uuid.uuid4().hex}"
     await storage.save_tenant(tenant_id, tenant_id, tenant_id, datetime.now(timezone.utc).isoformat())
     return tenant_id
 
 
 async def _change(tenant_id: str, days_old: float) -> str:
-    key = f"slo-{uuid.uuid4().hex[:8]}:critical"
+    key = f"slo-{uuid.uuid4().hex}:critical"
     me = get_tenant_id()
     set_tenant_id(tenant_id)
     try:
@@ -114,7 +114,7 @@ class _Refusing:
 async def test_a_failed_alert_history_step_is_named_and_the_other_tables_still_go(core_only):
     tenant_id = await _tenant()
     change = await _change(tenant_id, 4000)
-    note = f"n-{uuid.uuid4().hex[:12]}"
+    note = f"n-{uuid.uuid4().hex}"
     await storage.db.execute(
         """INSERT INTO notification_history (id, tenant_id, channel_type, recipient, subject, created_at)
            VALUES (?, ?, 'in_app', 'team', 'aged', ?)""",

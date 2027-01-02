@@ -57,7 +57,7 @@ def _as(client: AsyncClient, tenant_id: str) -> Iterator[None]:
 async def _swept(client, store: TelemetryStore, tenant_b: str, trial: Trial, paths: list[str]) -> Sweep:
     """Tenant B's sweep, after the plugin's agents have had their cycles in tenant A, on an outage of a service
     named with A's mark. What they keep of A, wherever they keep it, is then there for B's requests to find."""
-    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
     service = f"{mark}-checkout"  # named by the outage alone, so A's seeded rows don't show it
     await play(store, outage(present(None), tenant_a, service=service))

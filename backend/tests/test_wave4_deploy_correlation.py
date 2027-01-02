@@ -56,7 +56,7 @@ async def _seed_for_eb(
     )
 
     slo = SloDefinition(
-        id=f"slo-w4-1-{uuid.uuid4().hex[:8]}",
+        id=f"slo-w4-1-{uuid.uuid4().hex}",
         name="payment-avail",
         service_name=svc_name,
         operation_name="POST /api/payments",

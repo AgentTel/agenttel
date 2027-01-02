@@ -54,7 +54,7 @@ async def demo(monkeypatch):
 
 async def _user(role: Role, tenant: str = PLATFORM_TENANT, password: str = "a-test-password-1"):
     """A real user and a bearer header for them."""
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password=password, email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -220,7 +220,7 @@ async def test_signing_in_works_and_a_signed_in_user_still_cant_change_anything(
 async def test_there_is_no_sign_up(client, demo, monkeypatch):
     monkeypatch.setattr(settings, "signup_enabled", True)
     resp = await client.post("/api/auth/signup", json={
-        "name": "Visitor", "email": f"{uuid.uuid4().hex[:6]}@x.test",
+        "name": "Visitor", "email": f"{uuid.uuid4().hex}@x.test",
         "password": "a-test-password-1", "company_name": "Visitors Inc",
     })
     assert resp.status_code == 403 and resp.json() == REFUSED
@@ -471,7 +471,7 @@ async def test_reading_every_page_with_real_ids_writes_nothing(
     tables = await _rows(_pg_storage.pool, isolated_test_tenant)
     assert {"services", "operations", "slos", "health_scores", "incidents", "audit_entries", "agent_memory"} <= set(tables)
 
-    swept, other_tenant = 0, f"test_{uuid.uuid4().hex[:8]}"
+    swept, other_tenant = 0, f"test_{uuid.uuid4().hex}"
     for path, ops in app.openapi()["paths"].items():
         if "get" not in ops:
             continue

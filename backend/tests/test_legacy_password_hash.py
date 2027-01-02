@@ -46,10 +46,10 @@ def test_a_legacy_hash_is_compared_in_constant_time(monkeypatch):
 async def legacy_user(monkeypatch):
     monkeypatch.setattr(settings, "auth_enabled", True)
     await auth_storage.initialize(storage.db)
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, email=f"{name}@example.com", password="a-long-enough-password", role=Role.VIEWER,
-        tenant_id=f"lh-{uuid.uuid4().hex[:8]}",
+        tenant_id=f"lh-{uuid.uuid4().hex}",
     ))
     await storage.db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (LEGACY, user.id))
     await storage.db.commit()

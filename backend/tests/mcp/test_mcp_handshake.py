@@ -30,8 +30,8 @@ from agenttel_server.main import include_mcp_routes
 async def viewer(monkeypatch):
     monkeypatch.setattr(settings, "auth_enabled", True)
     await auth_storage.initialize(storage.db)
-    name = f"u{uuid.uuid4().hex[:10]}"
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    name = f"u{uuid.uuid4().hex}"
+    tenant = f"t-{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.VIEWER, tenant_id=tenant,
     ))

@@ -190,7 +190,7 @@ async def sweep(client, paths: Iterable[str], values: Mapping[str, str], mark: s
 
 
 async def test_no_get_route_shows_another_tenants_data(client, isolated_test_tenant, all_agents):
-    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
     # What a cycle leaves in memory, not the database: one agent runs every tenant's cycles.
     set_tenant_id(tenant_a)
@@ -215,7 +215,7 @@ async def test_no_get_route_shows_another_tenants_data(client, isolated_test_ten
     ("POST", "/api/error-budget/services/{service}/unfreeze", {}),
 ])
 async def test_writes_cant_reach_another_tenants_data(client, isolated_test_tenant, method, path, body):
-    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
     set_tenant_id(isolated_test_tenant)
     if body is None and method != "DELETE":
@@ -254,7 +254,7 @@ _STORAGE_WRITES_BY_ID = {
 
 @pytest.mark.parametrize("method", sorted(_STORAGE_WRITES_BY_ID))
 async def test_storage_writes_cant_reach_another_tenants_data(isolated_test_tenant, method):
-    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
     set_tenant_id(isolated_test_tenant)
 
@@ -334,7 +334,7 @@ async def test_storage_saves_cant_reach_another_tenants_rows(isolated_test_tenan
 
 async def test_an_agents_log_lines_stay_with_their_tenant(client, isolated_test_tenant, all_agents):
     agent = agent_registry.get(next(iter(all_agents)))
-    other, mine = f"test_{uuid.uuid4().hex[:8]}", isolated_test_tenant
+    other, mine = f"test_{uuid.uuid4().hex}", isolated_test_tenant
     set_tenant_id(other)
     for i in range(agent._max_log_buffer + 1):
         agent._emit_log("info", f"theirs {i}")
@@ -370,7 +370,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
     )
     from agenttel_server.platform.telemetry_store import telemetry_store
 
-    mine, other = isolated_test_tenant, f"test_{uuid.uuid4().hex[:8]}"
+    mine, other = isolated_test_tenant, f"test_{uuid.uuid4().hex}"
     mark, now = f"mark{uuid.uuid4().hex[:10]}", datetime.now(timezone.utc)
     await telemetry_store.write_k8s_metric_points(mine, [K8sMetricPoint(
         cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", pod=f"{mark}-pod",

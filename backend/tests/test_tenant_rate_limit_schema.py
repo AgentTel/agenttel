@@ -46,7 +46,7 @@ async def _scratch_schema(pg) -> AsyncIterator:
         transaction = conn.transaction()
         await transaction.start()
         try:
-            name = f"scratch_{uuid.uuid4().hex[:10]}"
+            name = f"scratch_{uuid.uuid4().hex}"
             await conn.execute(f'CREATE SCHEMA "{name}"')
             await conn.execute(f'SET LOCAL search_path TO "{name}"')
             yield conn, name

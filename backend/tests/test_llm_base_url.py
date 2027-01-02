@@ -197,7 +197,7 @@ async def auth_on(monkeypatch):
 
 async def _signed_in(role: Role, tenant: str) -> dict[str, str]:
     """A bearer header for a new user with this role in this tenant."""
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -283,7 +283,7 @@ async def test_another_tenants_admin_changes_no_field(
     (Role.ADMIN, False, False),
 ])
 async def test_me_says_whether_the_llm_settings_are_yours_to_change(client, auth_on, role, same_tenant, expected):
-    tenant = PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex[:8]}"
+    tenant = PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex}"
     resp = await client.get("/api/auth/me", headers=await _signed_in(role, tenant))
     assert resp.status_code == 200
     assert resp.json()["is_platform_admin"] is expected
@@ -346,7 +346,7 @@ GATEWAY_URL = "https://gateway.test/t/s3cret-path/v1?api_key=s3cret-query"
 ])
 async def test_only_the_platform_admin_reads_the_base_url(client, auth_on, monkeypatch, role, same_tenant, whole):
     monkeypatch.setattr(settings, "llm_base_url", GATEWAY_URL)
-    tenant = PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex[:8]}"
+    tenant = PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex}"
 
     read = await client.get("/api/settings/llm", headers=await _signed_in(role, tenant))
 
@@ -599,7 +599,7 @@ async def test_whoever_signs_up_gets_no_base_url(client, auth_on, monkeypatch):
     """Sign-up makes every new user the admin of their own new tenant."""
     monkeypatch.setattr(settings, "llm_base_url", WITH_LOGIN)
     monkeypatch.setattr(settings, "signup_enabled", True)
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     signup = await client.post("/api/auth/signup", json={
         "name": name, "email": f"{name}@test.local", "password": "a-test-password-1",
         "company_name": f"org-{name}",

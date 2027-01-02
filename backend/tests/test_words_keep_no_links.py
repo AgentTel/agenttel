@@ -432,7 +432,7 @@ async def test_budget_moves_only_from_a_service_the_budgets_know():
 ])
 async def test_a_custom_agents_reply_with_a_null_keeps_the_rest(reply, kept):
     custom = CustomAgent({
-        "agent_id": f"probe-{uuid.uuid4().hex[:6]}",
+        "agent_id": f"probe-{uuid.uuid4().hex}",
         "rules": [{"name": "collapse", "metric": "throughput", "condition": "lt", "threshold": 1.0}],
     })
     custom.config = AgentConfig(policy="require-approval")

@@ -34,7 +34,7 @@ async def auth_on(monkeypatch):
 
 
 async def _user(tenant: str) -> tuple[UserResponse, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.VIEWER, tenant_id=tenant,
     ))
@@ -97,7 +97,7 @@ async def _refused(socket: _Socket) -> dict:
 
 @pytest.mark.parametrize("path", ["/ws/events"])
 async def test_a_ticket_opens_its_users_socket(auth_on, path):
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     socket = _Socket(path, await _ticket(user))
     assert (await socket.open())["type"] == "websocket.accept"
     assert user.id in event_bus._users.values()
@@ -105,7 +105,7 @@ async def test_a_ticket_opens_its_users_socket(auth_on, path):
 
 
 async def test_a_ticket_from_the_api_opens_the_socket_once(http):
-    user, token = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, token = await _user(f"t-{uuid.uuid4().hex}")
     answer = await http.post("/api/auth/ws-ticket", headers={"Authorization": f"Bearer {token}"})
     ticket = answer.json()["data"]["ticket"]
     assert token not in ticket
@@ -117,7 +117,7 @@ async def test_a_ticket_from_the_api_opens_the_socket_once(http):
 
 
 async def test_a_ticket_gets_its_users_tenants_events_and_no_one_elses(auth_on):
-    tenant, other = f"t-{uuid.uuid4().hex[:8]}", f"t-{uuid.uuid4().hex[:8]}"
+    tenant, other = f"t-{uuid.uuid4().hex}", f"t-{uuid.uuid4().hex}"
     user, _ = await _user(tenant)
     socket = _Socket("/ws/events", await _ticket(user))
     assert (await socket.open())["type"] == "websocket.accept"
@@ -131,7 +131,7 @@ async def test_a_ticket_gets_its_users_tenants_events_and_no_one_elses(auth_on):
 
 
 async def test_a_ticket_opens_one_socket_only(auth_on):
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     ticket = await _ticket(user)
     first = _Socket("/ws/events", ticket)
     assert (await first.open())["type"] == "websocket.accept"
@@ -143,7 +143,7 @@ async def test_a_ticket_opens_one_socket_only(auth_on):
 
 
 async def test_two_sockets_opened_at_once_with_one_ticket_get_one_socket(auth_on):
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     ticket = await _ticket(user)
     both = (_Socket("/ws/events", ticket), _Socket("/ws/events", ticket))
 
@@ -168,7 +168,7 @@ async def test_an_unknown_ticket_is_refused(auth_on):
 async def test_a_login_in_the_url_is_refused_and_never_read(auth_on, monkeypatch, demo):
     """The old way in: a valid JWT in ?token= opens nothing, not even a demo visitor's socket."""
     monkeypatch.setattr(settings, "read_only_demo", demo)
-    user, token = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, token = await _user(f"t-{uuid.uuid4().hex}")
     looked_up: list[str] = []
     real = auth_storage.get_user_by_id
 
@@ -185,7 +185,7 @@ async def test_a_login_in_the_url_is_refused_and_never_read(auth_on, monkeypatch
 
 
 async def test_a_jwt_given_as_the_ticket_is_an_unknown_ticket(auth_on):
-    _, token = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    _, token = await _user(f"t-{uuid.uuid4().hex}")
     refused = await _refused(_Socket("/ws/events", token))
     assert refused["code"] == 4001
 
@@ -193,7 +193,7 @@ async def test_a_jwt_given_as_the_ticket_is_an_unknown_ticket(auth_on):
 async def test_a_ticket_past_its_30_seconds_is_refused(auth_on):
     clock = [1000.0]
     ws_tickets.use_ticket_store(ws_tickets.MemoryTicketStore(clock=lambda: clock[0]))
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     ticket = await _ticket(user)
 
     clock[0] += ws_tickets.TICKET_TTL_SECONDS
@@ -203,7 +203,7 @@ async def test_a_ticket_past_its_30_seconds_is_refused(auth_on):
 
 async def test_a_ticket_whose_login_has_ended_is_refused(auth_on, monkeypatch):
     t0 = 1_900_000_000.0
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     ticket = await ws_tickets.issue_ticket(user.id, user.tenant_id, t0 + 10)
     monkeypatch.setattr(endpoint, "_now", lambda: t0 + 10)
 
@@ -211,7 +211,7 @@ async def test_a_ticket_whose_login_has_ended_is_refused(auth_on, monkeypatch):
 
 
 async def test_a_deactivated_users_ticket_is_refused(auth_on):
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     ticket = await _ticket(user)
     await auth_storage.deactivate_user(user.id, user.tenant_id)
 
@@ -225,20 +225,20 @@ async def test_a_ticket_for_a_user_who_doesnt_exist_is_refused(auth_on):
 
 async def test_a_ticket_for_another_tenant_than_its_users_is_refused(auth_on):
     """A ticket can't open another tenant's events: the tenant must still be its user's."""
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
-    ticket = await _ticket(user, tenant=f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
+    ticket = await _ticket(user, tenant=f"t-{uuid.uuid4().hex}")
     assert (await _refused(_Socket("/ws/events", ticket)))["code"] == 4001
 
 
 async def test_a_ticket_issued_with_auth_off_opens_nothing_once_it_is_on(auth_on):
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     ticket = await ws_tickets.issue_ticket(user.id, user.tenant_id, None)
     assert (await _refused(_Socket("/ws/events", ticket)))["code"] == 4001
 
 
 async def test_a_store_that_cant_answer_refuses_the_socket(auth_on, monkeypatch):
     """Fail closed: a ticket nobody could check opens nothing, and isn't looked for anywhere else."""
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     ticket = await _ticket(user)
 
     class Down:
@@ -283,7 +283,7 @@ async def http(auth_on):
 
 
 async def _admin(tenant: str) -> dict[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.ADMIN, tenant_id=tenant,
     ))
@@ -292,7 +292,7 @@ async def _admin(tenant: str) -> dict[str, str]:
 
 
 async def test_deactivating_someone_closes_their_open_socket_at_once(http):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     user, _ = await _user(tenant)
     admin = await _admin(tenant)
     socket = _Socket("/ws/events", await _ticket(user))
@@ -334,7 +334,7 @@ class _PromptClient:
 
 
 async def test_deactivating_someone_doesnt_wait_on_a_client_that_never_answers(http):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     user, _ = await _user(tenant)
     admin = await _admin(tenant)
     stalled = _StalledClient()
@@ -372,7 +372,7 @@ async def test_closing_a_user_with_no_socket_starts_nothing():
 
 
 async def test_deactivating_someone_leaves_a_teammates_socket_open(http):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     user, _ = await _user(tenant)
     teammate_user, _ = await _user(tenant)
     admin = await _admin(tenant)
@@ -394,7 +394,7 @@ async def test_deactivating_someone_leaves_a_teammates_socket_open(http):
 async def test_the_tick_closes_a_socket_whose_user_was_deactivated_elsewhere(auth_on, monkeypatch, path):
     """Another worker's deactivation can't reach this process's sockets: the check on the tick does."""
     monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 0.05)
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     socket = _Socket(path, await _ticket(user))
     await socket.open()
 
@@ -410,7 +410,7 @@ async def test_the_tick_closes_a_socket_when_its_login_ends(auth_on, monkeypatch
     t0 = 1_900_000_000.0
     clock = [t0]
     monkeypatch.setattr(endpoint, "_now", lambda: clock[0])
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     socket = _Socket("/ws/events", await ws_tickets.issue_ticket(user.id, user.tenant_id, t0 + 60))
     await socket.open()
     assert json.loads((await socket.next())["text"])["type"] == "ping"
@@ -427,7 +427,7 @@ async def test_a_login_that_has_ended_closes_the_socket_though_the_store_cant_an
     t0 = 1_900_000_000.0
     clock = [t0]
     monkeypatch.setattr(endpoint, "_now", lambda: clock[0])
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     socket = _Socket("/ws/events", await ws_tickets.issue_ticket(user.id, user.tenant_id, t0 + 60))
     await socket.open()
 
@@ -443,11 +443,11 @@ async def test_a_login_that_has_ended_closes_the_socket_though_the_store_cant_an
 
 async def test_the_tick_closes_a_socket_whose_user_moved_to_another_tenant(auth_on, monkeypatch):
     monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 0.05)
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     socket = _Socket("/ws/events", await _ticket(user))
     await socket.open()
 
-    moved = user.model_copy(update={"tenant_id": f"t-{uuid.uuid4().hex[:8]}"})
+    moved = user.model_copy(update={"tenant_id": f"t-{uuid.uuid4().hex}"})
 
     async def elsewhere(_user_id: str):
         return moved
@@ -460,7 +460,7 @@ async def test_the_tick_closes_a_socket_whose_user_moved_to_another_tenant(auth_
 async def test_a_client_that_keeps_talking_is_still_checked(auth_on, monkeypatch):
     """The tick isn't only when the client goes quiet, or sending something every few seconds would dodge it."""
     monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 0.05)
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     socket = _Socket("/ws/events", await _ticket(user))
     await socket.open()
     await auth_storage.deactivate_user(user.id, user.tenant_id)
@@ -481,7 +481,7 @@ async def test_a_client_that_keeps_talking_is_still_checked(auth_on, monkeypatch
 async def test_a_store_that_cant_answer_leaves_the_socket_open_until_the_next_tick(auth_on, monkeypatch):
     """4001 tells the client to stop reconnecting: a database blip mustn't sign everyone out."""
     monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 0.05)
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     socket = _Socket("/ws/events", await _ticket(user))
     await socket.open()
 
@@ -511,7 +511,7 @@ async def test_without_auth_a_socket_stays_open_and_pings(monkeypatch):
 
 async def test_events_is_the_only_socket(auth_on):
     """/ws/notifications had no client, and its broadcast went to every tenant's sockets: it's gone."""
-    user, _ = await _user(f"t-{uuid.uuid4().hex[:8]}")
+    user, _ = await _user(f"t-{uuid.uuid4().hex}")
     gone = _Socket("/ws/notifications", await _ticket(user))
     assert (await gone.open())["type"] == "websocket.close"
     await gone.shut()

@@ -24,7 +24,7 @@ UNREGISTERED = "rotate_keys"  # no core list and no plugin decides it
 
 def _agent(action_type: str) -> CustomAgent:
     return CustomAgent({
-        "agent_id": f"custom-{uuid.uuid4().hex[:6]}",
+        "agent_id": f"custom-{uuid.uuid4().hex}",
         "rules": [{
             "name": "Key age", "metric": "error_rate", "condition": "gt", "threshold": 0.05,
             "severity": "critical", "action_type": action_type,

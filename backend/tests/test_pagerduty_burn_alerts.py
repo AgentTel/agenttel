@@ -121,7 +121,7 @@ def slack(monkeypatch) -> list[str]:
 
 
 async def _pagerduty_channel(*, enabled: bool = True, key: str = KEY) -> str:
-    channel_id = f"pd-{uuid.uuid4().hex[:6]}"
+    channel_id = f"pd-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(
         id=channel_id, channel_type="pagerduty", enabled=enabled, config={"routing_key": key, "region": "us"},
     ))
@@ -129,7 +129,7 @@ async def _pagerduty_channel(*, enabled: bool = True, key: str = KEY) -> str:
 
 
 async def _slack_channel() -> str:
-    channel_id = f"slack-{uuid.uuid4().hex[:6]}"
+    channel_id = f"slack-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(id=channel_id, channel_type="slack", config=SLACK))
     return channel_id
 

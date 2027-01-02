@@ -899,7 +899,7 @@ async def test_a_misspelt_service_name_names_none_of_the_services(ask, all_agent
 async def test_with_no_service_named_another_tenants_services_never_reach_the_answer(client: AsyncClient, as_role, no_key, all_agents):
     viewer = await as_role(Role.VIEWER)  # signed in: the tenant is the one in the token
     ours = get_tenant_id()
-    theirs = f"test_{uuid.uuid4().hex[:12]}"
+    theirs = f"test_{uuid.uuid4().hex}"
     set_tenant_id(theirs)
     try:
         # Their payments is spent and frozen, and their ledger warms up
@@ -1296,7 +1296,7 @@ async def test_another_tenants_slos_budgets_and_decisions_never_reach_the_answer
     viewer = await as_role(Role.VIEWER)  # signed in: the tenant is the one in the token
     ours = get_tenant_id()
     await storage.save_service(Service(name="checkout", tier="standard"))
-    theirs = f"test_{uuid.uuid4().hex[:12]}"
+    theirs = f"test_{uuid.uuid4().hex}"
     set_tenant_id(theirs)
     try:
         # Their checkout burns at 50× over the last hour, its budget is spent, and it's frozen

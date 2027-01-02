@@ -42,10 +42,10 @@ async def api():
 
 
 async def _user():
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     return await auth_storage.create_user(UserCreate(
         username=name, email=f"{name}@example.com", password=OLD, role=Role.OPERATOR,
-        tenant_id=f"pw-{uuid.uuid4().hex[:8]}",
+        tenant_id=f"pw-{uuid.uuid4().hex}",
     ))
 
 

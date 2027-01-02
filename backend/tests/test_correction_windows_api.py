@@ -146,7 +146,7 @@ async def test_only_this_slos_windows_in_this_tenant_are_listed(client, slo, iso
     t = _start()
     mine = await _saved(slo.id, t, t + HOUR)
     await _saved(str(uuid.uuid4()), t, t + HOUR)  # another SLO's
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     try:
         await _saved(slo.id, t + 10 * MINUTE, t + 20 * MINUTE)  # another tenant's, naming the same SLO id
     finally:
@@ -243,8 +243,8 @@ async def test_whoever_reads_the_chart_reads_its_corrections(
         headers = {}
     else:
         await as_role(Role.VIEWER)
-        other = f"other_{uuid.uuid4().hex[:8]}"
-        name = f"u{uuid.uuid4().hex[:10]}"
+        other = f"other_{uuid.uuid4().hex}"
+        name = f"u{uuid.uuid4().hex}"
         user = await auth_storage.create_user(UserCreate(
             username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.VIEWER, tenant_id=other,
         ))

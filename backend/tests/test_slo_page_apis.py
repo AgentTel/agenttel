@@ -650,7 +650,7 @@ ROUTES = ("budget", "series", "budget-history", "status-history")
 @pytest.mark.parametrize("route", ROUTES)
 async def test_another_tenants_slo_is_a_404(client, memory_telemetry_store, route):
     mine = get_tenant_id()
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     slo = await _slo()
     set_tenant_id(mine)
@@ -668,7 +668,7 @@ async def test_a_down_store_is_a_503_never_no_data(client, memory_telemetry_stor
 
 async def test_a_series_never_reads_another_tenants_traffic(client, memory_telemetry_store):
     slo = await _slo()
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=500, at=_ago(minutes=5), tenant_id=other)
 
     data = (await client.get(f"/api/slos/{slo.id}/series")).json()["data"]

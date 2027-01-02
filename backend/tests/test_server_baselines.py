@@ -87,7 +87,7 @@ async def test_only_the_last_7_days_count():
 
 async def test_tenants_never_mix():
     tenant = get_tenant_id()
-    await _seed("tenant-noisy-" + uuid.uuid4().hex[:6], "svc-shared", "op-shared", [(10, 9, 50.0)] * 30, 31)
+    await _seed("tenant-noisy-" + uuid.uuid4().hex, "svc-shared", "op-shared", [(10, 9, 50.0)] * 30, 31)
     await _seed(tenant, "svc-shared", "op-shared", [(10, 1, 50.0)] * 30, 31)
     await _baselines("svc-shared", "op-shared")
     set_tenant_id(tenant)

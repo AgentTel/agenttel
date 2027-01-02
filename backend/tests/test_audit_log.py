@@ -308,7 +308,7 @@ async def test_the_logger_and_the_store_page_oldest_first():
 
 async def test_oldest_first_is_this_tenants_alone(client: AsyncClient):
     mine = [await _entry(at=datetime.now(timezone.utc) - timedelta(minutes=10 - i)) for i in range(3)]
-    other_tenant = f"test_{uuid.uuid4().hex[:8]}"
+    other_tenant = f"test_{uuid.uuid4().hex}"
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test", headers={"X-Test-Tenant": other_tenant},
     ) as other:
@@ -635,7 +635,7 @@ async def test_slo_with_a_service_and_a_range(client: AsyncClient):
     assert await _ids(client, f"{span}&slo={_SLO}&action=generate_slo_report") == [routine.id]
     assert await _ids(client, f"{span}&slo=slo-cart&action=generate_slo_report") == []
 
-    other_tenant = f"test_{uuid.uuid4().hex[:8]}"
+    other_tenant = f"test_{uuid.uuid4().hex}"
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test", headers={"X-Test-Tenant": other_tenant},
     ) as other:
@@ -887,7 +887,7 @@ async def test_a_service_wide_slos_operation_alerts_are_its_tenants_own(client: 
     its own operations' alerts by it."""
     whole = await _slo(None)
     pay = await _slo("POST /pay")
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     try:
         their_pay = await _slo("POST /pay")
@@ -1344,7 +1344,7 @@ def test_plugins_label_their_own_actions_but_not_the_cores(monkeypatch):
 
 async def test_tenants_see_only_their_own_entries(client: AsyncClient):
     mine = [await _entry(input_data={"service": "checkout"}) for _ in range(3)]
-    other_tenant = f"test_{uuid.uuid4().hex[:8]}"
+    other_tenant = f"test_{uuid.uuid4().hex}"
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test", headers={"X-Test-Tenant": other_tenant},
     ) as other:

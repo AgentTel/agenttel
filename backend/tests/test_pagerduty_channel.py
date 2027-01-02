@@ -220,7 +220,7 @@ async def auth_on(monkeypatch):
 
 
 async def _headers(role: Role, tenant: str) -> dict:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -230,7 +230,7 @@ async def _headers(role: Role, tenant: str) -> dict:
 
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
 async def test_only_an_admin_changes_or_tests_a_channel_and_reads_are_masked(client, auth_on, pagerduty, role):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     admin, other = await _headers(Role.ADMIN, tenant), await _headers(role, tenant)
     created = await _create(client, {"routing_key": KEY}, admin)
     assert created.status_code in (200, 201), created.text
@@ -319,7 +319,7 @@ async def test_a_pagerduty_channel_saved_before_sends_nothing_and_stops_nothing(
         return dispatchers_base.DeliveryOutcome(delivered=True)
 
     monkeypatch.setattr(notification_service._dispatchers["slack"], "deliver_with_retry", deliver)
-    channel_id = f"pd-{uuid.uuid4().hex[:6]}"
+    channel_id = f"pd-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(
         id=channel_id, channel_type="pagerduty",
         config={"integration_key": KEY, "service_name": "Checkout on-call", "severity_mapping": {}},

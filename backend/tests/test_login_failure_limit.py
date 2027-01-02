@@ -90,11 +90,11 @@ def _limiter() -> RateLimitMiddleware:
 
 
 async def _user() -> tuple[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     email = f"{name}@example.com"
     await auth_storage.create_user(UserCreate(
         username=name, email=email, password=PASSWORD, role=Role.VIEWER,
-        tenant_id=f"lf-{uuid.uuid4().hex[:8]}",
+        tenant_id=f"lf-{uuid.uuid4().hex}",
     ))
     return name, email
 
@@ -258,7 +258,7 @@ async def test_a_client_is_refused_past_its_attempts_on_any_accounts(auth_on, ch
     name, _ = await _user()
     async with _peer(PROXY) as http:
         for n in range(login_failures.CLIENT_FAILURES):
-            assert (await _login(http, f"nobody-{n}-{uuid.uuid4().hex[:6]}", "wrong-guess", ATTACKER)).status_code == 401
+            assert (await _login(http, f"nobody-{n}-{uuid.uuid4().hex}", "wrong-guess", ATTACKER)).status_code == 401
         refused = await _login(http, name, PASSWORD, ATTACKER)
         assert refused.status_code == 429
         assert "your address" in refused.json()["detail"]
@@ -300,7 +300,7 @@ async def test_a_name_nobody_has_counts_as_it_would_match_if_someone_had_it(auth
     """A username matches as typed, an email whatever its capitals: a name nobody has is counted the same
     way, so whether a 429 comes doesn't tell who has an account."""
     name, email = await _user()
-    nobody = f"nobody{uuid.uuid4().hex[:8]}"
+    nobody = f"nobody{uuid.uuid4().hex}"
     nobody_email = f"{nobody}@example.com"
     async with _peer(PROXY) as http:
         # Another capital is another username, for a user and for nobody alike
