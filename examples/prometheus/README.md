@@ -50,5 +50,8 @@ Per agent, with no tenant labels:
 - `agenttel_agent_tenants_silent`: tenants it has had no cycle work for, for `AGENT_DEADMAN_INTERVALS` of its intervals
 - `agenttel_agent_cycles_total{outcome}`: cycles by how they ended: `ok`, `llm_fallback`, `budget_exhausted`, `refused` or `error`
 - `agenttel_agent_cycle_seconds`: how long its cycles take
+- `agenttel_agent_phase_seconds{phase}`: how long each phase of its cycles takes: `observe`, `reason`, `decide`, `act` or `learn`
+- `agenttel_agent_cycle_lag_seconds`: how long after its interval was up a scheduled cycle started
+- `agenttel_agent_cycles_over_interval_total`: its scheduled cycles that took longer than their interval
 - `agenttel_agent_llm_fallbacks_total{reason}`: LLM calls its rules answered in place of: `error`, `invalid_reply` or `budget`
 - `agenttel_agent_approvals_pending`: its requests waiting for a person
