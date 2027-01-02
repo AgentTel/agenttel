@@ -377,7 +377,7 @@ async def test_a_closed_request_keeps_no_held_params():
     from agenttel_server.platform.approval import close_freeze_requests
 
     request = await approval_workflow.create_request(
-        agent_id="error-budget-agent", action_id=f"a-{uuid.uuid4().hex[:8]}", action_type="enforce_deployment_freeze",
+        agent_id="error-budget-agent", action_id=f"a-{uuid.uuid4().hex}", action_type="enforce_deployment_freeze",
         description="Freeze checkout", reasoning="budget low",
         params={"service": "checkout-held", "budget_remaining": 1.0, SEALED_PARAM: "x"},
     )
@@ -484,7 +484,7 @@ async def test_removing_a_server_closes_the_calls_to_it_waiting_on_a_person(conn
 
     await _call(connected, "deploy", {"env": "prod"})
     other = await approval_workflow.create_request(
-        agent_id="external:other", action_id=f"a-{uuid.uuid4().hex[:8]}", action_type=CALL_EXTERNAL_TOOL,
+        agent_id="external:other", action_id=f"a-{uuid.uuid4().hex}", action_type=CALL_EXTERNAL_TOOL,
         description="Call deploy on the MCP server other", reasoning="r",
         params={"server": "other", "tool": "deploy", SEALED_PARAM: "x"},
     )
@@ -500,7 +500,7 @@ async def test_the_remove_route_closes_them(mcp_client, held_server):
 
     set_tenant_id(held_server.tenant_id)
     request = await approval_workflow.create_request(
-        agent_id=AGENT_ID, action_id=f"a-{uuid.uuid4().hex[:8]}", action_type=CALL_EXTERNAL_TOOL,
+        agent_id=AGENT_ID, action_id=f"a-{uuid.uuid4().hex}", action_type=CALL_EXTERNAL_TOOL,
         description=f"Call deploy on the MCP server {NAME}", reasoning="r",
         params={"server": NAME, "tool": "deploy", SEALED_PARAM: "x"},
     )
@@ -539,7 +539,7 @@ async def mcp_client(monkeypatch):
 @pytest.fixture
 def held_server():
     """A server held for a tenant of its own, as connecting leaves it, without connecting anywhere."""
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     server = ExternalMcpServer(name=NAME, url=URL, tenant_id=tenant)
     external_agent_connector._servers[(tenant, NAME)] = server
     yield server
@@ -586,7 +586,7 @@ async def test_a_policy_it_cant_have_is_a_422(mcp_client, held_server, policy):
 
 
 async def test_another_tenants_server_isnt_there(mcp_client, held_server):
-    admin = await _bearer(Role.ADMIN, f"t-{uuid.uuid4().hex[:8]}")
+    admin = await _bearer(Role.ADMIN, f"t-{uuid.uuid4().hex}")
     resp = await mcp_client.put(f"/api/mcp/servers/{NAME}/policy", json={"policy": "auto-approve"}, headers=admin)
     assert resp.status_code == 404
 
@@ -635,7 +635,7 @@ async def _answers_read(client, headers) -> list[object]:
     (Role.ADMIN, False, True),
 ])
 async def test_an_approved_calls_answer_is_read_by_who_asked_and_operators(audit_client, role, asker, reads):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     headers = await _bearer(role, tenant)
     me = (await auth_storage.list_users(tenant_id=tenant))[0].username if asker else "someone-else"
     await _answered_row(tenant, me)
@@ -658,7 +658,7 @@ async def _asked(tenant: str, asked_by: str) -> None:
         input_data=params, status="pending_approval", person=asked_by,
     )
     await approval_workflow.create_request(
-        agent_id=AGENT_ID, action_id=f"a-{uuid.uuid4().hex[:8]}", action_type=CALL_EXTERNAL_TOOL,
+        agent_id=AGENT_ID, action_id=f"a-{uuid.uuid4().hex}", action_type=CALL_EXTERNAL_TOOL,
         description=f"Call deploy on the MCP server {NAME}", reasoning="r", params=params, person=asked_by,
     )
 
@@ -672,7 +672,7 @@ async def _asked(tenant: str, asked_by: str) -> None:
 async def test_a_calls_argument_values_are_read_by_who_asked_and_operators_and_only_names_by_anyone_else(
     audit_client, role, asker, values,
 ):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     headers = await _bearer(role, tenant)
     me = (await auth_storage.list_users(tenant_id=tenant))[0].username if asker else "someone-else"
     await _asked(tenant, me)

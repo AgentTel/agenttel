@@ -46,13 +46,13 @@ async def api():
 
 
 async def _tenant() -> str:
-    tenant_id = f"ts-{uuid.uuid4().hex[:10]}"
+    tenant_id = f"ts-{uuid.uuid4().hex}"
     await storage.save_tenant(tenant_id, tenant_id, tenant_id, datetime.now(timezone.utc).isoformat())
     return tenant_id
 
 
 async def _user(tenant: str, role: Role = Role.VIEWER):
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, email=f"{name}@example.com", password=PASSWORD, role=role, tenant_id=tenant,
     ))

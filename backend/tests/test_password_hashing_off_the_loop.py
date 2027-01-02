@@ -61,7 +61,7 @@ def loop_ran(monkeypatch):
 
 async def _admin() -> tuple[str, dict[str, str]]:
     """The username of a new admin whose password is PASSWORD, and headers signed in as them."""
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password=PASSWORD, email=f"{name}@test.local", role=Role.ADMIN, tenant_id=f"team-{name}",
     ))
@@ -71,7 +71,7 @@ async def _admin() -> tuple[str, dict[str, str]]:
 
 async def test_signing_up(client, auth_on, loop_ran):
     seen = loop_ran()
-    unique = uuid.uuid4().hex[:10]
+    unique = uuid.uuid4().hex
     answer = await client.post("/api/auth/signup", json={
         "name": "Jane Smith", "email": f"jane.{unique}@example.com", "password": PASSWORD, "company_name": f"Payments {unique}",
     })
@@ -89,7 +89,7 @@ async def test_signing_in(client, auth_on, loop_ran, who, password, status):
     username, _ = await _admin()
     seen = loop_ran()
     answer = await client.post("/api/auth/login", json={
-        "username": username if who == "known" else f"nobody-{uuid.uuid4().hex[:10]}", "password": password,
+        "username": username if who == "known" else f"nobody-{uuid.uuid4().hex}", "password": password,
     })
 
     assert answer.status_code == status
@@ -113,7 +113,7 @@ async def test_changing_a_password(client, auth_on, loop_ran):
 async def test_adding_a_user(client, auth_on, loop_ran, route):
     _, headers = await _admin()
     seen = loop_ran()
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     body = {"username": name, "email": f"{name}@test.local"}
     if route == "/api/auth/register":
         body["password"] = PASSWORD

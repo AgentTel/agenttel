@@ -259,8 +259,8 @@ async def http(monkeypatch):
 
 
 async def _signed_in(tenant: str | None = None, token_tenant: str | None = None):
-    tenant = tenant or f"t-{uuid.uuid4().hex[:8]}"
-    name = f"u{uuid.uuid4().hex[:10]}"
+    tenant = tenant or f"t-{uuid.uuid4().hex}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.VIEWER, tenant_id=tenant,
     ))

@@ -147,7 +147,7 @@ def store(request):
 
 
 def _tenant() -> str:
-    return f"test_{uuid.uuid4().hex[:8]}"
+    return f"test_{uuid.uuid4().hex}"
 
 
 def _base() -> datetime:

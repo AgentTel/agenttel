@@ -25,7 +25,7 @@ from agenttel_server.platform.context import set_tenant_id
 
 @pytest.fixture
 def agent_id() -> str:
-    return f"test-agent-{uuid.uuid4().hex[:8]}"
+    return f"test-agent-{uuid.uuid4().hex}"
 
 
 async def test_memory_survives_a_restart(agent_id, isolated_test_tenant):
@@ -102,7 +102,7 @@ def test_routes_and_tools_never_construct_their_own_agent_memory():
 
 
 async def test_old_memory_files_are_imported_once_without_overwriting(tmp_path, agent_id):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     set_tenant_id(tenant)
     await AgentMemory(agent_id).set("kept", "from the database")
 

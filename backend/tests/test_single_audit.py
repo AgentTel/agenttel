@@ -92,7 +92,7 @@ class _QuietAgent(BaseAgent):
     """An agent whose act() writes no audit entry: the scheduler writes it for it."""
 
     def __init__(self, audits_own: bool = False) -> None:
-        super().__init__(agent_id=f"quiet-{uuid.uuid4().hex[:6]}", name="Quiet", description="test agent")
+        super().__init__(agent_id=f"quiet-{uuid.uuid4().hex}", name="Quiet", description="test agent")
         self.audits_own_actions = audits_own
 
     async def observe(self):
@@ -134,7 +134,7 @@ async def test_a_custom_agent_alert_is_audited_once():
     from agenttel_server.agents.custom.agent import CustomAgent
 
     agent = CustomAgent({
-        "agent_id": f"custom-{uuid.uuid4().hex[:6]}",
+        "agent_id": f"custom-{uuid.uuid4().hex}",
         "rules": [{"name": "errors", "metric": "error_rate", "condition": "gt", "threshold": 0.05}],
     })
     agent.config = AgentConfig(policy="auto-approve")
@@ -161,7 +161,7 @@ async def test_a_custom_agent_alert_is_returned_and_audited_when_its_event_cant_
 
     monkeypatch.setattr(event_bus, "publish", down)
     agent = CustomAgent({
-        "agent_id": f"custom-{uuid.uuid4().hex[:6]}",
+        "agent_id": f"custom-{uuid.uuid4().hex}",
         "rules": [{"name": "errors", "metric": "error_rate", "condition": "gt", "threshold": 0.05}],
     })
     agent.status = AgentStatus.RUNNING

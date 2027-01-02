@@ -25,7 +25,7 @@ async def auth_on(monkeypatch):
 
 async def _user(role: Role, tenant: str = "default", password: str = "a-test-password-1"):
     """A real user and a bearer header for them."""
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password=password, email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -34,9 +34,9 @@ async def _user(role: Role, tenant: str = "default", password: str = "a-test-pas
 
 
 async def test_register_stays_in_the_admins_tenant(client, auth_on):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     _, admin = await _user(Role.ADMIN, tenant)
-    name = f"r{uuid.uuid4().hex[:8]}"
+    name = f"r{uuid.uuid4().hex}"
     resp = await client.post("/api/auth/register", headers=admin, json={
         "username": name, "password": "a-test-password-1", "email": f"{name}@t.test",
         "role": "admin", "tenant_id": "default",
@@ -46,7 +46,7 @@ async def test_register_stays_in_the_admins_tenant(client, auth_on):
 
 
 async def test_users_list_is_the_admins_tenant_only(client, auth_on):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     _, admin = await _user(Role.ADMIN, tenant)
     await _user(Role.VIEWER, "default")
     users = (await client.get("/api/auth/users", headers=admin)).json()
@@ -74,7 +74,7 @@ async def test_a_key_loses_power_when_its_owner_is_demoted(client, auth_on):
 
 
 async def test_tenant_administration_is_for_the_platform_admin(client, auth_on):
-    _, tenant_admin = await _user(Role.ADMIN, f"t-{uuid.uuid4().hex[:6]}")
+    _, tenant_admin = await _user(Role.ADMIN, f"t-{uuid.uuid4().hex}")
     _, platform_admin = await _user(Role.ADMIN, "default")
     for path in ("/api/admin/tenants", "/api/admin/stats", "/api/tenants"):
         assert (await client.get(path, headers=tenant_admin)).status_code == 403, path
@@ -101,7 +101,7 @@ async def test_a_role_that_cant_gets_forbidden_role_naming_the_roles(client, aut
 
 
 async def test_a_tenants_admin_gets_forbidden_role_for_tenant_administration(client, auth_on):
-    _, tenant_admin = await _user(Role.ADMIN, f"t-{uuid.uuid4().hex[:6]}")
+    _, tenant_admin = await _user(Role.ADMIN, f"t-{uuid.uuid4().hex}")
     resp = await client.get("/api/tenants", headers=tenant_admin)
     assert resp.status_code == 403
     assert resp.json() == _forbidden("Requires role: platform admin")
@@ -126,7 +126,7 @@ USAGE_PATHS = (
 
 @pytest.mark.parametrize("path", USAGE_PATHS)
 async def test_a_tenants_ingest_usage_is_for_its_own_users_and_the_platform_admin(client, auth_on, path):
-    tenant, other = f"t-{uuid.uuid4().hex[:6]}", f"t-{uuid.uuid4().hex[:6]}"
+    tenant, other = f"t-{uuid.uuid4().hex}", f"t-{uuid.uuid4().hex}"
     _, viewer = await _user(Role.VIEWER, tenant)
     _, tenant_admin = await _user(Role.ADMIN, tenant)
     _, platform_admin = await _user(Role.ADMIN, "default")
@@ -144,10 +144,10 @@ async def test_a_tenants_ingest_usage_is_for_its_own_users_and_the_platform_admi
 
 
 async def test_the_platform_admin_reads_another_tenants_ingest_history(client, auth_on):
-    other = f"t-{uuid.uuid4().hex[:6]}"
+    other = f"t-{uuid.uuid4().hex}"
     await storage.record_ingest_usage(other, "spans", 7)
     _, platform_admin = await _user(Role.ADMIN, "default")
-    _, outsider = await _user(Role.ADMIN, f"t-{uuid.uuid4().hex[:6]}")
+    _, outsider = await _user(Role.ADMIN, f"t-{uuid.uuid4().hex}")
 
     history = await client.get(f"/api/ingest/stats/tenant/{other}/history", headers=platform_admin)
     assert history.json()["data"]["totals"]["spans"] == 7

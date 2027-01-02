@@ -42,7 +42,7 @@ pytestmark = pytest.mark.asyncio
 
 def _uid() -> str:
     """Return a short unique id for test data."""
-    return uuid.uuid4().hex[:12]
+    return uuid.uuid4().hex
 
 
 def _now_iso() -> str:
@@ -58,7 +58,7 @@ _TEST_TENANT_PREFIX = ""
 @pytest.fixture(autouse=True)
 def _set_test_tenant_prefix():
     global _TEST_TENANT_PREFIX
-    _TEST_TENANT_PREFIX = uuid.uuid4().hex[:8]
+    _TEST_TENANT_PREFIX = uuid.uuid4().hex
     yield
 
 

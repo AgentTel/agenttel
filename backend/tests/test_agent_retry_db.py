@@ -29,8 +29,8 @@ def _refused(tenant_id: str) -> AgentAction:
 
 
 async def test_each_tenants_records_are_its_own_and_survive_a_restart(isolated_test_tenant):
-    agent_id = f"test-agent-{uuid.uuid4().hex[:8]}"
-    first, second = (f"test_{uuid.uuid4().hex[:8]}" for _ in range(2))
+    agent_id = f"test-agent-{uuid.uuid4().hex}"
+    first, second = (f"test_{uuid.uuid4().hex}" for _ in range(2))
     memory = AgentMemory(agent_id)
 
     set_tenant_id(first)

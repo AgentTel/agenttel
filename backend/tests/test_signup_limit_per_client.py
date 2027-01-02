@@ -51,8 +51,8 @@ async def _signup(http: AsyncClient, forwarded: str | list[str] | None = None) -
     email and team, so only the limit refuses one."""
     headers = [("x-forwarded-for", line) for line in ([forwarded] if isinstance(forwarded, str) else forwarded or [])]
     answer = await http.post("/api/auth/signup", headers=headers, json={
-        "name": "Jane Smith", "email": f"jane.{uuid.uuid4().hex[:10]}@example.com",
-        "password": "a-long-enough-password", "company_name": f"Payments {uuid.uuid4().hex[:10]}",
+        "name": "Jane Smith", "email": f"jane.{uuid.uuid4().hex}@example.com",
+        "password": "a-long-enough-password", "company_name": f"Payments {uuid.uuid4().hex}",
     })
     assert answer.status_code in (201, 429), answer.text
     return answer.status_code

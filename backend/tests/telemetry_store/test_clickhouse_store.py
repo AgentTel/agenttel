@@ -69,7 +69,7 @@ from tests.telemetry_store.status_cases import STATUS_CASES  # noqa: E402
 
 
 def _tenant() -> str:
-    return f"test_{uuid.uuid4().hex[:8]}"
+    return f"test_{uuid.uuid4().hex}"
 
 
 async def _admin(clickhouse, database: str | None = TEST_DATABASE):
@@ -284,7 +284,7 @@ async def test_a_query_over_its_limit_is_a_limit_error(clickhouse_store):
 @pytest.mark.parametrize("order", list(SpanOrder))
 async def test_find_spans_under_the_readers_row_cap_however_many_spans_match(clickhouse_store, order):
     """100 traces of over 1000 spans each is more than the reader may read back as a whole."""
-    tenant, end = f"t-{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc)
+    tenant, end = f"t-{uuid.uuid4().hex}", datetime.now(timezone.utc)
     spans = [
         SpanRecord(
             trace_id=f"trace-{n % 100}", span_id=f"{n:016x}", service_name="svc", operation_name="op",
@@ -424,7 +424,7 @@ async def test_raw_span_reads_run_behind_the_sli_reads(clickhouse_store, monkeyp
 
 
 async def test_migrations_rerun_cleanly_and_concurrently(_clickhouse, _pg_storage, clickhouse_store):
-    database = f"agenttel_mig_{uuid.uuid4().hex[:6]}"
+    database = f"agenttel_mig_{uuid.uuid4().hex}"
     admin = await _admin(_clickhouse, None)
     other = await _admin(_clickhouse, None)
     try:
@@ -460,7 +460,7 @@ async def test_a_broken_migration_names_its_file(_clickhouse, _pg_storage, tmp_p
     (tmp_path / "0001_init.sql").write_text("CREATE TABLE ${DATABASE}.ok (x UInt8) ENGINE = Memory;\n")
     (tmp_path / "0002_broken.sql").write_text("CREATE TABLE ${DATABASE}.broken (x NoSuchType) ENGINE = Memory;\n")
     monkeypatch.setattr(migrate, "MIGRATIONS_DIR", tmp_path)
-    database = f"agenttel_bad_{uuid.uuid4().hex[:6]}"
+    database = f"agenttel_bad_{uuid.uuid4().hex}"
     admin = await _admin(_clickhouse, None)
     try:
         with pytest.raises(MigrationError, match="0002_broken.sql") as caught:
@@ -477,7 +477,7 @@ async def test_a_broken_migration_stops_startup(_clickhouse, _pg_storage, tmp_pa
     monkeypatch.setattr(migrate, "MIGRATIONS_DIR", tmp_path)
     url, password = _clickhouse
     store = make_clickhouse_store(_pg_storage, url, password)
-    store._database = f"agenttel_bad_{uuid.uuid4().hex[:6]}"
+    store._database = f"agenttel_bad_{uuid.uuid4().hex}"
     try:
         with pytest.raises(MigrationError):
             await store.initialize()
@@ -590,7 +590,7 @@ async def test_every_table_holding_telemetry_is_expired_by_the_run_or_by_its_own
 async def _own_store(clickhouse, pg, name: str):
     """A store on a database of its own, so system.parts shows only what the test wrote."""
     url, password = clickhouse
-    database = f"agenttel_{name}_{uuid.uuid4().hex[:6]}"
+    database = f"agenttel_{name}_{uuid.uuid4().hex}"
     store = make_clickhouse_store(pg, url, password, database=database)
     await store.initialize()
     return store, database
@@ -801,7 +801,7 @@ async def test_a_day_over_the_servers_drop_limit_is_still_dropped(_clickhouse, _
 async def test_after_a_switch_windows_start_when_the_store_did(_clickhouse, _pg_storage):
     """A new store holds no history, so a 30-day budget covers only since it started."""
     url, password = _clickhouse
-    database = f"agenttel_new_{uuid.uuid4().hex[:6]}"
+    database = f"agenttel_new_{uuid.uuid4().hex}"
     store = make_clickhouse_store(_pg_storage, url, password, database=database)
     admin = await _admin(_clickhouse, None)
     try:
@@ -1300,7 +1300,7 @@ async def _store_through(clickhouse, pg, monkeypatch, last: str):
     """A store on its own database with the migrations up to ``last``, started long enough ago that
     its windows reach what a test writes. ``upgrade()`` applies the rest as a worker's next start does."""
     url, password = clickhouse
-    database = f"agenttel_old_{uuid.uuid4().hex[:6]}"
+    database = f"agenttel_old_{uuid.uuid4().hex}"
     files = migrate.migration_files()
     names = [path.name for _, path in files]
     monkeypatch.setattr(migrate, "migration_files", lambda: files[:names.index(last) + 1])

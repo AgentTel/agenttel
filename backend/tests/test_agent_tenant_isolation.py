@@ -98,7 +98,7 @@ def _action(action_id: str, *, status: str = "executed") -> AgentAction:
 @pytest.fixture
 def mem_id() -> str:
     """A unique agent id per test: memory rows live in the shared test database."""
-    return f"test-agent-{uuid.uuid4().hex[:8]}"
+    return f"test-agent-{uuid.uuid4().hex}"
 
 
 # ===========================================================================

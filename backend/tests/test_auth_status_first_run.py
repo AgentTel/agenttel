@@ -22,7 +22,7 @@ SECRET = "connection to 10.0.0.5 refused"
 @pytest.fixture(autouse=True)
 def install_tenant(monkeypatch) -> str:
     """A tenant no other test has written to stands in for the install's own, with nothing cached."""
-    tenant = f"install_{uuid.uuid4().hex[:8]}"
+    tenant = f"install_{uuid.uuid4().hex}"
     monkeypatch.setattr(auth, "PLATFORM_TENANT", tenant)
     monkeypatch.setattr(auth, "_first_run_cache", None)
     return tenant

@@ -40,7 +40,7 @@ def _make_channel(
     # store. Default to a per-call uuid id to keep tests independent.
     import uuid as _uuid
     if channel_id is None:
-        channel_id = f"ch-test-{_uuid.uuid4().hex[:8]}"
+        channel_id = f"ch-test-{_uuid.uuid4().hex}"
     return NotificationChannel(
         id=channel_id,
         channel_type=channel_type,

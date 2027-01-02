@@ -29,7 +29,7 @@ async def _latency() -> float:
 
 
 async def test_clearing_a_failure_leaves_other_tenants_alone(isolated_test_tenant):
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     await _dependency(999.0)
     set_tenant_id(isolated_test_tenant)
@@ -44,7 +44,7 @@ async def test_clearing_a_failure_leaves_other_tenants_alone(isolated_test_tenan
 
 
 async def test_injecting_a_failure_leaves_other_tenants_alone(isolated_test_tenant):
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     await _dependency(0.9)
     set_tenant_id(isolated_test_tenant)

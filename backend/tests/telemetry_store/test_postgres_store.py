@@ -131,7 +131,7 @@ async def test_the_sli_index_matches_the_sli_query(_pg_storage):
 
 async def test_writes_keep_working_while_the_index_builds(_pg_storage):
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     now = datetime.now(timezone.utc)
     spans = [
         SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name="svc",
@@ -146,7 +146,7 @@ async def test_writes_keep_working_while_the_index_builds(_pg_storage):
 async def test_rows_written_before_the_store_still_count(_pg_storage):
     """Old rows have no is_error or sample_weight: status_code = 2 means error, weight is 1."""
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     base = floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
     when = (base + timedelta(seconds=30)).isoformat()
     async with _pg_storage.pool.acquire() as conn:
@@ -175,7 +175,7 @@ async def test_retention_deletes_in_batches(_pg_storage, monkeypatch):
 
     monkeypatch.setattr(pg_store, "RETENTION_BATCH_ROWS", 2)
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant, now = f"test_{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc)
+    tenant, now = f"test_{uuid.uuid4().hex}", datetime.now(timezone.utc)
     old_trace, fresh_trace = uuid.uuid4().hex, uuid.uuid4().hex
     await store.write_spans(tenant, [_old_span(now - timedelta(days=9), old_trace) for _ in range(5)])
     await store.write_spans(tenant, [_old_span(now - timedelta(hours=1), fresh_trace)])
@@ -208,7 +208,7 @@ async def test_the_retention_run_leaves_no_row_past_the_setting(_pg_storage):
     )
 
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant, now = f"test_{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc)
+    tenant, now = f"test_{uuid.uuid4().hex}", datetime.now(timezone.utc)
     kept = [now - timedelta(days=6), now - timedelta(days=2), now - timedelta(hours=1)]
 
     async def write(when: datetime) -> str:
@@ -257,7 +257,7 @@ async def test_a_table_the_retention_run_cant_clean_stops_no_other(_pg_storage, 
     from agenttel_server.platform.telemetry_store import base
 
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant, old = f"test_{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc) - timedelta(days=20)
+    tenant, old = f"test_{uuid.uuid4().hex}", datetime.now(timezone.utc) - timedelta(days=20)
     await store.write_spans(tenant, [_old_span(old, uuid.uuid4().hex)])
     await store.write_metric_points(tenant, [MetricPoint(
         service_name="svc", operation_name="op", metric_name="m", timestamp=old, value=1.0,
@@ -288,7 +288,7 @@ async def test_search_logs_returns_the_newest_rows_up_to_the_limit(_pg_storage):
     from agenttel_server.models.telemetry_store import LogQuery, LogRecord
 
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant, now = f"test_{uuid.uuid4().hex[:8]}", datetime.now(timezone.utc)
+    tenant, now = f"test_{uuid.uuid4().hex}", datetime.now(timezone.utc)
     await store.write_logs(tenant, [
         LogRecord(timestamp=now - timedelta(seconds=i), service_name="svc", body=f"log {i}") for i in range(30)
     ])
@@ -298,7 +298,7 @@ async def test_search_logs_returns_the_newest_rows_up_to_the_limit(_pg_storage):
 
 async def test_sampling_weights_keep_double_precision(_pg_storage):
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     end = floor_to(datetime.now(timezone.utc) - timedelta(hours=1), MINUTE)
     weight = 2**56 / (2**56 - 0x5 * 2**52)  # ot=th:5, 1.4545...: not exact in float32
     span = _old_span(end, uuid.uuid4().hex).model_copy(update={"sample_weight": weight})
@@ -310,7 +310,7 @@ async def test_sampling_weights_keep_double_precision(_pg_storage):
 
 async def test_history_starts_inside_retention_even_before_the_old_spans_are_deleted(_pg_storage):
     store = PostgresTelemetryStore(_pg_storage, build_index=False, retention_days=7)
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     now = datetime.now(timezone.utc)
     fresh = now - timedelta(hours=1)
     for end in (now - timedelta(days=8), fresh):
@@ -331,7 +331,7 @@ async def test_the_entry_lookup_uses_its_own_index(_pg_storage):
     scheduled job's runs (INTERNAL roots) aren't. Rolled back, so no other test sees them."""
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
     await store.ensure_sli_index()
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     async with _pg_storage.pool.acquire() as conn:
         transaction = conn.transaction()
         await transaction.start()
@@ -375,7 +375,7 @@ async def test_an_operations_newest_failures_walk_the_errors_index(_pg_storage):
     table with all its indexes; rolled back, so no other test sees them."""
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
     await store.ensure_sli_index()
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     end = floor_to(datetime.now(timezone.utc), MINUTE)
     async with _pg_storage.pool.acquire() as conn:
         transaction = conn.transaction()
@@ -535,7 +535,7 @@ def test_alembic_017_previews_its_sql_offline():
 async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_storage):
     """It builds in the background on upgrade, and that mustn't change a figure."""
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     now = datetime.now(timezone.utc)
     end = now - timedelta(hours=1)
     key = OperationKey("svc", "op")
@@ -614,7 +614,7 @@ async def test_the_entry_lookup_stops_at_the_lookup_time_limit(_pg_storage, monk
 
     started = time.perf_counter()
     with pytest.raises(TelemetryQueryLimitError):
-        await store.sli_window(f"test_{uuid.uuid4().hex[:8]}", [key], now - timedelta(days=1), now)
+        await store.sli_window(f"test_{uuid.uuid4().hex}", [key], now - timedelta(days=1), now)
     assert time.perf_counter() - started < 3
 
     async with _pg_storage.pool.acquire() as conn:
@@ -708,7 +708,7 @@ async def test_a_rebuild_drops_what_an_interrupted_rebuild_left(_pg_storage):
     was ready went on being updated by every write. It's dropped, concurrently, before rebuilding, and
     only an invalid one of that name."""
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     now = datetime.now(timezone.utc)
     await store.write_spans(tenant, [
         SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name="svc", operation_name="op",
@@ -748,7 +748,7 @@ async def test_a_rebuild_drops_the_old_index_an_interrupted_rebuild_left(_pg_sto
     import asyncpg
 
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     now = datetime.now(timezone.utc)
     await store.write_spans(tenant, [
         SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name="svc", operation_name="op",

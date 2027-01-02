@@ -467,7 +467,7 @@ async def test_a_resolve_names_the_target_its_alert_named_also_once_its_slo_is_r
 
 
 async def _channel(channel_type: str, config: dict, *, enabled: bool = True) -> str:
-    channel_id = f"{channel_type}-{'on' if enabled else 'off'}-{uuid.uuid4().hex[:6]}"
+    channel_id = f"{channel_type}-{'on' if enabled else 'off'}-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(id=channel_id, channel_type=channel_type, config=config, enabled=enabled))
     return channel_id
 

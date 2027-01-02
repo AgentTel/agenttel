@@ -428,7 +428,7 @@ async def _token(role: Role, tenant_id: str) -> dict[str, str]:
     from agenttel_server.auth.models import UserCreate
     from agenttel_server.auth.storage import auth_storage
 
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant_id,
     ))

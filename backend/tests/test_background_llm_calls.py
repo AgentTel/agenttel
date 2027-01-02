@@ -512,7 +512,7 @@ async def test_each_tenant_is_asked_about_its_own_services(model, clock, memory_
     assert model.calls == 1
 
     tenant = get_tenant_id()
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     try:
         await _cycles(agent, clock, await _slo(), _steady(0.40, 3))
     finally:

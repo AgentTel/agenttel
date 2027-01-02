@@ -69,6 +69,7 @@ from agenttel_server.platform.storage.repositories import (
     ServiceRepository,
     SloRepository,
 )
+from agenttel_server.platform.storage.tenant_rows import refuse_another_tenants_row
 
 logger = logging.getLogger(__name__)
 
@@ -1633,7 +1634,8 @@ class PostgresStorage(StorageBackend):
         first_seen: str = "",
         last_seen: str = "",
     ) -> None:
-        """Upsert an error classification record."""
+        """Upsert the tenant's error classification record. An id another tenant's record has
+        writes nothing and raises AnotherTenantsRowError."""
         from datetime import datetime, timezone
 
         tenant_id = get_tenant_id()
@@ -1641,16 +1643,19 @@ class PostgresStorage(StorageBackend):
             first_seen = datetime.now(timezone.utc).isoformat()
         if not last_seen:
             last_seen = first_seen
-        await self.db.execute(
+        async with self.db.execute(
             """INSERT INTO error_classifications
                (id, tenant_id, service_name, error_category, root_exception, is_retryable, dependency, first_seen, last_seen, occurrence_count)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                ON CONFLICT(id) DO UPDATE SET
                  last_seen = EXCLUDED.last_seen,
-                 occurrence_count = error_classifications.occurrence_count + 1""",
+                 occurrence_count = error_classifications.occurrence_count + 1
+               WHERE error_classifications.tenant_id = EXCLUDED.tenant_id""",
             (classification_id, tenant_id, service_name, error_category, root_exception, int(is_retryable), dependency, first_seen, last_seen),
-        )
+        ) as cur:
+            written = cur.rowcount
         await self.db.commit()
+        await refuse_another_tenants_row(self.db, written, "error_classifications", classification_id, tenant_id)
 
     async def get_error_classifications(self, service_name: str, *, limit: int = 50) -> list[dict]:
         """Get error classifications for a service."""

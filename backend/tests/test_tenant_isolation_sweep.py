@@ -68,8 +68,9 @@ async def _seed_tenant_a(tenant: str, mark: str) -> dict[str, str]:
     )
     await storage.save_slo(slo)
     await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.5, burn_rate=1.0))
+    proposal_id = str(uuid.uuid4())
     await storage.save_slo_proposal(SloProposal(
-        id=str(uuid.uuid4()), agent_id="slo-agent", service_name=service, operation_name=operation,
+        id=proposal_id, agent_id="slo-agent", service_name=service, operation_name=operation,
         slo_type=SloType.LATENCY, proposed_target=250.0, reasoning=f"{mark} proposal",
         observed_baseline=120.0, headroom_pct=20.0,
     ))
@@ -78,8 +79,9 @@ async def _seed_tenant_a(tenant: str, mark: str) -> dict[str, str]:
         id=window_id, slo_id=slo.id, start=now - timedelta(hours=2), end=now - timedelta(hours=1),
         reason=f"{mark} maintenance", created_by="ops",
     ))
+    approval_id = str(uuid.uuid4())
     await storage.save_approval(ApprovalRequest(
-        id=str(uuid.uuid4()), agent_id="error-budget-agent", action_id=str(uuid.uuid4()),
+        id=approval_id, agent_id="error-budget-agent", action_id=str(uuid.uuid4()),
         action_type="enforce_deployment_freeze", description=f"{mark} freeze", reasoning=f"{mark} burning",
     ))
     await storage.start_deploy_freeze(service, reason=f"{mark} release train", started_by="ops")
@@ -127,7 +129,7 @@ async def _seed_tenant_a(tenant: str, mark: str) -> dict[str, str]:
         "slo_id": slo.id, "service": service, "service_name": service, "source": service, "target": service,
         "operation_name": operation, "incident_id": incident.id, "channel_id": channel.id,
         "rule_id": rule_id, "key_id": key_id, "agent_id": "slo-agent", "tenant_id": tenant,
-        "task_id": task.id, "window_id": window_id,
+        "task_id": task.id, "window_id": window_id, "approval_id": approval_id, "proposal_id": proposal_id,
     }
 
 
@@ -188,7 +190,7 @@ async def sweep(client, paths: Iterable[str], values: Mapping[str, str], mark: s
 
 
 async def test_no_get_route_shows_another_tenants_data(client, isolated_test_tenant, all_agents):
-    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
     # What a cycle leaves in memory, not the database: one agent runs every tenant's cycles.
     set_tenant_id(tenant_a)
@@ -213,7 +215,7 @@ async def test_no_get_route_shows_another_tenants_data(client, isolated_test_ten
     ("POST", "/api/error-budget/services/{service}/unfreeze", {}),
 ])
 async def test_writes_cant_reach_another_tenants_data(client, isolated_test_tenant, method, path, body):
-    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
     set_tenant_id(isolated_test_tenant)
     if body is None and method != "DELETE":
@@ -252,7 +254,7 @@ _STORAGE_WRITES_BY_ID = {
 
 @pytest.mark.parametrize("method", sorted(_STORAGE_WRITES_BY_ID))
 async def test_storage_writes_cant_reach_another_tenants_data(isolated_test_tenant, method):
-    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex[:10]}"
     values = await _seed_tenant_a(tenant_a, mark)
     set_tenant_id(isolated_test_tenant)
 
@@ -264,9 +266,75 @@ async def test_storage_writes_cant_reach_another_tenants_data(isolated_test_tena
     set_tenant_id(isolated_test_tenant)
 
 
+# Storage saves that upsert a row by its id. Each runs as tenant B with the id of tenant A's row and
+# B's own contents: it must raise, and A's row must keep A's marker.
+_STORAGE_SAVES_BY_ID = {
+    "save_channel": lambda values: storage.save_channel(NotificationChannel(
+        id=values["channel_id"], channel_type="slack", enabled=False, config={"webhook_url": "https://hooks.example.com/b"},
+    )),
+    "save_approval": lambda values: storage.save_approval(ApprovalRequest(
+        id=values["approval_id"], agent_id="error-budget-agent", action_id=str(uuid.uuid4()),
+        action_type="enforce_deployment_freeze", description="B's freeze", reasoning="B's", status="approved",
+    )),
+    "save_alert_rule": lambda values: storage.save_alert_rule({
+        "id": values["rule_id"], "service_name": "b-svc", "operation_name": "b-op", "metric_name": "error_rate",
+        "threshold": 0.9, "enabled": False,
+    }),
+    "save_slo": lambda values: storage.save_slo(SloDefinition(
+        id=values["slo_id"], name="B's SLO", service_name="b-svc", operation_name="b-op",
+        slo_type=SloType.AVAILABILITY, target=0.5,
+    )),
+    "save_slo_budget": lambda values: storage.save_slo_budget(SloBudget(slo_id=values["slo_id"], budget_remaining=0.0, burn_rate=99.0)),
+    "save_slo_proposal": lambda values: storage.save_slo_proposal(SloProposal(
+        id=values["proposal_id"], agent_id="slo-agent", service_name="b-svc", operation_name="b-op",
+        slo_type=SloType.LATENCY, proposed_target=1.0, reasoning="B's proposal", observed_baseline=1.0, headroom_pct=1.0,
+    )),
+    "save_incident": lambda values: storage.save_incident(Incident(
+        id=values["incident_id"], title="B's outage", severity=Severity.LOW, service_name="b-svc",
+    )),
+}
+
+
+async def _tenant_a_rows(values: Mapping[str, str]) -> dict[str, object]:
+    """What tenant A holds of each row a save above names."""
+    channel = await storage.get_channel(values["channel_id"])
+    approval = await storage.get_approval(values["approval_id"])
+    rule = await storage.get_alert_rule(values["rule_id"])
+    slo = await storage.get_slo(values["slo_id"])
+    budget = await storage.get_slo_budget(values["slo_id"])
+    proposal = await storage.get_slo_proposal(values["proposal_id"])
+    incident = await storage.get_incident(values["incident_id"])
+    return {
+        "save_channel": (channel.name, channel.channel_type, channel.enabled, channel.config),
+        "save_approval": (approval.description, approval.status),
+        "save_alert_rule": (rule["created_by"], rule["threshold"], rule["enabled"]),
+        "save_slo": (slo.name, slo.target),
+        "save_slo_budget": (budget.budget_remaining, budget.burn_rate),
+        "save_slo_proposal": (proposal.reasoning, proposal.proposed_target),
+        "save_incident": (incident.title, incident.severity),
+    }
+
+
+@pytest.mark.parametrize("method", sorted(_STORAGE_SAVES_BY_ID))
+async def test_storage_saves_cant_reach_another_tenants_rows(isolated_test_tenant, method):
+    from agenttel_server.platform.storage.tenant_rows import AnotherTenantsRowError
+
+    tenant_a, mark = f"test_{uuid.uuid4().hex}", f"isomark{uuid.uuid4().hex}"
+    values = await _seed_tenant_a(tenant_a, mark)
+    before = await _tenant_a_rows(values)
+    set_tenant_id(isolated_test_tenant)
+
+    with pytest.raises(AnotherTenantsRowError):
+        await _STORAGE_SAVES_BY_ID[method](values)
+
+    set_tenant_id(tenant_a)
+    assert (await _tenant_a_rows(values))[method] == before[method]
+    set_tenant_id(isolated_test_tenant)
+
+
 async def test_an_agents_log_lines_stay_with_their_tenant(client, isolated_test_tenant, all_agents):
     agent = agent_registry.get(next(iter(all_agents)))
-    other, mine = f"test_{uuid.uuid4().hex[:8]}", isolated_test_tenant
+    other, mine = f"test_{uuid.uuid4().hex}", isolated_test_tenant
     set_tenant_id(other)
     for i in range(agent._max_log_buffer + 1):
         agent._emit_log("info", f"theirs {i}")
@@ -302,7 +370,7 @@ async def test_store_reads_without_routes_stay_with_their_tenant(isolated_test_t
     )
     from agenttel_server.platform.telemetry_store import telemetry_store
 
-    mine, other = isolated_test_tenant, f"test_{uuid.uuid4().hex[:8]}"
+    mine, other = isolated_test_tenant, f"test_{uuid.uuid4().hex}"
     mark, now = f"mark{uuid.uuid4().hex[:10]}", datetime.now(timezone.utc)
     await telemetry_store.write_k8s_metric_points(mine, [K8sMetricPoint(
         cluster=mark, namespace=mark, object_kind="pod", object_name=f"{mark}-pod", pod=f"{mark}-pod",

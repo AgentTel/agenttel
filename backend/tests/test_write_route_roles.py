@@ -126,8 +126,8 @@ async def auth_on(monkeypatch):
 
 async def _bearer(role: Role, tenant: str | None = None) -> dict[str, str]:
     """A new user with this role, by default alone in a new tenant."""
-    tenant = tenant or f"t-{uuid.uuid4().hex[:8]}"
-    name = f"u{uuid.uuid4().hex[:10]}"
+    tenant = tenant or f"t-{uuid.uuid4().hex}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -260,7 +260,7 @@ async def test_a_viewer_cant_touch_channels_or_send_anything(client, auth_on, me
 
 async def test_another_tenants_viewer_cant_read_a_channels_config(client, auth_on):
     path = "/api/notifications/channels"
-    tenant, other = f"t-{uuid.uuid4().hex[:8]}", f"t-{uuid.uuid4().hex[:8]}"
+    tenant, other = f"t-{uuid.uuid4().hex}", f"t-{uuid.uuid4().hex}"
     created = await client.post(path, json={
         "name": "their-hook", "channel_type": "webhook", "config": {"url": "https://hooks.example.com/their-secret-path"},
     }, headers=await _bearer(Role.ADMIN, tenant))
@@ -314,7 +314,7 @@ OPERATOR_ROUTES = [
 
 @pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
 async def test_config_needs_an_admin(client, auth_on, method, path):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     for role, message in ((Role.VIEWER, "Requires role: admin"), (Role.OPERATOR, "Requires role: admin")):
         resp = await client.request(method, path, headers=await _bearer(role, tenant))
         assert resp.status_code == 403, f"{role}: {resp.text}"
@@ -326,7 +326,7 @@ async def test_config_needs_an_admin(client, auth_on, method, path):
 
 @pytest.mark.parametrize(("method", "path"), OPERATOR_ROUTES)
 async def test_daily_work_needs_an_operator(client, auth_on, method, path):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     resp = await client.request(method, path, headers=await _bearer(Role.VIEWER, tenant))
     assert resp.status_code == 403, resp.text
     assert resp.json()["error"] == {"code": "forbidden_role", "message": "Requires role: operator, admin"}
@@ -365,8 +365,8 @@ async def test_a_key_cant_revoke_a_key_that_outranks_it(client, auth_on):
 
 async def test_a_person_signed_in_can_revoke_any_of_their_own_keys(client, auth_on):
     """Someone demoted can still revoke the key they made before: only a key is held to its rank."""
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
-    name = f"u{uuid.uuid4().hex[:10]}"
+    tenant = f"t-{uuid.uuid4().hex}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.ADMIN, tenant_id=tenant,
     ))
@@ -458,7 +458,7 @@ def settings_agent():
     {"policy": "auto-approve", "enabled": True},
 ])
 async def test_an_operator_cant_change_an_agents_policy_or_params(client, auth_on, settings_agent, change):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     resp = await client.patch(
         f"/api/agents/{settings_agent.id}/config", json=change, headers=await _bearer(Role.OPERATOR, tenant),
     )
@@ -475,7 +475,7 @@ async def test_an_operator_cant_change_an_agents_policy_or_params(client, auth_o
 
 
 async def test_an_operator_can_still_start_and_stop_an_agent(client, auth_on, settings_agent):
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     operator = await _bearer(Role.OPERATOR, tenant)
 
     assert (await client.post(f"/api/agents/{settings_agent.id}/stop", headers=operator)).status_code == 200
@@ -570,10 +570,10 @@ async def test_the_history_a_screen_sends_passes(client, auth_on, monkeypatch):
 ])
 async def test_a_key_cant_add_a_person(client, auth_on, path, extra):
     """A person it added could sign in and make a key that outlives the one that made them."""
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     admin = await _bearer(Role.ADMIN, tenant)
     _, key = await _key(client, admin, "admin")
-    name = f"u{uuid.uuid4().hex[:8]}"
+    name = f"u{uuid.uuid4().hex}"
     body = {"username": name, "email": f"{name}@test.local", "role": "admin", **extra}
 
     resp = await client.post(path, json=body, headers=key)
@@ -594,7 +594,7 @@ async def test_with_auth_off_an_ignored_key_header_stops_nothing(client, monkeyp
     """With auth off the header authenticates nobody, so the caller isn't a key."""
     monkeypatch.setattr(settings, "auth_enabled", False)
     await auth_storage.initialize(storage.db)
-    name = f"u{uuid.uuid4().hex[:8]}"
+    name = f"u{uuid.uuid4().hex}"
     body = {"username": name, "email": f"{name}@test.local", "role": "viewer", **extra}
 
     resp = await client.post(path, json=body, headers={"X-API-Key": "anything"})
@@ -616,8 +616,8 @@ def test_only_with_auth_on_is_a_key_header_a_key(monkeypatch):
     ("/api/auth/register", {"password": "a-test-password-1"}),
 ])
 async def test_a_person_signed_in_still_adds_a_person(client, auth_on, path, extra):
-    admin = await _bearer(Role.ADMIN, f"t-{uuid.uuid4().hex[:8]}")
-    name = f"u{uuid.uuid4().hex[:8]}"
+    admin = await _bearer(Role.ADMIN, f"t-{uuid.uuid4().hex}")
+    name = f"u{uuid.uuid4().hex}"
 
     resp = await client.post(path, json={"username": name, "email": f"{name}@test.local", "role": "viewer", **extra}, headers=admin)
 

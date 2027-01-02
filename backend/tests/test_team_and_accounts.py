@@ -28,7 +28,7 @@ async def auth_on(monkeypatch):
 
 async def _user(role: Role, tenant: str = "default", password: str = "a-test-password-1"):
     """A real user and a bearer header for them."""
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password=password, email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -55,9 +55,9 @@ async def test_signup_is_off_by_default(client, auth_on):
 
 async def test_signup_works_when_turned_on(client, auth_on, monkeypatch):
     monkeypatch.setattr(settings, "signup_enabled", True)
-    company = f"Co {uuid.uuid4().hex[:6]}"
+    company = f"Co {uuid.uuid4().hex}"
     resp = await client.post("/api/auth/signup", json={
-        "name": "Signed Up", "email": f"{uuid.uuid4().hex[:6]}@x.test",
+        "name": "Signed Up", "email": f"{uuid.uuid4().hex}@x.test",
         "password": "a-test-password-1", "company_name": company,
     })
     assert resp.status_code == 201, resp.text
@@ -77,7 +77,7 @@ SUMMARY_FIELDS = {"id", "username", "email", "role", "is_active"}
 
 
 async def test_team_list_is_the_admins_tenant_only(client, auth_on):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     _, admin = await _user(Role.ADMIN, tenant)
     await _user(Role.VIEWER, "default")
     users = (await client.get("/api/team/users", headers=admin)).json()["data"]
@@ -87,12 +87,12 @@ async def test_team_list_is_the_admins_tenant_only(client, auth_on):
 
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
 async def test_viewers_and_operators_see_their_team_without_the_admin_fields(client, auth_on, role):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     admin_user, admin = await _user(Role.ADMIN, tenant)
     gone, _ = await _user(Role.OPERATOR, tenant)
     assert (await client.post(f"/api/team/users/{gone.id}/deactivate", headers=admin)).status_code == 200
     caller, headers = await _user(role, tenant)
-    stranger, _ = await _user(Role.VIEWER, f"t-{uuid.uuid4().hex[:6]}")
+    stranger, _ = await _user(Role.VIEWER, f"t-{uuid.uuid4().hex}")
 
     resp = await client.get("/api/team/users", headers=headers)
 
@@ -125,13 +125,13 @@ async def test_every_team_write_is_admin_only(client, auth_on, role):
     assert ("POST", "/api/team/users") in writes
     assert ("POST", "/api/team/users/{user_id}/deactivate") in writes
 
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     _, admin = await _user(Role.ADMIN, tenant)
     teammate, _ = await _user(Role.VIEWER, tenant)
     _, headers = await _user(role, tenant)
     before = (await client.get("/api/team/users", headers=admin)).json()["data"]
 
-    name = f"n{uuid.uuid4().hex[:8]}"
+    name = f"n{uuid.uuid4().hex}"
     body = {"username": name, "email": f"{name}@t.test", "role": "admin"}  # a valid body, so only the role refuses it
     for method, path in writes:
         resp = await client.request(method, path.replace("{user_id}", teammate.id), headers=headers, json=body)
@@ -142,9 +142,9 @@ async def test_every_team_write_is_admin_only(client, auth_on, role):
 
 
 async def test_admin_adds_a_teammate_who_can_sign_in(client, auth_on):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     _, admin = await _user(Role.ADMIN, tenant)
-    name = f"m{uuid.uuid4().hex[:8]}"
+    name = f"m{uuid.uuid4().hex}"
     resp = await client.post("/api/team/users", headers=admin, json={
         "username": name, "email": f"{name}@t.test", "role": "operator",
     })
@@ -159,13 +159,13 @@ async def test_admin_adds_a_teammate_who_can_sign_in(client, auth_on):
 
 async def test_duplicate_teammate_is_a_conflict(client, auth_on):
     _, admin = await _user(Role.ADMIN)
-    body = {"username": f"d{uuid.uuid4().hex[:8]}", "email": f"{uuid.uuid4().hex[:8]}@t.test"}
+    body = {"username": f"d{uuid.uuid4().hex}", "email": f"{uuid.uuid4().hex}@t.test"}
     assert (await client.post("/api/team/users", headers=admin, json=body)).status_code == 201
     assert (await client.post("/api/team/users", headers=admin, json=body)).status_code == 409
 
 
 async def test_deactivated_teammate_is_locked_out(client, auth_on):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     _, admin = await _user(Role.ADMIN, tenant)
     member, member_headers = await _user(Role.OPERATOR, tenant)
     assert (await client.get("/api/auth/me", headers=member_headers)).status_code == 200
@@ -177,9 +177,9 @@ async def test_deactivated_teammate_is_locked_out(client, auth_on):
 
 
 async def test_team_limits(client, auth_on):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     admin_user, admin = await _user(Role.ADMIN, tenant)
-    other_tenant_user, _ = await _user(Role.VIEWER, f"t-{uuid.uuid4().hex[:6]}")
+    other_tenant_user, _ = await _user(Role.VIEWER, f"t-{uuid.uuid4().hex}")
     _, operator = await _user(Role.OPERATOR, tenant)
 
     assert (await client.post(f"/api/team/users/{admin_user.id}/deactivate", headers=admin)).status_code == 400
@@ -222,10 +222,10 @@ async def test_reset_password_for_an_unknown_user(auth_on, capsys):
 @pytest.mark.parametrize(("local", "kept"), [("o1", "o1-"), ("o", "o-"), ("a" * 120, "a" * 40)])
 async def test_signup_derives_a_valid_username_from_any_email(client, auth_on, monkeypatch, local, kept):
     monkeypatch.setattr(settings, "signup_enabled", True)
-    email = f"{local}@{uuid.uuid4().hex[:8]}.example.com"
+    email = f"{local}@{uuid.uuid4().hex}.example.com"
 
     answer = await client.post("/api/auth/signup", json={
-        "name": "A Person", "email": email, "password": "a-long-enough-password", "company_name": f"Co {uuid.uuid4().hex[:8]}",
+        "name": "A Person", "email": email, "password": "a-long-enough-password", "company_name": f"Co {uuid.uuid4().hex}",
     })
 
     assert answer.status_code == 201, answer.text

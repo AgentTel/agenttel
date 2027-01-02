@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
+from agenttel_server.platform.storage.tenant_rows import refuse_another_tenants_row
+
 logger = logging.getLogger(__name__)
 
 
@@ -17,9 +19,10 @@ class AlertRuleRepository:
     """Persistent storage for alert rules."""
 
     async def save_alert_rule(self, db, tenant_id: str, rule: dict) -> None:
-        """Insert or update an alert rule."""
+        """Insert or update the tenant's alert rule. An id another tenant's rule has writes
+        nothing and raises AnotherTenantsRowError."""
         now = datetime.now(timezone.utc).isoformat()
-        await db.execute(
+        async with db.execute(
             """INSERT INTO alert_rules
                  (id, tenant_id, service_name, operation_name, metric_name,
                   condition, threshold, window_minutes, severity, enabled,
@@ -37,7 +40,8 @@ class AlertRuleRepository:
                  updated_at = excluded.updated_at,
                  silenced_until = excluded.silenced_until,
                  for_minutes = excluded.for_minutes,
-                 clear_threshold = excluded.clear_threshold""",
+                 clear_threshold = excluded.clear_threshold
+               WHERE alert_rules.tenant_id = excluded.tenant_id""",
             (
                 rule["id"],
                 tenant_id,
@@ -58,8 +62,10 @@ class AlertRuleRepository:
                 int(rule.get("for_minutes") or 0),
                 _float_or_none(rule.get("clear_threshold")),
             ),
-        )
+        ) as cur:
+            written = cur.rowcount
         await db.commit()
+        await refuse_another_tenants_row(db, written, "alert_rules", rule["id"], tenant_id)
 
     async def get_alert_rule(self, db, tenant_id: str, rule_id: str) -> dict | None:
         """Get a single alert rule by ID."""

@@ -32,7 +32,7 @@ MODEL = "claude-sonnet-4-5"
 
 async def _usage(cost: float, created_at: datetime, *, success: bool = True) -> None:
     await storage.save_llm_usage({
-        "id": f"u-{uuid.uuid4().hex[:12]}", "agent_id": "slo-agent", "model": "m", "provider": "p",
+        "id": f"u-{uuid.uuid4().hex}", "agent_id": "slo-agent", "model": "m", "provider": "p",
         "input_tokens": 10, "output_tokens": 5, "total_tokens": 15, "cost_usd": cost,
         "latency_ms": 100.0, "success": success, "created_at": created_at.isoformat(),
     })

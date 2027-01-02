@@ -119,7 +119,7 @@ def receivers(monkeypatch) -> _Receivers:
 
 
 async def _channel(channel_type: str) -> str:
-    channel_id = f"{channel_type}-{uuid.uuid4().hex[:6]}"
+    channel_id = f"{channel_type}-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(id=channel_id, channel_type=channel_type, config=CONFIG[channel_type]))
     return channel_id
 

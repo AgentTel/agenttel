@@ -22,6 +22,11 @@ from agenttel_server.models.slo import (
 from agenttel_server.platform.slo.status import SEVERITY, STALE_OVER, slo_status
 from agenttel_server.platform.storage.repositories.audit import _json_object, _stored_time
 from agenttel_server.platform.storage.repositories.services import _escape_like
+from agenttel_server.platform.storage.tenant_rows import (
+    AnotherTenantsRowError,
+    owned_by_another_tenant,
+    refuse_another_tenants_row,
+)
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
@@ -134,8 +139,9 @@ class SloRepository:
     async def save_slo(self, db: Any, tenant_id: str, slo: SloDefinition) -> None:
         # `updated_at` is DB-driven (NOW()) on both INSERT and UPDATE so the
         # value is always single-sourced from the database clock — no app/DB
-        # clock skew. `created_at` is preserved across UPDATE.
-        await db.execute(
+        # clock skew. `created_at` is preserved across UPDATE. A removed SLO's save writes nothing; an id
+        # another tenant's SLO has writes nothing and raises AnotherTenantsRowError.
+        async with db.execute(
             """INSERT INTO slos
                  (id, tenant_id, name, service_name, operation_name, slo_type, target,
                   window_days, latency_objective, created_at, updated_at, created_by)
@@ -159,8 +165,10 @@ class SloRepository:
                 slo.created_at,
                 slo.created_by,
             ),
-        )
+        ) as cur:
+            written = cur.rowcount
         await db.commit()
+        await refuse_another_tenants_row(db, written, "slos", slo.id, tenant_id)
 
     async def get_slo(
         self, db: Any, tenant_id: str, slo_id: str
@@ -500,7 +508,12 @@ class SloRepository:
         has none, nothing while one fires, else the saved one.
 
         A budget saved without a status (measured elsewhere) gets ``slo_status`` of it.
+
+        slo_budgets has no tenant of its own: a budget is its SLO's. One for another tenant's SLO writes
+        nothing and raises AnotherTenantsRowError. An SLO's tenant never changes, so it is read first.
         """
+        if await owned_by_another_tenant(db, "slos", budget.slo_id, tenant_id):
+            raise AnotherTenantsRowError("slo_budgets", budget.slo_id)
         status = budget.status or slo_status(budget)
         await db.execute(
             """INSERT INTO slo_budgets
@@ -639,8 +652,9 @@ class SloRepository:
         # per-endpoint plumbing. Everything the agent's daily re-check refreshes
         # (target, baseline, headroom, data hours, risk...) is carried across too.
         # A save read before a removal doesn't undo the expiry: nothing is written, and
-        # closed_reason stays, as this never writes it.
-        await db.execute(
+        # closed_reason stays, as this never writes it. An id another tenant's proposal has writes
+        # nothing and raises AnotherTenantsRowError.
+        async with db.execute(
             """INSERT INTO slo_proposals
                  (id, tenant_id, agent_id, service_name, operation_name, slo_type,
                   proposed_target, reasoning, observed_baseline, headroom_pct,
@@ -706,8 +720,10 @@ class SloRepository:
                 proposal.agent_target,
                 proposal.worded_by.value if proposal.worded_by is not None else None,
             ),
-        )
+        ) as cur:
+            written = cur.rowcount
         await db.commit()
+        await refuse_another_tenants_row(db, written, "slo_proposals", proposal.id, tenant_id)
 
     async def list_slo_proposals(
         self,

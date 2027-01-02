@@ -466,7 +466,7 @@ async def test_list_tasks_no_filter():
     # Tasks table is global (no tenant scoping), so use unique task types
     # to avoid cross-test pollution leaking into the assertion.
     import uuid
-    suffix = uuid.uuid4().hex[:8]
+    suffix = uuid.uuid4().hex
     type_a = f"a-{suffix}"
     type_b = f"b-{suffix}"
     tq = await _make_queue()
@@ -488,7 +488,7 @@ async def test_list_tasks_filter_by_status():
     # Tasks table is global, so combine status filter with a unique task
     # type to isolate this test's rows from other tests' rows.
     import uuid
-    type_name = f"status-{uuid.uuid4().hex[:8]}"
+    type_name = f"status-{uuid.uuid4().hex}"
     tq = await _make_queue()
     tq.register_handler(type_name, _simple_handler)
 
@@ -587,7 +587,7 @@ async def test_api_submit_task(client):
 async def test_api_list_tasks(client):
     # Tasks table is global, so use a per-test task_type and filter.
     import uuid
-    type_name = f"test-{uuid.uuid4().hex[:8]}"
+    type_name = f"test-{uuid.uuid4().hex}"
     tq = await _make_queue()
     tq.register_handler(type_name, _simple_handler)
 
@@ -700,7 +700,7 @@ async def test_api_list_tasks_with_filters(client):
     # filter alone would match other tests' tasks, so the second assertion
     # checks the per-test types' pending count via task_type filtering.
     import uuid
-    suffix = uuid.uuid4().hex[:8]
+    suffix = uuid.uuid4().hex
     type_alpha = f"alpha-{suffix}"
     type_beta = f"beta-{suffix}"
     tq = await _make_queue()
@@ -905,7 +905,7 @@ async def test_tasks_belong_to_the_tenant_that_submitted_them(isolated_test_tena
     from agenttel_server.platform.context import set_tenant_id
 
     tq = await _make_queue()
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     theirs = await tq.submit("test", {"secret": "theirs"})
     set_tenant_id(isolated_test_tenant)
@@ -928,7 +928,7 @@ async def test_a_task_runs_as_the_tenant_that_submitted_it(isolated_test_tenant)
 
     tq = await _make_queue()
     tq.register_handler("whoami", whoami)
-    submitter = f"test_{uuid.uuid4().hex[:8]}"
+    submitter = f"test_{uuid.uuid4().hex}"
     set_tenant_id(submitter)
     record = await tq.submit("whoami")
     set_tenant_id(isolated_test_tenant)  # the worker starts from another tenant's context

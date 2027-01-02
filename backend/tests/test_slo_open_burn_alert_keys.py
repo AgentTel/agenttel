@@ -61,7 +61,7 @@ async def test_an_alert_whose_clear_was_decided_or_ran_isnt_open():
 
 
 async def test_another_tenants_alerts_arent_read():
-    tenant_a, tenant_b = f"test_{uuid.uuid4().hex[:8]}", f"test_{uuid.uuid4().hex[:8]}"
+    tenant_a, tenant_b = f"test_{uuid.uuid4().hex}", f"test_{uuid.uuid4().hex}"
     await storage.save_agent_memory(tenant_a, BURN_AGENT, {OPEN_BURN_ALERTS: _open("a", "critical")})
     await storage.save_agent_memory(tenant_b, BURN_AGENT, {OPEN_BURN_ALERTS: _open("b", "high")})
 
@@ -174,7 +174,7 @@ async def test_the_clears_give_when_each_burn_stopped():
 
 
 async def test_another_tenants_clears_arent_read():
-    tenant_a, tenant_b = f"test_{uuid.uuid4().hex[:8]}", f"test_{uuid.uuid4().hex[:8]}"
+    tenant_a, tenant_b = f"test_{uuid.uuid4().hex}", f"test_{uuid.uuid4().hex}"
     await storage.save_agent_memory(tenant_b, BURN_AGENT, {
         burn_cleared_stamp("b", "high"): {"fired_at": FIRED_AT, "at": DECIDED_AT},
     })

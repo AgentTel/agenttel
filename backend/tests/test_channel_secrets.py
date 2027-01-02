@@ -750,7 +750,7 @@ async def test_headers_that_cant_be_read_are_a_422(client, api):
 
 
 async def test_another_tenant_cant_edit_a_channel(client):
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     channel_id = (await client.post(
         "/api/notifications/channels", json=_slack_body(), headers={"X-Test-Tenant": other},
     )).json()["data"]["id"]
@@ -1870,7 +1870,7 @@ def test_the_email_dispatcher_sends_to_localhost_587_without_a_mail_server(serve
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 async def test_another_tenant_cant_list_get_edit_delete_or_test_a_channel(client, api):
     mine = await _channel(client, api, "slack", {"webhook_url": SLACK_URL, "channel_name": "#mine"})
-    other = {"X-Test-Tenant": f"test_{uuid.uuid4().hex[:8]}"}
+    other = {"X-Test-Tenant": f"test_{uuid.uuid4().hex}"}
     theirs = (await client.post(api, json={
         "name": "theirs", "channel_type": "slack", "enabled": True,
         "config": {"webhook_url": OTHER_SLACK_URL, "channel_name": "#theirs"},
@@ -2226,7 +2226,7 @@ async def test_an_edit_saved_while_a_test_runs_keeps_the_test(client):
 async def test_only_the_tenant_s_own_test_is_kept(client):
     api = CHANNEL_APIS[0]
     mine = (await client.post(api, json=_slack_body())).json()["data"]["id"]
-    other_tenant = f"test_{uuid.uuid4().hex[:8]}"
+    other_tenant = f"test_{uuid.uuid4().hex}"
     other = {"X-Test-Tenant": other_tenant}
     theirs = (await client.post(api, json=_slack_body(channel_name="#theirs"), headers=other)).json()["data"]["id"]
 

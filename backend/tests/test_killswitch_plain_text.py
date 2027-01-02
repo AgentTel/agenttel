@@ -51,7 +51,7 @@ async def auth_on(monkeypatch):
 
 
 async def _signed_in(role: Role, tenant: str) -> dict[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -145,7 +145,7 @@ async def test_every_tenants_websocket_gets_the_plain_sentence():
 @pytest.mark.parametrize("role", [Role.ADMIN, Role.VIEWER])
 async def test_settings_show_every_tenant_the_plain_sentence(client, auth_on, llm_key, published, role, same_tenant):
     await get_killswitch().disable(RAW, reason_code="invalid_key")
-    tenant = dependencies.PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex[:8]}"
+    tenant = dependencies.PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex}"
     try:
         answer = await client.get("/api/settings/llm", headers=await _signed_in(role, tenant))
     finally:

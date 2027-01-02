@@ -533,7 +533,7 @@ async def test_an_slo_that_isnt_there_is_a_404(client, memory_telemetry_store, c
 
     assert (await client.get("/api/slos/nope/breakdown", params=pin)).status_code == 404
 
-    set_tenant_id(f"other_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"other_{uuid.uuid4().hex}")
     theirs = await _slo()
     set_tenant_id(isolated_test_tenant)
     resp = await client.get(f"/api/slos/{theirs.id}/breakdown", params=pin)
@@ -590,7 +590,7 @@ async def test_a_store_that_cant_answer_or_wont_is_a_503_or_a_422_in_the_envelop
 
 
 async def _api_key(role: Role, tenant_id: str) -> dict[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant_id,
     ))
@@ -618,8 +618,8 @@ async def test_whoever_reads_the_chart_reads_its_breakdown(
         headers = {}
     else:
         await as_role(Role.VIEWER)
-        other = f"other_{uuid.uuid4().hex[:8]}"
-        name = f"u{uuid.uuid4().hex[:10]}"
+        other = f"other_{uuid.uuid4().hex}"
+        name = f"u{uuid.uuid4().hex}"
         user = await auth_storage.create_user(UserCreate(
             username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.VIEWER, tenant_id=other,
         ))

@@ -24,7 +24,7 @@ AT = datetime(2026, 11, 3, 14, 5, tzinfo=timezone.utc)
 
 def _entry(**changes) -> AlertHistoryEntry:
     fields = {
-        "source": "slo-agent", "alert_key": f"slo-{uuid.uuid4().hex[:8]}:critical:{AT.isoformat()}",
+        "source": "slo-agent", "alert_key": f"slo-{uuid.uuid4().hex}:critical:{AT.isoformat()}",
         "change": AlertChange.FIRED, "service": "checkout", "severity": "critical",
         "details": {"burn_rate": 20.0}, "changed_at": AT,
     }
@@ -32,7 +32,7 @@ def _entry(**changes) -> AlertHistoryEntry:
 
 
 def _other_tenant() -> str:
-    return f"hist-{uuid.uuid4().hex[:10]}"
+    return f"hist-{uuid.uuid4().hex}"
 
 
 async def test_a_change_is_written_once_per_tenant_alert_change_and_channel():

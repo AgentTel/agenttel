@@ -32,7 +32,7 @@ async def signup_on(monkeypatch):
 
 
 def _unique() -> str:
-    return uuid.uuid4().hex[:10]
+    return uuid.uuid4().hex
 
 
 async def _signup(client, *, email: str | None = None, team: str | None = None, name: str = "Jane Smith"):

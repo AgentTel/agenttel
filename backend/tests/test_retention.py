@@ -95,7 +95,7 @@ async def test_get_table_sizes(setup_storage):
 async def test_read_markers_go_with_their_notifications(setup_storage, isolated_test_tenant):
     """A user's read marker outlived its notification: a row per user per notification, forever."""
     db = storage.db
-    kept, gone = f"n-{uuid.uuid4().hex[:8]}", f"n-{uuid.uuid4().hex[:8]}"
+    kept, gone = f"n-{uuid.uuid4().hex}", f"n-{uuid.uuid4().hex}"
     await db.execute(
         """INSERT INTO notification_history (id, tenant_id, channel_type, recipient, subject, created_at)
            VALUES (?, ?, 'in_app', 'team', 'still here', ?)""",
@@ -139,7 +139,7 @@ async def _full_pass(store: MemoryTelemetryStore | None = None) -> None:
 
 
 async def _tenant() -> str:
-    tenant_id = f"ret-{uuid.uuid4().hex[:10]}"
+    tenant_id = f"ret-{uuid.uuid4().hex}"
     await storage.save_tenant(tenant_id, tenant_id, tenant_id, _ago(0))
     return tenant_id
 
@@ -149,7 +149,7 @@ def _ago(days: float) -> str:
 
 
 async def _notification(tenant_id: str, days_old: float) -> str:
-    row_id = f"n-{uuid.uuid4().hex[:12]}"
+    row_id = f"n-{uuid.uuid4().hex}"
     await storage.db.execute(
         """INSERT INTO notification_history (id, tenant_id, channel_type, recipient, subject, created_at)
            VALUES (?, ?, 'in_app', 'team', 'aged', ?)""",
@@ -159,7 +159,7 @@ async def _notification(tenant_id: str, days_old: float) -> str:
 
 
 async def _audit(tenant_id: str, days_old: float) -> str:
-    row_id = f"a-{uuid.uuid4().hex[:12]}"
+    row_id = f"a-{uuid.uuid4().hex}"
     await storage.db.execute(
         """INSERT INTO audit_entries (id, tenant_id, agent_id, action_type, status, timestamp)
            VALUES (?, ?, 'slo-agent', 'aged', 'ok', ?)""",

@@ -61,13 +61,13 @@ async def auth_on(monkeypatch):
 
 
 async def _tenant() -> str:
-    tenant_id = f"cb-{uuid.uuid4().hex[:10]}"
+    tenant_id = f"cb-{uuid.uuid4().hex}"
     await storage.save_tenant(tenant_id, tenant_id, tenant_id, datetime.now(timezone.utc).isoformat())
     return tenant_id
 
 
 async def _signed_in(tenant: str, role: Role) -> dict[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, email=f"{name}@example.com", password="a-long-enough-password", role=role, tenant_id=tenant,
     ))

@@ -118,7 +118,7 @@ async def test_an_edit_doesnt_make_a_channel_a_new_one(agent, receivers, checkou
 
 @pytest.mark.parametrize("created_at", ["", "last year", "2026-01-01 00:00:00", "2026-01-01T00:00:00Z"])
 async def test_an_old_row_whose_time_reads_another_way_still_gets_warnings(agent, receivers, created_at):  # noqa: F811
-    old = f"slack-{uuid.uuid4().hex[:6]}"
+    old = f"slack-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(
         id=old, channel_type="slack", config=CHANNEL_CONFIG["slack"], created_at=created_at,
     ))

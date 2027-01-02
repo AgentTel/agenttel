@@ -50,13 +50,13 @@ async def api():
 
 async def _tenant() -> str:
     """A tenant of this test's own: no test writes a limit on a tenant another test can see."""
-    tenant_id = f"rl-{uuid.uuid4().hex[:10]}"
+    tenant_id = f"rl-{uuid.uuid4().hex}"
     await storage.save_tenant(tenant_id, tenant_id, tenant_id, datetime.now(timezone.utc).isoformat())
     return tenant_id
 
 
 async def _user(tenant: str, role: Role = Role.VIEWER):
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     return await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -421,7 +421,7 @@ async def test_a_failed_read_with_none_before_uses_the_default(monkeypatch, capl
     monkeypatch.setattr(settings, "tenant_rate_limit_rpm", 42)
     unreachable = _Unreachable()
     monkeypatch.setattr(rate_limit_tenant, "storage", unreachable)
-    tenant = f"rl-{uuid.uuid4().hex[:10]}"
+    tenant = f"rl-{uuid.uuid4().hex}"
 
     with caplog.at_level(logging.WARNING, logger=rate_limit_tenant.__name__):
         assert await tenant_rpm(tenant) == 42
@@ -494,7 +494,7 @@ async def test_an_odd_body_is_a_422(api, auth_on, body, where):
 
 
 async def test_an_unknown_tenant_is_a_404(api, auth_on):
-    response = await _patch(api, f"none-{uuid.uuid4().hex[:8]}", {"rate_limit_rpm": 5}, await _platform_admin())
+    response = await _patch(api, f"none-{uuid.uuid4().hex}", {"rate_limit_rpm": 5}, await _platform_admin())
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Tenant not found"
@@ -542,11 +542,11 @@ async def test_renaming_a_tenant_keeps_its_limit(api, auth_on):
 
 
 async def test_setting_the_limit_of_no_tenant_returns_false():
-    assert await storage.set_tenant_rate_limit(f"none-{uuid.uuid4().hex[:8]}", 5) is False
+    assert await storage.set_tenant_rate_limit(f"none-{uuid.uuid4().hex}", 5) is False
 
 
 async def test_a_new_tenant_has_no_limit_of_its_own(api, auth_on):
-    slug = f"rl-{uuid.uuid4().hex[:10]}"
+    slug = f"rl-{uuid.uuid4().hex}"
     clear_tenant_id()
 
     response = await api.post("/api/tenants", json={"name": "New", "slug": slug}, headers=await _platform_admin())
@@ -559,7 +559,7 @@ async def test_a_new_tenant_has_no_limit_of_its_own(api, auth_on):
 
 async def test_creating_a_tenant_refuses_a_limit_or_any_other_key(api, auth_on):
     """Only the admin route sets a limit: a key the create body doesn't take is a 422, never ignored."""
-    slug = f"rl-{uuid.uuid4().hex[:10]}"
+    slug = f"rl-{uuid.uuid4().hex}"
     clear_tenant_id()
 
     response = await api.post(

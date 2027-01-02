@@ -150,7 +150,7 @@ async def test_unknown_and_already_removed_are_404(client):
 
 
 async def test_another_tenant_cant_remove_it_nor_see_it_was_removed(client, isolated_test_tenant):
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     theirs = await _slo(_name())
     set_tenant_id(isolated_test_tenant)
@@ -438,7 +438,7 @@ async def test_a_removal_in_one_tenant_doesnt_stop_proposals_in_another(client, 
     service = await _service_with_traffic("POST /pay")
     await _remove(client, await _slo(service))
 
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     now = datetime.now(timezone.utc)
     await storage.save_service(Service(name=service, tier="standard", first_seen=now, last_seen=now))
     await storage.save_operation(Operation(name="POST /pay", service_name=service, last_seen=now, span_kind="SERVER"))
@@ -605,7 +605,7 @@ async def test_a_pending_proposal_or_creation_of_the_same_thing_expires(client):
 async def test_another_tenants_waiting_things_stay(client, isolated_test_tenant):
     service = _name()
     slo = await _slo(service)
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     set_tenant_id(other)
     theirs = _approval("enforce_deployment_freeze", {"service": service})
     await storage.save_approval(theirs)
@@ -1265,7 +1265,7 @@ async def test_only_the_keyword_brings_a_removed_slo_back_and_only_the_tenants(c
     assert [(s.id, type(s).__name__) for s in found] == [(gone.id, "RemovedSlo")]
     assert await storage.list_slos(removed_after=datetime.now(timezone.utc) + timedelta(days=1)) == []
 
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     assert await storage.list_slos(removed_after=before) == []
     set_tenant_id(isolated_test_tenant)
 
