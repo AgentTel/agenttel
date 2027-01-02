@@ -13,7 +13,7 @@ NOW = datetime(2025, 6, 15, 12, 0, 0)
 
 def _incident(name: str, *, service: str = "payment-service", detected_at: datetime = NOW) -> Incident:
     return Incident(
-        id=f"{uuid.uuid4().hex[:8]}-{name}",
+        id=f"{uuid.uuid4().hex}-{name}",
         title="High error rate",
         severity=Severity.HIGH,
         service_name=service,

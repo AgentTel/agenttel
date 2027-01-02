@@ -188,11 +188,11 @@ async def mcp_client(monkeypatch):
 
 
 def _tenant() -> str:
-    return f"t-{uuid.uuid4().hex[:8]}"
+    return f"t-{uuid.uuid4().hex}"
 
 
 async def _bearer(role: Role, tenant: str) -> dict[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))

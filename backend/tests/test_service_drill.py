@@ -663,7 +663,7 @@ async def test_a_chart_drawn_from_metric_points_is_a_422(client, memory_telemetr
 async def test_a_service_that_isnt_there_is_a_404(client, memory_telemetry_store, clock, isolated_test_tenant):
     await _service()
     pin = _pin((await _chart(client, "error_rate", clock.at - HOUR, clock.at, "1m"))["meta"], floor_to(clock.at, MINUTE))
-    set_tenant_id(f"other_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"other_{uuid.uuid4().hex}")
     await _service("theirs")
     set_tenant_id(isolated_test_tenant)
 

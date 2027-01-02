@@ -33,7 +33,7 @@ async def anonymous(auth_on):
 
 
 async def _user(tenant: str, role: Role = Role.ADMIN, password: str = "a-test-password-1") -> tuple[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     await auth_storage.create_user(UserCreate(username=name, password=password, email=f"{name}@test.local", role=role, tenant_id=tenant))
     return name, password
 
@@ -41,7 +41,7 @@ async def _user(tenant: str, role: Role = Role.ADMIN, password: str = "a-test-pa
 @pytest.mark.parametrize("password", [LONG, LONG_IN_BYTES_ONLY], ids=["ascii", "bytes"])
 async def test_signup_says_the_password_is_too_long(anonymous, password):
     answer = await anonymous.post("/api/auth/signup", json={
-        "name": "Some One", "email": f"{uuid.uuid4().hex[:10]}@example.com", "password": password, "company_name": "A Company",
+        "name": "Some One", "email": f"{uuid.uuid4().hex}@example.com", "password": password, "company_name": "A Company",
     })
     assert answer.status_code == 422, answer.text
     assert "72" in answer.text
@@ -54,7 +54,7 @@ async def test_register_says_the_password_is_too_long(anonymous, isolated_test_t
 
     answer = await anonymous.post(
         "/api/auth/register",
-        json={"username": f"u{uuid.uuid4().hex[:10]}", "password": LONG, "email": f"{uuid.uuid4().hex[:8]}@test.local", "role": "viewer"},
+        json={"username": f"u{uuid.uuid4().hex}", "password": LONG, "email": f"{uuid.uuid4().hex}@test.local", "role": "viewer"},
         headers={"Authorization": f"Bearer {token}"},
     )
 

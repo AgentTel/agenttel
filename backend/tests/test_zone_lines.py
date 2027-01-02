@@ -178,7 +178,7 @@ async def test_the_book_reads_the_saved_params_and_this_tenants_own_lines(eb_age
     await eb_agent.memory.set(override_key("checkout"), {"green": 0.6, "yellow": 0.4, "orange": 0.2})
     await eb_agent.memory.set("zone_thresholdsXcheckout", {"yellow": 0.9})  # not the key: no LIKE wildcard reads it
     await eb_agent.memory.set("burn_history", {"checkout": []})
-    elsewhere = f"test_{uuid.uuid4().hex[:8]}"
+    elsewhere = f"test_{uuid.uuid4().hex}"
     set_tenant_id(elsewhere)
     try:
         await eb_agent.memory.set(override_key("search"), {"yellow": 0.45})

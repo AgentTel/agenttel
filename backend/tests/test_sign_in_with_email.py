@@ -41,7 +41,7 @@ async def auth_on(monkeypatch):
 
 
 def _unique() -> str:
-    return uuid.uuid4().hex[:10]
+    return uuid.uuid4().hex
 
 
 async def _user(*, email: str | None = None, username: str | None = None, password: str = PASSWORD,

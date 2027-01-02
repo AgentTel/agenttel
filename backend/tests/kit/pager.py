@@ -70,7 +70,7 @@ async def pager_fixture(monkeypatch) -> AsyncIterator[Pager]:
     """One such channel, on, in the test's tenant, of a type registered for this test alone."""
     stand_in = Pager()
     monkeypatch.setitem(notification_service._dispatchers, CHANNEL_TYPE, stand_in)
-    stand_in.channel_id = f"{CHANNEL_TYPE}-{uuid.uuid4().hex[:6]}"
+    stand_in.channel_id = f"{CHANNEL_TYPE}-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(id=stand_in.channel_id, channel_type=CHANNEL_TYPE, config={}))
     yield stand_in
     await notification_service.stop_background_sends(grace_seconds=0)

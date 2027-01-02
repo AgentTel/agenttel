@@ -37,7 +37,7 @@ async def auth_on(monkeypatch):
 @pytest.fixture
 async def admin(auth_on) -> tuple[str, dict[str, str]]:
     """The username of a new admin whose password is PASSWORD, and headers signed in as them."""
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password=PASSWORD, email=f"{name}@test.local", role=Role.ADMIN, tenant_id=f"team-{name}",
     ))
@@ -91,7 +91,7 @@ async def test_a_sign_in_over_the_limit_is_refused_the_same_whoever_it_names(cli
 
 async def test_every_route_that_hashes_a_password_is_refused(client, admin, queue_full):
     _, headers = admin
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = {"username": name, "email": f"{name}@test.local"}
     answers = [
         await client.post("/api/auth/signup", json={

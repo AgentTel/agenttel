@@ -138,7 +138,7 @@ async def auth_on(monkeypatch):
 
 
 async def _signed_in(role: Role, tenant: str) -> dict[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -149,7 +149,7 @@ async def _signed_in(role: Role, tenant: str) -> dict[str, str]:
 async def test_email_isnt_available_to_another_tenant(client, no_mail_settings, monkeypatch, auth_on):
     monkeypatch.setattr(settings, "smtp_host", "relay.test")
     other = (await client.get(
-        "/api/notifications/capabilities", headers=await _signed_in(Role.ADMIN, f"t-{uuid.uuid4().hex[:8]}"),
+        "/api/notifications/capabilities", headers=await _signed_in(Role.ADMIN, f"t-{uuid.uuid4().hex}"),
     )).json()
     install = (await client.get(
         "/api/notifications/capabilities", headers=await _signed_in(Role.VIEWER, PLATFORM_TENANT),

@@ -40,7 +40,7 @@ async def auth_on(monkeypatch):
 
 
 async def _headers(role: Role, tenant: str) -> dict:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -55,7 +55,7 @@ def _create_body(api: str) -> dict:
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
 async def test_only_an_admin_can_change_a_channel(client, auth_on, api, role):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     admin, other = await _headers(Role.ADMIN, tenant), await _headers(role, tenant)
     created = await client.post(api, json=_create_body(api), headers=admin)
     assert created.status_code in (200, 201), created.text
@@ -82,7 +82,7 @@ async def test_only_an_admin_can_change_a_channel(client, auth_on, api, role):
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 async def test_an_admin_can_do_every_write(client, auth_on, api):
-    admin = await _headers(Role.ADMIN, f"t-{uuid.uuid4().hex[:6]}")
+    admin = await _headers(Role.ADMIN, f"t-{uuid.uuid4().hex}")
     created = await client.post(api, json=_create_body(api), headers=admin)
     assert created.status_code in (200, 201), created.text
     channel_id = created.json()["data"]["id"]
@@ -98,7 +98,7 @@ async def test_an_admin_can_do_every_write(client, auth_on, api):
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
 async def test_reads_stay_open_and_masked(client, auth_on, api, role):
-    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    tenant = f"t-{uuid.uuid4().hex}"
     admin, reader = await _headers(Role.ADMIN, tenant), await _headers(role, tenant)
     channel_id = (await client.post(api, json=_create_body(api), headers=admin)).json()["data"]["id"]
 

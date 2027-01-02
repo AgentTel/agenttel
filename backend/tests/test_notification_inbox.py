@@ -92,7 +92,7 @@ async def test_mark_all_read_and_the_unread_filter(client):
 
 
 async def test_one_tenant_cant_see_or_read_anothers_notifications(client, isolated_test_tenant):
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     theirs = await _notify("someone else's")
     set_tenant_id(isolated_test_tenant)
 
@@ -127,7 +127,7 @@ def test_agent_severities_map_to_the_inbox_ones():
 
 async def _webhook_channel() -> NotificationChannel:
     channel = NotificationChannel(
-        id=f"ch-{uuid.uuid4().hex[:8]}", name="hook", channel_type="webhook",
+        id=f"ch-{uuid.uuid4().hex}", name="hook", channel_type="webhook",
         config={"url": "https://example.com/hook"},
     )
     await storage.save_channel(channel)

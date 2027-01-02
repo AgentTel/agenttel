@@ -45,7 +45,7 @@ async def _seed(tenant: str) -> dict:
     await storage.save_operation(Operation(name=f"GET /{tenant}", service_name=SHARED, throughput_rpm=10))
     await storage.save_operation(Operation(name=f"POST /{tenant}/uncovered", service_name=own, throughput_rpm=10))
     slo = SloDefinition(
-        id=f"slo-{uuid.uuid4().hex[:10]}", name=f"{tenant} availability", service_name=SHARED,
+        id=f"slo-{uuid.uuid4().hex}", name=f"{tenant} availability", service_name=SHARED,
         operation_name=f"GET /{tenant}", slo_type=SloType.AVAILABILITY, target=0.999,
     )
     await storage.save_slo(slo)
@@ -65,7 +65,7 @@ def _report_names(report: dict) -> tuple[set[str], set[str], set[str]]:
 
 
 async def test_each_tenants_report_holds_only_its_own_data(slo_agent):
-    tenant_a, tenant_b = (f"test_{uuid.uuid4().hex[:8]}" for _ in range(2))
+    tenant_a, tenant_b = (f"test_{uuid.uuid4().hex}" for _ in range(2))
     a, b = await _seed(tenant_a), await _seed(tenant_b)
 
     for tenant, own, other in ((tenant_a, a, b), (tenant_b, b, a)):
@@ -88,7 +88,7 @@ async def test_each_tenants_report_holds_only_its_own_data(slo_agent):
 
 
 async def test_a_tenant_without_a_report_doesnt_see_anothers(slo_agent):
-    tenant_a, tenant_b = (f"test_{uuid.uuid4().hex[:8]}" for _ in range(2))
+    tenant_a, tenant_b = (f"test_{uuid.uuid4().hex}" for _ in range(2))
     await _seed(tenant_a)
     async with _client(tenant_a) as client:
         assert (await client.post("/api/agents/slo-agent/generate-report")).status_code == 200
@@ -98,12 +98,12 @@ async def test_a_tenant_without_a_report_doesnt_see_anothers(slo_agent):
 
 
 async def test_a_report_for_one_service(slo_agent):
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     seeded = await _seed(tenant)
     other_service = seeded["own_service"]
     set_tenant_id(tenant)
     other_slo = SloDefinition(
-        id=f"slo-{uuid.uuid4().hex[:10]}", name="other", service_name=other_service,
+        id=f"slo-{uuid.uuid4().hex}", name="other", service_name=other_service,
         operation_name=f"POST /{tenant}/uncovered", slo_type=SloType.LATENCY, target=300,
     )
     await storage.save_slo(other_slo)
@@ -125,7 +125,7 @@ async def test_a_report_for_one_service(slo_agent):
 
 
 async def test_no_slos_is_a_clear_404(slo_agent):
-    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    tenant = f"test_{uuid.uuid4().hex}"
     async with _client(tenant) as client:
         resp = await client.post("/api/agents/slo-agent/generate-report")
         filtered = await client.post("/api/agents/slo-agent/generate-report", params={"service": "nope"})

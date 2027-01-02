@@ -36,8 +36,8 @@ async def auth_on(monkeypatch):
 
 
 async def _signed_in(role: Role) -> dict[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
-    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    name = f"u{uuid.uuid4().hex}"
+    tenant = f"t-{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))

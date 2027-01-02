@@ -62,7 +62,7 @@ async def _scratch_schema(pg) -> AsyncIterator:
         transaction = conn.transaction()
         await transaction.start()
         try:
-            name = f"scratch_{uuid.uuid4().hex[:10]}"
+            name = f"scratch_{uuid.uuid4().hex}"
             await conn.execute(f'CREATE SCHEMA "{name}"')
             await conn.execute(f'SET LOCAL search_path TO "{name}"')
             yield conn, name
@@ -81,7 +81,7 @@ async def _columns(conn, schema: str) -> dict[str, tuple]:
 
 def _rule(**fields) -> dict:
     rule = {
-        "id": f"rule-{uuid.uuid4().hex[:10]}",
+        "id": f"rule-{uuid.uuid4().hex}",
         "service_name": "checkout",
         "operation_name": "POST /pay",
         "metric_name": f"error_rate-{uuid.uuid4().hex[:6]}",
@@ -237,7 +237,7 @@ async def test_another_tenant_cant_silence_or_change_a_rule():
     await storage.save_alert_rule(rule)
     owner = get_tenant_id()
 
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     try:
         assert await storage.get_alert_rule(rule["id"]) is None
         assert not await storage.update_alert_rule(

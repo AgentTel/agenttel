@@ -86,7 +86,7 @@ def clock(monkeypatch) -> _Clock:
 def deploy_events():
     """The deploy.detected events published during the test."""
     seen: list[AgentEvent] = []
-    subscriber = f"test-deploys-{uuid.uuid4().hex[:8]}"
+    subscriber = f"test-deploys-{uuid.uuid4().hex}"
 
     async def handler(event: AgentEvent) -> None:
         seen.append(event)
@@ -169,7 +169,7 @@ async def test_the_default_list_is_the_last_7_days(client):
 
 async def test_deploys_are_per_tenant(client):
     await _post(client, version="mine")
-    other_tenant = {"X-Test-Tenant": f"test_{uuid.uuid4().hex[:8]}"}
+    other_tenant = {"X-Test-Tenant": f"test_{uuid.uuid4().hex}"}
 
     assert (await client.get("/api/deployments", headers=other_tenant)).json()["data"] == []
     theirs = (await client.post(

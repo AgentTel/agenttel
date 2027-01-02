@@ -67,7 +67,7 @@ async def admin():
 @pytest.fixture
 def name() -> str:
     """What CLIENT LIST calls this test's connections."""
-    return f"agenttel-test-{uuid.uuid4().hex[:12]}"
+    return f"agenttel-test-{uuid.uuid4().hex}"
 
 
 @pytest.fixture
@@ -234,7 +234,7 @@ async def test_the_shared_client_is_built_for_a_redis_that_restarts(ours, name):
 
 async def test_a_redis_user_that_may_not_name_its_connections_still_gets_redis(admin):
     """The shared client sends no CLIENT SETNAME, which an ACL without ``client`` refuses."""
-    user, password = f"agenttel-test-{uuid.uuid4().hex[:12]}", uuid.uuid4().hex
+    user, password = f"agenttel-test-{uuid.uuid4().hex}", uuid.uuid4().hex
     await admin.acl_setuser(
         user, enabled=True, passwords=[f"+{password}"], categories=["+@all"], commands=["-client"],
         keys=["*"], channels=["*"],

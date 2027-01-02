@@ -73,7 +73,7 @@ async def receivers(monkeypatch) -> AsyncIterator[Receivers]:
 
 async def add_channel(channel_type: str, *, enabled: bool = True) -> str:
     """A channel of this type in the test's tenant. Returns its id."""
-    channel_id = f"{channel_type}-{uuid.uuid4().hex[:6]}"
+    channel_id = f"{channel_type}-{uuid.uuid4().hex}"
     await storage.save_channel(NotificationChannel(
         id=channel_id, channel_type=channel_type, enabled=enabled, config=CHANNEL_CONFIG[channel_type],
     ))

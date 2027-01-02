@@ -48,7 +48,7 @@ async def test_lifting_ends_the_freeze_and_a_new_one_can_start():
 
 async def test_freezes_are_per_tenant(isolated_test_tenant):
     await storage.start_deploy_freeze("checkout", reason="r", started_by="ops")
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     assert await storage.list_active_deploy_freezes() == []
     set_tenant_id(isolated_test_tenant)
     assert [f.service_name for f in await storage.list_active_deploy_freezes()] == ["checkout"]
@@ -142,7 +142,7 @@ async def test_correction_windows_are_stored_per_tenant(client, slo, isolated_te
     assert [w.reason for w in stored] == ["planned maintenance"]
     assert stored[0].created_by == "admin"
 
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     assert await storage.list_correction_windows(slo.id) == []
     set_tenant_id(isolated_test_tenant)
 

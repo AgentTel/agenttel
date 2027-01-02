@@ -73,7 +73,7 @@ def error_budget_agent():
 @pytest.fixture
 def stub_agent():
     """A started agent in the registry; whether it runs is up to each tenant's settings."""
-    agent = _StubAgent(f"stub-{uuid.uuid4().hex[:6]}")
+    agent = _StubAgent(f"stub-{uuid.uuid4().hex}")
     agent.status = AgentStatus.RUNNING
     agent_registry._agents[agent.id] = agent
     yield agent
@@ -157,7 +157,7 @@ async def test_disabled_policy_means_the_agent_does_not_run(client, stub_agent, 
 
 
 async def test_each_tenant_runs_on_its_own_settings(client, stub_agent, isolated_test_tenant, monkeypatch):
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
     await client.post(f"/api/agents/{stub_agent.id}/stop")  # this test's tenant only
     await client.patch(
         f"/api/agents/{stub_agent.id}/config", json={"loop_interval_seconds": 600}, headers={"X-Test-Tenant": other},

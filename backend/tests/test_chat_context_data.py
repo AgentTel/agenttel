@@ -211,7 +211,7 @@ async def test_another_tenants_decisions_never_reach_the_chat(ask, client: Async
     viewer = await as_role(Role.OPERATOR)
     ours = get_tenant_id()
     await storage.save_slo_proposal(_proposal("ours", "GET /mine"))
-    theirs = f"test_{uuid.uuid4().hex[:12]}"
+    theirs = f"test_{uuid.uuid4().hex}"
     set_tenant_id(theirs)
     try:
         for operation in ("GET /theirs", "POST /theirs"):

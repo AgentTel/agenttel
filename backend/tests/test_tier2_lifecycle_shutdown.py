@@ -397,7 +397,7 @@ class TestMemoryPersistence:
 
     async def test_memory_save_load_roundtrip(self):
         """Set values, create a new memory with the same id, load, verify (a restart)."""
-        agent_id = f"test-agent-{uuid.uuid4().hex[:8]}"
+        agent_id = f"test-agent-{uuid.uuid4().hex}"
         mem1 = AgentMemory(agent_id)
         await mem1.set("counter", 42)
         await mem1.set("services", ["svc-a", "svc-b"])
@@ -410,7 +410,7 @@ class TestMemoryPersistence:
 
     async def test_memory_append_to_list_bounded(self):
         """Appending 150 items with max_items=100 keeps only the last 100."""
-        mem = AgentMemory(f"test-agent-{uuid.uuid4().hex[:8]}")
+        mem = AgentMemory(f"test-agent-{uuid.uuid4().hex}")
 
         for i in range(150):
             await mem.append_to_list("events", f"event-{i}", max_items=100)
@@ -424,7 +424,7 @@ class TestMemoryPersistence:
 
     async def test_memory_concurrent_writes(self):
         """Multiple asyncio tasks writing simultaneously — no data loss."""
-        mem = AgentMemory(f"test-agent-{uuid.uuid4().hex[:8]}")
+        mem = AgentMemory(f"test-agent-{uuid.uuid4().hex}")
 
         async def writer(prefix: str, count: int):
             for i in range(count):
@@ -495,13 +495,13 @@ class TestMemoryPersistence:
 
     async def test_memory_load_with_nothing_stored(self):
         """load() for an agent with no stored keys is a no-op (no crash)."""
-        mem = AgentMemory(f"test-agent-{uuid.uuid4().hex[:8]}")
+        mem = AgentMemory(f"test-agent-{uuid.uuid4().hex}")
         await mem.load()
         assert mem.all_keys == []
 
     async def test_memory_set_sync_is_saved_by_save(self):
         """set_sync() stores in process only; save() writes it."""
-        agent_id = f"test-agent-{uuid.uuid4().hex[:8]}"
+        agent_id = f"test-agent-{uuid.uuid4().hex}"
         mem = AgentMemory(agent_id)
         mem.set_sync("key", "value")
         assert mem.get("key") == "value"

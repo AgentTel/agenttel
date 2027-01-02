@@ -25,7 +25,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def _uid() -> str:
-    return uuid.uuid4().hex[:12]
+    return uuid.uuid4().hex
 
 
 def _make_service(name: str, tier: str = "standard") -> Service:
@@ -514,7 +514,7 @@ class TestOnboardingVerifyTelemetry:
         # Use a fresh per-test tenant id (otherwise other tests that ran
         # under the same literal "empty-onboarding-tenant" would have left
         # services behind in the shared testcontainer).
-        empty_tenant = f"empty-onboarding-{_uuid.uuid4().hex[:8]}"
+        empty_tenant = f"empty-onboarding-{_uuid.uuid4().hex}"
         set_tenant_id(empty_tenant)
 
         async with AsyncClient(

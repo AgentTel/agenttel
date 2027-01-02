@@ -335,7 +335,7 @@ async def test_a_changed_line_is_saved_over_the_last(eb_agent, memory_telemetry_
 async def test_another_tenants_lines_move_nothing_here(eb_agent, memory_telemetry_store):
     here = get_tenant_id()
     slo = await _slo(memory_telemetry_store, bad=650)
-    set_tenant_id(f"test_{uuid.uuid4().hex[:8]}")
+    set_tenant_id(f"test_{uuid.uuid4().hex}")
     try:
         await eb_agent.memory.set(f"zone_thresholds_{slo.service_name}", {"green": 0.9, "yellow": 0.6, "orange": 0.45})
         await _agent_params(eb_agent, {"zone_yellow_threshold": 0.5})
@@ -510,7 +510,7 @@ async def _scratch_schema(pg) -> AsyncIterator:
         transaction = conn.transaction()
         await transaction.start()
         try:
-            name = f"scratch_{uuid.uuid4().hex[:10]}"
+            name = f"scratch_{uuid.uuid4().hex}"
             await conn.execute(f'CREATE SCHEMA "{name}"')
             await conn.execute(f'SET LOCAL search_path TO "{name}"')
             yield conn, name

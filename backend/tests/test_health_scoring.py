@@ -75,7 +75,7 @@ async def _create_slo_with_budget(
     # SLOs use a global ``id`` PK, so different tests using the same
     # ``slo_id`` would collide if test data accumulates. Suffix with a
     # short uuid to keep tests independent without relying on TRUNCATE.
-    actual_id = f"{slo_id}-{uuid.uuid4().hex[:8]}"
+    actual_id = f"{slo_id}-{uuid.uuid4().hex}"
     slo = SloDefinition(
         id=actual_id,
         name=f"SLO {slo_id}",

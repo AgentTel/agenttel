@@ -161,7 +161,7 @@ async def test_error_budget_reason_valid_schema():
     # "slo-eb-1" across tests would leave the row pinned to the first
     # test's tenant — making this test's observe() return empty.
     slo = SloDefinition(
-        id=f"slo-eb-1-{uuid.uuid4().hex[:8]}",
+        id=f"slo-eb-1-{uuid.uuid4().hex}",
         name="payment-avail",
         service_name="payment-service",
         operation_name="POST /api/payments",

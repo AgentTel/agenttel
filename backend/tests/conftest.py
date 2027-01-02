@@ -218,7 +218,7 @@ async def fresh_database_url(_containers):
         url = _containers["database_url"].replace("postgresql+psycopg2://", "postgresql://")
         return urlunsplit(urlsplit(url)._replace(path=f"/{name}"))
 
-    name = f"fresh_{uuid.uuid4().hex[:10]}"
+    name = f"fresh_{uuid.uuid4().hex}"
     admin = await asyncpg.connect(with_database("postgres"))
     await admin.execute(f'CREATE DATABASE "{name}"')
     try:
@@ -303,7 +303,9 @@ def isolated_test_tenant():
     running under different tenant ids cannot see each other's data
     even though they share the same database.
 
-    Format: ``test_<8-hex-chars>``. The ``test_`` prefix means even if a
+    Format: ``test_<32-hex-chars>``, a whole uuid4: the database is shared by
+    every test in a run, so a shorter id could give two tests one tenant. The
+    ``test_`` prefix means even if a
     test were ever pointed at production (which testcontainer prevents),
     it could only ever create rows whose tenant_id starts with ``test_`` —
     never colliding with real production tenant ids (which use ULIDs).
@@ -316,7 +318,7 @@ def isolated_test_tenant():
     tenant isolation tests) can call ``set_tenant_id(...)`` directly
     inside the test body to override.
     """
-    tid = f"test_{uuid.uuid4().hex[:8]}"
+    tid = f"test_{uuid.uuid4().hex}"
     set_tenant_id(tid)
     yield tid
     set_tenant_id("default")
@@ -631,7 +633,7 @@ async def as_role(isolated_test_tenant, monkeypatch):
     await auth_storage.initialize(storage.db)
 
     async def header(role) -> dict[str, str]:
-        name = f"u{uuid.uuid4().hex[:10]}"
+        name = f"u{uuid.uuid4().hex}"
         user = await auth_storage.create_user(UserCreate(
             username=name, password="a-test-password-1", email=f"{name}@test.local",
             role=role, tenant_id=isolated_test_tenant,

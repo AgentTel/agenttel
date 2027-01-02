@@ -122,7 +122,7 @@ async def site(request, auth_on) -> AsyncIterator[Site]:
 
 
 async def _user(tenant: str, role: Role = Role.VIEWER) -> tuple[str, str]:
-    name = f"u{uuid.uuid4().hex[:10]}"
+    name = f"u{uuid.uuid4().hex}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
     ))
@@ -130,7 +130,7 @@ async def _user(tenant: str, role: Role = Role.VIEWER) -> tuple[str, str]:
 
 
 def _tenant() -> str:
-    return f"t-{uuid.uuid4().hex[:8]}"
+    return f"t-{uuid.uuid4().hex}"
 
 
 async def _ticket_for(token: str) -> str:

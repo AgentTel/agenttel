@@ -35,7 +35,7 @@ def _event(n: int) -> IncidentEvent:
 
 async def _saved(*rows: IncidentEvent, status: str = "active", severity: Severity = Severity.HIGH) -> Incident:
     incident = Incident(
-        id=f"{uuid.uuid4().hex[:8]}-inc", title="High error rate", severity=severity,
+        id=f"{uuid.uuid4().hex}-inc", title="High error rate", severity=severity,
         status=status, service_name="payment-service", detected_at=NOW, detected_by="test",
         context=IncidentContext(), timeline=list(rows),
     )
@@ -83,7 +83,7 @@ async def test_append_writes_one_row_and_keeps_the_others():
 
 
 async def test_append_for_an_unknown_incident_writes_nothing():
-    unknown = f"{uuid.uuid4().hex[:8]}-missing"
+    unknown = f"{uuid.uuid4().hex}-missing"
 
     assert await storage.append_incident_event(unknown, _event(0)) is False
     assert await _event_rows(unknown) == 0
@@ -263,7 +263,7 @@ async def test_two_state_changes_from_the_same_status_at_once_one_wins():
 
 async def test_state_of_an_unknown_incident_changes_nothing():
     assert await storage.update_incident_state(
-        f"{uuid.uuid4().hex[:8]}-missing", expected_status="active", status="resolved",
+        f"{uuid.uuid4().hex}-missing", expected_status="active", status="resolved",
     ) is False
 
 
@@ -467,7 +467,7 @@ async def test_neither_write_reaches_another_tenants_incident(isolated_test_tena
     """Incident ids are unique across tenants, so another tenant can only name
     this tenant's id: both writes see no incident and change nothing."""
     incident = await _saved(_event(0))
-    other = f"test_{uuid.uuid4().hex[:8]}"
+    other = f"test_{uuid.uuid4().hex}"
 
     set_tenant_id(other)
     try:

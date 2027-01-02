@@ -17,6 +17,7 @@ from agenttel_server.models.approval import (
 )
 from agenttel_server.models.explanation import WordedBy
 from agenttel_server.models.slo import AGENT_DECIDER, SLO_REMOVED_REASON, RemovedSlo, slo_subject
+from agenttel_server.platform.storage.tenant_rows import refuse_another_tenants_row
 
 
 def _dt(val: str | None) -> datetime | None:
@@ -73,8 +74,9 @@ class ApprovalRepository:
         self, db: Any, tenant_id: str, approval: ApprovalRequest,
         *, asked_by: str | None = None, handed: Mapping[str, HandoverRecord] | None = None,
     ) -> None:
-        """``asked_by`` and ``handed`` are the first save's: saving it again leaves who has it alone."""
-        await db.execute(
+        """``asked_by`` and ``handed`` are the first save's: saving it again leaves who has it alone.
+        An id another tenant's request has writes nothing and raises AnotherTenantsRowError."""
+        async with db.execute(
             """INSERT INTO approvals
                  (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
                   risk_level, status, created_at, resolved_at, resolved_by, params, ask_slo_id, ask_freeze_id,
@@ -83,7 +85,8 @@ class ApprovalRepository:
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
-                 resolved_by=excluded.resolved_by""",
+                 resolved_by=excluded.resolved_by
+               WHERE approvals.tenant_id = excluded.tenant_id""",
             (
                 approval.id,
                 tenant_id,
@@ -105,8 +108,10 @@ class ApprovalRepository:
                 approval.cycle_id,
                 approval.worded_by.value if approval.worded_by is not None else None,
             ),
-        )
+        ) as cur:
+            written = cur.rowcount
         await db.commit()
+        await refuse_another_tenants_row(db, written, "approvals", approval.id, tenant_id)
 
     async def list_waiting_handovers(self, db: Any, tenant_id: str) -> list[WaitingHandover]:
         async with db.execute(

@@ -57,7 +57,7 @@ class _CountingAgent(BaseAgent):
 
 @pytest.fixture
 def counting_agent():
-    agent = _CountingAgent(f"counting-{uuid.uuid4().hex[:6]}")
+    agent = _CountingAgent(f"counting-{uuid.uuid4().hex}")
     agent_registry.register(agent)
     yield agent
     agent_registry.unregister(agent.id)
@@ -243,7 +243,7 @@ async def test_the_listing_says_who_can_approve_each(client, counting_agent):
 
 async def test_another_tenant_cannot_resolve_the_request(client, counting_agent):
     request = await _request(counting_agent.id)
-    other = {"X-Test-Tenant": f"test_{uuid.uuid4().hex[:8]}"}
+    other = {"X-Test-Tenant": f"test_{uuid.uuid4().hex}"}
     assert (await _approve(client, request.id, headers=other)).status_code == 404
     assert (await storage.get_approval(request.id)).status.value == "pending"
     assert counting_agent.ran == []
